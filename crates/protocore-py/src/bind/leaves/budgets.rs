@@ -21,7 +21,9 @@ use protocore::runtime::run_work_budget::{
     self as work, ChildRunGrant, RUN_TREE_TOKEN_BUDGET_EXHAUSTED, RunWorkLedger,
     SUBAGENT_RUN_BUDGET_EXHAUSTED, SUBAGENT_RUN_BUDGET_SHORT, SharedRunWorkLedger,
 };
-use protocore::runtime::subagent_budget::{Attempt, SubagentTreeBudget, UNLIMITED_TREE_CAP};
+use protocore::runtime::subagent_budget::{
+    Attempt, SharedSubagentTreePermit, SubagentTreeBudget, UNLIMITED_TREE_CAP,
+};
 use pyo3::exceptions::PyTypeError;
 use pyo3::prelude::*;
 use pyo3::pyclass::CompareOp;
@@ -593,10 +595,19 @@ impl Acquire {
         self.wait = None;
         Ok(Step::Return(match self.then.take() {
             Some(Then::NewPermit(budget)) => {
-                Py::new(py, PySubagentTreePermit { budget, held: true })?.into_any()
+                let shared =
+                    SharedSubagentTreePermit::shared(Arc::clone(&budget.get().budget), true);
+                Py::new(
+                    py,
+                    PySubagentTreePermit {
+                        budget,
+                        permit: shared,
+                    },
+                )?
+                .into_any()
             }
             Some(Then::MarkHeld(permit)) => {
-                permit.bind(py).borrow_mut().held = true;
+                permit.get().permit.mark_held();
                 py.None()
             }
             Some(Then::Nothing) | None => py.None(),
@@ -627,7 +638,7 @@ impl Body for Acquire {
         if !self.started {
             self.started = true;
             if let Some(Then::MarkHeld(permit)) = &self.then
-                && permit.bind(py).borrow().held
+                && permit.get().permit.held()
             {
                 return Ok(Step::Return(py.None()));
             }
@@ -665,22 +676,24 @@ impl Drop for Acquire {
 
 // ---- SubagentTreePermit ----------------------------------------------------
 
-/// One tree-budget permit, owned by a single executing child run.
+/// One tree-budget permit, owned by a single executing child run. Whether
+/// it holds its slot is the crate's [`SharedSubagentTreePermit`]: a run
+/// state that carries this object hands the native turn the same one
+/// ([`PySubagentTreePermit::native`]).
 #[pyclass(
     name = "SubagentTreePermit",
-    module = "protocore.runtime.subagent_budget"
+    module = "protocore.runtime.subagent_budget",
+    frozen
 )]
 pub(crate) struct PySubagentTreePermit {
     budget: Py<PySubagentTreeBudget>,
-    held: bool,
+    permit: Arc<SharedSubagentTreePermit>,
 }
 
-/// Give the permit's slot back if it holds one.
-fn release_if_held(py: Python<'_>, permit: &Py<PySubagentTreePermit>) {
-    let mut this = permit.bind(py).borrow_mut();
-    if this.held {
-        this.budget.get().budget.release_slot();
-        this.held = false;
+impl PySubagentTreePermit {
+    /// The crate's permit behind this object.
+    pub(crate) fn native(&self) -> Arc<SharedSubagentTreePermit> {
+        Arc::clone(&self.permit)
     }
 }
 
@@ -695,20 +708,22 @@ impl PySubagentTreePermit {
                 budget.get_type().name()?
             )));
         };
+        let permit =
+            SharedSubagentTreePermit::shared(Arc::clone(&budget.get().budget), held.is_truthy()?);
         Ok(Self {
             budget: budget.clone().unbind(),
-            held: held.is_truthy()?,
+            permit,
         })
     }
 
     /// Release the permit before awaiting this run's own children.
     fn release_while_waiting(slf: &Bound<'_, Self>) -> PyResult<Py<NativeCoroutine>> {
-        let permit = slf.clone().unbind();
+        let permit = slf.get().native();
         NativeCoroutine::new(
             slf.py(),
             "SubagentTreePermit.release_while_waiting",
             Ready::new(move |py| {
-                release_if_held(py, &permit);
+                permit.release_while_waiting();
                 Ok(py.None())
             }),
         )
@@ -716,7 +731,7 @@ impl PySubagentTreePermit {
 
     /// Reacquire the permit after this run's children have joined.
     fn reacquire(slf: &Bound<'_, Self>) -> PyResult<Py<NativeCoroutine>> {
-        let budget = Arc::clone(&slf.borrow().budget.get().budget);
+        let budget = Arc::clone(slf.get().permit.budget());
         NativeCoroutine::new(
             slf.py(),
             "SubagentTreePermit.reacquire",
@@ -726,24 +741,24 @@ impl PySubagentTreePermit {
 
     /// Final release once the owning child run has completed.
     fn release(slf: &Bound<'_, Self>) -> PyResult<Py<NativeCoroutine>> {
-        let permit = slf.clone().unbind();
+        let permit = slf.get().native();
         NativeCoroutine::new(
             slf.py(),
             "SubagentTreePermit.release",
             Ready::new(move |py| {
-                release_if_held(py, &permit);
+                permit.release();
                 Ok(py.None())
             }),
         )
     }
 
-    fn _release_if_held(slf: &Bound<'_, Self>) {
-        release_if_held(slf.py(), &slf.clone().unbind());
+    fn _release_if_held(&self) {
+        self.permit.release();
     }
 
     #[getter]
     fn _held(&self) -> bool {
-        self.held
+        self.permit.held()
     }
 
     #[getter]
