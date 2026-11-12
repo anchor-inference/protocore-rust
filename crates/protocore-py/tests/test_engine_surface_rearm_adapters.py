@@ -219,3 +219,14 @@ async def test_the_verification_lifecycle_is_the_engines() -> None:
     assert engine.snapshot()["verification"]["state"] == "executing"
     with pytest.raises(ValueError, match="new execution attempt"):
         engine.begin_evidence_collection(ledger_id="ledger-2")
+
+
+async def test_rearm_hands_the_run_the_hosts_recovery_budget_itself() -> None:
+    from protocore.contracts.recovery import RecoveryBudget
+
+    engine, llm, _ = _engine()
+    await _turn(engine, llm)
+    budget = RecoveryBudget(max_attempts=3)
+    engine.rearm(recovery_budget=budget)
+    assert engine.run_state.recovery_budget is budget
+    assert engine.recovery_budget is budget
