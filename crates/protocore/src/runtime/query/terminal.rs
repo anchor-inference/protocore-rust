@@ -398,6 +398,144 @@ pub fn prose_after_work(
     latest_prose_pos > last_work_pos
 }
 
+// ------------------------------------------------------- the forced-tool slot
+
+/// What the forced-tool slot of one request came to (`query.py:5057-5205`).
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct ForcedToolSlot {
+    /// `forced_tool_choice`: the one tool the request names.
+    pub forced_tool_choice: Option<String>,
+    /// `tool_choice_required`: any tool call, none named.
+    pub tool_choice_required: bool,
+    /// `forced_terminal_mode`: the forced terminal mode the slot was read in
+    /// (`None` when a precondition holds the slot or nothing is forced).
+    pub forced_terminal_mode: Option<String>,
+}
+
+/// `_terminal_only_enforced(engine)` (`query.py:10404`): armed by the
+/// wind-down's withdrawal and by nothing else.
+pub fn terminal_only_enforced(engine: &QueryEngine) -> bool {
+    soft_stop::tools_withdrawn(engine)
+}
+
+/// The forced-tool slot of a request (`query.py:5057-5205`): a run-level
+/// tool precondition, then a delivered answer's owed terminal call, then
+/// the convergence driver's hint, then the read-back gate; each may only
+/// name a tool `advertised` (this request's surface) carries. The
+/// `pending_reads_released` state change of an exhausted read-back goes to
+/// the turn's stream here, where the reference yields it.
+pub async fn choose_forced_tool_slot(
+    engine: &QueryEngine,
+    cx: &CallCx,
+    advertised: &[String],
+) -> Result<ForcedToolSlot, TurnError> {
+    use crate::runtime::{longfile_convergence, pending_reads, run_tool_preconditions};
+    let offers = |name: &str| advertised.iter().any(|t| t == name);
+    let mut slot = ForcedToolSlot::default();
+    // `query.py:5086`.
+    let precondition_tool = run_tool_preconditions::outstanding_tool(engine);
+    // `query.py:5091-5093`.
+    slot.forced_terminal_mode = if precondition_tool.is_none() {
+        forced_terminal::request_mode(engine)
+    } else {
+        None
+    };
+    if let Some(mode) = slot.forced_terminal_mode.clone() {
+        // `query.py:5095-5124`.
+        let terminal_tool = resolved_terminal_tool_name(engine).unwrap_or_default();
+        let advertised_terminal = advertised
+            .iter()
+            .find(|name| is_terminal_tool_name(name, &terminal_tool));
+        if let Some(name) = advertised_terminal {
+            if mode == forced_terminal::MODE_TERMINAL {
+                slot.forced_tool_choice = Some(name.clone());
+            } else {
+                slot.tool_choice_required = true;
+            }
+        } else {
+            forced_terminal::spend_all(engine);
+            forced_terminal::set_request_mode(engine, Some(forced_terminal::MODE_TERMINAL))
+                .map_err(|e| TurnError::Internal(e.to_string()))?;
+            tracing::warn!(
+                target: LOGGER,
+                "DIAG forced_terminal.not_advertised run={} tool={}",
+                engine.config().run_id,
+                terminal_tool,
+            );
+        }
+    } else if let Some(tool) = precondition_tool {
+        // `query.py:5125-5140`: an unforceable precondition is charged as a
+        // spent attempt.
+        if offers(&tool) {
+            slot.forced_tool_choice = Some(tool);
+            run_tool_preconditions::charge_attempt(engine, None);
+        } else {
+            let error = format!(
+                "{tool} was not advertised on this turn's tool surface, so it could not be forced"
+            );
+            run_tool_preconditions::charge_attempt(engine, Some(&error));
+        }
+    } else {
+        // `query.py:5141-5163`: the convergence hint, peeked and taken only
+        // when the surface offers the tool.
+        let hint = longfile_convergence::with_state(engine, |state, _, _| {
+            state.peek_force_next_tool().map(str::to_string)
+        });
+        if let Some(tool) = hint.filter(|tool| offers(tool)) {
+            longfile_convergence::with_state(engine, |state, _, _| {
+                state.take_force_next_tool();
+            });
+            slot.forced_tool_choice = Some(tool);
+        } else {
+            // `query.py:5164-5205`: the read-back gate.
+            let released =
+                pending_reads::with_state(engine, |state, pcx| state.release_exhausted(pcx));
+            if !released.is_empty() {
+                let state = engine.state();
+                super::yield_event(
+                    engine,
+                    cx,
+                    state_change(
+                        &engine.config().run_id,
+                        state,
+                        state,
+                        "pending_reads_released",
+                    ),
+                )
+                .await?;
+            }
+            let readback =
+                pending_reads::with_state(engine, |state, pcx| state.peek_forced_tool(pcx));
+            if let Some(tool) = readback {
+                if terminal_only_enforced(engine) {
+                    pending_reads::with_state(engine, |state, pcx| {
+                        state.note_not_forced(pcx, "terminal_only_enforced")
+                    });
+                } else if !offers(&tool) {
+                    pending_reads::with_state(engine, |state, pcx| {
+                        state.note_not_forced(pcx, "tool_not_on_surface")
+                    });
+                } else {
+                    pending_reads::with_state(engine, |state, pcx| {
+                        state.charge_forced_attempt(pcx)
+                    });
+                    slot.forced_tool_choice = Some(tool);
+                }
+            }
+        }
+    }
+    Ok(slot)
+}
+
+/// `thinking_enabled=` of the request (`query.py:5242-5247`): a forced
+/// terminal request does not think unless the rc says it may.
+pub fn request_thinking_enabled(engine: &QueryEngine, slot: &ForcedToolSlot) -> bool {
+    if slot.forced_terminal_mode.is_some() && !engine.rc().terminal_tool_forced_thinking_enabled {
+        return false;
+    }
+    engine.effective_thinking_enabled()
+}
+
 // ------------------------------------------------- the plain-stop answer floor
 
 /// The prose gate's latches the reference keeps as engine attributes

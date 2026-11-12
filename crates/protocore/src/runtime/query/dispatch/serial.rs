@@ -55,7 +55,7 @@ use crate::runtime::tool_permission::ToolPermissionGate;
 use crate::runtime::tool_preconditions::record_satisfaction;
 use crate::safety::shell::DefaultShellSafetyPolicy;
 
-use super::{AREA, LOGGER};
+use super::{AREA, LOGGER, delegation};
 
 /// `TOOL_CALL_ID_METADATA_KEY` of the run-metadata merge.
 const TOOL_CALL_ID_METADATA_KEY: &str = "tool_call_id";
@@ -998,11 +998,12 @@ async fn dispatch_tool_in_step(
         forget_tool_name(engine, &tool_call.id);
         return persist_snapshot(engine, cx).await;
     }
-    if tool_is_delegation(engine, cx, tool_call)? {
-        return Err(TurnError::unbuilt(
-            AREA,
-            "a delegation call through the native dispatch (run-work budget, tree permit, child charge)",
-        ));
+    // The cumulative total-work guard, the serial twin of the deferred
+    // path's: a delegation the tree cannot afford is refused before anything
+    // is spent on it.
+    if let Some((message, reason)) = delegation::run_work_delegation_refusal(engine, cx, tool_call)?
+    {
+        return refuse_delegation(engine, cx, tool_call, &message, &reason, None, sink).await;
     }
     let config = engine.config();
     let rc = config.rc.clone();
@@ -1040,6 +1041,19 @@ async fn dispatch_tool_in_step(
         run_state: Some((*engine.run_state()).clone()),
         metadata,
     };
+
+    // The slot of this run's tree permit is given back around a join on a
+    // child it waits for (a foreground delegation), and taken again after.
+    let tree_permit = if tool_is_delegation(engine, cx, tool_call)?
+        && !delegation::delegation_is_background(cx, tool_call)?
+    {
+        delegation::resolve_subagent_tree_permit(engine)?
+    } else {
+        None
+    };
+    if let Some(permit) = &tree_permit {
+        permit.release_while_waiting();
+    }
 
     // The durable intent.
     let found = engine.with_state_host(|s| {
@@ -1105,6 +1119,23 @@ async fn dispatch_tool_in_step(
         }
     };
     refuse_live_lifecycle(engine, cx, HookEvent::PreToolUse)?;
+    // The charge stands past every seam that can still stop the call, keyed
+    // on the call id: a parked call that comes back is charged once.
+    if let Some(grant) = delegation::charge_child_run_start(engine, cx, tool_call)?
+        && !grant.fully_granted()
+    {
+        let message = delegation::run_work_refusal_text(engine, cx, tool_call, &grant.reason)?;
+        return refuse_delegation(
+            engine,
+            cx,
+            tool_call,
+            &message,
+            &grant.reason,
+            tree_permit.as_ref(),
+            sink,
+        )
+        .await;
+    }
 
     let policy = engine.effective_tool_policy();
     let allowlist = engine.effective_subagent_tool_allowlist();
@@ -1148,6 +1179,10 @@ async fn dispatch_tool_in_step(
         finish_outcome(engine, cx, tool_call, &intent_record, &outcome).await?;
     }
 
+    if let Some(permit) = &tree_permit {
+        delegation::reacquire_permit(cx, permit).await?;
+    }
+
     if outcome.approval_required && !rc.approval_gate_web_enabled {
         tracing::warn!(
             target: LOGGER,
@@ -1160,10 +1195,16 @@ async fn dispatch_tool_in_step(
                 sink.emit(engine, cx, evt).await?;
             }
         }
+        if let Some(permit) = &tree_permit {
+            permit.release_while_waiting();
+        }
         let (events, again) = dispatch_once(true).await?;
         buffered = events;
         outcome = admit_fresh_result(engine, cx, again).await?;
         record_outcome_finished(engine, cx, tool_call, &intent_record, &outcome).await?;
+        if let Some(permit) = &tree_permit {
+            delegation::reacquire_permit(cx, permit).await?;
+        }
     }
     if outcome.approval_required {
         for evt in buffered {
@@ -1272,6 +1313,43 @@ async fn dispatch_tool_in_step(
             .retain(|i| i.operation_id != intent_record.operation_id);
     });
     forget_tool_name(engine, &tool_call.id);
+    persist_snapshot(engine, cx).await
+}
+
+/// A delegation the run-work ledger refused (`query.py:11695-11722` and
+/// `:12237-12267`): the synthetic result, in history, and the permit's slot
+/// taken back when it was given up for the join.
+async fn refuse_delegation(
+    engine: &QueryEngine,
+    cx: &CallCx,
+    tool_call: &ToolCall,
+    message: &str,
+    reason: &str,
+    tree_permit: Option<&std::sync::Arc<dyn crate::contracts::run_state::SubagentTreePermitState>>,
+    sink: &mut RoundSink<'_>,
+) -> Result<(), TurnError> {
+    let summary = delegation::resolve_run_work_ledger(engine)?.with(|l| l.spent_summary());
+    let config = engine.config();
+    tracing::warn!(
+        target: LOGGER,
+        "DIAG query.run_work_budget.delegation_refused run={} tenant={} tool={} reason={} {}",
+        config.run_id,
+        config.tenant_id,
+        tool_call.name,
+        reason,
+        summary
+    );
+    let (event, outcome) =
+        delegation::run_work_refusal_dispatch(engine, tool_call, message, reason);
+    sink.emit(engine, cx, event).await?;
+    push_history(
+        engine,
+        tool_message(result_block_from_outcome(&tool_call.id, &outcome)),
+    );
+    forget_tool_name(engine, &tool_call.id);
+    if let Some(permit) = tree_permit {
+        delegation::reacquire_permit(cx, permit).await?;
+    }
     persist_snapshot(engine, cx).await
 }
 

@@ -182,11 +182,9 @@ pub async fn drive_one_stream(
     // The forced-tool slot (`query.py:5057-5205`): a precondition, a
     // forced terminal call, a convergence hint or a read-back gate may
     // claim it, and each may only name a tool this request advertises.
-    // Not built over a surface with tools; refused while any of them could
-    // want the slot.
-    if !context.tools.is_empty() {
-        refuse_forced_tool_slot(engine, &config)?;
-    }
+    let advertised_names: Vec<String> = context.tools.iter().map(|t| t.name.clone()).collect();
+    let forced_slot =
+        super::terminal::choose_forced_tool_slot(engine, cx, &advertised_names).await?;
     // The calls this request comes back with are judged against what it
     // offered (`query.py:5209-5212`).
     let advertised: std::collections::BTreeSet<String> =
@@ -225,8 +223,13 @@ pub async fn drive_one_stream(
         model: model.clone(),
         messages,
         max_tokens: max_output_tokens,
-        thinking_enabled: Some(engine.effective_thinking_enabled()),
+        thinking_enabled: Some(super::terminal::request_thinking_enabled(
+            engine,
+            &forced_slot,
+        )),
         reasoning_effort: Some(engine.effective_reasoning_effort()),
+        forced_tool_choice: forced_slot.forced_tool_choice.clone(),
+        tool_choice_required: forced_slot.tool_choice_required,
         cache_breakpoints: Some(cache_breakpoints),
         volatile_suffix_messages: volatile_suffix,
         tools: context.tools.to_vec(),
@@ -474,40 +477,6 @@ pub async fn drive_one_stream(
         ));
     }
     Ok(AttemptEnd::Finished)
-}
-
-/// Whatever could claim the forced-tool slot of a request (`query.py:
-/// 5057-5205`): a run-level tool precondition, a forced terminal call, the
-/// convergence driver's hint, a pending read-back. Refused loudly rather
-/// than a request sent without the choice the reference would force.
-fn refuse_forced_tool_slot(
-    engine: &QueryEngine,
-    config: &crate::runtime::query_engine::QueryEngineConfig,
-) -> Result<(), TurnError> {
-    let claim = if !config.tool_preconditions.is_empty() {
-        Some("a run-level tool precondition")
-    } else if crate::runtime::forced_terminal::request_mode(engine).is_some() {
-        Some("a forced terminal call")
-    } else if engine.slots().with_unwitnessed(
-        |state: &mut crate::runtime::longfile_convergence::LongfileState| {
-            state.peek_force_next_tool().is_some()
-        },
-    ) {
-        Some("the convergence driver's forced tool")
-    } else if engine.slots().with_unwitnessed(
-        |state: &mut crate::runtime::pending_reads::PendingReadsState| !state.paths.is_empty(),
-    ) {
-        Some("the read-back gate")
-    } else {
-        None
-    };
-    match claim {
-        Some(what) => Err(TurnError::unbuilt(
-            "stream",
-            format!("the forced-tool slot of a request with tools, claimed by {what}"),
-        )),
-        None => Ok(()),
-    }
 }
 
 /// The `tool_surface_advertised` event, the claim to record once it was

@@ -475,7 +475,7 @@ _rebuild_context_for_recovery = _Unbuilt("protocore.runtime.query._rebuild_conte
 _is_parallel_safe_tool = _Unbuilt("protocore.runtime.query._is_parallel_safe_tool")
 _is_delegation_parallel_safe = _Unbuilt("protocore.runtime.query._is_delegation_parallel_safe")
 _delegation_tool = _Unbuilt("protocore.runtime.query._delegation_tool")
-_tool_is_delegation = _Unbuilt("protocore.runtime.query._tool_is_delegation")
+from protocore._rs.runtime.query import _tool_is_delegation as _tool_is_delegation
 _delegation_child_run_count = _Unbuilt("protocore.runtime.query._delegation_child_run_count")
 _delegation_is_background = _Unbuilt("protocore.runtime.query._delegation_is_background")
 _hook_matchers_could_match_tool = _Unbuilt("protocore.runtime.query._hook_matchers_could_match_tool")
@@ -485,7 +485,7 @@ _drain_dispatch_tool_deferred = _Unbuilt("protocore.runtime.query._drain_dispatc
 _admit_fresh_result = _Unbuilt("protocore.runtime.query._admit_fresh_result")
 _synthesize_delegation_error_result = _Unbuilt("protocore.runtime.query._synthesize_delegation_error_result")
 _resolve_subagent_tree_budget = _Unbuilt("protocore.runtime.query._resolve_subagent_tree_budget")
-_resolve_run_work_ledger = _Unbuilt("protocore.runtime.query._resolve_run_work_ledger")
+from protocore._rs.runtime.query import _resolve_run_work_ledger as _resolve_run_work_ledger
 _charge_run_work_tokens = _Unbuilt("protocore.runtime.query._charge_run_work_tokens")
 _run_work_delegation_refusal = _Unbuilt("protocore.runtime.query._run_work_delegation_refusal")
 _run_work_refusal_text = _Unbuilt("protocore.runtime.query._run_work_refusal_text")
