@@ -526,7 +526,6 @@ model! {
     c::SubagentTask => "protocore.contracts.types.SubagentTask",
     c::Todo => "protocore.contracts.types.Todo",
     c::ToolDefinition => "protocore.contracts.types.ToolDefinition",
-    c::ToolResult => "protocore.contracts.types.ToolResult",
     c::WorkspaceHit => "protocore.contracts.workspace.WorkspaceHit",
     c::WorkspaceUnit => "protocore.contracts.workspace.WorkspaceUnit",
     c::WorkspaceWriteOutcome => "protocore.contracts.workspace.WorkspaceWriteOutcome",
@@ -673,6 +672,27 @@ waits! {
     c::ToolPermissionDecision => "protocore.runtime.tool_permission.ToolPermissionDecision",
     c::TurnEvent => "protocore.runtime.events.envelope.TurnEvent",
     c::LifecycleFailure => "protocore.contracts.middleware.LifecycleFailure",
+}
+
+/// A tool's result: what is not a `ToolResult` (`isinstance`) is refused
+/// with the class the dispatcher answers as a non-`ToolResult` shape.
+impl ToHost for c::ToolResult {
+    fn to_host(self, py: Python<'_>) -> PyResult<Py<PyAny>> {
+        model_to_host(py, "protocore.contracts.types.ToolResult", &self)
+    }
+}
+
+impl FromHost for c::ToolResult {
+    fn from_host(value: &Bound<'_, PyAny>) -> PyResult<Self> {
+        let py = value.py();
+        let class = facade_class(py, "protocore.contracts.types.ToolResult")?;
+        if !value.is_instance(&class)? {
+            return Err(crate::bind::dispatch::NonToolResultShape::new_err(
+                value.get_type().name()?.to_string(),
+            ));
+        }
+        model_from_host(value, "protocore.contracts.types.ToolResult")
+    }
 }
 
 /// `ToolContext(tenant_id=, run_id=, session_id=, work_scope=, evidence=,
