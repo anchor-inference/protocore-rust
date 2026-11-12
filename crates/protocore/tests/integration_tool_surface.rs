@@ -125,8 +125,10 @@ async fn the_request_carries_the_surface_the_engine_built_and_advertises_it() {
     );
 }
 
+/// The convergence driver's hint is the request's forced tool when the
+/// surface offers it (`query.py:5141-5163`), and is taken exactly once.
 #[tokio::test]
-async fn a_forced_tool_the_request_would_carry_is_refused_loudly() {
+async fn a_forced_tool_the_surface_offers_rides_on_the_request() {
     let llm = InMemoryLLMProvider::new();
     llm.queue_response("hi", StopReason::EndTurn, 1, 1);
     let engine = engine_with_tools(&llm);
@@ -138,14 +140,18 @@ async fn a_forced_tool_the_request_would_carry_is_refused_loudly() {
     let admitted = engine.admit(Some(hello())).unwrap();
     let (mut pull, task) = start(&engine, admitted);
     collect(&mut pull).await;
-    match task.await.unwrap() {
-        Err(TurnError::Unbuilt { area, what }) => {
-            assert_eq!(area, "stream");
-            assert!(what.contains("forced-tool slot"), "{what}");
-        }
-        other => panic!("not refused: {other:?}"),
-    }
-    assert!(llm.calls().is_empty());
+    task.await.unwrap().unwrap();
+    let calls = llm.calls();
+    let RecordedCall::Native(request) = &calls[0] else {
+        panic!("a native request")
+    };
+    assert_eq!(request.extra["forced_tool_choice"], json!("Write"));
+    let left = engine.slots().with_unwitnessed(
+        |state: &mut protocore::runtime::longfile_convergence::LongfileState| {
+            state.peek_force_next_tool().map(str::to_string)
+        },
+    );
+    assert_eq!(left, None);
 }
 
 /// A run that owes its terminal call and answers in prose: the reference's
