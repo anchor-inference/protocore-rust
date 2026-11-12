@@ -23,3 +23,8 @@ native_substitute = "crates/protocore/tests/stream_context_overflow.rs::a_reques
 tests = ["tests/unit/runtime/test_request_budget.py::test_local_overflow_compacts_once_without_calling_provider"]
 reason = "patches request_budget.estimate_request_prompt_tokens to force a local refusal and engine.context_manager.force_compaction to count the passes; the native turn reads neither name"
 native_substitute = "crates/protocore/tests/stream_context_overflow.rs::a_request_the_local_fit_refuses_is_compacted_once_and_never_sent"
+
+[[exceptions]]
+tests = ["tests/scenarios/test_stream_liveness.py::test_a_tool_longer_than_the_idle_budget_does_not_count_against_the_next_call"]
+reason = "runs the turn on tests/_fixtures/virtual_clock.py, whose selector moves the clock to the next timer whenever no file descriptor is ready; the native turn reads the provider stream on a worker of the binding's runtime and wakes the loop through its self-pipe, so between the request and that wake-up the selector sees nothing ready and jumps the 90 s idle timer the watchdog armed on the loop: the call times out at once and is retried (4 requests, not 2). On a real loop the same scenario sends 2 requests, waits 200 s and raises no llm_stream_idle"
+native_substitute = "crates/protocore/tests/stream_liveness.rs::a_tool_longer_than_the_idle_budget_does_not_count_against_the_next_call"

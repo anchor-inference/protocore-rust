@@ -817,10 +817,13 @@ impl QueryEngine {
         self.0.cell.stop.clear();
         // The run state stays (its tree ledger is shared); its streaks and
         // the recovery budget go (`:2680-2681`).
-        self.run_state().with(|data| {
+        let budget = self.run_state().with(|data| {
             data.clear_run_scoped_streaks();
-            data.recovery_budget = None;
+            data.recovery_budget.clone()
         });
+        if let Some(budget) = budget {
+            budget.clear();
+        }
         // Loaded tools over the cap are unloaded at a turn boundary
         // (`:2684`).
         self.context_manager().evict_discovered_tools();
@@ -1039,10 +1042,36 @@ impl QueryEngine {
 
     /// `engine.recovery_budget` (`:2583`): minted from the rc's bounds on
     /// first use, on the run state.
+    /// The values are read off where the budget lives
+    /// ([`RunScopedData::recovery_budget_slot`]), after the run state's lock
+    /// is let go.
     pub fn ensure_recovery_budget(&self) -> crate::contracts::recovery::RecoveryBudget {
         let bounds = self.recovery_bounds();
-        self.run_state()
-            .with(|data| data.ensure_recovery_budget(&bounds).clone())
+        let slot = self.recovery_budget_slot();
+        slot.ensure(&bounds);
+        slot.values()
+            .unwrap_or_else(|| crate::contracts::recovery::mint_recovery_budget(&bounds))
+    }
+
+    /// Where the run's recovery budget lives.
+    pub fn recovery_budget_slot(
+        &self,
+    ) -> Arc<dyn crate::contracts::run_state::RecoveryBudgetState> {
+        self.run_state().with(|data| data.recovery_budget_slot())
+    }
+
+    /// `engine.recovery_budget.permits()`.
+    pub fn recovery_budget_permits(&self) -> bool {
+        let bounds = self.recovery_bounds();
+        self.recovery_budget_slot()
+            .permits(&bounds, Some(self.clock().time()))
+    }
+
+    /// `engine.recovery_budget.draw(kind)`.
+    pub fn draw_recovery_budget(&self, kind: crate::contracts::recovery::RecoveryKind) -> bool {
+        let bounds = self.recovery_bounds();
+        self.recovery_budget_slot()
+            .draw(&bounds, kind.as_str(), Some(self.clock().time()))
     }
 
     /// The recovery bounds the rc states.
@@ -1059,12 +1088,8 @@ impl QueryEngine {
 
     /// `engine.recovery_budget.settle()`.
     pub fn settle_recovery_budget(&self) {
-        self.ensure_recovery_budget();
-        self.run_state().with(|data| {
-            if let Some(budget) = data.recovery_budget.as_mut() {
-                budget.settle();
-            }
-        });
+        let bounds = self.recovery_bounds();
+        self.recovery_budget_slot().settle(&bounds);
     }
 
     /// `set_token_estimate_calibration(factor, *, model_name)` (`:4451`):
