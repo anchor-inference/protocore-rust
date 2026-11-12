@@ -156,13 +156,13 @@ _record_tool_call_soft_cap_warning = _Unbuilt("protocore.runtime.tool_dispatch._
 _append_soft_cap_warning_to_content = _Unbuilt("protocore.runtime.tool_dispatch._append_soft_cap_warning_to_content")
 _merge_soft_cap_warning_metadata = _Unbuilt("protocore.runtime.tool_dispatch._merge_soft_cap_warning_metadata")
 _annotate_tool_result_event = _Unbuilt("protocore.runtime.tool_dispatch._annotate_tool_result_event")
-_DEFAULT_CONSECUTIVE_ERROR_CAP = _Unbuilt("protocore.runtime.tool_dispatch._DEFAULT_CONSECUTIVE_ERROR_CAP")
-TOOL_CALL_SOFT_CAP_METADATA_KEY = _Unbuilt("protocore.runtime.tool_dispatch.TOOL_CALL_SOFT_CAP_METADATA_KEY")
-TOOL_CALL_SOFT_CAP_WARNINGS_METADATA_KEY = _Unbuilt("protocore.runtime.tool_dispatch.TOOL_CALL_SOFT_CAP_WARNINGS_METADATA_KEY")
-_TRANSPORT_DOWN_CANONICAL_SUFFIX = _Unbuilt("protocore.runtime.tool_dispatch._TRANSPORT_DOWN_CANONICAL_SUFFIX")
-_DEFAULT_TRANSPORT_DOWN_THRESHOLD = _Unbuilt("protocore.runtime.tool_dispatch._DEFAULT_TRANSPORT_DOWN_THRESHOLD")
-_STRING_TYPE_CANONICAL_MARKER = _Unbuilt("protocore.runtime.tool_dispatch._STRING_TYPE_CANONICAL_MARKER")
-_DEFAULT_STRING_TYPE_TERMINAL_CAP = _Unbuilt("protocore.runtime.tool_dispatch._DEFAULT_STRING_TYPE_TERMINAL_CAP")
+from protocore._rs.runtime.tool_dispatch import _DEFAULT_CONSECUTIVE_ERROR_CAP as _DEFAULT_CONSECUTIVE_ERROR_CAP
+from protocore._rs.runtime.tool_dispatch import TOOL_CALL_SOFT_CAP_METADATA_KEY as TOOL_CALL_SOFT_CAP_METADATA_KEY
+from protocore._rs.runtime.tool_dispatch import TOOL_CALL_SOFT_CAP_WARNINGS_METADATA_KEY as TOOL_CALL_SOFT_CAP_WARNINGS_METADATA_KEY
+from protocore._rs.runtime.tool_dispatch import _TRANSPORT_DOWN_CANONICAL_SUFFIX as _TRANSPORT_DOWN_CANONICAL_SUFFIX
+from protocore._rs.runtime.tool_dispatch import _DEFAULT_TRANSPORT_DOWN_THRESHOLD as _DEFAULT_TRANSPORT_DOWN_THRESHOLD
+from protocore._rs.runtime.tool_dispatch import _STRING_TYPE_CANONICAL_MARKER as _STRING_TYPE_CANONICAL_MARKER
+from protocore._rs.runtime.tool_dispatch import _DEFAULT_STRING_TYPE_TERMINAL_CAP as _DEFAULT_STRING_TYPE_TERMINAL_CAP
 _UUID_RE = _Unbuilt("protocore.runtime.tool_dispatch._UUID_RE")
 _HEX_TOKEN_RE = _Unbuilt("protocore.runtime.tool_dispatch._HEX_TOKEN_RE")
 _NUMBER_RE = _Unbuilt("protocore.runtime.tool_dispatch._NUMBER_RE")
@@ -197,22 +197,22 @@ class DispatchErrorKind(StrEnum):
     consecutive_error_cap = "consecutive_error_cap"
 
 
-DispatchOutcome = _Unbuilt("protocore.runtime.tool_dispatch.DispatchOutcome")
-DISPATCH_REPLAY_ERROR_KIND_METADATA_KEY = _Unbuilt("protocore.runtime.tool_dispatch.DISPATCH_REPLAY_ERROR_KIND_METADATA_KEY")
-DISPATCH_REPLAY_ERROR_MESSAGE_METADATA_KEY = _Unbuilt("protocore.runtime.tool_dispatch.DISPATCH_REPLAY_ERROR_MESSAGE_METADATA_KEY")
-DISPATCH_POST_TOOL_OUTPUT_MODIFIED_METADATA_KEY = _Unbuilt("protocore.runtime.tool_dispatch.DISPATCH_POST_TOOL_OUTPUT_MODIFIED_METADATA_KEY")
-DISPATCH_STRUCTURED_ERROR_METADATA_KEY = _Unbuilt("protocore.runtime.tool_dispatch.DISPATCH_STRUCTURED_ERROR_METADATA_KEY")
-STRUCTURED_ERROR_FINALIZATION_RECOMMENDED_KEY = _Unbuilt("protocore.runtime.tool_dispatch.STRUCTURED_ERROR_FINALIZATION_RECOMMENDED_KEY")
-STRUCTURED_ERROR_REASON_KEY = _Unbuilt("protocore.runtime.tool_dispatch.STRUCTURED_ERROR_REASON_KEY")
-_TOOL_CANCEL_DRAIN_FALLBACK_SECONDS = _Unbuilt("protocore.runtime.tool_dispatch._TOOL_CANCEL_DRAIN_FALLBACK_SECONDS")
-_UNKNOWN_TOOL_SUGGESTIONS = _Unbuilt("protocore.runtime.tool_dispatch._UNKNOWN_TOOL_SUGGESTIONS")
+from protocore._rs.runtime.tool_dispatch import DispatchOutcome as DispatchOutcome
+from protocore._rs.runtime.tool_dispatch import DISPATCH_REPLAY_ERROR_KIND_METADATA_KEY as DISPATCH_REPLAY_ERROR_KIND_METADATA_KEY
+from protocore._rs.runtime.tool_dispatch import DISPATCH_REPLAY_ERROR_MESSAGE_METADATA_KEY as DISPATCH_REPLAY_ERROR_MESSAGE_METADATA_KEY
+from protocore._rs.runtime.tool_dispatch import DISPATCH_POST_TOOL_OUTPUT_MODIFIED_METADATA_KEY as DISPATCH_POST_TOOL_OUTPUT_MODIFIED_METADATA_KEY
+from protocore._rs.runtime.tool_dispatch import DISPATCH_STRUCTURED_ERROR_METADATA_KEY as DISPATCH_STRUCTURED_ERROR_METADATA_KEY
+from protocore._rs.runtime.tool_dispatch import STRUCTURED_ERROR_FINALIZATION_RECOMMENDED_KEY as STRUCTURED_ERROR_FINALIZATION_RECOMMENDED_KEY
+from protocore._rs.runtime.tool_dispatch import STRUCTURED_ERROR_REASON_KEY as STRUCTURED_ERROR_REASON_KEY
+from protocore._rs.runtime.tool_dispatch import _TOOL_CANCEL_DRAIN_FALLBACK_SECONDS as _TOOL_CANCEL_DRAIN_FALLBACK_SECONDS
+from protocore._rs.runtime.tool_dispatch import _UNKNOWN_TOOL_SUGGESTIONS as _UNKNOWN_TOOL_SUGGESTIONS
 _dispatch_replay_metadata = _Unbuilt("protocore.runtime.tool_dispatch._dispatch_replay_metadata")
 _nesting_exceeds = _Unbuilt("protocore.runtime.tool_dispatch._nesting_exceeds")
-ToolDispatcher = _Unbuilt("protocore.runtime.tool_dispatch.ToolDispatcher")
+from protocore._rs.runtime.tool_dispatch import ToolDispatcher as ToolDispatcher
 _ARGUMENT_ERRORS = _Unbuilt("protocore.runtime.tool_dispatch._ARGUMENT_ERRORS")
 _declared_allowlist = _Unbuilt("protocore.runtime.tool_dispatch._declared_allowlist")
 _unseen_tool_signature = _Unbuilt("protocore.runtime.tool_dispatch._unseen_tool_signature")
-consume_transport_down_injection_signal = _Unbuilt("protocore.runtime.tool_dispatch.consume_transport_down_injection_signal")
+from protocore._rs.runtime.tool_dispatch import consume_transport_down_injection_signal as consume_transport_down_injection_signal
 __all__ = [
     "DispatchErrorKind",
     "DispatchOutcome",

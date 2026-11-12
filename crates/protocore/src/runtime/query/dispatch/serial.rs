@@ -49,7 +49,8 @@ use crate::runtime::query_engine::history::this_run_messages;
 use crate::runtime::query_engine::{QueryEngine, TurnError};
 use crate::runtime::tool_deferral::{SurfaceEngine, hold_call_for_rules, tools_loaded_this_step};
 use crate::runtime::tool_dispatch::{
-    DISPATCH_STRUCTURED_ERROR_METADATA_KEY, DispatchArgs, DispatchOutcome, ToolDispatcher,
+    DISPATCH_STRUCTURED_ERROR_METADATA_KEY, DispatchArgs, DispatchOutcome, ErrorCounter,
+    ToolDispatcher,
 };
 use crate::runtime::tool_permission::ToolPermissionGate;
 use crate::runtime::tool_preconditions::record_satisfaction;
@@ -660,8 +661,13 @@ fn tool_dispatcher(engine: &QueryEngine, cx: &CallCx) -> ToolDispatcher {
     let roles = std::sync::Arc::new(config.tool_roles.clone());
     ToolDispatcher {
         registry: ports.tools.clone(),
-        gate: ToolPermissionGate::for_ports(&ports, roles.clone(), DefaultShellSafetyPolicy::new()),
+        gate: std::sync::Arc::new(ToolPermissionGate::for_ports(
+            &ports,
+            roles.clone(),
+            DefaultShellSafetyPolicy::new(),
+        )),
         hooks: Some(ports.hooks.clone()),
+        tool_error_counter: ErrorCounter::OfRunState,
         roles,
         classifier: config.resilience_classifier.clone(),
         blob_store: Some(ports.blobs.clone()),
@@ -950,11 +956,39 @@ pub async fn dispatch_tool(
     tool_call: &ToolCall,
     sink: &mut RoundSink<'_>,
 ) -> Result<(), TurnError> {
+    dispatch_tool_with(engine, cx, tool_call, sink, DispatchToolOptions::default()).await
+}
+
+/// The keyword arguments of `_dispatch_tool(engine, tool_call, *,
+/// preapproved=False, synthetic_recovery=False,
+/// synthetic_recovery_kind=SYNTHETIC_RECOVERY_GUARANTEED_TERMINAL,
+/// keep_truncated_tail=False)`.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct DispatchToolOptions {
+    /// `preapproved`: the gate treats approval as already given for this
+    /// call id.
+    pub preapproved: bool,
+    /// `synthetic_recovery_kind` when `synthetic_recovery` is set: the
+    /// call's context carries it under `SYNTHETIC_RECOVERY_METADATA_KEY`.
+    pub synthetic_recovery: Option<String>,
+    /// `keep_truncated_tail`: the longfile driver keeps the truncated-tail
+    /// flag across this call's result.
+    pub keep_truncated_tail: bool,
+}
+
+/// `_dispatch_tool(engine, tool_call, **options)`.
+pub async fn dispatch_tool_with(
+    engine: &QueryEngine,
+    cx: &CallCx,
+    tool_call: &ToolCall,
+    sink: &mut RoundSink<'_>,
+    options: DispatchToolOptions,
+) -> Result<(), TurnError> {
     // The run state is read here and written by the dispatch: the host's
     // object of it is read in first and written back after.
     let state = engine.run_state();
     state.pull_from_host(cx);
-    let result = dispatch_tool_in_step(engine, cx, tool_call, sink).await;
+    let result = dispatch_tool_in_step(engine, cx, tool_call, sink, &options).await;
     state.push_to_host(cx);
     result
 }
@@ -964,6 +998,7 @@ async fn dispatch_tool_in_step(
     cx: &CallCx,
     tool_call: &ToolCall,
     sink: &mut RoundSink<'_>,
+    options: &DispatchToolOptions,
 ) -> Result<(), TurnError> {
     sink.begin(&tool_call.id);
     if with_round(engine, |r| r.over_cap_tool_call_ids.contains(&tool_call.id)) {
@@ -1020,7 +1055,14 @@ async fn dispatch_tool_in_step(
     let dispatcher = tool_dispatcher(engine, cx);
     rehydrate_satisfied_from_history(engine);
     let tool = cx.ports().tools.get(cx, &tool_call.name)?;
-    let metadata = tool_metadata(engine, cx, tool.as_ref(), &tool_call.name)?;
+    let mut metadata = tool_metadata(engine, cx, tool.as_ref(), &tool_call.name)?;
+    // Set last, so a forged run metadata value cannot shadow it.
+    if let Some(kind) = &options.synthetic_recovery {
+        metadata.insert(
+            crate::contracts::types::SYNTHETIC_RECOVERY_METADATA_KEY.into(),
+            MetaValue::Json(Value::String(kind.clone())),
+        );
+    }
     let ctx = ToolContext {
         tenant_id: config.tenant_id.clone(),
         run_id: config.run_id.clone(),
@@ -1124,6 +1166,8 @@ async fn dispatch_tool_in_step(
             child_run: config.parent_run_id.is_some(),
             preapproved_tool_call_id: preapproved.then_some(tool_call.id.as_str()),
             on_dispatch_start: on_start,
+            constants: None,
+            argument_refusal: None,
         };
         let ctx = ctx.clone();
         let dispatcher = &dispatcher;
@@ -1135,7 +1179,7 @@ async fn dispatch_tool_in_step(
             Ok::<_, TurnError>((events, outcome))
         }
     };
-    let (mut buffered, outcome) = dispatch_once(false).await?;
+    let (mut buffered, outcome) = dispatch_once(options.preapproved).await?;
     let mut outcome = admit_fresh_result(engine, cx, outcome).await?;
     if outcome.approval_required {
         mark_intent(engine, &tool_call.id, intent::mark_pending_approval);
@@ -1228,7 +1272,13 @@ async fn dispatch_tool_in_step(
     if !outcome.is_error {
         record_chunk_write_success(engine, tool_call);
     }
-    observe_longfile(engine, tool_call, &byte_result_content, outcome.is_error);
+    observe_longfile(
+        engine,
+        tool_call,
+        &byte_result_content,
+        outcome.is_error,
+        options.keep_truncated_tail,
+    );
     crate::runtime::run_tool_preconditions::observe_tool_result(
         engine,
         &tool_call.name,
@@ -1327,7 +1377,13 @@ async fn finish_outcome(
 
 /// `_longfile.observe_tool_result(engine, tool_call, content, is_error=,
 /// keep_truncated=False)`.
-fn observe_longfile(engine: &QueryEngine, tool_call: &ToolCall, content: &str, is_error: bool) {
+fn observe_longfile(
+    engine: &QueryEngine,
+    tool_call: &ToolCall,
+    content: &str,
+    is_error: bool,
+    keep_truncated: bool,
+) {
     use crate::runtime::longfile_convergence::{LongfileCx, LongfileState, StallClock, is_enabled};
     let config = engine.config();
     if !is_enabled(&config.rc) {
@@ -1350,7 +1406,7 @@ fn observe_longfile(engine: &QueryEngine, tool_call: &ToolCall, content: &str, i
                 tool_call,
                 content,
                 is_error,
-                false,
+                keep_truncated,
             );
         });
     engine.with_state_host(|s| {

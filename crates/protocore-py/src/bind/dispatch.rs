@@ -9,13 +9,22 @@
 
 use pyo3::prelude::*;
 
+pyo3::create_exception!(
+    protocore._rs,
+    NonToolResultShape,
+    pyo3::exceptions::PyTypeError,
+    "What a tool returned in place of a ToolResult; the message is its type's name."
+);
+
 mod child;
 mod common;
+mod dispatcher;
 mod intent;
 mod outcomes;
 mod permission;
 mod post_init;
 mod preconditions;
+mod query_names;
 mod run_preconditions;
 mod widen;
 
@@ -27,5 +36,11 @@ pub(crate) fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
     intent::register(m)?;
     preconditions::register(m)?;
     run_preconditions::register(m)?;
+    dispatcher::register(m)?;
+    query_names::register(m)?;
+    m.add(
+        "NonToolResultShape",
+        m.py().get_type::<NonToolResultShape>(),
+    )?;
     Ok(())
 }

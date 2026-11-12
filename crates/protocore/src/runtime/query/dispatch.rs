@@ -41,8 +41,8 @@ use crate::runtime::turn_policies::TurnPolicyRegistry;
 mod serial;
 
 pub use serial::{
-    RoundSink, RoundState, mark_pending_approval, park_pause_interrupt, result_block_from_outcome,
-    tool_result_content_with_finalization_hint,
+    DispatchToolOptions, RoundSink, RoundState, dispatch_tool_with, mark_pending_approval,
+    park_pause_interrupt, result_block_from_outcome, tool_result_content_with_finalization_hint,
 };
 
 const AREA: &str = "dispatch";
