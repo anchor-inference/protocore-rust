@@ -25,4 +25,5 @@ names = [
     "protocore.runtime.query.build_llm_request",
     "protocore.runtime.query.run_has_final_answer",
     "protocore.runtime.query._transient_retry_backoff_seconds",
+    "protocore.runtime.query._step_reasoning_after_cut",
 ]
