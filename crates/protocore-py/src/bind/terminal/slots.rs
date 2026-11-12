@@ -30,6 +30,7 @@ use indexmap::IndexMap;
 use protocore::contracts::outcome::RunCause;
 use protocore::runtime::longfile_convergence::{ForceHint, LongfileState};
 use protocore::runtime::pending_reads::PendingReadsState;
+use protocore::runtime::query::dispatch::RoundState;
 use protocore::runtime::query::terminal::SelfVerifyState;
 use protocore::runtime::query_engine::QueryEngine;
 use protocore::runtime::soft_stop::SoftStopState;
@@ -57,6 +58,10 @@ fn soft<R>(engine: &QueryEngine, f: impl FnOnce(&mut SoftStopState) -> R) -> R {
     engine.slots().with_unwitnessed(f)
 }
 
+fn round<R>(engine: &QueryEngine, f: impl FnOnce(&mut RoundState) -> R) -> R {
+    engine.slots().with_unwitnessed(f)
+}
+
 fn strings(value: &Bound<'_, PyAny>) -> PyResult<Vec<String>> {
     value.try_iter()?.map(|item| item?.extract()).collect()
 }
@@ -75,6 +80,7 @@ enum SetField {
     TruncatedPaths,
     Satisfied,
     Abandoned,
+    MidChunked,
 }
 
 impl SetField {
@@ -83,6 +89,7 @@ impl SetField {
             SetField::TruncatedPaths => longfile(engine, |s| s.truncated_paths.clone()),
             SetField::Satisfied => pending(engine, |s| s.satisfied.clone()),
             SetField::Abandoned => pending(engine, |s| s.abandoned.clone()),
+            SetField::MidChunked => round(engine, |s| s.mid_chunked_write_paths.clone()),
         }
     }
 
@@ -91,6 +98,7 @@ impl SetField {
             SetField::TruncatedPaths => longfile(engine, |s| f(&mut s.truncated_paths)),
             SetField::Satisfied => pending(engine, |s| f(&mut s.satisfied)),
             SetField::Abandoned => pending(engine, |s| f(&mut s.abandoned)),
+            SetField::MidChunked => round(engine, |s| f(&mut s.mid_chunked_write_paths)),
         }
     }
 }
@@ -548,7 +556,24 @@ fn self_verify_slots(py: Python<'_>) -> PyResult<()> {
     Ok(())
 }
 
+/// `_mid_chunked_write_paths` (`query_engine.py:1393`): the paths a chunked
+/// write already began, a live set over the round's slot.
+fn chunked_writes(py: Python<'_>) -> PyResult<()> {
+    slot!(
+        py,
+        "_mid_chunked_write_paths",
+        |e: &QueryEngine, py| live_set(e, py, SetField::MidChunked),
+        |e: &QueryEngine, v: &Bound<'_, PyAny>| {
+            let v = strings(v)?.into_iter().collect();
+            round(e, |s| s.mid_chunked_write_paths = v);
+            Ok(())
+        }
+    );
+    Ok(())
+}
+
 pub(super) fn register_all(py: Python<'_>) -> PyResult<()> {
+    chunked_writes(py)?;
     self_verify_slots(py)?;
     forced_terminal(py)?;
     soft_stop(py)?;

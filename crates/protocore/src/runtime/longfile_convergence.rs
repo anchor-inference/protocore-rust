@@ -658,6 +658,38 @@ pub fn format_map(
     template: &str,
     fields: &[(&str, FormatValue<'_>)],
 ) -> Result<String, FormatError> {
+    render(template, fields, false).map_err(|e| match e {
+        StrictFormatError::Value(e) => e,
+        StrictFormatError::Key(name) => FormatError(format!("unknown placeholder {name}")),
+    })
+}
+
+/// What `str.format(**fields)` raises.
+#[derive(Clone, Debug, PartialEq, Eq, thiserror::Error)]
+pub enum StrictFormatError {
+    /// `ValueError`.
+    #[error("{0}")]
+    Value(FormatError),
+    /// `KeyError(name)`: a placeholder `fields` does not name.
+    #[error("{0}")]
+    Key(String),
+}
+
+/// `template.format(**fields)`: an unknown name is a `KeyError`, as a plain
+/// `str.format` raises it.
+pub fn format_strict(
+    template: &str,
+    fields: &[(&str, FormatValue<'_>)],
+) -> Result<String, StrictFormatError> {
+    render(template, fields, true)
+}
+
+fn render(
+    template: &str,
+    fields: &[(&str, FormatValue<'_>)],
+    strict: bool,
+) -> Result<String, StrictFormatError> {
+    let value = StrictFormatError::Value;
     let mut out = String::new();
     let mut chars = template.chars().peekable();
     while let Some(c) = chars.next() {
@@ -671,21 +703,23 @@ pub fn format_map(
                 out.push('}');
             }
             '}' => {
-                return Err(FormatError(
+                return Err(value(FormatError(
                     "Single '}' encountered in format string".into(),
-                ));
+                )));
             }
             '{' => {
                 if chars.peek().is_none() {
-                    return Err(FormatError(
+                    return Err(value(FormatError(
                         "Single '{' encountered in format string".into(),
-                    ));
+                    )));
                 }
                 let mut field = String::new();
                 let mut depth = 1;
                 loop {
                     let Some(next) = chars.next() else {
-                        return Err(FormatError("expected '}' before end of string".into()));
+                        return Err(value(FormatError(
+                            "expected '}' before end of string".into(),
+                        )));
                     };
                     match next {
                         '{' => depth += 1,
@@ -699,7 +733,7 @@ pub fn format_map(
                     }
                     field.push(next);
                 }
-                out.push_str(&render_field(&field, fields)?);
+                out.push_str(&render_field(&field, fields, strict)?);
             }
             other => out.push(other),
         }
@@ -707,7 +741,11 @@ pub fn format_map(
     Ok(out)
 }
 
-fn render_field(field: &str, fields: &[(&str, FormatValue<'_>)]) -> Result<String, FormatError> {
+fn render_field(
+    field: &str,
+    fields: &[(&str, FormatValue<'_>)],
+    strict: bool,
+) -> Result<String, StrictFormatError> {
     let (head, spec) = match field.find(':') {
         Some(at) => (&field[..at], &field[at + 1..]),
         None => (field, ""),
@@ -720,15 +758,16 @@ fn render_field(field: &str, fields: &[(&str, FormatValue<'_>)]) -> Result<Strin
     let first_end = name_part.find(['.', '[']).unwrap_or(name_part.len());
     let first = &name_part[..first_end];
     if first.is_empty() || first.chars().all(|c| c.is_ascii_digit()) {
-        return Err(FormatError(
+        return Err(StrictFormatError::Value(FormatError(
             "Format string contains positional fields".into(),
-        ));
+        )));
     }
     if first_end != name_part.len() || spec.contains('{') {
-        return Err(unsupported(field));
+        return Err(StrictFormatError::Value(unsupported(field)));
     }
     let value = match fields.iter().find(|(name, _)| *name == first) {
         Some((_, value)) => *value,
+        None if strict => return Err(StrictFormatError::Key(py_str_repr(first))),
         None => {
             tracing::warn!(
                 target: LOGGER,
@@ -736,10 +775,11 @@ fn render_field(field: &str, fields: &[(&str, FormatValue<'_>)]) -> Result<Strin
                 py_str_repr(first),
             );
             let literal = format!("{{{first}}}");
-            return apply_conversion_and_spec(FormatValue::Str(&literal), conversion, spec, field);
+            return apply_conversion_and_spec(FormatValue::Str(&literal), conversion, spec, field)
+                .map_err(StrictFormatError::Value);
         }
     };
-    apply_conversion_and_spec(value, conversion, spec, field)
+    apply_conversion_and_spec(value, conversion, spec, field).map_err(StrictFormatError::Value)
 }
 
 fn unsupported(field: &str) -> FormatError {

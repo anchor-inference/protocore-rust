@@ -398,6 +398,408 @@ pub fn prose_after_work(
     latest_prose_pos > last_work_pos
 }
 
+// ------------------------------------------------------- the forced-tool slot
+
+/// What the forced-tool slot of one request came to (`query.py:5057-5205`).
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct ForcedToolSlot {
+    /// `forced_tool_choice`: the one tool the request names.
+    pub forced_tool_choice: Option<String>,
+    /// `tool_choice_required`: any tool call, none named.
+    pub tool_choice_required: bool,
+    /// `forced_terminal_mode`: the forced terminal mode the slot was read in
+    /// (`None` when a precondition holds the slot or nothing is forced).
+    pub forced_terminal_mode: Option<String>,
+}
+
+/// `_terminal_only_enforced(engine)` (`query.py:10404`): armed by the
+/// wind-down's withdrawal and by nothing else.
+pub fn terminal_only_enforced(engine: &QueryEngine) -> bool {
+    soft_stop::tools_withdrawn(engine)
+}
+
+/// The forced-tool slot of a request (`query.py:5057-5205`): a run-level
+/// tool precondition, then a delivered answer's owed terminal call, then
+/// the convergence driver's hint, then the read-back gate; each may only
+/// name a tool `advertised` (this request's surface) carries. The
+/// `pending_reads_released` state change of an exhausted read-back goes to
+/// the turn's stream here, where the reference yields it.
+pub async fn choose_forced_tool_slot(
+    engine: &QueryEngine,
+    cx: &CallCx,
+    advertised: &[String],
+) -> Result<ForcedToolSlot, TurnError> {
+    use crate::runtime::{longfile_convergence, pending_reads, run_tool_preconditions};
+    let offers = |name: &str| advertised.iter().any(|t| t == name);
+    let mut slot = ForcedToolSlot::default();
+    // `query.py:5086`.
+    let precondition_tool = run_tool_preconditions::outstanding_tool(engine);
+    // `query.py:5091-5093`.
+    slot.forced_terminal_mode = if precondition_tool.is_none() {
+        forced_terminal::request_mode(engine)
+    } else {
+        None
+    };
+    if let Some(mode) = slot.forced_terminal_mode.clone() {
+        // `query.py:5095-5124`.
+        let terminal_tool = resolved_terminal_tool_name(engine).unwrap_or_default();
+        let advertised_terminal = advertised
+            .iter()
+            .find(|name| is_terminal_tool_name(name, &terminal_tool));
+        if let Some(name) = advertised_terminal {
+            if mode == forced_terminal::MODE_TERMINAL {
+                slot.forced_tool_choice = Some(name.clone());
+            } else {
+                slot.tool_choice_required = true;
+            }
+        } else {
+            forced_terminal::spend_all(engine);
+            forced_terminal::set_request_mode(engine, Some(forced_terminal::MODE_TERMINAL))
+                .map_err(|e| TurnError::Internal(e.to_string()))?;
+            tracing::warn!(
+                target: LOGGER,
+                "DIAG forced_terminal.not_advertised run={} tool={}",
+                engine.config().run_id,
+                terminal_tool,
+            );
+        }
+    } else if let Some(tool) = precondition_tool {
+        // `query.py:5125-5140`: an unforceable precondition is charged as a
+        // spent attempt.
+        if offers(&tool) {
+            slot.forced_tool_choice = Some(tool);
+            run_tool_preconditions::charge_attempt(engine, None);
+        } else {
+            let error = format!(
+                "{tool} was not advertised on this turn's tool surface, so it could not be forced"
+            );
+            run_tool_preconditions::charge_attempt(engine, Some(&error));
+        }
+    } else {
+        // `query.py:5141-5163`: the convergence hint, peeked and taken only
+        // when the surface offers the tool.
+        let hint = longfile_convergence::with_state(engine, |state, _, _| {
+            state.peek_force_next_tool().map(str::to_string)
+        });
+        if let Some(tool) = hint.filter(|tool| offers(tool)) {
+            longfile_convergence::with_state(engine, |state, _, _| {
+                state.take_force_next_tool();
+            });
+            slot.forced_tool_choice = Some(tool);
+        } else {
+            // `query.py:5164-5205`: the read-back gate.
+            let released =
+                pending_reads::with_state(engine, |state, pcx| state.release_exhausted(pcx));
+            if !released.is_empty() {
+                let state = engine.state();
+                super::yield_event(
+                    engine,
+                    cx,
+                    state_change(
+                        &engine.config().run_id,
+                        state,
+                        state,
+                        "pending_reads_released",
+                    ),
+                )
+                .await?;
+            }
+            let readback =
+                pending_reads::with_state(engine, |state, pcx| state.peek_forced_tool(pcx));
+            if let Some(tool) = readback {
+                if terminal_only_enforced(engine) {
+                    pending_reads::with_state(engine, |state, pcx| {
+                        state.note_not_forced(pcx, "terminal_only_enforced")
+                    });
+                } else if !offers(&tool) {
+                    pending_reads::with_state(engine, |state, pcx| {
+                        state.note_not_forced(pcx, "tool_not_on_surface")
+                    });
+                } else {
+                    pending_reads::with_state(engine, |state, pcx| {
+                        state.charge_forced_attempt(pcx)
+                    });
+                    slot.forced_tool_choice = Some(tool);
+                }
+            }
+        }
+    }
+    Ok(slot)
+}
+
+/// `thinking_enabled=` of the request (`query.py:5242-5247`): a forced
+/// terminal request does not think unless the rc says it may.
+pub fn request_thinking_enabled(engine: &QueryEngine, slot: &ForcedToolSlot) -> bool {
+    if slot.forced_terminal_mode.is_some() && !engine.rc().terminal_tool_forced_thinking_enabled {
+        return false;
+    }
+    engine.effective_thinking_enabled()
+}
+
+// ------------------------------------------------ a truncated write's salvage
+
+/// The display path of a call whose target cannot be read
+/// (`_truncated_call_path`, `query.py:9851`).
+pub const UNKNOWN_TARGET_FILE: &str = "the target file";
+
+/// `_truncated_call_state_path(engine, tool_call)` (`query.py:9836`): the
+/// real target of a truncated mutation call, never the display placeholder.
+pub fn truncated_call_state_path(engine: &QueryEngine, tool_call: &ToolCall) -> Option<String> {
+    crate::runtime::tool_arguments::string_argument(
+        &Value::Object(tool_call.arguments.clone()),
+        crate::contracts::tool_roles::ToolArgumentSlot::Path,
+        &engine.config().tool_roles,
+    )
+    .map(str::to_string)
+}
+
+/// `_truncated_call_path(engine, tool_call)` (`query.py:9851`).
+pub fn truncated_call_path(engine: &QueryEngine, tool_call: &ToolCall) -> String {
+    truncated_call_state_path(engine, tool_call).unwrap_or_else(|| UNKNOWN_TARGET_FILE.to_string())
+}
+
+/// `_truncated_call_paths(engine, tool_calls)` (`query.py:9866`).
+pub fn truncated_call_paths(engine: &QueryEngine, tool_calls: &[ToolCall]) -> Vec<String> {
+    let mut seen: Vec<String> = Vec::new();
+    for call in tool_calls {
+        let path = truncated_call_path(engine, call);
+        if !seen.contains(&path) {
+            seen.push(path);
+        }
+    }
+    seen
+}
+
+/// `_tool_content_schema(engine, tool_name)` (`query.py:9907`): the
+/// tool's `(required, chunkable_content_mutation)`, `([], None)` for a tool
+/// that is unknown.
+fn tool_content_schema(
+    cx: &CallCx,
+    tool_name: &str,
+) -> Result<(Vec<String>, Option<bool>), PortError> {
+    if tool_name.is_empty() {
+        return Ok((Vec::new(), None));
+    }
+    let Some(tool) = cx.ports().tools.get(cx, tool_name)? else {
+        return Ok((Vec::new(), None));
+    };
+    let parameters = tool.definition(cx)?.parameters;
+    Ok((parameters.required, parameters.chunkable_content_mutation))
+}
+
+/// `_is_content_mutation_truncation(engine, tool_call)` (`query.py:9874`).
+pub fn is_content_mutation_truncation(
+    engine: &QueryEngine,
+    cx: &CallCx,
+    tool_call: &ToolCall,
+) -> Result<bool, PortError> {
+    if tool_call
+        .arguments
+        .contains_key(crate::contracts::tool_chunking::CHUNKABLE_CONTENT_FIELD)
+    {
+        return Ok(false);
+    }
+    let (required, flag) = tool_content_schema(cx, &tool_call.name)?;
+    Ok(
+        crate::contracts::tool_chunking::is_chunkable_content_mutation(
+            Some(&tool_call.name),
+            required.iter().map(String::as_str),
+            flag,
+            &engine.config().tool_roles,
+        ),
+    )
+}
+
+/// `_salvage_truncated_content(tool_call)` (`query.py:9898`).
+pub fn salvage_truncated_content(tool_call: &ToolCall) -> String {
+    match tool_call
+        .arguments
+        .get(crate::contracts::tool_chunking::CHUNKABLE_CONTENT_FIELD)
+    {
+        Some(Value::String(content)) if !content.is_empty() => content.clone(),
+        _ => String::new(),
+    }
+}
+
+/// `_lowered_header_budget(rc, prior_prompts)` (`query.py:9993`).
+pub fn lowered_header_budget(
+    rc: &crate::contracts::runtime_constants::LoopConstants,
+    prior_prompts: i64,
+) -> i64 {
+    let base = rc.write_chunk_token_budget;
+    let floor = rc
+        .truncation_chunk_recovery_min_chunk_token_budget
+        .min(base);
+    let divisor = rc.truncation_chunk_recovery_repeat_budget_divisor;
+    let mut budget = base;
+    for _ in 0..prior_prompts.max(0) {
+        if divisor > 1 {
+            budget = budget.div_euclid(divisor);
+        }
+        if budget <= floor {
+            return floor;
+        }
+    }
+    budget.max(floor)
+}
+
+fn format_error(error: crate::runtime::longfile_convergence::StrictFormatError) -> PortError {
+    use crate::runtime::longfile_convergence::StrictFormatError;
+    match error {
+        StrictFormatError::Value(e) => {
+            PortError::exception(["builtins.ValueError", "builtins.Exception"], e.0)
+        }
+        StrictFormatError::Key(name) => PortError::exception(
+            [
+                "builtins.KeyError",
+                "builtins.LookupError",
+                "builtins.Exception",
+            ],
+            name,
+        ),
+    }
+}
+
+/// `_build_truncation_chunk_recovery_text(engine, truncated_tool_calls)`
+/// (`query.py:9922`).
+pub fn build_truncation_chunk_recovery_text(
+    engine: &QueryEngine,
+    cx: &CallCx,
+    tool_calls: &[ToolCall],
+) -> Result<String, PortError> {
+    use crate::runtime::longfile_convergence::{FormatValue, format_strict};
+    use crate::runtime::query::dispatch::RoundState;
+    let rc = engine.rc();
+    let mut sections: Vec<String> = Vec::new();
+    for call in tool_calls {
+        if !is_content_mutation_truncation(engine, cx, call)? {
+            let mut context = Map::new();
+            context.insert("tool_name".into(), Value::from(call.name.clone()));
+            sections.push(engine.prompt_text(cx, "tool_call_truncation_resume", context)?);
+            continue;
+        }
+        let path = truncated_call_path(engine, call);
+        let already_chunking = engine
+            .slots()
+            .with_unwitnessed(|r: &mut RoundState| r.mid_chunked_write_paths.contains(&path));
+        let (chunk_budget, note_en, note_ru) = if already_chunking {
+            let fields = [("path", FormatValue::Str(&path))];
+            (
+                rc.write_chunk_token_budget,
+                format_strict(&rc.truncation_chunk_recovery_mid_chunked_note_en, &fields)
+                    .map_err(format_error)?,
+                format_strict(&rc.truncation_chunk_recovery_mid_chunked_note_ru, &fields)
+                    .map_err(format_error)?,
+            )
+        } else {
+            let prior = engine.slots().with_unwitnessed(|r: &mut RoundState| {
+                let prior = r
+                    .truncation_recovery_prompt_counts
+                    .get(&path)
+                    .copied()
+                    .unwrap_or(0);
+                r.truncation_recovery_prompt_counts
+                    .insert(path.clone(), prior + 1);
+                prior
+            });
+            (
+                lowered_header_budget(&rc, prior),
+                String::new(),
+                String::new(),
+            )
+        };
+        let en = format_strict(
+            &rc.truncation_chunk_recovery_message_en,
+            &[
+                ("tool_name", FormatValue::Str(&call.name)),
+                ("path", FormatValue::Str(&path)),
+                ("chunk_budget_tokens", FormatValue::Int(chunk_budget)),
+                ("mid_chunked_note_en", FormatValue::Str(&note_en)),
+            ],
+        )
+        .map_err(format_error)?;
+        let ru = format_strict(
+            &rc.truncation_chunk_recovery_message_ru,
+            &[
+                ("tool_name", FormatValue::Str(&call.name)),
+                ("path", FormatValue::Str(&path)),
+                ("chunk_budget_tokens", FormatValue::Int(chunk_budget)),
+                ("mid_chunked_note_ru", FormatValue::Str(&note_ru)),
+            ],
+        )
+        .map_err(format_error)?;
+        sections.push(format!("{en}\n\n{ru}"));
+    }
+    Ok(sections.join("\n\n"))
+}
+
+/// The `salvage=TruncationSalvage(...)` of `OutputCapRecoveryPolicy` in
+/// `_CORE_TURN_POLICIES` (`query.py:13820-13831`). Landing the salvaged
+/// partial dispatches a synthetic write (`_salvage_truncated_write_to_disk`,
+/// `query.py:10039`) through `_dispatch_tool(preapproved=True,
+/// synthetic_recovery=True, keep_truncated_tail=True)`, which the native
+/// dispatch does not take yet: refused before anything is changed.
+pub fn truncation_salvage(
+    engine: &QueryEngine,
+) -> crate::runtime::turn_policies::output_cap::TruncationSalvage {
+    use crate::runtime::longfile_convergence;
+    use crate::runtime::turn_policies::output_cap::{TruncationSalvage, land_partial};
+    let (e1, e2, e3, e4, e5, e6, e7, e8) = (
+        engine.clone(),
+        engine.clone(),
+        engine.clone(),
+        engine.clone(),
+        engine.clone(),
+        engine.clone(),
+        engine.clone(),
+        engine.clone(),
+    );
+    TruncationSalvage {
+        state_path: Arc::new(move |_, _, call| Ok(truncated_call_state_path(&e1, call))),
+        partial_content: Arc::new(salvage_truncated_content),
+        land_partial: land_partial(|_, _, _, _, _| {
+            Box::pin(async {
+                Err(PolicyStop::Port(
+                    crate::runtime::query_engine::unbuilt_port_error(
+                        "dispatch",
+                        "_salvage_truncated_write_to_disk: _dispatch_tool of a synthetic \
+                         recovery write (preapproved, keep_truncated_tail)",
+                    ),
+                ))
+            })
+        }),
+        recovery_text: Arc::new(move |cx, _, calls| {
+            build_truncation_chunk_recovery_text(&e2, cx, calls)
+        }),
+        is_content_mutation: Arc::new(move |cx, _, call| {
+            is_content_mutation_truncation(&e3, cx, call)
+        }),
+        paths: Arc::new(move |_, _, calls| Ok(truncated_call_paths(&e4, calls))),
+        // `_longfile.is_enabled` (`longfile_convergence.py:130`).
+        driver_enabled: Arc::new(move |_, _| Ok(longfile_convergence::is_enabled(&e5.rc()))),
+        // `_run_chunkable_write_names` (`query.py:724`).
+        chunkable_names: Arc::new(move |_, _| {
+            Ok(
+                crate::contracts::tool_chunking::chunkable_content_mutation_names(
+                    &e6.config().tool_roles,
+                ),
+            )
+        }),
+        note_truncated: Arc::new(move |_, _, path| {
+            longfile_convergence::with_state(&e7, |state, _, lcx| {
+                state.note_truncated_mutation(lcx.rc, path)
+            });
+            Ok(())
+        }),
+        register_turn: Arc::new(move |_, _| {
+            longfile_convergence::with_state(&e8, |_, clock, lcx| {
+                longfile_convergence::register_completed_turn(lcx.rc, clock)
+            });
+            Ok(())
+        }),
+    }
+}
+
 // ------------------------------------------------- the plain-stop answer floor
 
 /// The prose gate's latches the reference keeps as engine attributes
