@@ -126,11 +126,19 @@ impl EngineHistory {
     /// Replace the history with the messages of `items` (any iterable).
     pub(crate) fn assign(&self, items: &Bound<'_, PyAny>) -> PyResult<()> {
         let py = items.py();
+        let history = self.snapshot_of(items)?;
+        self.store(py, history)
+    }
+
+    /// The messages of `items` (any iterable) as a history, each remembered
+    /// as its Python object, without storing it (`replace_history` stores
+    /// it together with what it retires).
+    pub(crate) fn snapshot_of(&self, items: &Bound<'_, PyAny>) -> PyResult<HistorySnapshot> {
         let mut history = HistorySnapshot::new();
         for item in items.try_iter()? {
             history.push(self.message_of(&item?)?);
         }
-        self.store(py, history)
+        Ok(history)
     }
 
     /// Run `f` on a list of the history and store what it leaves.

@@ -551,11 +551,12 @@ pub(crate) struct PyInMemoryHookManager {
     pub(crate) watch: Arc<OverrideWatch>,
     /// `self.invocations`: the reference's list attribute, one object for
     /// the life of the manager, so what a host appends (a replaced `invoke`
-    /// recording its call) stays in it. The native invocations are appended
-    /// to it, in order, whenever it is read.
+    /// recording its call) stays in it. `invoke` appends to it when it runs,
+    /// under the GIL, as the reference's `invoke` does: a list taken before
+    /// a turn holds the turn's invocations after it. The engine therefore
+    /// calls this manager through its Python `invoke` (the host port), not
+    /// the native adapter behind it.
     invocations: Py<PyList>,
-    /// How many of the native invocations the list already holds.
-    mirrored: std::sync::atomic::AtomicUsize,
 }
 
 fn hooks_of(instance: &Bound<'_, PyAny>) -> PyResult<InMemoryHookManager> {
@@ -608,7 +609,6 @@ impl PyInMemoryHookManager {
             core: InMemoryHookManager::new(),
             watch: Arc::new(OverrideWatch::default()),
             invocations: PyList::empty(py).unbind(),
-            mirrored: std::sync::atomic::AtomicUsize::new(0),
         }
     }
 
@@ -618,36 +618,16 @@ impl PyInMemoryHookManager {
         Ok(())
     }
 
-    /// Every invocation: `(event, payload, tenant_id)`. The same list on
-    /// every read (`hooks.invocations.append(...)` is kept), with the
-    /// native invocations made since the last read appended first.
+    /// Every invocation: `(event, payload, tenant_id)`, the same list on
+    /// every read.
     #[getter]
-    fn invocations<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyList>> {
-        use std::sync::atomic::Ordering;
-        let list = self.invocations.bind(py).clone();
-        let native = self.core.invocations();
-        let from = self.mirrored.load(Ordering::Acquire).min(native.len());
-        for (event, payload, tenant) in native.into_iter().skip(from) {
-            list.append(PyTuple::new(
-                py,
-                [
-                    hook_event_to_py(py, event)?,
-                    json_to_py(py, &Value::Object(payload))?.into_bound(py),
-                    tenant.into_pyobject(py)?.into_any(),
-                ],
-            )?)?;
-            self.mirrored.fetch_add(1, Ordering::AcqRel);
-        }
-        Ok(list)
+    fn invocations<'py>(&self, py: Python<'py>) -> Bound<'py, PyList> {
+        self.invocations.bind(py).clone()
     }
 
-    /// `hooks.invocations = [...]`: the list from now on; the native
-    /// invocations so far count as read.
+    /// `hooks.invocations = [...]`: the list `invoke` appends to from now on.
     #[setter]
     fn set_invocations(&mut self, value: Bound<'_, PyList>) {
-        use std::sync::atomic::Ordering;
-        self.mirrored
-            .store(self.core.invocations().len(), Ordering::Release);
         self.invocations = value.unbind();
     }
 }
@@ -657,7 +637,24 @@ fn hooks_invoke(instance: &Bound<'_, PyAny>, a: &Bound<'_, PyDict>) -> PyResult<
     let event = hook_event(&arg(a, "event")?)?;
     let payload = object(&arg(a, "payload")?)?.unwrap_or_default();
     let tenant = text(a, "tenant_id")?;
+    let manager = instance.cast::<PyInMemoryHookManager>()?.clone().unbind();
     ready(instance.py(), "InMemoryHookManager.invoke", move |py| {
+        // `self.invocations.append((event, payload, tenant_id))`, then the
+        // scripted result (`adapters.py:2050-2054`).
+        let record = PyTuple::new(
+            py,
+            [
+                hook_event_to_py(py, event)?,
+                json_to_py(py, &Value::Object(payload.clone()))?.into_bound(py),
+                tenant.clone().into_pyobject(py)?.into_any(),
+            ],
+        )?;
+        manager
+            .bind(py)
+            .borrow()
+            .invocations
+            .bind(py)
+            .append(record)?;
         let result = hooks.invoke_now(event, payload, &tenant);
         wrap_model(py, HOOKS, "HookResult", &result)
     })

@@ -159,6 +159,20 @@ pub struct RunScopedData {
     /// not the host's, and a snapshot refuses rather than state the wrong
     /// one.
     pub foreign_allowance: Option<&'static str>,
+    /// The tree allowances the host's object was last seen holding (put
+    /// there by the host, or by the crate when it minted or restored one).
+    /// A field the host has since set to `None` while the handle still
+    /// holds that same allowance is the host dropping it: the handle drops
+    /// it too, and the next `ensure_*` mints a fresh one, as the
+    /// reference's would.
+    pub allowances_on_host: AllowancesOnHost,
+}
+
+/// See [`RunScopedData::allowances_on_host`].
+#[derive(Clone, Default)]
+pub struct AllowancesOnHost {
+    pub run_work_ledger: Option<Arc<dyn RunWorkLedgerState>>,
+    pub subagent_tree_budget: Option<Arc<dyn SubagentTreeBudgetState>>,
 }
 
 /// The host's object of a run state, kept in step with the handle at the

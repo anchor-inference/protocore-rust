@@ -139,51 +139,130 @@ pub const REARM_PRESERVED_ATTRS: &[&str] = &[
 ];
 
 /// The skeleton's share of `rearm()` (`:2595-2696`): every field of
-/// [`EngineState`] goes back to its constructor value — `state` included
-/// (PENDING), the turn count, the usage, the run clock — except those
-/// `_REARM_PRESERVED_ATTRS` (`:940-1090`) names. Of the fields here those are:
-/// `history`, `_persisted_history`, `_persisted_history_epoch`,
-/// `compaction_state`, `compact_checkpoint`, `last_observed_prompt_tokens`,
-/// `_prompt_anchor`, `_dispatched_history`, `_token_estimate_calibration_baseline`,
-/// `_token_estimate_calibration_model`, `_request_overhead_tokens_raw`,
-/// `_skill_catalog_block`, `open_intents`, the deferral state (`_tool_deferral` and the seven
-/// beside it), `_restored_model_change`, `_live_model_name`,
-/// `_steer_queue`, `_follow_up_queue`, `_queue_sync`,
-/// `_resumed_skill_catalog_sha256`, `_resumed_background_task_ids`,
-/// `_exact_token_counts`, `_live_thinking_enabled`, `_live_reasoning_effort`, `_last_request_manifest`, `_last_step_settings`, `_pinned_tool_result_ids` and `_trimmed_tool_result_ids` (and the estimate of the history, which is derived
-/// from the history alone). Then `compaction_state.reset_retries()`
+/// [`EngineState`] goes back to its constructor value - `state` included
+/// (PENDING), the turn count, the usage, the run clock - except those
+/// `_REARM_PRESERVED_ATTRS` (`:940-1090`) names. The state is taken apart
+/// field by field, each one kept or dropped by name: a field added to
+/// [`EngineState`] does not compile here until its lifetime is decided, as
+/// the pin's inventory test (`test_rearm_state_inventory.py`) refuses an
+/// attribute neither list classifies. Then `compaction_state.reset_retries()`
 /// (`:2688`). The caller checks `is_terminal` first, and clears the slots,
 /// the stop flag and the run state's streaks.
 pub fn rearm_state(state: &mut EngineState) {
-    let s = std::mem::take(state);
+    let EngineState {
+        // Kept: `_REARM_PRESERVED_ATTRS`.
+        history,
+        persisted_history,
+        persisted_history_epoch,
+        compaction_state,
+        compact_checkpoint,
+        last_observed_prompt_tokens,
+        prompt_anchor,
+        dispatched_history,
+        token_estimate_calibration_baseline,
+        token_estimate_calibration_model,
+        request_overhead_tokens_raw,
+        skill_catalog_block,
+        // `_tool_deferral` and the seven names beside it.
+        deferral,
+        open_intents,
+        restored_model_change,
+        live_model_name,
+        last_step_settings,
+        // `_steer_queue`, `_follow_up_queue`, `_queue_sync`.
+        live_queues,
+        resumed_skill_catalog_sha256,
+        resumed_background_task_ids,
+        exact_token_counts,
+        live_reasoning_effort,
+        live_thinking_enabled,
+        last_request_manifest,
+        pinned_tool_result_ids,
+        trimmed_tool_result_ids,
+        // Kept: the memo of the history's estimate, derived from the
+        // history alone (no attribute of the pin).
+        history_estimate,
+        // Reset: the state machine and the run's own totals.
+        state: _,
+        turn_count: _,
+        total_usage: _,
+        run_started_monotonic: _,
+        run_started_epoch: _,
+        run_settled_emitted: _,
+        tool_call_ledger: _,
+        tool_call_ledger_seq: _,
+        tool_call_ledger_truncated: _,
+        run_cause: _,
+        terminal_only_active: _,
+        // Reset: per-turn wire bookkeeping.
+        block_idx: _,
+        wire_round_seq: _,
+        last_dispatched_prompt: _,
+        exact_count_model: _,
+        pending_interrupts: _,
+        // Reset: recovery budgets and proactive compaction's memory.
+        compaction_backoff_left: _,
+        compaction_backoff_prompt_tokens: _,
+        proactive_suspension_gates_left: _,
+        proactive_suspension_prompt_tokens: _,
+        idle_compaction_probe: _,
+        compaction_attempted_for_current_turn: _,
+        reactive_compaction_attempted_for_current_turn: _,
+        proactive_compaction_attempted_for_next_message: _,
+        last_fitted_request_max_tokens: _,
+        context_overflow_retry_max_tokens: _,
+        context_overflow_corrective_retry_count: _,
+        max_output_recovery_count: _,
+        terminal_backstop_turn_active: _,
+        per_turn: _,
+        provider_chain_advances: _,
+        consecutive_empty_responses: _,
+        reasoning_length_cut_count: _,
+        stored_stream_error: _,
+        classified_reasoning_effort: _,
+        reasoning_effort_classified: _,
+        // Reset: the death-spiral flag and the answer-quality latches.
+        skip_terminal_hooks: _,
+        finalize_prose_gate_used: _,
+        pointer_answer_repair_attempts: _,
+        pointer_answer_repair_released: _,
+        run_delegated: _,
+        // Reset: the loop guard and the circuit breaker.
+        identical_tool_counts: _,
+        loop_guard_nudge_count: _,
+        circuit_broken_tools: _,
+        // Reset: large-file convergence of the current turn.
+        turns_since_last_byte_adding_mutation: _,
+        longfile_turn_added_bytes: _,
+    } = std::mem::take(state);
     let mut fresh = EngineState {
-        history: s.history,
-        persisted_history: s.persisted_history,
-        persisted_history_epoch: s.persisted_history_epoch,
-        compaction_state: s.compaction_state,
-        compact_checkpoint: s.compact_checkpoint,
-        last_observed_prompt_tokens: s.last_observed_prompt_tokens,
-        prompt_anchor: s.prompt_anchor,
-        dispatched_history: s.dispatched_history,
-        token_estimate_calibration_baseline: s.token_estimate_calibration_baseline,
-        token_estimate_calibration_model: s.token_estimate_calibration_model,
-        request_overhead_tokens_raw: s.request_overhead_tokens_raw,
-        skill_catalog_block: s.skill_catalog_block,
-        deferral: s.deferral,
-        open_intents: s.open_intents,
-        restored_model_change: s.restored_model_change,
-        live_model_name: s.live_model_name,
-        last_step_settings: s.last_step_settings,
-        history_estimate: s.history_estimate,
-        live_queues: s.live_queues,
-        resumed_skill_catalog_sha256: s.resumed_skill_catalog_sha256,
-        resumed_background_task_ids: s.resumed_background_task_ids,
-        exact_token_counts: s.exact_token_counts,
-        live_reasoning_effort: s.live_reasoning_effort,
-        live_thinking_enabled: s.live_thinking_enabled,
-        last_request_manifest: s.last_request_manifest,
-        pinned_tool_result_ids: s.pinned_tool_result_ids,
-        trimmed_tool_result_ids: s.trimmed_tool_result_ids,
+        history,
+        persisted_history,
+        persisted_history_epoch,
+        compaction_state,
+        compact_checkpoint,
+        last_observed_prompt_tokens,
+        prompt_anchor,
+        dispatched_history,
+        token_estimate_calibration_baseline,
+        token_estimate_calibration_model,
+        request_overhead_tokens_raw,
+        skill_catalog_block,
+        deferral,
+        open_intents,
+        restored_model_change,
+        live_model_name,
+        last_step_settings,
+        live_queues,
+        resumed_skill_catalog_sha256,
+        resumed_background_task_ids,
+        exact_token_counts,
+        live_reasoning_effort,
+        live_thinking_enabled,
+        last_request_manifest,
+        pinned_tool_result_ids,
+        trimmed_tool_result_ids,
+        history_estimate,
         ..EngineState::default()
     };
     fresh.compaction_state.reset_retries();
