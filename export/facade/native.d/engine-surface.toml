@@ -22,4 +22,7 @@ names = [
     "protocore.runtime.query._iter_with_idle_watchdog",
     "protocore.runtime.query._emit_llm_terminal",
     "protocore.runtime.query._calibrate_token_estimate",
+    "protocore.runtime.query.build_llm_request",
+    "protocore.runtime.query.run_has_final_answer",
+    "protocore.runtime.query._transient_retry_backoff_seconds",
 ]

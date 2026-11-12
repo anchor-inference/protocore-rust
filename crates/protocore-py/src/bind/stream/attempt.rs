@@ -33,7 +33,7 @@ use protocore::runtime::query::stream::{AttemptEnd, StreamAttemptResult, drive_o
 use protocore::runtime::query_engine::{QueryEngine, TurnError};
 
 use crate::bind::leaves::events::turn_event_to_py;
-use crate::compat::convert::{model_from_host, model_to_host};
+use crate::compat::convert::{FromHost, model_from_host, model_to_host};
 use crate::engine::core::QueryEngineCore;
 use crate::rt::drive::{Drive, DriveResult, EventToPy, IntoPy, TurnBody, TurnFailure};
 use crate::rt::host_awaitable::host_awaitable;
@@ -397,6 +397,38 @@ impl TurnBody for Attempt {
     }
 }
 
+/// A `ContextBundle` the host built (`context_manager.build_context(...)`)
+/// as the round's context: its messages, tools and system sections, the
+/// messages estimated as the turn estimates its history.
+fn bundle_context(engine: &QueryEngine, bundle: &Bound<'_, PyAny>) -> PyResult<RoundContext> {
+    use protocore::contracts::types::{Message, ToolDefinition};
+    use protocore::ports::history::HistorySnapshot;
+    let history = bundle
+        .getattr("messages")?
+        .try_iter()?
+        .map(|m| Message::from_host(&m?).map(Arc::new))
+        .collect::<PyResult<Vec<_>>>()?;
+    let tools = bundle
+        .getattr("tools")?
+        .try_iter()?
+        .map(|t| ToolDefinition::from_host(&t?))
+        .collect::<PyResult<Vec<_>>>()?;
+    let system_sections = bundle
+        .getattr("system_prompt_sections")?
+        .try_iter()?
+        .map(|s| s?.extract::<String>())
+        .collect::<PyResult<Vec<_>>>()?;
+    let snapshot: HistorySnapshot = history.iter().cloned().collect();
+    let estimate = engine.estimate_history(&snapshot);
+    Ok(RoundContext {
+        history,
+        estimate,
+        tools: Arc::from(tools),
+        system_sections,
+        evicted: Vec::new(),
+    })
+}
+
 /// The native stream `_drive_one_stream` iterates.
 #[pyfunction]
 fn _open_stream_attempt(
@@ -407,16 +439,10 @@ fn _open_stream_attempt(
 ) -> PyResult<Py<TurnStream>> {
     let py = engine.py();
     let native = native_engine(engine, "_drive_one_stream")?;
-    let context = context
-        .cast::<PyRoundContext>()
-        .map_err(|_| {
-            PyTypeError::new_err(
-                "_drive_one_stream takes the context _rebuild_context_for_recovery built",
-            )
-        })?
-        .get()
-        .context
-        .clone();
+    let context = match context.cast::<PyRoundContext>() {
+        Ok(built) => built.get().context.clone(),
+        Err(_) => bundle_context(&native, context)?,
+    };
     let result = result
         .cast::<PyStreamAttemptResult>()
         .map_err(|_| PyTypeError::new_err("_drive_one_stream takes a _StreamAttemptResult"))?

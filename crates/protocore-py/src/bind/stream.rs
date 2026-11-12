@@ -15,6 +15,7 @@ mod engine_methods;
 mod manifest;
 mod reasoning;
 mod request_budget;
+mod request_names;
 mod resilience;
 mod watchdog;
 
@@ -30,5 +31,6 @@ pub(crate) fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
     attempt::register(m)?;
     watchdog::register(m)?;
     calibration::register(m)?;
+    request_names::register(m)?;
     Ok(())
 }

@@ -424,7 +424,7 @@ _pin_keep_flag = _Unbuilt("protocore.runtime.query._pin_keep_flag")
 _TERMINAL_ANSWER_REFS_KEY = _Unbuilt("protocore.runtime.query._TERMINAL_ANSWER_REFS_KEY")
 _TERMINAL_ANSWER_REFS_LEGACY_ALIAS = _Unbuilt("protocore.runtime.query._TERMINAL_ANSWER_REFS_LEGACY_ALIAS")
 _observability_context = _Unbuilt("protocore.runtime.query._observability_context")
-build_llm_request = _Unbuilt("protocore.runtime.query.build_llm_request")
+from protocore._rs.runtime.query import build_llm_request as build_llm_request
 _with_turn_context = _Unbuilt("protocore.runtime.query._with_turn_context")
 _manifest_request = _Unbuilt("protocore.runtime.query._manifest_request")
 _tool_policy_digest = _Unbuilt("protocore.runtime.query._tool_policy_digest")
@@ -531,9 +531,9 @@ _preserve_completed_answer_on_stream_error = _Unbuilt("protocore.runtime.query._
 _complete_run_on_preserved_answer = _Unbuilt("protocore.runtime.query._complete_run_on_preserved_answer")
 _transient_retry_permitted = _Unbuilt("protocore.runtime.query._transient_retry_permitted")
 _await_transient_retry_backoff = _Unbuilt("protocore.runtime.query._await_transient_retry_backoff")
-_transient_retry_backoff_seconds = _Unbuilt("protocore.runtime.query._transient_retry_backoff_seconds")
+from protocore._rs.runtime.query import _transient_retry_backoff_seconds as _transient_retry_backoff_seconds
 _this_run_model_turns = _Unbuilt("protocore.runtime.query._this_run_model_turns")
-run_has_final_answer = _Unbuilt("protocore.runtime.query.run_has_final_answer")
+from protocore._rs.runtime.query import run_has_final_answer as run_has_final_answer
 _append_empty_completion_redrive_nudge = _Unbuilt("protocore.runtime.query._append_empty_completion_redrive_nudge")
 _emit_empty_completion_terminal = _Unbuilt("protocore.runtime.query._emit_empty_completion_terminal")
 _emit_tool_precondition_terminal = _Unbuilt("protocore.runtime.query._emit_tool_precondition_terminal")
