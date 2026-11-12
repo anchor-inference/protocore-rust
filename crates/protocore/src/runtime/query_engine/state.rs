@@ -155,6 +155,9 @@ pub struct EngineState {
     /// `_live_reasoning_effort` (`:1551`): the user's standing choice of
     /// effort (`apply_live_controls`), kept by a re-arm.
     pub live_reasoning_effort: Option<String>,
+    /// `_live_thinking_enabled` (`:1550`): the user's standing choice of
+    /// thinking (`apply_live_controls`), kept by a re-arm.
+    pub live_thinking_enabled: Option<bool>,
     /// `_classified_reasoning_effort` (`:1555`): what the run's classifier
     /// chose for this turn.
     pub classified_reasoning_effort: Option<String>,
@@ -307,6 +310,7 @@ impl Default for EngineState {
             exact_count_model: None,
             run_delegated: false,
             live_reasoning_effort: None,
+            live_thinking_enabled: None,
             classified_reasoning_effort: None,
             reasoning_effort_classified: false,
             run_settled_emitted: false,

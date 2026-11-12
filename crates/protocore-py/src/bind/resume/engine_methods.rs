@@ -202,6 +202,48 @@ impl TurnBody for Resume {
     }
 }
 
+/// What the snapshot reads off a pool or a chain, read here off the host's
+/// objects as the reference reads them (`query_engine.py:3407-3411`,
+/// `_live_background_task_ids` at `:3532`): the caller is on the loop's
+/// thread, outside any drive. `None` when the engine has neither.
+fn host_reads(
+    slf: &Bound<'_, QueryEngineCore>,
+    engine: &QueryEngine,
+) -> PyResult<Option<protocore::runtime::query_engine::snapshot::HostReads>> {
+    let ports = engine.ports();
+    if ports.background_pool.is_none() && ports.provider_chain.is_none() {
+        return Ok(None);
+    }
+    let mut reads = protocore::runtime::query_engine::snapshot::HostReads::default();
+    let pool = slf.as_any().getattr("background_pool")?;
+    if !pool.is_none() {
+        let session = slf.as_any().getattr("config")?.getattr("session_id")?;
+        let terminal = crate::bind::leaves::facade_attr(
+            slf.py(),
+            "protocore.contracts.background",
+            "BACKGROUND_TERMINAL_STATUSES",
+        )?;
+        let mut ids = Vec::new();
+        for item in pool.call_method1("list", (session,))?.try_iter()? {
+            let item = item?;
+            if !terminal.contains(item.getattr("status")?)? {
+                ids.push(item.getattr("id")?.extract::<String>()?);
+            }
+        }
+        ids.sort();
+        reads.background_task_ids = ids;
+    }
+    let chain = slf.as_any().getattr("provider_chain")?;
+    if !chain.is_none() {
+        reads.provider_chain_model_name = Some(
+            chain
+                .call_method0("current_model_name")?
+                .extract::<String>()?,
+        );
+    }
+    Ok(Some(reads))
+}
+
 #[pymethods]
 impl QueryEngineCore {
     /// `async resume_from_snapshot(snapshot)`: the snapshot is brought to the
@@ -256,7 +298,11 @@ impl QueryEngineCore {
             )?),
             None => None,
         };
-        let payload = source.snapshot(engine).map_err(turn_error)?;
+        let payload = match host_reads(slf, engine)? {
+            Some(reads) => source.snapshot_host_reads(engine, &reads),
+            None => source.snapshot(engine),
+        }
+        .map_err(turn_error)?;
         if let (Some(state), Some(handle)) = (run_state, handle.as_ref()) {
             crate::bind::contracts_core::run_state::adopt_allowances(state, handle)?;
         }

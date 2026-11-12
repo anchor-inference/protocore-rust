@@ -437,6 +437,7 @@ async fn a_text_turn_leaves_the_engine_state_the_reference_snapshot_reads() {
         .engine
         .run_state()
         .with(|d| d.recovery_budget.clone())
+        .and_then(|slot| slot.values())
         .expect("minted by the turn");
     assert_eq!(
         Value::Object(budget.to_dict()),

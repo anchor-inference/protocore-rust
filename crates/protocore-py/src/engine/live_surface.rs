@@ -80,12 +80,17 @@ impl QueryEngineCore {
         if let Some(model) = &model_name {
             if *model != engine.effective_model_name() {
                 let baseline = engine.with_state_host(|s| s.token_estimate_calibration_baseline);
-                engine.set_token_estimate_calibration(baseline, model);
+                // Through the engine's own method, so the Python config and
+                // the context manager take the factor now, not when a drive
+                // next ends.
+                let kwargs = pyo3::types::PyDict::new(slf.py());
+                kwargs.set_item("model_name", model)?;
+                slf.call_method("set_token_estimate_calibration", (baseline,), Some(&kwargs))?;
             }
             engine.with_state_host(|s| s.live_model_name = Some(model.clone()));
         }
         if let Some(thinking) = thinking_enabled {
-            slf.setattr("_live_thinking_enabled", thinking)?;
+            engine.with_state_host(|s| s.live_thinking_enabled = Some(thinking));
         }
         if let Some(effort) = reasoning_effort {
             engine.with_state_host(|s| s.live_reasoning_effort = Some(effort));
