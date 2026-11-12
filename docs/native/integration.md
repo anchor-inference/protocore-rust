@@ -110,8 +110,8 @@ coordinates than the pin's.
 | `run_ceilings` | `RunCeilingsPolicy` | yes |  |
 | `empty_model_turn` | `EmptyModelTurnPolicy` | yes |  |
 | `truncated_tool_call_recovery` | `TruncatedToolCallRecoveryPolicy` | yes |  |
-| `output_cap_recovery` | `OutputCapRecoveryPolicy` | yes | the mid-call salvage callbacks are dispatch's and refuse loudly |
-| `terminal_nudge` | `TerminalNudgePolicy` | no | loud (`NOT_BUILT`): `Unbuilt` at `turn_start` while a forcing is armed and at `finish_nudge` for a run that owes its terminal call |
+| `output_cap_recovery` | `OutputCapRecoveryPolicy` | yes | the salvage primitives are `query::terminal::truncation_salvage`; landing a salvaged partial (`_salvage_truncated_write_to_disk`) and the dispatch/park callbacks are dispatch's and refuse loudly |
+| `terminal_nudge` | `TerminalNudgePolicy` | yes | over `query::terminal::terminal_nudge_policy` (the 14 primitives of `ForcedTerminalCall`); `NOT_BUILT` is empty |
 | `answer_floor` | `AnswerFloorPolicy` | yes | latches `finalize_prose_gate_used`, `pointer_answer_repair_attempts`, `pointer_answer_repair_released` live in the engine state and the snapshot |
 | `empty_completion_guard` | `EmptyCompletionGuardPolicy` | yes |  |
 | `terminal_tool_finish` | `TerminalToolFinishPolicy` | yes | pairs the abandoned calls, seals the run `COMPLETED` |
