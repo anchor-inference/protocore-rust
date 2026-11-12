@@ -185,7 +185,17 @@ pub(crate) fn native_handle(state: &Bound<'_, PyRunScopedState>) -> PyResult<Run
     let cancel = get(CANCEL_EVENT);
     let cancel_event = (!cancel.is_none()).then(|| crate::compat::detect::cancel_event(&cancel));
     let lock = host_value(&get(TOOL_SHARED_STATE_LOCK));
-    let permit = host_value(&get(SUBAGENT_TREE_PERMIT));
+    let permit_object = get(SUBAGENT_TREE_PERMIT);
+    let permit = host_value(&permit_object);
+    // The crate drives the same permit the host's object holds; a permit
+    // that is not the native class leaves the crate without one.
+    let permit_native = permit_object
+        .cast::<crate::bind::leaves::budgets::PySubagentTreePermit>()
+        .ok()
+        .map(|found| {
+            found.get().native()
+                as Arc<dyn protocore::contracts::run_state::SubagentTreePermitState>
+        });
     let counter = host_value(&get(TOOL_ERROR_COUNTER));
     let band = host_value(&get(ADAPTIVE_SAFETY_BAND));
     let pending = get(TRANSPORT_DOWN_INJECTION_PENDING)
@@ -248,6 +258,7 @@ pub(crate) fn native_handle(state: &Bound<'_, PyRunScopedState>) -> PyResult<Run
         data.cancel_event = cancel_event;
         data.tool_shared_state_lock = lock;
         data.subagent_tree_permit = permit;
+        data.subagent_tree_permit_native = permit_native;
         data.tool_error_counter = counter;
         data.adaptive_safety_band = band;
         data.transport_down_injection_pending = pending;
@@ -400,6 +411,23 @@ fn pull_allowances(state: &Bound<'_, PyRunScopedState>, handle: &RunScopedState)
         )
     };
     let mut foreign = None;
+    // A field the host set to `None` over the allowance it was last seen
+    // holding: dropped from the handle too (`RunScopedData::allowances_on_host`).
+    handle.with(|d| {
+        let seen = std::mem::take(&mut d.allowances_on_host);
+        if ledger.is_none()
+            && let (Some(held), Some(seen)) = (&d.run_work_ledger, &seen.run_work_ledger)
+            && same_object(held, seen)
+        {
+            d.run_work_ledger = None;
+        }
+        if budget.is_none()
+            && let (Some(held), Some(seen)) = (&d.subagent_tree_budget, &seen.subagent_tree_budget)
+            && same_object(held, seen)
+        {
+            d.subagent_tree_budget = None;
+        }
+    });
     if let Ok(native) = ledger.cast::<PyRunWorkLedger>() {
         let shared = native.get().shared();
         handle.with(|d| {
@@ -488,7 +516,42 @@ pub(crate) fn adopt_allowances(
             state.borrow_mut().values[SUBAGENT_TREE_BUDGET] = object;
         }
     }
+    note_allowances_on_host(state, handle);
     Ok(())
+}
+
+/// Remember which of the handle's allowances the host's object now holds
+/// (the same native object on the field).
+fn note_allowances_on_host(state: &Bound<'_, PyRunScopedState>, handle: &RunScopedState) {
+    use crate::bind::leaves::{PyRunWorkLedger, PySubagentTreeBudget};
+    let py = state.py();
+    let (on_ledger, on_budget) = {
+        let this = state.borrow();
+        (
+            field(&this.values, py, RUN_WORK_LEDGER),
+            field(&this.values, py, SUBAGENT_TREE_BUDGET),
+        )
+    };
+    let on_ledger = on_ledger
+        .cast::<PyRunWorkLedger>()
+        .ok()
+        .map(|held| held.get().shared());
+    let on_budget = on_budget
+        .cast::<PySubagentTreeBudget>()
+        .ok()
+        .map(|held| held.get().shared());
+    handle.with(|d| {
+        d.allowances_on_host = protocore::contracts::run_state::AllowancesOnHost {
+            run_work_ledger: d
+                .run_work_ledger
+                .clone()
+                .filter(|held| on_ledger.as_ref().is_some_and(|on| same_object(held, on))),
+            subagent_tree_budget: d
+                .subagent_tree_budget
+                .clone()
+                .filter(|held| on_budget.as_ref().is_some_and(|on| same_object(held, on))),
+        };
+    });
 }
 
 /// The Python object that holds `handle`, when one is alive.
@@ -529,6 +592,7 @@ pub(crate) fn push_native_writes(
             recovery_budget: _,
             subagent_tree_budget: _,
             subagent_tree_permit: _,
+            subagent_tree_permit_native: _,
             tool_call_soft_caps: _,
             tool_call_soft_cap_state: _,
             session_grants: _,
@@ -539,6 +603,7 @@ pub(crate) fn push_native_writes(
             host_sync: _,
             // Kept in step by `pull_allowances` / `adopt_allowances`.
             foreign_allowance: _,
+            allowances_on_host: _,
             // Written by the crate's dispatcher.
             consecutive_error,
             transport_down,

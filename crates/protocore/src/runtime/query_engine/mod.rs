@@ -309,6 +309,18 @@ pub trait SnapshotSource: Send + Sync {
         self.snapshot(engine)
     }
 
+    /// [`snapshot`](Self::snapshot) outside a drive with what reads a port
+    /// (the pool's unfinished commands, the chain's rung) read by the caller
+    /// off the host's objects. By default the reads are not used.
+    fn snapshot_host_reads(
+        &self,
+        engine: &QueryEngine,
+        reads: &crate::runtime::query_engine::snapshot::HostReads,
+    ) -> Result<Value, TurnError> {
+        let _ = reads;
+        self.snapshot(engine)
+    }
+
     /// [`snapshot_with`](Self::snapshot_with), its history possibly held
     /// shared and dumped when the payload is read
     /// ([`SharedSnapshot`](crate::ports::snapshot::SharedSnapshot)). By
@@ -696,7 +708,10 @@ impl QueryEngine {
     /// caller's thread: the continuation check, the append, the turn count,
     /// the per-turn reset with the carried forcing, the run clock.
     pub fn admit(&self, initial_message: Option<Message>) -> Result<Admitted, AdmissionError> {
+        // Read before the state lock: a clock may read the host's
+        // `time.monotonic()` / `time.time()`, which takes the GIL.
         let clock = self.clock();
+        let (now_monotonic, now_epoch) = (clock.monotonic(), clock.time());
         self.with_state_host(|s| {
             let continuation = initial_message.is_none();
             match initial_message {
@@ -716,10 +731,10 @@ impl QueryEngine {
                 rearm::restore_forcing(s, carried);
             }
             if s.run_started_monotonic == 0.0 {
-                s.run_started_monotonic = clock.monotonic();
+                s.run_started_monotonic = now_monotonic;
             }
             if s.run_started_epoch == 0.0 {
-                s.run_started_epoch = clock.time();
+                s.run_started_epoch = now_epoch;
             }
             Ok(Admitted { _private: () })
         })
@@ -809,6 +824,10 @@ impl QueryEngine {
         // Loaded tools over the cap are unloaded at a turn boundary
         // (`:2684`).
         self.context_manager().evict_discovered_tools();
+        // The wind-down notice speaks to the run that was wound down; a
+        // history that reached the engine another way may still carry one
+        // (`_soft_stop.leave(self)`, `:2696`).
+        crate::runtime::soft_stop::leave(self);
         Ok(())
     }
 
@@ -1004,15 +1023,18 @@ impl QueryEngine {
     }
 
     /// `effective_thinking_enabled` (`:4331`): the reasoning-recovery
-    /// override of a length cut when set, else the config's (the live
-    /// override is not held natively yet).
+    /// override of a length cut when set, else the live control's, else the
+    /// config's.
     pub fn effective_thinking_enabled(&self) -> bool {
         if let Some(thinking) =
             crate::runtime::query::recovery::reasoning_recovery(self).thinking_enabled
         {
             return thinking;
         }
-        self.config().thinking_enabled
+        match self.with_state_host(|s| s.live_thinking_enabled) {
+            Some(thinking) => thinking,
+            None => self.config().thinking_enabled,
+        }
     }
 
     /// `engine.recovery_budget` (`:2583`): minted from the rc's bounds on

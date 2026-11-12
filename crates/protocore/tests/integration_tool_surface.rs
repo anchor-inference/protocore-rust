@@ -18,7 +18,7 @@ use protocore::ports::drive::{DriveId, NativeDrive};
 use protocore::ports::tools::{Tool, ToolRegistry as ToolRegistryPort};
 use protocore::ports::{CallCx, PortError, PortFuture, Ports, ready};
 use protocore::runtime::events::types::EventType;
-use protocore::runtime::query_engine::{EngineSeams, QueryEngine, QueryEngineConfig, TurnError};
+use protocore::runtime::query_engine::{EngineSeams, QueryEngine, QueryEngineConfig};
 use protocore::runtime::tool_deferral::{DeferralSlots, build_tool_surface};
 use protocore::runtime::tool_registry::{LexiconChoice, ToolRegistry};
 use protocore::tests_support::adapters::{
@@ -125,8 +125,10 @@ async fn the_request_carries_the_surface_the_engine_built_and_advertises_it() {
     );
 }
 
+/// The convergence driver's hint is the request's forced tool when the
+/// surface offers it (`query.py:5141-5163`), and is taken exactly once.
 #[tokio::test]
-async fn a_forced_tool_the_request_would_carry_is_refused_loudly() {
+async fn a_forced_tool_the_surface_offers_rides_on_the_request() {
     let llm = InMemoryLLMProvider::new();
     llm.queue_response("hi", StopReason::EndTurn, 1, 1);
     let engine = engine_with_tools(&llm);
@@ -138,28 +140,43 @@ async fn a_forced_tool_the_request_would_carry_is_refused_loudly() {
     let admitted = engine.admit(Some(hello())).unwrap();
     let (mut pull, task) = start(&engine, admitted);
     collect(&mut pull).await;
-    match task.await.unwrap() {
-        Err(TurnError::Unbuilt { area, what }) => {
-            assert_eq!(area, "stream");
-            assert!(what.contains("forced-tool slot"), "{what}");
-        }
-        other => panic!("not refused: {other:?}"),
-    }
-    assert!(llm.calls().is_empty());
+    task.await.unwrap().unwrap();
+    let calls = llm.calls();
+    let RecordedCall::Native(request) = &calls[0] else {
+        panic!("a native request")
+    };
+    assert_eq!(request.extra["forced_tool_choice"], json!("Write"));
+    let left = engine.slots().with_unwitnessed(
+        |state: &mut protocore::runtime::longfile_convergence::LongfileState| {
+            state.peek_force_next_tool().map(str::to_string)
+        },
+    );
+    assert_eq!(left, None);
 }
 
-/// A run that owes its terminal call and answers in prose: the reference's
-/// `TerminalNudgePolicy` nudges it or forces the call; the skeleton has no
-/// such policy and says so instead of ending the run on the prose.
+/// A run that owes its terminal call (`TerminalNudgePolicy`,
+/// `query.py:13791`): told once in words before it has an answer, then the
+/// call is forced on the answer it wrote, and the run completes on that
+/// answer when the bound is spent.
 #[tokio::test]
-async fn a_run_that_owes_its_terminal_call_is_refused_at_the_finish() {
+async fn a_run_that_owes_its_terminal_call_is_told_then_forced() {
     let llm = InMemoryLLMProvider::new();
     llm.queue_response("144", StopReason::EndTurn, 1, 1);
+    llm.queue_response(
+        "The answer is one hundred and forty-four, as computed above.",
+        StopReason::EndTurn,
+        1,
+        1,
+    );
+    llm.queue_response("narration", StopReason::EndTurn, 1, 1);
     let engine = engine_with_tools(&llm);
     let mut config = (*engine.config()).clone();
     config.expected_terminal_tool = Some("Write".into());
     let mut update = Map::new();
     update.insert("terminal_tool_nudge_enabled".into(), json!(true));
+    update.insert("terminal_tool_forced_max_attempts".into(), json!(1));
+    // "144" is not yet an answer the call can be forced on.
+    update.insert("finalize_prose_gate_min_chars".into(), json!(10));
     config.rc = Arc::new(
         protocore::contracts::runtime_constants::LoopConstants::default()
             .with_update(update)
@@ -168,12 +185,34 @@ async fn a_run_that_owes_its_terminal_call_is_refused_at_the_finish() {
     engine.set_config(config);
     let admitted = engine.admit(Some(hello())).unwrap();
     let (mut pull, task) = start(&engine, admitted);
-    collect(&mut pull).await;
-    match task.await.unwrap() {
-        Err(TurnError::Unbuilt { area, what }) => {
-            assert_eq!(area, "terminal");
-            assert!(what.contains("TerminalNudgePolicy"), "{what}");
-        }
-        other => panic!("ended on the prose: {other:?}"),
-    }
+    let events = collect(&mut pull).await;
+    task.await.unwrap().unwrap();
+    let reasons: Vec<&str> = events
+        .iter()
+        .filter(|e| e.kind == EventType::StateChanged)
+        .filter_map(|e| e.payload.get("reason").and_then(Value::as_str))
+        .collect();
+    assert!(reasons.contains(&"terminal_tool_nudge"), "{reasons:?}");
+    assert!(reasons.contains(&"terminal_tool_forced"), "{reasons:?}");
+    assert!(
+        reasons.contains(&"terminal_tool_forced_exhausted"),
+        "{reasons:?}"
+    );
+    assert_eq!(engine.state().as_str(), "completed");
+    let calls = llm.calls();
+    assert_eq!(calls.len(), 3);
+    let RecordedCall::Native(forced) = &calls[2] else {
+        panic!("a native request")
+    };
+    assert_eq!(forced.extra["forced_tool_choice"], json!("Write"));
+    let told = engine
+        .history()
+        .iter()
+        .filter(|m| {
+            m.metadata
+                .get(protocore::contracts::types::SYNTHETIC_RECOVERY_METADATA_KEY)
+                == Some(&json!("terminal_tool_nudge"))
+        })
+        .count();
+    assert_eq!(told, 1, "told once");
 }

@@ -398,8 +398,13 @@ impl WriteChain {
 pub type HistoryWrite =
     Arc<dyn Fn(HistoryDelta) -> BoxFuture<'static, Result<(), PortError>> + Send + Sync>;
 
-/// How a Rust host runs a task.
-pub type Spawn = Arc<dyn Fn(BoxFuture<'static, ()>) + Send + Sync>;
+/// How a Rust host runs a task. The task ends with what the reference's
+/// `asyncio.Task` ends with: `Ok` after a write that landed, was skipped or
+/// was lost to an `Exception` (handled), `Err` with the error that left
+/// `_run` (`history_persist.py:278-280`: a cancellation, or an error the
+/// reference's `except Exception` does not catch, an `UnbuiltError` among
+/// them).
+pub type Spawn = Arc<dyn Fn(BoxFuture<'static, Result<(), PortError>>) + Send + Sync>;
 
 /// The end of one write, awaited by the write behind it and by `flush`.
 type Done = Shared<Pin<Box<dyn Future<Output = ()> + Send>>>;
@@ -553,12 +558,17 @@ impl OrderedHistoryPersister {
         let job = async move {
             let body = this.clone().run(engine.clone(), delta, prior, repair);
             let outcome = futures::future::select(Box::pin(body), Box::pin(cancel.wait())).await;
-            if let futures::future::Either::Right(_) = outcome {
-                this.lost(&engine, PortError::cancelled(), false);
-            }
+            let outcome = match outcome {
+                futures::future::Either::Left((outcome, _)) => outcome,
+                futures::future::Either::Right(_) => {
+                    this.lost(&engine, PortError::cancelled(), false);
+                    Err(PortError::cancelled())
+                }
+            };
             this.tasks
                 .with(|tasks| tasks.live.retain(|task| task.id != id));
             let _ = finished_tx.send(());
+            outcome
         };
         (self.spawn)(Box::pin(job));
         done
@@ -570,26 +580,36 @@ impl OrderedHistoryPersister {
         delta: HistoryDelta,
         prior: Option<Done>,
         repair: bool,
-    ) {
+    ) -> Result<(), PortError> {
         if let Some(prior) = prior {
             // Its outcome is its own; this waits only for its turn.
             prior.await;
         }
         let delta = match self.chain.start(repair, delta, || engine.history()) {
-            WriteStart::Skip => return,
+            WriteStart::Skip => return Ok(()),
             WriteStart::Write(delta) => delta,
         };
         let rewritten = delta.rewritten;
         match (self.write)(delta).await {
-            Ok(()) => self.chain.landed(rewritten),
+            Ok(()) => {
+                self.chain.landed(rewritten);
+                Ok(())
+            }
+            Err(error @ PortError::Cancelled(_)) => {
+                // `except asyncio.CancelledError`: lost, no repair, re-raised.
+                self.lost(&engine, error.clone(), false);
+                Err(error)
+            }
             Err(error) => match error.swallow_unless_unbuilt() {
                 Ok(error) => {
                     tracing::warn!(target: LOGGER, exc = %error, "{WRITE_FAILED_MESSAGE}");
                     self.lost(&engine, error, !repair);
+                    Ok(())
                 }
-                // A cancellation, another `BaseException`, or an
-                // `UnbuiltError`: no repair, and the error stays the write's.
-                Err(error) => self.lost(&engine, error, false),
+                // What `except Exception` does not catch (an `UnbuiltError`
+                // among it) leaves `_run` as the task's error, the write
+                // neither lost nor repaired, as the reference's would.
+                Err(error) => Err(error),
             },
         }
     }

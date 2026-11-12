@@ -53,6 +53,7 @@ pub mod soft_stop_causes;
 pub mod terminal_nudge;
 pub mod terminal_tool_finish;
 pub mod truncated_tool_call;
+pub mod turn_context;
 
 use std::sync::Arc;
 

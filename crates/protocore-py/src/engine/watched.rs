@@ -2,7 +2,7 @@
 // License, v. 2.0. If a copy of the MPL was not distributed with this
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
-//! The in-memory provider, hook manager, blob store and event stream as
+//! The in-memory provider, blob store and event stream as
 //! the engine's ports, with the host's patches seen at the next call.
 //!
 //! The reference reads `engine.llm.stream_with_tools` when it makes each
@@ -18,13 +18,11 @@
 
 use std::sync::Arc;
 
-use protocore::contracts::hooks::{HookResult, HookSpec};
-use protocore::contracts::types::{BlobMetadata, Event, HookEvent};
+use protocore::contracts::types::{BlobMetadata, Event};
 use protocore::ports::PortError;
 use protocore::ports::PortFuture;
 use protocore::ports::contract::{LLMRequest, LLMResponse};
 use protocore::ports::drive::{CallCx, EventStream, PortStream};
-use protocore::ports::hooks::HookManager;
 use protocore::ports::llm::{LlmProvider, ProviderStream, RequestTokenCounter, VisionCapability};
 use protocore::ports::snapshot::SnapshotEvent;
 use protocore::ports::stores::BlobStore;
@@ -98,7 +96,7 @@ impl LlmProvider for WatchedLlm {
 /// the engine's port, watched like the provider: the reference looks
 /// `engine.hooks.invoke` (`list`, `put`, `emit`, ...) up at every call, so a
 /// method replaced on the instance after the engine took it
-/// (`engine.hooks.list = fake`) is what the next call reaches. Until
+/// (`engine.blobs.get = fake`) is what the next call reaches. Until
 /// anything is set on the instance every call stays native; after it, every
 /// call goes through the host adapter of the same object.
 pub(crate) struct Watched<P: ?Sized> {
@@ -116,35 +114,6 @@ impl<P: ?Sized> Watched<P> {
         } else {
             &self.host
         }
-    }
-}
-
-impl HookManager for Watched<dyn HookManager> {
-    fn invoke<'a>(
-        &'a self,
-        cx: &CallCx,
-        event: HookEvent,
-        payload: Map<String, Value>,
-        tenant_id: &str,
-    ) -> PortFuture<'a, HookResult> {
-        self.pick().invoke(cx, event, payload, tenant_id)
-    }
-
-    fn register<'a>(&'a self, cx: &CallCx, spec: HookSpec) -> PortFuture<'a, ()> {
-        self.pick().register(cx, spec)
-    }
-
-    fn unregister<'a>(&'a self, cx: &CallCx, hook_id: &str, tenant_id: &str) -> PortFuture<'a, ()> {
-        self.pick().unregister(cx, hook_id, tenant_id)
-    }
-
-    fn list<'a>(
-        &'a self,
-        cx: &CallCx,
-        tenant_id: &str,
-        event: Option<HookEvent>,
-    ) -> PortFuture<'a, Vec<HookSpec>> {
-        self.pick().list(cx, tenant_id, event)
     }
 }
 
