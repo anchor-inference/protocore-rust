@@ -328,7 +328,7 @@ fn refuses_answer(message: &Message) -> bool {
 
 /// `_is_non_terminal_tool_activity(block, terminal_tool, call_names)`
 /// (`query.py:8363`).
-fn is_non_terminal_tool_activity(
+pub fn is_non_terminal_tool_activity(
     block: &ContentBlock,
     terminal_tool: &str,
     call_names: &std::collections::HashMap<&str, &str>,
@@ -416,6 +416,37 @@ pub struct ForcedToolSlot {
 /// wind-down's withdrawal and by nothing else.
 pub fn terminal_only_enforced(engine: &QueryEngine) -> bool {
     soft_stop::tools_withdrawn(engine)
+}
+
+/// `_terminal_only_blocks(engine, tool_call)` (`query.py:10421`): a
+/// non-terminal call is refused while the wind-down has withdrawn the tools,
+/// the latch is on and the run has not answered through its terminal tool.
+pub fn terminal_only_blocks(engine: &QueryEngine, tool_call: &ToolCall) -> bool {
+    if !terminal_only_enforced(engine) {
+        return false;
+    }
+    if !engine.with_state_host(|s| s.terminal_only_active) {
+        return false;
+    }
+    let config = engine.config();
+    if history_has_terminal_tool_result(&engine.history(), config.expected_terminal_tool.as_deref())
+    {
+        return false;
+    }
+    match resolved_terminal_tool_name(engine) {
+        None => false,
+        Some(name) => tool_call.name != name,
+    }
+}
+
+/// `_terminal_only_error_message(engine, blocked_tool_name)` (`query.py:10457`).
+pub fn terminal_only_error_message(engine: &QueryEngine, blocked_tool_name: &str) -> String {
+    let terminal = resolved_terminal_tool_name(engine)
+        .unwrap_or_else(|| "the configured terminal tool".to_owned());
+    format!(
+        "tool '{blocked_tool_name}' execution blocked: [terminal-only mode: deadline reached — \
+         call {terminal} now with your best-evidence answer]"
+    )
 }
 
 /// The forced-tool slot of a request (`query.py:5057-5205`): a run-level
