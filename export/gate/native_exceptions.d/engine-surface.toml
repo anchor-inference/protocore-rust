@@ -13,8 +13,10 @@ area = "engine-surface"
 tests = ["tests/unit/runtime/test_rearm_state_inventory.py::test_every_constructor_attribute_is_classified"]
 reason = "walks inspect.getsource(QueryEngine.__init__) for self.X assignments; the native engine has no constructor source - its state is a Rust type whose fields the substitute classifies exhaustively at compile time, each checked against the pin's _REARM_PRESERVED_ATTRS and through a re-arm"
 native_substitute = "crates/protocore/tests/engine_surface_rearm_inventory.rs::every_state_field_is_classified_for_a_rearm"
+expect = "TODO"
 
 [[exceptions]]
 tests = ["tests/unit/runtime/test_rearm_state_inventory.py::test_every_attached_attribute_is_classified"]
 reason = "reads the package's text for engine.x = ... and the constructor's source; on the wheel what other modules attach to the engine lives in EngineSlots, which a re-arm drops as a whole"
 native_substitute = "crates/protocore/tests/engine_surface_rearm_inventory.rs::what_other_modules_attach_is_dropped_by_a_rearm"
+expect = "TODO"

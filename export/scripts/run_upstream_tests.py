@@ -239,8 +239,8 @@ def _pytest(py: Path, env: dict[str, str], root: Path, mode: str, tests: list[st
             unbuilt = "protocore._rs.UnbuiltError" in proc.stdout
             return {"mode": mode, "status": status, "collected": [], "outcomes": {}, "touched_stub": [],
                     "passed_touching_stub": [], "source_reads": {}, "parametrized_by_stand_in": [],
-                    "params": {}, "stub_reasons": {}, "stub_names": {}, "spawned_python": {}, "collect_taint": {},
-                    "problems": [], "unbuilt_hits": 0,
+                    "params": {}, "stub_reasons": {}, "stub_names": {}, "failure_text": {}, "spawned_python": {},
+                    "collect_taint": {}, "problems": [], "unbuilt_hits": 0,
                     "collection_errors": {where: {"unbuilt": unbuilt, "error": f"conftest {conftest.name} does not import"}}}
         if stacks.exists() and stacks.stat().st_size:
             raise SystemExit(f"pytest exited {status} on the {mode} without a summary: a node was stuck "
@@ -267,7 +267,7 @@ def _pytest_all(py: Path, env: dict[str, str], root: Path, mode: str, tests: lis
             for key in ("collected", "touched_stub", "passed_touching_stub", "parametrized_by_stand_in", "problems"):
                 merged[key] = merged[key] + data[key]
             for key in ("outcomes", "collection_errors", "source_reads", "params", "stub_reasons", "stub_names",
-                        "spawned_python", "collect_taint", "raw", "turns", "trace", "timed_out"):
+                        "failure_text", "spawned_python", "collect_taint", "raw", "turns", "trace", "timed_out"):
                 merged[key] = {**merged.get(key, {}), **data.get(key, {})}
         if data["collected"] or len(data["collection_errors"]) != 1 or data.get("outcomes"):
             break
@@ -534,6 +534,27 @@ def _counts(outcomes: dict[str, str]) -> Counter:
     return Counter(outcomes.values())
 
 
+def _split_counts(result: dict[str, str], failure_class: dict[str, str]) -> Counter:
+    """The outcome counts, plus ``failed_excepted`` / ``failed_open`` (and the same for ``error``)."""
+    split = Counter(result.values())
+    for nodeid, kind in failure_class.items():
+        if result.get(nodeid) in ("failed", "error"):
+            split[f"{result[nodeid]}_{kind}"] += 1
+    return split
+
+
+def _cells(c: Counter) -> str:
+    """``passed=3 failed=23(excepted=17 open=6) ...``: the outcome counts, with a ``failed`` or
+    ``error`` count split into the nodes an exception excuses and the open ones."""
+    cells = []
+    for k in UNIT_OUTCOMES:
+        cell = f"{k}={c[k]}"
+        if k in ("failed", "error") and c[k]:
+            cell += f"(excepted={c[f'{k}_excepted']} open={c[f'{k}_open']})"
+        cells.append(cell)
+    return " ".join(cells)
+
+
 def _file_of(nodeid: str) -> str:
     return nodeid.split("::", 1)[0]
 
@@ -693,35 +714,75 @@ def _blocking(nodeid: str, wheel: dict, collection_errors: dict, stubs: list[str
     return sorted(set(names), key=lambda q: (area_of_name(q), q))
 
 
-def _count_failures_touching_stand_ins(wheel: dict) -> list[str]:
-    """A node that failed or errored after touching a stand-in is ``stub``.
+#: What a failure that comes from a stand-in says: ``UnbuiltError``'s own name
+#: or the start of its message (``protocore.m.X is not built yet``).
+STAND_IN_MARKERS = ("UnbuiltError", " is not built yet")
 
-    The pass of a node that touched a stand-in is already ``stub`` (it did not
-    run on built code); a failure that came after the touch is the same
-    statement: the stand-in raised (or was reached) and the test stopped on it,
-    in the test's own assert, a timeout or a task that died. The node's reasons
-    start with what it was, so the report still says it failed. Returns the
-    nodes changed, sorted.
+
+def _judge_failures(wheel: dict, exceptions: dict) -> dict[str, list[str]]:
+    """Say why every ``failed`` or ``error`` node failed: ``stub``, ``excepted`` or ``open``.
+
+    A failure is excused for one of two reasons, and the reason is looked for
+    in what the node said (``failure_text``: the messages of the exception
+    chain and the traceback's ``E`` lines), not assumed from the node having
+    touched a stand-in:
+
+    * ``excepted``: the node has a native exception (``native_exceptions.d``)
+      and its ``expect`` text is in the failure. The node stays ``failed``;
+      the exception names the assertion it fails with and the crate or
+      binding test that holds the property instead.
+    * ``stub``: the node touched a stand-in and the failure names one
+      (``UnbuiltError`` in the chain's text, or a message that holds the
+      stand-in's ``... is not built yet``): the stand-in raised and the test
+      stopped on it, in a ``wait_for`` or a task that died, say. The node
+      becomes ``stub``, its first reason says what it was.
+
+    Any other failure is ``open``, with the reason it was not excused: a node
+    that touched a stand-in and failed on something else is a failure of the
+    wheel or of the test, not of a missing port, and a node with an exception
+    that fails with other text than the exception's ``expect`` has lost the
+    property the exception was written for. Returns the nodes of each class,
+    sorted; ``open`` reasons go to ``wheel["failure_reasons"]``.
     """
     touched = set(wheel["touched_stub"])
-    changed = sorted(n for n, o in wheel["outcomes"].items() if o in ("failed", "error") and n in touched)
+    texts = wheel.get("failure_text", {})
     reasons = wheel.setdefault("stub_reasons", {})
-    for nodeid in changed:
-        reasons[nodeid] = [f"{wheel['outcomes'][nodeid]} after touching a stand-in", *reasons.get(nodeid, [])][:8]
-        wheel["outcomes"][nodeid] = "stub"
-    return changed
+    why_open = wheel.setdefault("failure_reasons", {})
+    classes: dict[str, list[str]] = {"stub": [], "excepted": [], "open": []}
+    for nodeid, outcome in sorted(wheel["outcomes"].items()):
+        if outcome not in ("failed", "error"):
+            continue
+        text = texts.get(nodeid, "")
+        entry = exceptions.get(nodeid)
+        if entry and entry[3] in text:
+            classes["excepted"].append(nodeid)
+        elif nodeid in touched and any(marker in text for marker in STAND_IN_MARKERS):
+            reasons[nodeid] = [f"{outcome} after touching a stand-in", *reasons.get(nodeid, [])][:8]
+            wheel["outcomes"][nodeid] = "stub"
+            classes["stub"].append(nodeid)
+        else:
+            classes["open"].append(nodeid)
+            last = (text.strip().splitlines() or ["no failure text"])[0][:160]
+            if entry:
+                why_open[nodeid] = f"fails, but not with the exception's expect {entry[3]!r}: {last}"
+            elif nodeid in touched:
+                why_open[nodeid] = f"touched a stand-in, but its failure does not name one: {last}"
+            else:
+                why_open[nodeid] = f"no exception, no stand-in in the failure: {last}"
+    return classes
 
 
 def _unit_verdict(area: str, *, result: dict[str, str], extra: list[str], reference: dict, wheel: dict,
-                  facts: dict, honest_problems: list[str], must_run: list[str], touched: set[str],
-                  exceptions: dict, areas_of_module: dict[str, str], tests: list[str],
+                  facts: dict, honest_problems: list[str], must_run: list[str],
+                  failure_class: dict[str, str], exceptions: dict, areas_of_module: dict[str, str], tests: list[str],
                   native_path: dict | None = None, waits_on: list[str] | None = None,
                   binding_failing: tuple[list[str], list[str]] = ([], [])) -> int:
     """The verdict on one area's subset (``scripts/unit_gate.sh``).
 
     FAIL: the run is not honest (any of the whole gate's reasons), or a node
-    of the subset is missing, extra, failed or an error without touching a
-    stand-in, skipped where the reference ran it, or a must-run node did
+    of the subset is missing, extra, failed or an error that no native
+    exception excuses (``open``: its failure does not hold the exception's
+    ``expect``, and does not name a stand-in either), skipped where the reference ran it, or a must-run node did
     not pass (a stand-in holding it does not excuse it). DONE: no FAIL, the
     area's own modules hold no stand-in, no ``stub`` node ran into a stand-in of the area,
     every ``source_shape`` / ``spawned_python`` node is accounted for (a
@@ -749,7 +810,7 @@ def _unit_verdict(area: str, *, result: dict[str, str], extra: list[str], refere
     blocked_by: Counter = Counter()
     stub_lines: list[str] = []
     own_blocked: list[str] = []
-    for nodeid in groups["stub"] + [n for n in groups["failed"] + groups["error"] if n in touched]:
+    for nodeid in groups["stub"]:
         names = _blocking(nodeid, wheel, collection_errors, facts.get("stubs", []), area_of_name)
         by_area = sorted({area_of_name(q) for q in names})
         for a in by_area:
@@ -766,8 +827,9 @@ def _unit_verdict(area: str, *, result: dict[str, str], extra: list[str], refere
     for nodeid in extra:
         failing.append(f"extra: {nodeid}")
     for nodeid in groups["failed"] + groups["error"]:
-        if nodeid not in touched and nodeid not in exceptions:
-            failing.append(f"{result[nodeid]} without touching a stand-in: {nodeid}")
+        if failure_class.get(nodeid) != "excepted":
+            failing.append(f"{result[nodeid]} with no stand-in in its failure and no exception that matches it: "
+                           f"{nodeid}: {wheel.get('failure_reasons', {}).get(nodeid, '')}")
     for nodeid in groups["skipped"]:
         if reference["outcomes"].get(nodeid) != "skipped" or nodeid in must_run:
             failing.append(f"skipped on the wheel, the reference ran it or it must run: {nodeid}")
@@ -820,10 +882,13 @@ def _unit_verdict(area: str, *, result: dict[str, str], extra: list[str], refere
         left.append(f"none of the {len(nodes)} nodes of the subset passed, so nothing of the area is "
                     f"verified on the wheel")
 
+    mine_set = set(nodes)
     detail = {"area": area, "tests": tests, "outcomes": {k: v for k, v in groups.items() if v},
               "own_stubs": own_stubs, "own_blocked": own_blocked, "stub_lines": stub_lines,
               "blocked_by": dict(blocked_by), "failing": failing, "problems": honest_problems,
-              "source_shape_excepted": shape_excepted, "native_excepted": native_excepted}
+              "source_shape_excepted": shape_excepted, "native_excepted": native_excepted,
+              "failed_excepted": sorted(n for n, k in failure_class.items() if k == "excepted" and n in mine_set),
+              "failed_open": sorted(n for n, k in failure_class.items() if k == "open" and n in mine_set)}
     out = GATE_DIR / f"unit-{area}.json"
     out.write_text(json.dumps(detail, indent=1), encoding="utf-8")
 
@@ -833,7 +898,7 @@ def _unit_verdict(area: str, *, result: dict[str, str], extra: list[str], refere
     log(f"subset      {len(tests)} test files, {len(nodes)} reference nodes "
         f"(reference: passed={sum(1 for n in nodes if reference['outcomes'].get(n) == 'passed')} "
         f"skipped={sum(1 for n in nodes if reference['outcomes'].get(n) == 'skipped')})")
-    log("outcomes    " + " ".join(f"{k}={counts[k]}" for k in UNIT_OUTCOMES) + f" extra={len(extra)}")
+    log("outcomes    " + _cells(_split_counts(result, failure_class)) + f" extra={len(extra)}")
     log(f"own stubs   {len(own_stubs)} stand-ins in modules of {area} (SOURCE_MAP area)"
         + (": " + " ".join(own_stubs[:12]) + (" ..." if len(own_stubs) > 12 else "") if own_stubs else ""))
     log("blocked by  " + (" ".join(f"{a}={n}" for a, n in sorted(blocked_by.items())) or "-")
@@ -1012,7 +1077,7 @@ def main() -> int:
     else:
         wheel = {"collected": [], "outcomes": {}, "collection_errors": {}, "touched_stub": [],
                  "passed_touching_stub": [], "source_reads": {}, "parametrized_by_stand_in": [], "params": {},
-                 "stub_reasons": {}, "stub_names": {}, "spawned_python": {}, "collect_taint": {},
+                 "stub_reasons": {}, "stub_names": {}, "failure_text": {}, "spawned_python": {}, "collect_taint": {},
                  "problems": [], "turns": {}, "trace": {}}
     wheel_seconds = round(time.monotonic() - t0, 1)
 
@@ -1025,13 +1090,18 @@ def main() -> int:
         wheel["stub_reasons"][nodeid] = why
         wheel["passed_touching_stub"].append(nodeid)
     identity_seconds = round(time.monotonic() - t0, 1)
-    failed_touching = set(_count_failures_touching_stand_ins(wheel))
+    failure_classes = _judge_failures(wheel, subsets.exceptions)
+    failed_touching = set(failure_classes["stub"])
+    failed_excepted = set(failure_classes["excepted"])
+    failed_open = set(failure_classes["open"])
+    failure_class = {**{n: "excepted" for n in failed_excepted}, **{n: "open" for n in failed_open}}
     changed = tree_differences(root, sha)
 
     # 4. comparison ----------------------------------------------------------
     result, extra = _classify(reference, wheel)
     native_path = _native_path(reference, wheel, result)
     counts = _counts(result)
+    split_counts = _split_counts(result, failure_class)
     collection_errors = wheel["collection_errors"]
     not_unbuilt = {k: v for k, v in collection_errors.items() if not v["unbuilt"]}
     must_run = [n for n in reference["collected"] if _file_of(n) == MUST_RUN_FILE
@@ -1053,6 +1123,10 @@ def main() -> int:
         per_area[area][outcome] += 1
         if nodeid in failed_touching:
             per_area[area]["touched"] += 1
+        if nodeid in failed_excepted:
+            per_area[area][f"{outcome}_excepted"] += 1
+        if nodeid in failed_open:
+            per_area[area][f"{outcome}_open"] += 1
         if outcome == "stub" and nodeid in passed_touching:
             per_area[area]["passed_touching"] += 1
 
@@ -1101,7 +1175,10 @@ def main() -> int:
         log(f"extra: {nodeid}")
     report = {"reference": reference["outcomes"], "wheel": result, "extra": extra, "touched_stub": sorted(touched),
               "passed_touching_stub": sorted(passed_touching),
-              "failed_touching_stub": sorted(failed_touching), "source_reads": wheel["source_reads"],
+              "failed_touching_stub": sorted(failed_touching), "failed_excepted": sorted(failed_excepted),
+              "failed_open": sorted(failed_open), "failure_reasons": wheel.get("failure_reasons", {}),
+              "failure_text": {n: wheel.get("failure_text", {}).get(n, "") for n in failure_class},
+              "source_reads": wheel["source_reads"],
               "stub_reasons": wheel.get("stub_reasons", {}), "stub_names": wheel.get("stub_names", {}),
               "spawned_python": wheel.get("spawned_python", {}),
               "collect_taint": wheel.get("collect_taint", {}), "fixture_taint": wheel.get("fixture_taint", []),
@@ -1110,12 +1187,12 @@ def main() -> int:
     (GATE_DIR / "comparison.json").write_text(json.dumps(report, indent=0), encoding="utf-8")
 
     def row(name: str, c: Counter) -> str:
-        cells = " ".join(f"{k}={c[k]}" for k in UNIT_OUTCOMES)
+        cells = _cells(c)
         notes = []
         if c["passed_touching"]:
             notes.append(f"passes that used a stand-in, counted as stub: {c['passed_touching']}")
         if c["touched"]:
-            notes.append(f"failed/errors touching a stand-in, counted as stub: {c['touched']}")
+            notes.append(f"failed/errors whose failure names a stand-in, counted as stub: {c['touched']}")
         return f"  {name:<17} nodes={c['nodes']:<5} {cells}" + (f" ({'; '.join(notes)})" if notes else "")
 
     log("")
@@ -1134,7 +1211,15 @@ def main() -> int:
     _log_binding_failures(binding_failing, release.get("binding_failing", []))
     log(f"wheel run   collected={len(wheel['collected'])} collection_errors={len(collection_errors)} "
         f"(UnbuiltError: {len(collection_errors) - len(not_unbuilt)}) "
-        + " ".join(f"{k}={counts[k]}" for k in UNIT_OUTCOMES) + f"  ({wheel_seconds} s)")
+        + _cells(split_counts) + f"  ({wheel_seconds} s)")
+    n_failed = counts["failed"] + counts["error"]
+    log(f"failed      {n_failed} = excepted {len(failed_excepted)} + open {len(failed_open)}"
+        f"  (excepted: a native exception's expect is in the failure; open: it is not; "
+        f"{len(failed_touching)} more failed on a stand-in and are counted as stub)")
+    for nodeid in sorted(failed_open)[:40]:
+        log(f"open        {nodeid}: {wheel.get('failure_reasons', {}).get(nodeid, '')}")
+    if len(failed_open) > 40:
+        log(f"open        ... {len(failed_open) - 40} more in comparison.json (failure_reasons)")
     log(f"sets        reference_ids={len(reference['collected'])} accounted={len(result) - counts['missing']} "
         f"missing={counts['missing']} extra={len(extra)} : {'OK' if not counts['missing'] and not extra else 'FAIL'}")
     log(f"differential reference passed={ref_counts['passed']} of which wheel passed="
@@ -1185,8 +1270,8 @@ def main() -> int:
     log(f"elapsed     {round(time.monotonic() - started, 1)} s")
     if args.area and at_pin:
         return _unit_verdict(args.area, result=result, extra=extra, reference=reference, wheel=wheel, facts=facts,
-                             honest_problems=honest_problems, must_run=must_run, touched=touched,
-                             exceptions=subsets.exceptions, areas_of_module=areas_of_module, tests=tests,
+                             honest_problems=honest_problems, must_run=must_run,
+                             failure_class=failure_class, exceptions=subsets.exceptions, areas_of_module=areas_of_module, tests=tests,
                              native_path=native_path, waits_on=subsets.waits_on.get(args.area),
                              binding_failing=(binding_failing, release.get("binding_failing", [])))
     verdict = "PASS" if passing else ("RED (honest: " + "the wheel does not pass the reference yet" + ")"

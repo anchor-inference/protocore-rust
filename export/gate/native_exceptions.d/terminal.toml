@@ -18,3 +18,4 @@ tests = [
 ]
 reason = "test_terminal_finalize.py:410, :434, :481-503 patch time.time and time.monotonic and expect resume_from_snapshot to re-anchor the run start on them; the native resume reads the engine's own Clock (resume.rs, engine.clock()), not the time module, so the re-anchor takes the real uptime and wall time (-1.79e9 on the wheel)"
 native_substitute = "crates/protocore/tests/resume_from_snapshot.rs::a_resume_re_anchors_the_run_start_on_the_engines_clock"
+expect = "TODO"
