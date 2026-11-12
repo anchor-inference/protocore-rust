@@ -181,12 +181,12 @@ impl std::fmt::Debug for EngineSnapshot {
 
 impl SnapshotSource for EngineSnapshot {
     fn snapshot(&self, engine: &QueryEngine) -> Result<Value, TurnError> {
-        build(engine, None, History::Cached(&self.history))
+        build(engine, Reads::None, History::Cached(&self.history))
             .map(|(payload, _)| Value::Object(payload))
     }
 
     fn snapshot_with(&self, cx: &CallCx, engine: &QueryEngine) -> Result<Value, TurnError> {
-        build(engine, Some(cx), History::Cached(&self.history))
+        build(engine, Reads::Cx(cx), History::Cached(&self.history))
             .map(|(payload, _)| Value::Object(payload))
     }
 
@@ -198,7 +198,7 @@ impl SnapshotSource for EngineSnapshot {
         cx: &CallCx,
         engine: &QueryEngine,
     ) -> Result<SharedSnapshot, TurnError> {
-        let (payload, history) = build(engine, Some(cx), History::Deferred)?;
+        let (payload, history) = build(engine, Reads::Cx(cx), History::Deferred)?;
         let dump: Arc<dyn HistoryDump> = self.history.clone();
         Ok(SharedSnapshot::deferred(payload, history, dump))
     }
@@ -263,6 +263,39 @@ impl HistoryJsonCache {
     }
 }
 
+/// What the snapshot reads off the host's own objects when it is taken
+/// outside a drive (`engine.snapshot()` from Python, on the loop's thread):
+/// the pool's unfinished commands of the session and the chain's rung, read
+/// by the caller as the reference reads them (`query_engine.py:3399`,
+/// `:3407-3411`, `_live_background_task_ids` at `:3532`).
+#[derive(Debug, Clone, Default)]
+pub struct HostReads {
+    /// `_live_background_task_ids()`: sorted, unfinished only.
+    pub background_task_ids: Vec<String>,
+    /// `provider_chain.current_model_name()`, `None` without a chain.
+    pub provider_chain_model_name: Option<String>,
+}
+
+/// Where the snapshot's port reads come from.
+#[derive(Clone, Copy)]
+enum Reads<'a> {
+    /// No drive and nothing read: a pool or a chain is refused.
+    None,
+    /// The drive's witness: read through the ports.
+    Cx(&'a CallCx),
+    /// Read by the caller off the host's objects.
+    Host(&'a HostReads),
+}
+
+impl<'a> Reads<'a> {
+    fn cx(self) -> Option<&'a CallCx> {
+        match self {
+            Reads::Cx(cx) => Some(cx),
+            _ => None,
+        }
+    }
+}
+
 /// What makes the snapshot refuse, checked before anything is built;
 /// `with_cx` says whether the ports can be read.
 pub fn snapshot_gap(engine: &QueryEngine, with_cx: bool) -> Option<SnapshotGap> {
@@ -287,35 +320,49 @@ pub fn snapshot_gap(engine: &QueryEngine, with_cx: bool) -> Option<SnapshotGap> 
 /// [`snapshot`] on a drive: the background pool and the provider chain are
 /// read through `cx`.
 pub fn snapshot_with(cx: &CallCx, engine: &QueryEngine) -> Result<Map<String, Value>, TurnError> {
-    build(engine, Some(cx), History::Plain).map(|(payload, _)| payload)
+    build(engine, Reads::Cx(cx), History::Plain).map(|(payload, _)| payload)
 }
 
 /// `QueryEngine.snapshot()` (`query_engine.py:3164`): the flat payload, or
 /// the loud refusal of a field the native engine cannot answer honestly.
 pub fn snapshot(engine: &QueryEngine) -> Result<Map<String, Value>, TurnError> {
-    build(engine, None, History::Plain).map(|(payload, _)| payload)
+    build(engine, Reads::None, History::Plain).map(|(payload, _)| payload)
+}
+
+/// [`snapshot`] outside a drive with the pool and the chain read by the
+/// caller off the host's objects.
+pub fn snapshot_with_host_reads(
+    engine: &QueryEngine,
+    reads: &HostReads,
+) -> Result<Map<String, Value>, TurnError> {
+    build(engine, Reads::Host(reads), History::Plain).map(|(payload, _)| payload)
 }
 
 fn build(
     engine: &QueryEngine,
-    cx: Option<&CallCx>,
+    reads: Reads<'_>,
     mode: History<'_>,
 ) -> Result<(Map<String, Value>, HistorySnapshot), TurnError> {
+    let cx = reads.cx();
     // `self.run_state` is the host's object: what the host put on it since
     // (a ledger, a tree budget) is read in first. Without a drive the
     // caller (the host's `snapshot()`) has read it in already.
     if let Some(cx) = cx {
         engine.run_state().pull_from_host(cx);
     }
-    if let Some(gap) = snapshot_gap(engine, cx.is_some()) {
+    if let Some(gap) = snapshot_gap(engine, !matches!(reads, Reads::None)) {
         return Err(gap.into_error());
     }
-    let (background_task_ids, chain_model) = match cx {
-        Some(cx) => (
+    let (background_task_ids, chain_model) = match reads {
+        Reads::Cx(cx) => (
             live_background_task_ids(engine, cx)?,
             chain_model_name(engine, cx)?,
         ),
-        None => (Vec::new(), None),
+        Reads::Host(host) => (
+            host.background_task_ids.clone(),
+            host.provider_chain_model_name.clone(),
+        ),
+        Reads::None => (Vec::new(), None),
     };
     let config = engine.config();
     let rc = config.rc.clone();
