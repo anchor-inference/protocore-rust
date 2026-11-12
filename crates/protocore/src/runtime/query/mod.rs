@@ -1814,7 +1814,6 @@ pub mod policies {
     };
     use crate::runtime::turn_policies::repeat_guard::StreamLoopGuardPolicy;
     use crate::runtime::turn_policies::run_ceilings::{RunCeilingsArgs, RunCeilingsPolicy};
-    use crate::runtime::turn_policies::terminal_nudge::TerminalNudgePolicy;
     use crate::runtime::turn_policies::terminal_tool_finish::TerminalToolFinishPolicy;
     use crate::runtime::turn_policies::{
         EventSink, HostTurnPolicy, NativeTurnPolicy, PolicyStop, TurnPolicyRegistry, event_source,
@@ -1912,24 +1911,7 @@ pub mod policies {
 
     /// Every policy of [`PIN_CORE_SET`] that [`skeleton_core_policies`]
     /// does not build. Together they are the pin's set, name for name.
-    pub const NOT_BUILT: [NotBuilt; 1] = [NotBuilt {
-        name: TerminalNudgePolicy::NAME,
-        class: "TerminalNudgePolicy",
-        area: "terminal",
-        acts: terminal_nudge_acts,
-    }];
-
-    /// `TerminalNudgePolicy.apply` (`turn_policies/terminal_nudge.py:117`):
-    /// before the request it acts only on an armed forcing
-    /// (`forced.armed`), at the finish only when the run owes its terminal
-    /// call (`_terminal_tool_nudge_required`).
-    fn terminal_nudge_acts(engine: &QueryEngine, coordinate: TurnCoordinate) -> bool {
-        match coordinate {
-            TurnCoordinate::TurnStart => crate::runtime::forced_terminal::is_armed(engine),
-            TurnCoordinate::FinishNudge => super::terminal::terminal_tool_nudge_required(engine),
-            _ => true,
-        }
-    }
+    pub const NOT_BUILT: [NotBuilt; 0] = [];
 
     /// The pin's policy not built natively that would act at `coordinate`,
     /// absent from `policies`: refused, naming it.
@@ -2121,6 +2103,7 @@ pub mod policies {
             Arc::new(guard),
             Arc::new(answer_floor(engine)),
             Arc::new(per_iteration_compaction(engine)),
+            Arc::new(super::terminal::terminal_nudge_policy(engine)),
             Arc::new(terminal_tool_finish(engine)),
             Arc::new(stream_loop_guard(engine)),
         ];
