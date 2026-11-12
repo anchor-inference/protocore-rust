@@ -200,7 +200,7 @@ def test_a_failure_is_excused_only_by_what_it_says(tmp_path, monkeypatch, capsys
     result = dict(wheel["outcomes"])
     split = runner._split_counts(result, {n: k for k in ("excepted", "open") for n in classes[k]})
     cells = runner._cells(split)
-    assert "failed=5(excepted=1 open=4)" in cells
+    assert "failed=4(excepted=1 open=3)" in cells
     assert "error=1(excepted=0 open=1)" in cells
     assert "passed=1" in cells and "stub=2" in cells
 
@@ -326,9 +326,10 @@ def test_the_scanner_does_not_count_unseen_instance_patches_as_honoured(tmp_path
     for site in sites:
         by_target.setdefault(site.target, []).append(site)
     klass = lambda target: sorted({site.klass for site in by_target[target]})  # noqa: E731
-    assert klass("engine.context_manager.run_compaction") == ["host"]
-    assert klass("engine.context_manager.has_proactive_work") == ["host"]  # an assignment is a patch too
-    assert klass("engine.needs_compaction") == ["host"]
+    # The binding refuses a method replaced on an engine's manager with UnbuiltError: the node stops loudly.
+    assert klass("engine.context_manager.run_compaction") == ["refused"]
+    assert klass("engine.context_manager.has_proactive_work") == ["refused"]  # an assignment is a patch too
+    assert klass("engine.needs_compaction") == ["host"]  # no refusal: the seam is read by nobody
     assert klass("engine.llm") == ["port"]
     assert "engine.context_manager._compaction_llm" not in by_target  # data the binding does read back
 
@@ -337,6 +338,25 @@ def test_the_scanner_does_not_count_unseen_instance_patches_as_honoured(tmp_path
     clock = {site.klass: site.nodes for site in by_target["time.monotonic"]}
     assert clock == {"port": ["tests/test_scanned.py::test_drives_a_turn_on_a_patched_clock"],
                      "host": ["tests/test_scanned.py::test_resumes_on_a_patched_clock"]}
+
+    # The scan believes the refusal only while the binding's source holds it: with the flag, the
+    # __setattr__ or the UnbuiltError gone, or a method the native class does not have, it is open again.
+    names = scanner._native_manager_methods()
+    assert {"run_compaction", "has_proactive_work", "force_compaction"} <= names
+    source = tmp_path / "manager.rs"
+    for text in ("", "fn run_compaction() {}", "engine_held fn __setattr__ UnbuiltError"):
+        source.write_text(text, encoding="utf-8")
+        monkeypatch.setattr(scanner, "REFUSAL_SOURCE", source)
+        assert scanner._native_manager_methods() is None
+    source.write_text("engine_held UnbuiltError #[pymethods] impl X { fn __setattr__() {} fn run_compaction() {} }",
+                      encoding="utf-8")
+    refused = scanner._native_manager_methods()
+    assert "run_compaction" in refused and "has_proactive_work" not in refused
+    sites = scanner.scan(tmp_path)
+    assert {s.target: s.klass for s in sites}["engine.context_manager.run_compaction"] == "refused"
+    assert {s.target: s.klass for s in sites}["engine.context_manager.has_proactive_work"] == "host"
+    monkeypatch.setattr(scanner, "REFUSAL_SOURCE", tmp_path / "missing.rs")
+    assert {s.target: s.klass for s in scanner.scan(tmp_path)}["engine.context_manager.run_compaction"] == "host"
 
 
 #: A test file whose nodes never end: a busy loop in a coroutine, one in plain
