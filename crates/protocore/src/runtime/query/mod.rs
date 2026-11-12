@@ -623,6 +623,15 @@ pub async fn drive_turn(engine: &QueryEngine, cx: &mut CallCx) -> Result<(), Tur
     // `skill_catalog_block` with the active rule bodies after it
     // (`:2608-2618`).
     let skill_index_block = skill_index_block(catalogue, rule_bodies);
+    // `_llm_history(engine)` reads the history as it is now (`:2627`): what
+    // the compaction above rewrote, not what the gate measured.
+    let current = engine.history();
+    let (snapshot, estimate) = if current.ptr_eq(&snapshot) {
+        (snapshot, estimate)
+    } else {
+        let estimate = engine.estimate_history(&current);
+        (current, estimate)
+    };
     let mut context =
         RoundContext::built(engine, cx, snapshot, estimate, tools, &skill_index_block)?;
     // `:2637-2642`: only the first build of the turn reports what it evicted.
