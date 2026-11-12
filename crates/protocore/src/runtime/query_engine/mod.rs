@@ -1007,15 +1007,18 @@ impl QueryEngine {
     }
 
     /// `effective_thinking_enabled` (`:4331`): the reasoning-recovery
-    /// override of a length cut when set, else the config's (the live
-    /// override is not held natively yet).
+    /// override of a length cut when set, else the live control's, else the
+    /// config's.
     pub fn effective_thinking_enabled(&self) -> bool {
         if let Some(thinking) =
             crate::runtime::query::recovery::reasoning_recovery(self).thinking_enabled
         {
             return thinking;
         }
-        self.config().thinking_enabled
+        match self.with_state_host(|s| s.live_thinking_enabled) {
+            Some(thinking) => thinking,
+            None => self.config().thinking_enabled,
+        }
     }
 
     /// `engine.recovery_budget` (`:2583`): minted from the rc's bounds on
