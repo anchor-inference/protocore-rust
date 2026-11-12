@@ -182,6 +182,13 @@ impl TurnBody for Resume {
     fn run(self: Box<Self>, drive: Drive) -> BoxFuture<'static, DriveResult> {
         let this = *self;
         Box::pin(async move {
+            // The reference reads `time.time()` / `time.monotonic()` (`:3694-3699`,
+            // the deadline re-anchor) and every later reading of the run's
+            // clock (the snapshot's elapsed seconds, the deadline, the run's
+            // stamp) reads them too: from here on the engine reads the host's
+            // clock, patched or not.
+            this.engine
+                .set_clock(Box::new(crate::rt::py_clock::PyClock::new(drive.clone())));
             let scope: std::sync::Arc<dyn DriveScope> = drive.clone();
             let cx = this.engine.call_cx(scope, drive.id());
             match resume_from_snapshot(&this.engine, &cx, &this.snapshot).await {

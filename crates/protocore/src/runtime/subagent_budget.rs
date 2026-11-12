@@ -409,6 +409,96 @@ impl SubagentTreePermit {
     }
 }
 
+/// A [`SubagentTreePermit`] shared by reference: the run state's native
+/// handle and the host's object of the permit hold the same one, so whether
+/// it holds its slot is kept in one place (behind a lock of level `Cell`,
+/// never held while the budget's own lock is taken).
+pub struct SharedSubagentTreePermit {
+    budget: Arc<SubagentTreeBudget>,
+    held: Arc<LevelLock<bool>>,
+}
+
+impl SharedSubagentTreePermit {
+    pub fn new(budget: Arc<SubagentTreeBudget>, held: bool) -> Self {
+        Self {
+            budget,
+            held: Arc::new(LevelLock::new(Level::Cell, held)),
+        }
+    }
+
+    pub fn shared(budget: Arc<SubagentTreeBudget>, held: bool) -> Arc<Self> {
+        Arc::new(Self::new(budget, held))
+    }
+
+    pub fn budget(&self) -> &Arc<SubagentTreeBudget> {
+        &self.budget
+    }
+
+    pub fn held(&self) -> bool {
+        self.held.with(|held| *held)
+    }
+
+    /// Release before awaiting this run's own children.
+    pub fn release_while_waiting(&self) {
+        self.release_if_held();
+    }
+
+    /// Final release once the owning child run has completed.
+    pub fn release(&self) {
+        self.release_if_held();
+    }
+
+    /// Mark the slot a completed [`SubagentTreeBudget::acquire_slot`] took
+    /// as this permit's.
+    pub fn mark_held(&self) {
+        self.held.with(|held| *held = true);
+    }
+
+    /// Reacquire after this run's children joined; ready at once while
+    /// held. The slot is the permit's once the wait completes; a wait
+    /// dropped before that leaves the permit without one.
+    pub fn reacquire(&self) -> Pin<Box<dyn Future<Output = ()> + Send>> {
+        if self.held() {
+            return Box::pin(std::future::ready(()));
+        }
+        let wait = self.budget.acquire_slot();
+        let held = Arc::clone(&self.held);
+        Box::pin(async move {
+            wait.await;
+            held.with(|held| *held = true);
+        })
+    }
+
+    fn release_if_held(&self) {
+        let was_held = self.held.with(|held| std::mem::replace(held, false));
+        if was_held {
+            self.budget.release_slot();
+        }
+    }
+}
+
+impl std::fmt::Debug for SharedSubagentTreePermit {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("SharedSubagentTreePermit")
+            .field("held", &self.held())
+            .finish_non_exhaustive()
+    }
+}
+
+impl crate::contracts::run_state::SubagentTreePermitState for SharedSubagentTreePermit {
+    fn held(&self) -> bool {
+        SharedSubagentTreePermit::held(self)
+    }
+
+    fn release_while_waiting(&self) {
+        SharedSubagentTreePermit::release_while_waiting(self);
+    }
+
+    fn reacquire(&self) -> Pin<Box<dyn Future<Output = ()> + Send>> {
+        SharedSubagentTreePermit::reacquire(self)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -560,5 +650,47 @@ mod tests {
             .await;
         assert_eq!(budget.in_use(), 0);
         assert_eq!(budget.semaphore_value(), Some(2));
+    }
+
+    #[test]
+    fn a_shared_permit_releases_once_and_reacquires_through_the_queue() {
+        let budget = SubagentTreeBudget::shared(1, 0);
+        assert_eq!(budget.try_acquire(None), Attempt::Acquired);
+        let permit = SharedSubagentTreePermit::shared(budget.clone(), true);
+        permit.release_while_waiting();
+        permit.release_while_waiting();
+        assert!(!permit.held());
+        assert_eq!(budget.in_use(), 0);
+        // Someone else takes the slot: the reacquire waits for it.
+        assert_eq!(budget.try_acquire(None), Attempt::Acquired);
+        let (count, waker) = counting_waker();
+        let mut cx = Context::from_waker(&waker);
+        let mut wait = permit.reacquire();
+        assert!(wait.as_mut().poll(&mut cx).is_pending());
+        assert!(!permit.held());
+        budget.release_slot();
+        assert_eq!(count.0.load(Ordering::SeqCst), 1);
+        assert!(wait.as_mut().poll(&mut cx).is_ready());
+        assert!(permit.held());
+        assert_eq!(budget.in_use(), 1);
+        // Held: ready at once, no second slot.
+        assert!(permit.reacquire().as_mut().poll(&mut cx).is_ready());
+        assert_eq!(budget.in_use(), 1);
+        permit.release();
+        assert_eq!(budget.in_use(), 0);
+    }
+
+    #[test]
+    fn a_dropped_reacquire_leaves_the_permit_without_a_slot() {
+        let budget = SubagentTreeBudget::shared(1, 1);
+        let permit = SharedSubagentTreePermit::shared(budget.clone(), false);
+        let (_count, waker) = counting_waker();
+        let mut cx = Context::from_waker(&waker);
+        let mut wait = permit.reacquire();
+        assert!(wait.as_mut().poll(&mut cx).is_pending());
+        drop(wait);
+        assert!(!permit.held());
+        budget.release_slot();
+        assert_eq!(budget.semaphore_value(), Some(1));
     }
 }

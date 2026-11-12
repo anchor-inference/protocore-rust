@@ -18,6 +18,7 @@ pyo3::create_exception!(
 
 mod child;
 mod common;
+mod delegation;
 mod dispatcher;
 mod intent;
 mod outcomes;
@@ -42,5 +43,6 @@ pub(crate) fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
         "NonToolResultShape",
         m.py().get_type::<NonToolResultShape>(),
     )?;
+    delegation::register(m)?;
     Ok(())
 }

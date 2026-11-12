@@ -39,7 +39,7 @@ use protocore::runtime::query_engine::resume::resume_from_snapshot;
 use protocore::runtime::query_engine::snapshot::{EngineSnapshot, snapshot_with};
 use protocore::runtime::query_engine::{EngineSeams, QueryEngine, QueryEngineConfig, TurnError};
 use protocore::runtime::tool_registry::{LexiconChoice, ToolRegistry};
-use protocore::runtime::turn_policies::{TURN_POLICY_ORDER, TurnPolicyRegistry};
+use protocore::runtime::turn_policies::TURN_POLICY_ORDER;
 use protocore::tests_support::adapters::{
     InMemoryBlobStore, InMemoryEventStream, InMemoryHookManager, InMemoryLLMProvider,
 };
@@ -272,52 +272,14 @@ fn a_built_policy_answers_at_the_pins_coordinates() {
 }
 
 #[test]
-fn an_armed_forcing_at_the_turn_start_is_refused_without_the_nudge_policy() {
+fn the_terminal_nudge_is_built_and_nothing_is_refused() {
+    assert!(NOT_BUILT.is_empty());
     let llm = InMemoryLLMProvider::new();
     let engine = engine_with(&llm, plain_rc(), Vec::new());
     let set = skeleton_core_policies(&engine);
-    refuse_not_built(&engine, &set, TurnCoordinate::TurnStart).unwrap();
+    assert!(native_names().contains("terminal_nudge"));
     engine.with_state_host(|s| s.per_turn.terminal_call_forced = true);
-    match refuse_not_built(&engine, &set, TurnCoordinate::TurnStart) {
-        Err(TurnError::Unbuilt { area, what }) => {
-            assert_eq!(area, "terminal");
-            assert!(what.contains("TerminalNudgePolicy"), "{what}");
-        }
-        other => panic!("an armed forcing went past: {other:?}"),
-    }
-    // A host's policy under the name takes the decision over.
-    let host = TurnPolicyRegistry::new(
-        set.policies()
-            .iter()
-            .cloned()
-            .chain(std::iter::once(nudge_stand_in())),
-    )
-    .unwrap();
-    refuse_not_built(&engine, &host, TurnCoordinate::TurnStart).unwrap();
-}
-
-fn nudge_stand_in() -> Arc<dyn protocore::runtime::turn_policies::NativeTurnPolicy> {
-    use futures::future::BoxFuture;
-    use protocore::contracts::turn_policy::TurnContext;
-    use protocore::runtime::turn_policies::{EventSink, NativeTurnPolicy, PolicyResult};
-    struct Nudge;
-    impl NativeTurnPolicy for Nudge {
-        fn name(&self) -> &str {
-            "terminal_nudge"
-        }
-        fn coordinates(&self) -> &[TurnCoordinate] {
-            &[TurnCoordinate::TurnStart, TurnCoordinate::FinishNudge]
-        }
-        fn apply<'a>(
-            &'a self,
-            _: &'a CallCx,
-            _: &'a TurnContext,
-            _: &'a mut dyn EventSink,
-        ) -> BoxFuture<'a, PolicyResult> {
-            Box::pin(async { Ok(()) })
-        }
-    }
-    Arc::new(Nudge)
+    refuse_not_built(&engine, &set, TurnCoordinate::TurnStart).unwrap();
 }
 
 // ---- the terminal tool seals the run ----------------------------------------

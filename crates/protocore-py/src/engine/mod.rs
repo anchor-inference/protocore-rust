@@ -48,6 +48,7 @@ pub(crate) mod convert;
 pub(crate) mod core;
 pub(crate) mod history;
 pub(crate) mod host;
+pub(crate) mod live_surface;
 pub(crate) mod pin_surface;
 pub(crate) mod query_names;
 pub(crate) mod self_verify;
@@ -72,6 +73,7 @@ pub(crate) fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_class::<config::QueryEngineConfig>()?;
     m.add_function(wrap_pyfunction!(config::_rebuild_query_engine_config, m)?)?;
     slot_attrs::register_own(py)?;
+    live_surface::register(py)?;
     query_names::register(m)?;
     #[cfg(feature = "rt-testing")]
     {
