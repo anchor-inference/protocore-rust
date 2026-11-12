@@ -203,6 +203,10 @@ pub struct EngineState {
     /// cut down to their head, sticky for the run; seeded from the config's
     /// `trimmed_tool_result_ids`, kept by a re-arm.
     pub trimmed_tool_result_ids: std::collections::HashSet<String>,
+    /// `_verification_lifecycle` (`:1239`): the optional verification
+    /// runtime state, moved only by the host through the engine's methods
+    /// (`verification.rs`). Not kept by a re-arm.
+    pub verification_lifecycle: crate::contracts::evidence::VerificationLifecycle,
     /// `_finalize_prose_gate_used` (`:1511`): the run's single short-answer
     /// repair was spent; snapshot-persisted.
     pub finalize_prose_gate_used: bool,
@@ -320,6 +324,7 @@ impl Default for EngineState {
             terminal_backstop_turn_active: false,
             pinned_tool_result_ids: Default::default(),
             trimmed_tool_result_ids: Default::default(),
+            verification_lifecycle: Default::default(),
             finalize_prose_gate_used: false,
             pointer_answer_repair_attempts: 0,
             pointer_answer_repair_released: false,
