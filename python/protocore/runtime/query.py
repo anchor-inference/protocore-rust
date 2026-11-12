@@ -460,8 +460,8 @@ _text_delta_events = _Unbuilt("protocore.runtime.query._text_delta_events")
 _split_answer_text_blocks = _Unbuilt("protocore.runtime.query._split_answer_text_blocks")
 _tool_call_continues_run = _Unbuilt("protocore.runtime.query._tool_call_continues_run")
 _stream_one_assistant_message = _Unbuilt("protocore.runtime.query._stream_one_assistant_message")
-_StreamAttemptResult = _Unbuilt("protocore.runtime.query._StreamAttemptResult")
-_drive_one_stream = _Unbuilt("protocore.runtime.query._drive_one_stream")
+from protocore._rs.runtime.query import _StreamAttemptResult as _StreamAttemptResult
+from protocore._rs.runtime.query import _drive_one_stream as _drive_one_stream
 _calibrate_token_estimate = _Unbuilt("protocore.runtime.query._calibrate_token_estimate")
 _calibrate_from_context_rejection = _Unbuilt("protocore.runtime.query._calibrate_from_context_rejection")
 _calibrate_near_compaction_trigger = _Unbuilt("protocore.runtime.query._calibrate_near_compaction_trigger")
@@ -471,7 +471,7 @@ _handle_context_window_exceeded = _Unbuilt("protocore.runtime.query._handle_cont
 _first_delta_budget = _Unbuilt("protocore.runtime.query._first_delta_budget")
 _iter_with_idle_watchdog = _Unbuilt("protocore.runtime.query._iter_with_idle_watchdog")
 _emit_llm_terminal = _Unbuilt("protocore.runtime.query._emit_llm_terminal")
-_rebuild_context_for_recovery = _Unbuilt("protocore.runtime.query._rebuild_context_for_recovery")
+from protocore._rs.runtime.query import _rebuild_context_for_recovery as _rebuild_context_for_recovery
 _is_parallel_safe_tool = _Unbuilt("protocore.runtime.query._is_parallel_safe_tool")
 _is_delegation_parallel_safe = _Unbuilt("protocore.runtime.query._is_delegation_parallel_safe")
 _delegation_tool = _Unbuilt("protocore.runtime.query._delegation_tool")

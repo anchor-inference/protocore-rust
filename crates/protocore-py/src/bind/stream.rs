@@ -7,6 +7,7 @@
 //! Every decision is the crate's; this side converts the Python objects it
 //! is handed and registers the names the facade imports from the extension.
 
+mod attempt;
 mod delta_bridge;
 mod driven;
 mod engine_methods;
@@ -24,5 +25,6 @@ pub(crate) fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
     reasoning::register(m)?;
     manifest::register(m)?;
     engine_methods::register(m)?;
+    attempt::register(m)?;
     Ok(())
 }
