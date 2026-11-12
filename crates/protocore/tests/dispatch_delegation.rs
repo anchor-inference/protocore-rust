@@ -347,3 +347,109 @@ async fn adjacent_delegations_fan_out_and_each_is_charged() {
     assert_eq!(budget.in_use(), 0);
     assert!(engine.with_state_host(|s| s.open_intents.is_empty()));
 }
+
+/// A delegation tool whose child waits until its sibling has started too:
+/// it answers "together" when the two overlapped and "alone" otherwise.
+struct Rendezvous {
+    started: Arc<std::sync::atomic::AtomicUsize>,
+}
+
+impl Tool for Rendezvous {
+    fn name(&self, _: &CallCx) -> Result<String, PortError> {
+        Ok("Delegate".to_owned())
+    }
+    fn definition(&self, _: &CallCx) -> Result<ToolDefinition, PortError> {
+        Ok(serde_json::from_value(json!({
+            "name": "Delegate",
+            "description": "delegate work",
+            "parameters": {"type": "object", "properties": {}, "required": []},
+        }))
+        .unwrap())
+    }
+    fn as_delegation(&self, _: &CallCx) -> Result<Option<Arc<dyn DelegationTool>>, PortError> {
+        Ok(Some(Arc::new(Contract {
+            children: 1,
+            background: false,
+        })))
+    }
+    fn invoke<'a>(
+        &'a self,
+        _: &CallCx,
+        context: ToolContext,
+        _: Map<String, Value>,
+    ) -> PortFuture<'a, ToolResult> {
+        use std::sync::atomic::Ordering;
+        let started = self.started.clone();
+        let call_id = context
+            .metadata
+            .get("tool_call_id")
+            .and_then(|v| v.as_json())
+            .and_then(Value::as_str)
+            .unwrap_or_default()
+            .to_owned();
+        protocore::ports::native(async move {
+            started.fetch_add(1, Ordering::SeqCst);
+            for _ in 0..200 {
+                if started.load(Ordering::SeqCst) >= 2 {
+                    return Ok(ToolResult::new(call_id, "together"));
+                }
+                tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+            }
+            Ok(ToolResult::new(call_id, "alone"))
+        })
+    }
+}
+
+/// Two adjacent delegation calls are children that run at the same time:
+/// the pin fans them out, and running them one after the other is a
+/// different turn, not a slower one.
+#[tokio::test]
+async fn two_delegations_in_one_message_run_at_the_same_time() {
+    let llm = InMemoryLLMProvider::new();
+    llm.queue_multi_tool_call_response(
+        &[
+            ("d-1".to_owned(), "Delegate".to_owned(), Map::new()),
+            ("d-2".to_owned(), "Delegate".to_owned(), Map::new()),
+        ],
+        "",
+    );
+    llm.queue_response("done", StopReason::EndTurn, 1, 1);
+    let registry = Arc::new(ToolRegistry::new(LexiconChoice::Off, None));
+    let ports = Ports::new(
+        Arc::new(llm.clone()),
+        registry.clone(),
+        Arc::new(InMemoryEventStream::new()),
+        Arc::new(InMemoryHookManager::new()),
+        Arc::new(harness::NoSkills),
+        Arc::new(InMemoryBlobStore::new()),
+    );
+    let mut config = QueryEngineConfig::new("r", "t", "s", "m");
+    config.rc = Arc::new(LoopConstants {
+        max_concurrent_subagents: 2,
+        ..rc(0)
+    });
+    let engine = QueryEngine::new(config, ports).unwrap();
+    engine.set_seams(EngineSeams {
+        snapshot: Some(Arc::new(harness::CountingSnapshot::default())),
+        ..EngineSeams::default()
+    });
+    let (drive, _pull) = NativeDrive::open();
+    let cx = engine.call_cx(drive, DriveId::next());
+    registry
+        .register(
+            &cx,
+            Arc::new(Rendezvous {
+                started: Arc::new(std::sync::atomic::AtomicUsize::new(0)),
+            }),
+        )
+        .unwrap();
+    one_call(&engine).await.unwrap();
+
+    assert_eq!(
+        results(&engine),
+        vec![
+            ("d-1".to_owned(), "together".to_owned(), false),
+            ("d-2".to_owned(), "together".to_owned(), false),
+        ]
+    );
+}
