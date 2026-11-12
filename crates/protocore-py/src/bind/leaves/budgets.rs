@@ -690,6 +690,28 @@ pub(crate) struct PySubagentTreePermit {
     permit: Arc<SharedSubagentTreePermit>,
 }
 
+/// The host's object over a permit the crate holds (one it minted for a
+/// child it dispatches): a fresh `SubagentTreePermit` over the same shared
+/// permit and budget.
+pub(crate) fn permit_object<'py>(
+    py: Python<'py>,
+    permit: &Arc<SharedSubagentTreePermit>,
+) -> PyResult<Bound<'py, PyAny>> {
+    let budget = Py::new(
+        py,
+        PySubagentTreeBudget::from_shared(py, Arc::clone(permit.budget()))?,
+    )?;
+    Ok(Py::new(
+        py,
+        PySubagentTreePermit {
+            budget,
+            permit: Arc::clone(permit),
+        },
+    )?
+    .into_bound(py)
+    .into_any())
+}
+
 impl PySubagentTreePermit {
     /// The crate's permit behind this object.
     pub(crate) fn native(&self) -> Arc<SharedSubagentTreePermit> {
