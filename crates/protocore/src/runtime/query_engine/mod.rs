@@ -309,6 +309,18 @@ pub trait SnapshotSource: Send + Sync {
         self.snapshot(engine)
     }
 
+    /// [`snapshot`](Self::snapshot) outside a drive with what reads a port
+    /// (the pool's unfinished commands, the chain's rung) read by the caller
+    /// off the host's objects. By default the reads are not used.
+    fn snapshot_host_reads(
+        &self,
+        engine: &QueryEngine,
+        reads: &crate::runtime::query_engine::snapshot::HostReads,
+    ) -> Result<Value, TurnError> {
+        let _ = reads;
+        self.snapshot(engine)
+    }
+
     /// [`snapshot_with`](Self::snapshot_with), its history possibly held
     /// shared and dumped when the payload is read
     /// ([`SharedSnapshot`](crate::ports::snapshot::SharedSnapshot)). By
@@ -812,6 +824,10 @@ impl QueryEngine {
         // Loaded tools over the cap are unloaded at a turn boundary
         // (`:2684`).
         self.context_manager().evict_discovered_tools();
+        // The wind-down notice speaks to the run that was wound down; a
+        // history that reached the engine another way may still carry one
+        // (`_soft_stop.leave(self)`, `:2696`).
+        crate::runtime::soft_stop::leave(self);
         Ok(())
     }
 
