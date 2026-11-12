@@ -16,15 +16,24 @@ object through Python. Each target falls in one class:
   ``run.tools``), and the clock (``time.time``, ``time.monotonic``,
   ``<module>.time``) in a test that only drives a turn, which the binding
   reads through Python. No exception is needed;
+* ``refused`` - a patch the binding sees and refuses loudly: a method of
+  ``engine.context_manager`` replaced on the instance (``__setattr__`` of an
+  engine's manager raises ``UnbuiltError``, as does an engine handed a manager
+  that already carries a replaced method). The patching test stops on
+  ``UnbuiltError``, which the gate counts as ``stub`` and never as a silent
+  pass; nothing is open. The scan believes this only while the binding's source
+  still holds the refusal (``REFUSAL_SOURCE``: the ``engine_held`` flag, the
+  ``UnbuiltError`` and a method of that name on the native class); a method
+  the native class lacks stays ``host``. ``test_context_manager_engine_held.py``
+  runs it;
 * ``host`` - a patch the binding does not see although the test holds the
-  object: a method of ``engine.context_manager`` (the instance's own
-  ``__dict__`` entry is never looked up by the crate's manager), the
-  compaction seams ``engine.needs_compaction`` / ``needs_emergency_compaction``
-  (the native turn does not read them), and the clock in a test that calls
-  ``resume_from_snapshot`` (the native resume reads the engine's own ``Clock``,
-  not the ``time`` module). Not accounted for: each node needs the binding to
-  watch the patch (and ``UNWATCHED_ENGINE_ATTRS`` below to lose the entry) or a
-  native exception with a substitute;
+  object: the compaction seams ``engine.needs_compaction`` /
+  ``needs_emergency_compaction`` (the native turn does not read them), a method
+  of ``engine.context_manager`` the native manager does not have, and the clock
+  in a test that calls ``resume_from_snapshot`` (the native resume reads the
+  engine's own ``Clock``, not the ``time`` module). Not accounted for: each node
+  needs the binding to watch the patch (and ``UNWATCHED_ENGINE_ATTRS`` below to
+  lose the entry) or a native exception with a substitute;
 * ``native`` (b) - a function, class or module reference of a module the
   extension translates (kind ``native`` or ``hybrid`` in
   ``export/SOURCE_MAP.toml``), which the native turn calls directly: the
@@ -46,7 +55,9 @@ from ``pytest --collect-only`` in the reference venv.
                                   # stand-in (the module is not ported yet): exit 3;
                                   # a class (b) node not excepted whose target the
                                   # extension builds, or a stale file: exit 1;
-                                  # a ``host`` node not excepted: exit 3 (RED)
+                                  # a ``host`` node not excepted: exit 3 (RED); a
+                                  # ``refused`` node is neither open nor counted
+                                  # against the ceiling
 
 The ceiling of native exceptions (1 % of the nodes after parametrization) is
 printed against the number of class (b) and ``host`` nodes.
@@ -55,6 +66,7 @@ from __future__ import annotations
 
 import argparse
 import ast
+import re
 import subprocess
 import sys
 import tomllib
@@ -84,6 +96,8 @@ UNWATCHED_ENGINE_ATTRS = {"needs_compaction", "needs_emergency_compaction"}
 # ``<holder>.context_manager.<method>`` for a method of the pin's ContextManager.
 CONTEXT_MANAGER_FILE = ("protocore", "runtime", "context", "manager.py")
 RESUME_ENTRY = "resume_from_snapshot"
+# Where an engine's manager refuses a replaced method (``__setattr__`` over ``engine_held``).
+REFUSAL_SOURCE = REPO_ROOT / "crates" / "protocore-py" / "src" / "bind" / "context_manager" / "manager.rs"
 
 
 @dataclass
@@ -227,13 +241,38 @@ def _context_manager_methods(pin: Path) -> set[str]:
     raise SystemExit("ContextManager is not in the pin's runtime/context/manager.py")
 
 
-def _unwatched_instance(parts: list[str], methods: set[str]) -> str | None:
-    """Why the binding does not see a patch of ``parts`` (an instance path), or None."""
+def _native_manager_methods() -> set[str] | None:
+    """The method names of the native ``ContextManager`` that an engine's manager refuses to have replaced.
+
+    None when the refusal is not in the binding's source (no ``engine_held``
+    flag, no ``__setattr__`` over it, no ``UnbuiltError``): the scan then
+    believes no refusal. The names are those of the ``#[pymethods]`` block of
+    ``PyContextManager`` (up to the next ``#[pyclass``).
+    """
+    if not REFUSAL_SOURCE.exists():
+        return None
+    text = REFUSAL_SOURCE.read_text(encoding="utf-8")
+    if "engine_held" not in text or "fn __setattr__" not in text or "UnbuiltError" not in text:
+        return None
+    start = text.find("#[pymethods]")
+    end = text.find("#[pyclass(", start)
+    if start < 0:
+        return None
+    block = text[start:end if end > 0 else len(text)]
+    return set(re.findall(r"\bfn ([A-Za-z_][A-Za-z0-9_]*)", block))
+
+
+def _unwatched_instance(parts: list[str], methods: set[str], refused: set[str] | None = None) -> tuple[str, bool] | None:
+    """(why, refused loudly) for a patch of ``parts`` (an instance path) the binding does not honour, or None."""
     if len(parts) >= 3 and parts[-2] == "context_manager" and parts[-1] in methods:
-        return ("a method of the instance's context_manager: the crate's manager runs its own pass and never looks "
-                "the name up in the instance dict")
+        if refused is not None and parts[-1] in refused:
+            return ("a method of the instance's context_manager: the crate's manager runs its own pass, so an "
+                    "engine's manager refuses the replacement with UnbuiltError (the binding's __setattr__)", True)
+        return ("a method of the instance's context_manager the native manager does not have: the crate's manager "
+                "runs its own pass and never looks the name up in the instance dict", False)
     if len(parts) == 2 and parts[-1] in UNWATCHED_ENGINE_ATTRS:
-        return f"the seam {parts[-1]}: the native turn decides compaction itself and never reads the engine's attribute"
+        return (f"the seam {parts[-1]}: the native turn decides compaction itself and never reads the engine's "
+                "attribute", False)
     return None
 
 
@@ -336,6 +375,7 @@ def _tests_reaching(tree: ast.Module, fn: ast.AST) -> tuple[str, list[str]]:
 def scan(pin: Path) -> list[Site]:
     classifier = Classifier(pin)
     cm_methods = _context_manager_methods(pin)
+    refused_methods = _native_manager_methods()
     sites: list[Site] = []
     for path in sorted((pin / "tests").rglob("*.py")):
         rel = path.relative_to(pin).as_posix()
@@ -389,15 +429,18 @@ def scan(pin: Path) -> list[Site]:
                         base = resolve(target.value)
                         if base and base.startswith("protocore"):
                             found.append((node, "assignment", ast.unparse(target), f"{base}.{target.attr}"))
-                        elif base is None and _unwatched_instance(_dotted(target) or [], cm_methods):
+                        elif base is None and _unwatched_instance(_dotted(target) or [], cm_methods, refused_methods):
                             # ``engine.context_manager.run_compaction = fake``: a patch by assignment.
                             found.append((node, "assignment", ast.unparse(target), None))
         for node, how, shown, resolved in found:
             fn = owner.get(id(node))
             if resolved is None:
-                unwatched = _unwatched_instance(shown.replace("<", "").replace(">", "").split("."), cm_methods)
-                if unwatched is not None:
-                    klass, why, target = "host", f"{unwatched}; the binding does not watch the patch", shown
+                unwatched = _unwatched_instance(shown.replace("<", "").replace(">", "").split("."), cm_methods,
+                                                refused_methods)
+                if unwatched is not None and unwatched[1]:
+                    klass, why, target = "refused", unwatched[0], shown
+                elif unwatched is not None:
+                    klass, why, target = "host", f"{unwatched[0]}; the binding does not watch the patch", shown
                 else:
                     klass, why, target = ("port", "an attribute of an object the test holds: a port, a seam or a host "
                                           "attribute the turn reaches through Python", shown)
@@ -452,24 +495,28 @@ def _collect(pin: Path, files: list[str]) -> dict[str, list[str]]:
 def _render(sites: list[Site], total_nodes: int) -> str:
     native_nodes = sorted({n for s in sites if s.klass == "native" for n in s.nodes})
     host_nodes = sorted({n for s in sites if s.klass == "host" for n in s.nodes})
+    refused_nodes = sorted({n for s in sites if s.klass == "refused" for n in s.nodes})
     lines = [
         "# Generated by export/scripts/scan_monkeypatch.py --write; do not edit by hand.",
         "# Every patch the pinned tests make, by class: port (a) - the turn reaches the target",
         "# through Python, no exception needed; host - the test holds the object but the binding",
         "# does not see the patch (an instance's context_manager, the compaction seams, the clock",
-        "# on resume), every node needs the binding to watch it or a native exception; native (b) -",
+        "# on resume), every node needs the binding to watch it or a native exception; refused -",
+        "# an engine's manager refuses the replaced method with UnbuiltError, the node stops loudly;",
+        "# native (b) -",
         "# the native turn calls the target directly, every node needs a native exception;",
         "# other (c) - nothing of the turn.",
         "",
         f"total_nodes = {total_nodes}",
         f"native_nodes = {len(native_nodes)}",
         f"host_nodes = {len(host_nodes)}",
+        f"refused_nodes = {len(refused_nodes)}",
         f"exception_ceiling = {int(total_nodes * EXCEPTION_CEILING_SHARE)}",
-        f"sites = {{ port = {sum(s.klass == 'port' for s in sites)}, host = {sum(s.klass == 'host' for s in sites)}, native = {sum(s.klass == 'native' for s in sites)}, "
+        f"sites = {{ port = {sum(s.klass == 'port' for s in sites)}, host = {sum(s.klass == 'host' for s in sites)}, refused = {sum(s.klass == 'refused' for s in sites)}, native = {sum(s.klass == 'native' for s in sites)}, "
         f"other = {sum(s.klass == 'other' for s in sites)} }}",
         "",
     ]
-    for s in sorted(sites, key=lambda s: ({"native": 0, "host": 1, "port": 2, "other": 3}[s.klass], s.file, s.line)):
+    for s in sorted(sites, key=lambda s: ({"native": 0, "host": 1, "refused": 2, "port": 3, "other": 4}[s.klass], s.file, s.line)):
         lines += [
             "[[site]]",
             f'class = "{s.klass}"',
@@ -542,8 +589,10 @@ def main() -> int:
     for where, nodes in sorted(unseen.items()):
         print(f"open  {where}: {len(nodes)} nodes patch what the binding does not see; the binding must watch the "
               "patch or each node needs a native exception")
-    counts = {k: sum(s.klass == k for s in sites) for k in ("port", "host", "native", "other")}
+    counts = {k: sum(s.klass == k for s in sites) for k in ("port", "host", "refused", "native", "other")}
+    refused_nodes = sorted({n for s in sites if s.klass == "refused" for n in s.nodes})
     print(f"monkeypatch: {len(sites)} patch sites (port={counts['port']} host={counts['host']} "
+          f"refused={counts['refused']} ({len(refused_nodes)} nodes stop on UnbuiltError) "
           f"native={counts['native']} other={counts['other']}); class (b) nodes {len(native_nodes)} and host nodes "
           f"{len(host_nodes)} of {total} (together {len(needing)}, ceiling {ceiling}"
           f"{', OVER' if len(needing) > ceiling else ''}); "

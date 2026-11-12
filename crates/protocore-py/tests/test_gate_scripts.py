@@ -131,7 +131,7 @@ def test_the_unit_gate_block_names_the_failing_binding_tests(tmp_path, monkeypat
     release = ["ERROR test_types_models.py::test_b - ImportError"]
     code = runner._unit_verdict(
         "gate", result={}, extra=[], reference={"outcomes": {}}, wheel={}, facts={},
-        honest_problems=["the binding tests fail"], must_run=[], touched=set(), exceptions={},
+        honest_problems=["the binding tests fail"], must_run=[], failure_class={}, exceptions={},
         areas_of_module={}, tests=[], binding_failing=(wheel, release))
     out = capsys.readouterr().out
     block = out[out.index("== unit gate gate =="):]
@@ -141,41 +141,138 @@ def test_the_unit_gate_block_names_the_failing_binding_tests(tmp_path, monkeypat
     assert "binding     wheel: output in target/upstream-gate/binding-wheel.log" in block
 
 
-def test_a_failure_after_touching_a_stand_in_is_a_stub_with_its_reason(tmp_path, monkeypatch, capsys):
-    sys.path.insert(0, str(ROOT / "export" / "scripts"))
-    runner = _load("export/scripts/run_upstream_tests.py")
-    wheel = {
-        "outcomes": {"t.py::touched_fail": "failed", "t.py::touched_error": "error", "t.py::plain_fail": "failed",
-                     "t.py::touched_pass": "passed", "t.py::plain_error": "error"},
-        "touched_stub": ["t.py::touched_fail", "t.py::touched_error", "t.py::touched_pass"],
-        "stub_reasons": {"t.py::touched_fail": ["used protocore.x.Y"]},
-    }
-    changed = runner._count_failures_touching_stand_ins(wheel)
-    assert changed == ["t.py::touched_error", "t.py::touched_fail"]
-    assert wheel["outcomes"] == {
-        "t.py::touched_fail": "stub", "t.py::touched_error": "stub", "t.py::plain_fail": "failed",
-        "t.py::touched_pass": "passed", "t.py::plain_error": "error"}
-    assert wheel["stub_reasons"]["t.py::touched_fail"] == ["failed after touching a stand-in", "used protocore.x.Y"]
-    assert wheel["stub_reasons"]["t.py::touched_error"] == ["error after touching a stand-in"]
-    assert runner._count_failures_touching_stand_ins(wheel) == []
-
-    # What the unit gate says: the converted node is a stub of the area it was
-    # blocked by, not a failure; one that never touched a stand-in still fails.
+def _verdict_block(runner, tmp_path, monkeypatch, capsys, wheel, exceptions=None):
+    """Judge ``wheel`` and print what the unit gate says of it; return (classes, exit code, block)."""
+    classes = runner._judge_failures(wheel, exceptions or {})
     monkeypatch.setattr(runner, "GATE_DIR", tmp_path / "target" / "upstream-gate")
     monkeypatch.setattr(runner, "REPO_ROOT", tmp_path)
-    runner.GATE_DIR.mkdir(parents=True)
+    runner.GATE_DIR.mkdir(parents=True, exist_ok=True)
     result = dict(wheel["outcomes"])
+    failure_class = {**{n: "excepted" for n in classes["excepted"]}, **{n: "open" for n in classes["open"]}}
     code = runner._unit_verdict(
         "gate", result=result, extra=[], reference={"outcomes": {n: "passed" for n in result}}, wheel=wheel,
-        facts={}, honest_problems=[], must_run=[], touched=set(wheel["touched_stub"]), exceptions={},
+        facts={}, honest_problems=[], must_run=[], failure_class=failure_class, exceptions=exceptions or {},
         areas_of_module={}, tests=sorted(result))
     out = capsys.readouterr().out
-    block = out[out.index("== unit gate gate =="):]
+    return classes, code, out[out.index("== unit gate gate =="):]
+
+
+def test_a_failure_is_excused_only_by_what_it_says(tmp_path, monkeypatch, capsys):
+    """A failed or errored node is ``stub`` when its failure names a stand-in, ``excepted`` when it
+    holds its exception's ``expect``, and ``open`` otherwise - touching a stand-in is not a reason."""
+    sys.path.insert(0, str(ROOT / "export" / "scripts"))
+    runner = _load("export/scripts/run_upstream_tests.py")
+    exceptions = {
+        "t.py::patched": ("area", "reason", "substitute", "assert 1 == 2"),
+        "t.py::patched_other": ("area", "reason", "substitute", "assert 1 == 2"),
+    }
+    wheel = {
+        "outcomes": {"t.py::unbuilt_fail": "failed", "t.py::unbuilt_error": "error", "t.py::touched_other": "failed",
+                     "t.py::plain_fail": "failed", "t.py::touched_pass": "passed", "t.py::plain_error": "error",
+                     "t.py::patched": "failed", "t.py::patched_other": "failed"},
+        "touched_stub": ["t.py::unbuilt_fail", "t.py::unbuilt_error", "t.py::touched_other", "t.py::touched_pass",
+                         "t.py::patched_other"],
+        "stub_reasons": {"t.py::unbuilt_fail": ["used protocore.x.Y"]},
+        "failure_text": {
+            "t.py::unbuilt_fail": "protocore._rs.UnbuiltError: protocore.x.Y is not built yet",
+            "t.py::unbuilt_error": "RuntimeError: a task died\nprotocore.x.Y is not built yet",
+            "t.py::touched_other": "assert 3 == 4",
+            "t.py::plain_fail": "assert 3 == 4",
+            "t.py::plain_error": "KeyError: 'x'",
+            "t.py::patched": "assert 1 == 2",
+            "t.py::patched_other": "TimeoutError",
+        },
+    }
+    classes = runner._judge_failures(wheel, exceptions)
+    assert classes == {"stub": ["t.py::unbuilt_error", "t.py::unbuilt_fail"], "excepted": ["t.py::patched"],
+                       "open": ["t.py::patched_other", "t.py::plain_error", "t.py::plain_fail",
+                                "t.py::touched_other"]}
+    assert wheel["outcomes"]["t.py::unbuilt_fail"] == "stub"
+    assert wheel["outcomes"]["t.py::patched"] == "failed"  # excused, still failed
+    assert wheel["stub_reasons"]["t.py::unbuilt_fail"] == ["failed after touching a stand-in", "used protocore.x.Y"]
+    assert wheel["stub_reasons"]["t.py::unbuilt_error"] == ["error after touching a stand-in"]
+    assert "does not name one" in wheel["failure_reasons"]["t.py::touched_other"]
+    assert "not with the exception's expect" in wheel["failure_reasons"]["t.py::patched_other"]
+    assert "no exception, no stand-in" in wheel["failure_reasons"]["t.py::plain_fail"]
+    assert runner._judge_failures(wheel, exceptions)["stub"] == []
+
+    # The split the gate prints: failed and error cells carry excepted and open.
+    result = dict(wheel["outcomes"])
+    split = runner._split_counts(result, {n: k for k in ("excepted", "open") for n in classes[k]})
+    cells = runner._cells(split)
+    assert "failed=5(excepted=1 open=4)" in cells
+    assert "error=1(excepted=0 open=1)" in cells
+    assert "passed=1" in cells and "stub=2" in cells
+
+
+def test_the_unit_gate_fails_a_node_no_exception_excuses(tmp_path, monkeypatch, capsys):
+    sys.path.insert(0, str(ROOT / "export" / "scripts"))
+    runner = _load("export/scripts/run_upstream_tests.py")
+    exceptions = {"t.py::patched": ("area", "reason", "substitute", "assert 1 == 2")}
+    wheel = {
+        "outcomes": {"t.py::unbuilt": "failed", "t.py::patched": "failed", "t.py::touched_other": "failed",
+                     "t.py::plain_error": "error"},
+        "touched_stub": ["t.py::unbuilt", "t.py::touched_other"],
+        "stub_reasons": {},
+        "failure_text": {"t.py::unbuilt": "protocore._rs.UnbuiltError: protocore.x.Y is not built yet",
+                         "t.py::patched": "assert 1 == 2", "t.py::touched_other": "assert 3 == 4",
+                         "t.py::plain_error": "KeyError"},
+    }
+    classes, code, block = _verdict_block(runner, tmp_path, monkeypatch, capsys, wheel, exceptions)
     assert code == 1
-    assert "without touching a stand-in: t.py::touched" not in block
-    assert "error without touching a stand-in: t.py::plain_error" in block
-    assert "failed without touching a stand-in: t.py::plain_fail" in block
-    assert "t.py::touched_fail  [stub]" in block
+    assert "outcomes    " in block and "failed=2(excepted=1 open=1)" in block and "error=1(excepted=0 open=1)" in block
+    assert "t.py::unbuilt  [stub]" in block
+    assert "no exception that matches it: t.py::touched_other" in block
+    assert "no exception that matches it: t.py::plain_error" in block
+    assert "no exception that matches it: t.py::patched" not in block
+    details = json.loads((runner.GATE_DIR / "unit-gate.json").read_text(encoding="utf-8"))
+    assert details["failed_excepted"] == ["t.py::patched"]
+    assert details["failed_open"] == ["t.py::plain_error", "t.py::touched_other"]
+
+
+def test_the_failure_text_of_a_node_reaches_the_summary(tmp_path):
+    """The plugin keeps what a failed node said (every exception of its chain and the ``E`` lines of
+    its traceback), so the runner can look for an exception's ``expect`` in it."""
+    (tmp_path / "test_says.py").write_text(
+        "def test_assert():\n    left = 1\n    assert left == 2, 'the expected message'\n\n"
+        "def test_chain():\n    try:\n        raise KeyError('inner')\n"
+        "    except KeyError as error:\n        raise RuntimeError('outer') from error\n\n"
+        "def test_ok():\n    print('captured but not a failure')\n", encoding="utf-8")
+    summary = tmp_path / "summary.json"
+    spec = tmp_path / "spec.json"
+    spec.write_text(json.dumps({"mode": "reference", "summary": str(summary)}), encoding="utf-8")
+    env = {**os.environ, "PROTOCORE_GATE_SPEC": str(spec), "PYTHONPATH": str(ROOT / "export" / "scripts"),
+           "PYTHONDONTWRITEBYTECODE": "1"}
+    subprocess.run([sys.executable, "-m", "pytest", "-q", "-p", "_gate_plugin", "-p", "no:cacheprovider",
+                    "test_says.py"], cwd=tmp_path, env=env, capture_output=True, text=True, timeout=120)
+    texts = json.loads(summary.read_text(encoding="utf-8"))["failure_text"]
+    assert sorted(texts) == ["test_says.py::test_assert", "test_says.py::test_chain"]
+    assert "the expected message" in texts["test_says.py::test_assert"]
+    assert "assert 1 == 2" in texts["test_says.py::test_assert"]
+    assert "KeyError" in texts["test_says.py::test_chain"] and "RuntimeError: outer" in texts["test_says.py::test_chain"]
+
+
+def test_an_exception_without_expect_is_refused(tmp_path, monkeypatch, capsys):
+    sys.path.insert(0, str(ROOT / "export" / "scripts"))
+    monkeypatch.setattr(sys, "dont_write_bytecode", True)
+    import _subsets  # noqa: PLC0415
+
+    for kind in ("subsets.d", "native_exceptions.d", "log_messages.d"):
+        (tmp_path / kind).mkdir()
+    (tmp_path / "subsets.d" / "demo.toml").write_text('area = "demo"\nfiles = ["tests/test_a.py"]\n', encoding="utf-8")
+    entry = ('area = "demo"\n[[exceptions]]\ntests = ["tests/test_a.py::test_x"]\nreason = "r"\n'
+             'native_substitute = "s"\n')
+    (tmp_path / "native_exceptions.d" / "demo.toml").write_text(entry, encoding="utf-8")
+    monkeypatch.setattr(_subsets, "GATE", tmp_path)
+    upstream = tmp_path / "up"
+    (upstream / "tests").mkdir(parents=True)
+    (upstream / "tests" / "test_a.py").write_text("", encoding="utf-8")
+    with pytest.raises(SystemExit) as refused:
+        _subsets.load(upstream)
+    assert "do not merge" in str(refused.value)
+    assert "needs expect" in capsys.readouterr().err
+    (tmp_path / "native_exceptions.d" / "demo.toml").write_text(entry + 'expect = "assert x"\n', encoding="utf-8")
+    assert _subsets.load(upstream).exceptions["tests/test_a.py::test_x"] == ("demo", "r", "s", "assert x")
 
 
 SCANNED_TESTS = '''
