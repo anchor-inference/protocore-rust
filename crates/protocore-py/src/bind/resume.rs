@@ -14,7 +14,9 @@
 //!   the area (`snapshot`, the live queue), a `#[pymethods]` block of its own
 //!   on the engine object;
 //! * [`history_marker`] - what the session store holds as the engine knows
-//!   it (the persisted-history marker, its epoch, the session-state notice).
+//!   it (the persisted-history marker, its epoch, the session-state notice);
+//! * [`interrupts`] - what the run is waiting for (`pending_interrupts`, the
+//!   parks and releases).
 
 use pyo3::prelude::*;
 
@@ -22,6 +24,7 @@ mod awaiting;
 mod dataclass;
 mod engine_methods;
 mod history_marker;
+mod interrupts;
 mod live_control;
 mod rules_activation;
 mod skill_index;
@@ -32,5 +35,6 @@ pub(crate) fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
     live_control::register(m)?;
     engine_methods::register(m)?;
     history_marker::register(m)?;
+    interrupts::register(m)?;
     Ok(())
 }
