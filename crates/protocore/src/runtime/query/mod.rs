@@ -857,14 +857,19 @@ fn unsupported_restart(
     }
     let error =
         crate::runtime::turn_policies::UnsupportedTurnDirectiveError::new(coordinate, directive);
-    Err(TurnError::Port(crate::ports::PortError::exception(
+    // The class of `protocore.runtime.turn_policies` (a `ValueError`); the
+    // binding raises it from the native reading, which it takes by two
+    // arguments, not by the message.
+    let raised = crate::ports::Raised::new(
         [
-            "protocore.contracts.turn_policy.UnsupportedTurnDirectiveError",
-            "builtins.RuntimeError",
+            "protocore.runtime.turn_policies.UnsupportedTurnDirectiveError",
+            "builtins.ValueError",
             "builtins.Exception",
         ],
         error.to_string(),
-    )))
+    )
+    .with_native(Arc::new(error));
+    Err(TurnError::Port(crate::ports::PortError::Exception(raised)))
 }
 
 /// Where the loop goes after a consultation that did not proceed.
