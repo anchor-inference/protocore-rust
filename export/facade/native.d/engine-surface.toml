@@ -18,4 +18,6 @@ names = [
     "protocore.runtime.query._StreamAttemptResult",
     "protocore.runtime.query._drive_one_stream",
     "protocore.runtime.query._rebuild_context_for_recovery",
+    "protocore.runtime.query._first_delta_budget",
+    "protocore.runtime.query._iter_with_idle_watchdog",
 ]

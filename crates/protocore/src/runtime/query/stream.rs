@@ -638,7 +638,7 @@ fn wait_delay(
 pub struct IdleWatchdog {
     idle_timeout: f64,
     stall_threshold: f64,
-    reasoning_idle_timeout: f64,
+    reasoning_idle_timeout: Option<f64>,
     first_delta_timeout: Option<f64>,
     last_delta_at: Option<std::time::Duration>,
     in_reasoning_window: bool,
@@ -652,10 +652,28 @@ impl IdleWatchdog {
         rc: &crate::contracts::runtime_constants::LoopConstants,
         first_delta_timeout: Option<f64>,
     ) -> Self {
+        Self::with_budgets(
+            rc.llm_stream_idle_timeout_seconds,
+            rc.llm_stream_stall_threshold_seconds,
+            Some(rc.llm_stream_reasoning_idle_timeout_seconds),
+            first_delta_timeout,
+        )
+    }
+
+    /// `_iter_with_idle_watchdog(source, idle_timeout=, stall_threshold=,
+    /// reasoning_idle_timeout=, first_delta_timeout=)` as its caller gives
+    /// the budgets: without a reasoning budget a thinking delta opens no
+    /// window of its own.
+    pub fn with_budgets(
+        idle_timeout: f64,
+        stall_threshold: f64,
+        reasoning_idle_timeout: Option<f64>,
+        first_delta_timeout: Option<f64>,
+    ) -> Self {
         Self {
-            idle_timeout: rc.llm_stream_idle_timeout_seconds,
-            stall_threshold: rc.llm_stream_stall_threshold_seconds,
-            reasoning_idle_timeout: rc.llm_stream_reasoning_idle_timeout_seconds,
+            idle_timeout,
+            stall_threshold,
+            reasoning_idle_timeout,
             first_delta_timeout,
             last_delta_at: None,
             in_reasoning_window: false,
@@ -669,13 +687,22 @@ impl IdleWatchdog {
             Some(first) if self.awaiting_first_token => {
                 (first.max(self.idle_timeout), "first_token")
             }
-            _ if self.in_reasoning_window => (self.reasoning_idle_timeout, "reasoning"),
+            _ if self.in_reasoning_window && self.reasoning_idle_timeout.is_some() => (
+                self.reasoning_idle_timeout.unwrap_or(self.idle_timeout),
+                "reasoning",
+            ),
             _ => (self.idle_timeout, "baseline"),
         }
     }
 
     /// A delta came at `now`: the stall warning, then the windows.
     pub fn observe(&mut self, item: &StreamItem, now: std::time::Duration) {
+        self.observe_kind(delta_kind(item), now);
+    }
+
+    /// [`IdleWatchdog::observe`] of a delta of `kind` (`None` for a kind
+    /// that is neither thinking nor a heartbeat).
+    pub fn observe_kind(&mut self, kind: Option<ProviderDeltaKind>, now: std::time::Duration) {
         let (active, window) = self.budget();
         if let Some(last) = self.last_delta_at {
             let gap = now.saturating_sub(last).as_secs_f64();
@@ -688,7 +715,6 @@ impl IdleWatchdog {
                 );
             }
         }
-        let kind = delta_kind(item);
         if kind == Some(ProviderDeltaKind::Thinking) {
             if !self.in_reasoning_window {
                 tracing::warn!(
@@ -696,7 +722,8 @@ impl IdleWatchdog {
                     "DIAG llm_stream.reasoning_window_open idle_timeout_s={:.1} \
                      reasoning_idle_timeout_s={}",
                     self.idle_timeout,
-                    crate::contracts::config::python_float_repr(self.reasoning_idle_timeout)
+                    self.reasoning_idle_timeout
+                        .map_or_else(|| "None".to_string(), crate::contracts::config::python_float_repr)
                 );
             }
             self.in_reasoning_window = true;
@@ -715,13 +742,9 @@ impl IdleWatchdog {
         self.last_delta_at = Some(now);
     }
 
-    /// `LLMStreamIdleError`, classified as a timeout the next provider may
-    /// answer (`query.py:6237-6256`).
-    pub fn idle_error(&self, active: f64, window: &str) -> crate::ports::PortError {
-        use crate::contracts::llm::{
-            LlmError, LlmErrorKind, ProviderFailure, ProviderFailureReason,
-        };
-        let message = format!(
+    /// The text of the idle error of a wait of `active` seconds in `window`.
+    pub fn idle_message(&self, active: f64, window: &str) -> String {
+        format!(
             "LLM stream idle for >{active:.1}s (window={window}, last_delta_seen=thinking={}) \
              \u{2014} terminating",
             if self.in_reasoning_window {
@@ -729,7 +752,16 @@ impl IdleWatchdog {
             } else {
                 "False"
             }
-        );
+        )
+    }
+
+    /// `LLMStreamIdleError`, classified as a timeout the next provider may
+    /// answer (`query.py:6237-6256`).
+    pub fn idle_error(&self, active: f64, window: &str) -> crate::ports::PortError {
+        use crate::contracts::llm::{
+            LlmError, LlmErrorKind, ProviderFailure, ProviderFailureReason,
+        };
+        let message = self.idle_message(active, window);
         let error = LlmError::new(
             LlmErrorKind::StreamIdle,
             message.clone(),

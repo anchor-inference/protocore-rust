@@ -15,6 +15,7 @@ mod manifest;
 mod reasoning;
 mod request_budget;
 mod resilience;
+mod watchdog;
 
 use pyo3::prelude::*;
 
@@ -26,5 +27,6 @@ pub(crate) fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
     manifest::register(m)?;
     engine_methods::register(m)?;
     attempt::register(m)?;
+    watchdog::register(m)?;
     Ok(())
 }

@@ -468,8 +468,8 @@ _calibrate_near_compaction_trigger = _Unbuilt("protocore.runtime.query._calibrat
 _context_overflow_rejected_wire_cap = _Unbuilt("protocore.runtime.query._context_overflow_rejected_wire_cap")
 _context_overflow_retry_cap = _Unbuilt("protocore.runtime.query._context_overflow_retry_cap")
 _handle_context_window_exceeded = _Unbuilt("protocore.runtime.query._handle_context_window_exceeded")
-_first_delta_budget = _Unbuilt("protocore.runtime.query._first_delta_budget")
-_iter_with_idle_watchdog = _Unbuilt("protocore.runtime.query._iter_with_idle_watchdog")
+from protocore._rs.runtime.query import _first_delta_budget as _first_delta_budget
+from protocore._rs.runtime.query import _iter_with_idle_watchdog as _iter_with_idle_watchdog
 _emit_llm_terminal = _Unbuilt("protocore.runtime.query._emit_llm_terminal")
 from protocore._rs.runtime.query import _rebuild_context_for_recovery as _rebuild_context_for_recovery
 _is_parallel_safe_tool = _Unbuilt("protocore.runtime.query._is_parallel_safe_tool")
