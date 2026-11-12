@@ -496,14 +496,14 @@ _dispatch_subagent_under_semaphore = _Unbuilt("protocore.runtime.query._dispatch
 _FINALIZATION_REASON_MAX_LEN = _Unbuilt("protocore.runtime.query._FINALIZATION_REASON_MAX_LEN")
 _FINALIZATION_REASON_TOKEN_RE = _Unbuilt("protocore.runtime.query._FINALIZATION_REASON_TOKEN_RE")
 _safe_finalization_reason_suffix = _Unbuilt("protocore.runtime.query._safe_finalization_reason_suffix")
-_tool_result_content_with_finalization_hint = _Unbuilt("protocore.runtime.query._tool_result_content_with_finalization_hint")
-_result_block_from_outcome = _Unbuilt("protocore.runtime.query._result_block_from_outcome")
+from protocore._rs.runtime.query import _tool_result_content_with_finalization_hint as _tool_result_content_with_finalization_hint
+from protocore._rs.runtime.query import _result_block_from_outcome as _result_block_from_outcome
 _apply_deferred_tool_history = _Unbuilt("protocore.runtime.query._apply_deferred_tool_history")
 _ingest_tool_evidence = _Unbuilt("protocore.runtime.query._ingest_tool_evidence")
 _dispatch_outcome_is_terminal = _Unbuilt("protocore.runtime.query._dispatch_outcome_is_terminal")
 _this_round_messages = _Unbuilt("protocore.runtime.query._this_round_messages")
 _run_produced_output = _Unbuilt("protocore.runtime.query._run_produced_output")
-_this_run_messages = _Unbuilt("protocore.runtime.query._this_run_messages")
+from protocore._rs.runtime.query import _this_run_messages as _this_run_messages
 _resolved_terminal_tool_name = _Unbuilt("protocore.runtime.query._resolved_terminal_tool_name")
 _tool_name_for_call_id = _Unbuilt("protocore.runtime.query._tool_name_for_call_id")
 _history_has_terminal_tool_result = _Unbuilt("protocore.runtime.query._history_has_terminal_tool_result")
@@ -594,8 +594,8 @@ _is_runtime_internal_metadata_key = _Unbuilt("protocore.runtime.query._is_runtim
 _merge_run_metadata_into = _Unbuilt("protocore.runtime.query._merge_run_metadata_into")
 _build_replay_metadata = _Unbuilt("protocore.runtime.query._build_replay_metadata")
 _stamp_advertised_tools = _Unbuilt("protocore.runtime.query._stamp_advertised_tools")
-_rehydrate_satisfied_from_history = _Unbuilt("protocore.runtime.query._rehydrate_satisfied_from_history")
-_resolve_max_consecutive_tool_errors = _Unbuilt("protocore.runtime.query._resolve_max_consecutive_tool_errors")
+from protocore._rs.runtime.query import _rehydrate_satisfied_from_history as _rehydrate_satisfied_from_history
+from protocore._rs.runtime.query import _resolve_max_consecutive_tool_errors as _resolve_max_consecutive_tool_errors
 _circuit_breaker_corrective_text = _Unbuilt("protocore.runtime.query._circuit_breaker_corrective_text")
 _circuit_breaker_track_and_maybe_trip = _Unbuilt("protocore.runtime.query._circuit_breaker_track_and_maybe_trip")
 _message_text = _Unbuilt("protocore.runtime.query._message_text")
