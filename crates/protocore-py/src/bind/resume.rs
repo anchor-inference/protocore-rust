@@ -12,13 +12,16 @@
 //! * [`live_control`] - `protocore.runtime.live_control`;
 //! * [`engine_methods`] - the public methods of `QueryEngine` that belong to
 //!   the area (`snapshot`, the live queue), a `#[pymethods]` block of its own
-//!   on the engine object.
+//!   on the engine object;
+//! * [`history_marker`] - what the session store holds as the engine knows
+//!   it (the persisted-history marker, its epoch, the session-state notice).
 
 use pyo3::prelude::*;
 
 mod awaiting;
 mod dataclass;
 mod engine_methods;
+mod history_marker;
 mod live_control;
 mod rules_activation;
 mod skill_index;
@@ -28,5 +31,6 @@ pub(crate) fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
     rules_activation::register(m)?;
     live_control::register(m)?;
     engine_methods::register(m)?;
+    history_marker::register(m)?;
     Ok(())
 }
