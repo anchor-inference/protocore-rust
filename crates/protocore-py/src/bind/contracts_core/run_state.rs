@@ -529,6 +529,7 @@ pub(crate) fn push_native_writes(
             recovery_budget: _,
             subagent_tree_budget: _,
             subagent_tree_permit: _,
+            subagent_tree_permit_native: _,
             tool_call_soft_caps: _,
             tool_call_soft_cap_state: _,
             session_grants: _,
