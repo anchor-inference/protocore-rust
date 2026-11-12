@@ -9,6 +9,7 @@
 
 mod delta_bridge;
 mod driven;
+mod engine_methods;
 mod manifest;
 mod reasoning;
 mod request_budget;
@@ -22,5 +23,6 @@ pub(crate) fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
     request_budget::register(m)?;
     reasoning::register(m)?;
     manifest::register(m)?;
+    engine_methods::register(m)?;
     Ok(())
 }
