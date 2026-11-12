@@ -21,6 +21,7 @@ mod loop_strategies;
 mod pyvalue;
 mod records;
 mod registry;
+pub(crate) mod turn_engine;
 
 pub(crate) fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
     deadline_clock::register(m)?;

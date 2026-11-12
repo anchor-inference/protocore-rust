@@ -109,11 +109,39 @@ pub(crate) fn keeps_virtual_time(py: Python<'_>) -> PyResult<bool> {
 }
 
 /// How a drive's error reaches the consumer.
+/// The facade's `UnsupportedTurnDirectiveError(coordinate, directive)`.
+fn unsupported_directive(
+    py: Python<'_>,
+    refused: &protocore::runtime::turn_policies::UnsupportedTurnDirectiveError,
+) -> PyResult<PyErr> {
+    use crate::compat::convert::{ToHost, facade_class};
+    let class = facade_class(py, "protocore.runtime.turn_policies.UnsupportedTurnDirectiveError")?;
+    let directive = crate::compat::convert::enum_to_host(
+        py,
+        "protocore.contracts.turn_policy.TurnDirective",
+        refused.directive.as_str(),
+    )?;
+    let error = class.call1((refused.coordinate.to_host(py)?, directive))?;
+    Ok(PyErr::from_value(error))
+}
+
 fn failure(error: TurnError) -> TurnFailure {
     match error {
         TurnError::Cancelled => TurnFailure::Cancelled,
         TurnError::Closed => TurnFailure::Closed,
-        TurnError::Port(e) => TurnFailure::Port(e),
+        TurnError::Port(e) => match e
+            .raised()
+            .native()
+            .and_then(|n| n.downcast_ref::<protocore::runtime::turn_policies::UnsupportedTurnDirectiveError>())
+            .cloned()
+        {
+            // `UnsupportedTurnDirectiveError(coordinate, directive)` takes
+            // the two, not a message.
+            Some(refused) => TurnFailure::Raise(Box::new(move |py| {
+                unsupported_directive(py, &refused).unwrap_or_else(|err| err)
+            })),
+            None => TurnFailure::Port(e),
+        },
         TurnError::Admission(e) => {
             let text = e.to_string();
             TurnFailure::Raise(Box::new(move |_py| PyValueError::new_err(text)))
@@ -190,6 +218,7 @@ impl TurnBody for EngineTurn {
                 this.set_timer(&drive);
                 let scope: std::sync::Arc<dyn DriveScope> = drive.clone();
                 let cx = this.engine.call_cx(scope, drive.id());
+                let _in_flight = crate::bind::policies::turn_engine::enter(drive.id(), &this.weak);
                 return match protocore::runtime::query::drive_prepared(this.engine.clone(), cx)
                     .await
                 {
@@ -205,6 +234,7 @@ impl TurnBody for EngineTurn {
             this.set_timer(&drive);
             let scope: std::sync::Arc<dyn DriveScope> = drive.clone();
             let cx = this.engine.call_cx(scope, drive.id());
+            let _in_flight = crate::bind::policies::turn_engine::enter(drive.id(), &this.weak);
             match this.engine.drive(cx, admitted).await {
                 Ok(()) => Ok(None),
                 Err(error) => Err(failure(error)),

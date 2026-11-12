@@ -225,14 +225,26 @@ impl StrategyEngine for PyEngine {
         py_enter(|py| {
             through_host((|| {
                 let engine = self.0.bind(py);
-                let counts = PyDict::new(py);
-                counts.set_item("input_tokens", usage.input_tokens)?;
-                counts.set_item("output_tokens", usage.output_tokens)?;
-                counts.set_item("cache_read_tokens", usage.cache_read_tokens)?;
-                counts.set_item("cache_creation_tokens", usage.cache_creation_tokens)?;
-                engine
-                    .getattr("total_usage")?
-                    .call_method("add", (), Some(&counts))?;
+                if let Ok(core) = engine.cast::<crate::engine::core::QueryEngineCore>() {
+                    // The engine's own counters, which the turn reads.
+                    core.get().engine("total_usage")?.with_state_host(|s| {
+                        s.total_usage.add(
+                            usage.input_tokens,
+                            usage.output_tokens,
+                            usage.cache_read_tokens,
+                            usage.cache_creation_tokens,
+                        )
+                    });
+                } else {
+                    let counts = PyDict::new(py);
+                    counts.set_item("input_tokens", usage.input_tokens)?;
+                    counts.set_item("output_tokens", usage.output_tokens)?;
+                    counts.set_item("cache_read_tokens", usage.cache_read_tokens)?;
+                    counts.set_item("cache_creation_tokens", usage.cache_creation_tokens)?;
+                    engine
+                        .getattr("total_usage")?
+                        .call_method("add", (), Some(&counts))?;
+                }
                 let config = engine.getattr("config")?;
                 let ledger = engine
                     .getattr("run_state")?
