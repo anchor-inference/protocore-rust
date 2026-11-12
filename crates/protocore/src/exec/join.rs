@@ -90,6 +90,13 @@ impl<T> Branch<T> {
         }
     }
 
+    /// `asyncio.ensure_future(inner)` awaited in place: `inner` polled as
+    /// code of a branch of its own, so a host call it makes is a task of
+    /// the host and not a step of the drive's task.
+    pub fn task(inner: T) -> Self {
+        Self::new(inner)
+    }
+
     /// The branch's number, as [`current_branch`] reads it inside.
     pub fn id(&self) -> u64 {
         self.id
