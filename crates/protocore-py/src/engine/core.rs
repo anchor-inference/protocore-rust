@@ -37,9 +37,7 @@ use protocore::runtime::query_engine::snapshot::EngineSnapshot;
 use protocore::runtime::query_engine::{EngineSeams, QueryEngine};
 
 use crate::bind::adapters::llm::PyInMemoryLLMProvider;
-use crate::bind::adapters::stores::{
-    PyInMemoryBlobStore, PyInMemoryEventStream, PyInMemoryHookManager,
-};
+use crate::bind::adapters::stores::{PyInMemoryBlobStore, PyInMemoryEventStream};
 use crate::bind::context_manager::manager::PyContextManager;
 use crate::bind::contracts_core::run_state::{PyRunScopedState, native_handle};
 use crate::compat::convert::{FromHost, ToHost};
@@ -208,21 +206,12 @@ fn events_port(obj: &Bound<'_, PyAny>) -> Arc<dyn EventStream> {
     }
 }
 
-/// The engine's hook manager port of `obj`; the in-memory one watched
-/// (`engine.hooks.list = fake` after construction reaches the next call).
+/// The engine's hook manager port of `obj`: always through its Python
+/// `invoke`. The extension's in-memory manager records each invocation in
+/// its `invocations` list when it is called, under the GIL, which a native
+/// call from the turn's worker would not do.
 fn hooks_port(obj: &Bound<'_, PyAny>) -> Arc<dyn HookManager> {
-    match plain_native::<PyInMemoryHookManager>(obj) {
-        Some(native) => {
-            let this = native.borrow();
-            Arc::new(super::watched::Watched::<dyn HookManager> {
-                native: Arc::new(this.core.clone()),
-                host: detect::hook_manager(obj),
-                watch: this.watch.clone(),
-                epoch: this.watch.epoch(),
-            })
-        }
-        None => detect::hook_manager(obj),
-    }
+    detect::hook_manager(obj)
 }
 
 /// The name of the object's class, for the messages the pin's object
