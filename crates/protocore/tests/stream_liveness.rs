@@ -131,6 +131,7 @@ async fn a_tool_longer_than_the_idle_budget_does_not_count_against_the_next_call
     });
     assert!(answered, "the second call's answer is in the history");
     assert!(!events.iter().any(|e| {
-        e.kind == EventType::StateChanged && e.payload.get("error_class") == Some(&json!("llm_stream_idle"))
+        e.kind == EventType::StateChanged
+            && e.payload.get("error_class") == Some(&json!("llm_stream_idle"))
     }));
 }
