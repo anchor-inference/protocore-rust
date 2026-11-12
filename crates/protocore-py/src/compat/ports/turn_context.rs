@@ -281,10 +281,13 @@ impl Synced {
     }
 }
 
+/// What runs once when the future ends: it sees how it ended.
+type After<'a, T> = Box<dyn FnOnce(&Result<T, PortError>) -> Result<(), PortError> + Send + 'a>;
+
 /// `inner`, then `after` once on its end, whatever it was.
 struct AfterNext<'a, T> {
     inner: PortFuture<'a, T>,
-    after: Option<Box<dyn FnOnce(&Result<T, PortError>) -> Result<(), PortError> + Send + 'a>>,
+    after: Option<After<'a, T>>,
 }
 
 impl<T> Future for AfterNext<'_, T> {
