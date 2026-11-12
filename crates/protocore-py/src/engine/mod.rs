@@ -73,6 +73,8 @@ pub(crate) fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_class::<config::QueryEngineConfig>()?;
     m.add_function(wrap_pyfunction!(config::_rebuild_query_engine_config, m)?)?;
     slot_attrs::register_own(py)?;
+    core::adapter_originals(py)?;
+    methods::register_slots(py)?;
     query_names::register(m)?;
     #[cfg(feature = "rt-testing")]
     {

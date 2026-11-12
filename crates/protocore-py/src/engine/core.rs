@@ -242,6 +242,75 @@ pub(crate) fn record_engine_class(cls: &Bound<'_, pyo3::types::PyType>) -> PyRes
         .map_err(|_| PyRuntimeError::new_err("the engine class was built twice"))
 }
 
+/// The methods of the in-memory adapters the engine calls natively, as
+/// each class's own `__dict__` held them when the extension loaded, before
+/// any host code could write to the class.
+static ADAPTER_ORIGINALS: pyo3::sync::PyOnceLock<Vec<AdapterMethods>> =
+    pyo3::sync::PyOnceLock::new();
+
+/// One in-memory adapter class and its port methods as it defined them.
+pub(crate) type AdapterMethods = (Py<pyo3::types::PyType>, Vec<(String, Py<PyAny>)>);
+
+/// The methods of `ILLMProvider` (`contracts/llm.py:589`) and its
+/// optional capabilities the native port calls.
+const LLM_PORT_METHODS: &[&str] = &[
+    "stream_with_tools",
+    "complete_structured",
+    "complete_text",
+    "count_tokens",
+    "count_request_tokens",
+];
+/// `IBlobStore` (`contracts/blob.py:27`).
+const BLOB_PORT_METHODS: &[&str] = &[
+    "put",
+    "get",
+    "get_stream",
+    "head",
+    "exists",
+    "delete",
+    "list_prefix",
+];
+/// `IEventStream` (`contracts/events.py:168`).
+const EVENT_PORT_METHODS: &[&str] = &["emit", "subscribe", "trim"];
+
+pub(crate) fn adapter_originals(py: Python<'_>) -> PyResult<&'static [AdapterMethods]> {
+    ADAPTER_ORIGINALS
+        .get_or_try_init(py, || {
+            [
+                (py.get_type::<PyInMemoryLLMProvider>(), LLM_PORT_METHODS),
+                (py.get_type::<PyInMemoryBlobStore>(), BLOB_PORT_METHODS),
+                (py.get_type::<PyInMemoryEventStream>(), EVENT_PORT_METHODS),
+            ]
+            .into_iter()
+            .map(|(cls, names)| {
+                let own = cls.getattr("__dict__")?;
+                let mut methods = Vec::new();
+                for name in names {
+                    if own.contains(*name)? {
+                        methods.push(((*name).to_string(), own.get_item(*name)?.unbind()));
+                    }
+                }
+                Ok((cls.unbind(), methods))
+            })
+            .collect()
+        })
+        .map(Vec::as_slice)
+}
+
+/// What a class lookup of `name` on `cls` finds, without binding it.
+fn class_lookup<'py>(
+    cls: &Bound<'py, pyo3::types::PyType>,
+    name: &str,
+) -> PyResult<Option<Bound<'py, PyAny>>> {
+    for klass in cls.getattr("__mro__")?.try_iter()? {
+        let own = klass?.getattr("__dict__")?;
+        if own.contains(name)? {
+            return Ok(Some(own.get_item(name)?));
+        }
+    }
+    Ok(None)
+}
+
 /// The bits of `MASKED` names `cls` defines as something other than `None`
 /// and other than what the engine class had under the name when it was
 /// built (a subclass's `reload_live_control`, an overridden or replaced
@@ -467,12 +536,50 @@ impl QueryEngineCore {
     /// f`) is one the pin's turn would call and the native turn does not:
     /// the turn is refused when it opens. The class is the manager object's
     /// when the engine made one, `ContextManager` otherwise.
+    ///
+    /// The same holds for the in-memory provider, blob store and event
+    /// stream the engine calls natively (`refuse_replaced_adapter_methods`).
     pub(crate) fn refuse_replaced_manager_methods(&self, py: Python<'_>) -> PyResult<()> {
         let cls = match self.objects.bind(py).get_item(CONTEXT_MANAGER)? {
             Some(manager) => manager.get_type(),
             None => py.get_type::<PyContextManager>(),
         };
-        PyContextManager::refuse_replaced_on_class(&cls)
+        PyContextManager::refuse_replaced_on_class(&cls)?;
+        self.refuse_replaced_adapter_methods(py)
+    }
+
+    /// `UnbuiltError` when the engine holds the extension's own
+    /// `InMemoryLLMProvider`, `InMemoryBlobStore` or `InMemoryEventStream`
+    /// (exactly that class: its port is the native adapter) and a method
+    /// of that class was replaced since the extension loaded
+    /// (`InMemoryBlobStore.get = f`). The reference's turn would call the
+    /// replacement; the native adapter does not. A method replaced on the
+    /// instance is seen at the next call (`watched.rs`) and is not refused.
+    fn refuse_replaced_adapter_methods(&self, py: Python<'_>) -> PyResult<()> {
+        let objects = self.objects.bind(py);
+        for slot in [LLM, BLOBS, EVENTS] {
+            let Some(object) = objects.get_item(slot)? else {
+                continue;
+            };
+            let cls = object.get_type();
+            let Some(originals) = adapter_originals(py)?
+                .iter()
+                .find(|(class, _)| class.bind(py).is(&cls))
+            else {
+                continue;
+            };
+            for (name, original) in &originals.1 {
+                let now = class_lookup(&cls, name)?;
+                if !now.is_some_and(|value| value.is(original)) {
+                    return Err(UnbuiltError::new_err(format!(
+                        "protocore.tests_support.adapters.{}.{name} replaced on the class is not \
+                         built yet: the engine calls the native adapter, not the replacement",
+                        cls.name()?
+                    )));
+                }
+            }
+        }
+        Ok(())
     }
 
     fn object(&self, py: Python<'_>, slot: &str) -> PyResult<Py<PyAny>> {
