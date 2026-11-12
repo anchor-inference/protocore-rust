@@ -34,8 +34,7 @@ use crate::ports::PortError;
 use crate::ports::drive::CallCx;
 use crate::runtime::events::envelope::TurnEvent;
 use crate::runtime::events::types::EventType;
-use crate::runtime::query_engine::{QueryEngine, TurnError, unbuilt_port_error};
-use crate::runtime::turn_policies::PolicyStop;
+use crate::runtime::query_engine::{QueryEngine, TurnError};
 use crate::runtime::turn_policies::empty_model_turn::{
     ContinuePromptEvent, ReasoningCutEvent, ReasoningCutStep,
 };
@@ -618,14 +617,13 @@ pub fn policy_reasoning_cut_event(engine: &QueryEngine) -> ReasoningCutEvent {
 /// mid-prose is resumed (`RESUME_PROMPT`) on the run's
 /// `_max_output_recovery_count`; past the bound it winds down or ends on
 /// `output_length_exhausted`. A round cut mid-call salvages, dispatches and
-/// parks through the dispatch area's primitives, which say so if reached.
+/// parks through the dispatch area's primitives.
 pub fn output_cap_policy(
     engine: &QueryEngine,
 ) -> crate::runtime::turn_policies::output_cap::OutputCapRecoveryPolicy {
     use crate::runtime::turn_policies::RunCounter;
     use crate::runtime::turn_policies::output_cap::{OutputCapArgs, OutputCapRecoveryPolicy};
-    const DISPATCH: &str = "dispatch";
-    let refused = |what: &'static str| unbuilt_port_error(DISPATCH, what);
+    let siblings = super::dispatch::sibling_primitives(engine);
     let (e1, e2, e3, e4, e5, e6) = (
         engine.clone(),
         engine.clone(),
@@ -651,20 +649,13 @@ pub fn output_cap_policy(
             }),
         },
         salvage: super::terminal::truncation_salvage(engine),
-        dispatch: Arc::new(|_, _, _, _| {
-            Box::pin(async {
-                Err(PolicyStop::Port(unbuilt_port_error(
-                    DISPATCH,
-                    "_dispatch_tool of a call the output cap cut",
-                )))
-            })
-        }),
-        park: Arc::new(move |_, _, _, _| Err(refused("_park_pause_interrupt"))),
-        parked_event: Arc::new(move |_, _, _| Err(refused("_interrupt_parked_event"))),
-        result_is_terminal: Arc::new(move |_, _, _| {
-            Err(refused("_history_tool_result_is_terminal"))
-        }),
-        pair_orphans: Arc::new(move |_, _| Err(refused("_policy_pair_orphan_tool_calls"))),
+        // The round's own primitives (`query.py:13813-13831`): the
+        // finished siblings of a cut message run through `_dispatch_tool`.
+        dispatch: siblings.dispatch,
+        park: siblings.park,
+        parked_event: siblings.parked_event,
+        result_is_terminal: siblings.result_is_terminal,
+        pair_orphans: siblings.pair_orphans,
         wind_down: super::terminal::enter_soft_stop(engine),
         wind_down_budget: super::terminal::soft_stop_turn_budget(engine),
         // `_pin_terminal_backstop` (`query.py:719`).
