@@ -190,6 +190,15 @@ impl SnapshotSource for EngineSnapshot {
             .map(|(payload, _)| Value::Object(payload))
     }
 
+    fn snapshot_host_reads(
+        &self,
+        engine: &QueryEngine,
+        reads: &HostReads,
+    ) -> Result<Value, TurnError> {
+        build(engine, Reads::Host(reads), History::Cached(&self.history))
+            .map(|(payload, _)| Value::Object(payload))
+    }
+
     /// The payload with its history held shared: every other field is
     /// built now, the history is dumped (through the same cache) when the
     /// payload is read.
