@@ -418,6 +418,11 @@ fn build(
                     .last_step_settings
                     .as_ref()
                     .map(|settings| serde_json::to_value(settings).map_err(|e| e.to_string())),
+                // `if self._verification_lifecycle != VerificationLifecycle():
+                // snapshot["verification"] = ....snapshot()` (`:3519`).
+                verification: (s.verification_lifecycle
+                    != crate::contracts::evidence::VerificationLifecycle::default())
+                .then(|| s.verification_lifecycle.snapshot()),
                 reasoning_length_cut_count: s.reasoning_length_cut_count,
                 run_cause: s
                     .run_cause
@@ -855,8 +860,10 @@ fn build(
             Some(Err(error)) => return Err(TurnError::Internal(error)),
         },
     );
-    // `verification` only when the lifecycle is not the default one; no
-    // native path moves it.
+    // `verification` only when the lifecycle is not the default one.
+    if let Some(verification) = state_fields.verification {
+        put("verification", Value::Object(verification));
+    }
     // `[item.to_dict() for item in self.open_intents]` (`:3521`).
     put(
         "open_intents",
@@ -900,6 +907,7 @@ struct StateFields {
     compact_checkpoint: Option<Map<String, Value>>,
     skill_catalog_block_sha256: Option<String>,
     last_step_settings: Option<Result<Value, String>>,
+    verification: Option<Map<String, Value>>,
     reasoning_length_cut_count: i64,
     run_cause: Option<Result<Value, String>>,
     provider_chain_advances: i64,
