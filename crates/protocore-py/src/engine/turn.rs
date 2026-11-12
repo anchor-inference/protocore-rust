@@ -95,7 +95,7 @@ fn invalid_transition(py: Python<'_>, from: String, to: String) -> PyErr {
 /// clock: anything but `asyncio.BaseEventLoop.time` or a loop of `uvloop`.
 /// The turn's waits (`asyncio.wait_for` in the reference) then read the
 /// loop's time and arm the loop's timers.
-fn keeps_virtual_time(py: Python<'_>) -> PyResult<bool> {
+pub(crate) fn keeps_virtual_time(py: Python<'_>) -> PyResult<bool> {
     let asyncio = py.import("asyncio")?;
     let running = asyncio.call_method0("get_running_loop")?;
     let class = running.get_type();
