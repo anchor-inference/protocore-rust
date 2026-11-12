@@ -663,9 +663,7 @@ impl ToHost for EnumKeyed {
 
 waits! {
     c::PendingInterrupt => "protocore.contracts.interrupt.PendingInterrupt",
-    c::EffortRequest => "protocore.contracts.reasoning_effort.EffortRequest",
     c::ToolDocument => "protocore.contracts.tool_retrieval.ToolDocument",
-    c::TurnContextRequest => "protocore.contracts.turn_context.TurnContextRequest",
     c::TurnContext => "protocore.contracts.turn_policy.TurnContext",
     c::LifecycleRegistration => "protocore.contracts.middleware.LifecycleRegistration",
     c::ContextBundle => "protocore.runtime.context.manager.ContextBundle",
@@ -673,6 +671,79 @@ waits! {
     c::ToolPermissionDecision => "protocore.runtime.tool_permission.ToolPermissionDecision",
     c::TurnEvent => "protocore.runtime.events.envelope.TurnEvent",
     c::LifecycleFailure => "protocore.contracts.middleware.LifecycleFailure",
+}
+
+/// `EffortRequest(tenant_id, run_id, session_id, turn_id, model, message,
+/// base_effort)` (`contracts/reasoning_effort.py:34`), the facade's frozen
+/// dataclass built from the fields; read back attribute by attribute.
+const EFFORT_REQUEST: &str = "protocore.contracts.reasoning_effort.EffortRequest";
+
+impl ToHost for c::EffortRequest {
+    fn to_host(self, py: Python<'_>) -> PyResult<Py<PyAny>> {
+        let kwargs = PyDict::new(py);
+        kwargs.set_item("tenant_id", self.tenant_id)?;
+        kwargs.set_item("run_id", self.run_id)?;
+        kwargs.set_item("session_id", self.session_id)?;
+        kwargs.set_item("turn_id", self.turn_id)?;
+        kwargs.set_item("model", self.model)?;
+        match self.message {
+            Some(message) => kwargs.set_item("message", message.to_host(py)?)?,
+            None => kwargs.set_item("message", py.None())?,
+        }
+        kwargs.set_item("base_effort", self.base_effort)?;
+        Ok(facade_class(py, EFFORT_REQUEST)?
+            .call((), Some(&kwargs))?
+            .unbind())
+    }
+}
+
+impl FromHost for c::EffortRequest {
+    fn from_host(value: &Bound<'_, PyAny>) -> PyResult<Self> {
+        let message = value.getattr("message")?;
+        Ok(Self {
+            tenant_id: value.getattr("tenant_id")?.extract()?,
+            run_id: value.getattr("run_id")?.extract()?,
+            session_id: value.getattr("session_id")?.extract()?,
+            turn_id: value.getattr("turn_id")?.extract()?,
+            model: value.getattr("model")?.extract()?,
+            message: if message.is_none() {
+                None
+            } else {
+                Some(c::Message::from_host(&message)?)
+            },
+            base_effort: value.getattr("base_effort")?.extract()?,
+        })
+    }
+}
+
+/// `TurnContextRequest(tenant_id, run_id, session_id, turn_id, model)`
+/// (`contracts/turn_context.py:30`), built and read the same way.
+const TURN_CONTEXT_REQUEST: &str = "protocore.contracts.turn_context.TurnContextRequest";
+
+impl ToHost for c::TurnContextRequest {
+    fn to_host(self, py: Python<'_>) -> PyResult<Py<PyAny>> {
+        let kwargs = PyDict::new(py);
+        kwargs.set_item("tenant_id", self.tenant_id)?;
+        kwargs.set_item("run_id", self.run_id)?;
+        kwargs.set_item("session_id", self.session_id)?;
+        kwargs.set_item("turn_id", self.turn_id)?;
+        kwargs.set_item("model", self.model)?;
+        Ok(facade_class(py, TURN_CONTEXT_REQUEST)?
+            .call((), Some(&kwargs))?
+            .unbind())
+    }
+}
+
+impl FromHost for c::TurnContextRequest {
+    fn from_host(value: &Bound<'_, PyAny>) -> PyResult<Self> {
+        Ok(Self {
+            tenant_id: value.getattr("tenant_id")?.extract()?,
+            run_id: value.getattr("run_id")?.extract()?,
+            session_id: value.getattr("session_id")?.extract()?,
+            turn_id: value.getattr("turn_id")?.extract()?,
+            model: value.getattr("model")?.extract()?,
+        })
+    }
 }
 
 /// `ToolContext(tenant_id=, run_id=, session_id=, work_scope=, evidence=,
