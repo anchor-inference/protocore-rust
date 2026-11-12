@@ -696,7 +696,10 @@ impl QueryEngine {
     /// caller's thread: the continuation check, the append, the turn count,
     /// the per-turn reset with the carried forcing, the run clock.
     pub fn admit(&self, initial_message: Option<Message>) -> Result<Admitted, AdmissionError> {
+        // Read before the state lock: a clock may read the host's
+        // `time.monotonic()` / `time.time()`, which takes the GIL.
         let clock = self.clock();
+        let (now_monotonic, now_epoch) = (clock.monotonic(), clock.time());
         self.with_state_host(|s| {
             let continuation = initial_message.is_none();
             match initial_message {
@@ -716,10 +719,10 @@ impl QueryEngine {
                 rearm::restore_forcing(s, carried);
             }
             if s.run_started_monotonic == 0.0 {
-                s.run_started_monotonic = clock.monotonic();
+                s.run_started_monotonic = now_monotonic;
             }
             if s.run_started_epoch == 0.0 {
-                s.run_started_epoch = clock.time();
+                s.run_started_epoch = now_epoch;
             }
             Ok(Admitted { _private: () })
         })
