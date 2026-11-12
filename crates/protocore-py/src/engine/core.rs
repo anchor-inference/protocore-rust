@@ -287,6 +287,12 @@ pub(crate) const NATIVE_UNREAD: &[&str] = &[
     "rule_project_roots",
 ];
 
+/// The names of [`NATIVE_UNREAD`] the pin's turn calls rather than reads
+/// with a `None` default (`engine.needs_compaction()`, `query.py:2531-2533`):
+/// `None` put there is a `TypeError` at the pin's next gate, not an absent
+/// seam, so it is refused like any other value.
+const CALLED_UNREAD: &[&str] = &["needs_compaction", "needs_emergency_compaction"];
+
 /// `UnbuiltError` when the engine's class defines a name of
 /// [`NATIVE_UNREAD`] (a subclass's `needs_compaction`): the turn would not
 /// call it.
@@ -1203,7 +1209,7 @@ impl QueryEngineCore {
         }
         if slf.get().built.get().is_some()
             && NATIVE_UNREAD.contains(&name.to_str()?)
-            && !value.is_none()
+            && (!value.is_none() || CALLED_UNREAD.contains(&name.to_str()?))
         {
             return Err(UnbuiltError::new_err(format!(
                 "{}.QueryEngine.{} = {} is not built yet: the native turn does not read this \
