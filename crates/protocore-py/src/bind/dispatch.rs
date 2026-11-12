@@ -11,6 +11,7 @@ use pyo3::prelude::*;
 
 mod child;
 mod common;
+mod delegation;
 mod intent;
 mod outcomes;
 mod permission;
@@ -27,5 +28,6 @@ pub(crate) fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
     intent::register(m)?;
     preconditions::register(m)?;
     run_preconditions::register(m)?;
+    delegation::register(m)?;
     Ok(())
 }
