@@ -190,6 +190,7 @@ impl TurnBody for EngineTurn {
                 this.set_timer(&drive);
                 let scope: std::sync::Arc<dyn DriveScope> = drive.clone();
                 let cx = this.engine.call_cx(scope, drive.id());
+                let _in_flight = crate::bind::policies::turn_engine::enter(drive.id(), &this.weak);
                 return match protocore::runtime::query::drive_prepared(this.engine.clone(), cx)
                     .await
                 {
@@ -205,6 +206,7 @@ impl TurnBody for EngineTurn {
             this.set_timer(&drive);
             let scope: std::sync::Arc<dyn DriveScope> = drive.clone();
             let cx = this.engine.call_cx(scope, drive.id());
+            let _in_flight = crate::bind::policies::turn_engine::enter(drive.id(), &this.weak);
             match this.engine.drive(cx, admitted).await {
                 Ok(()) => Ok(None),
                 Err(error) => Err(failure(error)),
