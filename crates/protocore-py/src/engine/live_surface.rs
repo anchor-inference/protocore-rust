@@ -83,7 +83,7 @@ impl QueryEngineCore {
             engine.with_state_host(|s| s.live_model_name = Some(model.clone()));
         }
         if let Some(thinking) = thinking_enabled {
-            slf.setattr("_live_thinking_enabled", thinking)?;
+            engine.with_state_host(|s| s.live_thinking_enabled = Some(thinking));
         }
         if let Some(effort) = reasoning_effort {
             engine.with_state_host(|s| s.live_reasoning_effort = Some(effort));

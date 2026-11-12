@@ -487,6 +487,7 @@ fn build(
                 steer_queue: LiveQueues::snapshot_list(&s.live_queues.steer),
                 follow_up_queue: LiveQueues::snapshot_list(&s.live_queues.follow_up),
                 live_reasoning_effort: s.live_reasoning_effort.clone(),
+                live_thinking_enabled: s.live_thinking_enabled,
                 classified_reasoning_effort: s.classified_reasoning_effort.clone(),
                 reasoning_effort_classified: s.reasoning_effort_classified,
                 run_settled_emitted: s.run_settled_emitted,
@@ -763,7 +764,12 @@ fn build(
         Value::Array(state_fields.follow_up_queue.clone().map_err(queue_error)?),
     );
     put("live_model_name", opt_str(&state_fields.live_model_name));
-    put("live_thinking_enabled", Value::Null);
+    put(
+        "live_thinking_enabled",
+        state_fields
+            .live_thinking_enabled
+            .map_or(Value::Null, Value::Bool),
+    );
     put(
         "live_reasoning_effort",
         opt_str(&state_fields.live_reasoning_effort),
@@ -963,6 +969,7 @@ struct StateFields {
     steer_queue: Result<Vec<Value>, QueueRefusal>,
     follow_up_queue: Result<Vec<Value>, QueueRefusal>,
     live_reasoning_effort: Option<String>,
+    live_thinking_enabled: Option<bool>,
     classified_reasoning_effort: Option<String>,
     reasoning_effort_classified: bool,
     run_settled_emitted: bool,
