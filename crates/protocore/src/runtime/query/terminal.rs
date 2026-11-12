@@ -536,6 +536,334 @@ pub fn request_thinking_enabled(engine: &QueryEngine, slot: &ForcedToolSlot) -> 
     engine.effective_thinking_enabled()
 }
 
+// ------------------------------------------------------ the terminal nudge
+
+/// `_history_has_file_write_result(engine)` (`query.py:7939`): this run
+/// landed a successful result of one of the rc's file-write tools.
+pub fn history_has_file_write_result(engine: &QueryEngine) -> bool {
+    let rc = engine.rc();
+    let write_names = &rc.terminal_tool_nudge_file_write_tool_names;
+    if write_names.is_empty() {
+        return false;
+    }
+    let history = engine.history();
+    for message in this_run_messages(&history) {
+        for block in &message.content_blocks {
+            let ContentBlock::ToolResult(result) = block else {
+                continue;
+            };
+            if result.is_error {
+                continue;
+            }
+            let name = crate::runtime::result_eviction::tool_name_for_result(
+                history.iter(),
+                &result.tool_call_id,
+            );
+            if name.is_some_and(|name| write_names.iter().any(|w| w == name)) {
+                return true;
+            }
+        }
+    }
+    false
+}
+
+/// `_resolved_terminal_tool_nudge_text(engine)` (`query.py:7971`).
+pub fn resolved_terminal_tool_nudge_text(
+    engine: &QueryEngine,
+    cx: &CallCx,
+) -> Result<String, PortError> {
+    let tool_name = resolved_terminal_tool_name(engine)
+        .unwrap_or_else(|| "the configured terminal tool".to_string());
+    let mut context = Map::new();
+    context.insert("terminal_tool".into(), Value::from(tool_name));
+    let body = engine.prompt_text(cx, "terminal_tool_nudge", context)?;
+    if engine.rc().terminal_tool_nudge_write_first_enabled && !history_has_file_write_result(engine)
+    {
+        let prefix = engine.prompt_text(cx, "terminal_tool_nudge_write_first", Map::new())?;
+        return Ok(format!("{prefix}\n\n{body}"));
+    }
+    Ok(body)
+}
+
+/// `_append_terminal_tool_nudge(engine)` (`query.py:9779`): the
+/// contract-repair message, and the terminal-only latch with it.
+pub fn append_terminal_tool_nudge(engine: &QueryEngine, cx: &CallCx) -> Result<(), PortError> {
+    let text = resolved_terminal_tool_nudge_text(engine, cx)?;
+    let mut message = Message::text_message(MessageRole::User, text);
+    message.metadata.insert(
+        SYNTHETIC_RECOVERY_METADATA_KEY.to_string(),
+        Value::from(crate::contracts::types::SYNTHETIC_RECOVERY_TERMINAL_TOOL_NUDGE),
+    );
+    engine.set_history(engine.history().pushed(message));
+    engine.with_state_host(|s| s.terminal_only_active = true);
+    Ok(())
+}
+
+/// `_terminal_answer_delivered(engine)` (`query.py:9555`).
+pub fn terminal_answer_delivered(engine: &QueryEngine) -> bool {
+    let Some(terminal_tool) = resolved_terminal_tool_name(engine) else {
+        return false;
+    };
+    prose_after_work(
+        &engine.history(),
+        &terminal_tool,
+        engine.rc().finalize_prose_gate_min_chars,
+    )
+}
+
+/// `_terminal_tool_registered(engine)` (`query.py:9570`): registered, and
+/// not taken off the surface by the circuit breaker.
+pub fn terminal_tool_registered(engine: &QueryEngine, cx: &CallCx) -> Result<bool, PortError> {
+    let Some(terminal_tool) = resolved_terminal_tool_name(engine) else {
+        return Ok(false);
+    };
+    let broken = engine.with_state_host(|s| {
+        s.circuit_broken_tools
+            .iter()
+            .any(|name| is_terminal_tool_name(name, &terminal_tool))
+    });
+    if broken {
+        return Ok(false);
+    }
+    Ok(cx.ports().tools.get(cx, &terminal_tool)?.is_some())
+}
+
+/// `_arm_forced_terminal_call(engine)` (`query.py:9590`).
+pub fn arm_forced_terminal_call(engine: &QueryEngine) -> bool {
+    engine.with_state_host(|s| s.terminal_only_active = true);
+    forced_terminal::arm(engine)
+}
+
+/// `_release_forced_terminal_call(engine)` (`query.py:9602`): the
+/// terminal-only latch goes back to the wind-down's.
+pub fn release_forced_terminal_call(engine: &QueryEngine) {
+    forced_terminal::release(engine, forced_terminal::REASON_RELEASED);
+    let armed = soft_stop::is_armed(engine);
+    engine.with_state_host(|s| s.terminal_only_active = armed);
+}
+
+/// `_trailing_tool_results(engine)` (`query.py:9614`): the tool results
+/// after the latest assistant turn, in history order.
+fn trailing_tool_results(
+    history: &crate::ports::history::HistorySnapshot,
+) -> Vec<crate::contracts::types::ToolResultBlock> {
+    let run_messages: Vec<&Message> = this_run_messages(history).collect();
+    let mut results: Vec<crate::contracts::types::ToolResultBlock> = Vec::new();
+    for message in run_messages.iter().rev() {
+        if message.role == MessageRole::Assistant {
+            break;
+        }
+        if message.role != MessageRole::Tool {
+            return Vec::new();
+        }
+        let blocks: Vec<_> = message
+            .content_blocks
+            .iter()
+            .filter_map(|block| match block {
+                ContentBlock::ToolResult(result) => Some(result.clone()),
+                _ => None,
+            })
+            .collect();
+        results.splice(0..0, blocks);
+    }
+    results
+}
+
+/// `_forced_terminal_question_pending(engine)` (`query.py:9629`).
+pub fn forced_terminal_question_pending(engine: &QueryEngine) -> bool {
+    let history = engine.history();
+    let Some(last) = this_run_messages(&history).last() else {
+        return false;
+    };
+    last.role == MessageRole::User
+        && last.metadata.get(SYNTHETIC_RECOVERY_METADATA_KEY)
+            != Some(&Value::from(
+                crate::contracts::types::SYNTHETIC_RECOVERY_SOFT_STOP,
+            ))
+}
+
+/// `_forced_terminal_working_again(engine)` (`query.py:9649`).
+pub fn forced_terminal_working_again(engine: &QueryEngine) -> bool {
+    let terminal_tool = resolved_terminal_tool_name(engine).unwrap_or_default();
+    let history = engine.history();
+    trailing_tool_results(&history).iter().any(|block| {
+        !crate::runtime::result_eviction::tool_name_for_result(history.iter(), &block.tool_call_id)
+            .is_some_and(|name| is_terminal_tool_name(name, &terminal_tool))
+    })
+}
+
+/// `_is_needs_work_refusal(block, terminal_tool, call_names)` (`query.py:9661`).
+fn is_needs_work_refusal(
+    block: &crate::contracts::types::ToolResultBlock,
+    terminal_tool: &str,
+    call_names: &std::collections::HashMap<&str, &str>,
+) -> bool {
+    block.is_error
+        && block
+            .metadata
+            .get(crate::contracts::types::TERMINAL_REFUSAL_NEEDS_WORK_METADATA_KEY)
+            == Some(&Value::Bool(true))
+        && call_names
+            .get(block.tool_call_id.as_str())
+            .is_some_and(|name| is_terminal_tool_name(name, terminal_tool))
+}
+
+/// `_forced_terminal_work_requested(engine)` (`query.py:9670`): the
+/// terminal tool's last call was refused for missing work, for the first
+/// time in this run.
+pub fn forced_terminal_work_requested(engine: &QueryEngine) -> bool {
+    let terminal_tool = resolved_terminal_tool_name(engine).unwrap_or_default();
+    let history = engine.history();
+    let run_messages: Vec<&Message> = this_run_messages(&history).collect();
+    let call_names = tool_names_by_call_id(run_messages.iter().copied());
+    if !trailing_tool_results(&history)
+        .iter()
+        .any(|block| is_needs_work_refusal(block, &terminal_tool, &call_names))
+    {
+        return false;
+    }
+    let refusals = run_messages
+        .iter()
+        .flat_map(|message| message.content_blocks.iter())
+        .filter(|block| {
+            matches!(block, ContentBlock::ToolResult(result)
+                if is_needs_work_refusal(result, &terminal_tool, &call_names))
+        })
+        .count();
+    refusals == 1
+}
+
+/// `_forced_terminal_write_first_before_sealing(engine)` (`query.py:9698`).
+pub fn forced_terminal_write_first_before_sealing(
+    engine: &QueryEngine,
+    cx: &CallCx,
+) -> Result<bool, PortError> {
+    let rc = engine.rc();
+    if !(rc.terminal_tool_nudge_write_first_before_forcing
+        && rc.terminal_tool_nudge_write_first_enabled)
+    {
+        return Ok(false);
+    }
+    let registry = cx.ports().tools.clone();
+    let mut has_write_tool = false;
+    for name in &rc.terminal_tool_nudge_file_write_tool_names {
+        if registry.get(cx, name)?.is_some() {
+            has_write_tool = true;
+            break;
+        }
+    }
+    if !has_write_tool {
+        return Ok(false);
+    }
+    Ok(!history_has_file_write_result(engine))
+}
+
+/// `_forced_terminal_slot_taken(engine)` (`query.py:9719`).
+pub fn forced_terminal_slot_taken(engine: &QueryEngine) -> bool {
+    crate::runtime::run_tool_preconditions::outstanding_tool(engine).is_some()
+}
+
+/// `_complete_on_delivered_answer(engine, reason)` (`query.py:9752`): the
+/// closing events of a voluntary finish, after the state change that says
+/// why the terminal tool was never called, then `COMPLETED`.
+pub fn complete_on_delivered_answer(
+    engine: &QueryEngine,
+) -> crate::runtime::turn_policies::terminal_nudge::CompleteWithReason {
+    let engine = engine.clone();
+    Arc::new(move |cx, turn, reason, out| {
+        let engine = engine.clone();
+        let reason = reason.to_string();
+        Box::pin(async move {
+            tracing::warn!(
+                target: forced_terminal::LOGGER,
+                "DIAG forced_terminal.complete run={} reason={} attempts={}: completing on the \
+                 delivered answer without the terminal call",
+                engine.config().run_id,
+                reason,
+                forced_terminal::attempts_spent(&engine),
+            );
+            release_forced_terminal_call(&engine);
+            let from = turn.state(cx).map_err(PolicyStop::Port)?;
+            out.emit(state_change(&engine.config().run_id, from, from, &reason))
+                .await
+                .map_err(PolicyStop::from)?;
+            for event in super::voluntary_completion_events(&engine).map_err(PolicyStop::Port)? {
+                out.emit(event).await.map_err(PolicyStop::from)?;
+            }
+            turn.transition_to(cx, LoopState::Completed)
+                .map_err(PolicyStop::Port)?;
+            Ok(())
+        })
+    })
+}
+
+/// `TerminalNudgePolicy(...)` of `_CORE_TURN_POLICIES` (`query.py:13791`).
+pub fn terminal_nudge_policy(
+    engine: &QueryEngine,
+) -> crate::runtime::turn_policies::terminal_nudge::TerminalNudgePolicy {
+    use crate::runtime::turn_policies::terminal_nudge::{ForcedTerminalCall, TerminalNudgePolicy};
+    let e = || engine.clone();
+    let (e1, e2, e3) = (e(), e(), e());
+    let required: RunPredicate = Arc::new(move |_, _| Ok(terminal_tool_nudge_required(&e1)));
+    let append = Arc::new(
+        move |cx: &CallCx, _: &dyn crate::ports::policy::TurnState| {
+            append_terminal_tool_nudge(&e2, cx)
+        },
+    );
+    let state_change_of = Arc::new(
+        move |_: &CallCx, _: &dyn crate::ports::policy::TurnState, reason: &str| {
+            let state = e3.state();
+            Ok(state_change(&e3.config().run_id, state, state, reason))
+        },
+    );
+    let forced = {
+        let (a, b, c, d, f, g, h, i, j, k, l, m, n) = (
+            e(),
+            e(),
+            e(),
+            e(),
+            e(),
+            e(),
+            e(),
+            e(),
+            e(),
+            e(),
+            e(),
+            e(),
+            e(),
+        );
+        ForcedTerminalCall {
+            answer_delivered: Arc::new(move |_, _| Ok(terminal_answer_delivered(&a))),
+            tool_registered: Arc::new(move |cx, _| terminal_tool_registered(&b, cx)),
+            arm: Arc::new(move |_, _| Ok(arm_forced_terminal_call(&c))),
+            armed: Arc::new(move |_, _| Ok(forced_terminal::is_armed(&d))),
+            release: Arc::new(move |_, _| {
+                release_forced_terminal_call(&f);
+                Ok(())
+            }),
+            question_pending: Arc::new(move |_, _| Ok(forced_terminal_question_pending(&g))),
+            working_again: Arc::new(move |_, _| Ok(forced_terminal_working_again(&h))),
+            work_requested: Arc::new(move |_, _| Ok(forced_terminal_work_requested(&i))),
+            write_first_before_sealing: Arc::new(move |cx, _| {
+                forced_terminal_write_first_before_sealing(&j, cx)
+            }),
+            slot_taken: Arc::new(move |_, _| Ok(forced_terminal_slot_taken(&k))),
+            charge: Arc::new(move |_, _| Ok(forced_terminal::charge_attempt(&l))),
+            set_mode: Arc::new(move |_, _, mode| {
+                forced_terminal::set_request_mode(&m, mode).map_err(|e| {
+                    PortError::exception(
+                        ["builtins.ValueError", "builtins.Exception"],
+                        e.to_string(),
+                    )
+                })
+            }),
+            exhausted: Arc::new(move |_, _| Ok(forced_terminal::exhausted(&n))),
+            complete: complete_on_delivered_answer(engine),
+        }
+    };
+    TerminalNudgePolicy::new(required, append, state_change_of, forced)
+}
+
 // ------------------------------------------------ a truncated write's salvage
 
 /// The display path of a call whose target cannot be read

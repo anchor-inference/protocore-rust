@@ -48,6 +48,7 @@ pub(crate) mod convert;
 pub(crate) mod core;
 pub(crate) mod history;
 pub(crate) mod host;
+pub(crate) mod live_surface;
 pub(crate) mod methods;
 pub(crate) mod pin_surface;
 pub(crate) mod query_names;
@@ -75,6 +76,7 @@ pub(crate) fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
     slot_attrs::register_own(py)?;
     core::adapter_originals(py)?;
     methods::register_slots(py)?;
+    live_surface::register(py)?;
     query_names::register(m)?;
     #[cfg(feature = "rt-testing")]
     {

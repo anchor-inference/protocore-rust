@@ -57,6 +57,7 @@ use crate::contracts::types::{
     ToolUseBlock,
 };
 use crate::exec::cancel::cancellable_task;
+use crate::exec::lock::{Level, LevelLock};
 use crate::ports::drive::{CallCx, TurnScope};
 use crate::ports::history::HistorySnapshot;
 use crate::runtime::context::budgets::derive_budgets;
@@ -856,14 +857,19 @@ fn unsupported_restart(
     }
     let error =
         crate::runtime::turn_policies::UnsupportedTurnDirectiveError::new(coordinate, directive);
-    Err(TurnError::Port(crate::ports::PortError::exception(
+    // The class of `protocore.runtime.turn_policies` (a `ValueError`); the
+    // binding raises it from the native reading, which it takes by two
+    // arguments, not by the message.
+    let raised = crate::ports::Raised::new(
         [
-            "protocore.contracts.turn_policy.UnsupportedTurnDirectiveError",
-            "builtins.RuntimeError",
+            "protocore.runtime.turn_policies.UnsupportedTurnDirectiveError",
+            "builtins.ValueError",
             "builtins.Exception",
         ],
         error.to_string(),
-    )))
+    )
+    .with_native(Arc::new(error));
+    Err(TurnError::Port(crate::ports::PortError::Exception(raised)))
 }
 
 /// Where the loop goes after a consultation that did not proceed.
@@ -1211,6 +1217,20 @@ pub async fn stream_one_assistant_message(
             pending_tool_calls = result.tool_calls.clone();
             history_tool_calls = result.tool_calls.clone();
             let (calls, finish) = (pending_tool_calls.clone(), result.finish_reason.clone());
+            // `stream_repeat_guard=partial(_strip_stream_repeat, engine,
+            // stream_result)` (`:3902`): the probe works on a cell holding
+            // the round, whose buffers come back after the consultation.
+            let probe = Arc::new(LevelLock::new(Level::Cell, result.clone()));
+            let repeat_probe = {
+                let (probe, engine) = (probe.clone(), engine.clone());
+                let guard: crate::contracts::turn_policy::StreamRepeatGuard = Arc::new(move || {
+                    probe
+                        .with(|round| stream::strip_stream_repeat(&engine, round))
+                        .ok()
+                        .flatten()
+                });
+                guard
+            };
             let outcome = policies::consult(
                 engine,
                 cx,
@@ -1220,9 +1240,14 @@ pub async fn stream_one_assistant_message(
                 |t| {
                     t.pending_tool_calls = calls;
                     t.finish_reason = finish.unwrap_or_default();
+                    t.stream_repeat_guard = Some(repeat_probe);
                 },
             )
             .await?;
+            probe.with(|round| {
+                result.text_buffer = std::mem::take(&mut round.text_buffer);
+                result.reasoning_buffer = std::mem::take(&mut round.reasoning_buffer);
+            });
             if let Some(calls) = outcome.tool_calls {
                 pending_tool_calls = calls;
             }
@@ -1780,7 +1805,6 @@ pub mod policies {
     };
     use crate::runtime::turn_policies::repeat_guard::StreamLoopGuardPolicy;
     use crate::runtime::turn_policies::run_ceilings::{RunCeilingsArgs, RunCeilingsPolicy};
-    use crate::runtime::turn_policies::terminal_nudge::TerminalNudgePolicy;
     use crate::runtime::turn_policies::terminal_tool_finish::TerminalToolFinishPolicy;
     use crate::runtime::turn_policies::{
         EventSink, HostTurnPolicy, NativeTurnPolicy, PolicyStop, TurnPolicyRegistry, event_source,
@@ -1878,24 +1902,7 @@ pub mod policies {
 
     /// Every policy of [`PIN_CORE_SET`] that [`skeleton_core_policies`]
     /// does not build. Together they are the pin's set, name for name.
-    pub const NOT_BUILT: [NotBuilt; 1] = [NotBuilt {
-        name: TerminalNudgePolicy::NAME,
-        class: "TerminalNudgePolicy",
-        area: "terminal",
-        acts: terminal_nudge_acts,
-    }];
-
-    /// `TerminalNudgePolicy.apply` (`turn_policies/terminal_nudge.py:117`):
-    /// before the request it acts only on an armed forcing
-    /// (`forced.armed`), at the finish only when the run owes its terminal
-    /// call (`_terminal_tool_nudge_required`).
-    fn terminal_nudge_acts(engine: &QueryEngine, coordinate: TurnCoordinate) -> bool {
-        match coordinate {
-            TurnCoordinate::TurnStart => crate::runtime::forced_terminal::is_armed(engine),
-            TurnCoordinate::FinishNudge => super::terminal::terminal_tool_nudge_required(engine),
-            _ => true,
-        }
-    }
+    pub const NOT_BUILT: [NotBuilt; 0] = [];
 
     /// The pin's policy not built natively that would act at `coordinate`,
     /// absent from `policies`: refused, naming it.
@@ -2087,6 +2094,7 @@ pub mod policies {
             Arc::new(guard),
             Arc::new(answer_floor(engine)),
             Arc::new(per_iteration_compaction(engine)),
+            Arc::new(super::terminal::terminal_nudge_policy(engine)),
             Arc::new(terminal_tool_finish(engine)),
             Arc::new(stream_loop_guard(engine)),
         ];
@@ -2094,9 +2102,9 @@ pub mod policies {
     }
 
     /// `StreamLoopGuardPolicy(...)` of `_CORE_TURN_POLICIES` (`query.py:13843`).
-    /// The repeated-tail probe of the round is the stream's, which refuses
-    /// a run with the loop guard on before it streams; the identical-call
-    /// count is kept on every round, as the reference keeps it.
+    /// The repeated-tail probe of the round is offered at `stream_settled`
+    /// (`stream::strip_stream_repeat`); the identical-call count is kept on
+    /// every round, as the reference keeps it.
     fn stream_loop_guard(engine: &QueryEngine) -> StreamLoopGuardPolicy {
         use crate::runtime::turn_policies::RunCounter;
         let (e1, e2, e3, e4, e5) = (
