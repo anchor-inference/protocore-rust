@@ -623,9 +623,7 @@ pub fn output_cap_policy(
     engine: &QueryEngine,
 ) -> crate::runtime::turn_policies::output_cap::OutputCapRecoveryPolicy {
     use crate::runtime::turn_policies::RunCounter;
-    use crate::runtime::turn_policies::output_cap::{
-        OutputCapArgs, OutputCapRecoveryPolicy, TruncationSalvage, land_partial,
-    };
+    use crate::runtime::turn_policies::output_cap::{OutputCapArgs, OutputCapRecoveryPolicy};
     const DISPATCH: &str = "dispatch";
     let refused = |what: &'static str| unbuilt_port_error(DISPATCH, what);
     let (e1, e2, e3, e4, e5, e6) = (
@@ -652,31 +650,7 @@ pub fn output_cap_policy(
                 Ok(())
             }),
         },
-        salvage: TruncationSalvage {
-            state_path: Arc::new(move |_, _, _| Err(refused("_truncated_call_state_path"))),
-            partial_content: Arc::new(|_| String::new()),
-            land_partial: land_partial(|_, _, _, _, _| {
-                Box::pin(async {
-                    Err(PolicyStop::Port(unbuilt_port_error(
-                        DISPATCH,
-                        "_salvage_truncated_write_to_disk",
-                    )))
-                })
-            }),
-            recovery_text: Arc::new(move |_, _, _| {
-                Err(refused("_build_truncation_chunk_recovery_text"))
-            }),
-            is_content_mutation: Arc::new(move |_, _, _| {
-                Err(refused("_is_content_mutation_truncation"))
-            }),
-            paths: Arc::new(move |_, _, _| Err(refused("_truncated_call_paths"))),
-            driver_enabled: Arc::new(move |_, _| Err(refused("_longfile.is_enabled"))),
-            chunkable_names: Arc::new(move |_, _| Err(refused("_run_chunkable_write_names"))),
-            note_truncated: Arc::new(move |_, _, _| {
-                Err(refused("_longfile.note_truncated_mutation"))
-            }),
-            register_turn: Arc::new(move |_, _| Err(refused("_longfile.register_completed_turn"))),
-        },
+        salvage: super::terminal::truncation_salvage(engine),
         dispatch: Arc::new(|_, _, _, _| {
             Box::pin(async {
                 Err(PolicyStop::Port(unbuilt_port_error(

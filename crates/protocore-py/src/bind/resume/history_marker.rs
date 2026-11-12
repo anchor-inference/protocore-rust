@@ -163,13 +163,6 @@ impl QueryEngineCore {
             .with_unwitnessed(|n: &mut SessionStateNotice| n.dirty = false);
         Ok(())
     }
-
-    /// `history_snapshot()` (`:4647`): `tuple(self.history)`.
-    fn history_snapshot<'py>(slf: &Bound<'py, Self>) -> PyResult<Bound<'py, PyTuple>> {
-        let engine = slf.get().engine("history_snapshot")?;
-        let (_, objects) = history_objects(slf, engine)?;
-        PyTuple::new(slf.py(), objects.iter())
-    }
 }
 
 /// `engine._session_state_dirty`.

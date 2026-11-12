@@ -824,6 +824,10 @@ impl QueryEngine {
         // Loaded tools over the cap are unloaded at a turn boundary
         // (`:2684`).
         self.context_manager().evict_discovered_tools();
+        // The wind-down notice speaks to the run that was wound down; a
+        // history that reached the engine another way may still carry one
+        // (`_soft_stop.leave(self)`, `:2696`).
+        crate::runtime::soft_stop::leave(self);
         Ok(())
     }
 

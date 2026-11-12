@@ -12,6 +12,7 @@ pub(crate) mod llm;
 pub(crate) mod policy;
 pub(crate) mod stores;
 pub(crate) mod tools;
+pub(crate) mod turn_context;
 
 use super::host::Shape;
 

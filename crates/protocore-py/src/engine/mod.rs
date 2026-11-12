@@ -48,6 +48,8 @@ pub(crate) mod convert;
 pub(crate) mod core;
 pub(crate) mod history;
 pub(crate) mod host;
+pub(crate) mod live_surface;
+pub(crate) mod methods;
 pub(crate) mod pin_surface;
 pub(crate) mod query_names;
 pub(crate) mod self_verify;
@@ -72,6 +74,9 @@ pub(crate) fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_class::<config::QueryEngineConfig>()?;
     m.add_function(wrap_pyfunction!(config::_rebuild_query_engine_config, m)?)?;
     slot_attrs::register_own(py)?;
+    core::adapter_originals(py)?;
+    methods::register_slots(py)?;
+    live_surface::register(py)?;
     query_names::register(m)?;
     #[cfg(feature = "rt-testing")]
     {
@@ -95,9 +100,11 @@ pub(crate) fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
         c"protocore._rs_query_engine",
     )?;
     wrapper.delattr("__file__")?;
-    let class = wrapper
-        .getattr("build")?
-        .call1((py.get_type::<core::QueryEngineCore>(),))?;
+    let class = wrapper.getattr("build")?.call1((
+        py.get_type::<core::QueryEngineCore>(),
+        py.get_type::<crate::surface::unbuilt::UnbuiltError>(),
+    ))?;
+    core::record_engine_class(class.cast::<pyo3::types::PyType>()?)?;
     publish(m, MODULE, "QueryEngine", class)?;
     let config_class = wrapper
         .getattr("build_config")?
