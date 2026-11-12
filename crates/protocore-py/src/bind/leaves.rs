@@ -18,7 +18,7 @@
 use pyo3::prelude::*;
 use pyo3::types::{PyCFunction, PyDict, PyModule, PyTuple};
 
-mod budgets;
+pub(crate) mod budgets;
 mod chain_parser;
 
 pub(crate) use budgets::{PyRunWorkLedger, PySubagentTreeBudget};
