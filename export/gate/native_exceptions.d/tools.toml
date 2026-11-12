@@ -13,28 +13,28 @@ area = "tools"
 tests = ["tests/unit/runtime/test_tool_retrieval.py::test_index_is_rebuilt_only_when_the_catalogue_changes"]
 reason = "patches tool_registry.AnalyzedCatalogue and ToolIndex with counting subclasses; the native registry builds the crate's catalogue and index and never looks either name up in the module"
 native_substitute = "crates/protocore/src/runtime/tool_registry.rs::tests::the_index_is_rebuilt_only_when_the_catalogue_changes"
-expect = "TODO"
+expect = "assert (0, 0) == (1, 1)"
 
 [[exceptions]]
 tests = ["tests/unit/runtime/test_tool_retrieval.py::test_other_settings_reuse_the_analysis"]
 reason = "counts AnalyzedCatalogue and ToolIndex builds through the same module patch"
 native_substitute = "crates/protocore/tests/tools_caches.rs::other_settings_reuse_the_analysis"
-expect = "TODO"
+expect = "assert (0, 0) == (1, 2)"
 
 [[exceptions]]
 tests = ["tests/unit/runtime/test_tool_retrieval.py::test_the_index_cache_is_bounded"]
 reason = "counts ToolIndex builds through the same module patch"
 native_substitute = "crates/protocore/tests/tools_caches.rs::the_index_cache_is_bounded"
-expect = "TODO"
+expect = "assert 0 == (10 + 1)"
 
 [[exceptions]]
 tests = ["tests/unit/runtime/test_tool_retrieval_caching.py::test_the_bundled_lexicon_is_built_once_for_every_registry"]
 reason = "patches Lexicon.from_translations and clears _bundled_lexicon to count builds; the native bundled lexicon is built once per process by the crate, which calls no Python classmethod"
 native_substitute = "crates/protocore/tests/tools_caches.rs::the_bundled_lexicon_is_built_once_for_every_registry"
-expect = "TODO"
+expect = "has no attribute '__func__'"
 
 [[exceptions]]
 tests = ["tests/unit/runtime/test_tool_surface.py::test_the_definitions_are_costed_once_per_digest"]
 reason = "patches tool_surface.estimate_tokens to count calls; the native tool_surface_tokens calls the crate's estimator directly"
 native_substitute = "crates/protocore/tests/tools_caches.rs::the_definitions_are_costed_once_per_digest"
-expect = "TODO"
+expect = "== 0"

@@ -13,4 +13,4 @@ area = "integration"
 tests = ["tests/unit/runtime/test_query_hardening.py::test_context_window_retry_ceiling_uses_the_fitted_wire_cap"]
 reason = "test_query_hardening.py:369 patches request_budget.estimate_request_prompt_tokens with an iterator to make the fit leave a 3000-token cap, then expects [3000, 1500] on the wire; the native turn fits the request with the crate's estimate and never looks the name up in the module, so the first request goes out at the unfitted cap"
 native_substitute = "crates/protocore/tests/stream_context_overflow.rs::the_retry_cap_is_a_share_of_the_fitted_wire_cap"
-expect = "TODO"
+expect = "[8192, 4096] == [3000, 1500]"

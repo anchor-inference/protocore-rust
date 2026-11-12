@@ -18,4 +18,4 @@ tests = [
 ]
 reason = "test_snapshot_state_inventory.py:171 and :406 read inspect.getsource(QueryEngine.snapshot) and of resume_from_snapshot to list the self.X they touch; the native QueryEngine methods are method descriptors with no Python source, so inspect raises TypeError. The state is a Rust type: the substitute checks that every key of the native snapshot is restored, refused or named as derived, and engine_surface_rearm_inventory.rs classifies every preserved field"
 native_substitute = "crates/protocore/tests/resume_from_snapshot.rs::every_key_of_the_snapshot_is_restored_refused_or_named_as_derived"
-expect = "TODO"
+expect = "module, class, method, function, traceback, frame, or code object was expected"
