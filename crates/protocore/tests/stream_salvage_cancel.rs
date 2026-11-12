@@ -6,8 +6,8 @@
 //! the output cap cut mid-`Write` after a complete call is recovered by
 //! dispatching the complete call and landing the cut write's partial body
 //! (the salvage). A stop the complete call asks for is honoured at the
-//! checkpoint before the salvage write: the run ends cancelled and the write
-//! - a side effect on the workspace - never runs. Without the stop the same
+//! checkpoint before the salvage write: the run ends cancelled and the write,
+//! a side effect on the workspace, never runs. Without the stop the same
 //! message lands the write, so the salvage is reachable from this script.
 
 #[path = "integration/harness.rs"]
