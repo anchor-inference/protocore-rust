@@ -147,9 +147,11 @@ impl QueryEngineCore {
     fn last_step_settings(&self, py: Python<'_>) -> PyResult<Py<PyAny>> {
         let engine = self.engine("last_step_settings")?;
         match engine.with_state_host(|s| s.last_step_settings.clone()) {
-            Some(settings) => {
-                model_to_host(py, "protocore.contracts.step_settings.StepSettings", &settings)
-            }
+            Some(settings) => model_to_host(
+                py,
+                "protocore.contracts.step_settings.StepSettings",
+                &settings,
+            ),
             None => Ok(py.None()),
         }
     }
@@ -157,8 +159,10 @@ impl QueryEngineCore {
     /// `history_snapshot()`: the history as a tuple.
     fn history_snapshot<'py>(slf: &Bound<'py, Self>) -> PyResult<Bound<'py, PyTuple>> {
         let py = slf.py();
-        let items: Vec<Bound<'py, PyAny>> =
-            slf.getattr("history")?.try_iter()?.collect::<PyResult<_>>()?;
+        let items: Vec<Bound<'py, PyAny>> = slf
+            .getattr("history")?
+            .try_iter()?
+            .collect::<PyResult<_>>()?;
         PyTuple::new(py, items)
     }
 
@@ -207,13 +211,17 @@ impl QueryEngineCore {
 
     /// `pin_tool_result(tool_call_id)`.
     fn pin_tool_result(&self, tool_call_id: &str) -> PyResult<()> {
-        self.engine("pin_tool_result")?.pin_tool_result(tool_call_id);
+        self.engine("pin_tool_result")?
+            .pin_tool_result(tool_call_id);
         Ok(())
     }
 }
 
 /// `engine._pinned_tool_result_ids`: a set over the crate's.
-#[pyclass(module = "protocore.runtime.query_engine", name = "_PinnedToolResultIds")]
+#[pyclass(
+    module = "protocore.runtime.query_engine",
+    name = "_PinnedToolResultIds"
+)]
 struct PinnedIds {
     engine: QueryEngine,
 }
@@ -235,11 +243,15 @@ impl PinnedIds {
     }
 
     fn discard(&self, id: &str) {
-        self.engine.with_state_host(|s| s.pinned_tool_result_ids.remove(id));
+        self.engine
+            .with_state_host(|s| s.pinned_tool_result_ids.remove(id));
     }
 
     fn remove(&self, id: &str) -> PyResult<()> {
-        if self.engine.with_state_host(|s| s.pinned_tool_result_ids.remove(id)) {
+        if self
+            .engine
+            .with_state_host(|s| s.pinned_tool_result_ids.remove(id))
+        {
             Ok(())
         } else {
             Err(pyo3::exceptions::PyKeyError::new_err(id.to_owned()))
@@ -247,7 +259,8 @@ impl PinnedIds {
     }
 
     fn clear(&self) {
-        self.engine.with_state_host(|s| s.pinned_tool_result_ids.clear());
+        self.engine
+            .with_state_host(|s| s.pinned_tool_result_ids.clear());
     }
 
     fn update(&self, ids: Vec<String>) {
@@ -257,35 +270,57 @@ impl PinnedIds {
     }
 
     fn __contains__(&self, id: &str) -> bool {
-        self.engine.with_state_host(|s| s.pinned_tool_result_ids.contains(id))
+        self.engine
+            .with_state_host(|s| s.pinned_tool_result_ids.contains(id))
     }
 
     fn __len__(&self) -> usize {
-        self.engine.with_state_host(|s| s.pinned_tool_result_ids.len())
+        self.engine
+            .with_state_host(|s| s.pinned_tool_result_ids.len())
     }
 
     fn __iter__<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyAny>> {
-        PyList::new(py, self.sorted())?.try_iter().map(Bound::into_any)
+        PyList::new(py, self.sorted())?
+            .try_iter()
+            .map(Bound::into_any)
     }
 
     fn __eq__(&self, py: Python<'_>, other: &Bound<'_, PyAny>) -> PyResult<bool> {
-        let set = py.import("builtins")?.getattr("frozenset")?.call1((self.sorted(),))?;
+        let set = py
+            .import("builtins")?
+            .getattr("frozenset")?
+            .call1((self.sorted(),))?;
         set.eq(other)
     }
 
     fn __repr__(&self) -> String {
-        format!("{{{}}}", self.sorted().iter().map(|i| format!("{i:?}")).collect::<Vec<_>>().join(", "))
+        format!(
+            "{{{}}}",
+            self.sorted()
+                .iter()
+                .map(|i| format!("{i:?}"))
+                .collect::<Vec<_>>()
+                .join(", ")
+        )
     }
 }
 
 fn get_pinned(engine: &QueryEngine, py: Python<'_>) -> PyResult<Py<PyAny>> {
-    Ok(Py::new(py, PinnedIds { engine: engine.clone() })?.into_any())
+    Ok(Py::new(
+        py,
+        PinnedIds {
+            engine: engine.clone(),
+        },
+    )?
+    .into_any())
 }
 
 fn get_trimmed(engine: &QueryEngine, py: Python<'_>) -> PyResult<Py<PyAny>> {
-    Ok(pyo3::types::PyFrozenSet::new(py, engine.trimmed_tool_result_ids())?
-        .into_any()
-        .unbind())
+    Ok(
+        pyo3::types::PyFrozenSet::new(py, engine.trimmed_tool_result_ids())?
+            .into_any()
+            .unbind(),
+    )
 }
 
 fn set_trimmed(engine: &QueryEngine, value: &Bound<'_, PyAny>) -> PyResult<()> {

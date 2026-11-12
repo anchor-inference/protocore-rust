@@ -675,7 +675,9 @@ waits! {
 /// never through this conversion.
 impl ToHost for c::TurnEvent {
     fn to_host(self, _py: Python<'_>) -> PyResult<Py<PyAny>> {
-        Err(waits_for_types("protocore.runtime.events.envelope.TurnEvent"))
+        Err(waits_for_types(
+            "protocore.runtime.events.envelope.TurnEvent",
+        ))
     }
 }
 
@@ -715,7 +717,9 @@ impl ToHost for c::TokenUsage {
         for (name, value) in TOKEN_USAGE_FIELDS.iter().zip(values) {
             kwargs.set_item(name, value)?;
         }
-        Ok(facade_class(py, TOKEN_USAGE)?.call((), Some(&kwargs))?.unbind())
+        Ok(facade_class(py, TOKEN_USAGE)?
+            .call((), Some(&kwargs))?
+            .unbind())
     }
 }
 

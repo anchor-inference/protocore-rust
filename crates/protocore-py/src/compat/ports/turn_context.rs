@@ -32,8 +32,7 @@ use pyo3::types::{PyCFunction, PyDict, PyList, PyTuple};
 
 use crate::bind::policies::turn_engine;
 use crate::compat::convert::{
-    ArgValue, ToHost, enum_to_host, enum_value, facade_class, model_from_host,
-    model_to_host,
+    ArgValue, ToHost, enum_to_host, enum_value, facade_class, model_from_host, model_to_host,
 };
 use crate::rt::gil::py_enter;
 use crate::rt::host_error::{port_error_from_py, port_error_into_py};
@@ -108,13 +107,18 @@ impl ArgValue for TurnArg {
         flags_kw.set_item("approval_pending", flags.approval_pending)?;
         flags_kw.set_item("terminal_tool_completed", flags.terminal_tool_completed)?;
         flags_kw.set_item("terminal_nudge_used", flags.terminal_nudge_used)?;
-        let flags_py = facade_class(py, &format!("{MODULE}.TurnFlags"))?.call((), Some(&flags_kw))?;
+        let flags_py =
+            facade_class(py, &format!("{MODULE}.TurnFlags"))?.call((), Some(&flags_kw))?;
 
         let outcome = turn.outcome.snapshot();
         let outcome_kw = PyDict::new(py);
         outcome_kw.set_item(
             "directive",
-            enum_to_host(py, &format!("{MODULE}.TurnDirective"), outcome.directive.as_str())?,
+            enum_to_host(
+                py,
+                &format!("{MODULE}.TurnDirective"),
+                outcome.directive.as_str(),
+            )?,
         )?;
         outcome_kw.set_item("extra_turn", outcome.extra_turn)?;
         outcome_kw.set_item("turn_budget", outcome.turn_budget)?;
@@ -124,8 +128,8 @@ impl ArgValue for TurnArg {
             Some(calls) => outcome_kw.set_item("tool_calls", tool_calls_to_host(py, calls)?)?,
             None => outcome_kw.set_item("tool_calls", py.None())?,
         }
-        let outcome_py =
-            facade_class(py, &format!("{MODULE}.TurnPolicyOutcome"))?.call((), Some(&outcome_kw))?;
+        let outcome_py = facade_class(py, &format!("{MODULE}.TurnPolicyOutcome"))?
+            .call((), Some(&outcome_kw))?;
 
         let kw = PyDict::new(py);
         kw.set_item("engine", engine)?;
@@ -171,9 +175,15 @@ impl ArgValue for TurnArg {
                 let py = args.py();
                 match guard() {
                     Some((text, count)) => Ok::<Py<PyAny>, PyErr>(
-                        PyTuple::new(py, [text.into_pyobject(py)?.into_any(), count.into_pyobject(py)?.into_any()])?
-                            .into_any()
-                            .unbind(),
+                        PyTuple::new(
+                            py,
+                            [
+                                text.into_pyobject(py)?.into_any(),
+                                count.into_pyobject(py)?.into_any(),
+                            ],
+                        )?
+                        .into_any()
+                        .unbind(),
                     ),
                     None => Ok(py.None()),
                 }
@@ -202,10 +212,10 @@ pub(crate) struct Writeback {
 
 impl Writeback {
     fn read(&self, py: Python<'_>) -> PyResult<Option<(TurnFlags, TurnPolicyOutcome)>> {
-        let Some((flags, outcome)) = self
-            .handed
-            .with(|slot| slot.as_ref().map(|h| (h.flags.clone_ref(py), h.outcome.clone_ref(py))))
-        else {
+        let Some((flags, outcome)) = self.handed.with(|slot| {
+            slot.as_ref()
+                .map(|h| (h.flags.clone_ref(py), h.outcome.clone_ref(py)))
+        }) else {
             return Ok(None);
         };
         let flags = flags.bind(py);
@@ -271,10 +281,13 @@ impl Synced {
     }
 }
 
+/// What runs once on the end of a future, seeing how it ended.
+type AfterHook<'a, T> = Box<dyn FnOnce(&Result<T, PortError>) -> Result<(), PortError> + Send + 'a>;
+
 /// `inner`, then `after` once on its end, whatever it was.
 struct AfterNext<'a, T> {
     inner: PortFuture<'a, T>,
-    after: Option<Box<dyn FnOnce(&Result<T, PortError>) -> Result<(), PortError> + Send + 'a>>,
+    after: Option<AfterHook<'a, T>>,
 }
 
 impl<T> Future for AfterNext<'_, T> {

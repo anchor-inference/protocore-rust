@@ -40,7 +40,10 @@ impl Drop for InFlight {
 }
 
 /// The engine object of the turn running in `drive`, if it is still alive.
-pub(crate) fn engine_of<'py>(py: Python<'py>, drive: DriveId) -> PyResult<Option<Bound<'py, PyAny>>> {
+pub(crate) fn engine_of<'py>(
+    py: Python<'py>,
+    drive: DriveId,
+) -> PyResult<Option<Bound<'py, PyAny>>> {
     let weak = TURNS.with(|all| {
         all.iter()
             .find(|(id, _)| *id == drive)
