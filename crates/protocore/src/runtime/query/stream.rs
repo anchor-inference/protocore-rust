@@ -115,7 +115,6 @@ pub async fn drive_one_stream(
     let rc = engine.rc();
     let history = &context.history;
     let estimate = &context.estimate;
-    let model = engine.effective_model_name();
     // The request: system sections, then the history as it is; sized on
     // the round's one estimate.
     let budgets = derive_budgets(&rc);
@@ -211,6 +210,10 @@ pub async fn drive_one_stream(
     if let Some((digest, audience)) = described {
         crate::runtime::tool_surface::note_surface_described(&digest, &audience);
     }
+    // The model is read once the advertisement was handed over
+    // (`request_model = engine.effective_model_name`, `query.py:5226`): a
+    // live switch its consumer made meanwhile is the request's model.
+    let model = engine.effective_model_name();
     // The calibration is bound to the model it was measured on
     // (`query.py:5226-5231`).
     let calibration_model = engine.with_state(cx, |s| s.token_estimate_calibration_model.clone());
