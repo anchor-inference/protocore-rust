@@ -90,6 +90,23 @@ pub trait SubagentTreeBudgetState: Send + Sync + fmt::Debug {
     }
 }
 
+/// The tree-budget permit of an executing child run, as the dispatch uses
+/// it around a join on its own children (`SubagentTreePermit`). The slot
+/// it holds lives in one place, the implementor; the host's object of the
+/// permit (`RunScopedData::subagent_tree_permit`) reads and writes the same
+/// one.
+pub trait SubagentTreePermitState: Send + Sync + fmt::Debug {
+    /// Whether the permit holds its slot now.
+    fn held(&self) -> bool;
+    /// `await permit.release_while_waiting()`: give the slot back while the
+    /// run waits on its children; a no-op when it holds none.
+    fn release_while_waiting(&self);
+    /// `await permit.reacquire()`: wait for a slot again; ready at once when
+    /// the permit holds one. Dropping the future before it completes leaves
+    /// the permit without a slot and the budget's queue without the waiter.
+    fn reacquire(&self) -> std::pin::Pin<Box<dyn std::future::Future<Output = ()> + Send>>;
+}
+
 /// What restores the tree-wide allowances a snapshot states, and mints them
 /// on first use: the types of `runtime::run_work_budget` and
 /// `runtime::subagent_budget`.
@@ -119,6 +136,9 @@ pub struct RunScopedData {
     pub subagent_tree_budget: Option<Arc<dyn SubagentTreeBudgetState>>,
     /// The executing child's tree-budget permit.
     pub subagent_tree_permit: Option<HostValue>,
+    /// The same permit as the crate drives it, read off the host's object
+    /// when it is the native one; `None` for no permit or a foreign one.
+    pub subagent_tree_permit_native: Option<Arc<dyn SubagentTreePermitState>>,
     pub tool_call_soft_caps: IndexMap<String, i64>,
     pub tool_call_soft_cap_state: ToolCallSoftCapState,
     pub consecutive_error: Option<ConsecutiveErrorStreak>,

@@ -185,7 +185,17 @@ pub(crate) fn native_handle(state: &Bound<'_, PyRunScopedState>) -> PyResult<Run
     let cancel = get(CANCEL_EVENT);
     let cancel_event = (!cancel.is_none()).then(|| crate::compat::detect::cancel_event(&cancel));
     let lock = host_value(&get(TOOL_SHARED_STATE_LOCK));
-    let permit = host_value(&get(SUBAGENT_TREE_PERMIT));
+    let permit_object = get(SUBAGENT_TREE_PERMIT);
+    let permit = host_value(&permit_object);
+    // The crate drives the same permit the host's object holds; a permit
+    // that is not the native class leaves the crate without one.
+    let permit_native = permit_object
+        .cast::<crate::bind::leaves::budgets::PySubagentTreePermit>()
+        .ok()
+        .map(|found| {
+            found.get().native()
+                as Arc<dyn protocore::contracts::run_state::SubagentTreePermitState>
+        });
     let counter = host_value(&get(TOOL_ERROR_COUNTER));
     let band = host_value(&get(ADAPTIVE_SAFETY_BAND));
     let pending = get(TRANSPORT_DOWN_INJECTION_PENDING)
@@ -248,6 +258,7 @@ pub(crate) fn native_handle(state: &Bound<'_, PyRunScopedState>) -> PyResult<Run
         data.cancel_event = cancel_event;
         data.tool_shared_state_lock = lock;
         data.subagent_tree_permit = permit;
+        data.subagent_tree_permit_native = permit_native;
         data.tool_error_counter = counter;
         data.adaptive_safety_band = band;
         data.transport_down_injection_pending = pending;
@@ -529,6 +540,7 @@ pub(crate) fn push_native_writes(
             recovery_budget: _,
             subagent_tree_budget: _,
             subagent_tree_permit: _,
+            subagent_tree_permit_native: _,
             tool_call_soft_caps: _,
             tool_call_soft_cap_state: _,
             session_grants: _,
