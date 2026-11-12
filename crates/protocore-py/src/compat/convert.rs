@@ -664,13 +664,78 @@ impl ToHost for EnumKeyed {
 waits! {
     c::PendingInterrupt => "protocore.contracts.interrupt.PendingInterrupt",
     c::ToolDocument => "protocore.contracts.tool_retrieval.ToolDocument",
-    c::TurnContext => "protocore.contracts.turn_policy.TurnContext",
     c::LifecycleRegistration => "protocore.contracts.middleware.LifecycleRegistration",
     c::ContextBundle => "protocore.runtime.context.manager.ContextBundle",
-    c::TokenUsage => "protocore.runtime.usage.TokenUsage",
     c::ToolPermissionDecision => "protocore.runtime.tool_permission.ToolPermissionDecision",
-    c::TurnEvent => "protocore.runtime.events.envelope.TurnEvent",
     c::LifecycleFailure => "protocore.contracts.middleware.LifecycleFailure",
+}
+
+/// A `TurnEvent` the host made (a policy's event source) is read into the
+/// crate's envelope; the crate hands its own to the host through the drive,
+/// never through this conversion.
+impl ToHost for c::TurnEvent {
+    fn to_host(self, _py: Python<'_>) -> PyResult<Py<PyAny>> {
+        Err(waits_for_types("protocore.runtime.events.envelope.TurnEvent"))
+    }
+}
+
+impl FromHost for c::TurnEvent {
+    fn from_host(value: &Bound<'_, PyAny>) -> PyResult<Self> {
+        crate::rt::callable::turn_event_from_py(value)
+    }
+}
+
+/// `TokenUsage` (`runtime/usage.py`): the facade's dataclass of the eight
+/// counters, built from them and read back attribute by attribute.
+const TOKEN_USAGE: &str = "protocore.runtime.usage.TokenUsage";
+const TOKEN_USAGE_FIELDS: [&str; 8] = [
+    "input_tokens",
+    "output_tokens",
+    "cache_read_tokens",
+    "cache_creation_tokens",
+    "this_turn_input",
+    "this_turn_output",
+    "this_turn_cache_read",
+    "this_turn_cache_creation",
+];
+
+impl ToHost for c::TokenUsage {
+    fn to_host(self, py: Python<'_>) -> PyResult<Py<PyAny>> {
+        let kwargs = PyDict::new(py);
+        let values = [
+            self.input_tokens,
+            self.output_tokens,
+            self.cache_read_tokens,
+            self.cache_creation_tokens,
+            self.this_turn_input,
+            self.this_turn_output,
+            self.this_turn_cache_read,
+            self.this_turn_cache_creation,
+        ];
+        for (name, value) in TOKEN_USAGE_FIELDS.iter().zip(values) {
+            kwargs.set_item(name, value)?;
+        }
+        Ok(facade_class(py, TOKEN_USAGE)?.call((), Some(&kwargs))?.unbind())
+    }
+}
+
+impl FromHost for c::TokenUsage {
+    fn from_host(value: &Bound<'_, PyAny>) -> PyResult<Self> {
+        let mut read = [0i64; 8];
+        for (slot, name) in read.iter_mut().zip(TOKEN_USAGE_FIELDS) {
+            *slot = value.getattr(name)?.extract()?;
+        }
+        Ok(Self {
+            input_tokens: read[0],
+            output_tokens: read[1],
+            cache_read_tokens: read[2],
+            cache_creation_tokens: read[3],
+            this_turn_input: read[4],
+            this_turn_output: read[5],
+            this_turn_cache_read: read[6],
+            this_turn_cache_creation: read[7],
+        })
+    }
 }
 
 /// `EffortRequest(tenant_id, run_id, session_id, turn_id, model, message,
@@ -884,6 +949,12 @@ impl Args {
 
     /// A positional argument.
     pub(crate) fn pos(mut self, value: impl ToHost) -> Self {
+        self.pos.push(Box::new(value));
+        self
+    }
+
+    /// A positional argument made on the loop's thread by `value`.
+    pub(crate) fn pos_with(mut self, value: impl ArgValue + 'static) -> Self {
         self.pos.push(Box::new(value));
         self
     }

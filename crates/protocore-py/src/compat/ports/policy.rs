@@ -22,6 +22,7 @@ use pyo3::prelude::*;
 
 use crate::compat::convert::{Args, FromHost};
 use crate::compat::host::{HostObj, Shape, shape};
+use crate::compat::ports::turn_context::{Synced, TurnArg};
 use crate::compat::stream::{HostStream, read_value};
 
 const TP_NAME: Shape = shape!(
@@ -107,9 +108,11 @@ impl TurnPolicy for PyTurnPolicy {
         cx: &CallCx,
         turn: TurnContext,
     ) -> Result<Box<dyn PortStream<TurnEvent>>, PortError> {
+        let (arg, write) = TurnArg::new(turn, cx.drive());
         let stream: HostStream<TurnEvent> =
-            self.0.call_sync(cx, &TP_APPLY, Args::new().pos(turn))?;
-        Ok(Box::new(stream))
+            self.0
+                .call_sync(cx, &TP_APPLY, Args::new().pos_with(arg))?;
+        Ok(Box::new(Synced::new(Box::new(stream), write)))
     }
 }
 
