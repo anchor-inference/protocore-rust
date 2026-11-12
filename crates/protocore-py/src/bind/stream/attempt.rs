@@ -64,6 +64,24 @@ def build(open_stream):
     _drive_one_stream.__module__ = "protocore.runtime.query"
     _drive_one_stream.__qualname__ = "_drive_one_stream"
     return _drive_one_stream
+
+
+def build_terminal(open_terminal):
+    async def _emit_llm_terminal(engine, exc, *, kind):
+        turn = open_terminal(engine, exc, kind)
+        try:
+            while True:
+                try:
+                    event = await turn.next()
+                except StopAsyncIteration:
+                    return
+                yield event
+        finally:
+            await turn.close()
+
+    _emit_llm_terminal.__module__ = "protocore.runtime.query"
+    _emit_llm_terminal.__qualname__ = "_emit_llm_terminal"
+    return _emit_llm_terminal
 "#;
 
 /// A drive's error as the Python exception it raises.
@@ -417,6 +435,64 @@ fn _open_stream_attempt(
     )
 }
 
+// ---- the terminal of a provider failure ------------------------------------
+
+struct Terminal {
+    engine: QueryEngine,
+    exc: protocore::ports::PortError,
+    kind: String,
+}
+
+impl TurnBody for Terminal {
+    fn events(&self) -> EventToPy {
+        turn_event_to_py
+    }
+
+    fn is_turn(&self) -> bool {
+        false
+    }
+
+    fn run(self: Box<Self>, drive: Drive) -> BoxFuture<'static, DriveResult> {
+        Box::pin(async move {
+            let this = *self;
+            let scope: Arc<dyn DriveScope> = drive.clone();
+            let cx = this.engine.call_cx(scope, drive.id());
+            let mut sink = protocore::runtime::turn_policies::DriveSink::new(&cx);
+            protocore::runtime::query::emit_llm_terminal(
+                &this.engine,
+                &this.exc,
+                &this.kind,
+                &mut sink,
+            )
+            .await
+            .map_err(|stop| failure(TurnError::from(stop)))?;
+            Ok(None)
+        })
+    }
+}
+
+/// The native stream `_emit_llm_terminal(engine, exc, kind=...)` iterates:
+/// the run's FAILED terminal for `exc`, its kind decided from the
+/// exception's own type.
+#[pyfunction]
+fn _open_llm_terminal(
+    engine: &Bound<'_, PyAny>,
+    exc: &Bound<'_, PyAny>,
+    kind: String,
+) -> PyResult<Py<TurnStream>> {
+    let py = engine.py();
+    let native = native_engine(engine, "_emit_llm_terminal")?;
+    let exc = crate::rt::host_error::port_error_from_py(py, PyErr::from_value(exc.clone()));
+    Py::new(
+        py,
+        TurnStream::new(Box::new(Terminal {
+            engine: native,
+            exc,
+            kind,
+        })),
+    )
+}
+
 pub(super) fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
     let py = m.py();
     let ns = namespace::module(m, QUERY)?;
@@ -437,5 +513,10 @@ pub(super) fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
         .getattr("build")?
         .call1((ns.getattr("_open_stream_attempt")?,))?;
     namespace::publish(m, QUERY, "_drive_one_stream", generator)?;
+    ns.add_function(wrap_pyfunction!(_open_llm_terminal, &ns)?)?;
+    let terminal = module
+        .getattr("build_terminal")?
+        .call1((ns.getattr("_open_llm_terminal")?,))?;
+    namespace::publish(m, QUERY, "_emit_llm_terminal", terminal)?;
     Ok(())
 }

@@ -8,6 +8,7 @@
 //! is handed and registers the names the facade imports from the extension.
 
 mod attempt;
+mod calibration;
 mod delta_bridge;
 mod driven;
 mod engine_methods;
@@ -28,5 +29,6 @@ pub(crate) fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
     engine_methods::register(m)?;
     attempt::register(m)?;
     watchdog::register(m)?;
+    calibration::register(m)?;
     Ok(())
 }

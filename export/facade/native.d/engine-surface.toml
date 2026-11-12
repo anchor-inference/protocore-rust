@@ -20,4 +20,6 @@ names = [
     "protocore.runtime.query._rebuild_context_for_recovery",
     "protocore.runtime.query._first_delta_budget",
     "protocore.runtime.query._iter_with_idle_watchdog",
+    "protocore.runtime.query._emit_llm_terminal",
+    "protocore.runtime.query._calibrate_token_estimate",
 ]

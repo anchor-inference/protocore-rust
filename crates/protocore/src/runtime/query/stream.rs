@@ -931,7 +931,7 @@ fn add_usage(
     });
     ledger.charge_tokens(i, o);
     if i > 0 {
-        calibrate_token_estimate(engine, request, i);
+        calibrate_token_estimate(engine, request, i, false);
     }
     // `observer.record_run_cache_hit_rate(...)` (`query.py:5515-5525`),
     // outside every lock; the count is that of the placement hints on the
@@ -1037,9 +1037,29 @@ fn parse_int_literal(text: &str) -> Option<i64> {
     Some(if negative { -out } else { out })
 }
 
-/// `_calibrate_token_estimate(engine, request, observed)` (`query.py:5771`)
-/// for a usage report (`exact=False`).
-fn calibrate_token_estimate(engine: &QueryEngine, request: &LLMRequest, observed: i64) {
+/// The factor a provider's count of a request moves the estimate to
+/// (`query.py:5815-5820`): `observed` over the raw estimate `raw`, clamped
+/// to `[1, 4]`; set outright for an `exact` count, half-way from `current`
+/// for a usage report, rounded to three places. `None` when the move is too
+/// small to write (under 0.02).
+pub fn calibration_step(current: f64, observed: i64, raw: i64, exact: bool) -> Option<f64> {
+    let measured = (observed as f64 / raw as f64).clamp(1.0, 4.0);
+    let smoothed = if exact {
+        py_round3(measured)
+    } else {
+        py_round3(current + (measured - current) * 0.5)
+    };
+    ((smoothed - current).abs() >= 0.02).then_some(smoothed)
+}
+
+/// `_calibrate_token_estimate(engine, request, observed, exact=)`
+/// (`query.py:5772`).
+pub fn calibrate_token_estimate(
+    engine: &QueryEngine,
+    request: &LLMRequest,
+    observed: i64,
+    exact: bool,
+) {
     if request.model != engine.effective_model_name() {
         return;
     }
@@ -1061,13 +1081,12 @@ fn calibrate_token_estimate(engine: &QueryEngine, request: &LLMRequest, observed
     if raw <= 0 {
         return;
     }
-    let measured = (observed as f64 / raw as f64).clamp(1.0, 4.0);
-    let current = rc.token_estimate_calibration;
-    let smoothed = py_round3(current + (measured - current) * 0.5);
-    if (smoothed - current).abs() < 0.02 {
-        return;
+    if exact {
+        engine.with_state_host(|s| s.exact_count_model = Some(request.model.clone()));
     }
-    engine.set_token_estimate_calibration(smoothed, &request.model);
+    if let Some(smoothed) = calibration_step(rc.token_estimate_calibration, observed, raw, exact) {
+        engine.set_token_estimate_calibration(smoothed, &request.model);
+    }
 }
 
 /// `round(x, 3)`: to the nearest thousandth, ties to even.
