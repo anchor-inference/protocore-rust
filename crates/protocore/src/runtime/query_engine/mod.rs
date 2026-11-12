@@ -309,6 +309,18 @@ pub trait SnapshotSource: Send + Sync {
         self.snapshot(engine)
     }
 
+    /// [`snapshot`](Self::snapshot) outside a drive with what reads a port
+    /// (the pool's unfinished commands, the chain's rung) read by the caller
+    /// off the host's objects. By default the reads are not used.
+    fn snapshot_host_reads(
+        &self,
+        engine: &QueryEngine,
+        reads: &crate::runtime::query_engine::snapshot::HostReads,
+    ) -> Result<Value, TurnError> {
+        let _ = reads;
+        self.snapshot(engine)
+    }
+
     /// [`snapshot_with`](Self::snapshot_with), its history possibly held
     /// shared and dumped when the payload is read
     /// ([`SharedSnapshot`](crate::ports::snapshot::SharedSnapshot)). By
