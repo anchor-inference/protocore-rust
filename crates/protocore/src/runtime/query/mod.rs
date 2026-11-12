@@ -57,6 +57,7 @@ use crate::contracts::types::{
     ToolUseBlock,
 };
 use crate::exec::cancel::cancellable_task;
+use crate::exec::lock::{Level, LevelLock};
 use crate::ports::drive::{CallCx, TurnScope};
 use crate::ports::history::HistorySnapshot;
 use crate::runtime::context::budgets::derive_budgets;
@@ -1211,6 +1212,20 @@ pub async fn stream_one_assistant_message(
             pending_tool_calls = result.tool_calls.clone();
             history_tool_calls = result.tool_calls.clone();
             let (calls, finish) = (pending_tool_calls.clone(), result.finish_reason.clone());
+            // `stream_repeat_guard=partial(_strip_stream_repeat, engine,
+            // stream_result)` (`:3902`): the probe works on a cell holding
+            // the round, whose buffers come back after the consultation.
+            let probe = Arc::new(LevelLock::new(Level::Cell, result.clone()));
+            let repeat_probe = {
+                let (probe, engine) = (probe.clone(), engine.clone());
+                let guard: crate::contracts::turn_policy::StreamRepeatGuard = Arc::new(move || {
+                    probe
+                        .with(|round| stream::strip_stream_repeat(&engine, round))
+                        .ok()
+                        .flatten()
+                });
+                guard
+            };
             let outcome = policies::consult(
                 engine,
                 cx,
@@ -1220,9 +1235,14 @@ pub async fn stream_one_assistant_message(
                 |t| {
                     t.pending_tool_calls = calls;
                     t.finish_reason = finish.unwrap_or_default();
+                    t.stream_repeat_guard = Some(repeat_probe);
                 },
             )
             .await?;
+            probe.with(|round| {
+                result.text_buffer = std::mem::take(&mut round.text_buffer);
+                result.reasoning_buffer = std::mem::take(&mut round.reasoning_buffer);
+            });
             if let Some(calls) = outcome.tool_calls {
                 pending_tool_calls = calls;
             }
@@ -2094,9 +2114,9 @@ pub mod policies {
     }
 
     /// `StreamLoopGuardPolicy(...)` of `_CORE_TURN_POLICIES` (`query.py:13843`).
-    /// The repeated-tail probe of the round is the stream's, which refuses
-    /// a run with the loop guard on before it streams; the identical-call
-    /// count is kept on every round, as the reference keeps it.
+    /// The repeated-tail probe of the round is offered at `stream_settled`
+    /// (`stream::strip_stream_repeat`); the identical-call count is kept on
+    /// every round, as the reference keeps it.
     fn stream_loop_guard(engine: &QueryEngine) -> StreamLoopGuardPolicy {
         use crate::runtime::turn_policies::RunCounter;
         let (e1, e2, e3, e4, e5) = (

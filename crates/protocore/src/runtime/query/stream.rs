@@ -76,14 +76,25 @@ pub fn split_answer_text_blocks(
 }
 
 /// `_strip_stream_repeat(engine, stream_result)` (`query.py:1254`), the
-/// `stream_repeat_guard` the loop offers at `stream_settled`. The loop guard
-/// is refused by [`drive_one_stream`] before a round gets here, so no
-/// round reaches it with a repeat to strip.
+/// `stream_repeat_guard` the loop offers at `stream_settled`: a repeated
+/// tail taken off the round's buffers, and what went (the kind and the
+/// characters stripped). What a repetition means for the run is the
+/// `stream_loop_guard` policy's.
 pub fn strip_stream_repeat(
-    _engine: &QueryEngine,
-    _result: &mut StreamAttemptResult,
+    engine: &QueryEngine,
+    result: &mut StreamAttemptResult,
 ) -> Result<Option<(String, i64)>, TurnError> {
-    Err(TurnError::unbuilt("stream", "_strip_stream_repeat"))
+    let (text, reasoning, hit) = crate::runtime::loop_guard::inspect_stream_repeat(
+        &result.text_buffer,
+        &result.reasoning_buffer,
+        &engine.rc(),
+    );
+    let Some(hit) = hit else {
+        return Ok(None);
+    };
+    result.text_buffer = text;
+    result.reasoning_buffer = reasoning;
+    Ok(Some((hit.kind.as_str().to_owned(), hit.stripped_chars)))
 }
 
 /// `_drive_one_stream` (`query.py:4952-5770`) for a provider stream of text
@@ -104,14 +115,6 @@ pub async fn drive_one_stream(
     let rc = engine.rc();
     let history = &context.history;
     let estimate = &context.estimate;
-    // The loop guard cuts a repeating tail while the stream is read
-    // (`runtime/loop_guard.py`); it is the stream area's.
-    if rc.loop_guard_enabled {
-        return Err(TurnError::unbuilt(
-            "stream",
-            "the loop guard over the streamed text",
-        ));
-    }
     let model = engine.effective_model_name();
     // The request: system sections, then the history as it is; sized on
     // the round's one estimate.
@@ -171,13 +174,11 @@ pub async fn drive_one_stream(
             },
         )
         .collect();
-    // `_with_turn_context` (`query.py:5037`).
-    if config.turn_context_provider.is_some() {
-        return Err(TurnError::unbuilt(
-            "policies",
-            "_with_turn_context with a provider",
-        ));
-    }
+    // `_with_turn_context` (`query.py:5056`), after the breakpoints: the
+    // block differs every time and carries no cache marker.
+    let (messages, volatile_suffix) =
+        crate::runtime::turn_policies::turn_context::with_turn_context(engine, cx, messages)
+            .await?;
     // The forced-tool slot (`query.py:5057-5205`): a precondition, a
     // forced terminal call, a convergence hint or a read-back gate may
     // claim it, and each may only name a tool this request advertises.
@@ -227,6 +228,7 @@ pub async fn drive_one_stream(
         thinking_enabled: Some(engine.effective_thinking_enabled()),
         reasoning_effort: Some(engine.effective_reasoning_effort()),
         cache_breakpoints: Some(cache_breakpoints),
+        volatile_suffix_messages: volatile_suffix,
         tools: context.tools.to_vec(),
         // `_observability_context(engine, call_purpose="run", ...)` (`query.py:1675`).
         observability: Some(crate::contracts::llm::LLMObservabilityContext {
