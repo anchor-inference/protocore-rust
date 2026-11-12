@@ -198,6 +198,13 @@ impl QueryEngineCore {
             .map_err(|e| crate::rt::host_error::port_error_into_py(py, &e))
     }
 
+    /// `trimmed_tool_result_ids` (`:2395`): the results stale trimming has
+    /// cut so far.
+    #[getter]
+    fn trimmed_tool_result_ids(&self, py: Python<'_>) -> PyResult<Py<PyAny>> {
+        get_trimmed(self.engine("trimmed_tool_result_ids")?, py)
+    }
+
     /// `pin_tool_result(tool_call_id)`.
     fn pin_tool_result(&self, tool_call_id: &str) -> PyResult<()> {
         self.engine("pin_tool_result")?.pin_tool_result(tool_call_id);
@@ -275,6 +282,21 @@ fn get_pinned(engine: &QueryEngine, py: Python<'_>) -> PyResult<Py<PyAny>> {
     Ok(Py::new(py, PinnedIds { engine: engine.clone() })?.into_any())
 }
 
+fn get_trimmed(engine: &QueryEngine, py: Python<'_>) -> PyResult<Py<PyAny>> {
+    Ok(pyo3::types::PyFrozenSet::new(py, engine.trimmed_tool_result_ids())?
+        .into_any()
+        .unbind())
+}
+
+fn set_trimmed(engine: &QueryEngine, value: &Bound<'_, PyAny>) -> PyResult<()> {
+    let ids: Vec<String> = value
+        .try_iter()?
+        .map(|i| i?.extract::<String>())
+        .collect::<PyResult<_>>()?;
+    engine.with_state_host(|s| s.trimmed_tool_result_ids = ids.into_iter().collect());
+    Ok(())
+}
+
 fn set_pinned(engine: &QueryEngine, value: &Bound<'_, PyAny>) -> PyResult<()> {
     let ids: Vec<String> = value
         .try_iter()?
@@ -292,6 +314,16 @@ pub(crate) fn register(py: Python<'_>) -> PyResult<()> {
             area: AREA,
             get: get_pinned,
             set: set_pinned,
+            del: None,
+        },
+    )?;
+    slot_attrs::register(
+        py,
+        SlotAttr {
+            name: "_trimmed_tool_result_ids",
+            area: AREA,
+            get: get_trimmed,
+            set: set_trimmed,
             del: None,
         },
     )
