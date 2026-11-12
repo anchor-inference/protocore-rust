@@ -12,4 +12,6 @@ names = [
     "protocore.runtime.query._plain_stop_answer_floor_applies",
     "protocore.runtime.query._suppress_terminal_only_meta_text",
     "protocore.runtime.query._query",
+    "protocore.runtime.query._resolve_run_work_ledger",
+    "protocore.runtime.query._tool_is_delegation",
 ]
