@@ -25,13 +25,32 @@ Written by this area only (`export/owners.d/gate.toml`); the shared index is
   by them, not by count. The wheel venv gets `_gate_child.py` and a `.pth`
   for that (also: `protocore` imports from the wheel only, in every
   interpreter there).
-- A `failed` or `error` node that touched a stand-in (it is in `touched_stub`)
-  is `stub` too: the stand-in raised or was reached and the test stopped on
-  it, in its own assert, a `wait_for` or a task that died. Its first reason in
-  `stub_reasons` says `failed after touching a stand-in` (or `error`), the node
-  is listed in `failed_touching_stub` of `comparison.json`, and the area row
-  of the block counts it under "failed/errors touching a stand-in, counted as
-  stub". A failure that touched nothing stays `failed`.
+- Why a node failed decides what it is. The plugin keeps the text of every
+  failure (`failure_text` in the summary: the message of each exception of the
+  chain and the `E` lines of the traceback, where pytest's assert rewriting
+  puts the values), and the runner judges each `failed` / `error` node by it
+  (`_judge_failures`):
+  - **`stub`**: the node touched a stand-in (`touched_stub`) *and* its failure
+    names one (`UnbuiltError`, or a message holding `... is not built yet`):
+    the stand-in raised and the test stopped on it, in its own assert, a
+    `wait_for` or a task that died. Its first reason in `stub_reasons` says
+    `failed after touching a stand-in` (or `error`) and the node is in
+    `failed_touching_stub` of `comparison.json`. Touching a stand-in is not
+    enough: a node that touched one and failed on something else is open.
+  - **`excepted`**: the node has a native exception (`native_exceptions.d`) and
+    the exception's `expect` text is in the failure. The node stays `failed`;
+    the exception says what the wheel cannot do (the test patches or reads a
+    Python internal the native turn does not have) and names the crate or
+    binding test that holds the property instead. `failed_excepted`.
+  - **`open`**: any other failure, with the reason it was not excused
+    (`failure_reasons`): no exception and no stand-in in the failure, or an
+    exception whose `expect` is not in the failure (the node fails for another
+    reason than the one the exception was written for, or no longer fails the
+    way it did). `failed_open`. This is a defect of the wheel or of the test.
+  The run prints `failed      N = excepted X + open Y` and lists the open nodes
+  with their reasons; every `failed=` / `error=` count in a row is written
+  `failed=23(excepted=17 open=6)`. The command, its exit codes and the block
+  are otherwise unchanged. The unit gate fails an area for every `open` node.
 - Identity rerun: after the wheel run every pass runs again with every
   stand-in bound to `None` and with every stand-in deleted (an import
   statement still binds `None`); a pass that does not pass then, and passes
@@ -94,7 +113,8 @@ unit        DONE | NOT DONE (honest: …) | FAIL (…)
 - **FAIL** (exit 1): the run is not honest (any reason the whole gate has:
   the wheel's checks, the binding's tests, a collection error without
   `UnbuiltError`, the checkout changed, a dirty tree), or a node of the subset
-  is `missing`/`extra`, `failed`/`error` without touching a stand-in, skipped
+  is `missing`/`extra`, `failed`/`error` that no native exception excuses
+  (`open`: its failure holds neither the exception's `expect` nor a stand-in), skipped
   where the reference ran it, or a must-run node (the 139 of
   `test_token_counting_parity.py`) did not pass (`stub` included).
 - **NOT DONE** (exit 3): nothing fails, but the area's own modules still hold
@@ -277,9 +297,17 @@ turns, or, for a row without a turn, the extension's call ran and nothing was
 driven. A scenario that reached a stand-in, or ran one turn on the Python
 loop, keeps its targets `not yet native`, whatever the other scenarios of
 the run did - a fast Python loop does not count. Exit 0 PASS, 3 RED (a target not native yet), 1 FAIL (a native target
-missed, or a part could not run). `scripts/gate.sh` runs it with `--quick`
-(fewer repeats, no 8k history; under a minute) as its `bench` check after the
-upstream step, on the venvs that step left.
+missed, or a part could not run). `--report` compares and prints but does not
+change the exit status: a miss or a target not yet native ends in
+`bench  REPORT (turn miss (...); loop not yet native (...); ...)` and exit 0;
+only a part that cannot run still fails. `scripts/gate.sh` runs it with
+`--quick --report` (fewer repeats, no 8k history; under a minute) as its
+`bench` check after the upstream step, on the venvs that step left, and puts
+the REPORT line into its own: the smoke runs `bench/turn_bench.py --impl wheel`
+on every gate, shows how far the wheel is from the owner's targets and fails
+nothing until they are reached. When they are, drop `--report` in
+`scripts/gate.sh` and a missed target fails the gate. The metric of the bench
+is `w4-bridge`'s to polish; the gate only judges what it prints.
 
 ## CI: `.github/workflows/gate.yml`
 
@@ -292,7 +320,17 @@ upstream core out beside the repository (`export/UPSTREAM`'s `path`).
 Exit 3 is a green job with a warning and the gate's block in the step
 summary; exit 1 fails it; nothing is `allow_failure`. Logs,
 `comparison.json` and `gate-trace.jsonl` are uploaded. The workflow has not
-run on GitHub yet.
+run on GitHub yet, so it is checked here: `export/scripts/check_workflow.py`
+(a `gate.d/gate.toml` check, `workflow`) parses it and checks that every
+script a step runs exists and is executable, that the matrix is
+`reference_env.toml`'s `python` and `matrix`, that the files and keys the steps
+read exist, that the variables it sets (`GATE_LOG_DIR`,
+`GIT_NO_REPLACE_OBJECTS`) are the ones the scripts read, that the logs and
+blocks the summary and the upload cut out are what `scripts/gate.sh`, the
+runner and `bench/bench_gate.py` write, that no step has `continue-on-error`
+and that the job maps the gate's exit codes 0 / 3 / 1.
+`crates/protocore-py/tests/test_gate_workflow.py` runs it against the real file
+and against a dozen ways of drifting; `actionlint` (1.7.12) passes on it.
 
 ## Patches the tests make: `scan_monkeypatch.py`
 
@@ -308,28 +346,65 @@ fixture, helper) and the node ids it reaches (after parametrization, from
   `run.tools.*`) or the clock (`time.time`, `time.monotonic`, `<module>.time`)
   in a test that only drives a turn: the turn reaches it through Python;
 - `host`: the test holds the object but the binding does not see the patch,
-  so it is not counted as honoured: a method of `engine.context_manager`
-  (patched with `setattr` or by assignment; the crate's manager never looks
-  the name up in the instance), the seams `engine.needs_compaction` /
+  so it is not counted as honoured: a method of `engine.context_manager` that
+  the native manager does not have, the seams `engine.needs_compaction` /
   `needs_emergency_compaction` (the native turn does not read them), and the
   clock in a test that calls `resume_from_snapshot` (the native resume reads
   the engine's own `Clock`). `UNWATCHED_ENGINE_ATTRS` and the methods of the
   pin's `ContextManager` are the rule; a name leaves it when the binding
   watches the patch. Every such node needs that or an entry in the owning
   area's `native_exceptions.d/<area>.toml`;
+- `refused`: a method replaced on an engine's `context_manager` (by `setattr`
+  or assignment) that the native `ContextManager` has. The binding refuses the
+  replacement with `UnbuiltError` (`__setattr__` of a manager an engine holds,
+  and an engine handed a manager that already carries one), so the patching
+  node stops loudly in its setup: it is `stub`, never a silent pass, and no
+  exception is needed. The scan believes it only while
+  `crates/protocore-py/src/bind/context_manager/manager.rs` holds the refusal
+  (the `engine_held` flag, `__setattr__`, `UnbuiltError`) and the method is in
+  its `#[pymethods]` block; otherwise the site is `host` again. A node with a
+  refused site is not a `host` node whatever else it patches (it stops at the
+  refusal); its seam sites stay in the file as `host` sites. Nodes counted:
+  `refused_nodes` in `monkeypatch.toml`.
 - `native` (b): a function, class, method or module reference of a `native`
   or `hybrid` module: the native turn does not see the patch, and every node
   needs an entry in the owning area's `native_exceptions.d/<area>.toml`;
 - `other` (c): the standard library, the tests' own code, `shim` modules.
 
-At the pin: 56 sites (port 9, host 21, native 22, other 4); 23 class (b)
-nodes and 13 `host` nodes of 4 915 (together 33; ceiling 1 % = 49). The gate's
+At the pin: 56 sites (port 9, host 12, refused 9, native 22, other 4); 23
+class (b) nodes and 7 `host` nodes of 4 915 (together 30; ceiling 1 % = 49). The gate's
 `monkeypatch` check (`--check`) fails (exit 1) on a stale file and on a class
 (b) node without an exception whose target the extension already builds (a
 name of `export/facade/native.d`); it is RED (exit 3) while a class (b)
 target is still a stand-in ("pending a port") and while a `host` node has
 no exception ("the binding does not see the patch"). `_gate_checks.py`
 treats exit 3 of any check as RED.
+
+## Native exceptions: `native_exceptions.d/<area>.toml`
+
+A test of the pin the wheel answers with a native substitute, because it
+patches or reads a Python internal the native turn does not have. One entry
+per group of node ids:
+
+```toml
+[[exceptions]]
+tests = ["tests/unit/runtime/test_x.py::test_name[param]"]
+reason = "what the test patches and why the native turn does not see it"
+native_substitute = "crates/protocore/tests/x.rs::the_same_property"
+expect = "assert (0, 0) == (1, 1)"
+```
+
+`expect` is required (`_subsets.py --check` refuses an entry without it): the
+text of the assertion or error the node fails with on the wheel, which the run
+looks for in the failure text. A node that fails with other text is `open`,
+so the exception cannot hide a real defect behind the node's name. It is a
+substring, written from what the failure prints: for a node that fails today
+it was taken from the failure on the wheel; for a node that passes or is a
+`stub` today (13 of the 30) it is what the assertion prints when the patch is
+not seen (found by running the node with module patches ignored) or, for the
+two that wait for `compaction_state`, the stand-in's own message - those two
+entries are to be rewritten when the stand-in lands. Nothing excuses a node
+that passes; the entry is read only when the node fails.
 
 ## Who owns which file
 

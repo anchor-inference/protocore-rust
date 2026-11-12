@@ -11,6 +11,112 @@ generated facade `python/protocore` over the extension `protocore._rs`.
   the gate (`scripts/gate.sh`) checks it, and `export/scripts/check_owners.py --diff <base> --area <area>`
   shows whether a branch stays inside its area.
 
+## Where the port stands
+
+Measured by `scripts/gate.sh` on `main` `e68ccca` (wave 3), against the pin
+`5e0f073` (2.0.0a26): of the 4 915 nodes of the upstream suite the wheel
+runs, **3 735 pass**, 23 fail (17 of them excused by a native exception with a
+substitute test; since wave 4 the gate says which, see
+[`native/gate.md`](native/gate.md)), 1 128 are `stub` (they reach a part that
+is not built and stop on a loud `UnbuiltError`), and 29 are `source_shape`
+(they read the pin's source text, each named in
+`export/source_shape_exceptions.toml`). The 139 must-run nodes pass. A wave
+moves nodes from `stub` to `passed`; a node that passed does not go back.
+
+| | native today | not native yet (stands behind a loud `UnbuiltError`) |
+|---|---|---|
+| data and values | contracts (core, stores), `types` (models, dataclasses), constants and `LoopConstants`, JSON helpers, token estimates, budgets, events, prompts and templates, snapshots and their migration | - |
+| context | window, compaction and request building, the context manager and session compaction, wire format | the parts of `runtime/context` the turn's recovery calls (112 stand-ins) |
+| tools and hooks | registry, retrieval, surface, deferral, the built-in and memory tools, hooks, safety, ingress, the in-memory adapters | `tool_dispatch` remainder (48) |
+| providers | pure providers, the provider chain, the native OpenAI-compatible provider, adapters of host objects to the ports | - |
+| the turn | the loop's skeleton (`runtime/query`): text turns and turns with tools, the stream with every kind of delta, dispatch, terminal handling, recovery after failures, compaction rounds; resume from a snapshot (`from_snapshot`, background, skills, live control) | what the turn still reaches in `runtime/query` (304 stand-ins: mostly stream, dispatch, terminal and resume branches), `turn_policies` (24), `query_engine` (10), `loop_strategies`, `result_eviction`, `tool_image_retention`, `execution_profile`, `correctness_bind` |
+| around the turn | `bench/` (turn, loop lag, snapshot, memory), the gate and its scanners, CI | the owner's benchmark targets are measured and reported, not met yet ([`native/gate.md`](native/gate.md#benchmarks-bench)) |
+
+Per area, passed of the nodes its files hold at `e68ccca`: dispatch 362 of
+764, stream 389 of 571, terminal 177 of 351, resume 123 of 295, policies
+155 of 255, integration 167 of 237, engine-surface 77 of 132; every other
+area has no `stub` node (types 637, rc 427, tools 364, context-manager 213,
+providers 153, hooks 123, window 58, snapshot 48, ...). A wave-4 area page
+says what it moved.
+
+What the drop-in owes `import protocore`, the compatibility lane for plain
+Python collaborators and the ABI are in [`substitution.md`](substitution.md).
+
+## Deviations from the pin that are accepted
+
+A deviation is *accepted* when it cannot be removed without giving up what the
+native turn exists for, or the owner decided it; every other difference from
+the pin is a defect to close. Accepted ones are loud where they can be
+(`UnbuiltError`, `TypeError`, `ValueError` naming the call) and listed in the
+page of the area that has them under "Known differences". The ones that shape
+how the wheel is used:
+
+1. **Visibility of engine state to concurrent code** (owner's decision,
+   `mem-000612`; [`native/design.md`](native/design.md)). The native turn runs
+   off the loop's thread. It keeps each stretch the pin runs between two
+   `await`s together: inputs under the engine lock, the ports called outside
+   it, every write of the stretch under one more hold. A task on the host's
+   loop sees the engine before a stretch or after it, never half of it; what it
+   can see that the pin never shows is the state *before* the current stretch
+   while the stretch executes (a history without the message being built, a
+   counter not yet moved). Removing this needs the GIL for the whole turn.
+   State has one home: the crate's engine state or a slot over it; there is no
+   copy in `__dict__` to drift. A list read off a native slot is a new list
+   (`engine._steer_queue.append(x)` does not reach the engine, an assignment
+   does); a name the native state cannot hold is refused with `UnbuiltError`
+   naming the slot, not stored.
+2. **`PartialRefusal`: the order of a refusal** ([`native/stream.md`](native/stream.md)).
+   A native `TurnCallback` returns nothing, so when the write of a failed
+   attempt's partial (`record_partial_attempt`) is refused, the refusal is kept
+   and raised by the loop as soon as the consultation of the policy returns,
+   and it wins over the policy's outcome. In the pin the exception leaves the
+   policy at the call. Here the policy finishes first, then the turn fails with
+   the refusal: a Python policy that would catch that exception does not see
+   it. Nothing is lost silently. A parity channel (a `TurnCallback` that
+   returns a `Result`) waits for a contracts-core change.
+3. **Replacing a part the native turn calls directly is refused, not ignored.**
+   A method replaced on the instance or the class of an engine's
+   `ContextManager`, a seam the turn does not read (`needs_compaction`,
+   `needs_emergency_compaction`), a latch a host assigns after the engine took
+   it: `UnbuiltError` at the assignment, or at the opening of the next turn.
+   Tests that patch module functions the crate calls itself are *native
+   exceptions* with a substitute test in the crate or the binding
+   (`export/gate/native_exceptions.d/`, 30 nodes, ceiling 1 % of the suite);
+   the gate holds each to the text it fails with. Open: the same refusal for the
+   in-memory hook/blob/event adapters, and `needs_compaction = None`.
+4. **Order and shape of calls into the host.** A native async iterator is not an
+   async generator (`inspect.isasyncgen` is false; no `asend`/`athrow`). The
+   branches of a `gather` are one host task per call, so `current_task()` differs
+   between two calls of one branch, and the host sees the calls of different
+   branches in a different order (`rec0 rec1 rec2 start0 start1 start2` where the
+   pin shows `rec0 start0 rec1 start1 rec2 start2`). A store's arguments are read
+   when its coroutine runs, not at the call, in the places the area pages name.
+5. **Values the native types cannot hold.** Sets reach a tool's metadata as
+   sorted JSON lists; the live sets are not `set` instances; `summarised_turn_ids`
+   is listed sorted; `classified_reason` of the terminal error event is always a
+   string; floats outside the finite set, a lone surrogate in a command, an
+   integer beyond `i64` in a payload, a regular expression the `regex` crate
+   cannot compile (it reads as one that could match, the call goes the serial
+   way) behave as the area pages say. Snapshots: each difference from the pin is
+   loud (`TypeError`, `OverflowError` or `SnapshotError`; see
+   [`native/snapshot.md`](native/snapshot.md)).
+6. **Rust's Unicode tables** for case folding and `\s`/IGNORECASE (U+001C..U+001F,
+   U+0130/U+0131); the stemmers and tool-name ordering are checked against
+   golden files recorded on the pin.
+7. **A replaced tier of the context manager that returns is not carried.**
+   The pass works on its own copy of the history, state and ledger. A module
+   function the pin's tests replace (`run_tier1_truncation`, `run_floor`, ...)
+   that *raises* is carried in full, as the pin takes a tier's error; one that
+   *returns* ends the pass with `UnbuiltError` naming the function
+   ([`native/context-manager.md`](native/context-manager.md)).
+
+Not deviations but still open, so as not to be read as accepted: the owner's
+benchmark targets (turn <= 5 ms at any history length, a callback holds the
+loop <= 2 ms, a repeated snapshot <= 5 ms, RSS within +-10 % after 20 runs) are
+reported by the gate on every run and not met yet; `test_stream_liveness` runs
+on real clocks and is still a failure to close; `EffortRequest` and the
+background-wake pool are `stub`.
+
 ## Where each area stands
 
 Each area keeps its own page and edits no other; this index does not change
