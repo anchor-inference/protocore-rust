@@ -472,13 +472,13 @@ _first_delta_budget = _Unbuilt("protocore.runtime.query._first_delta_budget")
 _iter_with_idle_watchdog = _Unbuilt("protocore.runtime.query._iter_with_idle_watchdog")
 _emit_llm_terminal = _Unbuilt("protocore.runtime.query._emit_llm_terminal")
 _rebuild_context_for_recovery = _Unbuilt("protocore.runtime.query._rebuild_context_for_recovery")
-_is_parallel_safe_tool = _Unbuilt("protocore.runtime.query._is_parallel_safe_tool")
-_is_delegation_parallel_safe = _Unbuilt("protocore.runtime.query._is_delegation_parallel_safe")
+from protocore._rs.runtime.query import _is_parallel_safe_tool as _is_parallel_safe_tool
+from protocore._rs.runtime.query import _is_delegation_parallel_safe as _is_delegation_parallel_safe
 _delegation_tool = _Unbuilt("protocore.runtime.query._delegation_tool")
 from protocore._rs.runtime.query import _tool_is_delegation as _tool_is_delegation
-_delegation_child_run_count = _Unbuilt("protocore.runtime.query._delegation_child_run_count")
-_delegation_is_background = _Unbuilt("protocore.runtime.query._delegation_is_background")
-_hook_matchers_could_match_tool = _Unbuilt("protocore.runtime.query._hook_matchers_could_match_tool")
+from protocore._rs.runtime.query import _delegation_child_run_count as _delegation_child_run_count
+from protocore._rs.runtime.query import _delegation_is_background as _delegation_is_background
+from protocore._rs.runtime.query import _hook_matchers_could_match_tool as _hook_matchers_could_match_tool
 _pre_tool_use_match_predicate = _Unbuilt("protocore.runtime.query._pre_tool_use_match_predicate")
 _record_batch_tool_intents = _Unbuilt("protocore.runtime.query._record_batch_tool_intents")
 _drain_dispatch_tool_deferred = _Unbuilt("protocore.runtime.query._drain_dispatch_tool_deferred")
