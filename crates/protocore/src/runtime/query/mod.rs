@@ -2508,11 +2508,15 @@ pub mod policies {
             reasoning_cut_event: super::recovery::policy_reasoning_cut_event(engine),
             enter_wind_down: super::terminal::enter_soft_stop(engine),
             wind_down_budget: super::terminal::soft_stop_turn_budget(engine),
-            // The terminal of an exhausted empty round is wired with the
-            // reasoning traps that reach it.
-            llm_terminal: Arc::new(|_, _, _, _, _| {
-                Box::pin(async { Err(PolicyStop::Port(not_built("_emit_llm_terminal"))) })
-            }),
+            // `_emit_llm_terminal` (`query.py:6300`), as the other
+            // policies take it.
+            llm_terminal: {
+                let engine = engine.clone();
+                Arc::new(move |_, _, exc, kind, out| {
+                    let engine = engine.clone();
+                    Box::pin(async move { super::emit_llm_terminal(&engine, exc, kind, out).await })
+                })
+            },
             state_change: Arc::new(move |_, _, reason| {
                 Ok(policy_state_change(&state_engine, reason))
             }),
