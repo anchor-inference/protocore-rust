@@ -125,6 +125,22 @@ def build(core, unbuilt):
                     exc_info=True,
                 )
 
+        async def seal_candidate_and_persist(self, candidate):
+            """Seal a typed candidate and durably snapshot it before verification."""
+            from protocore.contracts.evidence import VerificationState
+
+            lifecycle = self.verification_lifecycle
+            if lifecycle.state is VerificationState.candidate_ready:
+                if lifecycle.candidate != candidate:
+                    raise ValueError("a different verification candidate is already sealed")
+            else:
+                self.seal_candidate(candidate)
+            await self._persist_snapshot()
+
+        async def persist_verification_lifecycle(self):
+            """Durably checkpoint the current typed verification lifecycle."""
+            await self._persist_snapshot()
+
         async def _persist_snapshot(self):
             """Write the snapshot via :class:`IEventStream`, serialised on a worker thread."""
             from protocore.contracts.types import Event as DurableEvent
@@ -148,6 +164,8 @@ def build(core, unbuilt):
     for name in (
         "replace_history",
         "retire_own_background_work",
+        "seal_candidate_and_persist",
+        "persist_verification_lifecycle",
         "_persist_snapshot",
     ):
         getattr(QueryEngine, name).__qualname__ = f"QueryEngine.{name}"
