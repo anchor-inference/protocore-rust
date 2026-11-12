@@ -308,3 +308,42 @@ async fn a_permit_the_crate_cannot_drive_is_refused_loudly() {
     );
     assert!(seen.with(|s| s.is_empty()));
 }
+
+#[tokio::test]
+async fn adjacent_delegations_fan_out_and_each_is_charged() {
+    let llm = InMemoryLLMProvider::new();
+    llm.queue_multi_tool_call_response(
+        &[
+            ("d-1".to_owned(), "Delegate".to_owned(), Map::new()),
+            ("d-2".to_owned(), "Delegate".to_owned(), Map::new()),
+        ],
+        "",
+    );
+    llm.queue_response("done", StopReason::EndTurn, 1, 1);
+    let (tool, seen) = delegate(2, None);
+    let rc = LoopConstants {
+        max_concurrent_subagents: 2,
+        max_concurrent_subagents_per_tree: 1,
+        ..rc(10)
+    };
+    let engine = engine_with(&llm, rc, tool);
+    one_call(&engine).await.unwrap();
+
+    assert_eq!(seen.with(|s| s.len()), 2);
+    assert_eq!(ledger(&engine).child_runs_started(), 4);
+    assert_eq!(
+        results(&engine),
+        vec![
+            ("d-1".to_owned(), "children done".to_owned(), false),
+            ("d-2".to_owned(), "children done".to_owned(), false),
+        ]
+    );
+    // The tree budget was minted onto the run state, and every slot is back.
+    let budget = engine
+        .run_state()
+        .with(|d| d.subagent_tree_budget.clone())
+        .expect("a minted tree budget");
+    assert_eq!(budget.capacity(), 1);
+    assert_eq!(budget.in_use(), 0);
+    assert!(engine.with_state_host(|s| s.open_intents.is_empty()));
+}
