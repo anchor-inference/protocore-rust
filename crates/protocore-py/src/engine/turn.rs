@@ -115,7 +115,10 @@ fn unsupported_directive(
     refused: &protocore::runtime::turn_policies::UnsupportedTurnDirectiveError,
 ) -> PyResult<PyErr> {
     use crate::compat::convert::{ToHost, facade_class};
-    let class = facade_class(py, "protocore.runtime.turn_policies.UnsupportedTurnDirectiveError")?;
+    let class = facade_class(
+        py,
+        "protocore.runtime.turn_policies.UnsupportedTurnDirectiveError",
+    )?;
     let directive = crate::compat::convert::enum_to_host(
         py,
         "protocore.contracts.turn_policy.TurnDirective",
@@ -132,7 +135,9 @@ fn failure(error: TurnError) -> TurnFailure {
         TurnError::Port(e) => match e
             .raised()
             .native()
-            .and_then(|n| n.downcast_ref::<protocore::runtime::turn_policies::UnsupportedTurnDirectiveError>())
+            .and_then(|n| {
+                n.downcast_ref::<protocore::runtime::turn_policies::UnsupportedTurnDirectiveError>()
+            })
             .cloned()
         {
             // `UnsupportedTurnDirectiveError(coordinate, directive)` takes

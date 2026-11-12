@@ -62,9 +62,10 @@ pub async fn with_turn_context(
         MessageRole::User,
         vec![ContentBlock::Text(TextBlock::new(text))],
     );
-    block
-        .metadata
-        .insert(TURN_CONTEXT_METADATA_KEY.into(), serde_json::Value::Bool(true));
+    block.metadata.insert(
+        TURN_CONTEXT_METADATA_KEY.into(),
+        serde_json::Value::Bool(true),
+    );
     messages.push(Arc::new(block));
     Ok((messages, 1))
 }
