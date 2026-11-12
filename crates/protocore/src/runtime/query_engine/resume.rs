@@ -101,6 +101,7 @@ pub const RESTORED_FIELDS: &[&str] = &[
     "last_request_manifest",
     "run_delegated",
     "live_reasoning_effort",
+    "live_thinking_enabled",
     "classified_reasoning_effort",
     "reasoning_effort_classified",
     "run_settled_emitted",
@@ -172,7 +173,6 @@ pub fn unheld_fields() -> Vec<(&'static str, Value)> {
         ("pre_dispatch_terminal_verify_used", f()),
         ("terminal_candidate", n()),
         ("terminal_candidate_reveto_used", f()),
-        ("live_thinking_enabled", n()),
         ("active_rule_paths", l()),
         ("discovered_rules", l()),
         ("session_grants", l()),
@@ -1070,6 +1070,11 @@ async fn resume_pulled(
         s.live_model_name = live_model;
         s.reasoning_length_cut_count = restored_cut_count;
         s.live_reasoning_effort = restored_efforts.live;
+        // `bool(flag) if flag is not None else None` (`:4118-4124`).
+        s.live_thinking_enabled = match snapshot.get("live_thinking_enabled") {
+            None | Some(Value::Null) => None,
+            Some(flag) => Some(!crate::runtime::live_control::py_falsy(flag)),
+        };
         s.classified_reasoning_effort = restored_efforts.classified;
         s.reasoning_effort_classified = restored_efforts.classified_flag;
         s.run_settled_emitted = truthy(snapshot, "run_settled_emitted");

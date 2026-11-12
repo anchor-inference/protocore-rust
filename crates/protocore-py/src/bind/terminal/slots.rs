@@ -572,8 +572,33 @@ fn chunked_writes(py: Python<'_>) -> PyResult<()> {
     Ok(())
 }
 
+/// `_live_thinking_enabled` (`query_engine.py:1550`): the live control's
+/// thinking choice, the engine state's field the request reads through
+/// `effective_thinking_enabled`. A value other than `None` is held as its
+/// truth value.
+fn live_thinking(py: Python<'_>) -> PyResult<()> {
+    slot!(
+        py,
+        "_live_thinking_enabled",
+        |e: &QueryEngine, py| e
+            .with_state_host(|s| s.live_thinking_enabled)
+            .into_py_any(py),
+        |e: &QueryEngine, v: &Bound<'_, PyAny>| {
+            let v = if v.is_none() {
+                None
+            } else {
+                Some(v.is_truthy()?)
+            };
+            e.with_state_host(|s| s.live_thinking_enabled = v);
+            Ok(())
+        }
+    );
+    Ok(())
+}
+
 pub(super) fn register_all(py: Python<'_>) -> PyResult<()> {
     chunked_writes(py)?;
+    live_thinking(py)?;
     self_verify_slots(py)?;
     forced_terminal(py)?;
     soft_stop(py)?;
