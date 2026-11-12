@@ -110,8 +110,7 @@ impl TurnPolicy for PyTurnPolicy {
     ) -> Result<Box<dyn PortStream<TurnEvent>>, PortError> {
         let (arg, write) = TurnArg::new(turn, cx.drive());
         let stream: HostStream<TurnEvent> =
-            self.0
-                .call_sync(cx, &TP_APPLY, Args::new().pos_with(arg))?;
+            self.0.call_sync(cx, &TP_APPLY, Args::new().pos_with(arg))?;
         Ok(Box::new(Synced::new(Box::new(stream), write)))
     }
 }
