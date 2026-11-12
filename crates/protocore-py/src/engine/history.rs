@@ -93,13 +93,17 @@ impl EngineHistory {
         self.engine.history()
     }
 
-    /// Store `history`, then forget objects of allocations it no longer
-    /// holds once they outnumber it (amortised: each write pays O(1)).
+    /// Store `history`, then forget the objects of allocations it no longer
+    /// holds. Only a write that took messages out leaves more objects than
+    /// messages (an append adds one of each), so the forgetting is paid by
+    /// the writes that already rebuild the list; a message the history let go
+    /// of is then not kept alive by its object (`weakref` to it dies, as on
+    /// the pin's list).
     fn store(&self, py: Python<'_>, history: HistorySnapshot) -> PyResult<()> {
         let len = history.len();
         self.engine.set_history(history);
         let objects = self.objects.bind(py);
-        if objects.len() > 2 * len + 16 {
+        if objects.len() > len {
             let kept = PyDict::new(py);
             let snapshot = self.snapshot();
             for message in shared(&snapshot) {
