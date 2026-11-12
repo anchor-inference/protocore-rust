@@ -14,4 +14,9 @@ names = [
     "protocore.runtime.query._query",
     "protocore.runtime.query._resolve_run_work_ledger",
     "protocore.runtime.query._tool_is_delegation",
+    # Built by the resume area (bind/resume/answer.rs, bind/resume/background.rs).
+    "protocore.runtime.query.BACKGROUND_DETACHED_NO_POOL",
+    "protocore.runtime.query.BACKGROUND_DETACHED_SESSION_NOT_REATTACHED",
+    "protocore.runtime.query.BACKGROUND_DETACHED_TASKS_NOT_READOPTED",
+    "protocore.runtime.query.answer_pending",
 ]

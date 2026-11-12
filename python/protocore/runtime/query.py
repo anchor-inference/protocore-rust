@@ -408,9 +408,9 @@ _rule_project_roots = _Unbuilt("protocore.runtime.query._rule_project_roots")
 _rule_file_tuples = _Unbuilt("protocore.runtime.query._rule_file_tuples")
 _populate_discovered_rules = _Unbuilt("protocore.runtime.query._populate_discovered_rules")
 _activate_rules_from_tool = _Unbuilt("protocore.runtime.query._activate_rules_from_tool")
-BACKGROUND_DETACHED_NO_POOL = _Unbuilt("protocore.runtime.query.BACKGROUND_DETACHED_NO_POOL")
-BACKGROUND_DETACHED_SESSION_NOT_REATTACHED = _Unbuilt("protocore.runtime.query.BACKGROUND_DETACHED_SESSION_NOT_REATTACHED")
-BACKGROUND_DETACHED_TASKS_NOT_READOPTED = _Unbuilt("protocore.runtime.query.BACKGROUND_DETACHED_TASKS_NOT_READOPTED")
+from protocore._rs.runtime.query import BACKGROUND_DETACHED_NO_POOL as BACKGROUND_DETACHED_NO_POOL
+from protocore._rs.runtime.query import BACKGROUND_DETACHED_SESSION_NOT_REATTACHED as BACKGROUND_DETACHED_SESSION_NOT_REATTACHED
+from protocore._rs.runtime.query import BACKGROUND_DETACHED_TASKS_NOT_READOPTED as BACKGROUND_DETACHED_TASKS_NOT_READOPTED
 _BackgroundWakeOutcome = _Unbuilt("protocore.runtime.query._BackgroundWakeOutcome")
 _maybe_place_background_wakes = _Unbuilt("protocore.runtime.query._maybe_place_background_wakes")
 _background_wake_events = _Unbuilt("protocore.runtime.query._background_wake_events")
@@ -620,7 +620,7 @@ _refuse_call_over_cap = _Unbuilt("protocore.runtime.query._refuse_call_over_cap"
 _answer_with_group_rules = _Unbuilt("protocore.runtime.query._answer_with_group_rules")
 _dispatch_tool = _Unbuilt("protocore.runtime.query._dispatch_tool")
 resume_interrupts = _Unbuilt("protocore.runtime.query.resume_interrupts")
-answer_pending = _Unbuilt("protocore.runtime.query.answer_pending")
+from protocore._rs.runtime.query import answer_pending as answer_pending
 resume_approved_tool = _Unbuilt("protocore.runtime.query.resume_approved_tool")
 _history_has_tool_result = _Unbuilt("protocore.runtime.query._history_has_tool_result")
 _parsed_arguments = _Unbuilt("protocore.runtime.query._parsed_arguments")
