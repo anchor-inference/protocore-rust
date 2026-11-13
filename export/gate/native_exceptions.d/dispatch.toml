@@ -8,4 +8,11 @@
 #   native_substitute = "the crate or binding test that asserts the same property"
 
 area = "dispatch"
-exceptions = []
+
+[[exceptions]]
+tests = [
+    "tests/unit/runtime/test_query_parallel_subagents.py::test_delegation_slot_release_is_centralized_in_dispatch_tool",
+]
+reason = "test_query_parallel_subagents.py:748 reads inspect.getsource(query._dispatch_tool) to find the tree permit's release and reacquire there; the native _dispatch_tool is a builtin function with no Python source, so inspect raises TypeError. The release around the join lives in the crate's serial dispatch (query/dispatch/serial.rs, the delegation branch of dispatch_tool), and the substitute drives a delegation through it and checks the slot comes back across the join and is taken again"
+native_substitute = "crates/protocore/tests/dispatch_delegation.rs::the_permit_gives_its_slot_back_across_the_join_and_takes_it_again"
+expect = "module, class, method, function, traceback, frame, or code object was expected"

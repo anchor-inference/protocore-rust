@@ -37,6 +37,7 @@ use crate::contracts::types::{
     TERMINAL_TOOL_METADATA_KEY, TOOL_RESULT_CONSECUTIVE_CAP_ELIGIBLE_METADATA_KEY, TextBlock,
     ToolCall, ToolResultBlock, ToolUseBlock,
 };
+use crate::ports::PortError;
 use crate::ports::drive::CallCx;
 use crate::ports::tools::Tool;
 use crate::runtime::events::envelope::TurnEvent;
@@ -1154,7 +1155,18 @@ async fn dispatch_tool_in_step(
                 Some(&fingerprint),
                 &|s: &str| crate::prompts::str_repr(s),
             )
-            .map_err(|e| TurnError::Internal(e.0))?;
+            .map_err(|e| {
+                // `IntentPauseMismatch(ValueError)` raised as itself.
+                TurnError::Port(PortError::exception(
+                    [
+                        "protocore.runtime.intent.IntentPauseMismatch",
+                        "builtins.ValueError",
+                        "builtins.Exception",
+                        "builtins.BaseException",
+                    ],
+                    e.0,
+                ))
+            })?;
             existing
         }
         None => {

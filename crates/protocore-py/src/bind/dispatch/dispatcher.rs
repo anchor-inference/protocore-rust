@@ -846,35 +846,82 @@ pub(crate) struct PyToolDispatcher {
 
 #[pymethods]
 impl PyToolDispatcher {
+    /// `ToolDispatcher(*, registry, permission_gate, hook_manager=None,
+    /// tool_error_counter=None, roles=None, resilience_classifier=None,
+    /// blob_store=None)`. A subclass with its own `__init__` is built from
+    /// whatever of these it was given, as `object.__new__` takes anything.
     #[new]
-    #[pyo3(signature = (*, registry, permission_gate, hook_manager=None, tool_error_counter=None, roles=None, resilience_classifier=None, blob_store=None))]
-    #[allow(
-        clippy::too_many_arguments,
-        reason = "the reference's keyword arguments"
-    )]
+    #[classmethod]
+    #[pyo3(signature = (*args, **kwargs))]
     fn new(
-        py: Python<'_>,
-        registry: Py<PyAny>,
-        permission_gate: Py<PyAny>,
-        hook_manager: Option<Py<PyAny>>,
-        tool_error_counter: Option<Py<PyAny>>,
-        roles: Option<Py<PyAny>>,
-        resilience_classifier: Option<Py<PyAny>>,
-        blob_store: Option<Py<PyAny>>,
+        cls: &Bound<'_, pyo3::types::PyType>,
+        args: &Bound<'_, PyTuple>,
+        kwargs: Option<&Bound<'_, PyDict>>,
     ) -> PyResult<Self> {
-        let roles = match roles {
+        let py = cls.py();
+        let exact = cls.is(py.get_type::<PyToolDispatcher>());
+        const KNOWN: [&str; 7] = [
+            "registry",
+            "permission_gate",
+            "hook_manager",
+            "tool_error_counter",
+            "roles",
+            "resilience_classifier",
+            "blob_store",
+        ];
+        if exact {
+            if !args.is_empty() {
+                return Err(PyTypeError::new_err(format!(
+                    "ToolDispatcher.__init__() takes 1 positional argument but {} were given",
+                    args.len() + 1
+                )));
+            }
+            if let Some(kwargs) = kwargs {
+                for key in kwargs.keys() {
+                    let key: String = key.extract()?;
+                    if !KNOWN.contains(&key.as_str()) {
+                        return Err(PyTypeError::new_err(format!(
+                            "ToolDispatcher.__init__() got an unexpected keyword argument '{key}'"
+                        )));
+                    }
+                }
+            }
+            let missing: Vec<&str> = ["registry", "permission_gate"]
+                .into_iter()
+                .filter(|k| !kwargs.is_some_and(|kw| kw.contains(*k).unwrap_or(false)))
+                .collect();
+            if !missing.is_empty() {
+                let names: Vec<String> = missing.iter().map(|m| format!("'{m}'")).collect();
+                return Err(PyTypeError::new_err(format!(
+                    "ToolDispatcher.__init__() missing {} required keyword-only argument{}: {}",
+                    missing.len(),
+                    if missing.len() == 1 { "" } else { "s" },
+                    names.join(" and ")
+                )));
+            }
+        }
+        let get = |name: &str| -> PyResult<Option<Py<PyAny>>> {
+            Ok(match kwargs {
+                Some(kw) => kw
+                    .get_item(name)?
+                    .filter(|v| !v.is_none())
+                    .map(Bound::unbind),
+                None => None,
+            })
+        };
+        let roles = match get("roles")? {
             Some(roles) => roles,
             None => facade_attr(py, ROLES_MODULE, "EMPTY_TOOL_ROLE_MAP")?.unbind(),
         };
         let none = || py.None();
         Ok(Self {
-            registry,
-            gate: permission_gate,
-            hooks: hook_manager.unwrap_or_else(none),
-            counter: tool_error_counter.unwrap_or_else(none),
+            registry: get("registry")?.unwrap_or_else(none),
+            gate: get("permission_gate")?.unwrap_or_else(none),
+            hooks: get("hook_manager")?.unwrap_or_else(none),
+            counter: get("tool_error_counter")?.unwrap_or_else(none),
             roles,
-            classifier: resilience_classifier.unwrap_or_else(none),
-            blob_store: blob_store.unwrap_or_else(none),
+            classifier: get("resilience_classifier")?.unwrap_or_else(none),
+            blob_store: get("blob_store")?.unwrap_or_else(none),
         })
     }
 
