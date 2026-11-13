@@ -370,3 +370,46 @@ pub async fn prepare_deep_turn(
     }
     Ok(engine.history().len() != before)
 }
+
+/// `DeepStrategy().prepare_turn(engine, context)` called by the host over a
+/// context it built (`runtime/loop_strategies.py`): the plan step on this
+/// engine, its events to `out` as the strategy yields them.
+pub async fn deep_prepare_turn(
+    engine: &QueryEngine,
+    cx: &CallCx,
+    context: &ContextBundle,
+    out: &mut dyn EventSink,
+) -> crate::runtime::turn_policies::PolicyResult {
+    let host = PlanHost {
+        engine,
+        cx: cx.fork(),
+    };
+    DeepStrategy.prepare_turn(cx, &host, context, out).await
+}
+
+/// `await DeepStrategy()._fetch_plan_fallback(engine, full_messages,
+/// surface_names, include_summary, max_tokens=...)` called by the host: the
+/// JSON fallback of the plan call on this engine.
+pub async fn deep_fetch_plan_fallback(
+    engine: &QueryEngine,
+    cx: &CallCx,
+    full_messages: Vec<Message>,
+    surface_names: &[String],
+    include_summary: bool,
+    max_tokens: i64,
+) -> Result<Option<serde_json::Map<String, serde_json::Value>>, PortError> {
+    let host = PlanHost {
+        engine,
+        cx: cx.fork(),
+    };
+    DeepStrategy
+        .fetch_plan_fallback(
+            cx,
+            &host,
+            full_messages,
+            surface_names,
+            include_summary,
+            max_tokens,
+        )
+        .await
+}

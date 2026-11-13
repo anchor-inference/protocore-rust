@@ -1,16 +1,19 @@
 # This Source Code Form is subject to the terms of the Mozilla Public
 # License, v. 2.0. If a copy of the MPL was not distributed with this
 # file, You can obtain one at https://mozilla.org/MPL/2.0/.
-"""A method replaced on an engine's ContextManager is refused, loudly.
+"""A method replaced on an engine's ContextManager: taken or refused, never ignored.
 
 The pin's turn calls ``self.context_manager.run_compaction(...)`` and the
 other methods through the object, so a test that replaces one on the
-instance changes what the turn does. The native turn calls the crate's
-manager directly; a replacement would be ignored, so it is ``UnbuiltError``
-instead. A manager no engine holds is the host's plain object. The same
-holds for a method replaced on the class (``ContextManager.run_compaction =
-f``): the engine refuses such a manager, and a turn refuses to open while the
-class of the engine's manager has one.
+instance changes what the turn does. ``force_compaction``, ``run_compaction``
+and ``has_proactive_work`` are the turn's compaction: replaced, the turn
+calls them on the object (``test_context_manager_host_pass.py``). The native
+turn calls the crate's manager for every other method; a replacement of one
+would be ignored, so it is ``UnbuiltError`` instead. A manager no engine
+holds is the host's plain object. The same holds for a method replaced on
+the class (``ContextManager.needs_compaction = f``): the engine refuses such
+a manager, and a turn refuses to open while the class of the engine's
+manager has one.
 """
 from __future__ import annotations
 
@@ -57,10 +60,8 @@ def _manager() -> ContextManager:
     )
 
 
-@pytest.mark.parametrize(
-    "name", ["run_compaction", "force_compaction", "has_proactive_work", "needs_compaction"]
-)
-def test_a_method_replaced_on_an_engines_manager_is_unbuilt(
+@pytest.mark.parametrize("name", ["needs_compaction", "build_context"])
+def test_a_method_the_turn_calls_natively_replaced_on_an_engines_manager_is_unbuilt(
     monkeypatch: pytest.MonkeyPatch, name: str
 ) -> None:
     manager = _engine().context_manager
@@ -69,6 +70,16 @@ def test_a_method_replaced_on_an_engines_manager_is_unbuilt(
     assert name not in manager.__dict__
     with pytest.raises(UnbuiltError):
         monkeypatch.setattr(manager, name, lambda *_a, **_k: None)
+
+
+@pytest.mark.parametrize("name", ["run_compaction", "force_compaction", "has_proactive_work"])
+def test_a_pass_method_replaced_on_an_engines_manager_is_taken(
+    monkeypatch: pytest.MonkeyPatch, name: str
+) -> None:
+    manager = _engine().context_manager
+    replacement = lambda *_a, **_k: None  # noqa: E731
+    monkeypatch.setattr(manager, name, replacement)
+    assert getattr(manager, name) is replacement
 
 
 def test_data_the_manager_reads_is_still_assigned() -> None:
@@ -80,22 +91,23 @@ def test_data_the_manager_reads_is_still_assigned() -> None:
     assert engine.context_manager.a_hosts_note == 1
 
 
-def test_a_free_manager_takes_a_replacement_and_an_engine_then_refuses_it() -> None:
+def test_a_free_manager_takes_a_replacement_and_an_engine_then_refuses_another() -> None:
     manager = _manager()
-    manager.run_compaction = lambda *_a, **_k: None
-    with pytest.raises(UnbuiltError, match="run_compaction"):
+    manager.needs_compaction = lambda *_a, **_k: None
+    with pytest.raises(UnbuiltError, match="needs_compaction"):
         _engine().context_manager = manager
-    del manager.run_compaction
+    del manager.needs_compaction
+    manager.run_compaction = lambda *_a, **_k: None
     engine = _engine()
     engine.context_manager = manager
     assert engine.context_manager is manager
     with pytest.raises(UnbuiltError):
-        manager.has_proactive_work = lambda *_a, **_k: True
+        manager.build_context = lambda *_a, **_k: None
 
 
 def test_a_subclass_redefining_a_method_is_refused_by_the_engine() -> None:
     class _Custom(ContextManager):
-        def has_proactive_work(self, *args, **kwargs):  # type: ignore[override]
+        def needs_compaction(self, *args, **kwargs):  # type: ignore[override]
             return True
 
     custom = _Custom(
@@ -103,7 +115,7 @@ def test_a_subclass_redefining_a_method_is_refused_by_the_engine() -> None:
         blob_store=InMemoryBlobStore(),
         compaction_llm=InMemoryLLMProvider(),
     )
-    with pytest.raises(UnbuiltError, match="has_proactive_work"):
+    with pytest.raises(UnbuiltError, match="needs_compaction"):
         _engine().context_manager = custom
 
 
@@ -114,7 +126,7 @@ async def _turn(engine: QueryEngine) -> None:
         pass
 
 
-@pytest.mark.parametrize("name", ["run_compaction", "has_proactive_work"])
+@pytest.mark.parametrize("name", ["needs_compaction", "build_context"])
 async def test_a_method_replaced_on_the_class_refuses_the_turn(
     monkeypatch: pytest.MonkeyPatch, name: str
 ) -> None:
@@ -129,8 +141,8 @@ async def test_a_class_replacement_after_the_manager_was_made_refuses_the_turn(
 ) -> None:
     engine = _engine()
     assert isinstance(engine.context_manager, ContextManager)
-    monkeypatch.setattr(ContextManager, "run_compaction", lambda *_a, **_k: None)
-    with pytest.raises(UnbuiltError, match="run_compaction"):
+    monkeypatch.setattr(ContextManager, "needs_compaction", lambda *_a, **_k: None)
+    with pytest.raises(UnbuiltError, match="needs_compaction"):
         await _turn(engine)
 
 
@@ -138,8 +150,8 @@ def test_a_manager_whose_class_was_patched_is_refused_by_the_engine(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     manager = _manager()
-    monkeypatch.setattr(ContextManager, "force_compaction", lambda *_a, **_k: None)
-    with pytest.raises(UnbuiltError, match="force_compaction"):
+    monkeypatch.setattr(ContextManager, "needs_compaction", lambda *_a, **_k: None)
+    with pytest.raises(UnbuiltError, match="needs_compaction"):
         _engine().context_manager = manager
 
 

@@ -24,7 +24,6 @@ goes out, Tier 1 keeps running, and a real rejection is recovered by the
 reactive path.
 """
 from __future__ import annotations
-from protocore._rs import _Unbuilt
 from collections.abc import AsyncIterator, Callable
 from typing import Any
 from protocore.contracts.turn_policy import TurnContext, TurnCoordinate
@@ -33,5 +32,5 @@ from protocore.runtime.events import EventType, TurnEvent
 Compactor = Callable[..., AsyncIterator[TurnEvent]]
 BatchProtectIndex = Callable[[list[Message]], int | None]
 PromptTokens = Callable[[Any], int]
-PerIterationCompactionPolicy = _Unbuilt("protocore.runtime.turn_policies.compaction.PerIterationCompactionPolicy")
+from protocore._rs.runtime.turn_policies.compaction import PerIterationCompactionPolicy as PerIterationCompactionPolicy
 __all__ = ["BatchProtectIndex", "Compactor", "PerIterationCompactionPolicy", "PromptTokens"]

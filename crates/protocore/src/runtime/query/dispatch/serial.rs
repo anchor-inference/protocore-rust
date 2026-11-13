@@ -28,9 +28,7 @@ use crate::contracts::tool_registry::{
     TOOL_GROUP_RULES_GIVEN_METADATA_KEY, TOOL_GROUP_RULES_MARK_METADATA_KEY,
     TOOLS_LOADED_THIS_STEP_METADATA_KEY,
 };
-use crate::contracts::tool_roles::{
-    ToolArgumentSlot, ToolRole, WORKSPACE_INSPECTION_ROLES, WORKSPACE_MUTATION_ROLES,
-};
+use crate::contracts::tool_roles::{ToolArgumentSlot, ToolRole};
 use crate::contracts::tools::{MetaMap, MetaValue, ToolContext};
 use crate::contracts::types::{
     ContentBlock, ContractModel, HookEvent, Message, MessageRole,
@@ -58,7 +56,7 @@ use crate::runtime::tool_permission::ToolPermissionGate;
 use crate::runtime::tool_preconditions::record_satisfaction;
 use crate::safety::shell::DefaultShellSafetyPolicy;
 
-use super::{AREA, LOGGER, delegation};
+use super::{LOGGER, delegation};
 
 /// `TOOL_CALL_ID_METADATA_KEY` of the run-metadata merge.
 const TOOL_CALL_ID_METADATA_KEY: &str = "tool_call_id";
@@ -1443,28 +1441,21 @@ async fn dispatch_tool_in_step(
         return Ok(());
     }
 
-    // `_activate_rules_from_tool`: the engine discovers no rule files natively.
-    if rc.rules_discovery_enabled
-        && config.tool_roles.has_any_role(
-            Some(&tool_call.name),
-            &[
-                WORKSPACE_INSPECTION_ROLES.as_slice(),
-                WORKSPACE_MUTATION_ROLES.as_slice(),
-            ]
-            .concat(),
+    // `_activate_rules_from_tool(engine, tool_call)` and the rule paths it
+    // newly activated (`query.py:12449-12457`).
+    let newly = crate::runtime::query::skills::activate_rules_from_tool(engine, cx, tool_call)?;
+    if !newly.is_empty() {
+        let mut payload = Map::new();
+        payload.insert(
+            "paths".into(),
+            Value::Array(newly.into_iter().map(Value::String).collect()),
+        );
+        sink.emit(
+            engine,
+            cx,
+            turn_event(engine, EventType::RulesActivated, payload),
         )
-        && (crate::runtime::pending_reads::map_string_argument(
-            &tool_call.arguments,
-            ToolArgumentSlot::Path,
-            &config.tool_roles,
-        )
-        .is_some()
-            || tool_call.arguments.get("pattern").is_some_and(truthy))
-    {
-        return Err(TurnError::unbuilt(
-            AREA,
-            "_activate_rules_from_tool with rules discovery enabled",
-        ));
+        .await?;
     }
 
     let byte_result_content = outcome.content.clone();
@@ -1641,28 +1632,24 @@ async fn finish_outcome(
             intent::settle_intent(&mut s.open_intents[at], preview);
         }
     });
-    if let Some(host) = engine.host()
-        && host.has_attr("persist_correctness")
-    {
-        return Err(TurnError::unbuilt(
-            "policies",
-            "persist_correctness(engine) with a writer",
-        ));
-    }
-    let mut post_payload = Map::new();
-    post_payload.insert("tool_name".into(), Value::from(tool_call.name.clone()));
-    post_payload.insert("ok".into(), Value::Bool(!outcome.is_error));
+    crate::runtime::query::persist_correctness(engine, cx)?;
+    let mut payload = Map::new();
+    payload.insert("tool_name".into(), Value::from(tool_call.name.clone()));
+    payload.insert("ok".into(), Value::Bool(!outcome.is_error));
     let (_after_tool, after_tool_evt) =
-        crate::runtime::query::fire_lifecycle(engine, cx, HookEvent::PostToolUse, post_payload)
-            .await?;
+        crate::runtime::query::fire_lifecycle(engine, cx, HookEvent::PostToolUse, payload).await?;
     if let Some(evt) = after_tool_evt {
         sink.emit(engine, cx, evt).await?;
     }
-    if engine.rc().usage_ledger_enabled {
-        return Err(TurnError::unbuilt(
-            "policies",
-            "commit_usage with usage_ledger_enabled",
-        ));
+    let spent = crate::runtime::correctness_bind::CommitUsage {
+        kind: "tool".to_owned(),
+        input_tokens: 0,
+        output_tokens: 0,
+        success: !outcome.is_error,
+        operation_id: Some(intent_record.operation_id.clone()),
+    };
+    if let Some(evt) = crate::runtime::query::commit_usage(engine, cx, spent)? {
+        sink.emit(engine, cx, evt).await?;
     }
     Ok(())
 }
@@ -1741,12 +1728,6 @@ pub async fn settle_interrupted_tool_intents(
         return Ok(());
     }
     let rc = engine.rc();
-    if rc.intent_settlement_enabled {
-        return Err(TurnError::unbuilt(
-            "policies",
-            "mark_intent_recovery and persist_correctness for a settled intent",
-        ));
-    }
     for item in stale {
         let text = intent::unknown_outcome_text(&item, &rc).to_owned();
         crate::runtime::query::helpers::insert_tool_result_after_use(
@@ -1790,6 +1771,22 @@ pub async fn settle_interrupted_tool_intents(
             turn_event(engine, EventType::ToolResult, payload),
         )
         .await?;
+        if rc.intent_settlement_enabled {
+            let view = crate::runtime::correctness_bind::IntentView {
+                tool_name: item.tool_name.clone(),
+                operation_id: item.operation_id.clone(),
+            };
+            let marked = crate::runtime::correctness_bind::mark_intent_recovery(
+                &crate::runtime::query::EngineCorrectness { engine, cx },
+                &view,
+            );
+            for evt in marked {
+                yield_event(engine, cx, evt).await?;
+            }
+        }
+    }
+    if rc.intent_settlement_enabled {
+        crate::runtime::query::persist_correctness(engine, cx)?;
     }
     persist_snapshot(engine, cx).await
 }

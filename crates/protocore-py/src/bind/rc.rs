@@ -5,7 +5,7 @@
 //! Binding of `LoopConstants`, its provider, the token budgets, the native
 //! token estimator, the constants registry contract and `json_utils`.
 
-mod budgets;
+pub(crate) mod budgets;
 mod config;
 mod estimator;
 pub(crate) mod json_utils;

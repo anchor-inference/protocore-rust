@@ -43,7 +43,7 @@ def main() -> int:
             if classifier.classify(target)[0] != "port":
                 problems.append(f"{target}: classified {classifier.classify(target)[0]}, not port")
             body = proof.read_text(encoding="utf-8")
-            match = re.search(rf"^def {re.escape(test)}\(.*?(?=^def |\Z)", body, re.M | re.S)
+            match = re.search(rf"^(?:async )?def {re.escape(test)}\(.*?(?=^(?:async )?def |\Z)", body, re.M | re.S)
             if match is None or attribute not in body[match.start():match.end()] + body[:match.start()]:
                 problems.append(f"{target}: the proof test {test} does not concern {attribute}")
             # The lookup taken out of the binding.
@@ -53,7 +53,7 @@ def main() -> int:
                 problems.append(f"{target}: still honoured with the lookup {needle!r} taken out of {source.name}")
             # The proof test taken out of its file.
             tests = Path(tmp) / "test_proof.py"
-            tests.write_text(body.replace(f"def {test}(", "def renamed_away("), encoding="utf-8")
+            tests.write_text(body.replace(f"def {test}(", "def renamed_away(").replace(f"async def renamed_away(", "async def renamed_away("), encoding="utf-8")
             if scan._honoured(target, {target: (source, needle, tests, test, why)}) is not None:
                 problems.append(f"{target}: still honoured with the proof test {test} taken out of {proof.name}")
             # And the scan as a whole: class native with the real table emptied of the entry.

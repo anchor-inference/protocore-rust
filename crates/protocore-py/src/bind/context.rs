@@ -12,6 +12,7 @@
 //! turn calls the crate's functions directly.
 
 mod carrier;
+mod engine_state;
 mod history;
 mod ledger;
 mod models;
@@ -193,6 +194,7 @@ pub(crate) fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
     history::register(m)?;
     ledger::register(m)?;
     tiers::register(m)?;
+    engine_state::register(m.py())?;
 
     let ns = namespace::module(m, LEDGER)?;
     ns.add("RANK_OPERATOR", lg::RANK_OPERATOR)?;

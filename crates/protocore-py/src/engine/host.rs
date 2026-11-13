@@ -164,6 +164,270 @@ impl EngineHost for BindingHost {
         ))
     }
 
+    fn call_attr_truthy(&self, cx: &CallCx, name: &str) -> Result<bool, PortError> {
+        let Some(drive) = drive_of(cx) else {
+            return Err(no_drive(name));
+        };
+        let weak = self.engine.clone();
+        let name = name.to_string();
+        drive.inline_blocking(
+            move |py| {
+                Ok(engine_object(py, &weak)?
+                    .getattr(name.as_str())?
+                    .call0()?
+                    .unbind())
+            },
+            |py, value| {
+                value
+                    .is_truthy()
+                    .map_err(|e| crate::rt::host_error::port_error_from_py(py, e))
+            },
+        )
+    }
+
+    fn call_with_engine_sync(&self, cx: &CallCx, name: &str) -> Result<(), PortError> {
+        let Some(drive) = drive_of(cx) else {
+            return Err(no_drive(name));
+        };
+        let weak = self.engine.clone();
+        let name = name.to_string();
+        drive.inline_blocking(
+            move |py| {
+                let engine = engine_object(py, &weak)?;
+                engine.getattr(name.as_str())?.call1((engine.clone(),))?;
+                Ok(py.None())
+            },
+            |_py, _value| Ok(()),
+        )
+    }
+
+    fn host_rule_files<'a>(
+        &'a self,
+        cx: &CallCx,
+    ) -> PortFuture<'a, protocore::runtime::query_engine::HostRuleFiles> {
+        let Some(drive) = drive_of(cx) else {
+            return protocore::ports::ready(Err(no_drive("rule_files")));
+        };
+        let weak = self.engine.clone();
+        Box::pin(drive.inline(
+            move |py| {
+                let engine = engine_object(py, &weak)?;
+                Ok(rule_files_helper(py)?.call1((engine,))?.unbind())
+            },
+            |py, value| {
+                value
+                    .extract::<(Vec<(String, String)>, Vec<String>)>()
+                    .map_err(|e| crate::rt::host_error::port_error_from_py(py, e))
+            },
+        ))
+    }
+
+    fn host_rule_file_tuples(
+        &self,
+        cx: &CallCx,
+    ) -> Result<protocore::runtime::query_engine::HostRuleFiles, PortError> {
+        let Some(drive) = drive_of(cx) else {
+            return Err(no_drive("rule_files"));
+        };
+        let weak = self.engine.clone();
+        drive.inline_blocking(
+            move |py| {
+                let engine = engine_object(py, &weak)?;
+                Ok(rule_files_helper(py)?
+                    .getattr("__globals__")?
+                    .get_item("_rule_file_tuples")?
+                    .call1((engine,))?
+                    .unbind())
+            },
+            |py, value| {
+                value
+                    .extract::<(Vec<(String, String)>, Vec<String>)>()
+                    .map_err(|e| crate::rt::host_error::port_error_from_py(py, e))
+            },
+        )
+    }
+
+    fn host_request_estimate(&self) -> bool {
+        self.cell
+            .host_request_estimate
+            .load(std::sync::atomic::Ordering::Acquire)
+    }
+
+    fn host_estimate_request_prompt_tokens(
+        &self,
+        cx: &CallCx,
+        request: &protocore::contracts::llm::LLMRequest,
+    ) -> Result<i64, PortError> {
+        let Some(drive) = drive_of(cx) else {
+            return Err(no_drive("estimate_request_prompt_tokens"));
+        };
+        let weak = self.engine.clone();
+        let request = request.clone();
+        drive.inline_blocking(
+            move |py| {
+                let engine = engine_object(py, &weak)?;
+                let request = crate::compat::convert::model_to_host(
+                    py,
+                    "protocore.contracts.llm.LLMRequest",
+                    &request,
+                )?;
+                Ok(crate::bind::leaves::facade_attr(
+                    py,
+                    "protocore.runtime.request_budget",
+                    "estimate_request_prompt_tokens",
+                )?
+                .call1((request, engine.getattr("config")?.getattr("rc")?))?
+                .unbind())
+            },
+            |py, value| {
+                value
+                    .extract::<i64>()
+                    .map_err(|e| crate::rt::host_error::port_error_from_py(py, e))
+            },
+        )
+    }
+
+    fn host_lifecycle(&self) -> bool {
+        self.cell
+            .host_lifecycle
+            .load(std::sync::atomic::Ordering::Acquire)
+    }
+
+    fn host_fire_lifecycle<'a>(
+        &'a self,
+        cx: &CallCx,
+        point: protocore::contracts::types::HookEvent,
+        payload: serde_json::Map<String, serde_json::Value>,
+    ) -> PortFuture<
+        'a,
+        (
+            protocore::contracts::middleware::LifecycleOutcome,
+            Option<protocore::runtime::events::envelope::TurnEvent>,
+        ),
+    > {
+        let Some(drive) = drive_of(cx) else {
+            return protocore::ports::ready(Err(no_drive("fire_lifecycle")));
+        };
+        let weak = self.engine.clone();
+        Box::pin(drive.inline(
+            move |py| {
+                let engine = engine_object(py, &weak)?;
+                let point =
+                    crate::bind::leaves::facade_attr(py, "protocore.contracts.types", "HookEvent")?
+                        .call1((point.as_str(),))?;
+                let payload =
+                    crate::types::pydantic::json_to_py(py, &serde_json::Value::Object(payload))?;
+                Ok(crate::bind::leaves::facade_attr(
+                    py,
+                    "protocore.runtime.correctness_bind",
+                    "fire_lifecycle",
+                )?
+                .call1((engine, point, payload))?
+                .unbind())
+            },
+            |py, value| {
+                (|| -> PyResult<_> {
+                    let pair = value.cast::<PyTuple>()?;
+                    let outcome = crate::compat::convert::model_from_host(
+                        &pair.get_item(0)?,
+                        "protocore.contracts.middleware.LifecycleOutcome",
+                    )?;
+                    let event = pair.get_item(1)?;
+                    let event = if event.is_none() {
+                        None
+                    } else {
+                        Some(crate::rt::callable::turn_event_from_py(&event)?)
+                    };
+                    Ok((outcome, event))
+                })()
+                .map_err(|e| crate::rt::host_error::port_error_from_py(py, e))
+            },
+        ))
+    }
+
+    fn host_manager(&self) -> bool {
+        self.cell
+            .host_manager
+            .load(std::sync::atomic::Ordering::Acquire)
+    }
+
+    fn host_compaction_pass<'a>(
+        &'a self,
+        cx: &CallCx,
+        call: protocore::runtime::query_engine::HostPassCall,
+    ) -> PortFuture<'a, protocore::runtime::query_engine::HostPassOutcome> {
+        let Some(drive) = drive_of(cx) else {
+            return protocore::ports::ready(Err(no_drive("context_manager.force_compaction")));
+        };
+        let weak = self.engine.clone();
+        Box::pin(drive.inline(
+            move |py| {
+                crate::bind::context_manager::host_pass::start(
+                    py,
+                    &engine_object(py, &weak)?,
+                    &call,
+                )
+            },
+            |py, value| {
+                crate::bind::context_manager::host_pass::finish(py, &value)
+                    .map_err(|e| crate::rt::host_error::port_error_from_py(py, e))
+            },
+        ))
+    }
+
+    fn host_has_proactive_work(
+        &self,
+        cx: &CallCx,
+        force: bool,
+        protect_tail_from_index: Option<i64>,
+        llm_tiers: bool,
+    ) -> Result<bool, PortError> {
+        let Some(drive) = drive_of(cx) else {
+            return Err(no_drive("context_manager.has_proactive_work"));
+        };
+        let weak = self.engine.clone();
+        drive.inline_blocking(
+            move |py| {
+                let engine = engine_object(py, &weak)?;
+                let kwargs = pyo3::types::PyDict::new(py);
+                kwargs.set_item("force", force)?;
+                kwargs.set_item("protect_tail_from_index", protect_tail_from_index)?;
+                kwargs.set_item("llm_tiers", llm_tiers)?;
+                Ok(engine
+                    .getattr("context_manager")?
+                    .getattr("has_proactive_work")?
+                    .call(
+                        (
+                            engine.getattr("history")?,
+                            engine.getattr("compaction_state")?,
+                        ),
+                        Some(&kwargs),
+                    )?
+                    .unbind())
+            },
+            |py, value| {
+                value
+                    .is_truthy()
+                    .map_err(|e| crate::rt::host_error::port_error_from_py(py, e))
+            },
+        )
+    }
+
+    fn persist_history(&self, cx: &CallCx) -> Option<Result<(), PortError>> {
+        let Some(drive) = drive_of(cx) else {
+            return Some(Err(no_drive("persist_history")));
+        };
+        let weak = self.engine.clone();
+        Some(drive.inline_blocking(
+            move |py| {
+                let engine = engine_object(py, &weak)?;
+                crate::bind::window::persist::persist_history(py, engine.as_any())?;
+                Ok(py.None())
+            },
+            |_py, _value| Ok(()),
+        ))
+    }
+
     fn persist_snapshot<'a>(&'a self, cx: &CallCx) -> Option<PortFuture<'a, ()>> {
         if !self.cell.host_has(PERSIST_SNAPSHOT) {
             return None;
@@ -261,4 +525,20 @@ impl EngineHost for BindingHost {
             }
         });
     }
+}
+
+/// `_rule_file_tuples` / `list_rule_files()` / `_rule_project_roots`
+/// (`query.py:1371-1404`) over the host's engine object.
+const RULE_FILES: &std::ffi::CStr = c"import inspect\n\ndef _rule_file_tuples(engine):\n    files = getattr(engine, 'rule_files', None)\n    out = [(str(item[0]), str(item[1])) for item in files] if files else []\n    raw = getattr(engine, 'rule_project_roots', ()) or ()\n    return out, [str(item) for item in raw]\n\nasync def _rule_files(engine):\n    files = getattr(engine, 'rule_files', None)\n    out = [(str(item[0]), str(item[1])) for item in files] if files else []\n    if not out:\n        loader = getattr(engine, 'list_rule_files', None)\n        if callable(loader):\n            loaded = loader()\n            if inspect.isawaitable(loaded):\n                loaded = await loaded\n            out = [(str(item[0]), str(item[1])) for item in (loaded or [])]\n    raw = getattr(engine, 'rule_project_roots', ()) or ()\n    return out, [str(item) for item in raw]\n";
+
+fn rule_files_helper(py: Python<'_>) -> PyResult<&Bound<'_, PyAny>> {
+    static CELL: pyo3::sync::PyOnceLock<Py<PyAny>> = pyo3::sync::PyOnceLock::new();
+    let made = CELL.get_or_try_init(py, || -> PyResult<Py<PyAny>> {
+        let file: String = py.import("protocore._rs")?.getattr("__file__")?.extract()?;
+        let file = std::ffi::CString::new(file)
+            .map_err(|e| pyo3::exceptions::PyValueError::new_err(e.to_string()))?;
+        let module = PyModule::from_code(py, RULE_FILES, &file, c"protocore._rs._rule_files")?;
+        Ok(module.getattr("_rule_files")?.unbind())
+    })?;
+    Ok(made.bind(py))
 }

@@ -73,6 +73,15 @@ pub(crate) struct EngineCell {
     pub(crate) dict_names: LevelLock<Vec<String>>,
     /// `_current_turn_task`: the task driving the turn.
     pub(crate) current_task: LevelLock<Option<Py<PyAny>>>,
+    /// The turn reaches compaction through the host's manager
+    /// (`EngineHost::host_manager`), settled when the turn opens.
+    pub(crate) host_manager: std::sync::atomic::AtomicBool,
+    /// `correctness_bind.fire_lifecycle` is the host's
+    /// (`EngineHost::host_lifecycle`), settled when the turn opens.
+    pub(crate) host_lifecycle: std::sync::atomic::AtomicBool,
+    /// `request_budget.estimate_request_prompt_tokens` is the host's
+    /// (`EngineHost::host_request_estimate`), settled when the turn opens.
+    pub(crate) host_request_estimate: std::sync::atomic::AtomicBool,
     /// One bit per name of `held::SNAPSHOT_ONLY` whose record the snapshot
     /// cannot carry yet: a non-empty list, or a held value.
     pub(crate) records: AtomicU64,
@@ -380,31 +389,37 @@ fn unbuilt_member(obj: &Bound<'_, QueryEngineCore>, name: &str) -> bool {
         && !obj.get_type().hasattr(name).unwrap_or(true)
 }
 
+/// Whether `protocore.runtime.request_budget.estimate_request_prompt_tokens`
+/// is the host's: the reference's measured fit looks it up in its module at
+/// every request, so the turn asks the replacement (`EngineHost::
+/// host_request_estimate`).
+fn request_estimate_replaced(py: Python<'_>) -> PyResult<bool> {
+    let facade = py.import("protocore.runtime.request_budget")?;
+    let native = py.import("protocore._rs.runtime.request_budget")?;
+    Ok(!facade
+        .getattr("estimate_request_prompt_tokens")?
+        .is(&native.getattr("estimate_request_prompt_tokens")?))
+}
+
 /// The masked names a host sets on the pin's engine that the native turn
-/// does not read: the pin's turn calls `engine.needs_compaction()` /
-/// `engine.needs_emergency_compaction()` (`query.py:2531-2533`), reuses
+/// does not read: the pin's turn reuses
 /// `engine._tool_dispatcher` (`:13582`), reads the warning latch
-/// `_outbound_system_normalized_warned` (`:5032`) and the rule sources
-/// `rule_files` / `list_rule_files` / `rule_project_roots` (`:1372-1406`);
+/// `_outbound_system_normalized_warned` (`:5032`) (the rule sources
+/// `rule_files` / `list_rule_files` / `rule_project_roots` are read through
+/// `EngineHost::host_rule_files`);
 /// the native turn takes none of them from the instance. A value put there
 /// would be a seam the pin honours and the wheel silently ignores, so the
 /// write (anything but `None`, which the pin reads as absent) is
 /// `UnbuiltError`, and so is a subclass that defines one (refused when a
 /// turn opens).
-pub(crate) const NATIVE_UNREAD: &[&str] = &[
-    "_outbound_system_normalized_warned",
-    "_tool_dispatcher",
-    "list_rule_files",
-    "needs_compaction",
-    "needs_emergency_compaction",
-    "rule_files",
-    "rule_project_roots",
-];
+pub(crate) const NATIVE_UNREAD: &[&str] =
+    &["_outbound_system_normalized_warned", "_tool_dispatcher"];
 
-/// The names of [`NATIVE_UNREAD`] the pin's turn calls rather than reads
-/// with a `None` default (`engine.needs_compaction()`, `query.py:2531-2533`):
+/// The masked names the pin's turn calls rather than reads with a `None`
+/// default (`engine.needs_compaction()`, `query.py:2531-2533`). The native
+/// turn calls the host's own when one is set (`EngineHost::call_attr_truthy`);
 /// `None` put there is a `TypeError` at the pin's next gate, not an absent
-/// seam, so it is refused like any other value.
+/// seam, so it is refused.
 const CALLED_UNREAD: &[&str] = &["needs_compaction", "needs_emergency_compaction"];
 
 /// `UnbuiltError` when the engine's class defines a name of
@@ -505,6 +520,11 @@ const MEMO: &str = "\0memo";
 /// Slots whose value is an object the engine makes once, not a value of
 /// the state: read, each is the first object made.
 const STABLE: &[&str] = &["_exact_token_counts", "_candidate_delivery_gate"];
+
+/// Slots whose assigned object is the one the attribute reads as next (the
+/// pin's engine holds the very object): a `CompactionState`, which becomes
+/// a view of the engine's state, and a `CompactCheckpoint`, taken by value.
+const ASSIGNED_IS_READ: &[&str] = &["compaction_state", "compact_checkpoint"];
 
 /// The engine's properties whose getter answers a held value first, so a
 /// value their setter refuses is held (`held`) rather than refused.
@@ -612,7 +632,7 @@ impl QueryEngineCore {
     }
 
     /// Forget the object `name` read as (the attribute was assigned).
-    fn forget(&self, py: Python<'_>, name: &str) -> PyResult<()> {
+    pub(crate) fn forget(&self, py: Python<'_>, name: &str) -> PyResult<()> {
         if let Some(memo) = self.objects.bind(py).get_item(MEMO)? {
             let memo = memo.cast_into::<PyDict>()?;
             if memo.contains(name)? {
@@ -655,13 +675,10 @@ impl QueryEngineCore {
     /// Let go of the value held for `name`; whether one was.
     pub(crate) fn unhold(&self, py: Python<'_>, name: &str) -> PyResult<bool> {
         let was = self.held.unhold(py, name)?;
-        if was && let Some(field) = super::state_list::ListField::of_record(name) {
-            // The record is the state's list again.
-            let has = self
-                .built
-                .get()
-                .is_some_and(|b| super::state_list::has_items(&b.engine, field));
-            self.cell.note_record_state(name, has);
+        if was && super::state_list::ListField::of_record(name).is_some() {
+            // The record is the state's list again, which the snapshot
+            // carries.
+            self.cell.note_record_state(name, false);
         }
         Ok(was)
     }
@@ -811,10 +828,13 @@ impl QueryEngineCore {
     }
 
     /// A method of the engine's `ContextManager` replaced on its class
-    /// since the manager was handed over (`ContextManager.run_compaction =
-    /// f`) is one the pin's turn would call and the native turn does not:
-    /// the turn is refused when it opens. The class is the manager object's
-    /// when the engine made one, `ContextManager` otherwise.
+    /// since the manager was handed over is one the pin's turn would call:
+    /// `force_compaction`, `run_compaction` and `has_proactive_work`
+    /// (replaced on the class or on the manager object), or a tier of the
+    /// manager's module, send the turn's compaction through the host's
+    /// manager (`EngineCell::host_manager`, settled here once per turn);
+    /// any other method refuses the turn when it opens. The class is the
+    /// manager object's when the engine made one, `ContextManager` otherwise.
     ///
     /// The same holds for the in-memory provider, blob store and event
     /// stream the engine calls natively (`refuse_replaced_adapter_methods`).
@@ -824,6 +844,20 @@ impl QueryEngineCore {
             None => py.get_type::<PyContextManager>(),
         };
         PyContextManager::refuse_replaced_on_class(&cls)?;
+        let manager = self.objects.bind(py).get_item(CONTEXT_MANAGER)?;
+        let hosted = PyContextManager::hosted_pass(manager.as_ref(), &cls)?
+            || crate::bind::context_manager::replaced::tiers_replaced(py)?;
+        self.cell.host_manager.store(hosted, Ordering::Release);
+        let lifecycle = !py
+            .import("protocore.runtime.correctness_bind")?
+            .getattr("fire_lifecycle")?
+            .is(&py
+                .import("protocore._rs.runtime.correctness_bind")?
+                .getattr("fire_lifecycle")?);
+        self.cell.host_lifecycle.store(lifecycle, Ordering::Release);
+        self.cell
+            .host_request_estimate
+            .store(request_estimate_replaced(py)?, Ordering::Release);
         self.refuse_replaced_adapter_methods(py)
     }
 
@@ -1067,6 +1101,9 @@ impl QueryEngineCore {
                 class_mask: AtomicU64::new(class_mask(cls)),
                 dict_names: LevelLock::new(Level::Cell, Vec::new()),
                 current_task: LevelLock::new(Level::Cell, None),
+                host_manager: std::sync::atomic::AtomicBool::new(false),
+                host_lifecycle: std::sync::atomic::AtomicBool::new(false),
+                host_request_estimate: std::sync::atomic::AtomicBool::new(false),
                 records: AtomicU64::new(0),
             }),
             objects: PyDict::new(py).unbind(),
@@ -1571,9 +1608,6 @@ impl QueryEngineCore {
             .get()
             .map(|b| b.weak.clone_ref(py))
             .ok_or_else(|| not_built("run"))?;
-        crate::bind::stream::request_budget::hand_over_replaced_prompt_estimator(
-            py, engine, &weak,
-        )?;
         engine.set_host(Box::new(BindingHost::new(
             this.cell.clone(),
             weak.clone_ref(py),
@@ -1620,6 +1654,11 @@ impl QueryEngineCore {
                             (slot.set)(engine, before.bind(py))?;
                         }
                         this.hold(py, slot.name, &value)?;
+                    } else if ASSIGNED_IS_READ.contains(&slot.name) {
+                        // The engine holds the object assigned to it: it is
+                        // what the attribute reads as while it stands for
+                        // the state's value.
+                        this.remembered(py, slot.name, value.clone().unbind())?;
                     }
                     return Ok(());
                 }
@@ -1631,9 +1670,10 @@ impl QueryEngineCore {
             return this.hold(py, name.to_str()?, &value);
         }
         if slf.get().built.get().is_some()
-            && NATIVE_UNREAD.contains(&name.to_str()?)
-            && (!value.is_none() || CALLED_UNREAD.contains(&name.to_str()?))
-            && !unread_like_the_pin(&name, &value)?
+            && ((NATIVE_UNREAD.contains(&name.to_str()?)
+                && !value.is_none()
+                && !unread_like_the_pin(&name, &value)?)
+                || (CALLED_UNREAD.contains(&name.to_str()?) && value.is_none()))
         {
             return Err(UnbuiltError::new_err(format!(
                 "{}.QueryEngine.{} = {} is not built yet: the native turn does not read this \
@@ -1688,6 +1728,10 @@ impl QueryEngineCore {
             // The continuity records note what the snapshot cannot carry
             // themselves (`EngineCell::records`).
             None if super::held::SNAPSHOT_ONLY.contains(&name.to_str()?) => {}
+            // A data descriptor of the class (a property over the crate's
+            // state, `engine.open_intents = [...]`) took the value: nothing
+            // is set on the instance, so the host has not set the name.
+            None if !slf.as_any().getattr("__dict__")?.contains(&name)? => {}
             None => slf
                 .get()
                 .cell

@@ -144,30 +144,8 @@ fn set_dispatched(engine: &QueryEngine, value: &Bound<'_, PyAny>) -> PyResult<()
     Ok(())
 }
 
-/// `_idle_compaction_probe`: `None`, or the key, the constants and the
-/// history of the last probe that found nothing to do. The probe holds the
-/// crate's constants and messages; a host reads only that there is one.
-fn get_probe(engine: &QueryEngine, py: Python<'_>) -> PyResult<Py<PyAny>> {
-    if engine.with_state_host(|s| s.idle_compaction_probe.is_none()) {
-        return Ok(py.None());
-    }
-    Err(crate::surface::unbuilt::UnbuiltError::new_err(
-        "protocore.runtime.query_engine.QueryEngine._idle_compaction_probe of a probe the \
-         native engine made is not built yet: it holds the crate's constants and history",
-    ))
-}
-
-/// Only `None` is the state's (the pin's turn writes nothing else from the
-/// host's side: `query.py:2770`, `:2776`, `:2798`).
-fn set_probe(engine: &QueryEngine, value: &Bound<'_, PyAny>) -> PyResult<()> {
-    if !value.is_none() {
-        return Err(PyTypeError::new_err(
-            "a probe the native engine did not make",
-        ));
-    }
-    engine.with_state_host(|s| s.idle_compaction_probe = None);
-    Ok(())
-}
+// `_idle_compaction_probe` is the context area's (bind/context/engine_state.rs):
+// it reads the probe as the pin's tuple.
 
 /// `_tool_call_ledger`: the run's tool-call rows, as dicts.
 fn get_ledger(engine: &QueryEngine, py: Python<'_>) -> PyResult<Py<PyAny>> {
@@ -581,7 +559,7 @@ history_reference_slot!(
 );
 
 pub(crate) fn register_all(py: Python<'_>) -> PyResult<()> {
-    let slots: [(&'static str, SlotGet, SlotSet); 26] = [
+    let slots: [(&'static str, SlotGet, SlotSet); 25] = [
         ("_exact_token_counts", get_exact_counts, set_exact_counts),
         ("last_heartbeat_ms", get_heartbeat, set_heartbeat),
         ("_live_model_name", get_live_model, set_live_model),
@@ -603,7 +581,6 @@ pub(crate) fn register_all(py: Python<'_>) -> PyResult<()> {
         ("_identical_tool_counts", get_identical, set_identical),
         ("_loop_guard_nudge_count", get_nudges, set_nudges),
         ("_last_dispatched_prompt", get_dispatched, set_dispatched),
-        ("_idle_compaction_probe", get_probe, set_probe),
         ("_tool_call_ledger", get_ledger, set_ledger),
         ("_verification_lifecycle", get_lifecycle, set_lifecycle),
         ("_over_cap_tool_call_ids", get_over_cap, set_over_cap),

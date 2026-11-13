@@ -58,6 +58,20 @@ impl IntoPy for EventResult {
     }
 }
 
+/// The attributes `replace_history` assigns afresh (`query_engine.py:4564-4573`).
+const REPLACED_STATE: [&str; 10] = [
+    "history",
+    "compact_checkpoint",
+    "compaction_state",
+    "compaction_backoff_left",
+    "compaction_backoff_prompt_tokens",
+    "_proactive_suspension_gates_left",
+    "_proactive_suspension_prompt_tokens",
+    "_idle_compaction_probe",
+    "last_observed_prompt_tokens",
+    "_dispatched_history",
+];
+
 /// The native coroutine of `replace_history`.
 struct ReplaceHistory {
     engine: QueryEngine,
@@ -172,7 +186,7 @@ impl QueryEngineCore {
     ) -> PyResult<Py<PyAny>> {
         let py = slf.py();
         let this = slf.get();
-        let engine = this.engine("replace_history")?;
+        let engine = this.engine_unheld("replace_history")?;
         if reason.trim().is_empty() {
             return Err(PyValueError::new_err("replace_history needs a reason"));
         }
@@ -184,6 +198,13 @@ impl QueryEngineCore {
                 "replace_history is not allowed while a turn is driving; stop the run first",
             ));
         }
+        // What the replacement assigns afresh (`:4564-4573`) is no longer
+        // what the host held there; any other held value still refuses.
+        for name in REPLACED_STATE {
+            this.unhold(py, name)?;
+            this.forget(py, name)?;
+        }
+        let engine = this.engine("replace_history")?;
         let history = slf.as_any().getattr("history")?;
         let messages = history
             .cast::<EngineHistory>()?

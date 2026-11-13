@@ -5,3 +5,7 @@ area = "resume"
 [[check]]
 name = "golden_resume_snapshot"
 run = ["python3", "export/gate/golden_cases/resume_snapshot.py", "--check"]
+
+[[check]]
+name = "golden_engine_inventory"
+run = ["python3", "export/gate/golden_cases/engine_inventory.py", "--check"]

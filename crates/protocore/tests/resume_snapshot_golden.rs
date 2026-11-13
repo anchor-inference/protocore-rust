@@ -363,6 +363,7 @@ async fn run_case(case: &Map<String, Value>) -> Result<Value, TurnError> {
                     set_field(&engine, key, value);
                 }
             }
+            "records" => set_records(&engine, case["records"].as_object().unwrap()),
             other => panic!("action {other}"),
         }
     }
@@ -427,6 +428,82 @@ fn set_field(engine: &QueryEngine, key: &str, value: &Value) {
     }
 }
 
+/// `setattr(engine, key, [Record(**row) ...])` of the generator's
+/// `records` action: the run's continuity records, as the crate's types.
+fn set_records(engine: &QueryEngine, records: &serde_json::Map<String, Value>) {
+    use protocore::runtime::lanes::Lane;
+    use protocore::runtime::permission_widen::CommandGrant;
+    use protocore::runtime::rules_activation::RuleFile;
+    use protocore::runtime::telemetry::Span;
+    use protocore::runtime::usage_ledger::UsageRow;
+    let rows = |key: &str| -> Vec<serde_json::Map<String, Value>> {
+        records[key]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|row| row.as_object().unwrap().clone())
+            .collect()
+    };
+    let text =
+        |row: &serde_json::Map<String, Value>, key: &str| row[key].as_str().unwrap().to_owned();
+    engine.with_state_host(|s| {
+        s.active_rule_paths = records["active_rule_paths"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|p| p.as_str().unwrap().to_owned())
+            .collect();
+        s.discovered_rules = rows("discovered_rules")
+            .iter()
+            .map(|r| RuleFile {
+                path: text(r, "path"),
+                body: text(r, "body"),
+                origin: text(r, "origin"),
+            })
+            .collect();
+        s.session_grants = rows("session_grants")
+            .iter()
+            .map(|r| CommandGrant::new(text(r, "kind"), text(r, "value")))
+            .collect();
+        s.profile_audit = rows("profile_audit");
+        s.spans = rows("spans")
+            .iter()
+            .map(|r| Span {
+                name: text(r, "name"),
+                attributes: r["attributes"].as_object().unwrap().clone(),
+            })
+            .collect();
+        s.usage_rows = rows("usage_rows")
+            .iter()
+            .map(|r| UsageRow {
+                seq: r["seq"].as_i64().unwrap(),
+                kind: text(r, "kind"),
+                run_id: text(r, "run_id"),
+                operation_id: r["operation_id"].as_str().map(str::to_owned),
+                input_tokens: r["input_tokens"].as_i64().unwrap(),
+                output_tokens: r["output_tokens"].as_i64().unwrap(),
+                success: r["success"].as_bool().unwrap(),
+            })
+            .collect();
+        s.lanes = rows("lanes")
+            .iter()
+            .map(|r| Lane {
+                lane_id: text(r, "lane_id"),
+                cursor: r["cursor"].as_i64().unwrap(),
+                model: text(r, "model"),
+                toolset: r["toolset"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .map(|t| t.as_str().unwrap().to_owned())
+                    .collect(),
+                locked_by: r["locked_by"].as_str().map(str::to_owned),
+                diverged: r["diverged"].as_bool().unwrap(),
+            })
+            .collect();
+    });
+}
+
 /// Every case: the same payload as the pin, byte for byte.
 #[tokio::test]
 async fn the_native_snapshot_is_the_pins_byte_for_byte() {
@@ -451,7 +528,7 @@ async fn the_native_snapshot_is_the_pins_byte_for_byte() {
     assert!(failures.is_empty(), "{failures:#?}");
     assert_eq!(
         cases().len(),
-        16,
+        17,
         "every case of the golden file is compared"
     );
 }

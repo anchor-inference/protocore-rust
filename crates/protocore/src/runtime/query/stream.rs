@@ -33,7 +33,7 @@ use crate::runtime::query::request;
 use crate::runtime::query_engine::{QueryEngine, TurnError};
 use crate::runtime::request_budget::{
     CountFailure, ExactTokenCountCache, FittedRequest, estimate_request_prompt_tokens_from,
-    fit_request_to_context_measured, fit_request_to_prompt_tokens,
+    fit_request_to_prompt_tokens,
 };
 
 /// `_StreamAttemptResult` (`query.py:4882`): what one attempt read.
@@ -221,38 +221,6 @@ pub fn normalize_outbound_system_messages_warned(
     messages
 }
 
-/// `estimate_request_prompt_tokens(request, rc)` as a host put it in the
-/// place of `request_budget`'s own: the turn's fit reads that name, so the
-/// binding hands the replacement over when the turn opens.
-pub type PromptEstimator = Arc<
-    dyn Fn(
-            &CallCx,
-            &LLMRequest,
-            &crate::contracts::runtime_constants::SharedLoopConstants,
-        ) -> Result<i64, crate::ports::PortError>
-        + Send
-        + Sync,
->;
-
-/// The replaced estimator of the engine's turn (a slot: a re-arm drops it,
-/// and the next turn's opening reads the module again).
-#[derive(Default)]
-struct ReplacedPromptEstimator(Option<PromptEstimator>);
-
-/// Hand the turn a replaced `estimate_request_prompt_tokens`, or take it
-/// back (`None`: the module's own name is in place).
-pub fn set_replaced_prompt_estimator(engine: &QueryEngine, estimator: Option<PromptEstimator>) {
-    engine
-        .slots()
-        .with_unwitnessed(|slot: &mut ReplacedPromptEstimator| slot.0 = estimator);
-}
-
-fn replaced_prompt_estimator(engine: &QueryEngine) -> Option<PromptEstimator> {
-    engine
-        .slots()
-        .with_unwitnessed(|slot: &mut ReplacedPromptEstimator| slot.0.clone())
-}
-
 /// `_apply_context_overflow_retry_output_cap(engine, max_output_tokens)`
 /// (`query.py:7921`): inside a bounded context-overflow recovery the output
 /// headroom is the recovery's, never more than asked.
@@ -406,7 +374,7 @@ async fn fit_request_measured(
     cx: &CallCx,
     request: LLMRequest,
     rc: &crate::contracts::runtime_constants::LoopConstants,
-    estimate: Option<i64>,
+    host_estimate: Option<i64>,
 ) -> Result<FittedRequest, crate::runtime::request_budget::BudgetError> {
     let counted_request = request.clone();
     let llm = cx.ports().llm.clone();
@@ -424,30 +392,21 @@ async fn fit_request_measured(
     let mut on_measured = |measured: i64| {
         calibrate_token_estimate(engine, &counted_request, measured, true);
     };
+    // `estimate_request_prompt_tokens(request, rc)` as the request-budget
+    // module holds it: the host's replacement's answer when there is one.
+    let estimate = host_estimate.unwrap_or_else(|| {
+        crate::runtime::request_budget::estimate_request_prompt_tokens(&request, rc)
+    });
     let mut taken = TakenCounts::take(engine);
-    match estimate {
-        None => {
-            fit_request_to_context_measured(
-                request,
-                rc,
-                Some(&mut count),
-                Some(&mut taken.cache),
-                Some(&mut on_measured),
-            )
-            .await
-        }
-        Some(estimate) => {
-            crate::runtime::request_budget::fit_request_to_context_measured_from(
-                request,
-                rc,
-                estimate,
-                Some(&mut count),
-                Some(&mut taken.cache),
-                Some(&mut on_measured),
-            )
-            .await
-        }
-    }
+    crate::runtime::request_budget::fit_request_to_context_measured_from(
+        request,
+        rc,
+        estimate,
+        Some(&mut count),
+        Some(&mut taken.cache),
+        Some(&mut on_measured),
+    )
+    .await
 }
 
 /// `_drive_one_stream` (`query.py:4952-5770`): one provider stream, its
@@ -633,11 +592,16 @@ pub async fn drive_one_stream(
         ..request::RequestArgs::default()
     })
     .map_err(|e| TurnError::Internal(e.to_string()))?;
-    // `estimate_request_prompt_tokens(request, rc)` (`request_budget.py:413`):
-    // the crate's estimate on the history's, or the one a host put in the
-    // module's place, read as the reference reads it.
-    let replaced = replaced_prompt_estimator(engine);
-    let (raw_estimate, prompt_tokens) = match &replaced {
+    // `estimate_request_prompt_tokens(request, rc)` (`request_budget.py:413`)
+    // as the request-budget module holds it: a host's replacement sizes the
+    // request (asked once per request; whether it is replaced was settled
+    // when the turn opened), and the raw figure is recovered from it as the
+    // reference's fit recovers it (`round(estimate / calibration)`).
+    let host_estimate = match engine.host().filter(|host| host.host_request_estimate()) {
+        Some(host) => Some(host.host_estimate_request_prompt_tokens(cx, &request)?),
+        None => None,
+    };
+    let (raw_estimate, prompt_tokens) = match host_estimate {
         None => (
             estimate.uncalibrated
                 + system_tokens
@@ -648,15 +612,12 @@ pub async fn drive_one_stream(
                 estimate.uncalibrated + system_tokens,
             ),
         ),
-        Some(estimator) => {
-            let estimate = estimator(cx, &request, &rc)?;
-            (
-                crate::runtime::context::compaction::py_round(
-                    estimate as f64 / rc.token_estimate_calibration,
-                ),
-                estimate,
-            )
-        }
+        Some(estimate) => (
+            crate::runtime::context::compaction::py_round(
+                estimate as f64 / rc.token_estimate_calibration,
+            ),
+            estimate,
+        ),
     };
     // Cleared before the fit (`query.py:5262`): a fit that refuses the
     // request locally raises what a provider does, and the rejection's
@@ -668,15 +629,9 @@ pub async fn drive_one_stream(
     // nothing would be asked, the fit is the estimate's, made on the
     // estimate already in hand.
     let fitted = if exact_count_would_be_asked(&rc, &request, prompt_tokens, cx) {
-        fit_request_measured(
-            engine,
-            cx,
-            request,
-            &rc,
-            replaced.is_some().then_some(prompt_tokens),
-        )
-        .await
-        .map(|fitted| fitted.request)
+        fit_request_measured(engine, cx, request, &rc, host_estimate)
+            .await
+            .map(|fitted| fitted.request)
     } else {
         fit_request_to_prompt_tokens(request, &rc, prompt_tokens)
     };

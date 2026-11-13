@@ -4,6 +4,8 @@
 
 area = "policies"
 names = [
+    "protocore.runtime.correctness_bind.fire_lifecycle",
+    "protocore.runtime.turn_policies.compaction.PerIterationCompactionPolicy",
     "protocore.runtime.turn_policies.terminal_nudge.ForcedTerminalCall",
     "protocore.runtime.turn_policies.terminal_nudge.TerminalNudgePolicy",
     "protocore.runtime.deadline_clock.consumed_deadline_seconds",

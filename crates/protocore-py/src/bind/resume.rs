@@ -35,6 +35,7 @@ mod entry;
 mod history_marker;
 mod interrupts;
 mod live_control;
+mod round;
 
 /// A queue entry read from, and handed to, the host: the engine area's live
 /// queues (`engine::state_list`) convert their entries with these.
@@ -54,6 +55,7 @@ pub(crate) fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
     history_marker::register(m)?;
     interrupts::register(m)?;
     answer::register(m)?;
+    round::register(m)?;
     background::register(m)?;
     catalog::register(m)?;
     entry::register(m)?;

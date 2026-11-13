@@ -86,6 +86,15 @@ impl Replaced {
     }
 }
 
+/// Whether a tier of the manager's module is replaced
+/// (`monkeypatch.setattr("protocore.runtime.context.manager.run_floor", f)`):
+/// the reference's turn reaches it through the engine's manager, so the
+/// turn's passes go through the host's manager then, whose pass carries the
+/// replacement ([`Replaced`]).
+pub(crate) fn tiers_replaced(py: Python<'_>) -> PyResult<bool> {
+    Ok(Replaced::read(py)?.functions.iter().any(Option::is_some))
+}
+
 /// The caller's objects a replacement is handed, as the pass was given them.
 pub(super) struct HostArgs {
     pub history: Py<PyAny>,

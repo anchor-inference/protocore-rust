@@ -198,8 +198,8 @@ impl QueryEngineCore {
         let engine = self.engine_unheld(name)?;
         self.unhold(py, name)?;
         if state_list::assign(engine, field, value)? {
-            self.cell
-                .note_record_state(name, state_list::has_items(engine, field));
+            // The snapshot carries the state's list.
+            self.cell.note_record_state(name, false);
             Ok(())
         } else {
             self.hold(py, name, value)

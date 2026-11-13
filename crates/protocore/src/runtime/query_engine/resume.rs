@@ -30,6 +30,7 @@ use crate::contracts::outcome::RunCause;
 use crate::contracts::snapshot::RUN_SCOPED_STATE_SNAPSHOT_KEY;
 use crate::contracts::step_settings::StepSettings;
 use crate::contracts::types::{ContractModel, Message};
+use crate::ports::PortError;
 use crate::ports::drive::CallCx;
 use crate::ports::history::HistorySnapshot;
 use crate::runtime::compact_checkpoint::CompactCheckpoint;
@@ -144,6 +145,8 @@ pub const RESTORED_FIELDS: &[&str] = &[
     "tool_precondition_attempts",
     "tool_precondition_last_error",
     "open_intents",
+    "usage_rows",
+    "lanes",
     "pinned_tool_result_ids",
     "trimmed_tool_result_ids",
     "verification",
@@ -168,17 +171,7 @@ pub const IDENTITY_FIELDS: &[&str] = &[
 /// (`snapshot.rs`). A snapshot whose field differs is refused loudly.
 pub fn unheld_fields() -> Vec<(&'static str, Value)> {
     let z = || Value::from(0);
-    let l = || Value::Array(Vec::new());
-    vec![
-        ("last_heartbeat_ms", z()),
-        ("active_rule_paths", l()),
-        ("discovered_rules", l()),
-        ("session_grants", l()),
-        ("profile_audit", l()),
-        ("spans", l()),
-        ("usage_rows", l()),
-        ("lanes", l()),
-    ]
+    vec![("last_heartbeat_ms", z())]
 }
 
 /// Why a resume did not happen.
@@ -377,6 +370,7 @@ fn parse_prompt_anchor(raw: Option<&Value>) -> Option<(String, i64, i64)> {
 /// The continuity the native engine holds, parsed before any change.
 struct Continuity {
     compact_checkpoint: Option<CompactCheckpoint>,
+    records: ContinuityRecords,
     deferred_tool_groups: Option<Vec<String>>,
     tool_group_rules_given: Vec<String>,
     tool_group_rules_mark: String,
@@ -422,6 +416,7 @@ fn parse_continuity(snapshot: &Map<String, Value>) -> Result<Continuity, ResumeE
     };
     Ok(Continuity {
         compact_checkpoint,
+        records: parse_continuity_records(snapshot)?,
         deferred_tool_groups: snapshot["deferred_tool_groups"]
             .is_array()
             .then(|| strings(&snapshot["deferred_tool_groups"])),
@@ -433,6 +428,191 @@ fn parse_continuity(snapshot: &Map<String, Value>) -> Result<Continuity, ResumeE
         skill_catalog_block_sha256: snapshot["skill_catalog_block_sha256"]
             .as_str()
             .map(str::to_string),
+    })
+}
+
+/// The run's records a snapshot carries (`_parse_run_continuity`,
+/// `query_engine.py:350-385`, and the usage rows and lanes, `:4193-4220`).
+struct ContinuityRecords {
+    active_rule_paths: Vec<String>,
+    discovered_rules: Vec<crate::runtime::rules_activation::RuleFile>,
+    session_grants: Vec<crate::runtime::permission_widen::CommandGrant>,
+    profile_audit: Vec<Map<String, Value>>,
+    spans: Vec<crate::runtime::telemetry::Span>,
+    usage_rows: Vec<crate::runtime::usage_ledger::UsageRow>,
+    lanes: Vec<crate::runtime::lanes::Lane>,
+}
+
+/// What `for item in value or []` iterates: a list's items, a dict's keys,
+/// a string's characters; anything else truthy is the `TypeError` of
+/// iterating it, refused here.
+fn iterated(value: Option<&Value>, field: &str) -> Result<Vec<Value>, ResumeError> {
+    match value {
+        None | Some(Value::Null) | Some(Value::Bool(false)) => Ok(Vec::new()),
+        Some(Value::Array(items)) => Ok(items.clone()),
+        Some(Value::Object(map)) => Ok(map.keys().cloned().map(Value::String).collect()),
+        Some(Value::String(text)) => Ok(text.chars().map(|c| Value::String(c.into())).collect()),
+        Some(Value::Number(n)) if n.as_f64() == Some(0.0) => Ok(Vec::new()),
+        Some(other) => {
+            let _ = field;
+            Err(ResumeError::Turn(TurnError::Port(PortError::exception(
+                ["builtins.TypeError", "builtins.Exception"],
+                format!("'{}' object is not iterable", json_type(other)),
+            ))))
+        }
+    }
+}
+
+/// `str(item.get(key, default))`.
+fn str_field(item: &Map<String, Value>, key: &str, default: &str) -> String {
+    item.get(key)
+        .map_or_else(|| default.to_string(), crate::runtime::live_control::py_str)
+}
+
+/// `item.get(key)` where the record keeps an optional string: a value that
+/// is neither is a record the native engine cannot hold, refused loudly.
+fn optional_str(
+    item: &Map<String, Value>,
+    key: &str,
+    field: &str,
+) -> Result<Option<String>, ResumeError> {
+    match item.get(key) {
+        None | Some(Value::Null) => Ok(None),
+        Some(Value::String(text)) => Ok(Some(text.clone())),
+        Some(_) => Err(ResumeError::Turn(TurnError::unbuilt(
+            AREA,
+            format!("resume_from_snapshot of a {field} row whose {key} is not a string"),
+        ))),
+    }
+}
+
+fn parse_continuity_records(
+    snapshot: &Map<String, Value>,
+) -> Result<ContinuityRecords, ResumeError> {
+    use crate::runtime::live_control::py_falsy;
+    let rows = |field: &str| -> Result<Vec<Map<String, Value>>, ResumeError> {
+        Ok(iterated(snapshot.get(field), field)?
+            .into_iter()
+            .filter_map(|item| match item {
+                Value::Object(map) => Some(map),
+                _ => None,
+            })
+            .collect())
+    };
+    let active_rule_paths = iterated(snapshot.get("active_rule_paths"), "active_rule_paths")?
+        .into_iter()
+        .filter_map(|item| match item {
+            Value::String(path) => Some(path),
+            _ => None,
+        })
+        .collect();
+    // `raw_rules` is checked to be a list (above): its dict items.
+    let discovered_rules = rows("discovered_rules")?
+        .iter()
+        .map(|item| crate::runtime::rules_activation::RuleFile {
+            path: str_field(item, "path", ""),
+            body: str_field(item, "body", ""),
+            origin: str_field(item, "origin", "workspace"),
+        })
+        .collect();
+    let mut session_grants = Vec::new();
+    for item in iterated(snapshot.get("session_grants"), "session_grants")? {
+        match item {
+            Value::Object(raw) => {
+                let kind = raw.get("kind").map(crate::runtime::live_control::py_str);
+                let value = raw.get("value").map(crate::runtime::live_control::py_str);
+                session_grants.push(crate::runtime::permission_widen::CommandGrant::from_parts(
+                    kind.as_deref(),
+                    value.as_deref(),
+                ));
+            }
+            // Anything that is not a row travels as itself on the
+            // reference; the native engine keeps grants only.
+            other => {
+                return Err(ResumeError::Turn(TurnError::unbuilt(
+                    AREA,
+                    format!(
+                        "resume_from_snapshot of a session grant that is a {}",
+                        json_type(&other)
+                    ),
+                )));
+            }
+        }
+    }
+    let profile_audit = rows("profile_audit")?;
+    let mut spans = Vec::new();
+    for item in rows("spans")? {
+        let attributes = match item.get("attributes") {
+            None => Map::new(),
+            Some(value) if py_falsy(value) => Map::new(),
+            Some(Value::Object(map)) => map.clone(),
+            Some(other) => {
+                return Err(ResumeError::Turn(TurnError::unbuilt(
+                    AREA,
+                    format!(
+                        "resume_from_snapshot of a span whose attributes are a {}",
+                        json_type(other)
+                    ),
+                )));
+            }
+        };
+        spans.push(crate::runtime::telemetry::Span {
+            name: str_field(&item, "name", ""),
+            attributes,
+        });
+    }
+    let mut usage_rows = Vec::new();
+    for item in rows("usage_rows")? {
+        let int = |key: &str| -> Result<i64, ResumeError> {
+            item.get(key)
+                .map_or(Ok(0), |value| py_int(value, &format!("usage_rows {key}")))
+        };
+        usage_rows.push(crate::runtime::usage_ledger::UsageRow {
+            seq: int("seq")?,
+            kind: str_field(&item, "kind", "inference"),
+            run_id: str_field(&item, "run_id", ""),
+            operation_id: optional_str(&item, "operation_id", "usage")?,
+            input_tokens: int("input_tokens")?,
+            output_tokens: int("output_tokens")?,
+            success: item.get("success").is_none_or(|v| !py_falsy(v)),
+        });
+    }
+    let mut lanes = Vec::new();
+    for item in rows("lanes")? {
+        let mut toolset = Vec::new();
+        for name in iterated(item.get("toolset"), "lanes toolset")? {
+            match name {
+                Value::String(name) => toolset.push(name),
+                other => {
+                    return Err(ResumeError::Turn(TurnError::unbuilt(
+                        AREA,
+                        format!(
+                            "resume_from_snapshot of a lane whose toolset holds a {}",
+                            json_type(&other)
+                        ),
+                    )));
+                }
+            }
+        }
+        lanes.push(crate::runtime::lanes::Lane {
+            lane_id: str_field(&item, "lane_id", "main"),
+            cursor: item
+                .get("cursor")
+                .map_or(Ok(0), |value| py_int(value, "lanes cursor"))?,
+            model: str_field(&item, "model", ""),
+            toolset,
+            locked_by: optional_str(&item, "locked_by", "lane")?,
+            diverged: item.get("diverged").is_some_and(|v| !py_falsy(v)),
+        });
+    }
+    Ok(ContinuityRecords {
+        active_rule_paths,
+        discovered_rules,
+        session_grants,
+        profile_audit,
+        spans,
+        usage_rows,
+        lanes,
     })
 }
 
@@ -1122,6 +1302,14 @@ async fn resume_pulled(
         s.pinned_tool_result_ids = string_entries(snapshot, "pinned_tool_result_ids");
         s.trimmed_tool_result_ids = string_entries(snapshot, "trimmed_tool_result_ids");
         s.compact_checkpoint = continuity.compact_checkpoint;
+        let records = continuity.records;
+        s.active_rule_paths = records.active_rule_paths;
+        s.discovered_rules = records.discovered_rules;
+        s.session_grants = records.session_grants;
+        s.profile_audit = records.profile_audit;
+        s.spans = records.spans;
+        s.usage_rows = records.usage_rows;
+        s.lanes = records.lanes;
         s.resumed_skill_catalog_sha256 = continuity.skill_catalog_block_sha256;
         s.last_step_settings = restored_step_settings;
         s.last_request_manifest = restored_manifest_reference;

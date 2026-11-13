@@ -92,7 +92,7 @@ pub fn first_user_turn_index(history: &[Arc<Message>]) -> Option<usize> {
 }
 
 /// Executor-seeded prior-run turns (`_session_history_seed_indices`).
-pub(crate) fn session_history_seed_indices(history: &[Arc<Message>]) -> HashSet<usize> {
+pub fn session_history_seed_indices(history: &[Arc<Message>]) -> HashSet<usize> {
     flagged(history, SESSION_HISTORY_SEED_METADATA_KEY)
 }
 

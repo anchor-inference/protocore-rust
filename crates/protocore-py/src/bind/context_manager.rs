@@ -4,10 +4,11 @@
 
 //! Python names of the context manager, session compaction and session memory.
 
-mod common;
+pub(crate) mod common;
+pub(crate) mod host_pass;
 pub(crate) mod manager;
 mod records;
-mod replaced;
+pub(crate) mod replaced;
 mod session_compaction;
 mod session_memory;
 
@@ -17,5 +18,6 @@ pub(crate) fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
     manager::register(m)?;
     session_memory::register(m)?;
     session_compaction::register(m)?;
+    host_pass::register(m)?;
     Ok(())
 }

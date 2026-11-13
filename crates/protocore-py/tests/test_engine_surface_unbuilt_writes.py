@@ -125,9 +125,10 @@ async def test_the_truncated_recovery_counter_is_the_turns_and_run_resets_it() -
     assert engine._tool_call_truncated_recovery_count == 0
 
 
-# Seams a host sets on the pin's engine that the native turn does not read:
-# the pin's turn would honour them, the wheel's would not.
-_UNREAD_SEAMS = (
+# Seams a host sets on the pin's engine that the native turn reads through
+# the host: the compaction gates (called at turn start) and the rule sources
+# (read when rules are discovered).
+_HOST_SEAMS = (
     "needs_compaction",
     "needs_emergency_compaction",
     "rule_files",
@@ -137,20 +138,19 @@ _UNREAD_SEAMS = (
 _CALLED_SEAMS = ("needs_compaction", "needs_emergency_compaction")
 
 
-@pytest.mark.parametrize("name", _UNREAD_SEAMS)
-def test_a_seam_the_native_turn_does_not_read_is_refused(name: str) -> None:
+@pytest.mark.parametrize("name", _HOST_SEAMS)
+def test_a_seam_the_native_turn_reads_through_the_host_is_taken(name: str) -> None:
     engine = _engine()
-    with pytest.raises(UnbuiltError, match=rf"QueryEngine\.{name} = "):
-        setattr(engine, name, lambda *_a, **_k: True)
-    assert name not in engine.__dict__
+    seam = lambda *_a, **_k: True  # noqa: E731
+    setattr(engine, name, seam)
+    assert getattr(engine, name) is seam
     if name in _CALLED_SEAMS:
         # The pin's turn calls these: `None` there is a TypeError at its
         # next compaction gate, not an absent seam.
         with pytest.raises(UnbuiltError, match=rf"QueryEngine\.{name} = "):
             setattr(engine, name, None)
-        assert name not in engine.__dict__
         return
-    # `None` is what the pin reads as absent: nothing to ignore.
+    # `None` is what the pin reads as absent.
     setattr(engine, name, None)
 
 
@@ -184,19 +184,22 @@ def test_a_cache_the_pins_turn_passes_over_is_kept_until_a_rearm() -> None:
     assert not getattr(engine, "_outbound_system_normalized_warned", False)
 
 
-async def test_a_subclass_defining_an_unread_seam_is_refused_when_the_turn_opens() -> None:
+async def test_a_subclass_defining_a_compaction_gate_is_asked_by_the_turn() -> None:
+    asked: list[str] = []
+
     class _Custom(QueryEngine):
         def needs_compaction(self) -> bool:
-            return True
+            asked.append("needs_compaction")
+            return False
 
     llm = InMemoryLLMProvider()
     llm.queue_response(text="hi there")
     engine = _engine(llm)
     engine.__class__ = _Custom
     message = Message(role=MessageRole.user, content_blocks=[TextBlock(text="hi")])
-    with pytest.raises(UnbuiltError, match="needs_compaction"):
-        async for _event in engine.run(message):
-            pass
+    async for _event in engine.run(message):
+        pass
+    assert asked[:1] == ["needs_compaction"]
 
 
 def test_a_typed_property_given_what_it_cannot_hold_holds_it() -> None:

@@ -44,6 +44,11 @@ fn _run_compaction(
     reason: String,
     protect_tail_from_index: Option<i64>,
 ) -> PyResult<Py<PyAny>> {
+    // The host's manager seams are settled here as when a turn opens.
+    engine
+        .cast::<crate::engine::core::QueryEngineCore>()?
+        .get()
+        .refuse_replaced_manager_methods(engine.py())?;
     let native = native_engine(engine)?;
     engine_gens::events(
         engine,

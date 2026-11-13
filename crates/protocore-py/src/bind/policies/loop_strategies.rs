@@ -298,6 +298,141 @@ fn raise(py: Python<'_>, error: PortError) -> PyErr {
     port_error_into_py(py, &error)
 }
 
+/// The context a host built (`engine.context_manager.build_context(...)`),
+/// read into the crate's bundle field by field.
+fn bundle_of(context: &Bound<'_, PyAny>) -> PyResult<ContextBundle> {
+    let mut tools = Vec::new();
+    for tool in context.getattr("tools")?.try_iter()? {
+        tools.push(crate::compat::convert::model_from_host::<ToolDefinition>(
+            &tool?,
+            "protocore.contracts.types.ToolDefinition",
+        )?);
+    }
+    let budgets = context.getattr("budgets")?;
+    let budgets = budgets
+        .cast::<crate::bind::rc::budgets::PyTokenBudgets>()?
+        .get()
+        .budgets()
+        .clone();
+    Ok(ContextBundle {
+        system_prompt_sections: context.getattr("system_prompt_sections")?.extract()?,
+        tools,
+        messages: crate::bind::context_manager::common::messages_of(&context.getattr("messages")?)?,
+        active_language: context.getattr("active_language")?.extract()?,
+        budgets,
+    })
+}
+
+/// `async for event in strategy.prepare_turn(...)`: a real async generator
+/// over the native step's stream, closed when the generator is.
+pub(super) fn plan_events(py: Python<'_>) -> PyResult<&Bound<'_, PyAny>> {
+    static CELL: pyo3::sync::PyOnceLock<Py<PyAny>> = pyo3::sync::PyOnceLock::new();
+    let made = CELL.get_or_try_init(py, || -> PyResult<Py<PyAny>> {
+        let code = c"async def _plan_events(turn):\n    try:\n        while True:\n            try:\n                event = await turn.next()\n            except StopAsyncIteration:\n                return\n            yield event\n    finally:\n        await turn.close()\n";
+        let file: String = py.import("protocore._rs")?.getattr("__file__")?.extract()?;
+        let file = std::ffi::CString::new(file).map_err(|e| PyValueError::new_err(e.to_string()))?;
+        let module = PyModule::from_code(py, code, &file, c"protocore._rs._plan_events")?;
+        Ok(module.getattr("_plan_events")?.unbind())
+    })?;
+    Ok(made.bind(py))
+}
+
+/// The plan step of a host's `DeepStrategy().prepare_turn(engine, context)`.
+struct PlanStep {
+    engine: protocore::runtime::query_engine::QueryEngine,
+    context: ContextBundle,
+}
+
+impl crate::rt::drive::TurnBody for PlanStep {
+    fn events(&self) -> crate::rt::drive::EventToPy {
+        crate::bind::leaves::events::turn_event_to_py
+    }
+
+    fn is_turn(&self) -> bool {
+        false
+    }
+
+    fn run(
+        self: Box<Self>,
+        drive: crate::rt::drive::Drive,
+    ) -> BoxFuture<'static, crate::rt::drive::DriveResult> {
+        let PlanStep { engine, context } = *self;
+        Box::pin(async move {
+            use crate::rt::drive::TurnFailure;
+            use protocore::runtime::turn_policies::{DriveSink, PolicyStop};
+            let scope: Arc<dyn protocore::ports::DriveScope> = drive.clone();
+            let cx = engine.call_cx(scope, drive.id());
+            let mut sink = DriveSink::new(&cx);
+            match protocore::runtime::query::strategy::deep_prepare_turn(
+                &engine, &cx, &context, &mut sink,
+            )
+            .await
+            {
+                Ok(()) => Ok(None),
+                Err(PolicyStop::Closed) => Err(TurnFailure::Closed),
+                Err(PolicyStop::Port(err)) => Err(TurnFailure::Port(err)),
+            }
+        })
+    }
+}
+
+/// The plan args the JSON fallback parsed, or `None`.
+struct PlanArgs(Option<Map<String, Value>>);
+
+impl crate::rt::drive::IntoPy for PlanArgs {
+    fn into_py(self: Box<Self>, py: Python<'_>) -> PyResult<Py<PyAny>> {
+        match self.0 {
+            Some(args) => Ok(pythonize(py, &args)?.unbind()),
+            None => Ok(py.None()),
+        }
+    }
+}
+
+/// A host's `await DeepStrategy()._fetch_plan_fallback(...)`.
+struct PlanFallback {
+    engine: protocore::runtime::query_engine::QueryEngine,
+    messages: Vec<Message>,
+    surface_names: Vec<String>,
+    include_summary: bool,
+    max_tokens: i64,
+}
+
+impl crate::rt::drive::TurnBody for PlanFallback {
+    fn events(&self) -> crate::rt::drive::EventToPy {
+        crate::bind::leaves::events::turn_event_to_py
+    }
+
+    fn is_turn(&self) -> bool {
+        false
+    }
+
+    fn run(
+        self: Box<Self>,
+        drive: crate::rt::drive::Drive,
+    ) -> BoxFuture<'static, crate::rt::drive::DriveResult> {
+        let this = *self;
+        Box::pin(async move {
+            let scope: Arc<dyn protocore::ports::DriveScope> = drive.clone();
+            let cx = this.engine.call_cx(scope, drive.id());
+            match protocore::runtime::query::strategy::deep_fetch_plan_fallback(
+                &this.engine,
+                &cx,
+                this.messages,
+                &this.surface_names,
+                this.include_summary,
+                this.max_tokens,
+            )
+            .await
+            {
+                Ok(args) => Ok(Some(
+                    Box::new(PlanArgs(args)) as Box<dyn crate::rt::drive::IntoPy>
+                )),
+                Err(err) => Err(crate::rt::drive::TurnFailure::Port(err)),
+            }
+        })
+    }
+}
+
 /// Direct mode: no pre-action step. Its events are an empty async iterator.
 #[pyclass(name = "_NoPlanEvents", module = "protocore.runtime.loop_strategies")]
 struct NoPlanEvents;
@@ -353,14 +488,29 @@ impl PyDeepStrategy {
         Self
     }
 
-    /// Run the plan step. The request the step is built from is the loop's
-    /// (`runtime/query.py`), which is not part of this build.
+    /// Run the plan step: on the wheel's engine, the crate's step over the
+    /// engine's own ports (`deep_prepare_turn`), as an async generator of
+    /// its events. Another object's plan step goes through the loop's
+    /// primitives (`runtime/query.py`), which only the native engine has.
     fn prepare_turn(
         &self,
-        _engine: &Bound<'_, PyAny>,
-        _context: &Bound<'_, PyAny>,
-    ) -> PyResult<()> {
-        Err(raise(_engine.py(), unbuilt("DeepStrategy.prepare_turn")))
+        engine: &Bound<'_, PyAny>,
+        context: &Bound<'_, PyAny>,
+    ) -> PyResult<Py<PyAny>> {
+        let py = engine.py();
+        let Ok(core) = engine.cast::<crate::engine::core::QueryEngineCore>() else {
+            return Err(raise(py, unbuilt("DeepStrategy.prepare_turn")));
+        };
+        let native = core.get().engine("prepare_turn")?.clone();
+        let context = bundle_of(context)?;
+        let stream = Py::new(
+            py,
+            crate::rt::turn_stream::TurnStream::new(Box::new(PlanStep {
+                engine: native,
+                context,
+            })),
+        )?;
+        Ok(plan_events(py)?.call1((stream,))?.unbind())
     }
 
     /// The pin's takes `(engine, context, surface_names)`; whatever a caller
@@ -375,16 +525,38 @@ impl PyDeepStrategy {
         Err(raise(py, unbuilt("DeepStrategy._fetch_plan")))
     }
 
-    /// The pin's takes `(engine, full_messages, surface_names,
-    /// include_summary, *, max_tokens)`; see `_fetch_plan`.
-    #[pyo3(signature = (*_args, **_kwargs))]
+    /// `await _fetch_plan_fallback(engine, full_messages, surface_names,
+    /// include_summary, *, max_tokens)`: the crate's JSON fallback of the
+    /// plan call on the wheel's engine; the plan args or `None`.
+    #[pyo3(signature = (engine, full_messages, surface_names, include_summary, *, max_tokens))]
     fn _fetch_plan_fallback(
         &self,
-        py: Python<'_>,
-        _args: &Bound<'_, PyTuple>,
-        _kwargs: Option<&Bound<'_, PyDict>>,
-    ) -> PyResult<()> {
-        Err(raise(py, unbuilt("DeepStrategy._fetch_plan_fallback")))
+        engine: &Bound<'_, PyAny>,
+        full_messages: &Bound<'_, PyAny>,
+        surface_names: &Bound<'_, PyAny>,
+        include_summary: bool,
+        max_tokens: i64,
+    ) -> PyResult<Py<PyAny>> {
+        let py = engine.py();
+        let Ok(core) = engine.cast::<crate::engine::core::QueryEngineCore>() else {
+            return Err(raise(py, unbuilt("DeepStrategy._fetch_plan_fallback")));
+        };
+        let native = core.get().engine("_fetch_plan_fallback")?.clone();
+        let messages = crate::bind::context_manager::common::messages_of(full_messages)?
+            .into_iter()
+            .map(|m| (*m).clone())
+            .collect();
+        Ok(crate::rt::host_awaitable::host_awaitable(
+            py,
+            Box::new(PlanFallback {
+                engine: native,
+                messages,
+                surface_names: names_of(surface_names)?,
+                include_summary,
+                max_tokens,
+            }),
+        )?
+        .into_any())
     }
 
     /// Fold the plan call's usage envelope into `engine.total_usage`.

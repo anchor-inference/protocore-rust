@@ -100,12 +100,26 @@ TRANSLATED_KINDS = {"native", "hybrid"}
 # Instance patches the binding does not see. A name leaves this table when the
 # binding watches the patch (a ``__setattr__`` that raises ``UnbuiltError`` or
 # forwards it), not when a test happens to pass.
-UNWATCHED_ENGINE_ATTRS = {"needs_compaction", "needs_emergency_compaction"}
+# The engine's seams the native turn calls on the instance when the host set
+# them (``EngineHost::call_attr_truthy`` in the binding's host): reached, while
+# the host's source carries the call.
+ENGINE_HOST_SOURCE = REPO_ROOT / "crates" / "protocore-py" / "src" / "engine" / "host.rs"
+_CALLED_SEAMS = {"needs_compaction", "needs_emergency_compaction"}
+
+
+def _unwatched_engine_attrs() -> set[str]:
+    if ENGINE_HOST_SOURCE.exists() and "fn call_attr_truthy" in ENGINE_HOST_SOURCE.read_text(encoding="utf-8"):
+        return set()
+    return set(_CALLED_SEAMS)
+
+
+UNWATCHED_ENGINE_ATTRS = _unwatched_engine_attrs()
 # ``<holder>.context_manager.<method>`` for a method of the pin's ContextManager.
 CONTEXT_MANAGER_FILE = ("protocore", "runtime", "context", "manager.py")
 RESUME_ENTRY = "resume_from_snapshot"
 # Where an engine's manager refuses a replaced method (``__setattr__`` over ``engine_held``).
 REFUSAL_SOURCE = REPO_ROOT / "crates" / "protocore-py" / "src" / "bind" / "context_manager" / "manager.rs"
+HOST_PASS_SOURCE = REPO_ROOT / "crates" / "protocore-py" / "src" / "bind" / "context_manager" / "host_pass.rs"
 
 # Names of a translated module the binding reads through Python when it builds, so a
 # patch of the name reaches the build. A target is honoured only when ALL of these hold,
@@ -122,7 +136,44 @@ BIND_TOOLS = REPO_ROOT / "crates" / "protocore-py" / "src" / "bind" / "tools"
 BIND_TESTS = REPO_ROOT / "crates" / "protocore-py" / "tests"
 _BUILDERS = BIND_TESTS / "test_tools_registry_builders.py"
 _REGISTRY_WHY = "the registry reads the name off the module when its cache misses and builds through the class it finds"
+BIND_CONTEXT = REPO_ROOT / "crates" / "protocore-py" / "src" / "bind" / "context.rs"
+BIND_REPLACED = REPO_ROOT / "crates" / "protocore-py" / "src" / "bind" / "context_manager" / "replaced.rs"
+_TIER_PROOF = BIND_TESTS / "test_context_manager_replaced_tiers.py"
+_TIER_WHY = ("the manager's pass reads the tier off its module at every call (Replaced::read) and calls what it "
+             "finds; a turn's pass goes through the engine's manager while a tier is replaced")
+_NAMES_PROOF = BIND_TESTS / "test_ctx_replaced_names.py"
+_NAMES_WHY = "the pass reads tool_names_by_call_id off its module and asks what it finds once, with the history"
 HONOURED: dict[str, tuple[Path, str, Path, str, str]] = {
+    "protocore.runtime.context.manager.run_tier1_truncation": (
+        BIND_REPLACED, '"run_tier1_truncation",', _TIER_PROOF,
+        "test_a_replaced_tier_that_raises_is_a_tier_that_failed", _TIER_WHY),
+    "protocore.runtime.context.manager.run_tier2_summarisation": (
+        BIND_REPLACED, '"run_tier2_summarisation",', BIND_TESTS / "test_ctx_host_seams_turn.py",
+        "test_a_replaced_summariser_tier_is_called_with_the_pins_keywords", _TIER_WHY),
+    "protocore.runtime.context.manager.run_tier3_fold": (
+        BIND_REPLACED, '"run_tier3_fold",', BIND_TESTS / "test_ctx_host_seams_turn.py",
+        "test_a_replaced_fold_is_called_with_the_pins_keywords", _TIER_WHY),
+    "protocore.runtime.context.manager.run_floor": (
+        BIND_REPLACED, '"run_floor",', _TIER_PROOF,
+        "test_the_floor_is_called_with_the_history_and_the_constants_positionally", _TIER_WHY),
+    "protocore.runtime.context.compaction.tool_names_by_call_id": (
+        BIND_CONTEXT, 'facade_attr(py, module, "tool_names_by_call_id")', _NAMES_PROOF,
+        "test_tier_one_uses_the_names_of_a_replaced_lookup", _NAMES_WHY),
+    "protocore.runtime.result_eviction.tool_names_by_call_id": (
+        BIND_CONTEXT, 'facade_attr(py, module, "tool_names_by_call_id")', _NAMES_PROOF,
+        "test_eviction_uses_the_names_of_a_replaced_lookup", _NAMES_WHY),
+    "protocore.runtime.request_budget.estimate_request_prompt_tokens": (
+        ENGINE_HOST_SOURCE, '"estimate_request_prompt_tokens",',
+        BIND_TESTS / "test_ctx_host_seams_turn.py",
+        "test_a_replaced_request_estimate_sizes_the_turns_request",
+        "the turn asks the module's estimate_request_prompt_tokens when the host replaced it (settled when the "
+        "turn opens) and sizes the request on its answer; the module's own fit reads it at every call"),
+    "protocore.runtime.correctness_bind.fire_lifecycle": (
+        ENGINE_HOST_SOURCE, '"fire_lifecycle",',
+        BIND_TESTS / "test_ctx_host_seams_turn.py",
+        "test_a_replaced_fire_lifecycle_is_the_turns_coordinate",
+        "the turn fires its lifecycle coordinates through the module's fire_lifecycle when the host replaced it "
+        "(settled when the turn opens)"),
     "protocore.runtime.tool_registry.AnalyzedCatalogue": (
         BIND_TOOLS / "registry.rs", 'replaced(py, "AnalyzedCatalogue"',
         _BUILDERS, "test_an_index_is_built_again_only_after_the_catalogue_changes", _REGISTRY_WHY),
@@ -140,13 +191,6 @@ HONOURED: dict[str, tuple[Path, str, Path, str, str]] = {
         "test_a_replaced_estimator_is_called_once_per_definition_of_a_new_digest",
         "tool_surface_tokens reads the name off the module when a digest has to be costed and calls what "
         "it finds for every definition"),
-    "protocore.runtime.request_budget.estimate_request_prompt_tokens": (
-        REPO_ROOT / "crates" / "protocore-py" / "src" / "bind" / "stream" / "request_budget.rs",
-        'facade_attr(py, MODULE, "estimate_request_prompt_tokens")',
-        BIND_TESTS / "test_stream_exact_count.py",
-        "test_a_replaced_estimate_is_called_by_the_turns_fit",
-        "the module's functions call the name through the module, and a turn reads it off the module "
-        "when it opens and hands a replacement to the native fit, which calls it once per request"),
     "protocore.runtime.query_engine.asyncio.to_thread": (
         REPO_ROOT / "crates" / "protocore-py" / "src" / "engine" / "wrapper.py",
         "await asyncio.to_thread(self.snapshot)",
@@ -189,7 +233,7 @@ def _honoured(dotted: str, table: dict[str, tuple[Path, str, Path, str, str]] | 
     source, needle, proof, test, why = found
     if not source.exists() or needle not in source.read_text(encoding="utf-8"):
         return None
-    if not proof.exists() or not re.search(rf"^def {re.escape(test)}\(", proof.read_text(encoding="utf-8"), re.M):
+    if not proof.exists() or not re.search(rf"^(?:async )?def {re.escape(test)}\(", proof.read_text(encoding="utf-8"), re.M):
         return None
     return why
 
@@ -356,11 +400,28 @@ def _native_manager_methods() -> set[str] | None:
     if start < 0:
         return None
     block = text[start:end if end > 0 else len(text)]
-    return set(re.findall(r"\bfn ([A-Za-z_][A-Za-z0-9_]*)", block))
+    return set(re.findall(r"\bfn ([A-Za-z_][A-Za-z0-9_]*)", block)) - _hosted_manager_methods()
+
+
+def _hosted_manager_methods() -> set[str]:
+    """The manager's methods a turn calls on the engine's manager object when the host replaced them.
+
+    The names of ``HOSTED_METHODS`` in the binding's source (the turn's
+    compaction through the host's manager, ``bind/context_manager/host_pass.rs``):
+    a patch of one is reached, not refused. Empty when the constant is gone.
+    """
+    if not REFUSAL_SOURCE.exists():
+        return set()
+    found = re.search(r"HOSTED_METHODS: \[&str; \d+\] =\s*\[([^\]]*)\]", REFUSAL_SOURCE.read_text(encoding="utf-8"))
+    if found is None or not HOST_PASS_SOURCE.exists():
+        return set()
+    return set(re.findall(r'"([A-Za-z_]+)"', found.group(1)))
 
 
 def _unwatched_instance(parts: list[str], methods: set[str], refused: set[str] | None = None) -> tuple[str, bool] | None:
     """(why, refused loudly) for a patch of ``parts`` (an instance path) the binding does not honour, or None."""
+    if len(parts) >= 3 and parts[-2] == "context_manager" and parts[-1] in _hosted_manager_methods():
+        return None
     if len(parts) >= 3 and parts[-2] == "context_manager" and parts[-1] in methods:
         if refused is not None and parts[-1] in refused:
             return ("a method of the instance's context_manager: the crate's manager runs its own pass, so an "

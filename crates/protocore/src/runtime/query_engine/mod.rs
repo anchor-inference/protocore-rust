@@ -262,6 +262,144 @@ pub trait EngineHost: Send + Sync {
         )))
     }
 
+    /// `bool(engine.<name>())` of a sync method [`has_attr`] reported: a seam
+    /// the pin's turn calls on the instance (`engine.needs_compaction()`,
+    /// `query.py:2531-2533`).
+    fn call_attr_truthy(&self, cx: &CallCx, name: &str) -> Result<bool, PortError> {
+        let _ = cx;
+        Err(PortError::exception(
+            ["builtins.AttributeError", "builtins.Exception"],
+            format!("'QueryEngine' object has no attribute '{name}'"),
+        ))
+    }
+
+    /// `engine.<name>(engine)` of a sync method [`has_attr`] reported, its
+    /// return value dropped (`persist_correctness`, `correctness_bind.py:16`).
+    fn call_with_engine_sync(&self, cx: &CallCx, name: &str) -> Result<(), PortError> {
+        let _ = cx;
+        Err(PortError::exception(
+            ["builtins.AttributeError", "builtins.Exception"],
+            format!("'QueryEngine' object has no attribute '{name}'"),
+        ))
+    }
+
+    /// `_rule_file_tuples(engine)` else `engine.list_rule_files()` (awaited
+    /// when it answers an awaitable), each item `(str(item[0]),
+    /// str(item[1]))`, and `_rule_project_roots(engine)`
+    /// (`query.py:1371-1404`).
+    fn host_rule_files<'a>(&'a self, cx: &CallCx) -> PortFuture<'a, HostRuleFiles> {
+        let _ = cx;
+        crate::ports::ready(Ok((Vec::new(), Vec::new())))
+    }
+
+    /// `_rule_file_tuples(engine)` and `_rule_project_roots(engine)`
+    /// (`query.py:1371-1384`): the host's `rule_files` only, read sync.
+    fn host_rule_file_tuples(&self, cx: &CallCx) -> Result<HostRuleFiles, PortError> {
+        let _ = cx;
+        Ok((Vec::new(), Vec::new()))
+    }
+
+    /// Whether `protocore.runtime.request_budget.estimate_request_prompt_tokens`
+    /// was replaced (the reference's fit looks it up in its module at every
+    /// request): settled once, when the turn opens.
+    fn host_request_estimate(&self) -> bool {
+        false
+    }
+
+    /// `estimate_request_prompt_tokens(request, engine.config.rc)` of the
+    /// host's replacement.
+    fn host_estimate_request_prompt_tokens(
+        &self,
+        cx: &CallCx,
+        request: &crate::contracts::llm::LLMRequest,
+    ) -> Result<i64, PortError> {
+        let _ = (cx, request);
+        Err(PortError::exception(
+            ["builtins.AttributeError", "builtins.Exception"],
+            "estimate_request_prompt_tokens is not replaced",
+        ))
+    }
+
+    /// Whether `protocore.runtime.correctness_bind.fire_lifecycle` was
+    /// replaced (the reference's turn imports it at every coordinate):
+    /// settled once, when the turn opens.
+    fn host_lifecycle(&self) -> bool {
+        false
+    }
+
+    /// `await fire_lifecycle(engine, point, payload)` of the host's
+    /// replacement: the outcome and the event to yield.
+    fn host_fire_lifecycle<'a>(
+        &'a self,
+        cx: &CallCx,
+        point: crate::contracts::types::HookEvent,
+        payload: Map<String, Value>,
+    ) -> PortFuture<
+        'a,
+        (
+            crate::contracts::middleware::LifecycleOutcome,
+            Option<crate::runtime::events::envelope::TurnEvent>,
+        ),
+    > {
+        let _ = (cx, point, payload);
+        crate::ports::ready(Err(PortError::exception(
+            ["builtins.AttributeError", "builtins.Exception"],
+            "fire_lifecycle is not replaced",
+        )))
+    }
+
+    /// Whether the turn reaches compaction through the host's manager: a
+    /// method of `engine.context_manager` replaced on the instance or the
+    /// class (or redefined by a subclass), or a tier of the manager's module
+    /// replaced. Settled once, when the turn opens; `false` keeps every pass
+    /// native.
+    fn host_manager(&self) -> bool {
+        false
+    }
+
+    /// `await engine.context_manager.force_compaction(...)` (`force`) or
+    /// `run_compaction(...)` with the reference's keywords over the engine's
+    /// own history and compaction state (`query.py:2988-3001`,
+    /// `:6074-6087`). The attempt, or the exhaustion's message and cause.
+    fn host_compaction_pass<'a>(
+        &'a self,
+        cx: &CallCx,
+        call: HostPassCall,
+    ) -> PortFuture<'a, HostPassOutcome> {
+        let _ = (cx, call);
+        crate::ports::ready(Err(PortError::exception(
+            ["builtins.AttributeError", "builtins.Exception"],
+            "'QueryEngine' object has no attribute 'context_manager'",
+        )))
+    }
+
+    /// `engine.context_manager.has_proactive_work(engine.history,
+    /// engine.compaction_state, force=..., protect_tail_from_index=...,
+    /// llm_tiers=...)` (`query.py:2836`).
+    fn host_has_proactive_work(
+        &self,
+        cx: &CallCx,
+        force: bool,
+        protect_tail_from_index: Option<i64>,
+        llm_tiers: bool,
+    ) -> Result<bool, PortError> {
+        let _ = (cx, force, protect_tail_from_index, llm_tiers);
+        Err(PortError::exception(
+            ["builtins.AttributeError", "builtins.Exception"],
+            "'QueryEngine' object has no attribute 'context_manager'",
+        ))
+    }
+
+    /// `persist_history(engine)` (`runtime/history_persist.py:309`) when the
+    /// host attached a session history store (`persist_history_delta` or
+    /// `persist_session_history` on the engine, [`has_attr`]): the host
+    /// compares its message objects against the marker and hands the store
+    /// the delta. `None` when the host has no such store.
+    fn persist_history(&self, cx: &CallCx) -> Option<Result<(), PortError>> {
+        let _ = cx;
+        None
+    }
+
     /// `await self._persist_snapshot()` when the host replaced the method on
     /// the instance or the class (a test double that intercepts it); `None`
     /// runs the native one.
@@ -976,11 +1114,48 @@ impl QueryEngine {
         )
     }
 
+    /// `engine.<name>()` of a sync seam the host put on the instance or its
+    /// class (`needs_compaction`, `needs_emergency_compaction`): the pin's
+    /// turn calls the method it finds there. `None` when the host left the
+    /// engine's own.
+    pub fn host_seam_truthy(&self, cx: &CallCx, name: &str) -> Option<Result<bool, PortError>> {
+        let host = self.host()?;
+        host.has_attr(name).then(|| host.call_attr_truthy(cx, name))
+    }
+
     /// The engine as a turn policy sees it (`ITurnState`).
     pub fn turn_state(&self) -> Arc<dyn crate::ports::policy::TurnState> {
         Arc::new(EngineTurnState(self.clone()))
     }
 }
+
+/// The rule files a host lists (`(path, body)`) and its project roots.
+pub type HostRuleFiles = (Vec<(String, String)>, Vec<String>);
+
+/// The keywords of a compaction pass the host's manager runs.
+#[derive(Clone, Debug)]
+pub struct HostPassCall {
+    /// `force_compaction` rather than `run_compaction`.
+    pub force: bool,
+    /// `reactive=True` (the reactive pass only).
+    pub reactive: bool,
+    pub tenant_id: String,
+    pub model_name: String,
+    pub observability: Option<crate::contracts::llm::LLMObservabilityContext>,
+    pub protect_tail_from_index: Option<i64>,
+    pub llm_tiers: bool,
+    pub overhead_tokens: i64,
+}
+
+/// What a host's manager pass ended with: the attempt, or the
+/// `CompactionExhaustedError`'s message and the exception it was raised from.
+pub type HostPassOutcome = Result<
+    crate::runtime::context::compaction::CompactionAttempt,
+    (
+        String,
+        Option<crate::runtime::context::manager::TierFailure>,
+    ),
+>;
 
 /// The error of a member whose area is not built yet, as a port error: the
 /// binding raises it as its `UnbuiltError` (a stand-in the gate counts),
@@ -1083,11 +1258,17 @@ impl crate::ports::policy::TurnState for EngineTurnState {
     ) -> Result<PendingInterrupt, PortError> {
         Err(unbuilt_port_error("dispatch", "mark_pending_approval"))
     }
-    fn needs_compaction(&self, _cx: &CallCx) -> Result<bool, PortError> {
-        Ok(self.0.needs_compaction_estimate().0)
+    fn needs_compaction(&self, cx: &CallCx) -> Result<bool, PortError> {
+        match self.0.host_seam_truthy(cx, "needs_compaction") {
+            Some(answer) => answer,
+            None => Ok(self.0.needs_compaction_estimate().0),
+        }
     }
-    fn needs_emergency_compaction(&self, _cx: &CallCx) -> Result<bool, PortError> {
-        Ok(self.0.needs_compaction_estimate().1)
+    fn needs_emergency_compaction(&self, cx: &CallCx) -> Result<bool, PortError> {
+        match self.0.host_seam_truthy(cx, "needs_emergency_compaction") {
+            Some(answer) => answer,
+            None => Ok(self.0.needs_compaction_estimate().1),
+        }
     }
     fn forget_tool_name(&self, _cx: &CallCx, tool_call_id: &str) -> Result<(), PortError> {
         crate::runtime::query::stream::forget_tool_name(&self.0, tool_call_id);
