@@ -203,7 +203,13 @@ pub fn stamp_run_outcome(
 
 /// The native `_persist_snapshot` (`query_engine.py:4274-4318`), or the
 /// host's replacement of it.
+///
+/// A snapshot reads the host's object of the run state in first; what the
+/// crate wrote into its handle since the last write-back (the streaks, the
+/// satisfied preconditions) goes there before, so the read takes nothing
+/// back. The reference has one object, read and written in place.
 pub async fn persist_snapshot(engine: &QueryEngine, cx: &CallCx) -> Result<(), TurnError> {
+    engine.run_state().push_to_host(cx);
     if let Some(host) = engine.host()
         && let Some(call) = host.persist_snapshot(cx)
     {
