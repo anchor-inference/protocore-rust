@@ -6,12 +6,13 @@
 //! crate engine's own state.
 //!
 //! * attributes, as slots over `EngineState`: `last_observed_prompt_tokens`,
-//!   `compaction_backoff_left`, `compaction_backoff_prompt_tokens`,
-//!   `_token_estimate_calibration_model`,
-//!   `_token_estimate_calibration_baseline`, `_exact_count_model`,
-//!   `_reasoning_length_cut_count` (all kept across a re-arm, as the pin's
-//!   `_REARM_PRESERVED_ATTRS` keeps them) and `_transient_stream_retry_count`
-//!   (per turn);
+//!   `_token_estimate_calibration_model` and
+//!   `_token_estimate_calibration_baseline` (kept across a re-arm, as the
+//!   pin's `_REARM_PRESERVED_ATTRS` keeps them); `compaction_backoff_left`,
+//!   `compaction_backoff_prompt_tokens`, `_exact_count_model` and
+//!   `_reasoning_length_cut_count` (set afresh by a re-arm, as the pin's
+//!   `rearm` takes them from a fresh constructor); and
+//!   `_transient_stream_retry_count` (per turn);
 //! * methods, a method block of their own on the native engine object
 //!   (`multiple-pymethods`): `set_token_estimate_calibration`
 //!   (`query_engine.py:4451`), `reset_recovery_state` (`:2756`),
