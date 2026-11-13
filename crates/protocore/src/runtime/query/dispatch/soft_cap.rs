@@ -47,14 +47,19 @@ pub fn record_tool_call_soft_cap_warning(
             data.tool_call_soft_cap_state.lock = data.tool_shared_state_lock.clone();
         }
         let counts = &mut data.tool_call_soft_cap_state.counts;
-        let count = coerce_non_negative_int(counts.get(tool_name).map(|v| Value::from(*v)).as_ref())
-            .unwrap_or(0)
-            + 1;
+        let count =
+            coerce_non_negative_int(counts.get(tool_name).map(|v| Value::from(*v)).as_ref())
+                .unwrap_or(0)
+                + 1;
         counts.insert(tool_name.to_owned(), count);
         if count < limit {
             return None;
         }
-        let status = if count == limit { "reached" } else { "exceeded" };
+        let status = if count == limit {
+            "reached"
+        } else {
+            "exceeded"
+        };
         let message = if status == "reached" {
             format!(
                 "Warning: {tool_name} call soft cap {limit} reached (call {count}). Continue only \

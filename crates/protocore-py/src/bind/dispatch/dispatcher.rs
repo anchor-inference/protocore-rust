@@ -736,9 +736,9 @@ impl TurnBody for DispatchCall {
                 constants: Some(read.constants),
                 argument_refusal: read.refusal.clone(),
                 visibility_policy_object: Some(read.policy_object.clone()),
-                admit_evidence: read
-                    .admit_given
-                    .then_some(&host_admit as &protocore::runtime::tool_dispatch::EvidenceAdmitter<'_>),
+                admit_evidence: read.admit_given.then_some(
+                    &host_admit as &protocore::runtime::tool_dispatch::EvidenceAdmitter<'_>,
+                ),
             };
             let mut events = Vec::new();
             let result = native

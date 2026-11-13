@@ -75,7 +75,8 @@ impl PublicDeliveryState {
                     return Vec::new();
                 }
                 if let Some(pending) = self.pending_message_start.take() {
-                    let mut released = Vec::with_capacity(self.pending_reader_turn_events.len() + 2);
+                    let mut released =
+                        Vec::with_capacity(self.pending_reader_turn_events.len() + 2);
                     released.push(pending);
                     released.append(&mut self.pending_reader_turn_events);
                     released.push(event);
@@ -145,8 +146,16 @@ mod tests {
     fn a_tool_only_envelope_is_released_whole_at_its_stop() {
         let gate = gated();
         let mut state = PublicDeliveryState::default();
-        assert!(state.project(&gate, evt(EventType::MessageStart)).is_empty());
-        assert!(state.project(&gate, evt(EventType::ToolUseStart)).is_empty());
+        assert!(
+            state
+                .project(&gate, evt(EventType::MessageStart))
+                .is_empty()
+        );
+        assert!(
+            state
+                .project(&gate, evt(EventType::ToolUseStart))
+                .is_empty()
+        );
         assert!(state.project(&gate, evt(EventType::ToolUseStop)).is_empty());
         let released = state.project(&gate, evt(EventType::MessageStop));
         assert_eq!(
@@ -166,7 +175,11 @@ mod tests {
         let mut state = PublicDeliveryState::default();
         state.project(&gate, evt(EventType::MessageStart));
         state.project(&gate, evt(EventType::ToolUseStart));
-        assert!(state.project(&gate, evt(EventType::ContentBlockStart)).is_empty());
+        assert!(
+            state
+                .project(&gate, evt(EventType::ContentBlockStart))
+                .is_empty()
+        );
         assert!(state.project(&gate, evt(EventType::ToolResult)).is_empty());
         assert!(state.project(&gate, evt(EventType::MessageStop)).is_empty());
         assert!(!state.holding_reader_message);

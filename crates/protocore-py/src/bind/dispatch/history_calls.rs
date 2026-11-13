@@ -43,7 +43,8 @@ fn _history_has_tool_result(
     for message in engine.getattr("history")?.try_iter()? {
         for block in message?.getattr("content_blocks")?.try_iter()? {
             let block = block?;
-            if block.is_instance(&result_block)? && block.getattr("tool_call_id")?.eq(tool_call_id)?
+            if block.is_instance(&result_block)?
+                && block.getattr("tool_call_id")?.eq(tool_call_id)?
             {
                 return Ok(true);
             }
@@ -86,7 +87,9 @@ fn _history_tool_result_is_terminal(
             {
                 return Ok(false);
             }
-            let expected = engine.getattr("config")?.getattr("expected_terminal_tool")?;
+            let expected = engine
+                .getattr("config")?
+                .getattr("expected_terminal_tool")?;
             if expected.is_none() {
                 return Ok(true);
             }

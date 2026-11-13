@@ -84,13 +84,13 @@ fn _dispatch_subagent_under_semaphore<'py>(
     let drain = facade_attr(py, MODULE, "_drain_dispatch_tool_deferred")?;
     let none = py.None().into_bound(py);
     helper(py)?.call1((
-            engine,
-            tool_call,
-            semaphore,
-            budget,
-            drain,
-            dispatch_order.unwrap_or_else(|| none.clone()),
-            dispatch_group.unwrap_or(none),
+        engine,
+        tool_call,
+        semaphore,
+        budget,
+        drain,
+        dispatch_order.unwrap_or_else(|| none.clone()),
+        dispatch_group.unwrap_or(none),
     ))
 }
 

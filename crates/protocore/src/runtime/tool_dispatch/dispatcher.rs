@@ -1086,7 +1086,12 @@ impl ToolDispatcher {
         // from a model-visible result payload.
         let binding = tool.evidence_producer(cx)?;
         let ctx = ToolContext {
-            evidence: Some(ctx.evidence.clone().unwrap_or_default().with_producer_binding(binding)),
+            evidence: Some(
+                ctx.evidence
+                    .clone()
+                    .unwrap_or_default()
+                    .with_producer_binding(binding),
+            ),
             ..ctx
         };
 
@@ -1311,8 +1316,15 @@ impl ToolDispatcher {
                     .registrations(cx, Some(&HookEvent::ToolExecute))?
                     .is_empty() =>
             {
-                self.invoke_around(cx, lifecycle.as_ref(), tool_call, &ctx, &final_args, run_tool)
-                    .await?
+                self.invoke_around(
+                    cx,
+                    lifecycle.as_ref(),
+                    tool_call,
+                    &ctx,
+                    &final_args,
+                    run_tool,
+                )
+                .await?
             }
             _ => run_tool().await?,
         };
@@ -1493,7 +1505,11 @@ impl ToolDispatcher {
         let mut evidence_producer: Option<EvidenceProducerBinding> = None;
         if success && !evidence_records.is_empty() {
             let mut refusal: Option<String> = None;
-            match ctx.evidence.as_ref().and_then(|e| e.producer_binding.clone()) {
+            match ctx
+                .evidence
+                .as_ref()
+                .and_then(|e| e.producer_binding.clone())
+            {
                 None => {
                     refusal = Some(
                         "tool evidence rejected: registered tool has no evidence producer binding"
@@ -1538,7 +1554,8 @@ impl ToolDispatcher {
                                             tool_call.id,
                                             "ValueError"
                                         );
-                                        refusal = Some(format!("tool evidence rejected: {message}"));
+                                        refusal =
+                                            Some(format!("tool evidence rejected: {message}"));
                                     }
                                     Err(EvidenceRefusal::Turn(error)) => return Err(error),
                                 },

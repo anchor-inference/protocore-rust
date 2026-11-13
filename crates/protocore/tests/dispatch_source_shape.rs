@@ -85,11 +85,16 @@ fn call_sites(needle: &str) -> Vec<(String, String)> {
 fn the_delegation_slot_is_released_and_taken_again_only_where_the_reference_does() {
     let allowed = [
         ("runtime/query/dispatch/serial.rs", "dispatch_tool_in_step"),
-        ("runtime/query/dispatch/fanout.rs", "delegation_batch_in_step"),
+        (
+            "runtime/query/dispatch/fanout.rs",
+            "delegation_batch_in_step",
+        ),
     ];
     let releases = call_sites(".release_while_waiting()");
     assert!(
-        releases.iter().any(|(f, n)| (f.as_str(), n.as_str()) == allowed[0]),
+        releases
+            .iter()
+            .any(|(f, n)| (f.as_str(), n.as_str()) == allowed[0]),
         "the serial dispatch releases the slot around the join: {releases:?}"
     );
     for (file, function) in &releases {
@@ -110,7 +115,9 @@ fn the_delegation_slot_is_released_and_taken_again_only_where_the_reference_does
         ("runtime/query/dispatch/delegation.rs", "reacquire_permit"),
     ];
     assert!(
-        reacquires.iter().any(|(f, n)| (f.as_str(), n.as_str()) == allowed[0]),
+        reacquires
+            .iter()
+            .any(|(f, n)| (f.as_str(), n.as_str()) == allowed[0]),
         "the serial dispatch takes the slot again: {reacquires:?}"
     );
     for (file, function) in &reacquires {

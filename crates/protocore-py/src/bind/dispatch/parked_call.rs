@@ -67,7 +67,8 @@ fn _tool_call_from_history<'py>(
     for message in engine.getattr("history")?.try_iter()? {
         for block in message?.getattr("content_blocks")?.try_iter()? {
             let block = block?;
-            if !(block.is_instance(&use_block)? && block.getattr("tool_call_id")?.eq(tool_call_id)?)
+            if !(block.is_instance(&use_block)?
+                && block.getattr("tool_call_id")?.eq(tool_call_id)?)
             {
                 continue;
             }
@@ -226,8 +227,10 @@ fn _assert_history_has_matching_pending_tool_use(
                     id.str()?
                 )));
             }
-            let seen = fingerprint
-                .call1((&block_name, parsed.call1((block.getattr("arguments_json")?,))?))?;
+            let seen = fingerprint.call1((
+                &block_name,
+                parsed.call1((block.getattr("arguments_json")?,))?,
+            ))?;
             if seen.ne(&expected_fingerprint)? {
                 return Err(PyValueError::new_err(format!(
                     "approved tool call does not match pending tool input: {}",

@@ -19,10 +19,10 @@ use regex::Regex;
 use serde_json::{Map, Value, json};
 
 use crate::contracts::evidence::{RunTreeOrigin, ToolEvidenceContext};
-use crate::contracts::middleware::LifecycleVerdict;
 use crate::contracts::interrupt::{
     InterruptKind, PendingInterrupt, find_interrupt_for_call, new_interrupt_id, park_interrupt,
 };
+use crate::contracts::middleware::LifecycleVerdict;
 use crate::contracts::tool_outcome::{ToolInvocationRecord, ToolInvocationState};
 use crate::contracts::tool_registry::{
     TOOL_GROUP_RULES_GIVEN_METADATA_KEY, TOOL_GROUP_RULES_MARK_METADATA_KEY,
@@ -217,7 +217,13 @@ pub fn mark_pending_approval(
     tool_name: &str,
     payload: Map<String, Value>,
 ) -> Result<PendingInterrupt, TurnError> {
-    park_wait(engine, tool_call_id, tool_name, payload, InterruptKind::Approval)
+    park_wait(
+        engine,
+        tool_call_id,
+        tool_name,
+        payload,
+        InterruptKind::Approval,
+    )
 }
 
 /// `engine.mark_awaiting_answer(tool_call_id, tool_name=, payload=)`
@@ -230,7 +236,13 @@ pub fn mark_awaiting_answer(
     tool_name: &str,
     payload: Map<String, Value>,
 ) -> Result<PendingInterrupt, TurnError> {
-    park_wait(engine, tool_call_id, tool_name, payload, InterruptKind::Question)
+    park_wait(
+        engine,
+        tool_call_id,
+        tool_name,
+        payload,
+        InterruptKind::Question,
+    )
 }
 
 /// `engine.park_interrupt(PendingInterrupt(...))` (`query_engine.py:2833`)
@@ -1263,7 +1275,8 @@ async fn dispatch_tool_in_step(
         Value::Object(tool_call.arguments.clone()),
     );
     let (pre_tool, pre_tool_evt) =
-        crate::runtime::query::fire_lifecycle(engine, cx, HookEvent::PreToolUse, pre_payload).await?;
+        crate::runtime::query::fire_lifecycle(engine, cx, HookEvent::PreToolUse, pre_payload)
+            .await?;
     if let Some(evt) = pre_tool_evt {
         sink.emit(engine, cx, evt).await?;
     }
@@ -1273,7 +1286,10 @@ async fn dispatch_tool_in_step(
             let mut payload = Map::new();
             payload.insert(
                 "approval_token".into(),
-                pre_tool.approval_token.clone().map_or(Value::Null, Value::from),
+                pre_tool
+                    .approval_token
+                    .clone()
+                    .map_or(Value::Null, Value::from),
             );
             mark_pending_approval(engine, &tool_call.id, &tool_call.name, payload)?;
             persist_snapshot(engine, cx).await?;
@@ -1474,8 +1490,10 @@ async fn dispatch_tool_in_step(
         for warning in &soft_cap_warnings {
             annotated_content =
                 super::soft_cap::append_soft_cap_warning_to_content(&annotated_content, warning);
-            annotated_metadata =
-                super::soft_cap::merge_soft_cap_warning_metadata(Some(&annotated_metadata), warning);
+            annotated_metadata = super::soft_cap::merge_soft_cap_warning_metadata(
+                Some(&annotated_metadata),
+                warning,
+            );
         }
         outcome.content = annotated_content.clone();
         outcome.metadata = Some(annotated_metadata.clone());
