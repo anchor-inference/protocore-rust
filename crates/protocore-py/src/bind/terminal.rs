@@ -20,6 +20,7 @@ use pyo3::prelude::*;
 
 mod common;
 mod delivery;
+pub(crate) mod engine_gens;
 mod forced;
 mod longfile;
 mod narration;

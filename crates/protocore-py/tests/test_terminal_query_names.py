@@ -1,0 +1,325 @@
+# This Source Code Form is subject to the terms of the Mozilla Public
+# License, v. 2.0. If a copy of the MPL was not distributed with this
+# file, You can obtain one at https://mozilla.org/MPL/2.0/.
+"""Private names of ``protocore.runtime.query`` about how a turn ends,
+called by the host on the native engine the way the pin's tests call them.
+"""
+from __future__ import annotations
+
+from typing import Any
+
+from protocore.contracts.types import (
+    COMPACTION_SUMMARY_METADATA_KEY,
+    SESSION_HISTORY_SEED_METADATA_KEY,
+    SYNTHETIC_RECOVERY_METADATA_KEY,
+    SYNTHETIC_RECOVERY_PROSE_GATE_REPAIR,
+    Message,
+    MessageRole,
+    TextBlock,
+    ToolResultBlock,
+    ToolUseBlock,
+)
+
+
+def _engine(**rc: Any) -> Any:
+    from protocore.contracts.runtime_constants import LoopConstants
+    from protocore.runtime.query_engine import QueryEngine, QueryEngineConfig
+    from protocore.tests_support.adapters import (
+        InMemoryBlobStore,
+        InMemoryEventStream,
+        InMemoryHookManager,
+        InMemoryLLMProvider,
+        InMemorySkillStore,
+        InMemoryToolRegistry,
+    )
+
+    return QueryEngine(
+        config=QueryEngineConfig(
+            run_id="r", tenant_id="t", account_id="a", session_id="s", model_name="m",
+            tool_rules_mark_key="k", rc=LoopConstants(**rc),
+        ),
+        llm_provider=InMemoryLLMProvider(),
+        tool_registry=InMemoryToolRegistry(),
+        event_stream=InMemoryEventStream(),
+        hook_manager=InMemoryHookManager(),
+        skill_store=InMemorySkillStore(),
+        blob_store=InMemoryBlobStore(),
+    )
+
+
+def _user(text: str, **metadata: Any) -> Message:
+    return Message(role=MessageRole.user, content_blocks=[TextBlock(text=text)], metadata=metadata)
+
+
+def _assistant(block: Any) -> Message:
+    return Message(role=MessageRole.assistant, content_blocks=[block])
+
+
+# --- _run_produced_output ------------------------------------------------------------
+
+
+def test_produced_output_reads_this_rounds_messages_of_the_native_engine() -> None:
+    from protocore.runtime.query import _run_produced_output
+
+    engine = _engine()
+    seeded = {SESSION_HISTORY_SEED_METADATA_KEY: True}
+    engine.history = [
+        _user("old task", **seeded),
+        Message(
+            role=MessageRole.assistant,
+            content_blocks=[TextBlock(text="old answer")],
+            metadata=seeded,
+        ),
+        _user("new task"),
+    ]
+    assert _run_produced_output(engine) is False
+    engine.history = [*engine.history, _assistant(TextBlock(text="  "))]
+    assert _run_produced_output(engine) is False
+    engine.history = [
+        *engine.history,
+        _assistant(ToolUseBlock(tool_call_id="c", name="Read", arguments_json="{}")),
+        Message(
+            role=MessageRole.tool,
+            content_blocks=[ToolResultBlock(tool_call_id="c", content="x", is_error=False)],
+        ),
+        _user("wrap up", **{SYNTHETIC_RECOVERY_METADATA_KEY: SYNTHETIC_RECOVERY_PROSE_GATE_REPAIR}),
+    ]
+    assert _run_produced_output(engine) is True
+
+
+def test_a_compaction_summary_of_the_round_is_output() -> None:
+    from protocore.runtime.query import _run_produced_output
+
+    engine = _engine()
+    engine.history = [
+        _user("task"),
+        Message(
+            role=MessageRole.user,
+            content_blocks=[TextBlock(text="<compacted-turn>work</compacted-turn>")],
+            metadata={COMPACTION_SUMMARY_METADATA_KEY: True},
+        ),
+    ]
+    assert _run_produced_output(engine) is True
+
+
+# --- _maybe_inject_pre_terminal_self_verify ----------------------------------------
+
+
+class _Config:
+    def __init__(self, rc: Any, trigger: Any) -> None:
+        self.rc = rc
+        self.pre_terminal_self_verify_trigger = trigger
+        self.run_id = "run"
+        self.tenant_id = "tenant"
+
+
+class _Engine:
+    """An object that is not the native engine: read as the pin reads it."""
+
+    def __init__(self, rc: Any, trigger: Any) -> None:
+        self.config = _Config(rc, trigger)
+        self.history: list[Any] = []
+        self.persisted = 0
+
+    def turn_id(self) -> str:
+        return "turn"
+
+    async def _persist_snapshot(self) -> None:
+        self.persisted += 1
+
+
+async def test_self_verify_on_an_object_injects_once_and_persists() -> None:
+    from protocore.contracts.runtime_constants import LoopConstants
+    from protocore.contracts.types import SYNTHETIC_RECOVERY_PRE_TERMINAL_SELF_VERIFY
+    from protocore.runtime.query import _maybe_inject_pre_terminal_self_verify
+
+    rc = LoopConstants(pre_terminal_self_verify_enabled=True)
+    engine = _Engine(rc, lambda _e: "check the ref")
+    assert await _maybe_inject_pre_terminal_self_verify(engine) is True
+    assert engine._pre_terminal_self_verify_used is True
+    assert engine._self_verify_extra_turns_used == 1
+    assert engine.persisted == 1
+    (message,) = engine.history
+    assert message.role is MessageRole.user and message.text == "check the ref"
+    assert message.metadata[SYNTHETIC_RECOVERY_METADATA_KEY] == SYNTHETIC_RECOVERY_PRE_TERMINAL_SELF_VERIFY
+    assert await _maybe_inject_pre_terminal_self_verify(engine) is False
+    assert engine.persisted == 1
+
+
+async def test_self_verify_declines_and_swallows_an_exception_of_the_trigger() -> None:
+    from protocore.contracts.runtime_constants import LoopConstants
+    from protocore.runtime.query import _maybe_inject_pre_terminal_self_verify
+
+    def boom(_e: Any) -> str:
+        raise RuntimeError("trigger blew up")
+
+    on = LoopConstants(pre_terminal_self_verify_enabled=True)
+    for rc, trigger in (
+        (LoopConstants(), lambda _e: "x"),
+        (on, None),
+        (on, lambda _e: ""),
+        (on, boom),
+        (LoopConstants(pre_terminal_self_verify_enabled=True, pre_terminal_self_verify_max_extra_turns=0), lambda _e: "x"),
+    ):
+        engine = _Engine(rc, trigger)
+        assert await _maybe_inject_pre_terminal_self_verify(engine) is False
+        assert engine.history == [] and engine.persisted == 0
+
+
+async def test_self_verify_on_the_native_engine_runs_the_crates_function() -> None:
+    from protocore.runtime.query import _maybe_inject_pre_terminal_self_verify
+
+    engine = _engine()
+    # Disabled by default: nothing injected.
+    assert await _maybe_inject_pre_terminal_self_verify(engine) is False
+    assert list(engine.history) == []
+
+
+# --- the long-file helpers as async generators ---------------------------------------
+
+
+async def test_the_long_file_helpers_are_async_generators_over_the_native_engine() -> None:
+    from protocore.runtime.query import (
+        _maybe_drive_longfile_convergence,
+        _maybe_seal_longfile_at_voluntary_finish,
+    )
+
+    engine = _engine()
+    assert [item async for item in _maybe_seal_longfile_at_voluntary_finish(engine)] == []
+    # The driver is off: no event, the False sentinel last.
+    assert [item async for item in _maybe_drive_longfile_convergence(engine)] == [False]
+
+
+# --- request assembly ----------------------------------------------------------------
+
+
+def test_prepend_and_normalize_keep_the_objects_they_do_not_turn() -> None:
+    from protocore.runtime.query import (
+        _normalize_outbound_system_messages,
+        _prepend_system_sections,
+    )
+
+    task = _user("task")
+    legacy = Message(
+        role=MessageRole.system,
+        content_blocks=[TextBlock(text="<compacted-turn>s</compacted-turn>")],
+        metadata={COMPACTION_SUMMARY_METADATA_KEY: True},
+    )
+    assert _prepend_system_sections((), (task,)) == [task]
+    assert _prepend_system_sections(("", ""), (task,))[0] is task
+    assembled = _prepend_system_sections(("A", "", "B"), (task, legacy))
+    assert assembled[0].role is MessageRole.system and assembled[0].text == "A\n\nB"
+    assert assembled[1] is task
+    normalized, converted = _normalize_outbound_system_messages(assembled)
+    assert converted == 1
+    assert normalized[0] is assembled[0] and normalized[1] is task
+    assert normalized[2].role is MessageRole.user
+    assert normalized[2].metadata[COMPACTION_SUMMARY_METADATA_KEY] is True
+    assert legacy.role is MessageRole.system
+
+
+async def test_a_legacy_system_summary_goes_out_as_a_user_message() -> None:
+    from protocore.tests_support.adapters import InMemoryLLMProvider
+
+    engine = _engine()
+    llm = InMemoryLLMProvider()
+    llm.queue_response(text="ok")
+    engine.llm = llm
+    engine.history = [
+        _user("earlier"),
+        Message(
+            role=MessageRole.system,
+            content_blocks=[TextBlock(text="<compacted-turn>s</compacted-turn>")],
+            metadata={COMPACTION_SUMMARY_METADATA_KEY: True},
+        ),
+    ]
+    events = [event async for event in engine.run(_user("go on"))]
+    assert events[-1].payload["outcome"] == "completed"
+    (request,) = llm.calls
+    assert [i for i, m in enumerate(request.messages) if m.role is MessageRole.system] in ([], [0])
+
+
+# --- recovery ------------------------------------------------------------------------
+
+
+def test_the_overflow_retry_cap_applies_only_inside_the_recovery() -> None:
+    from protocore.runtime.query import _apply_context_overflow_retry_output_cap
+
+    engine = _engine()
+    assert _apply_context_overflow_retry_output_cap(engine, 8_192) == 8_192
+    engine._context_overflow_retry_max_tokens = 4_096
+    assert _apply_context_overflow_retry_output_cap(engine, 8_192) == 4_096
+    assert _apply_context_overflow_retry_output_cap(engine, 1_000) == 1_000
+
+
+async def test_a_retry_waits_on_the_stop_and_is_refused_once_stopping() -> None:
+    import time
+
+    from protocore.runtime.query import (
+        _await_transient_retry_backoff,
+        _transient_retry_permitted,
+    )
+
+    engine = _engine(agent_max_seconds=60.0)
+    engine._run_started_monotonic = time.monotonic()
+    assert _transient_retry_permitted(engine) is True
+    started = time.monotonic()
+    await _await_transient_retry_backoff(engine, 0.05)
+    assert time.monotonic() - started >= 0.04
+    engine.stop()
+    assert _transient_retry_permitted(engine) is False
+    started = time.monotonic()
+    await _await_transient_retry_backoff(engine, 30.0)
+    assert time.monotonic() - started < 1.0
+    late = _engine(agent_max_seconds=60.0)
+    late._run_started_monotonic = time.monotonic() - 3_600.0
+    assert _transient_retry_permitted(late) is False
+
+
+# --- the proactive suspension ---------------------------------------------------------
+
+
+def test_a_suspension_counts_its_gate_visits_down() -> None:
+    from protocore.runtime.query import (
+        _proactive_llm_tiers_allowed,
+        _suspend_proactive_compaction,
+    )
+
+    engine = _engine(compaction_proactive_suspension_iterations=2)
+    engine.history = [_user("task " * 50)]
+    _suspend_proactive_compaction(engine)
+    assert engine.proactive_compaction_suspended is True
+    assert [_proactive_llm_tiers_allowed(engine) for _ in range(3)] == [False, False, True]
+    assert engine.proactive_compaction_suspended is False
+
+
+# --- _history_tool_result_is_terminal -------------------------------------------------
+
+
+def test_a_tool_result_is_terminal_by_its_own_call_and_metadata() -> None:
+    from protocore.contracts.types import TERMINAL_TOOL_METADATA_KEY
+    from protocore.runtime.query import _history_tool_result_is_terminal
+
+    def call(call_id: str, name: str) -> Message:
+        return _assistant(ToolUseBlock(tool_call_id=call_id, name=name, arguments_json="{}"))
+
+    def result(call_id: str, *, terminal: bool, error: bool = False) -> Message:
+        metadata = {TERMINAL_TOOL_METADATA_KEY: True} if terminal else {}
+        return Message(
+            role=MessageRole.tool,
+            content_blocks=[
+                ToolResultBlock(tool_call_id=call_id, content="x", is_error=error, metadata=metadata)
+            ],
+        )
+
+    engine = _engine()
+    engine.history = [
+        _user("task"),
+        call("a", "Other"), result("a", terminal=True),
+        call("b", "Final"), result("b", terminal=True, error=True),
+        call("c", "Final"), result("c", terminal=False),
+    ]
+    assert _history_tool_result_is_terminal(engine, "a") is True
+    assert _history_tool_result_is_terminal(engine, "b") is False
+    assert _history_tool_result_is_terminal(engine, "c") is False
+    assert _history_tool_result_is_terminal(engine, "missing") is False
