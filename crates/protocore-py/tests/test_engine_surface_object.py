@@ -288,9 +288,11 @@ async def test_a_host_attribute_set_to_none_is_absent() -> None:
 
 
 async def test_a_subclass_method_is_a_host_attribute() -> None:
+    reloads: list[object] = []
+
     class Live(QueryEngine):
         async def reload_live_control(self, engine) -> None:
-            return None
+            reloads.append(engine)
 
     engine = Live(
         config=_config(),
@@ -302,9 +304,9 @@ async def test_a_subclass_method_is_a_host_attribute() -> None:
         blob_store=InMemoryBlobStore(),
     )
     assert engine._host_attr_mask != 0
-    # The reload is the live-control area's: refused loudly, never skipped.
-    with pytest.raises(rs.UnbuiltError, match="reload_live_control"):
-        await _text_turn(engine)
+    # The turn awaits the class's method with the engine, never skips it.
+    await _text_turn(engine)
+    assert reloads and all(seen is engine for seen in reloads)
     # The instance's None hides the class's method, as getattr(..., None) does.
     engine.reload_live_control = None
     assert engine._host_attr_mask == 0
@@ -510,9 +512,9 @@ def test_a_host_attribute_the_snapshot_cannot_see_is_refused() -> None:
     # The write itself is refused: the value would sit in `__dict__` where
     # neither the turn nor the snapshot reads it.
     engine = _engine()
-    with pytest.raises(rs.UnbuiltError, match="_terminal_candidate_reveto_used = bool"):
-        engine._terminal_candidate_reveto_used = True
-    assert "_terminal_candidate_reveto_used" not in engine.__dict__
+    with pytest.raises(rs.UnbuiltError, match="_identical_tool_counts = dict"):
+        engine._identical_tool_counts = {"shell:ls": 2}
+    assert "_identical_tool_counts" not in engine.__dict__
     assert isinstance(engine.snapshot(), dict)
 
 
