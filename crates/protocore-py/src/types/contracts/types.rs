@@ -717,8 +717,6 @@ fn blocks_reached_through_alone(blocks: &Bound<'_, PyAny>) -> PyResult<bool> {
 ///
 /// The caller has just found that the message stands for `known`, its
 /// Rust value ([`message_standing`]); nothing of the host runs in between.
-// Its caller is a holder of messages outside this area.
-#[allow(dead_code)]
 pub(crate) fn rest_message(message: &Bound<'_, PyAny>) -> PyResult<bool> {
     static OFFSET: pyo3::sync::PyOnceLock<isize> = pyo3::sync::PyOnceLock::new();
     if !message.is_exact_instance_of::<PyMessage>() {
