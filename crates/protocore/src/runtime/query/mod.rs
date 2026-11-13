@@ -638,13 +638,14 @@ pub async fn drive_turn(engine: &QueryEngine, cx: &mut CallCx) -> Result<(), Tur
     let skill_index_block = skill_index_block(catalogue, rule_bodies);
     // `_llm_history(engine)` reads the history as it is now (`:2627`): what
     // the compaction above rewrote, not what the gate measured.
-    let current = engine.history();
+    let (current, replaced) = engine.history_kept();
     let (snapshot, estimate) = if current.ptr_eq(&snapshot) {
         (snapshot, estimate)
     } else {
         let estimate = engine.estimate_history(&current);
         (current, estimate)
     };
+    let kept = snapshot.clone();
     let mut context =
         RoundContext::built(engine, cx, snapshot, estimate, tools, &skill_index_block)?;
     // `:2637-2642`: only the first build of the turn reports what it evicted.
@@ -655,6 +656,10 @@ pub async fn drive_turn(engine: &QueryEngine, cx: &mut CallCx) -> Result<(), Tur
             obj(json!({"tool_call_ids": context.evicted})),
         );
         yield_event(engine, cx, evicted).await?;
+        // The reference's `llm_history` holds the history's own objects: a
+        // change the consumer made to one in answer to the event is what
+        // the request sends.
+        context.take_changes_in_place(engine, &kept, replaced);
     }
     engine.with_state(cx, |s| s.begin_wire_round());
     // ── 4b. The loop strategy's step (`:2667-2682`): Direct contributes
@@ -754,10 +759,41 @@ impl RoundContext {
     /// The context of the next message, after a tool round (`:4865-4875`).
     pub async fn next(engine: &QueryEngine, cx: &mut CallCx) -> Result<Self, TurnError> {
         let tools = build_tool_surface(engine, cx)?;
-        let snapshot = engine.history();
+        let (snapshot, replaced) = engine.history_kept();
         let estimate = engine.estimate_history(&snapshot);
+        let kept = snapshot.clone();
         let catalogue = skills::run_catalogue_blocks(engine, cx).await?;
-        Self::built(engine, cx, snapshot, estimate, tools, &catalogue)
+        let mut context = Self::built(engine, cx, snapshot, estimate, tools, &catalogue)?;
+        // The catalogue's await may run code of the host after the list was
+        // read; the reference's list holds the objects that code changes.
+        context.take_changes_in_place(engine, &kept, replaced);
+        Ok(context)
+    }
+
+    /// Put into the request's history the messages the host changed in
+    /// place since `kept` was read, each where the old one stands. A
+    /// message the view made itself (an evicted or trimmed copy) is left
+    /// as it was made, as the reference's copy is.
+    pub fn take_changes_in_place(
+        &mut self,
+        engine: &QueryEngine,
+        kept: &HistorySnapshot,
+        replaced: u64,
+    ) {
+        let changed = engine.changed_in_place(kept, replaced);
+        if changed.is_empty() {
+            return;
+        }
+        // Keyed by the old allocation, which `kept` holds alive meanwhile.
+        let changed: std::collections::HashMap<*const Message, Arc<Message>> = changed
+            .into_iter()
+            .map(|(old, now)| (Arc::as_ptr(&old), now))
+            .collect();
+        for message in &mut self.history {
+            if let Some(now) = changed.get(&Arc::as_ptr(message)) {
+                *message = now.clone();
+            }
+        }
     }
 }
 

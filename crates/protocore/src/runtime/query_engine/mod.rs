@@ -622,6 +622,38 @@ impl QueryEngine {
         self.0.cell.history()
     }
 
+    /// The history as [`Self::history`] reads it, and how many times it
+    /// was replaced by anything but a look ([`state::LiveHistory::replaced`]):
+    /// what a reader that keeps the list across code of the host compares
+    /// to take in the changes made in place meanwhile
+    /// ([`Self::changed_in_place`]).
+    pub fn history_kept(&self) -> (HistorySnapshot, u64) {
+        let fresh = self.fresh();
+        self.with_state_host(|s| (s.history.read(&fresh).clone(), s.history.replaced()))
+    }
+
+    /// The messages of `kept` (read with [`Self::history_kept`], whose
+    /// count was `replaced`) that the host changed in place since, each
+    /// with the message that stands in its place now. Empty when nothing
+    /// changed, or when the history was replaced meanwhile: the reference
+    /// then reads the objects of the list it kept, and only a change made
+    /// in place to those reaches it, which the places no longer tell.
+    pub fn changed_in_place(
+        &self,
+        kept: &HistorySnapshot,
+        replaced: u64,
+    ) -> Vec<(Arc<Message>, Arc<Message>)> {
+        let (now, now_replaced) = self.history_kept();
+        if now_replaced != replaced || now.ptr_eq(kept) {
+            return Vec::new();
+        }
+        kept.iter_shared()
+            .zip(now.iter_shared())
+            .filter(|(old, new)| !Arc::ptr_eq(old, new))
+            .map(|(old, new)| (old.clone(), new.clone()))
+            .collect()
+    }
+
     /// Look at the messages the host may have changed in place, and the
     /// proof a read of the history under the engine's lock takes
     /// (`s.history.read(&fresh)`). Called before the lock, never under it.
