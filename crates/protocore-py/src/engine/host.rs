@@ -224,6 +224,27 @@ impl EngineHost for BindingHost {
         )
     }
 
+    fn host_rule_files<'a>(
+        &'a self,
+        cx: &CallCx,
+    ) -> PortFuture<'a, protocore::runtime::query_engine::HostRuleFiles> {
+        let Some(drive) = drive_of(cx) else {
+            return protocore::ports::ready(Err(no_drive("rule_files")));
+        };
+        let weak = self.engine.clone();
+        Box::pin(drive.inline(
+            move |py| {
+                let engine = engine_object(py, &weak)?;
+                Ok(rule_files_helper(py)?.call1((engine,))?.unbind())
+            },
+            |py, value| {
+                value
+                    .extract::<(Vec<(String, String)>, Vec<String>)>()
+                    .map_err(|e| crate::rt::host_error::port_error_from_py(py, e))
+            },
+        ))
+    }
+
     fn host_request_estimate(&self) -> bool {
         self.cell
             .host_request_estimate
@@ -502,4 +523,20 @@ impl EngineHost for BindingHost {
             }
         });
     }
+}
+
+/// `_rule_file_tuples` / `list_rule_files()` / `_rule_project_roots`
+/// (`query.py:1371-1404`) over the host's engine object.
+const RULE_FILES: &std::ffi::CStr = c"import inspect\n\nasync def _rule_files(engine):\n    files = getattr(engine, 'rule_files', None)\n    out = [(str(item[0]), str(item[1])) for item in files] if files else []\n    if not out:\n        loader = getattr(engine, 'list_rule_files', None)\n        if callable(loader):\n            loaded = loader()\n            if inspect.isawaitable(loaded):\n                loaded = await loaded\n            out = [(str(item[0]), str(item[1])) for item in (loaded or [])]\n    raw = getattr(engine, 'rule_project_roots', ()) or ()\n    return out, [str(item) for item in raw]\n";
+
+fn rule_files_helper(py: Python<'_>) -> PyResult<&Bound<'_, PyAny>> {
+    static CELL: pyo3::sync::PyOnceLock<Py<PyAny>> = pyo3::sync::PyOnceLock::new();
+    let made = CELL.get_or_try_init(py, || -> PyResult<Py<PyAny>> {
+        let file: String = py.import("protocore._rs")?.getattr("__file__")?.extract()?;
+        let file = std::ffi::CString::new(file)
+            .map_err(|e| pyo3::exceptions::PyValueError::new_err(e.to_string()))?;
+        let module = PyModule::from_code(py, RULE_FILES, &file, c"protocore._rs._rule_files")?;
+        Ok(module.getattr("_rule_files")?.unbind())
+    })?;
+    Ok(made.bind(py))
 }

@@ -377,20 +377,16 @@ fn request_estimate_replaced(py: Python<'_>) -> PyResult<bool> {
 /// The masked names a host sets on the pin's engine that the native turn
 /// does not read: the pin's turn reuses
 /// `engine._tool_dispatcher` (`:13582`), reads the warning latch
-/// `_outbound_system_normalized_warned` (`:5032`) and the rule sources
-/// `rule_files` / `list_rule_files` / `rule_project_roots` (`:1372-1406`);
+/// `_outbound_system_normalized_warned` (`:5032`) (the rule sources
+/// `rule_files` / `list_rule_files` / `rule_project_roots` are read through
+/// `EngineHost::host_rule_files`);
 /// the native turn takes none of them from the instance. A value put there
 /// would be a seam the pin honours and the wheel silently ignores, so the
 /// write (anything but `None`, which the pin reads as absent) is
 /// `UnbuiltError`, and so is a subclass that defines one (refused when a
 /// turn opens).
-pub(crate) const NATIVE_UNREAD: &[&str] = &[
-    "_outbound_system_normalized_warned",
-    "_tool_dispatcher",
-    "list_rule_files",
-    "rule_files",
-    "rule_project_roots",
-];
+pub(crate) const NATIVE_UNREAD: &[&str] =
+    &["_outbound_system_normalized_warned", "_tool_dispatcher"];
 
 /// The masked names the pin's turn calls rather than reads with a `None`
 /// default (`engine.needs_compaction()`, `query.py:2531-2533`). The native
