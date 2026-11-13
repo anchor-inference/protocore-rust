@@ -468,6 +468,15 @@ pub(crate) fn put_budget(
     Ok(())
 }
 
+/// The recovery budget the crate holds is read into its field by the
+/// field's getter ([`budget_object`]); `repr`, `==`, pickling and copying
+/// read the field after the same read.
+impl crate::bind::contracts_core::dataclass::HeldFields for PyRunScopedState {
+    fn refresh(slf: &Bound<'_, Self>) -> PyResult<()> {
+        budget_object(slf).map(|_| ())
+    }
+}
+
 #[pymethods]
 impl PyRunScopedState {
     #[getter]

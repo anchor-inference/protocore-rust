@@ -228,3 +228,39 @@ async def test_what_the_hosts_budget_raises_leaves_the_turn(budget: Any, llm: An
     assert str(error) == message
     assert not any(event.type is EventType.MESSAGE_STOP for event in events)
     assert engine.state is LoopState.RUNNING
+
+
+async def test_repr_eq_and_reduce_see_the_budget_the_turn_drew_before_any_read() -> None:
+    import copy
+    import dataclasses
+
+    from protocore.contracts.run_state import RunScopedState
+
+    def with_budget(state: Any, budget: Any) -> RunScopedState:
+        # Every other field as the state holds it, read by name; the budget's
+        # own field is not read here.
+        fields = {f.name: getattr(state, f.name) for f in dataclasses.fields(state) if f.name != "recovery_budget"}
+        return RunScopedState(**fields, recovery_budget=budget)
+
+    # Nothing reads the field before repr, == and __reduce__ (copy) do: the
+    # budget is still the crate's when each of them runs.
+    for read in ("repr", "eq", "reduce"):
+        engine = _engine(_empty_rounds(), max_consecutive_empty_responses=1)
+        await _turn(engine, "failed")
+        state = engine.run_state
+        if read == "repr":
+            shown = repr(state)
+            assert "attempts=1" in shown and "'empty_response': 1" in shown
+        elif read == "eq":
+            assert state != with_budget(state, None)
+        else:
+            copied = copy.copy(state)
+            assert copied.recovery_budget.attempts == 1
+            # The copy holds the field's own object, as a shallow copy of a
+            # dataclass does.
+            assert copied.recovery_budget is state.recovery_budget
+        # After the read: the same values.
+        held = state.recovery_budget
+        assert held.attempts == 1 and held.by_kind == {"empty_response": 1}
+        same = RecoveryBudget(max_attempts=5, attempts=1, by_kind={"empty_response": 1}, started_at=held.started_at)
+        assert state == with_budget(state, same)
