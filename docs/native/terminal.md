@@ -17,6 +17,20 @@ modules listed in `export/owners.d/terminal.toml`).
 | `runtime/longfile_convergence.py` | `runtime::longfile_convergence::LongfileState`, the engine's slot; the stall clock stays `EngineState` (`turns_since_last_byte_adding_mutation`, `longfile_turn_added_bytes`) | every name; `_SafeFormatDict` is a `dict` subclass made with `type()` |
 | `runtime/query.py` (end of a turn) | `runtime::query::terminal`: the seams of the skeleton | — |
 
+The predicates of a run's end that walk this run's messages -
+`_run_did_non_terminal_work`, `_has_visible_assistant_prose_after_work`,
+`_history_has_terminal_tool_result`, `soft_stop._has_notice` and the count
+`leave` takes out - read a fact kept with the history (`RunActivity` in
+`runtime/query/terminal.rs`, `Notices` in `runtime/soft_stop.rs`;
+`ports::history::HistoryFact`): a round takes the messages it appended, not
+the history. The state is an index - the last position of each tool's
+blocks, of a refusal, the assistant's prose by length, the successful
+terminal results - which a predicate reads for the terminal tool and the
+floor it is asked with; a result taken before its call is named when it is
+asked, as the map built over the whole run names it. The passes stay as
+`*_by_pass`, and `tests/terminal_run_activity.rs` holds the kept answers to
+them on random histories, after anything done to the list.
+
 Engine attributes (`crate::engine::slot_attrs`, `bind/terminal/slots.rs`):
 `_terminal_call_forced`, `_terminal_call_forced_attempts`,
 `_terminal_call_forced_mode`, `_soft_stop_cause`, `_soft_stop_stage`,
