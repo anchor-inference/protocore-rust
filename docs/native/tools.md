@@ -127,8 +127,14 @@ build 6–16×, a query 1.2–5×.
   (`index_for_with`, `rank_with`, `search_with`, `compute_effective_surface_with`);
   without one the build is the crate's own. The documents are handed over in name
   order (the registry does not keep registration order), and a subclass counts or
-  wraps a construction: its `__init__` runs after the native `__new__` made the state,
-  so arguments it changes before `super().__init__(...)` are not what is built.
+  wraps a construction: its `__init__` runs after the native `__new__` made the state.
+  What the native object cannot honour is refused with `UnbuiltError`, never ignored:
+  a subclass of `AnalyzedCatalogue`, `ToolIndex` or `Lexicon` that passes up to
+  `super().__init__(...)` other arguments than it was made from (documents filtered,
+  other settings or expansions), and a replacement class the registry builds through
+  that carries its own version of a member of the native class (`rank`, `fallback`,
+  `documents`, `scores`, ... - on the class or the instance), which the registry,
+  ranking with the crate's code, would never call.
 - `tool_surface_tokens` reads `estimate_tokens` off `protocore.runtime.tool_surface` when
   a digest has to be costed (the cache missed) and, if the name is no longer the native
   `token_counting.estimate_tokens`, calls what it finds with `(text, constants)` for

@@ -377,12 +377,14 @@ pub struct AllowancesOnHost {
 }
 
 /// The host's object of a run state, kept in step with the handle at the
-/// boundaries where the crate reads or writes it.
+/// boundaries where the crate reads or writes it. An error says the two
+/// could not be kept in step; the caller fails with it rather than run on
+/// state one side never saw.
 pub trait RunStateHostSync: Send + Sync {
     /// Read into the handle what the host's object holds now.
-    fn pull(&self, cx: &crate::ports::drive::CallCx);
+    fn pull(&self, cx: &crate::ports::drive::CallCx) -> Result<(), PortError>;
     /// Write into the host's object what the crate wrote into the handle.
-    fn push(&self, cx: &crate::ports::drive::CallCx);
+    fn push(&self, cx: &crate::ports::drive::CallCx) -> Result<(), PortError>;
 }
 
 impl fmt::Debug for RunScopedData {
@@ -528,16 +530,18 @@ impl RunScopedState {
 
     /// Read into the handle what the host's object of this state holds now;
     /// nothing for a state the crate made.
-    pub fn pull_from_host(&self, cx: &crate::ports::drive::CallCx) {
-        if let Some(sync) = self.with(|d| d.host_sync.clone()) {
-            sync.pull(cx);
+    pub fn pull_from_host(&self, cx: &crate::ports::drive::CallCx) -> Result<(), PortError> {
+        match self.with(|d| d.host_sync.clone()) {
+            Some(sync) => sync.pull(cx),
+            None => Ok(()),
         }
     }
 
     /// Write into the host's object what the crate wrote into the handle.
-    pub fn push_to_host(&self, cx: &crate::ports::drive::CallCx) {
-        if let Some(sync) = self.with(|d| d.host_sync.clone()) {
-            sync.push(cx);
+    pub fn push_to_host(&self, cx: &crate::ports::drive::CallCx) -> Result<(), PortError> {
+        match self.with(|d| d.host_sync.clone()) {
+            Some(sync) => sync.push(cx),
+            None => Ok(()),
         }
     }
 

@@ -253,7 +253,13 @@ and two delegations of one message overlapping.
 - The soft cap counts under the run state's own lock rather than awaiting the
   host's lock object; it stores the run's shared tool lock as
   `cap_state.lock` as the pin does, and leaves it `None` where the pin would
-  mint a fresh `asyncio.Lock` (no shared lock on the run state).
+  mint a fresh `asyncio.Lock` (no shared lock on the run state). The run
+  state is read from the host's object when a dispatch starts and written
+  back when it ends; the soft cap's counts and warnings are taken from the
+  host's object only when the host changed them since the last write-back,
+  so a dispatch that starts while another has counted and not yet written
+  back keeps that count. A run state that cannot be read in or written back
+  fails the dispatch with the error.
 - `InMemoryBlobStore._store` and `InMemoryEventStream._streams` are
   read-only mappings read off the native adapters when asked; a write
   into them raises `TypeError` instead of reaching the store.

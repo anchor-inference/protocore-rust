@@ -29,18 +29,25 @@ use crate::compat::convert::model_to_host;
 
 const COMPACTION: &str = "protocore.runtime.context.compaction";
 
-const HELPER: &std::ffi::CStr = c"async def _host_pass(method, kwargs, exhausted):\n    try:\n        return True, await method(**kwargs)\n    except exhausted as error:\n        return False, error\n";
+/// `_host_pass` awaits the host's pass and reads its exhaustion;
+/// `_record_summariser_request` is what the reference hands the pass as
+/// `record_request` (`query.py:2977`): with no request manifest sink - the
+/// only case a turn reaches the host's manager - it records nothing.
+const HELPER: &std::ffi::CStr = c"async def _host_pass(method, kwargs, exhausted):\n    try:\n        return True, await method(**kwargs)\n    except exhausted as error:\n        return False, error\n\n\nasync def _record_summariser_request(request):\n    return None\n";
 
-fn helper(py: Python<'_>) -> PyResult<&Bound<'_, PyAny>> {
-    static CELL: pyo3::sync::PyOnceLock<Py<PyAny>> = pyo3::sync::PyOnceLock::new();
-    let made = CELL.get_or_try_init(py, || -> PyResult<Py<PyAny>> {
+fn helper_module(py: Python<'_>) -> PyResult<&Bound<'_, PyModule>> {
+    static CELL: pyo3::sync::PyOnceLock<Py<PyModule>> = pyo3::sync::PyOnceLock::new();
+    let made = CELL.get_or_try_init(py, || -> PyResult<Py<PyModule>> {
         let file: String = py.import("protocore._rs")?.getattr("__file__")?.extract()?;
         let file =
             std::ffi::CString::new(file).map_err(|e| PyValueError::new_err(e.to_string()))?;
-        let module = PyModule::from_code(py, HELPER, &file, c"protocore._rs._host_pass")?;
-        Ok(module.getattr("_host_pass")?.unbind())
+        Ok(PyModule::from_code(py, HELPER, &file, c"protocore._rs._host_pass")?.unbind())
     })?;
     Ok(made.bind(py))
+}
+
+fn helper(py: Python<'_>) -> PyResult<Bound<'_, PyAny>> {
+    helper_module(py)?.getattr("_host_pass")
 }
 
 /// The coroutine of `engine.context_manager.<pass>(**keywords)`.
@@ -71,9 +78,15 @@ pub(crate) fn start(
         },
     )?;
     kwargs.set_item("protect_tail_from_index", call.protect_tail_from_index)?;
-    kwargs.set_item("record_request", py.None())?;
+    // The reactive pass hands no `record_request` (`query.py:6074-6086`),
+    // the turn's pass its recorder (`:3000`).
     if call.reactive {
         kwargs.set_item("reactive", true)?;
+    } else {
+        kwargs.set_item(
+            "record_request",
+            helper_module(py)?.getattr("_record_summariser_request")?,
+        )?;
     }
     kwargs.set_item("llm_tiers", call.llm_tiers)?;
     kwargs.set_item("overhead_tokens", call.overhead_tokens)?;

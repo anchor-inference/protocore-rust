@@ -180,6 +180,30 @@ how the wheel is used:
    re-arm side, an exhaustive pattern over the engine's state). The six
    nodes are native exceptions held to the `TypeError` they fail with.
 
+10. **Smaller differences of the dispatch, the retrieval and the policy
+    consultation** (owner's decisions):
+    - The per-tool soft cap counts under the run state's native lock instead
+      of awaiting the host's `cap_state.lock`; where the pin would mint a fresh
+      `asyncio.Lock`, `cap_state.lock` stays `None`. Counts are serialised
+      either way; a dispatch that starts while another has counted and not
+      written back keeps that count, and a run state the dispatch cannot read
+      in or write back fails the dispatch
+      ([`native/dispatch.md`](native/dispatch.md)).
+    - `InMemoryBlobStore._store` and `InMemoryEventStream._streams` are
+      read-only mappings over the native adapters; a write raises
+      `TypeError` instead of reaching the store.
+    - A replaced `AnalyzedCatalogue` / `ToolIndex` the registry builds through
+      is handed the documents in name order, not in registration order
+      ([`native/tools.md`](native/tools.md)).
+    - A consultation of the turn policies the host makes itself
+      (`_CORE_TURN_POLICIES.apply`, a native policy's `apply`) writes the flags
+      and the outcome back onto the host's `TurnContext` once, when the
+      consultation ends, where the pin's policies change them in place as
+      they go. A consumer that closes the generator before its end (`aclose`,
+      a `break` out of `async for`) gets no write-back at all: the flags and
+      the outcome stay as they were before the consultation, while the pin
+      would already have changed them up to the step it was closed at.
+
 Not deviations but still open, so as not to be read as accepted: the owner's
 benchmark targets (turn <= 5 ms at any history length, a callback holds the
 loop <= 2 ms, a repeated snapshot <= 5 ms, RSS within +-10 % after 20 runs) are

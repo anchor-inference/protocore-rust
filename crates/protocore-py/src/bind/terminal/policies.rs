@@ -32,7 +32,7 @@ use protocore::runtime::turn_policies::terminal_nudge::{
     ForcedTerminalCall, TerminalNudgePolicy, complete_with_reason,
 };
 use pyo3::prelude::*;
-use pyo3::types::{PyCFunction, PyDict, PyFrozenSet, PyList, PyModule};
+use pyo3::types::{PyCFunction, PyDict, PyList, PyModule};
 
 use crate::compat::convert::{
     enum_to_host, enum_value, facade_class, model_from_host, model_to_host,
@@ -350,7 +350,29 @@ impl CoreTurnPolicies {
             Some(after),
         )
     }
+
+    /// The rest of the reference's `TurnPolicyRegistry` (`policies`, `at`,
+    /// `merged_with`): the core's policies are the crate's, not objects a
+    /// host can be handed, so a read of one is a loud `UnbuiltError` - which
+    /// `hasattr` passes on rather than answering `False` - and any other
+    /// name is the usual `AttributeError`.
+    fn __getattr__(&self, name: &str) -> PyResult<Py<PyAny>> {
+        if REGISTRY_API.contains(&name) {
+            crate::surface::unbuilt::note_unbuilt_hit();
+            return Err(UnbuiltError::new_err(format!(
+                "_CORE_TURN_POLICIES.{name} is not built yet: the core's turn policies are the \
+                 native ones, which are not handed to the host as policy objects"
+            )));
+        }
+        Err(pyo3::exceptions::PyAttributeError::new_err(format!(
+            "'_CoreTurnPolicies' object has no attribute '{name}'"
+        )))
+    }
 }
+
+/// The members of `TurnPolicyRegistry` (`turn_policies/__init__.py:112`)
+/// beside `apply`.
+const REGISTRY_API: [&str; 3] = ["policies", "at", "merged_with"];
 
 // ---- TerminalNudgePolicy --------------------------------------------------------------
 
@@ -468,21 +490,6 @@ impl PyTerminalNudgePolicy {
         TerminalNudgePolicy::NAME
     }
 
-    /// `coordinates`: made at the first read, the facade's enum being
-    /// importable only once the package is.
-    #[getter]
-    fn coordinates(&self, py: Python<'_>) -> PyResult<Py<PyFrozenSet>> {
-        static MADE: pyo3::sync::PyOnceLock<Py<PyFrozenSet>> = pyo3::sync::PyOnceLock::new();
-        MADE.get_or_try_init(py, || {
-            let members = [TurnCoordinate::TurnStart, TurnCoordinate::FinishNudge]
-                .into_iter()
-                .map(|c| enum_to_host(py, &format!("{CONTRACT}.TurnCoordinate"), c.as_str()))
-                .collect::<PyResult<Vec<_>>>()?;
-            Ok(PyFrozenSet::new(py, &members)?.unbind())
-        })
-        .map(|made| made.clone_ref(py))
-    }
-
     /// `async for evt in policy.apply(turn)`.
     fn apply(&self, turn: &Bound<'_, PyAny>) -> PyResult<Py<PyAny>> {
         let py = turn.py();
@@ -515,5 +522,11 @@ pub(super) fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
     let nudge = namespace::module(m, NUDGE)?;
     nudge.add_class::<PyForcedTerminalCall>()?;
     nudge.add_class::<PyTerminalNudgePolicy>()?;
+    // `coordinates = frozenset({TurnCoordinate.turn_start,
+    // TurnCoordinate.finish_nudge})`, a class attribute.
+    crate::bind::policies::class_coordinates::install(
+        &m.py().get_type::<PyTerminalNudgePolicy>(),
+        &["turn_start", "finish_nudge"],
+    )?;
     Ok(())
 }

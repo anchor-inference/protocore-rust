@@ -173,6 +173,49 @@ fn count_attr(value: &Bound<'_, PyAny>) -> i64 {
         .unwrap_or(0)
 }
 
+/// What the class keeps beside its fields: the crate's handle, and the soft
+/// cap's counts and warnings as the host's object held them when the two
+/// were last in step.
+struct NativeSide {
+    handle: RunScopedState,
+    soft_cap_seen: Arc<LevelLock<Option<SoftCapSeen>>>,
+}
+
+impl Default for NativeSide {
+    fn default() -> Self {
+        Self {
+            handle: RunScopedState::default(),
+            soft_cap_seen: Arc::new(LevelLock::new(Level::Cell, None)),
+        }
+    }
+}
+
+/// The counts and warnings of a `ToolCallSoftCapState`.
+#[derive(Clone, Default, PartialEq)]
+struct SoftCapSeen {
+    counts: IndexMap<String, i64>,
+    warnings: Vec<serde_json::Map<String, serde_json::Value>>,
+}
+
+/// The counts and warnings the host's `ToolCallSoftCapState` holds now.
+fn host_soft_cap(soft: &Bound<'_, PyAny>) -> PyResult<SoftCapSeen> {
+    let counts = getattr_opt(soft, "counts")?
+        .map(|found| counts(&found))
+        .unwrap_or_default();
+    let warnings = match getattr_opt(soft, "warnings")? {
+        Some(found) if !found.is_none() => found
+            .try_iter()?
+            .map(|item| {
+                item.and_then(|item| {
+                    <serde_json::Map<String, serde_json::Value> as crate::compat::convert::FromHost>::from_host(&item)
+                })
+            })
+            .collect::<PyResult<_>>()?,
+        _ => Vec::new(),
+    };
+    Ok(SoftCapSeen { counts, warnings })
+}
+
 /// The crate's handle of `state`, refreshed from the fields (see the module
 /// notes). The same `Arc` on every call.
 pub(crate) fn native_handle(state: &Bound<'_, PyRunScopedState>) -> PyResult<RunScopedState> {
@@ -209,22 +252,11 @@ pub(crate) fn native_handle(state: &Bound<'_, PyRunScopedState>) -> PyResult<Run
         .unwrap_or(false);
     let caps = counts(&get(TOOL_CALL_SOFT_CAPS));
     let soft = get(TOOL_CALL_SOFT_CAP_STATE);
-    let soft_counts = getattr_opt(&soft, "counts")?
-        .map(|found| counts(&found))
-        .unwrap_or_default();
+    let SoftCapSeen {
+        counts: soft_counts,
+        warnings: soft_warnings,
+    } = host_soft_cap(&soft)?;
     let soft_lock = getattr_opt(&soft, "lock")?.and_then(|found| host_value(&found));
-    let soft_warnings: Vec<serde_json::Map<String, serde_json::Value>> =
-        match getattr_opt(&soft, "warnings")? {
-            Some(found) if !found.is_none() => found
-                .try_iter()?
-                .map(|item| {
-                    item.and_then(|item| {
-                        <serde_json::Map<String, serde_json::Value> as crate::compat::convert::FromHost>::from_host(&item)
-                    })
-                })
-                .collect::<PyResult<_>>()?,
-            _ => Vec::new(),
-        };
     let consecutive = get(CONSECUTIVE_ERROR);
     let consecutive = (!consecutive.is_none()).then(|| ConsecutiveErrorStreak {
         tool_name: text_of(&consecutive, "tool_name"),
@@ -263,13 +295,25 @@ pub(crate) fn native_handle(state: &Bound<'_, PyRunScopedState>) -> PyResult<Run
             }
         }
     }
-    let handle = this.native(py, RunScopedState::default).clone();
+    let side = this.native(py, NativeSide::default);
+    let handle = side.handle.clone();
+    let soft_seen = side.soft_cap_seen.clone();
     drop(this);
     pull_allowances(state, &handle)?;
     remember(state)?;
     let weak = Arc::new(PyWeakrefReference::new(state)?.into_any().unbind());
     let sync: Arc<dyn protocore::contracts::run_state::RunStateHostSync> = Arc::new(HostSync {
         state: weak.clone(),
+    });
+    let host_cap = SoftCapSeen {
+        counts: soft_counts,
+        warnings: soft_warnings,
+    };
+    let host_changed_cap = soft_seen.with(|seen| {
+        (seen.as_ref() != Some(&host_cap)).then(|| {
+            *seen = Some(host_cap.clone());
+            host_cap
+        })
     });
     let budget_held = !field(&state.borrow().values, state.py(), RECOVERY_BUDGET).is_none();
     let budget: Arc<dyn protocore::contracts::run_state::RecoveryBudgetState> =
@@ -285,9 +329,15 @@ pub(crate) fn native_handle(state: &Bound<'_, PyRunScopedState>) -> PyResult<Run
         data.adaptive_safety_band = band;
         data.transport_down_injection_pending = pending;
         data.tool_call_soft_caps = caps;
-        data.tool_call_soft_cap_state.counts = soft_counts;
+        // The soft cap is taken from the host's object only when the host
+        // changed it since the two were last in step: what the crate counted
+        // and has not written back yet (a call of the run still running
+        // while another reads the state in) is kept.
+        if let Some(host_cap) = host_changed_cap {
+            data.tool_call_soft_cap_state.counts = host_cap.counts;
+            data.tool_call_soft_cap_state.warnings = host_cap.warnings;
+        }
         data.tool_call_soft_cap_state.lock = soft_lock;
-        data.tool_call_soft_cap_state.warnings = soft_warnings;
         data.consecutive_error = consecutive;
         data.transport_down = down;
         data.string_type = string_type;
@@ -379,13 +429,13 @@ struct HostSync {
 
 impl HostSync {
     /// Run `f` on the live object, on the loop's thread when a drive is
-    /// running, else here.
+    /// running, else here. Its error is the caller's: a run state the two
+    /// sides could not agree on is not run on.
     fn on_state(
         &self,
         cx: &protocore::ports::drive::CallCx,
-        what: &'static str,
         f: fn(&Bound<'_, PyRunScopedState>) -> PyResult<()>,
-    ) {
+    ) -> Result<(), protocore::ports::PortError> {
         let weak = self.state.clone();
         let run = move |py: Python<'_>| -> PyResult<()> {
             let bound = weak.bind(py).cast::<PyWeakrefReference>()?.clone();
@@ -397,7 +447,7 @@ impl HostSync {
                 None => Ok(()),
             }
         };
-        let outcome = match crate::compat::host::drive_of(cx) {
+        match crate::compat::host::drive_of(cx) {
             Some(drive) => drive.inline_blocking(
                 move |py| {
                     run(py)?;
@@ -410,28 +460,28 @@ impl HostSync {
             })
             .map_err(crate::rt::host_error::HostError::into_port)
             .and_then(|r| r),
-        };
-        if let Err(error) = outcome {
-            tracing::warn!(
-                target: "protocore.contracts.run_state",
-                "the run state could not be kept in step with its host object ({what}): {error}"
-            );
         }
     }
 }
 
 impl protocore::contracts::run_state::RunStateHostSync for HostSync {
-    fn pull(&self, cx: &protocore::ports::drive::CallCx) {
-        self.on_state(cx, "pull", |state| native_handle(state).map(|_| ()));
+    fn pull(
+        &self,
+        cx: &protocore::ports::drive::CallCx,
+    ) -> Result<(), protocore::ports::PortError> {
+        self.on_state(cx, |state| native_handle(state).map(|_| ()))
     }
-    fn push(&self, cx: &protocore::ports::drive::CallCx) {
-        self.on_state(cx, "push", |state| {
+    fn push(
+        &self,
+        cx: &protocore::ports::drive::CallCx,
+    ) -> Result<(), protocore::ports::PortError> {
+        self.on_state(cx, |state| {
             let handle = state
                 .borrow()
                 .native
                 .get(state.py())
-                .and_then(|held| held.downcast_ref::<RunScopedState>())
-                .cloned();
+                .and_then(|held| held.downcast_ref::<NativeSide>())
+                .map(|side| side.handle.clone());
             match handle {
                 Some(handle) => {
                     push_native_writes(state, &handle)?;
@@ -439,7 +489,7 @@ impl protocore::contracts::run_state::RunStateHostSync for HostSync {
                 }
                 None => Ok(()),
             }
-        });
+        })
     }
 }
 
@@ -459,8 +509,8 @@ pub(crate) fn budget_object<'py>(
         .borrow()
         .native
         .get(py)
-        .and_then(|found| found.downcast_ref::<RunScopedState>())
-        .cloned();
+        .and_then(|found| found.downcast_ref::<NativeSide>())
+        .map(|side| side.handle.clone());
     let Some(handle) = handle else {
         return Ok(held);
     };
@@ -523,8 +573,8 @@ pub(crate) fn put_budget(
         .borrow()
         .native
         .get(py)
-        .and_then(|found| found.downcast_ref::<RunScopedState>())
-        .cloned();
+        .and_then(|found| found.downcast_ref::<NativeSide>())
+        .map(|side| side.handle.clone());
     if let Some(handle) = handle {
         let slot: Arc<dyn protocore::contracts::run_state::RecoveryBudgetState> = if value.is_none()
         {
@@ -1023,8 +1073,8 @@ pub(crate) fn host_state<'py>(
             .borrow()
             .native
             .get(py)
-            .and_then(|held| held.downcast_ref::<RunScopedState>())
-            .is_some_and(|held| held.ptr_eq(handle))
+            .and_then(|held| held.downcast_ref::<NativeSide>())
+            .is_some_and(|held| held.handle.ptr_eq(handle))
     })
 }
 
@@ -1197,6 +1247,18 @@ fn push_soft_cap_state(
             .and_then(|lock| crate::compat::convert::host_object(py, lock))
     {
         held.setattr("lock", lock)?;
+    }
+    // The two are in step now: the next read-in keeps the handle's unless
+    // the host changes its object in between.
+    let now = host_soft_cap(&held)?;
+    let seen = state
+        .borrow()
+        .native
+        .get(py)
+        .and_then(|found| found.downcast_ref::<NativeSide>())
+        .map(|side| side.soft_cap_seen.clone());
+    if let Some(seen) = seen {
+        seen.with(|slot| *slot = Some(now));
     }
     Ok(())
 }

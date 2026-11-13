@@ -364,7 +364,7 @@ fn host_handler(
             Box::pin(call_host(
                 move |py| {
                     let ctx = context_to_py(py, &ctx)?;
-                    let next = next_to_py(py, next)?;
+                    let next = next_to_py(py, next, NextAnswers::Outcome)?;
                     make_call(py, &handler, PyTuple::new(py, [ctx, next])?, timeout_s)
                 },
                 kind,
@@ -444,7 +444,19 @@ enum Op {
     Dispatch,
     Around(Py<PyAny>),
     /// The rest of an around chain, behind a handler's `next_`.
-    Next(AroundNext),
+    Next(AroundNext, NextAnswers),
+}
+
+/// What a `next_` hands back.
+#[derive(Clone, Copy)]
+enum NextAnswers {
+    /// The rest of an around chain (a handler's `next_`): its outcome, a
+    /// `LifecycleOutcome` (`_invoke` of `hooks/manager.py:278`).
+    Outcome,
+    /// The work a caller of `around` wraps, as the host registry it is
+    /// handed to calls it: whatever the work answered, as it is - never an
+    /// outcome read off its shape.
+    AsIs,
 }
 
 /// `await manager.dispatch(ctx)`, `await manager.around(ctx, next_)` or
@@ -473,7 +485,7 @@ impl TurnBody for LifecycleCall {
     /// A handler's `next_` waits for whatever runs the chain to run the
     /// rest of it.
     fn asks_its_maker(&self) -> bool {
-        matches!(self.op, Some(Op::Next(_)))
+        matches!(self.op, Some(Op::Next(..)))
     }
 
     fn run(self: Box<Self>, drive: Drive) -> BoxFuture<'static, DriveResult> {
@@ -489,23 +501,35 @@ impl TurnBody for LifecycleCall {
             let outcome = match op.expect("an operation") {
                 Op::Dispatch => manager.dispatch(ctx).await,
                 Op::Around(work) => manager.around(ctx, host_work(Arc::new(work))).await,
-                Op::Next(next) => {
+                Op::Next(next, answers) => {
                     return match capture_next_error(next(ctx)).await {
                         // `AroundNext` answers `Any`. The rest of a chain
-                        // answers its outcome; the work a caller of
-                        // `around` wraps - which the host registry it was
-                        // handed to calls as its `next_` - answers whatever
-                        // it likes, the dispatch's tool call nothing
-                        // (`produced.append(await _run_tool())`). What does
-                        // not read as an outcome is handed back as it is.
-                        Ok(value) => {
-                            match serde_json::from_value::<LifecycleOutcome>(value.clone()) {
-                                Ok(outcome) if value.is_object() => {
-                                    Ok(Some(Box::new(OutcomeValue(outcome)) as Box<dyn IntoPy>))
+                        // answers its outcome (`outcome_value`); the work a
+                        // caller of `around` wraps - which the host registry
+                        // it was handed to calls as its `next_` - answers
+                        // whatever it likes, the dispatch's tool call
+                        // nothing (`produced.append(await _run_tool())`),
+                        // and that is handed back as it is, whatever its
+                        // shape.
+                        Ok(value) => match answers {
+                            NextAnswers::Outcome => {
+                                match serde_json::from_value::<LifecycleOutcome>(value.clone()) {
+                                    Ok(outcome) => {
+                                        Ok(Some(Box::new(OutcomeValue(outcome)) as Box<dyn IntoPy>))
+                                    }
+                                    Err(error) => Err(TurnFailure::Port(PortError::exception(
+                                        NEXT_FAILED.iter().copied(),
+                                        format!(
+                                            "the rest of the around chain answered no \
+                                             LifecycleOutcome: {error}"
+                                        ),
+                                    ))),
                                 }
-                                _ => Ok(Some(Box::new(PlainValue(value)) as Box<dyn IntoPy>)),
                             }
-                        }
+                            NextAnswers::AsIs => {
+                                Ok(Some(Box::new(PlainValue(value)) as Box<dyn IntoPy>))
+                            }
+                        },
                         Err((_, Some(err))) => Err(TurnFailure::Port(err)),
                         Err((failure, None)) => Err(TurnFailure::Port(PortError::exception(
                             NEXT_FAILED.iter().copied(),
@@ -522,14 +546,15 @@ impl TurnBody for LifecycleCall {
     }
 }
 
-/// The `next_` of an around chain as the host's callable (the host registry's
-/// `around` is handed the same one an around handler is).
+/// The work a caller of `around` wraps, as the `next_` the host registry's
+/// `around` is handed: the same callable an around handler is handed, which
+/// answers what the work answered, as it is.
 pub(crate) fn around_next_to_host(py: Python<'_>, next: AroundNext) -> PyResult<Py<PyAny>> {
-    next_to_py(py, next)
+    next_to_py(py, next, NextAnswers::AsIs)
 }
 
 /// The `next_` an around handler is handed.
-fn next_to_py(py: Python<'_>, next: AroundNext) -> PyResult<Py<PyAny>> {
+fn next_to_py(py: Python<'_>, next: AroundNext, answers: NextAnswers) -> PyResult<Py<PyAny>> {
     let function = PyCFunction::new_closure(
         py,
         Some(c"next_"),
@@ -550,7 +575,7 @@ fn next_to_py(py: Python<'_>, next: AroundNext) -> PyResult<Py<PyAny>> {
                     manager: HookManager::new(),
                     context: args.get_item(0)?.unbind(),
                     native: None,
-                    op: Some(Op::Next(next.clone())),
+                    op: Some(Op::Next(next.clone(), answers)),
                 }),
             )
         },
