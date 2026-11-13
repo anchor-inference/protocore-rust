@@ -195,7 +195,8 @@ pub(crate) fn native_handle(state: &Bound<'_, PyRunScopedState>) -> PyResult<Run
             found.get().native()
                 as Arc<dyn protocore::contracts::run_state::SubagentTreePermitState>
         });
-    let counter = host_value(&get(TOOL_ERROR_COUNTER));
+    let counter = get(TOOL_ERROR_COUNTER);
+    let counter = (!counter.is_none()).then(|| crate::compat::detect::run_tool_error_counter(&counter));
     let band = get(ADAPTIVE_SAFETY_BAND);
     let band = (!band.is_none()).then(|| {
         Arc::new(HostSafetyBand {
