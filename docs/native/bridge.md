@@ -146,9 +146,27 @@ back and polls on; the turn stays its own and no thread is woken.
 the consumer holds the loop for the budget plus the longest stretch of
 native work between two requests of the turn. Such a stretch grows with
 the history the turn reads. A turn whose history, after admission, holds
-`PROTOCORE_RT_INLINE_MAX_HISTORY` messages or more (default 4096; `0`:
+`PROTOCORE_RT_INLINE_MAX_HISTORY` messages or more (default 3072; `0`:
 every turn) is therefore never polled by the consumer: its runner polls it
-from the first poll to the last, as before, with the spin below. The limit
+from the first poll to the last, as before, with the spin below.
+
+The default is set by measurement, not learnt at run time, so a run can be
+repeated. On the release wheel (`bench/turn_bench.py`'s `LoopHold`, a text
+turn of 200 deltas on a fresh engine, 15 turns each, median and worst) the
+longest hold of the loop by a turn its consumer polls was:
+
+| history | 1 000 | 2 000 | 3 000 | 4 000 | 5 000 | 6 000 | 10 000 | 30 000 |
+|---|---|---|---|---|---|---|---|---|
+| hold, ms | 0.51 / 0.59 | 0.88 / 1.13 | 1.14 / 1.55 | 1.20 / 1.92 | 1.78 / 2.01 | 2.16 / 2.60 | 2.94 / 3.88 | 11.1 / 17.2 |
+
+That is the step's budget plus a stretch of about 0.25 us a message: the
+first fold of the facts kept with a history (`ports::history::HistoryFact`,
+once for a list) and the request's view, which holds a pointer to every
+message. The target is 2 ms; 3072 keeps the worst sample a quarter under
+it. The limit was 4096 before the measurement: at 4 000 messages the worst
+sample was within 5 % of the target. A turn the runtime polls holds the
+loop for the step's budget only (0.4-0.5 ms at any length). When the
+stretch stops growing with the history the limit can go. The limit
 is a property of the process, read once, like the spin and the number of
 workers; `runtime_info()` reports `inline_max_history`, `inline_turns`
 (turns the consumer polled), `remote_turns` (turns of the runtime alone),

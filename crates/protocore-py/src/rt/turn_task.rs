@@ -55,9 +55,14 @@ use super::runtime::on_runtime_thread;
 /// The history length from which a turn is polled on the runtime only.
 pub(crate) const INLINE_MAX_HISTORY_ENV: &str = "PROTOCORE_RT_INLINE_MAX_HISTORY";
 /// The default of [`INLINE_MAX_HISTORY_ENV`]. The longest stretch of native
-/// work of a turn grows with its history; up to this many messages it
-/// stays well inside the two milliseconds the loop may be held for.
-pub(crate) const DEFAULT_INLINE_MAX_HISTORY: u64 = 4096;
+/// work of a turn still grows with its history (the first fold of the
+/// facts kept with a history, the request's view): measured on the release
+/// wheel, the longest hold of the loop by a turn its consumer polls is
+/// about 0.5 ms + 0.25 us a message - 1.1 ms (worst sample 1.6) at 3 000
+/// messages, 1.8 ms (2.0) at 5 000, 3 ms (3.9) at 10 000. Below this many
+/// messages it stays inside the two milliseconds the loop may be held for
+/// with a quarter to spare.
+pub(crate) const DEFAULT_INLINE_MAX_HISTORY: u64 = 3072;
 
 /// Somebody is polling the turn.
 const POLLING: u8 = 1;
