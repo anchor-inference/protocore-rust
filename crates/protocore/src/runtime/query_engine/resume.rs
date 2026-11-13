@@ -943,10 +943,15 @@ pub async fn resume_from_snapshot(
     // `self.run_state.apply_snapshot(...)` reads the host's object: what
     // the host put on it is read in first, and what the restore puts in the
     // handle is written back to it when the restore ends.
-    engine.run_state().pull_from_host(cx);
+    engine
+        .run_state()
+        .pull_from_host(cx)
+        .map_err(|error| ResumeError::Turn(error.into()))?;
     let outcome = resume_pulled(engine, cx, snapshot).await;
-    engine.run_state().push_to_host(cx);
-    outcome
+    let pushed = engine.run_state().push_to_host(cx);
+    let outcome = outcome?;
+    pushed.map_err(|error| ResumeError::Turn(error.into()))?;
+    Ok(outcome)
 }
 
 async fn resume_pulled(

@@ -207,7 +207,7 @@ pub fn stamp_run_outcome(
 /// satisfied preconditions) goes there before, so the read takes nothing
 /// back. The reference has one object, read and written in place.
 pub async fn persist_snapshot(engine: &QueryEngine, cx: &CallCx) -> Result<(), TurnError> {
-    engine.run_state().push_to_host(cx);
+    engine.run_state().push_to_host(cx)?;
     if let Some(host) = engine.host()
         && let Some(call) = host.persist_snapshot(cx)
     {

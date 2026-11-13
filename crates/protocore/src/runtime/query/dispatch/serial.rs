@@ -1079,10 +1079,12 @@ pub async fn dispatch_tool_with(
     // The run state is read here and written by the dispatch: the host's
     // object of it is read in first and written back after.
     let state = engine.run_state();
-    state.pull_from_host(cx);
+    state.pull_from_host(cx)?;
     let result = dispatch_tool_in_step(engine, cx, tool_call, sink, &options).await;
-    state.push_to_host(cx);
-    result
+    let pushed = state.push_to_host(cx);
+    result?;
+    pushed?;
+    Ok(())
 }
 
 async fn dispatch_tool_in_step(

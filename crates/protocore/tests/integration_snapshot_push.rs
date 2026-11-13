@@ -40,19 +40,20 @@ struct HostObject {
 }
 
 impl RunStateHostSync for HostObject {
-    fn pull(&self, _: &CallCx) {
+    fn pull(&self, _: &CallCx) -> Result<(), protocore::ports::PortError> {
         let Some(handle) = self.handle.upgrade() else {
-            return;
+            return Ok(());
         };
         let (satisfied, streak) = self.held.with(|h| h.clone());
         handle.with(|d| {
             d.satisfied_preconditions = satisfied;
             d.consecutive_error = streak;
         });
+        Ok(())
     }
-    fn push(&self, _: &CallCx) {
+    fn push(&self, _: &CallCx) -> Result<(), protocore::ports::PortError> {
         let Some(handle) = self.handle.upgrade() else {
-            return;
+            return Ok(());
         };
         let written = handle.with(|d| {
             (
@@ -61,6 +62,7 @@ impl RunStateHostSync for HostObject {
             )
         });
         self.held.with(|h| *h = written);
+        Ok(())
     }
 }
 

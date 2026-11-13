@@ -304,7 +304,9 @@ impl TurnBody for EngineAwait {
             // The run state is read from the host's object first and
             // written back after, as `_dispatch_tool` does.
             let state = engine.run_state();
-            state.pull_from_host(&cx);
+            if let Err(error) = state.pull_from_host(&cx) {
+                return Err(TurnFailure::Port(error));
+            }
             let answer = match job.expect("an engine coroutine runs once") {
                 Job::RecordBatch(calls) => record_batch_tool_intents(&engine, &cx, &calls)
                     .await
@@ -336,10 +338,13 @@ impl TurnBody for EngineAwait {
                     .await
                     .map(|()| Answer::Nothing),
             };
-            state.push_to_host(&cx);
-            match answer {
-                Ok(answer) => Ok(Some(Box::new(answer) as Box<dyn crate::rt::drive::IntoPy>)),
-                Err(error) => Err(failure_of(error)),
+            let pushed = state.push_to_host(&cx);
+            match (answer, pushed) {
+                (Err(error), _) => Err(failure_of(error)),
+                (Ok(_), Err(error)) => Err(TurnFailure::Port(error)),
+                (Ok(answer), Ok(())) => {
+                    Ok(Some(Box::new(answer) as Box<dyn crate::rt::drive::IntoPy>))
+                }
             }
         })
     }

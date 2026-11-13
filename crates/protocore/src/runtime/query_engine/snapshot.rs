@@ -371,7 +371,7 @@ fn build(
     // (a ledger, a tree budget) is read in first. Without a drive the
     // caller (the host's `snapshot()`) has read it in already.
     if let Some(cx) = cx {
-        engine.run_state().pull_from_host(cx);
+        engine.run_state().pull_from_host(cx)?;
     }
     if let Some(gap) = snapshot_gap(engine, !matches!(reads, Reads::None)) {
         return Err(gap.into_error());
@@ -401,7 +401,7 @@ fn build(
     });
     // `ensure_run_work_ledger` puts what it minted on the host's object.
     if let Some(cx) = cx {
-        run_state.push_to_host(cx);
+        run_state.push_to_host(cx)?;
     }
     let now_monotonic = engine.clock().monotonic();
     // What the wind-down, the declared-file read-back and the long-file
