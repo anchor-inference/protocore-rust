@@ -60,10 +60,44 @@ pub(crate) trait ListSpec {
     fn from_host(item: &Bound<'_, PyAny>) -> PyResult<Self::Item>;
     /// `objects` are now the list, `items` what the state holds of them.
     fn stored(engine: &QueryEngine, objects: &[Bound<'_, PyAny>], items: &[Self::Item]);
+    /// The object standing for the item at `index`, made and put there when
+    /// none is ([`super::items`]); a new object of the item for a list
+    /// whose items stand for nothing.
+    fn host_object<'py>(
+        py: Python<'py>,
+        engine: &QueryEngine,
+        index: usize,
+        item: &Self::Item,
+    ) -> PyResult<Bound<'py, PyAny>> {
+        let _ = index;
+        Self::to_host(py, engine, item)
+    }
+    /// Whether the list may hold `objects` (refused with the reason);
+    /// called before they are written.
+    fn admit(engine: &QueryEngine, objects: &[Bound<'_, PyAny>]) -> PyResult<()> {
+        let _ = (engine, objects);
+        Ok(())
+    }
+    /// Before a write of the list: what the objects standing in it show is
+    /// read in from the state.
+    fn before_write(py: Python<'_>, engine: &QueryEngine) -> PyResult<()> {
+        let _ = (py, engine);
+        Ok(())
+    }
+    /// After a write of the list: `objects` stand at their places, and an
+    /// object the list no longer holds is let go of.
+    fn after_write(
+        py: Python<'_>,
+        engine: &QueryEngine,
+        objects: &[Bound<'_, PyAny>],
+    ) -> PyResult<()> {
+        let _ = (py, engine, objects);
+        Ok(())
+    }
 }
 
 /// The lists the sequence can stand for.
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum ListField {
     OpenIntents,
     ActiveRulePaths,
@@ -172,7 +206,8 @@ fn host_list_of<'py, S: ListSpec>(
 ) -> PyResult<Bound<'py, PyList>> {
     let objects = items
         .iter()
-        .map(|item| S::to_host(py, engine, item))
+        .enumerate()
+        .map(|(index, item)| S::host_object(py, engine, index, item))
         .collect::<PyResult<Vec<_>>>()?;
     PyList::new(py, objects)
 }
@@ -216,6 +251,7 @@ fn mutate<'py, S: ListSpec, R>(
     op: &dyn Fn(&Bound<'py, PyList>) -> PyResult<R>,
 ) -> PyResult<Written<'py, R>> {
     loop {
+        S::before_write(py, engine)?;
         let seen = S::load(engine);
         let list = host_list_of::<S>(py, engine, &seen)?;
         let out = op(&list)?;
@@ -224,8 +260,10 @@ fn mutate<'py, S: ListSpec, R>(
             Err(error) if cannot_hold_item(py, &error) => return Ok(Written::Foreign(out, list)),
             Err(error) => return Err(error),
         };
+        S::admit(engine, &objects)?;
         if S::store_if(engine, &seen, new.clone()) {
             S::stored(engine, &objects, &new);
+            S::after_write(py, engine, &objects)?;
             return Ok(Written::Stored(out));
         }
     }
@@ -245,8 +283,11 @@ pub(crate) fn assign(
             Err(error) if cannot_hold_item(value.py(), &error) => return Ok(false),
             Err(error) => return Err(error),
         };
+        S::admit(engine, &objects)?;
+        S::before_write(value.py(), engine)?;
         S::store(engine, items.clone());
         S::stored(engine, &objects, &items);
+        S::after_write(value.py(), engine, &objects)?;
         Ok(true)
     })
 }
@@ -494,8 +535,14 @@ const INTENT_MODULE: &str = "protocore.runtime.intent";
 /// left the list. Reading the list hands out the attached object again, so
 /// `engine.open_intents[0] is record` holds.
 ///
-/// What is not taken in: a change made inside a field's own value
-/// (`record.reserved_result_ids.append(id)`), which no assignment reports.
+/// A field's own container (`reserved_result_ids`) reads, on an attached
+/// record, as a read-only list ([`super::frozen`]): a change made inside it
+/// (`record.reserved_result_ids.append(id)`) could not reach the state, so it
+/// is refused loudly, and a changed list assigned is written. A record one
+/// list holds twice is one record: a field assigned is written to both. A
+/// record another engine's list holds is refused with `UnbuiltError`: each
+/// engine changes its own records as its turn goes, and the two could not
+/// stay one record as the pin's object is.
 pub(crate) struct OpenIntents;
 
 /// An object standing for a record of an engine's list.
@@ -588,15 +635,13 @@ fn find_record(engine: &QueryEngine, key: &(String, String)) -> Option<IntentRec
 }
 
 /// `mutable::Hooks::refresh` of `IntentRecord`: the fields of the engine's
-/// record the object stands for (the ones a lifecycle step changes are all
-/// of them but `reserved_result_ids`, which no step changes and which keeps
-/// its own object).
+/// record the object stands for, `reserved_result_ids` read-only.
 fn refresh_intent(object: &Bound<'_, PyAny>) -> crate::bind::contracts_stores::mutable::Refreshed {
     let Some((engine, key)) = attachment_of(object) else {
         return Ok(None);
     };
     let Some(record) = find_record(&engine, &key) else {
-        detach(object);
+        release_record(object)?;
         return Ok(None);
     };
     let py = object.py();
@@ -627,6 +672,14 @@ fn refresh_intent(object: &Bound<'_, PyAny>) -> crate::bind::contracts_stores::m
     );
     put("reported", record.reported.into_bound_py_any(py)?);
     put("_key", PyString::new(py, &record.key).into_any());
+    put(
+        "reserved_result_ids",
+        super::frozen::freeze(
+            PyList::new(py, &record.reserved_result_ids)?.into_any(),
+            "protocore.runtime.intent.IntentRecord.reserved_result_ids of \
+             protocore.runtime.query_engine.QueryEngine.open_intents",
+        )?,
+    );
     Ok(Some(values))
 }
 
@@ -659,22 +712,33 @@ fn written_intent(
     };
     let new_key = key_of(&record);
     let replaced = engine.with_state_host(|s| {
-        match s
+        let mut replaced = false;
+        for held in s
             .open_intents
             .iter_mut()
-            .find(|r| r.operation_id == key.0 && r.tool_call_id == key.1)
+            .filter(|r| r.operation_id == key.0 && r.tool_call_id == key.1)
         {
-            Some(held) => {
-                *held = record;
-                true
-            }
-            None => false,
+            *held = record.clone();
+            replaced = true;
         }
+        replaced
     });
     if replaced {
         attach(py, &engine, object, new_key);
     } else {
-        detach(object);
+        release_record(object)?;
+    }
+    Ok(())
+}
+
+/// `object` stands for no record any more: its `reserved_result_ids` is a
+/// list of its own again.
+fn release_record(object: &Bound<'_, PyAny>) -> PyResult<()> {
+    detach(object);
+    let ids = object.getattr("reserved_result_ids")?;
+    if ids.is_instance_of::<PyList>() {
+        let plain = PyList::new(object.py(), ids.try_iter()?.collect::<PyResult<Vec<_>>>()?)?;
+        object.setattr("reserved_result_ids", plain)?;
     }
     Ok(())
 }
@@ -864,6 +928,43 @@ impl ListSpec for OpenIntents {
             attach(object.py(), engine, object, key_of(record));
         }
     }
+
+    fn admit(engine: &QueryEngine, objects: &[Bound<'_, PyAny>]) -> PyResult<()> {
+        for object in objects {
+            if let Some((owner, _)) = attachment_of(object)
+                && !owner.same(engine)
+            {
+                return Err(UnbuiltError::new_err(format!(
+                    "{}.QueryEngine.open_intents cannot hold an IntentRecord another engine's \
+                     open_intents holds: the native engines keep their records as typed state \
+                     each, and one record of two engines would part; put a copy in, or take it \
+                     out of the other engine's list first",
+                    super::MODULE
+                )));
+            }
+        }
+        Ok(())
+    }
+
+    /// A record the list no longer holds is let go of.
+    fn after_write(
+        py: Python<'_>,
+        engine: &QueryEngine,
+        objects: &[Bound<'_, PyAny>],
+    ) -> PyResult<()> {
+        let gone: Vec<Bound<'_, PyAny>> = ATTACHED.with(|all| {
+            all.iter()
+                .filter(|a| a.engine.same(engine))
+                .map(|a| a.object.bind(py).clone())
+                .collect()
+        });
+        for object in gone {
+            if !objects.iter().any(|kept| kept.is(&object)) {
+                release_record(&object)?;
+            }
+        }
+        Ok(())
+    }
 }
 
 // --- the run's continuity records --------------------------------------------
@@ -871,12 +972,17 @@ impl ListSpec for OpenIntents {
 // `active_rule_paths`, `discovered_rules`, `session_grants`, `profile_audit`,
 // `usage_rows`, `lanes` and `spans` (`query_engine.py:1607-1617`): records
 // the caller owns and reads back, the engine state's fields of the same
-// names. The pin's code only assigns these lists and appends to them
-// (`correctness_bind.py:35`, `:116`; `query.py:1405`, `:1431`); an item read
-// out of one is a new object of the state's record, so a change made inside
-// an item read (`engine.spans[0].attributes[k] = v`) does not reach the
-// state - an item is changed by putting it back. An item of another type than
-// the record's is refused with `UnbuiltError`.
+// names. An item of another type than the record's is refused with
+// `UnbuiltError`.
+//
+// The items the pin changes in place - `UsageRow`, `Lane` and `Span`, whose
+// lists `release_lane`, `mark_diverged` and the ledger work on - stand for
+// their records ([`super::items`]): a field read or assigned on one is the
+// state's record. A container inside a record read out of a list (a row of
+// `profile_audit`, `Span.attributes`) is read-only ([`super::frozen`]): a
+// change in it could not reach the state, so it is refused loudly. The
+// frozen records (`RuleFile`, `CommandGrant`) and the paths are new objects
+// of the state's records on each read.
 
 /// What a continuity list says when it cannot hold an item.
 fn cannot_hold(list: &str, item: &Bound<'_, PyAny>, why: &str) -> PyErr {
@@ -965,6 +1071,18 @@ macro_rules! state_field_spec {
             fn store_field(engine: &QueryEngine, new: Vec<$item>) {
                 engine.with_state_host(|s| s.$field = new);
             }
+            #[allow(dead_code, reason = "read by the lists whose items stand for records")]
+            fn item_at(engine: &QueryEngine, index: usize) -> Option<$item> {
+                engine.with_state_host(|s| s.$field.get(index).cloned())
+            }
+            #[allow(dead_code, reason = "read by the lists whose items stand for records")]
+            fn store_at(engine: &QueryEngine, index: usize, item: $item) {
+                engine.with_state_host(|s| {
+                    if let Some(held) = s.$field.get_mut(index) {
+                        *held = item;
+                    }
+                });
+            }
         }
     };
 }
@@ -972,6 +1090,31 @@ macro_rules! state_field_spec {
 /// The [`ListSpec`] of a `state_field_spec!` with its two conversions.
 macro_rules! state_list_spec {
     ($spec:ident, $item:ty, $to:expr, $from:expr) => {
+        state_list_spec!(@impl $spec, $item, $to, $from, {});
+    };
+    ($spec:ident, $item:ty, $to:expr, $from:expr, attached) => {
+        state_list_spec!(@impl $spec, $item, $to, $from, {
+            fn host_object<'py>(
+                py: Python<'py>,
+                engine: &QueryEngine,
+                index: usize,
+                item: &$item,
+            ) -> PyResult<Bound<'py, PyAny>> {
+                record_object::<Self>(py, engine, index, item)
+            }
+            fn before_write(py: Python<'_>, engine: &QueryEngine) -> PyResult<()> {
+                read_in::<Self>(py, engine)
+            }
+            fn after_write(
+                py: Python<'_>,
+                engine: &QueryEngine,
+                objects: &[Bound<'_, PyAny>],
+            ) -> PyResult<()> {
+                settle::<Self>(py, engine, objects)
+            }
+        });
+    };
+    (@impl $spec:ident, $item:ty, $to:expr, $from:expr, { $($extra:tt)* }) => {
         impl ListSpec for $spec {
             type Item = $item;
 
@@ -1003,6 +1146,7 @@ macro_rules! state_list_spec {
                 ($from)(item)
             }
             fn stored(_: &QueryEngine, _: &[Bound<'_, PyAny>], _: &[$item]) {}
+            $($extra)*
         }
     };
 }
@@ -1091,7 +1235,10 @@ state_list_spec!(
     ProfileAudit,
     serde_json::Map<String, serde_json::Value>,
     |py: Python<'py>, row: &serde_json::Map<String, serde_json::Value>| -> PyResult<Bound<'py, PyAny>> {
-        Ok(pythonize::pythonize(py, row)?)
+        super::frozen::freeze(
+            pythonize::pythonize(py, row)?,
+            "a row of protocore.runtime.query_engine.QueryEngine.profile_audit",
+        )
     },
     |item: &Bound<'_, PyAny>| -> PyResult<serde_json::Map<String, serde_json::Value>> {
         json_map("profile_audit", item, item)
@@ -1125,7 +1272,8 @@ state_list_spec!(
             output_tokens: attr_int(LIST, item, "output_tokens")?,
             success: attr_bool(LIST, item, "success")?,
         })
-    }
+    },
+    attached
 );
 
 state_field_spec!(Lanes, Lane, lanes);
@@ -1164,7 +1312,8 @@ state_list_spec!(
             locked_by: attr_opt_str(LIST, item, "locked_by")?,
             diverged: attr_bool(LIST, item, "diverged")?,
         })
-    }
+    },
+    attached
 );
 
 state_field_spec!(Spans, Span, spans);
@@ -1184,8 +1333,227 @@ state_list_spec!(
             name: attr_str(LIST, item, "name")?,
             attributes: json_map(LIST, item, &item.getattr("attributes")?)?,
         })
-    }
+    },
+    attached
 );
+
+// --- the records that stand for the state's ----------------------------------
+
+/// A continuity list whose items stand for its records ([`super::items`]).
+pub(crate) trait StandsFor: ListSpec {
+    const FIELD: ListField;
+    const MODULE: &'static str;
+    const CLASS: &'static str;
+    /// The record's fields, in the dataclass's order.
+    const FIELDS: &'static [&'static str];
+    /// The fields that hold a container, read-only on a record of the list.
+    const NESTED: &'static [&'static str];
+    fn item_at(engine: &QueryEngine, index: usize) -> Option<Self::Item>;
+    fn store_at(engine: &QueryEngine, index: usize, item: Self::Item);
+}
+
+/// The object standing at `index`, or a new one of `item` put there.
+fn record_object<'py, S: StandsFor>(
+    py: Python<'py>,
+    engine: &QueryEngine,
+    index: usize,
+    item: &S::Item,
+) -> PyResult<Bound<'py, PyAny>> {
+    if let Some(object) = super::items::object_at(py, engine, S::FIELD, index) {
+        return Ok(object);
+    }
+    let made = S::to_host(py, engine, item)?;
+    super::items::place(py, engine, S::FIELD, index, &made);
+    Ok(made)
+}
+
+/// Every object standing in the list takes in its record, so one the write
+/// lets go of keeps the record as it was.
+fn read_in<S: StandsFor>(py: Python<'_>, engine: &QueryEngine) -> PyResult<()> {
+    for object in super::items::objects_of(py, engine, S::FIELD) {
+        object.getattr(S::FIELDS[0])?;
+    }
+    Ok(())
+}
+
+/// `objects` are the list now: each stands at its place, and one the list
+/// no longer holds is let go of, its containers its own again.
+fn settle<S: StandsFor>(
+    py: Python<'_>,
+    engine: &QueryEngine,
+    objects: &[Bound<'_, PyAny>],
+) -> PyResult<()> {
+    let class = facade_attr(py, S::MODULE, S::CLASS)?;
+    let gone: Vec<Bound<'_, PyAny>> = super::items::objects_of(py, engine, S::FIELD)
+        .into_iter()
+        .filter(|old| !objects.iter().any(|new| new.is(old)))
+        .collect();
+    let mut placed = Vec::with_capacity(objects.len());
+    for object in objects {
+        placed.push(object.is_instance(&class)?.then(|| object.clone()));
+    }
+    super::items::place_all(py, engine, S::FIELD, &placed);
+    for object in gone {
+        if super::items::places(&object).is_empty() {
+            thaw::<S>(&object)?;
+        }
+    }
+    Ok(())
+}
+
+/// The containers of an object that stands for no record any more: plain
+/// copies the host may change.
+fn thaw<S: StandsFor>(object: &Bound<'_, PyAny>) -> PyResult<()> {
+    let py = object.py();
+    for name in S::NESTED {
+        let value = object.getattr(*name)?;
+        let plain = py.import("copy")?.getattr("deepcopy")?.call1((value,))?;
+        object.setattr(*name, plain)?;
+    }
+    Ok(())
+}
+
+/// `Hooks::refresh` of the record class of `S`: the fields of the record the
+/// object stands for, its containers read-only.
+fn refresh_record<S: StandsFor>(
+    object: &Bound<'_, PyAny>,
+) -> crate::bind::contracts_stores::mutable::Refreshed {
+    let Some((engine, _, index)) = super::items::places(object).into_iter().next() else {
+        return Ok(None);
+    };
+    let Some(item) = S::item_at(&engine, index) else {
+        return Ok(None);
+    };
+    let py = object.py();
+    let fresh = S::to_host(py, &engine, &item)?;
+    let mut values = Vec::with_capacity(S::FIELDS.len());
+    for name in S::FIELDS {
+        let mut value = fresh.getattr(*name)?;
+        if S::NESTED.contains(name) {
+            value = super::frozen::freeze(
+                value,
+                &format!(
+                    "{}.{}.{name} of protocore.runtime.query_engine.QueryEngine.{}",
+                    S::MODULE,
+                    S::CLASS,
+                    S::FIELD.name()
+                ),
+            )?;
+        }
+        values.push(((*name).to_owned(), value.unbind()));
+    }
+    Ok(Some(values))
+}
+
+/// `Hooks::written` of the record class of `S`: every record the object
+/// stands for becomes what the object holds now, or the write is refused
+/// with `UnbuiltError` when the record cannot hold it.
+fn written_record<S: StandsFor>(
+    object: &Bound<'_, PyAny>,
+    values: crate::bind::contracts_stores::mutable::FieldValues<'_>,
+) -> PyResult<()> {
+    let places = super::items::places(object);
+    if places.is_empty() {
+        return Ok(());
+    }
+    let py = object.py();
+    let kwargs = PyDict::new(py);
+    for (name, value) in values {
+        match value {
+            Some(value) => kwargs.set_item(*name, value)?,
+            None => {
+                return Err(cannot_hold(
+                    S::FIELD.name(),
+                    object,
+                    &format!("its {name} was deleted"),
+                ));
+            }
+        }
+    }
+    let made = facade_attr(py, S::MODULE, S::CLASS)?.call((), Some(&kwargs))?;
+    let item = S::from_host(&made)?;
+    for (engine, _, index) in places {
+        S::store_at(&engine, index, item.clone());
+    }
+    Ok(())
+}
+
+macro_rules! attached_spec {
+    ($spec:ident, $field:ident, $module:expr, $class:literal, [$($name:literal),*], [$($nested:literal),*]) => {
+        impl StandsFor for $spec {
+            const FIELD: ListField = ListField::$field;
+            const MODULE: &'static str = $module;
+            const CLASS: &'static str = $class;
+            const FIELDS: &'static [&'static str] = &[$($name),*];
+            const NESTED: &'static [&'static str] = &[$($nested),*];
+            fn item_at(engine: &QueryEngine, index: usize) -> Option<Self::Item> {
+                Self::item_at(engine, index)
+            }
+            fn store_at(engine: &QueryEngine, index: usize, item: Self::Item) {
+                Self::store_at(engine, index, item)
+            }
+        }
+    };
+}
+
+attached_spec!(
+    UsageRows,
+    UsageRows,
+    LEDGER_MODULE,
+    "UsageRow",
+    [
+        "seq",
+        "kind",
+        "run_id",
+        "operation_id",
+        "input_tokens",
+        "output_tokens",
+        "success"
+    ],
+    []
+);
+attached_spec!(
+    Lanes,
+    Lanes,
+    LANES_MODULE,
+    "Lane",
+    [
+        "lane_id",
+        "cursor",
+        "model",
+        "toolset",
+        "locked_by",
+        "diverged"
+    ],
+    []
+);
+attached_spec!(
+    Spans,
+    Spans,
+    TELEMETRY_MODULE,
+    "Span",
+    ["name", "attributes"],
+    ["attributes"]
+);
+
+/// Make the records of `usage_rows`, `lanes` and `spans` stand for the
+/// engine's ([`super::items`]).
+pub(crate) fn install_record_hooks() {
+    use crate::bind::contracts_stores::mutable::Hooks;
+    use crate::bind::policies::records::{PyLane, PySpan, PyUsageRow};
+    let _ = PyUsageRow::hooks().set(Hooks {
+        refresh: refresh_record::<UsageRows>,
+        written: written_record::<UsageRows>,
+    });
+    let _ = PyLane::hooks().set(Hooks {
+        refresh: refresh_record::<Lanes>,
+        written: written_record::<Lanes>,
+    });
+    let _ = PySpan::hooks().set(Hooks {
+        refresh: refresh_record::<Spans>,
+        written: written_record::<Spans>,
+    });
+}
 
 /// A spec over the queue `live_queues.$field`.
 macro_rules! state_field_queue {

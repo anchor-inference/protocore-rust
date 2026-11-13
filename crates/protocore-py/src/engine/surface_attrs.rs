@@ -152,6 +152,9 @@ fn set_fitted(engine: &QueryEngine, value: &Bound<'_, PyAny>) -> PyResult<()> {
 pub(crate) fn register(py: Python<'_>) -> PyResult<()> {
     // A record `open_intents` holds is the engine's record (`state_list`).
     crate::bind::dispatch::install_record_hooks(state_list::INTENT_HOOKS);
+    // A `UsageRow`, `Lane` or `Span` a continuity list holds is the
+    // engine's record (`items`).
+    state_list::install_record_hooks();
     slot_attrs::register(
         py,
         SlotAttr {

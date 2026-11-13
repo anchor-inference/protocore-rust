@@ -535,9 +535,18 @@ operation applies to the facade's objects of the state and puts the result
 back with a compare-and-swap on the state. A record of `open_intents` put in
 or read out stays attached to the engine's record (`mutable::Hooks` on
 `IntentRecord`): field reads take in the state's record, field assignments
-write it back. An item of the other lists reads as a new object of the
-state's value, so a change made inside an item read does not reach the state
-(the pin's code only assigns and appends these). A list operation whose
+write it back, to every place of the list that holds it; a record another
+engine's list holds is refused (`UnbuiltError`). A `UsageRow`, `Lane` or
+`Span` put into `usage_rows`, `lanes` or `spans`, or read out of it, stands
+for the record at its place the same way (`engine/items.rs`), so
+`mark_diverged(engine.lanes, id)` changes the engine's lane; one the list
+lets go of keeps the record as it last was. A container inside a record the
+engine holds - a row of `profile_audit`, `Span.attributes`,
+`IntentRecord.reserved_result_ids`, and `_last_request_manifest` - reads as a
+read-only copy (`engine/frozen.rs`): a change in place raises
+`UnbuiltError`, and a changed copy assigned is written. The paths and the
+frozen records (`RuleFile`, `CommandGrant`) read as new objects of the
+state's values. A list operation whose
 result holds an item of another type makes that list the attribute's held
 value (above).
 
