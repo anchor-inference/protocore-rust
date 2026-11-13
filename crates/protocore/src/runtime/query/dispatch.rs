@@ -129,9 +129,11 @@ pub async fn dispatch_tool_calls(
     let mut parallel_eligible = vec![false; pending_tool_calls.len()];
     if rc.parallel_read_tools_enabled {
         for (i, tc) in pending_tool_calls.iter().enumerate() {
-            parallel_eligible[i] = !over_cap.contains(&tc.id)
-                && !held.contains_key(&tc.id)
-                && is_parallel_safe_tool(cx, tc, hook_predicate.as_ref())?;
+            // Asked of every call, then masked for those answered without
+            // being run (`not_run`), as the reference does.
+            parallel_eligible[i] = is_parallel_safe_tool(cx, tc, hook_predicate.as_ref())?
+                && !over_cap.contains(&tc.id)
+                && !held.contains_key(&tc.id);
         }
     }
 
@@ -141,9 +143,10 @@ pub async fn dispatch_tool_calls(
     let mut delegation_eligible = vec![false; pending_tool_calls.len()];
     if subagent_concurrency_cap >= 2 {
         for (i, tc) in pending_tool_calls.iter().enumerate() {
-            delegation_eligible[i] = !over_cap.contains(&tc.id)
-                && !held.contains_key(&tc.id)
-                && is_delegation_parallel_safe(engine, cx, tc, hook_predicate.as_ref())?;
+            delegation_eligible[i] =
+                is_delegation_parallel_safe(engine, cx, tc, hook_predicate.as_ref())?
+                    && !over_cap.contains(&tc.id)
+                    && !held.contains_key(&tc.id);
         }
     }
 
@@ -457,8 +460,6 @@ fn serial_truthy(value: &Value) -> bool {
 
 /// `_is_parallel_safe_tool(engine, tool_call, hook_match_predicate)`
 /// (`query.py:6455`).
-/// `_is_parallel_safe_tool(engine, tool_call, hook_match_predicate)`
-/// (`query.py:6446`).
 pub fn is_parallel_safe_tool(
     cx: &CallCx,
     tool_call: &ToolCall,

@@ -23,6 +23,7 @@ use protocore::contracts::types::{ContractModel, Message, StopReason};
 use protocore::exec::clock::Clock;
 use protocore::ports::Ports;
 use protocore::ports::history::HistorySnapshot;
+use protocore::ports::tools::ToolRegistry as ToolRegistryPort;
 use protocore::runtime::query_engine::snapshot::{EngineSnapshot, snapshot};
 use protocore::runtime::query_engine::{EngineSeams, QueryEngine, QueryEngineConfig, TurnError};
 use protocore::runtime::tool_registry::{LexiconChoice, ToolRegistry};
@@ -129,9 +130,10 @@ fn build(case: &Map<String, Value>, llm: &InMemoryLLMProvider) -> (QueryEngine, 
             Some(message) => Arc::new(Raises(message.to_owned())),
             None => Arc::new(llm.clone()),
         };
+    let registry = Arc::new(ToolRegistry::new(LexiconChoice::Off, None));
     let ports = Ports::new(
         provider,
-        Arc::new(ToolRegistry::new(LexiconChoice::Off, None)),
+        registry.clone(),
         Arc::new(InMemoryEventStream::new()),
         Arc::new(InMemoryHookManager::new()),
         Arc::new(harness::NoSkills),
@@ -148,6 +150,14 @@ fn build(case: &Map<String, Value>, llm: &InMemoryLLMProvider) -> (QueryEngine, 
         snapshot: Some(EngineSnapshot::shared()),
         ..EngineSeams::default()
     });
+    if let Some(tools) = case.get("tools").and_then(Value::as_array) {
+        let (drive, _pull) = protocore::ports::drive::NativeDrive::open();
+        let cx = engine.call_cx(drive, protocore::ports::drive::DriveId::next());
+        for tool in tools {
+            assert_eq!(tool.as_str(), Some("Sandbox"), "tool {tool} not mapped");
+            ToolRegistryPort::register(registry.as_ref(), &cx, Arc::new(Sandbox)).unwrap();
+        }
+    }
     if let Some(history) = case.get("history").and_then(Value::as_array) {
         let mut h = HistorySnapshot::new();
         for m in history {
@@ -156,6 +166,72 @@ fn build(case: &Map<String, Value>, llm: &InMemoryLLMProvider) -> (QueryEngine, 
         engine.set_history(h);
     }
     (engine, clock)
+}
+
+/// A tool of the `sandbox` side-effect class: with no command spelling
+/// declared, the shell safety policy sends every call of it for approval.
+struct Sandbox;
+
+impl protocore::ports::tools::Tool for Sandbox {
+    fn name(
+        &self,
+        _: &protocore::ports::drive::CallCx,
+    ) -> Result<String, protocore::ports::PortError> {
+        Ok("Sandbox".to_owned())
+    }
+    fn definition(
+        &self,
+        _: &protocore::ports::drive::CallCx,
+    ) -> Result<protocore::contracts::types::ToolDefinition, protocore::ports::PortError> {
+        Ok(serde_json::from_value(serde_json::json!({
+            "name": "Sandbox",
+            "description": "runs a command",
+            "parameters": {"type": "object", "properties": {"cmd": {"type": "string"}}, "required": []},
+        }))
+        .unwrap())
+    }
+    fn side_effect_class(
+        &self,
+        _: &protocore::ports::drive::CallCx,
+    ) -> Result<Option<String>, protocore::ports::PortError> {
+        Ok(Some("sandbox".to_owned()))
+    }
+    fn invoke<'a>(
+        &'a self,
+        _: &protocore::ports::drive::CallCx,
+        _: protocore::ports::contract::ToolContext,
+        _: Map<String, Value>,
+    ) -> protocore::ports::PortFuture<'a, protocore::contracts::types::ToolResult> {
+        protocore::ports::ready(Ok(protocore::contracts::types::ToolResult::new("", "ran")))
+    }
+}
+
+/// `int_<hex>` / `op_<hex>` / `res_<hex>` as zeros of the same shape, as
+/// the generator writes the ids the core mints at random.
+fn zeros(minted: &Value) -> Value {
+    let minted = minted.as_str().unwrap();
+    let (prefix, digits) = minted.split_once('_').unwrap();
+    Value::from(format!("{prefix}_{}", "0".repeat(digits.len())))
+}
+
+fn stable(snapshot: &mut Value) {
+    if let Some(interrupts) = snapshot["pending_interrupts"].as_array_mut() {
+        for interrupt in interrupts {
+            interrupt["interrupt_id"] = zeros(&interrupt["interrupt_id"]);
+        }
+    }
+    if let Some(intents) = snapshot["open_intents"].as_array_mut() {
+        for intent in intents {
+            intent["operation_id"] = zeros(&intent["operation_id"]);
+            let reserved: Vec<Value> = intent["reserved_result_ids"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(zeros)
+                .collect();
+            intent["reserved_result_ids"] = Value::Array(reserved);
+        }
+    }
 }
 
 /// A provider whose stream raises `RuntimeError` with the case's message.
@@ -268,6 +344,25 @@ async fn run_case(case: &Map<String, Value>) -> Result<Value, TurnError> {
                 task.await.unwrap()?;
                 turned = true;
             }
+            "reserve" => {
+                let config = engine.config();
+                for entry in case["reserve"].as_array().unwrap() {
+                    let record = protocore::runtime::intent::commit_intent(
+                        entry[0].as_str().unwrap(),
+                        entry[1].as_str().unwrap(),
+                        &config.rc,
+                        &entry[2],
+                        protocore::runtime::intent::RESERVED,
+                        &config.tool_roles,
+                    );
+                    engine.with_state_host(|s| s.open_intents.push(record));
+                }
+            }
+            "set" => {
+                for (key, value) in case["set"].as_object().unwrap() {
+                    set_field(&engine, key, value);
+                }
+            }
             other => panic!("action {other}"),
         }
     }
@@ -296,6 +391,9 @@ async fn run_case(case: &Map<String, Value>) -> Result<Value, TurnError> {
         mask_created_at(&mut native);
         mask_created_at(&mut materialized);
     }
+    for payload in [&mut native, &mut seamed, &mut materialized] {
+        stable(payload);
+    }
     assert_eq!(native, seamed, "the cached snapshot is the uncached one");
     assert_eq!(
         python_compact_json(&native),
@@ -303,6 +401,30 @@ async fn run_case(case: &Map<String, Value>) -> Result<Value, TurnError> {
         "the shared snapshot materializes to the whole one"
     );
     Ok(native)
+}
+
+/// `setattr(engine, f"_{key}", value)` of the generator's `set` action.
+fn set_field(engine: &QueryEngine, key: &str, value: &Value) {
+    use protocore::runtime::query::terminal::SelfVerifyState;
+    match key {
+        "terminal_candidate" => engine
+            .slots()
+            .with_unwitnessed(|s: &mut SelfVerifyState| s.candidate = value.as_object().cloned()),
+        "terminal_candidate_reveto_used" => {
+            engine.slots().with_unwitnessed(|s: &mut SelfVerifyState| {
+                s.candidate_reveto_used = value.as_bool().unwrap()
+            })
+        }
+        "pre_dispatch_terminal_verify_used" => {
+            engine.slots().with_unwitnessed(|s: &mut SelfVerifyState| {
+                s.pre_dispatch_used = value.as_bool().unwrap()
+            })
+        }
+        "live_thinking_enabled" => {
+            engine.with_state_host(|s| s.live_thinking_enabled = value.as_bool())
+        }
+        other => panic!("field {other} not mapped"),
+    }
 }
 
 /// Every case: the same payload as the pin, byte for byte.
@@ -329,7 +451,7 @@ async fn the_native_snapshot_is_the_pins_byte_for_byte() {
     assert!(failures.is_empty(), "{failures:#?}");
     assert_eq!(
         cases().len(),
-        12,
+        16,
         "every case of the golden file is compared"
     );
 }

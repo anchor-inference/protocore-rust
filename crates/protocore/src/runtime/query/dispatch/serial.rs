@@ -45,7 +45,7 @@ use crate::runtime::events::types::EventType;
 use crate::runtime::intent::{self, IntentRecord};
 use crate::runtime::query::stream::{forget_tool_name, tool_name_for};
 use crate::runtime::query::terminal::resolved_terminal_tool_name;
-use crate::runtime::query::{turn_event, yield_event};
+use crate::runtime::query::{persist_snapshot, turn_event, yield_event};
 use crate::runtime::query_engine::history::this_run_messages;
 use crate::runtime::query_engine::{QueryEngine, TurnError};
 use crate::runtime::tool_deferral::{SurfaceEngine, hold_call_for_rules, tools_loaded_this_step};
@@ -132,6 +132,8 @@ pub struct RoundSink<'s> {
     /// A policy's sink: the events go there as they are, and the policy's
     /// walk parks what a gate held (`dispatch_parking_holds`).
     forward: Option<&'s mut dyn crate::runtime::turn_policies::EventSink>,
+    /// Whether a `tool_call_pending` parks the call (`dispatch_parking_holds`).
+    parks: bool,
 }
 
 impl<'s> RoundSink<'s> {
@@ -141,6 +143,7 @@ impl<'s> RoundSink<'s> {
             held: false,
             call_id: String::new(),
             forward: None,
+            parks: true,
         }
     }
 
@@ -151,6 +154,21 @@ impl<'s> RoundSink<'s> {
             held: false,
             call_id: String::new(),
             forward: Some(out),
+            parks: true,
+        }
+    }
+
+    /// `async for evt in _dispatch_tool(...): yield evt` with no parking
+    /// walk around it (the resume entries, `query.py:12708`, `:12862`):
+    /// every event goes to the consumer as it is, a `tool_call_pending`
+    /// included, and nothing is parked.
+    pub fn plain() -> Self {
+        Self {
+            parked: Vec::new(),
+            held: false,
+            call_id: String::new(),
+            forward: None,
+            parks: false,
         }
     }
 
@@ -171,10 +189,10 @@ impl<'s> RoundSink<'s> {
         if let Some(out) = self.forward.as_mut() {
             return out.emit(event).await.map_err(|_| TurnError::Closed);
         }
-        if event.kind == EventType::ToolCallPending {
+        if self.parks && event.kind == EventType::ToolCallPending {
             let wait = park_pause_interrupt(engine, &self.call_id, Some(&event), "")?;
             self.parked.push(wait);
-            persist(engine, cx).await?;
+            persist_snapshot(engine, cx).await?;
             yield_event(engine, cx, event).await?;
             self.held = true;
             return Ok(());
@@ -189,12 +207,6 @@ impl Default for RoundSink<'_> {
     }
 }
 
-fn now_ms() -> i64 {
-    std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map_or(0, |d| d.as_millis() as i64)
-}
-
 /// `engine.mark_pending_approval(tool_call_id, tool_name=, payload=)`
 /// (`query_engine.py:2856`): the wait parked, and the call's intent moved
 /// off "dispatched".
@@ -204,7 +216,8 @@ pub fn mark_pending_approval(
     tool_name: &str,
     payload: Map<String, Value>,
 ) -> Result<PendingInterrupt, TurnError> {
-    let created = now_ms();
+    // `int(time.time() * 1000)` on the engine's clock.
+    let created = (engine.clock().time() * 1000.0) as i64;
     let ttl = engine.rc().pending_interrupt_ttl_seconds;
     let name = if tool_name.is_empty() {
         tool_name_for(engine, tool_call_id)
@@ -351,7 +364,7 @@ async fn refuse_call_over_cap(
     push_history(engine, tool_message(block));
     forget_tool_name(engine, &tool_call.id);
     if left == 0 {
-        persist(engine, cx).await?;
+        persist_snapshot(engine, cx).await?;
     }
     Ok(())
 }
@@ -390,7 +403,7 @@ async fn answer_with_group_rules(
         tool_message(ToolResultBlock::new(tool_call.id.clone(), content)),
     );
     forget_tool_name(engine, &tool_call.id);
-    persist(engine, cx).await
+    persist_snapshot(engine, cx).await
 }
 
 /// `_terminal_only_error_message(engine, tool_name)`.
@@ -649,13 +662,55 @@ pub(super) fn tool_metadata(
     Ok(metadata)
 }
 
-/// `await engine._persist_snapshot()` from inside a dispatch. The snapshot
-/// reads the host's object of the run state first, so what the dispatch
-/// wrote into the crate's handle (the streaks, the satisfied
-/// preconditions) goes there before it.
-async fn persist(engine: &QueryEngine, cx: &CallCx) -> Result<(), TurnError> {
-    engine.run_state().push_to_host(cx);
-    crate::runtime::query::persist_snapshot(engine, cx).await
+/// `IntentPauseMismatch(ValueError)` raised as itself.
+fn pause_mismatch(e: intent::IntentPauseMismatch) -> TurnError {
+    TurnError::Port(PortError::exception(
+        [
+            "protocore.runtime.intent.IntentPauseMismatch",
+            "builtins.ValueError",
+            "builtins.Exception",
+            "builtins.BaseException",
+        ],
+        e.0,
+    ))
+}
+
+/// `_assert_pause_envelope_matches_intent(intent, buffered)`
+/// (`query.py:11145`): every `tool_call_pending` the dispatch buffered that
+/// names a call must describe the recorded intent, or the run stops.
+pub(super) fn assert_pause_envelope_matches_intent(
+    record: &intent::IntentRecord,
+    buffered: &[TurnEvent],
+) -> Result<(), TurnError> {
+    for event in buffered {
+        if event.kind != EventType::ToolCallPending {
+            continue;
+        }
+        let Some(call_id) = event.payload.get("tool_call_id").and_then(Value::as_str) else {
+            continue;
+        };
+        // `str(payload.get("tool_name", intent.tool_name))`.
+        let tool_name = match event.payload.get("tool_name") {
+            None => record.tool_name.clone(),
+            Some(Value::String(name)) => name.clone(),
+            Some(other) => crate::runtime::live_control::py_str(other),
+        };
+        // `payload.get("tool_input")`: `None` when absent or null.
+        let arguments = event.payload.get("tool_input").filter(|v| !v.is_null());
+        let fingerprint = arguments.map(|arguments| {
+            let tool_name = tool_name.clone();
+            move || intent::fingerprint_arguments(&tool_name, arguments)
+        });
+        intent::assert_pause_matches(
+            record,
+            call_id,
+            &tool_name,
+            fingerprint.as_ref().map(|f| f as &dyn Fn() -> String),
+            &|s: &str| crate::prompts::str_repr(s),
+        )
+        .map_err(pause_mismatch)?;
+    }
+    Ok(())
 }
 
 /// The dispatcher `_ensure_tool_dispatcher(engine)` builds (`:13564`).
@@ -790,7 +845,7 @@ async fn durable_dispatch_start(
             .record_started(cx, invocation_record(&engine, &tool_call, &record, None))
             .await?;
     }
-    persist(&engine, cx).await
+    persist_snapshot(&engine, cx).await
 }
 
 /// `_admit_fresh_result(engine, outcome)` (`query.py:7014`).
@@ -1051,7 +1106,7 @@ async fn dispatch_tool_in_step(
         block.is_error = true;
         push_history(engine, tool_message(block));
         forget_tool_name(engine, &tool_call.id);
-        return persist(engine, cx).await;
+        return persist_snapshot(engine, cx).await;
     }
     // The cumulative total-work guard, the serial twin of the deferred
     // path's: a delegation the tree cannot afford is refused before anything
@@ -1085,7 +1140,7 @@ async fn dispatch_tool_in_step(
         );
         push_history(engine, turn);
         forget_tool_name(engine, &tool_call.id);
-        persist(engine, cx).await?;
+        persist_snapshot(engine, cx).await?;
         crate::runtime::query::terminal::log_terminal_veto(engine, tool_call, &veto);
         return Ok(());
     }
@@ -1175,18 +1230,7 @@ async fn dispatch_tool_in_step(
                 Some(&fingerprint),
                 &|s: &str| crate::prompts::str_repr(s),
             )
-            .map_err(|e| {
-                // `IntentPauseMismatch(ValueError)` raised as itself.
-                TurnError::Port(PortError::exception(
-                    [
-                        "protocore.runtime.intent.IntentPauseMismatch",
-                        "builtins.ValueError",
-                        "builtins.Exception",
-                        "builtins.BaseException",
-                    ],
-                    e.0,
-                ))
-            })?;
+            .map_err(pause_mismatch)?;
             existing
         }
         None => {
@@ -1264,6 +1308,7 @@ async fn dispatch_tool_in_step(
     let (mut buffered, outcome) = dispatch_once(options.preapproved).await?;
     let mut outcome = admit_fresh_result(engine, cx, outcome).await?;
     if outcome.approval_required {
+        assert_pause_envelope_matches_intent(&intent_record, &buffered)?;
         mark_intent(engine, &tool_call.id, intent::mark_pending_approval);
     } else if outcome.ask_user_required {
         return Err(TurnError::unbuilt(
@@ -1414,7 +1459,7 @@ async fn dispatch_tool_in_step(
             .retain(|i| i.operation_id != intent_record.operation_id);
     });
     forget_tool_name(engine, &tool_call.id);
-    persist(engine, cx).await
+    persist_snapshot(engine, cx).await
 }
 
 /// A delegation the run-work ledger refused (`query.py:11695-11722` and
@@ -1451,7 +1496,7 @@ async fn refuse_delegation(
     if let Some(permit) = tree_permit {
         delegation::reacquire_permit(cx, permit).await?;
     }
-    persist(engine, cx).await
+    persist_snapshot(engine, cx).await
 }
 
 fn mark_intent(engine: &QueryEngine, tool_call_id: &str, f: fn(&mut IntentRecord)) {
@@ -1573,7 +1618,7 @@ pub async fn settle_interrupted_tool_intents(
     });
     if stale.is_empty() {
         if dropped {
-            persist(engine, cx).await?;
+            persist_snapshot(engine, cx).await?;
         }
         return Ok(());
     }
@@ -1628,7 +1673,7 @@ pub async fn settle_interrupted_tool_intents(
         )
         .await?;
     }
-    persist(engine, cx).await
+    persist_snapshot(engine, cx).await
 }
 
 #[cfg(test)]
@@ -1688,5 +1733,37 @@ mod tests {
             json!("consecutive_error_cap")
         );
         assert!(!out[0].payload.contains_key("metadata"));
+    }
+
+    /// `_assert_pause_envelope_matches_intent`: a pending envelope that
+    /// names another call, another tool or other arguments than the record
+    /// stops the run; one that matches, or names no call, passes.
+    #[test]
+    fn a_pause_envelope_must_describe_the_recorded_intent() {
+        let mut record = intent::IntentRecord::new("op", "Send", "c1", Vec::new(), "never");
+        record.arguments_fingerprint = intent::fingerprint_arguments("Send", &json!({"to": "a"}));
+        let pending = |payload: Value| {
+            let Value::Object(payload) = payload else {
+                unreachable!()
+            };
+            TurnEvent::new(EventType::ToolCallPending, "r".to_owned(), payload)
+        };
+        let ok = [
+            pending(json!({"tool_call_id": "c1", "tool_name": "Send", "tool_input": {"to": "a"}})),
+            pending(json!({"tool_call_id": "c1", "tool_input": null})),
+            pending(json!({"tool_call_id": 7, "tool_name": "Other"})),
+        ];
+        assert!(assert_pause_envelope_matches_intent(&record, &ok).is_ok());
+        for bad in [
+            json!({"tool_call_id": "c2", "tool_name": "Send"}),
+            json!({"tool_call_id": "c1", "tool_name": "Other"}),
+            json!({"tool_call_id": "c1", "tool_name": "Send", "tool_input": {"to": "b"}}),
+        ] {
+            let err = assert_pause_envelope_matches_intent(&record, &[pending(bad)]).unwrap_err();
+            let TurnError::Port(port) = err else {
+                panic!("{err:?}")
+            };
+            assert!(port.is_instance("protocore.runtime.intent.IntentPauseMismatch"));
+        }
     }
 }
