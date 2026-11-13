@@ -125,8 +125,8 @@ def test_host_attributes_set_and_clear_their_bit() -> None:
 
 def test_unbuilt_member_names_itself() -> None:
     engine = _engine()
-    with pytest.raises(rs.UnbuiltError, match="QueryEngine.rearm"):
-        engine.rearm  # noqa: B018
+    with pytest.raises(rs.UnbuiltError, match="QueryEngine.lanes"):
+        engine.lanes  # noqa: B018
     with pytest.raises(AttributeError):
         engine.not_a_member_of_the_engine  # noqa: B018
 
@@ -212,7 +212,7 @@ def test_new_without_init_has_no_engine_as_on_the_pin() -> None:
     engine.profile_audit = []
     engine.profile_audit.append({"actor": "user"})
     assert engine.profile_audit[0]["actor"] == "user"
-    for name in ("llm", "history", "state", "run_state", "turn_count", "_stop_requested", "rearm"):
+    for name in ("llm", "history", "state", "run_state", "turn_count", "_stop_requested", "lanes"):
         with pytest.raises(AttributeError):
             getattr(engine, name)
     assert not hasattr(engine, "config")

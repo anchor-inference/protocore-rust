@@ -34,6 +34,7 @@ pub mod rearm;
 pub mod resume;
 pub mod snapshot;
 pub mod state;
+pub mod verification;
 
 use std::sync::Arc;
 
@@ -306,6 +307,18 @@ pub trait SnapshotSource: Send + Sync {
     /// `provider_chain.current_model_name`). The turn calls this one.
     fn snapshot_with(&self, cx: &CallCx, engine: &QueryEngine) -> Result<Value, TurnError> {
         let _ = cx;
+        self.snapshot(engine)
+    }
+
+    /// [`snapshot`](Self::snapshot) outside a drive with what reads a port
+    /// (the pool's unfinished commands, the chain's rung) read by the caller
+    /// off the host's objects. By default the reads are not used.
+    fn snapshot_host_reads(
+        &self,
+        engine: &QueryEngine,
+        reads: &crate::runtime::query_engine::snapshot::HostReads,
+    ) -> Result<Value, TurnError> {
+        let _ = reads;
         self.snapshot(engine)
     }
 
@@ -805,13 +818,20 @@ impl QueryEngine {
         self.0.cell.stop.clear();
         // The run state stays (its tree ledger is shared); its streaks and
         // the recovery budget go (`:2680-2681`).
-        self.run_state().with(|data| {
+        let budget = self.run_state().with(|data| {
             data.clear_run_scoped_streaks();
-            data.recovery_budget = None;
+            data.recovery_budget.clone()
         });
+        if let Some(budget) = budget {
+            budget.clear();
+        }
         // Loaded tools over the cap are unloaded at a turn boundary
         // (`:2684`).
         self.context_manager().evict_discovered_tools();
+        // The wind-down notice speaks to the run that was wound down; a
+        // history that reached the engine another way may still carry one
+        // (`_soft_stop.leave(self)`, `:2696`).
+        crate::runtime::soft_stop::leave(self);
         Ok(())
     }
 
@@ -1007,23 +1027,52 @@ impl QueryEngine {
     }
 
     /// `effective_thinking_enabled` (`:4331`): the reasoning-recovery
-    /// override of a length cut when set, else the config's (the live
-    /// override is not held natively yet).
+    /// override of a length cut when set, else the live control's, else the
+    /// config's.
     pub fn effective_thinking_enabled(&self) -> bool {
         if let Some(thinking) =
             crate::runtime::query::recovery::reasoning_recovery(self).thinking_enabled
         {
             return thinking;
         }
-        self.config().thinking_enabled
+        match self.with_state_host(|s| s.live_thinking_enabled) {
+            Some(thinking) => thinking,
+            None => self.config().thinking_enabled,
+        }
     }
 
     /// `engine.recovery_budget` (`:2583`): minted from the rc's bounds on
     /// first use, on the run state.
+    /// The values are read off where the budget lives
+    /// ([`RunScopedData::recovery_budget_slot`]), after the run state's lock
+    /// is let go.
     pub fn ensure_recovery_budget(&self) -> crate::contracts::recovery::RecoveryBudget {
         let bounds = self.recovery_bounds();
-        self.run_state()
-            .with(|data| data.ensure_recovery_budget(&bounds).clone())
+        let slot = self.recovery_budget_slot();
+        slot.ensure(&bounds);
+        slot.values()
+            .unwrap_or_else(|| crate::contracts::recovery::mint_recovery_budget(&bounds))
+    }
+
+    /// Where the run's recovery budget lives.
+    pub fn recovery_budget_slot(
+        &self,
+    ) -> Arc<dyn crate::contracts::run_state::RecoveryBudgetState> {
+        self.run_state().with(|data| data.recovery_budget_slot())
+    }
+
+    /// `engine.recovery_budget.permits()`.
+    pub fn recovery_budget_permits(&self) -> bool {
+        let bounds = self.recovery_bounds();
+        self.recovery_budget_slot()
+            .permits(&bounds, Some(self.clock().time()))
+    }
+
+    /// `engine.recovery_budget.draw(kind)`.
+    pub fn draw_recovery_budget(&self, kind: crate::contracts::recovery::RecoveryKind) -> bool {
+        let bounds = self.recovery_bounds();
+        self.recovery_budget_slot()
+            .draw(&bounds, kind.as_str(), Some(self.clock().time()))
     }
 
     /// The recovery bounds the rc states.
@@ -1040,12 +1089,8 @@ impl QueryEngine {
 
     /// `engine.recovery_budget.settle()`.
     pub fn settle_recovery_budget(&self) {
-        self.ensure_recovery_budget();
-        self.run_state().with(|data| {
-            if let Some(budget) = data.recovery_budget.as_mut() {
-                budget.settle();
-            }
-        });
+        let bounds = self.recovery_bounds();
+        self.recovery_budget_slot().settle(&bounds);
     }
 
     /// `set_token_estimate_calibration(factor, *, model_name)` (`:4451`):

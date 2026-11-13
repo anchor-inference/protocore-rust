@@ -382,3 +382,33 @@ async fn a_stored_wait_for_nothing_is_refused_as_unwitnessed_after_the_assignmen
         protocore::runtime::loop_state::LoopState::Awaiting
     );
 }
+
+#[tokio::test]
+async fn the_live_thinking_choice_travels_through_a_snapshot() {
+    let source = a_finished_run().await;
+    source
+        .engine
+        .with_state_host(|s| s.live_thinking_enabled = Some(true));
+    let taken = snapshot_of(&source.engine);
+    assert_eq!(taken["live_thinking_enabled"], json!(true));
+    let picked_up = rig();
+    seamed(&picked_up.engine);
+    resume(&picked_up.engine, &taken).await.unwrap();
+    assert_eq!(
+        picked_up
+            .engine
+            .with_state_host(|s| s.live_thinking_enabled),
+        Some(true)
+    );
+    assert!(picked_up.engine.effective_thinking_enabled());
+    // `None` and an absent key restore as no choice.
+    let mut cleared = taken.clone();
+    cleared.insert("live_thinking_enabled".into(), Value::Null);
+    resume(&picked_up.engine, &cleared).await.unwrap();
+    assert_eq!(
+        picked_up
+            .engine
+            .with_state_host(|s| s.live_thinking_enabled),
+        None
+    );
+}

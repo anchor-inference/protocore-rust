@@ -131,6 +131,7 @@ _UNREAD_SEAMS = (
     "list_rule_files",
     "rule_project_roots",
 )
+_CALLED_SEAMS = ("needs_compaction", "needs_emergency_compaction")
 
 
 @pytest.mark.parametrize("name", _UNREAD_SEAMS)
@@ -139,6 +140,13 @@ def test_a_seam_the_native_turn_does_not_read_is_refused(name: str) -> None:
     with pytest.raises(UnbuiltError, match=rf"QueryEngine\.{name} = "):
         setattr(engine, name, lambda *_a, **_k: True)
     assert name not in engine.__dict__
+    if name in _CALLED_SEAMS:
+        # The pin's turn calls these: `None` there is a TypeError at its
+        # next compaction gate, not an absent seam.
+        with pytest.raises(UnbuiltError, match=rf"QueryEngine\.{name} = "):
+            setattr(engine, name, None)
+        assert name not in engine.__dict__
+        return
     # `None` is what the pin reads as absent: nothing to ignore.
     setattr(engine, name, None)
 

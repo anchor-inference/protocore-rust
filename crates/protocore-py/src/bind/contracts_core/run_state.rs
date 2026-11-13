@@ -249,9 +249,12 @@ pub(crate) fn native_handle(state: &Bound<'_, PyRunScopedState>) -> PyResult<Run
     drop(this);
     pull_allowances(state, &handle)?;
     remember(state)?;
+    let weak = Arc::new(PyWeakrefReference::new(state)?.into_any().unbind());
     let sync: Arc<dyn protocore::contracts::run_state::RunStateHostSync> = Arc::new(HostSync {
-        state: Arc::new(PyWeakrefReference::new(state)?.into_any().unbind()),
+        state: weak.clone(),
     });
+    let budget: Arc<dyn protocore::contracts::run_state::RecoveryBudgetState> =
+        Arc::new(HostRecoveryBudget { state: weak });
     handle.with(|data| {
         data.rc = rc;
         data.root_run_id = root_run_id;
@@ -273,6 +276,9 @@ pub(crate) fn native_handle(state: &Bound<'_, PyRunScopedState>) -> PyResult<Run
         data.run_metadata = run_metadata;
         if data.host_sync.is_none() {
             data.host_sync = Some(sync);
+            // The budget lives on the host's object; the handle reaches it
+            // there on every use and keeps no copy.
+            data.recovery_budget = Some(budget);
         }
     });
     Ok(handle)
@@ -387,6 +393,164 @@ impl protocore::contracts::run_state::RunStateHostSync for HostSync {
     }
 }
 
+/// The recovery budget of a host's run state, where the reference keeps it:
+/// the object in `run_state.recovery_budget`. Every operation reads that
+/// field and calls the object's own method (`permits()`, `draw(kind)`,
+/// `settle()`, `to_dict()`) with the GIL, so the host's object - its live
+/// `by_kind` dict, fields of any type, a budget the host put there itself -
+/// is the only copy. A field still `None` is minted as the reference's
+/// `ensure_recovery_budget(rc)` mints it. Called by the turn only when it
+/// recovers, and after the run state's lock is let go.
+struct HostRecoveryBudget {
+    /// `weakref.ref(run_state)`: the object holds the handle that holds this.
+    state: Arc<Py<PyAny>>,
+}
+
+impl std::fmt::Debug for HostRecoveryBudget {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("HostRecoveryBudget")
+    }
+}
+
+const RECOVERY: &str = "protocore.contracts.recovery";
+
+impl HostRecoveryBudget {
+    /// Run `f` on the live state with the GIL; a failure is logged and read
+    /// as `fallback` (the turn's recovery paths take a refusal then).
+    fn on_state<R>(
+        &self,
+        what: &'static str,
+        fallback: R,
+        f: impl for<'py> FnOnce(&Bound<'py, PyRunScopedState>) -> PyResult<R>,
+    ) -> R {
+        let weak = self.state.clone();
+        let outcome = crate::rt::gil::py_try_enter(|py| -> PyResult<Option<R>> {
+            let bound = weak.bind(py).cast::<PyWeakrefReference>()?.clone();
+            match bound.upgrade() {
+                Some(obj) => match obj.cast_into::<PyRunScopedState>() {
+                    Ok(state) => f(&state).map(Some),
+                    Err(_) => Ok(None),
+                },
+                None => Ok(None),
+            }
+        });
+        match outcome {
+            Ok(Ok(Some(value))) => value,
+            Ok(Ok(None)) => fallback,
+            Ok(Err(error)) => {
+                tracing::error!(
+                    target: "protocore.contracts.run_state",
+                    "the run state's recovery budget raised on {what}: {error}"
+                );
+                fallback
+            }
+            Err(error) => {
+                tracing::error!(
+                    target: "protocore.contracts.run_state",
+                    "the run state's recovery budget could not be reached for {what}: {error:?}"
+                );
+                fallback
+            }
+        }
+    }
+}
+
+/// `run_state.recovery_budget`, minted with `bounds` when it is `None`.
+fn ensured<'py>(
+    state: &Bound<'py, PyRunScopedState>,
+    bounds: &protocore::contracts::recovery::RecoveryBounds,
+) -> PyResult<Bound<'py, PyAny>> {
+    let py = state.py();
+    let held = field(&state.borrow().values, py, RECOVERY_BUDGET);
+    if !held.is_none() {
+        return Ok(held);
+    }
+    let minted = protocore::contracts::recovery::mint_recovery_budget(bounds);
+    let kwargs = PyDict::new(py);
+    kwargs.set_item("max_attempts", minted.max_attempts)?;
+    kwargs.set_item("max_seconds", minted.max_seconds)?;
+    let made = facade_attr(py, RECOVERY, "RecoveryBudget")?.call((), Some(&kwargs))?;
+    state.borrow_mut().values[RECOVERY_BUDGET] = made.clone().unbind();
+    Ok(made)
+}
+
+/// `RecoveryKind(kind)`, the value the reference draws with.
+fn recovery_kind<'py>(py: Python<'py>, kind: &str) -> PyResult<Bound<'py, PyAny>> {
+    facade_attr(py, RECOVERY, "RecoveryKind")?.call1((kind,))
+}
+
+impl protocore::contracts::run_state::RecoveryBudgetState for HostRecoveryBudget {
+    fn values(&self) -> Option<protocore::contracts::recovery::RecoveryBudget> {
+        self.on_state("to_dict", None, |state| {
+            let py = state.py();
+            let held = field(&state.borrow().values, py, RECOVERY_BUDGET);
+            if held.is_none() {
+                return Ok(None);
+            }
+            let raw: serde_json::Value = pythonize::depythonize(&held.call_method0("to_dict")?)
+                .map_err(|e| pyo3::exceptions::PyValueError::new_err(e.to_string()))?;
+            Ok(protocore::contracts::recovery::RecoveryBudget::from_dict(
+                &raw,
+            ))
+        })
+    }
+
+    fn ensure(&self, bounds: &protocore::contracts::recovery::RecoveryBounds) {
+        self.on_state("ensure_recovery_budget", (), |state| {
+            ensured(state, bounds).map(|_| ())
+        });
+    }
+
+    fn permits(
+        &self,
+        bounds: &protocore::contracts::recovery::RecoveryBounds,
+        _: Option<f64>,
+    ) -> bool {
+        self.on_state("permits", false, |state| {
+            ensured(state, bounds)?.call_method0("permits")?.is_truthy()
+        })
+    }
+
+    fn draw(
+        &self,
+        bounds: &protocore::contracts::recovery::RecoveryBounds,
+        kind: &str,
+        _: Option<f64>,
+    ) -> bool {
+        self.on_state("draw", false, |state| {
+            let kind = recovery_kind(state.py(), kind)?;
+            ensured(state, bounds)?
+                .call_method1("draw", (kind,))?
+                .is_truthy()
+        })
+    }
+
+    fn settle(&self, bounds: &protocore::contracts::recovery::RecoveryBounds) {
+        self.on_state("settle", (), |state| {
+            ensured(state, bounds)?.call_method0("settle").map(|_| ())
+        });
+    }
+
+    fn restore(&self, budget: protocore::contracts::recovery::RecoveryBudget) {
+        self.on_state("from_dict", (), |state| {
+            let py = state.py();
+            let raw = pythonize::pythonize(py, &serde_json::Value::Object(budget.to_dict()))
+                .map_err(|e| pyo3::exceptions::PyValueError::new_err(e.to_string()))?;
+            let made =
+                facade_attr(py, RECOVERY, "RecoveryBudget")?.call_method1("from_dict", (raw,))?;
+            state.borrow_mut().values[RECOVERY_BUDGET] = made.unbind();
+            Ok(())
+        });
+    }
+
+    fn clear(&self) {
+        self.on_state("clear", (), |state| {
+            state.borrow_mut().values[RECOVERY_BUDGET] = state.py().None();
+            Ok(())
+        });
+    }
+}
+
 /// Whether two `Arc`s, of any pointee type, point at the same object.
 fn same_object<A: ?Sized, B: ?Sized>(a: &Arc<A>, b: &Arc<B>) -> bool {
     std::ptr::addr_eq(Arc::as_ptr(a), Arc::as_ptr(b))
@@ -411,6 +575,23 @@ fn pull_allowances(state: &Bound<'_, PyRunScopedState>, handle: &RunScopedState)
         )
     };
     let mut foreign = None;
+    // A field the host set to `None` over the allowance it was last seen
+    // holding: dropped from the handle too (`RunScopedData::allowances_on_host`).
+    handle.with(|d| {
+        let seen = std::mem::take(&mut d.allowances_on_host);
+        if ledger.is_none()
+            && let (Some(held), Some(seen)) = (&d.run_work_ledger, &seen.run_work_ledger)
+            && same_object(held, seen)
+        {
+            d.run_work_ledger = None;
+        }
+        if budget.is_none()
+            && let (Some(held), Some(seen)) = (&d.subagent_tree_budget, &seen.subagent_tree_budget)
+            && same_object(held, seen)
+        {
+            d.subagent_tree_budget = None;
+        }
+    });
     if let Ok(native) = ledger.cast::<PyRunWorkLedger>() {
         let shared = native.get().shared();
         handle.with(|d| {
@@ -499,7 +680,42 @@ pub(crate) fn adopt_allowances(
             state.borrow_mut().values[SUBAGENT_TREE_BUDGET] = object;
         }
     }
+    note_allowances_on_host(state, handle);
     Ok(())
+}
+
+/// Remember which of the handle's allowances the host's object now holds
+/// (the same native object on the field).
+fn note_allowances_on_host(state: &Bound<'_, PyRunScopedState>, handle: &RunScopedState) {
+    use crate::bind::leaves::{PyRunWorkLedger, PySubagentTreeBudget};
+    let py = state.py();
+    let (on_ledger, on_budget) = {
+        let this = state.borrow();
+        (
+            field(&this.values, py, RUN_WORK_LEDGER),
+            field(&this.values, py, SUBAGENT_TREE_BUDGET),
+        )
+    };
+    let on_ledger = on_ledger
+        .cast::<PyRunWorkLedger>()
+        .ok()
+        .map(|held| held.get().shared());
+    let on_budget = on_budget
+        .cast::<PySubagentTreeBudget>()
+        .ok()
+        .map(|held| held.get().shared());
+    handle.with(|d| {
+        d.allowances_on_host = protocore::contracts::run_state::AllowancesOnHost {
+            run_work_ledger: d
+                .run_work_ledger
+                .clone()
+                .filter(|held| on_ledger.as_ref().is_some_and(|on| same_object(held, on))),
+            subagent_tree_budget: d
+                .subagent_tree_budget
+                .clone()
+                .filter(|held| on_budget.as_ref().is_some_and(|on| same_object(held, on))),
+        };
+    });
 }
 
 /// The Python object that holds `handle`, when one is alive.
@@ -551,6 +767,7 @@ pub(crate) fn push_native_writes(
             host_sync: _,
             // Kept in step by `pull_allowances` / `adopt_allowances`.
             foreign_allowance: _,
+            allowances_on_host: _,
             // Written by the crate's dispatcher.
             consecutive_error,
             transport_down,

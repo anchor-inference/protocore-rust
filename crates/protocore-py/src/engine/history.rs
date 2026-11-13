@@ -93,13 +93,17 @@ impl EngineHistory {
         self.engine.history()
     }
 
-    /// Store `history`, then forget objects of allocations it no longer
-    /// holds once they outnumber it (amortised: each write pays O(1)).
+    /// Store `history`, then forget the objects of allocations it no longer
+    /// holds. Only a write that took messages out leaves more objects than
+    /// messages (an append adds one of each), so the forgetting is paid by
+    /// the writes that already rebuild the list; a message the history let go
+    /// of is then not kept alive by its object (`weakref` to it dies, as on
+    /// the pin's list).
     fn store(&self, py: Python<'_>, history: HistorySnapshot) -> PyResult<()> {
         let len = history.len();
         self.engine.set_history(history);
         let objects = self.objects.bind(py);
-        if objects.len() > 2 * len + 16 {
+        if objects.len() > len {
             let kept = PyDict::new(py);
             let snapshot = self.snapshot();
             for message in shared(&snapshot) {
@@ -126,11 +130,19 @@ impl EngineHistory {
     /// Replace the history with the messages of `items` (any iterable).
     pub(crate) fn assign(&self, items: &Bound<'_, PyAny>) -> PyResult<()> {
         let py = items.py();
+        let history = self.snapshot_of(items)?;
+        self.store(py, history)
+    }
+
+    /// The messages of `items` (any iterable) as a history, each remembered
+    /// as its Python object, without storing it (`replace_history` stores
+    /// it together with what it retires).
+    pub(crate) fn snapshot_of(&self, items: &Bound<'_, PyAny>) -> PyResult<HistorySnapshot> {
         let mut history = HistorySnapshot::new();
         for item in items.try_iter()? {
             history.push(self.message_of(&item?)?);
         }
-        self.store(py, history)
+        Ok(history)
     }
 
     /// Run `f` on a list of the history and store what it leaves.

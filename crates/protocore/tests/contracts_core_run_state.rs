@@ -13,7 +13,8 @@ use std::sync::Arc;
 
 use protocore::contracts::recovery::RecoveryBudget;
 use protocore::contracts::run_state::{
-    RunAllowances, RunScopedData, RunScopedState, RunWorkLedgerState, SubagentTreeBudgetState,
+    NativeRecoveryBudget, RunAllowances, RunScopedData, RunScopedState, RunWorkLedgerState,
+    SubagentTreeBudgetState,
 };
 use protocore::exec::lock::{Level, LevelLock};
 use serde_json::{Map, Value, json};
@@ -86,7 +87,10 @@ fn state_with_allowances() -> RunScopedState {
             in_use: LevelLock::new(Level::Cell, 3),
         }));
         data.run_work_ledger = Some(Arc::new(Ledger(LevelLock::new(Level::Cell, 7))));
-        data.recovery_budget = Some(RecoveryBudget::new(Some(2), None));
+        data.recovery_budget = Some(NativeRecoveryBudget::new(Some(RecoveryBudget::new(
+            Some(2),
+            None,
+        ))));
     });
     state
 }

@@ -14,10 +14,14 @@ and after a cancellation.
 """
 
 import asyncio
+import contextlib
 import dataclasses
+import logging
+
+_logger = logging.getLogger("protocore.runtime.query_engine")
 
 
-def build(core):
+def build(core, unbuilt):
     class QueryEngine(core):
         """Per-conversation engine instance: the native engine object."""
 
@@ -72,10 +76,99 @@ def build(core):
             finally:
                 await turn.close()
 
+        async def replace_history(self, messages, *, reason):
+            """Put ``messages`` in place of the history, and retire everything derived from the old one."""
+            return await self._replace_history(messages, reason)
+
+        @contextlib.asynccontextmanager
+        async def driving_turn(self):
+            """Hold the cancellation handle and the closing snapshot for one drive."""
+            self._current_turn_task = asyncio.current_task()
+            try:
+                yield
+            finally:
+                self._current_turn_task = None
+                if self.is_terminal:
+                    from protocore.runtime import soft_stop as _soft_stop
+
+                    _soft_stop.leave(self)
+                await self._persist_snapshot()
+                await asyncio.shield(
+                    asyncio.ensure_future(self.retire_own_background_work())
+                )
+
+        async def retire_own_background_work(self):
+            """Stop the background work this run owns, once the run is over."""
+            from protocore.runtime.loop_state import is_terminal
+
+            scope = self.config.work_session_id
+            pool = self.background_pool
+            if not scope or scope == self.config.session_id or pool is None:
+                return
+            if not is_terminal(self.state):
+                return
+            stopper = getattr(pool, "stop_session", None)
+            if stopper is None:
+                return
+            try:
+                await stopper(scope, self.config.rc.child_run_retire_grace_seconds)
+            except unbuilt:
+                # A part of the wheel not built yet is not a failure to
+                # clean up: it goes on to the caller.
+                raise
+            except Exception:
+                _logger.warning(
+                    "DIAG engine.retire_background_failed run=%s tenant=%s scope=%s",
+                    self.config.run_id,
+                    self.config.tenant_id,
+                    scope,
+                    exc_info=True,
+                )
+
+        async def seal_candidate_and_persist(self, candidate):
+            """Seal a typed candidate and durably snapshot it before verification."""
+            from protocore.contracts.evidence import VerificationState
+
+            lifecycle = self.verification_lifecycle
+            if lifecycle.state is VerificationState.candidate_ready:
+                if lifecycle.candidate != candidate:
+                    raise ValueError("a different verification candidate is already sealed")
+            else:
+                self.seal_candidate(candidate)
+            await self._persist_snapshot()
+
+        async def persist_verification_lifecycle(self):
+            """Durably checkpoint the current typed verification lifecycle."""
+            await self._persist_snapshot()
+
+        async def _persist_snapshot(self):
+            """Write the snapshot via :class:`IEventStream`, serialised on a worker thread."""
+            from protocore.contracts.types import Event as DurableEvent
+
+            snapshot = await asyncio.to_thread(self.snapshot)
+            await self.events.emit(
+                DurableEvent(
+                    run_id=self.config.run_id,
+                    name="state_snapshot",
+                    payload={
+                        "tenant_id": self.config.tenant_id,
+                        "snapshot": snapshot,
+                    },
+                )
+            )
+
     QueryEngine.__module__ = "protocore.runtime.query_engine"
     QueryEngine.__qualname__ = "QueryEngine"
     QueryEngine.run.__qualname__ = "QueryEngine.run"
     QueryEngine.__init__.__qualname__ = "QueryEngine.__init__"
+    for name in (
+        "replace_history",
+        "retire_own_background_work",
+        "seal_candidate_and_persist",
+        "persist_verification_lifecycle",
+        "_persist_snapshot",
+    ):
+        getattr(QueryEngine, name).__qualname__ = f"QueryEngine.{name}"
     return QueryEngine
 
 

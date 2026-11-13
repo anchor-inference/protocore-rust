@@ -21,4 +21,20 @@ names = [
     "protocore.runtime.query._tool_is_delegation",
     "protocore.runtime.query._dispatch_tool",
     "protocore.runtime.query._replay_recorded_tool_outcomes",
+    # Built by the resume area (bind/resume/answer.rs, bind/resume/background.rs).
+    "protocore.runtime.query.BACKGROUND_DETACHED_NO_POOL",
+    "protocore.runtime.query.BACKGROUND_DETACHED_SESSION_NOT_REATTACHED",
+    "protocore.runtime.query.BACKGROUND_DETACHED_TASKS_NOT_READOPTED",
+    "protocore.runtime.query.answer_pending",
+    # The stream area's names of the module (crates/protocore-py/src/bind/stream/).
+    "protocore.runtime.query._StreamAttemptResult",
+    "protocore.runtime.query._drive_one_stream",
+    "protocore.runtime.query._rebuild_context_for_recovery",
+    "protocore.runtime.query._first_delta_budget",
+    "protocore.runtime.query._iter_with_idle_watchdog",
+    "protocore.runtime.query._emit_llm_terminal",
+    "protocore.runtime.query._calibrate_token_estimate",
+    "protocore.runtime.query.build_llm_request",
+    "protocore.runtime.query.run_has_final_answer",
+    "protocore.runtime.query._transient_retry_backoff_seconds",
 ]
