@@ -446,7 +446,7 @@ fn read_interrupt(item: &Bound<'_, PyAny>) -> PyResult<Option<PendingInterrupt>>
     }))
 }
 
-fn read_resolution(item: &Bound<'_, PyAny>) -> PyResult<Option<InterruptResolution>> {
+pub(crate) fn read_resolution(item: &Bound<'_, PyAny>) -> PyResult<Option<InterruptResolution>> {
     let Some(decision) = member::<InterruptDecision>(&item.getattr("decision")?)? else {
         return Ok(None);
     };

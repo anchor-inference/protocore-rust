@@ -619,9 +619,9 @@ _calls_over_cap = _Unbuilt("protocore.runtime.query._calls_over_cap")
 _refuse_call_over_cap = _Unbuilt("protocore.runtime.query._refuse_call_over_cap")
 _answer_with_group_rules = _Unbuilt("protocore.runtime.query._answer_with_group_rules")
 from protocore._rs.runtime.query import _dispatch_tool as _dispatch_tool
-resume_interrupts = _Unbuilt("protocore.runtime.query.resume_interrupts")
+from protocore._rs.runtime.query import resume_interrupts as resume_interrupts
 from protocore._rs.runtime.query import answer_pending as answer_pending
-resume_approved_tool = _Unbuilt("protocore.runtime.query.resume_approved_tool")
+from protocore._rs.runtime.query import resume_approved_tool as resume_approved_tool
 _history_has_tool_result = _Unbuilt("protocore.runtime.query._history_has_tool_result")
 _parsed_arguments = _Unbuilt("protocore.runtime.query._parsed_arguments")
 _assert_history_has_matching_pending_tool_use = _Unbuilt("protocore.runtime.query._assert_history_has_matching_pending_tool_use")

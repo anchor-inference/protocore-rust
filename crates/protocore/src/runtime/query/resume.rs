@@ -57,14 +57,357 @@ pub async fn resume(
 }
 
 /// `resume_interrupts(engine, resolutions, *, allow_partial)`
-/// (`query.py:12616`).
+/// (`query.py:12616`): every decision checked before any is acted on, then
+/// acted on in order inside one drive.
 pub async fn resume_interrupts(
-    _engine: &QueryEngine,
-    _cx: &mut CallCx,
-    _resolutions: &IndexMap<String, InterruptResolution>,
-    _allow_partial: bool,
+    engine: &QueryEngine,
+    cx: &mut CallCx,
+    resolutions: &IndexMap<String, InterruptResolution>,
+    allow_partial: bool,
 ) -> Result<(), TurnError> {
-    Err(TurnError::unbuilt(AREA, "resume_interrupts"))
+    let now_ms = (engine.clock().time() * 1000.0) as i64;
+    let plan = crate::contracts::interrupt::plan_resolution(
+        &engine.pending_interrupts(),
+        resolutions,
+        allow_partial,
+        Some(now_ms),
+    )
+    .map_err(|e| resolution_error(e.0))?;
+    in_driving_turn(engine, cx, |engine, cx| {
+        Box::pin(resume_interrupts_driven(engine, cx, plan))
+    })
+    .await
+}
+
+async fn resume_interrupts_driven(
+    engine: &QueryEngine,
+    cx: &mut CallCx,
+    plan: Vec<(
+        crate::contracts::interrupt::PendingInterrupt,
+        InterruptResolution,
+    )>,
+) -> Result<(), TurnError> {
+    use crate::contracts::interrupt::InterruptDecision;
+    if engine.stop_requested() {
+        for (interrupt, _) in &plan {
+            release_by_id(engine, &interrupt.interrupt_id);
+        }
+        if engine.state() == LoopState::Awaiting {
+            engine.transition_to(LoopState::Running)?;
+        }
+        return dispatch_cancel_teardown(engine, cx).await;
+    }
+    if engine.state() == LoopState::Awaiting {
+        engine.transition_to(LoopState::Running)?;
+        super::persist_snapshot(engine, cx).await?;
+    }
+    for (interrupt, resolution) in plan {
+        // Released before the decision is acted on: an approved call
+        // re-enters the dispatch, which must not read it as still parked.
+        release_by_id(engine, &interrupt.interrupt_id);
+        match resolution.decision {
+            InterruptDecision::Abandon => {
+                abandon_pending_approval(engine, &interrupt.tool_call_id);
+                continue;
+            }
+            InterruptDecision::Deny => {
+                let text = engine.rc().tool_result_approval_denied_placeholder.clone();
+                settle_parked_call(engine, &interrupt.tool_call_id, &text, false, false);
+                continue;
+            }
+            InterruptDecision::Answer => {
+                settle_parked_call(
+                    engine,
+                    &interrupt.tool_call_id,
+                    resolution.answer.as_deref().unwrap_or(""),
+                    false,
+                    interrupt.kind == InterruptKind::Question,
+                );
+                continue;
+            }
+            _ => {}
+        }
+        if history_has_tool_result(engine, &interrupt.tool_call_id) {
+            continue;
+        }
+        let mut tool_call = tool_call_from_history(engine, &interrupt.tool_call_id)?;
+        if let Some(updated) = &resolution.updated_input {
+            tool_call = apply_updated_input(engine, &tool_call, updated.clone());
+        }
+        let mut sink = super::dispatch::RoundSink::new();
+        super::dispatch::dispatch_tool_preapproved(engine, cx, &tool_call, &mut sink).await?;
+    }
+    finish_resumed_drive(engine, cx, true).await
+}
+
+/// The close of a resumed drive (`query.py:12731-12758`, `:12866-12891`):
+/// back to `AWAITING` with a `message_stop` while anything is still parked,
+/// else the `message_stop` and `COMPLETED`.
+async fn finish_resumed_drive(
+    engine: &QueryEngine,
+    cx: &mut CallCx,
+    persist_when_done: bool,
+) -> Result<(), TurnError> {
+    let stop = || {
+        let usage = engine.total_usage();
+        let mut payload = Map::new();
+        payload.insert("turn_id".into(), Value::String(engine.turn_id()));
+        payload.insert("stop_reason".into(), Value::from("tool_use"));
+        payload.insert("tokens_used".into(), super::tokens_used_payload(&usage));
+        payload.insert(
+            "cache_hit_rate".into(),
+            Value::from(usage.this_turn_cache_hit_rate()),
+        );
+        super::turn_event(engine, EventType::MessageStop, payload)
+    };
+    if !engine.pending_interrupts().is_empty() {
+        if engine.state() == LoopState::Running {
+            engine.transition_to(LoopState::Awaiting)?;
+        }
+        super::persist_snapshot(engine, cx).await?;
+        return super::yield_event(engine, cx, stop()).await;
+    }
+    if persist_when_done {
+        super::persist_snapshot(engine, cx).await?;
+    }
+    super::yield_event(engine, cx, stop()).await?;
+    if !engine.is_terminal() {
+        engine.transition_to(LoopState::Completed)?;
+    }
+    Ok(())
+}
+
+fn release_by_id(engine: &QueryEngine, interrupt_id: &str) {
+    engine.with_state_host(|s| {
+        s.pending_interrupts = release_interrupt(&s.pending_interrupts, Some(interrupt_id), None);
+    });
+}
+
+/// `engine.clear_pending_approval(tool_call_id)` (`query_engine.py:3148`).
+fn clear_pending_approval(engine: &QueryEngine, tool_call_id: &str) {
+    engine.with_state_host(|s| {
+        s.pending_interrupts = release_interrupt(&s.pending_interrupts, None, Some(tool_call_id));
+    });
+}
+
+/// `_emit_dispatch_cancel_teardown(engine)` (`query.py:3191`).
+async fn dispatch_cancel_teardown(engine: &QueryEngine, cx: &mut CallCx) -> Result<(), TurnError> {
+    super::helpers::synthesize_missing_tool_results(engine)?;
+    let from = engine.state();
+    engine.transition_to(LoopState::Cancelled)?;
+    super::yield_event(
+        engine,
+        cx,
+        super::state_change(engine, from, LoopState::Cancelled, "stop_requested"),
+    )
+    .await?;
+    let mut payload = Map::new();
+    payload.insert("turn_id".into(), Value::String(engine.turn_id()));
+    payload.insert(
+        "stop_reason".into(),
+        Value::from(crate::contracts::types::StopReason::Cancelled.as_str()),
+    );
+    super::yield_event(
+        engine,
+        cx,
+        super::turn_event(engine, EventType::MessageStop, payload),
+    )
+    .await
+}
+
+/// `async with engine.driving_turn():` (`query_engine.py:2112`) around a
+/// resumed drive: the drive bound for `stop()`, then on every way out the
+/// handle dropped, the soft stop left, the snapshot persisted and the
+/// run's own background work retired.
+async fn in_driving_turn<F>(engine: &QueryEngine, cx: &mut CallCx, body: F) -> Result<(), TurnError>
+where
+    F: for<'a> FnOnce(
+        &'a QueryEngine,
+        &'a mut CallCx,
+    ) -> futures::future::BoxFuture<'a, Result<(), TurnError>>,
+{
+    use crate::ports::drive::TurnScope;
+    let id = cx.drive();
+    let scoped = async {
+        let host = engine.host();
+        if let Some(host) = &host {
+            host.enter_drive(cx)?;
+        }
+        engine.set_active(cx, true);
+        let result = body(engine, &mut *cx).await;
+        engine.set_active(cx, false);
+        if let Some(host) = &host {
+            host.leave_drive(cx);
+        }
+        if engine.is_terminal() {
+            super::terminal::soft_stop_leave(engine)?;
+        }
+        super::persist_snapshot(engine, cx).await?;
+        super::retire_own_background_work(engine, cx).await?;
+        result
+    };
+    if TurnScope::current() == Some(id) {
+        scoped.await
+    } else {
+        TurnScope::run(id, scoped).await
+    }
+}
+
+/// `_parsed_arguments(arguments_json)` (`query.py:12913`).
+fn parsed_arguments(arguments_json: &str) -> Value {
+    let text = if arguments_json.is_empty() {
+        "{}"
+    } else {
+        arguments_json
+    };
+    serde_json::from_str(text).unwrap_or_else(|_| Value::String(arguments_json.to_owned()))
+}
+
+/// `_tool_call_from_history(engine, tool_call_id)` (`query.py:11040`).
+fn tool_call_from_history(engine: &QueryEngine, tool_call_id: &str) -> Result<ToolCall, TurnError> {
+    for message in engine.history().iter() {
+        for block in &message.content_blocks {
+            if let ContentBlock::ToolUse(used) = block
+                && used.tool_call_id == tool_call_id
+            {
+                let text = if used.arguments_json.is_empty() {
+                    "{}"
+                } else {
+                    used.arguments_json.as_str()
+                };
+                let arguments = match serde_json::from_str::<Value>(text) {
+                    Ok(Value::Object(map)) => map,
+                    _ => Map::new(),
+                };
+                let mut call = ToolCall::new(used.name.clone(), arguments);
+                call.id = tool_call_id.to_owned();
+                return Ok(call);
+            }
+        }
+    }
+    Err(resolution_error(format!(
+        "the call {} an interrupt parked is not in this run's history; the snapshot and the \
+         interrupt describe different runs",
+        crate::prompts::str_repr(tool_call_id)
+    )))
+}
+
+/// `_apply_updated_input(engine, tool_call, updated_input)` (`query.py:11066`).
+fn apply_updated_input(
+    engine: &QueryEngine,
+    tool_call: &ToolCall,
+    updated_input: Map<String, Value>,
+) -> ToolCall {
+    let mut corrected = ToolCall::new(tool_call.name.clone(), updated_input);
+    corrected.id = tool_call.id.clone();
+    let arguments_json = crate::json_utils::encode::dumps_serde(
+        &Value::Object(corrected.arguments.clone()),
+        crate::json_utils::encode::DumpOptions {
+            ensure_ascii: false,
+            ..Default::default()
+        },
+    );
+    let history = engine.history();
+    let mut rebuilt = crate::ports::engine_view::HistorySnapshot::new();
+    let mut changed = false;
+    for i in 0..history.len() {
+        let Some(shared) = history.get_shared(i) else {
+            continue;
+        };
+        let touches = shared
+            .content_blocks
+            .iter()
+            .any(|b| matches!(b, ContentBlock::ToolUse(u) if u.tool_call_id == tool_call.id));
+        if touches {
+            let mut message = (**shared).clone();
+            for block in message.content_blocks.iter_mut() {
+                if let ContentBlock::ToolUse(used) = block
+                    && used.tool_call_id == tool_call.id
+                    && used.arguments_json != arguments_json
+                {
+                    used.arguments_json = arguments_json.clone();
+                    changed = true;
+                }
+            }
+            rebuilt.push(std::sync::Arc::new(message));
+        } else {
+            rebuilt.push(shared.clone());
+        }
+    }
+    if changed {
+        engine.set_history(rebuilt);
+    }
+    let fingerprint =
+        intent::fingerprint_arguments(&corrected.name, &Value::Object(corrected.arguments.clone()));
+    engine.with_state_host(|s| {
+        if let Some(at) = intent::find_intent(&s.open_intents, &tool_call.id) {
+            s.open_intents[at].arguments_fingerprint = fingerprint;
+        }
+    });
+    corrected
+}
+
+/// `_assert_history_has_matching_pending_tool_use(engine, tool_call)`
+/// (`query.py:12929`).
+fn assert_history_has_matching_pending_tool_use(
+    engine: &QueryEngine,
+    tool_call: &ToolCall,
+) -> Result<(), TurnError> {
+    let value_error = |message: String| {
+        TurnError::Port(crate::ports::PortError::exception(
+            [
+                "builtins.ValueError",
+                "builtins.Exception",
+                "builtins.BaseException",
+            ],
+            message,
+        ))
+    };
+    let pending = engine.pending_interrupts();
+    let parked = find_interrupt_for_call(&pending, &tool_call.id);
+    if parked.is_none_or(|p| p.kind != InterruptKind::Approval) {
+        let expected: Vec<String> =
+            crate::contracts::interrupt::interrupts_of_kind(&pending, InterruptKind::Approval)
+                .iter()
+                .map(|i| crate::prompts::str_repr(&i.tool_call_id))
+                .collect();
+        return Err(value_error(format!(
+            "approved tool call is not a parked approval: expected one of [{}], got {}",
+            expected.join(", "),
+            crate::prompts::str_repr(&tool_call.id)
+        )));
+    }
+    let expected_fingerprint =
+        intent::fingerprint_arguments(&tool_call.name, &Value::Object(tool_call.arguments.clone()));
+    for message in engine.history().iter() {
+        for block in &message.content_blocks {
+            let ContentBlock::ToolUse(used) = block else {
+                continue;
+            };
+            if used.tool_call_id != tool_call.id {
+                continue;
+            }
+            if used.name != tool_call.name {
+                return Err(value_error(format!(
+                    "approved tool call does not match pending tool name: {}",
+                    tool_call.id
+                )));
+            }
+            if intent::fingerprint_arguments(&used.name, &parsed_arguments(&used.arguments_json))
+                != expected_fingerprint
+            {
+                return Err(value_error(format!(
+                    "approved tool call does not match pending tool input: {}",
+                    tool_call.id
+                )));
+            }
+            return Ok(());
+        }
+    }
+    Err(value_error(format!(
+        "approved tool call is not pending in history: {}",
+        tool_call.id
+    )))
 }
 
 /// The qualified name of `InterruptResolutionError` and its base.
@@ -228,13 +571,39 @@ pub async fn answer_pending(
     super::persist_snapshot(engine, cx).await
 }
 
-/// `resume_approved_tool(engine, tool_call)` (`query.py:12815`).
+/// `resume_approved_tool(engine, tool_call)` (`query.py:12815`): one
+/// approved call run through the dispatch with its approval given.
 pub async fn resume_approved_tool(
-    _engine: &QueryEngine,
-    _cx: &mut CallCx,
-    _tool_call: &ToolCall,
+    engine: &QueryEngine,
+    cx: &mut CallCx,
+    tool_call: &ToolCall,
 ) -> Result<(), TurnError> {
-    Err(TurnError::unbuilt(AREA, "resume_approved_tool"))
+    let tool_call = tool_call.clone();
+    in_driving_turn(engine, cx, move |engine, cx| {
+        Box::pin(async move {
+            if history_has_tool_result(engine, &tool_call.id) {
+                clear_pending_approval(engine, &tool_call.id);
+                return Ok(());
+            }
+            if engine.stop_requested() {
+                clear_pending_approval(engine, &tool_call.id);
+                if engine.state() == LoopState::Awaiting {
+                    engine.transition_to(LoopState::Running)?;
+                }
+                return dispatch_cancel_teardown(engine, cx).await;
+            }
+            assert_history_has_matching_pending_tool_use(engine, &tool_call)?;
+            if engine.state() == LoopState::Awaiting {
+                engine.transition_to(LoopState::Running)?;
+                super::persist_snapshot(engine, cx).await?;
+            }
+            let mut sink = super::dispatch::RoundSink::new();
+            super::dispatch::dispatch_tool_preapproved(engine, cx, &tool_call, &mut sink).await?;
+            clear_pending_approval(engine, &tool_call.id);
+            finish_resumed_drive(engine, cx, false).await
+        })
+    })
+    .await
 }
 
 /// What `restore_queued_items(engine)` handed back: `_restored_queue_text`
