@@ -13,10 +13,16 @@
 //! `functools` caches; `_bundled_lexicon()` is the shared `Lexicon.bundled()`
 //! instance, which `cache_clear()` forgets.
 //!
-//! Where it stops: the classes are native, so `monkeypatch.setattr` on a
-//! method of one (`Lexicon.from_translations`) or a Python subclass that
-//! does its work in `__init__` reaches nothing the native registry calls;
-//! the tests that do either are native exceptions of the area.
+//! A Python subclass of `AnalyzedCatalogue` or `ToolIndex` is made by the
+//! native `__new__` from the arguments the call gave; its `__init__` runs
+//! afterwards, and the native `__init__` its `super().__init__(...)` reaches
+//! changes nothing, so a subclass counts or wraps a construction but cannot
+//! change what is built by changing the arguments it passes up. The
+//! registry builds through such a subclass when a host put one on its module
+//! (`bind/tools/registry.rs`).
+//!
+//! Where it stops: `monkeypatch.setattr` on a method of a native class
+//! (`Lexicon.from_translations`) reaches nothing the native registry calls.
 
 use std::collections::HashSet;
 use std::sync::Arc;
@@ -486,6 +492,11 @@ impl PyAnalyzedCatalogue {
 
 #[pymethods]
 impl PyAnalyzedCatalogue {
+    /// The state is made by `__new__`; this is what a subclass's
+    /// `super().__init__(...)` reaches, with the arguments its `__init__` got.
+    #[pyo3(signature = (*_args, **_kwargs))]
+    fn __init__(&self, _args: &Bound<'_, PyTuple>, _kwargs: Option<&Bound<'_, PyDict>>) {}
+
     #[new]
     fn new(py: Python<'_>, documents: &Bound<'_, PyAny>) -> PyResult<Self> {
         let mut given = Vec::new();
@@ -611,6 +622,11 @@ impl PyToolIndex {
 
 #[pymethods]
 impl PyToolIndex {
+    /// The state is made by `__new__`; this is what a subclass's
+    /// `super().__init__(...)` reaches, with the arguments its `__init__` got.
+    #[pyo3(signature = (*_args, **_kwargs))]
+    fn __init__(&self, _args: &Bound<'_, PyTuple>, _kwargs: Option<&Bound<'_, PyDict>>) {}
+
     #[new]
     fn new(
         py: Python<'_>,

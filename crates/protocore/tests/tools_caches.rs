@@ -13,8 +13,12 @@ use std::sync::Arc;
 
 use protocore::contracts::runtime_constants::LoopConstants;
 use protocore::contracts::tool_retrieval::ToolDocument;
-use protocore::runtime::tool_registry::{LexiconChoice, MAX_CACHED_INDEXES, RegistryCore};
-use protocore::runtime::tool_retrieval::{Lexicon, settings_from_constants};
+use protocore::runtime::tool_registry::{
+    Builders, LexiconChoice, MAX_CACHED_INDEXES, RegistryCore,
+};
+use protocore::runtime::tool_retrieval::{
+    AnalyzedCatalogue, Lexicon, ToolIndex, settings_from_constants,
+};
 use protocore::runtime::tool_surface::{
     SurfaceItem, read_tool_surface_parts, tool_surface_tokens_with,
 };
@@ -139,4 +143,126 @@ fn the_definitions_are_costed_once_per_digest() {
     tuned.token_count_chars_per_token_latin += 1.0;
     tool_surface_tokens_with(&surface, &tuned, count).unwrap();
     assert_eq!(calls.get(), 4, "other ratios cost the definitions again");
+}
+
+/// What the builders were asked for, to compare with the registry's own counters.
+#[derive(Default)]
+struct Counted {
+    catalogues: Cell<u64>,
+    indexes: Cell<u64>,
+}
+
+impl Counted {
+    fn search(
+        &self,
+        core: &RegistryCore<&'static str>,
+        query: &str,
+        settings: Option<&protocore::contracts::tool_retrieval::RetrievalSettings>,
+    ) -> Vec<(String, &'static str)> {
+        let catalogue = |documents: Vec<ToolDocument>| -> Result<Arc<AnalyzedCatalogue>, ()> {
+            self.catalogues.set(self.catalogues.get() + 1);
+            Ok(Arc::new(AnalyzedCatalogue::new(documents)))
+        };
+        let index = |catalogue: Arc<AnalyzedCatalogue>,
+                     settings,
+                     lexicon: Option<Arc<Lexicon>>|
+         -> Result<Arc<ToolIndex>, ()> {
+            self.indexes.set(self.indexes.get() + 1);
+            Ok(Arc::new(ToolIndex::new(catalogue, settings, lexicon)))
+        };
+        core.search_with(
+            query,
+            1,
+            None,
+            None,
+            settings,
+            &document_of,
+            None,
+            &Builders {
+                catalogue: Some(&catalogue),
+                index: Some(&index),
+            },
+        )
+        .unwrap()
+    }
+
+    fn built(&self) -> (u64, u64) {
+        (self.catalogues.get(), self.indexes.get())
+    }
+}
+
+#[test]
+fn builders_are_asked_once_per_build_and_agree_with_the_registrys_counters() {
+    let core = registry();
+    let counted = Counted::default();
+    counted.search(&core, "alpha", None);
+    counted.search(&core, "alpha", None);
+    assert_eq!(counted.built(), (1, 1));
+    core.register("Bravo".into(), "bravo");
+    counted.search(&core, "bravo", None);
+    assert_eq!(counted.built(), (2, 2));
+    core.unregister("Bravo");
+    core.unregister("Bravo");
+    counted.search(&core, "alpha", None);
+    assert_eq!(counted.built(), (3, 3));
+    assert_eq!(core.builds(), counted.built());
+}
+
+#[test]
+fn builders_see_other_settings_reuse_the_analysis_and_the_cache_stay_bounded() {
+    let core = registry();
+    let counted = Counted::default();
+    let defaults = settings_from_constants(&LoopConstants::default());
+    let mut tuned = defaults;
+    tuned.bm25_b = 0.75;
+    counted.search(&core, "alpha", None);
+    counted.search(&core, "alpha", Some(&tuned));
+    counted.search(&core, "alpha", Some(&tuned));
+    assert_eq!(counted.built(), (1, 2));
+
+    let fresh = registry();
+    let counted = Counted::default();
+    let variants: Vec<_> = (0..10)
+        .map(|step| {
+            let mut settings = defaults;
+            settings.bm25_k1 = 1.0 + f64::from(step) / 10.0;
+            settings
+        })
+        .collect();
+    for settings in &variants {
+        counted.search(&fresh, "alpha", Some(settings));
+    }
+    assert!(fresh.cached_indexes().len() <= MAX_CACHED_INDEXES);
+    counted.search(&fresh, "alpha", Some(&variants[0]));
+    assert_eq!(counted.indexes.get(), variants.len() as u64 + 1);
+}
+
+#[test]
+fn a_builder_that_fails_leaves_nothing_cached_and_the_error_comes_out() {
+    let core = registry();
+    let fails =
+        |_: Vec<ToolDocument>| -> Result<Arc<AnalyzedCatalogue>, &'static str> { Err("catalogue") };
+    let error = core
+        .search_with(
+            "alpha",
+            1,
+            None,
+            None,
+            None,
+            &|_: &str, _: &&str| Ok(ToolDocument::default()),
+            None,
+            &Builders {
+                catalogue: Some(&fails),
+                index: None,
+            },
+        )
+        .unwrap_err();
+    assert_eq!(error, "catalogue");
+    assert_eq!(core.builds(), (0, 0));
+    assert!(core.cached_catalogue().is_none());
+    assert!(core.cached_indexes().is_empty());
+    let found = core
+        .search("alpha", 1, None, None, None, &document_of, None)
+        .unwrap();
+    assert_eq!(found[0].0, "Alpha");
 }

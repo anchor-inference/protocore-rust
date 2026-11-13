@@ -117,9 +117,16 @@ build 6–16×, a query 1.2–5×.
   passes with the other 14.
 - A tool is filed and sorted under the name it had when registered; the reference
   reads `tool.name` again on every sort.
-- The native classes cannot be patched through the module (the five native
-  exceptions); a Python subclass of `AnalyzedCatalogue` / `ToolIndex` that does its
-  work in `__init__` is not supported.
+- The registry builds its catalogue and its indexes through the names
+  `AnalyzedCatalogue` and `ToolIndex` of `protocore.runtime.tool_registry`, as the
+  reference does: when the cache misses it reads both off the module and, if one is
+  no longer the native class (a counting subclass a test or a host put there), builds
+  through that class and keeps what it returns. The crate's `Builders` is the seam
+  (`index_for_with`, `rank_with`, `search_with`, `compute_effective_surface_with`);
+  without one the build is the crate's own. The documents are handed over in name
+  order (the registry does not keep registration order), and a subclass counts or
+  wraps a construction: its `__init__` runs after the native `__new__` made the state,
+  so arguments it changes before `super().__init__(...)` are not what is built.
 
 ## Files
 
