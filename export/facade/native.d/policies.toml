@@ -4,6 +4,8 @@
 
 area = "policies"
 names = [
+    "protocore.runtime.turn_policies.terminal_nudge.ForcedTerminalCall",
+    "protocore.runtime.turn_policies.terminal_nudge.TerminalNudgePolicy",
     "protocore.runtime.deadline_clock.consumed_deadline_seconds",
     "protocore.runtime.deadline_clock.parse_deadline_seconds",
     "protocore.runtime.deadline_clock.restore_deadline_clock",
