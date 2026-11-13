@@ -444,7 +444,7 @@ from protocore._rs.runtime.query import _suspend_proactive_compaction as _suspen
 _lift_proactive_suspension = _Unbuilt("protocore.runtime.query._lift_proactive_suspension")
 _current_prompt_tokens = _Unbuilt("protocore.runtime.query._current_prompt_tokens")
 from protocore._rs.runtime.query import _proactive_llm_tiers_allowed as _proactive_llm_tiers_allowed
-_proactive_pass_is_idle = _Unbuilt("protocore.runtime.query._proactive_pass_is_idle")
+from protocore._rs.runtime.query import _proactive_pass_is_idle as _proactive_pass_is_idle
 from protocore._rs.runtime.query import _run_compaction as _run_compaction
 _classify_reasoning_effort = _Unbuilt("protocore.runtime.query._classify_reasoning_effort")
 _emit_state_change = _Unbuilt("protocore.runtime.query._emit_state_change")

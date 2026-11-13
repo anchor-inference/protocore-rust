@@ -231,6 +231,7 @@ impl PyContextManager {
     ) -> PyResult<()> {
         if slf.borrow().engine_held.load(Ordering::Acquire)
             && let Ok(name) = name.extract::<String>()
+            && !HOSTED_METHODS.contains(&name.as_str())
             && is_method(&slf.get_type(), &name)
         {
             return Err(replaced_method(&name));
@@ -572,24 +573,41 @@ fn class_value<'py>(
     Ok(None)
 }
 
-/// The first of the extension's methods `cls` no longer resolves to the
-/// extension's own: written on the class (`ContextManager.run_compaction =
-/// f`), on a base of a subclass, or redefined by a subclass.
-fn replaced_on_class(cls: &Bound<'_, pyo3::types::PyType>) -> PyResult<Option<String>> {
+/// The methods a turn calls on the engine's manager object when the host
+/// replaced them (`query.py:2836`, `:2945-2949`, `:6074`): the turn's
+/// compaction goes through the host's manager then
+/// (`EngineHost::host_manager`).
+pub(crate) const HOSTED_METHODS: [&str; 3] =
+    ["force_compaction", "run_compaction", "has_proactive_work"];
+
+/// The extension's methods `cls` no longer resolves to the extension's
+/// own: written on the class (`ContextManager.run_compaction = f`), on a
+/// base of a subclass, or redefined by a subclass.
+fn replaced_on_class_all(cls: &Bound<'_, pyo3::types::PyType>) -> PyResult<Vec<String>> {
+    let mut out = Vec::new();
     for (name, original) in original_methods(cls.py())? {
         let unchanged = class_value(cls, name)?.is_some_and(|value| value.is(original));
         if !unchanged {
-            return Ok(Some(name.clone()));
+            out.push(name.clone());
         }
     }
-    Ok(None)
+    Ok(out)
+}
+
+/// The first replaced method of `cls` the turn does not call through the
+/// host (one of [`HOSTED_METHODS`] is carried).
+fn replaced_on_class(cls: &Bound<'_, pyo3::types::PyType>) -> PyResult<Option<String>> {
+    Ok(replaced_on_class_all(cls)?
+        .into_iter()
+        .find(|name| !HOSTED_METHODS.contains(&name.as_str())))
 }
 
 fn replaced_method(name: &str) -> PyErr {
     crate::surface::unbuilt::UnbuiltError::new_err(format!(
         "{MODULE}.ContextManager.{name} replaced on an engine's manager or on its class is not \
          built yet: the native turn calls the crate's manager directly, not the method on this \
-         object"
+         object (only force_compaction, run_compaction and has_proactive_work are called \
+         through the host)"
     ))
 }
 
@@ -606,6 +624,7 @@ impl PyContextManager {
         {
             for key in dict.keys() {
                 if let Ok(name) = key.extract::<String>()
+                    && !HOSTED_METHODS.contains(&name.as_str())
                     && is_method(&cls, &name)
                 {
                     return Err(replaced_method(&name));
@@ -623,6 +642,29 @@ impl PyContextManager {
     /// since - the pin's turn would call the replacement, the native turn
     /// calls the crate's manager. Cost: one `__dict__` lookup per method
     /// along a short MRO, once per turn.
+    /// Whether a turn calls the compaction of `manager` (the engine's
+    /// manager object, when the engine made one) or of `cls` through the
+    /// host: one of [`HOSTED_METHODS`] replaced on the instance or the
+    /// class. Asked once when a turn opens.
+    pub(crate) fn hosted_pass(
+        manager: Option<&Bound<'_, PyAny>>,
+        cls: &Bound<'_, pyo3::types::PyType>,
+    ) -> PyResult<bool> {
+        if let Some(manager) = manager
+            && let Ok(dict) = manager.getattr("__dict__")
+            && let Ok(dict) = dict.cast_into::<PyDict>()
+        {
+            for name in HOSTED_METHODS {
+                if dict.contains(name)? {
+                    return Ok(true);
+                }
+            }
+        }
+        Ok(replaced_on_class_all(cls)?
+            .iter()
+            .any(|name| HOSTED_METHODS.contains(&name.as_str())))
+    }
+
     pub(crate) fn refuse_replaced_on_class(cls: &Bound<'_, pyo3::types::PyType>) -> PyResult<()> {
         match replaced_on_class(cls)? {
             Some(name) => Err(replaced_method(&name)),
@@ -771,10 +813,14 @@ pub(crate) fn state_of(obj: &Bound<'_, PyAny>) -> PyResult<CompactionState> {
     for r in obj.getattr("blob_refs_created")?.try_iter()? {
         state.blob_refs_created.push(r?.extract()?);
     }
+    // A dict, or the engine's own mapping (`engine.compaction_state`).
     let failed = obj.getattr("failed_anchor_keys")?;
-    let failed = failed.cast::<PyDict>()?;
-    for (k, v) in failed.iter() {
-        state.failed_anchor_keys.insert(k.extract()?, v.extract()?);
+    for key in failed.try_iter()? {
+        let key = key?;
+        let count = failed.get_item(&key)?;
+        state
+            .failed_anchor_keys
+            .insert(key.extract()?, count.extract()?);
     }
     Ok(state)
 }

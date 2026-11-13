@@ -49,6 +49,8 @@ names = [
     "protocore.runtime.query.BACKGROUND_DETACHED_SESSION_NOT_REATTACHED",
     "protocore.runtime.query.BACKGROUND_DETACHED_TASKS_NOT_READOPTED",
     "protocore.runtime.query._this_round_messages",
+    # The proactive probe over the host's manager (bind/context_manager/host_pass.rs).
+    "protocore.runtime.query._proactive_pass_is_idle",
     "protocore.runtime.query.answer_pending",
     "protocore.runtime.query._ensure_run_skill_catalog",
     "protocore.runtime.query._run_catalogue_blocks",

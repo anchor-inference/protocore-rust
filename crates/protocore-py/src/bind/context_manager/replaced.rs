@@ -86,25 +86,13 @@ impl Replaced {
     }
 }
 
-/// `UnbuiltError` when a turn opens and a tier of the manager's module has
-/// been replaced (`monkeypatch.setattr("protocore.runtime.context.manager.
-/// run_floor", f)`): the pin's turn reaches the replacement through the
-/// engine's manager, the native turn runs the crate's tiers. A pass called on
-/// the Python manager carries the replacement ([`Replaced`]); a turn does
-/// not, so it stops loudly rather than run the tier the host took away.
-pub(crate) fn refuse_replaced_tiers(py: Python<'_>) -> PyResult<()> {
-    let replaced = Replaced::read(py)?;
-    match TIERS
-        .iter()
-        .zip(&replaced.functions)
-        .find(|(_, f)| f.is_some())
-    {
-        Some((name, _)) => Err(crate::surface::unbuilt::UnbuiltError::new_err(format!(
-            "{MANAGER}.{name} replaced while a turn runs on the engine's manager is not built \
-             yet: the native turn runs the crate's tiers, not the function in the module"
-        ))),
-        None => Ok(()),
-    }
+/// Whether a tier of the manager's module is replaced
+/// (`monkeypatch.setattr("protocore.runtime.context.manager.run_floor", f)`):
+/// the reference's turn reaches it through the engine's manager, so the
+/// turn's passes go through the host's manager then, whose pass carries the
+/// replacement ([`Replaced`]).
+pub(crate) fn tiers_replaced(py: Python<'_>) -> PyResult<bool> {
+    Ok(Replaced::read(py)?.functions.iter().any(Option::is_some))
 }
 
 /// The caller's objects a replacement is handed, as the pass was given them.
