@@ -506,30 +506,38 @@ async fn a_read_batch_fails_with_the_first_failure_in_time() {
     events.await.unwrap();
 }
 
-/// A drive that says it has a host: the binding's consumer answers its host
-/// calls only while it steps the turn.
-struct HostLike(Arc<NativeDrive>);
+/// A drive of a host that keeps the work handed to it, as the binding's
+/// does, and counts it.
+struct HostLike {
+    drive: Arc<NativeDrive>,
+    kept: Arc<std::sync::atomic::AtomicUsize>,
+}
 
 impl protocore::ports::DriveScope for HostLike {
     fn emit(
         &self,
         ev: protocore::runtime::events::envelope::TurnEvent,
     ) -> futures::future::BoxFuture<'_, Result<(), protocore::exec::emitter::Closed>> {
-        self.0.emit(ev)
+        self.drive.emit(ev)
     }
     fn cancel(&self) -> &protocore::exec::cancel::CancelSignal {
-        self.0.cancel()
+        self.drive.cancel()
     }
     fn host(&self) -> Option<&(dyn std::any::Any + Send + Sync)> {
         Some(&())
     }
+    fn detach(&self, work: futures::future::BoxFuture<'static, ()>) {
+        self.kept.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        drop(tokio::spawn(work));
+    }
 }
 
-/// On a host's drive a read batch whose first failure leaves other calls
-/// running cannot leave them to run on: it fails loudly as unbuilt.
+/// On a host's drive the calls a failed read batch leaves running are the
+/// drive's to keep: the batch fails with the first failure, as on a native
+/// drive, and the call still running goes on to its end there.
 #[tokio::test]
-async fn a_read_batch_failing_with_calls_left_running_on_a_host_drive_is_unbuilt() {
-    use std::sync::atomic::AtomicBool;
+async fn a_read_batch_failing_on_a_host_drive_hands_the_calls_left_running_to_it() {
+    use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
     use std::time::Duration;
 
     let llm = InMemoryLLMProvider::new();
@@ -548,36 +556,45 @@ async fn a_read_batch_failing_with_calls_left_running_on_a_host_drive_is_unbuilt
     let (engine, _calls) = engine_with(&llm, rc, true);
     let (drive, mut pull) = NativeDrive::open();
     let cx = engine.call_cx(drive.clone(), DriveId::next());
-    for (name, delay) in [
-        ("Slow", Duration::from_millis(400)),
-        ("Fast", Duration::from_millis(20)),
+    let slow_woke = Arc::new(AtomicBool::new(false));
+    for (name, delay, woke) in [
+        ("Slow", Duration::from_millis(400), slow_woke.clone()),
+        (
+            "Fast",
+            Duration::from_millis(20),
+            Arc::new(AtomicBool::new(false)),
+        ),
     ] {
         engine
             .ports()
             .tools
-            .register(
-                &cx,
-                Arc::new(Raising {
-                    name,
-                    delay,
-                    woke: Arc::new(AtomicBool::new(false)),
-                }),
-            )
+            .register(&cx, Arc::new(Raising { name, delay, woke }))
             .unwrap();
     }
     drop(cx);
     let admitted = engine.admit(Some(hello())).unwrap();
-    let cx = engine.call_cx(Arc::new(HostLike(drive)), DriveId::next());
+    let kept = Arc::new(AtomicUsize::new(0));
+    let host = Arc::new(HostLike {
+        drive,
+        kept: kept.clone(),
+    });
+    let cx = engine.call_cx(host, DriveId::next());
     let task = tokio::spawn(engine.drive(cx, admitted));
-    collect(&mut pull).await;
+    let events = tokio::spawn(async move { collect(&mut pull).await });
     let err = task.await.unwrap().expect_err("the batch fails");
-    assert!(
-        matches!(
-            err,
-            protocore::runtime::query_engine::TurnError::Unbuilt { .. }
-        ),
-        "{err}"
+    assert!(err.to_string().contains("Fast raised"), "{err}");
+    assert_eq!(
+        kept.load(Ordering::SeqCst),
+        1,
+        "the slow call was handed over"
     );
+    assert!(!slow_woke.load(Ordering::SeqCst));
+    tokio::time::sleep(Duration::from_millis(700)).await;
+    assert!(
+        slow_woke.load(Ordering::SeqCst),
+        "the slow call runs on to its end, not cancelled"
+    );
+    events.await.unwrap();
 }
 
 /// A tool whose concurrency flag cannot be read.

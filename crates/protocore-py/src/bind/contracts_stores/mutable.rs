@@ -50,6 +50,74 @@ macro_rules! mutable_dataclass {
                     })
                     .collect()
             }
+
+            /// The hooks an owner of instances installed, if any
+            /// ([`Hooks`](crate::bind::contracts_stores::mutable::Hooks)).
+            #[allow(dead_code, reason = "a class whose owner installs no hooks")]
+            pub(crate) fn hooks(
+            ) -> &'static std::sync::OnceLock<$crate::bind::contracts_stores::mutable::Hooks> {
+                static HOOKS: std::sync::OnceLock<$crate::bind::contracts_stores::mutable::Hooks> =
+                    std::sync::OnceLock::new();
+                &HOOKS
+            }
+
+            /// Take in the values the hooks say the fields hold now.
+            fn refresh(slf: &pyo3::Bound<'_, Self>) -> pyo3::PyResult<()> {
+                let Some(hooks) = Self::hooks().get() else {
+                    return Ok(());
+                };
+                let Some(values) = (hooks.refresh)(slf.as_any())? else {
+                    return Ok(());
+                };
+                let spec = Self::spec();
+                // What the fields held is let go after the borrow ends.
+                let mut replaced = Vec::with_capacity(values.len());
+                {
+                    let mut this = slf.borrow_mut();
+                    for (name, value) in values {
+                        if let Some(index) = spec.fields.iter().position(|f| f.name == name) {
+                            replaced.push(this.values[index].replace(value));
+                        }
+                    }
+                }
+                drop(replaced);
+                Ok(())
+            }
+
+            /// Tell the hooks the fields were written.
+            fn written(slf: &pyo3::Bound<'_, Self>) -> pyo3::PyResult<()> {
+                let Some(hooks) = Self::hooks().get() else {
+                    return Ok(());
+                };
+                let py = slf.py();
+                let values: Vec<(&'static str, Option<pyo3::Py<pyo3::PyAny>>)> = {
+                    let this = slf.borrow();
+                    Self::spec()
+                        .fields
+                        .iter()
+                        .zip(&this.values)
+                        .map(|(f, v)| (f.name, v.as_ref().map(|v| v.clone_ref(py))))
+                        .collect()
+                };
+                (hooks.written)(slf.as_any(), &values)
+            }
+
+            fn field_value(
+                &self,
+                py: pyo3::Python<'_>,
+                name: &str,
+            ) -> pyo3::PyResult<pyo3::Py<pyo3::PyAny>> {
+                match Self::spec().fields.iter().position(|f| f.name == name) {
+                    Some(index) => match &self.values[index] {
+                        Some(value) => Ok(value.clone_ref(py)),
+                        None => Err(pyo3::exceptions::PyAttributeError::new_err(name.to_string())),
+                    },
+                    None => Err(pyo3::exceptions::PyAttributeError::new_err(format!(
+                        "'{}' object has no attribute '{name}'",
+                        $pyname
+                    ))),
+                }
+            }
         }
 
         #[pyo3::pymethods]
@@ -85,28 +153,18 @@ macro_rules! mutable_dataclass {
 
             /// The value of a field, or the error a missing attribute is.
             fn _protocore_field(
-                &self,
-                py: pyo3::Python<'_>,
+                slf: &pyo3::Bound<'_, Self>,
                 name: &str,
             ) -> pyo3::PyResult<pyo3::Py<pyo3::PyAny>> {
-                self.__getattr__(py, name)
+                Self::__getattr__(slf, name)
             }
 
             fn __getattr__(
-                &self,
-                py: pyo3::Python<'_>,
+                slf: &pyo3::Bound<'_, Self>,
                 name: &str,
             ) -> pyo3::PyResult<pyo3::Py<pyo3::PyAny>> {
-                match Self::spec().fields.iter().position(|f| f.name == name) {
-                    Some(index) => match &self.values[index] {
-                        Some(value) => Ok(value.clone_ref(py)),
-                        None => Err(pyo3::exceptions::PyAttributeError::new_err(name.to_string())),
-                    },
-                    None => Err(pyo3::exceptions::PyAttributeError::new_err(format!(
-                        "'{}' object has no attribute '{name}'",
-                        $pyname
-                    ))),
-                }
+                Self::refresh(slf)?;
+                slf.borrow().field_value(slf.py(), name)
             }
 
             fn __setattr__(
@@ -116,8 +174,9 @@ macro_rules! mutable_dataclass {
             ) -> pyo3::PyResult<()> {
                 match Self::spec().fields.iter().position(|f| f.name == name) {
                     Some(index) => {
+                        Self::refresh(slf)?;
                         slf.borrow_mut().values[index] = Some(value.unbind());
-                        Ok(())
+                        Self::written(slf)
                     }
                     None => $crate::bind::contracts_stores::mutable::other_attr(
                         slf.as_any(),
@@ -132,9 +191,10 @@ macro_rules! mutable_dataclass {
             fn __delattr__(slf: &pyo3::Bound<'_, Self>, name: &str) -> pyo3::PyResult<()> {
                 match Self::spec().fields.iter().position(|f| f.name == name) {
                     Some(index) => {
-                        let mut this = slf.borrow_mut();
-                        match this.values[index].take() {
-                            Some(_) => Ok(()),
+                        Self::refresh(slf)?;
+                        let taken = slf.borrow_mut().values[index].take();
+                        match taken {
+                            Some(_) => Self::written(slf),
                             None => Err(pyo3::exceptions::PyAttributeError::new_err(
                                 name.to_string(),
                             )),
@@ -175,6 +235,7 @@ macro_rules! mutable_dataclass {
             )> {
                 let py = slf.py();
                 let spec = Self::spec();
+                Self::refresh(slf)?;
                 let values = slf.borrow().live(py)?;
                 let args = pyo3::types::PyTuple::new(
                     py,
@@ -206,6 +267,8 @@ macro_rules! mutable_dataclass {
                     return Ok(py.NotImplemented());
                 };
                 let spec = Self::spec();
+                Self::refresh(slf)?;
+                Self::refresh(&other)?;
                 let mine = $crate::types::dataclass::compared(py, spec, &slf.borrow().live(py)?)?;
                 let theirs =
                     $crate::types::dataclass::compared(py, spec, &other.borrow().live(py)?)?;
@@ -221,8 +284,9 @@ macro_rules! mutable_dataclass {
                     .unbind())
             }
 
-            fn __repr__(&self, py: pyo3::Python<'_>) -> pyo3::PyResult<String> {
-                $crate::types::dataclass::repr_of(py, Self::spec(), &self.live(py)?)
+            fn __repr__(slf: &pyo3::Bound<'_, Self>) -> pyo3::PyResult<String> {
+                Self::refresh(slf)?;
+                $crate::types::dataclass::repr_of(slf.py(), Self::spec(), &slf.borrow().live(slf.py())?)
             }
 
             fn __traverse__(
@@ -245,6 +309,27 @@ macro_rules! mutable_dataclass {
 pub(crate) use mutable_dataclass;
 
 use pyo3::prelude::*;
+
+/// What an owner of a class's instances is told, and asked, about an
+/// instance whose fields it keeps somewhere else as well as on the instance
+/// (an engine's state that hands its records out as these objects). Without
+/// hooks an instance is what it holds; with them every read of a field (and
+/// `==`, `repr`, pickling) first takes in what `refresh` answers, and every
+/// assignment or deletion of a field is told to `written` with the values the
+/// fields hold then.
+/// What `Hooks::refresh` answers: the fields' values by name, or nothing.
+pub(crate) type Refreshed = PyResult<Option<Vec<(String, Py<PyAny>)>>>;
+/// The fields' values by name as `Hooks::written` is told them.
+pub(crate) type FieldValues<'a> = &'a [(&'static str, Option<Py<PyAny>>)];
+
+pub(crate) struct Hooks {
+    /// The values, by field name, the instance's fields hold now, or `None`
+    /// when the owner keeps nothing for it.
+    pub(crate) refresh: fn(&Bound<'_, PyAny>) -> Refreshed,
+    /// The instance's fields were written: what each holds now (`None` for
+    /// a deleted one).
+    pub(crate) written: fn(&Bound<'_, PyAny>, FieldValues<'_>) -> PyResult<()>,
+}
 
 /// What assigning to, or deleting, a name that is no field does: an instance of
 /// a Python subclass has a dictionary and takes it there; an instance of the
