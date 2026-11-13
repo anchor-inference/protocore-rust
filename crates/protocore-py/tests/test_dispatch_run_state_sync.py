@@ -6,7 +6,7 @@
 A call of a host's tool is handed the host's object of the run state; what
 the dispatch wrote into its own handle since the last write-back reaches
 that object before the call, and what the tool changed reaches the handle
-after it.
+after it, whether it returned or raised.
 """
 from __future__ import annotations
 
@@ -40,9 +40,10 @@ from protocore.tests_support.adapters import (
 
 
 class _PathTool(Tool):
-    def __init__(self, name: str, *, preconditions: list[str] | None = None) -> None:
+    def __init__(self, name: str, *, preconditions: list[str] | None = None, raises: bool = False) -> None:
         self._name = name
         self._preconditions = preconditions
+        self._raises = raises
         self.calls: list[dict[str, Any]] = []
         self.seen: list[set[str]] = []
 
@@ -64,6 +65,10 @@ class _PathTool(Tool):
         state = context.run_state
         if state is not None:
             self.seen.append(set(state.satisfied_preconditions))
+        if self._raises:
+            assert state is not None
+            state.satisfied_preconditions = set(state.satisfied_preconditions) | {"WrittenByTheTool"}
+            raise RuntimeError("the tool failed after writing the run state")
         return ToolResult(tool_call_id="tc", content=f"{self._name} {arguments.get('path')} ok")
 
 
@@ -160,3 +165,13 @@ async def test_a_redrive_keeps_what_the_history_satisfied_across_a_later_call() 
     assert {"Read", "Read:b"} <= read.seen[0]
     assert {"Read", "Read:a", "Read:b"} <= edit.seen[0]
     assert {"Read", "Read:a", "Read:b"} <= engine.run_state.satisfied_preconditions
+
+
+@pytest.mark.asyncio
+async def test_a_tool_that_raised_keeps_what_it_wrote_on_the_run_state() -> None:
+    failing = _PathTool("Write", raises=True)
+    llm = _ScriptedLLM([_tool_call("c-w", "Write", "x"), _prose("done")])
+    engine = _engine(llm, [failing])
+    events = await _run(engine, "write x")
+    assert _tool_results(events) == [("c-w", False)]
+    assert "WrittenByTheTool" in engine.run_state.satisfied_preconditions

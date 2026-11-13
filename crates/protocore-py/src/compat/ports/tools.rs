@@ -365,13 +365,14 @@ impl Tool for PyTool {
         arguments: Map<String, Value>,
     ) -> PortFuture<'a, ToolResult> {
         let handle = context.run_state.clone();
-        self.0.call_async_then(
+        let call = self.0.call_async_then(
             cx,
             &TL_INVOKE,
             Args::new().pos(context).pos(arguments),
             push_run_state(handle.clone()),
-            pull_run_state(handle),
-        )
+            pull_run_state(handle.clone()),
+        );
+        pull_on_error(cx, handle, call)
     }
     fn invoke_within<'a>(
         &'a self,
@@ -381,14 +382,15 @@ impl Tool for PyTool {
         timeout_seconds: f64,
     ) -> Option<PortFuture<'a, ToolResult>> {
         let handle = context.run_state.clone();
-        Some(self.0.call_async_within_then(
+        let call = self.0.call_async_within_then(
             cx,
             &TL_INVOKE,
             Args::new().pos(context).pos(arguments),
             timeout_seconds,
             push_run_state(handle.clone()),
-            pull_run_state(handle),
-        ))
+            pull_run_state(handle.clone()),
+        );
+        Some(pull_on_error(cx, handle, call))
     }
     fn host_object(&self) -> Option<HostValue> {
         Some(HostValue::new(PyHost(self.0.shared())))
@@ -427,6 +429,51 @@ fn pull_run_state(
             native_handle(&state)?;
         }
         Ok(())
+    }
+}
+
+/// A tool that raised changed the run's state as one that returned does:
+/// the handle reads the host's object after a failed call too.
+fn pull_on_error<'a>(
+    cx: &CallCx,
+    handle: Option<protocore::contracts::run_state::RunScopedState>,
+    call: PortFuture<'static, ToolResult>,
+) -> PortFuture<'a, ToolResult> {
+    match handle {
+        Some(handle) => Box::pin(PullOnError {
+            call,
+            cx: cx.fork(),
+            handle,
+        }),
+        None => call,
+    }
+}
+
+struct PullOnError {
+    call: PortFuture<'static, ToolResult>,
+    cx: CallCx,
+    handle: protocore::contracts::run_state::RunScopedState,
+}
+
+impl std::future::Future for PullOnError {
+    type Output = Result<ToolResult, PortError>;
+
+    fn poll(
+        mut self: std::pin::Pin<&mut Self>,
+        task: &mut std::task::Context<'_>,
+    ) -> std::task::Poll<Self::Output> {
+        let this = &mut *self;
+        let out = std::task::ready!(this.call.as_mut().poll(task));
+        if out.is_err() {
+            this.handle.pull_from_host(&this.cx);
+        }
+        std::task::Poll::Ready(out)
+    }
+}
+
+impl protocore::exec::cancel::Interruptible for PullOnError {
+    fn interrupt(mut self: std::pin::Pin<&mut Self>) {
+        self.call.as_mut().interrupt();
     }
 }
 
