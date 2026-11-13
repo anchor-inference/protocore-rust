@@ -68,7 +68,14 @@ impl QueryEngineCore {
         let this = slf.get();
         let engine = this.engine("apply_live_controls")?;
         let next_thinking = thinking_enabled.unwrap_or_else(|| engine.effective_thinking_enabled());
-        let run_mode = engine.config().run_mode.clone();
+        // `self.config.run_mode`: the host's config object as it is now (a
+        // host may change it in place), not the native copy of the last
+        // drive.
+        let run_mode: String = slf
+            .as_any()
+            .getattr("config")?
+            .getattr("run_mode")?
+            .extract()?;
         if let Some(reason) = thinking_refusal(&run_mode, next_thinking) {
             return Err(PyValueError::new_err(reason));
         }

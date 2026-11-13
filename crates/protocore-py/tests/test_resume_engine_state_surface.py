@@ -128,3 +128,13 @@ def test_a_snapshot_outside_a_drive_reads_the_hosts_chain_and_pool() -> None:
     snapshot = engine.snapshot()
     assert snapshot["provider_chain_model_name"] == "rung-2"
     assert snapshot["background_task_ids"] == ["a", "b"]
+
+
+def test_live_controls_read_the_run_mode_the_host_config_holds_now() -> None:
+    import pytest
+
+    engine = _engine()
+    # A host that changes the frozen config in place, as the reference reads it.
+    object.__setattr__(engine.config, "run_mode", "deep")
+    with pytest.raises(ValueError, match="deep_requires_thinking"):
+        engine.apply_live_controls(thinking_enabled=False)

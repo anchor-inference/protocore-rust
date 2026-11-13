@@ -601,8 +601,11 @@ def _classify(reference: dict, wheel: dict) -> tuple[dict[str, str], list[str]]:
     return result, extra
 
 
-# Turn functions of the reference that do not drive a turn by themselves.
-NOT_A_DRIVE = {"QueryEngine.resume_from_snapshot"}
+# Turn functions of the reference that do not drive a turn by themselves:
+# restoring a snapshot, and recording an answer to a parked call (the pin's
+# `answer_pending` persists the snapshot and returns; the turn that reads the
+# answer is the next `run`, which a node that drives it also records).
+NOT_A_DRIVE = {"QueryEngine.resume_from_snapshot", "QueryEngine.answer_pending", "answer_pending"}
 
 
 def _native_path(reference: dict, wheel: dict, result: dict[str, str]) -> dict:

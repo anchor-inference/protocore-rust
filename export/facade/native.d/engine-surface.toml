@@ -51,6 +51,10 @@ names = [
     "protocore.runtime.query.answer_pending",
     "protocore.runtime.query._ensure_run_skill_catalog",
     "protocore.runtime.query._run_catalogue_blocks",
+    "protocore.runtime.query.resume",
+    "protocore.runtime.query._abandon_pending_approval",
+    "protocore.runtime.query._settle_parked_call",
+    "protocore.runtime.query._message_text",
     # The stream area's names of the module (crates/protocore-py/src/bind/stream/).
     "protocore.runtime.query._StreamAttemptResult",
     "protocore.runtime.query._drive_one_stream",

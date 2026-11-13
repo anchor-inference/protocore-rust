@@ -19,7 +19,9 @@
 //!   parks and releases);
 //! * [`answer`] - `answer_pending`, the engine's and the module's;
 //! * [`background`] - the wake check's names and the detach latch;
-//! * [`catalog`] - `_ensure_run_skill_catalog` and `_run_catalogue_blocks`.
+//! * [`catalog`] - `_ensure_run_skill_catalog` and `_run_catalogue_blocks`;
+//! * [`entry`] - `resume(engine, snapshot, ...)` and the closing of a parked
+//!   call it does.
 
 use pyo3::prelude::*;
 
@@ -29,6 +31,7 @@ mod background;
 mod catalog;
 mod dataclass;
 mod engine_methods;
+mod entry;
 mod history_marker;
 mod interrupts;
 mod live_control;
@@ -45,5 +48,6 @@ pub(crate) fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
     answer::register(m)?;
     background::register(m)?;
     catalog::register(m)?;
+    entry::register(m)?;
     Ok(())
 }
