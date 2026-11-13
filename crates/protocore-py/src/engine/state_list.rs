@@ -62,6 +62,13 @@ pub(crate) trait ListSpec {
 #[derive(Clone, Copy)]
 pub(crate) enum ListField {
     OpenIntents,
+    ActiveRulePaths,
+    DiscoveredRules,
+    SessionGrants,
+    ProfileAudit,
+    UsageRows,
+    Lanes,
+    Spans,
 }
 
 /// `$body` with `$spec` the [`ListSpec`] of `$field`.
@@ -70,6 +77,34 @@ macro_rules! with_spec {
         match $field {
             ListField::OpenIntents => {
                 type $spec = OpenIntents;
+                $body
+            }
+            ListField::ActiveRulePaths => {
+                type $spec = ActiveRulePaths;
+                $body
+            }
+            ListField::DiscoveredRules => {
+                type $spec = DiscoveredRules;
+                $body
+            }
+            ListField::SessionGrants => {
+                type $spec = SessionGrants;
+                $body
+            }
+            ListField::ProfileAudit => {
+                type $spec = ProfileAudit;
+                $body
+            }
+            ListField::UsageRows => {
+                type $spec = UsageRows;
+                $body
+            }
+            ListField::Lanes => {
+                type $spec = Lanes;
+                $body
+            }
+            ListField::Spans => {
+                type $spec = Spans;
                 $body
             }
         }
@@ -715,3 +750,324 @@ impl ListSpec for OpenIntents {
         }
     }
 }
+
+// --- the run's continuity records --------------------------------------------
+//
+// `active_rule_paths`, `discovered_rules`, `session_grants`, `profile_audit`,
+// `usage_rows`, `lanes` and `spans` (`query_engine.py:1607-1617`): records
+// the caller owns and reads back, the engine state's fields of the same
+// names. The pin's code only assigns these lists and appends to them
+// (`correctness_bind.py:35`, `:116`; `query.py:1405`, `:1431`); an item read
+// out of one is a new object of the state's record, so a change made inside
+// an item read (`engine.spans[0].attributes[k] = v`) does not reach the
+// state - an item is changed by putting it back. An item of another type than
+// the record's is refused with `UnbuiltError`.
+
+/// What a continuity list says when it cannot hold an item.
+fn cannot_hold(list: &str, item: &Bound<'_, PyAny>, why: &str) -> PyErr {
+    UnbuiltError::new_err(format!(
+        "{}.QueryEngine.{list} cannot hold a {} ({why}): the native engine keeps the list as \
+         typed state",
+        super::MODULE,
+        item.get_type()
+            .name()
+            .map(|n| n.to_string())
+            .unwrap_or_default()
+    ))
+}
+
+/// `item` as an instance of the facade's `module.class`, or the refusal.
+fn instance_of(list: &str, item: &Bound<'_, PyAny>, module: &str, class: &str) -> PyResult<()> {
+    if item.is_instance(&facade_attr(item.py(), module, class)?)? {
+        Ok(())
+    } else {
+        Err(cannot_hold(list, item, &format!("not a {class}")))
+    }
+}
+
+fn attr_str(list: &str, item: &Bound<'_, PyAny>, name: &str) -> PyResult<String> {
+    let value = item.getattr(name)?;
+    match value.cast::<PyString>() {
+        Ok(text) => Ok(text.to_str()?.to_owned()),
+        Err(_) => Err(cannot_hold(list, item, &format!("{name} is not a str"))),
+    }
+}
+
+fn attr_opt_str(list: &str, item: &Bound<'_, PyAny>, name: &str) -> PyResult<Option<String>> {
+    if item.getattr(name)?.is_none() {
+        Ok(None)
+    } else {
+        attr_str(list, item, name).map(Some)
+    }
+}
+
+fn attr_int(list: &str, item: &Bound<'_, PyAny>, name: &str) -> PyResult<i64> {
+    let value = item.getattr(name)?;
+    if value.is_instance_of::<pyo3::types::PyBool>() {
+        return Err(cannot_hold(list, item, &format!("{name} is a bool")));
+    }
+    value
+        .extract::<i64>()
+        .map_err(|_| cannot_hold(list, item, &format!("{name} is not an int")))
+}
+
+fn attr_bool(list: &str, item: &Bound<'_, PyAny>, name: &str) -> PyResult<bool> {
+    item.getattr(name)?
+        .extract::<bool>()
+        .map_err(|_| cannot_hold(list, item, &format!("{name} is not a bool")))
+}
+
+fn json_map(
+    list: &str,
+    item: &Bound<'_, PyAny>,
+    value: &Bound<'_, PyAny>,
+) -> PyResult<serde_json::Map<String, serde_json::Value>> {
+    if !value.is_instance_of::<PyDict>() {
+        return Err(cannot_hold(list, item, "not a dict"));
+    }
+    pythonize::depythonize(value).map_err(|e| cannot_hold(list, item, &e.to_string()))
+}
+
+/// A spec whose list is the engine state's field `$field` of `$item`s.
+macro_rules! state_field_spec {
+    ($spec:ident, $item:ty, $field:ident) => {
+        pub(crate) struct $spec;
+
+        impl $spec {
+            fn load_field(engine: &QueryEngine) -> Vec<$item> {
+                engine.with_state_host(|s| s.$field.clone())
+            }
+            fn store_if_field(engine: &QueryEngine, seen: &[$item], new: Vec<$item>) -> bool {
+                engine.with_state_host(|s| {
+                    if s.$field.as_slice() == seen {
+                        s.$field = new;
+                        true
+                    } else {
+                        false
+                    }
+                })
+            }
+            fn store_field(engine: &QueryEngine, new: Vec<$item>) {
+                engine.with_state_host(|s| s.$field = new);
+            }
+        }
+    };
+}
+
+/// The [`ListSpec`] of a `state_field_spec!` with its two conversions.
+macro_rules! state_list_spec {
+    ($spec:ident, $item:ty, $to:expr, $from:expr) => {
+        impl ListSpec for $spec {
+            type Item = $item;
+
+            fn load(engine: &QueryEngine) -> Vec<$item> {
+                Self::load_field(engine)
+            }
+            fn store_if(engine: &QueryEngine, seen: &[$item], new: Vec<$item>) -> bool {
+                Self::store_if_field(engine, seen, new)
+            }
+            fn store(engine: &QueryEngine, new: Vec<$item>) {
+                Self::store_field(engine, new)
+            }
+            fn to_host<'py>(
+                py: Python<'py>,
+                _engine: &QueryEngine,
+                item: &$item,
+            ) -> PyResult<Bound<'py, PyAny>> {
+                #[allow(
+                    clippy::redundant_closure_call,
+                    reason = "the conversion, given inline"
+                )]
+                ($to)(py, item)
+            }
+            fn from_host(item: &Bound<'_, PyAny>) -> PyResult<$item> {
+                #[allow(
+                    clippy::redundant_closure_call,
+                    reason = "the conversion, given inline"
+                )]
+                ($from)(item)
+            }
+            fn stored(_: &QueryEngine, _: &[Bound<'_, PyAny>], _: &[$item]) {}
+        }
+    };
+}
+
+/// A facade record of `module.class` made with `kwargs`.
+fn made<'py>(
+    py: Python<'py>,
+    module: &str,
+    class: &str,
+    kwargs: &Bound<'py, PyDict>,
+) -> PyResult<Bound<'py, PyAny>> {
+    facade_attr(py, module, class)?.call((), Some(kwargs))
+}
+
+use protocore::runtime::lanes::Lane;
+use protocore::runtime::permission_widen::CommandGrant;
+use protocore::runtime::rules_activation::RuleFile;
+use protocore::runtime::telemetry::Span;
+use protocore::runtime::usage_ledger::UsageRow;
+
+const RULES_MODULE: &str = "protocore.runtime.rules_activation";
+const WIDEN_MODULE: &str = "protocore.runtime.permission_widen";
+const LEDGER_MODULE: &str = "protocore.runtime.usage_ledger";
+const LANES_MODULE: &str = "protocore.runtime.lanes";
+const TELEMETRY_MODULE: &str = "protocore.runtime.telemetry";
+
+state_field_spec!(ActiveRulePaths, String, active_rule_paths);
+state_list_spec!(
+    ActiveRulePaths,
+    String,
+    |py: Python<'py>, path: &String| -> PyResult<Bound<'py, PyAny>> {
+        Ok(PyString::new(py, path).into_any())
+    },
+    |item: &Bound<'_, PyAny>| -> PyResult<String> {
+        match item.cast::<PyString>() {
+            Ok(text) => Ok(text.to_str()?.to_owned()),
+            Err(_) => Err(cannot_hold("active_rule_paths", item, "not a str")),
+        }
+    }
+);
+
+state_field_spec!(DiscoveredRules, RuleFile, discovered_rules);
+state_list_spec!(
+    DiscoveredRules,
+    RuleFile,
+    |py: Python<'py>, rule: &RuleFile| -> PyResult<Bound<'py, PyAny>> {
+        let kwargs = PyDict::new(py);
+        kwargs.set_item("path", &rule.path)?;
+        kwargs.set_item("body", &rule.body)?;
+        kwargs.set_item("origin", &rule.origin)?;
+        made(py, RULES_MODULE, "RuleFile", &kwargs)
+    },
+    |item: &Bound<'_, PyAny>| -> PyResult<RuleFile> {
+        const LIST: &str = "discovered_rules";
+        instance_of(LIST, item, RULES_MODULE, "RuleFile")?;
+        Ok(RuleFile {
+            path: attr_str(LIST, item, "path")?,
+            body: attr_str(LIST, item, "body")?,
+            origin: attr_str(LIST, item, "origin")?,
+        })
+    }
+);
+
+state_field_spec!(SessionGrants, CommandGrant, session_grants);
+state_list_spec!(
+    SessionGrants,
+    CommandGrant,
+    |py: Python<'py>, grant: &CommandGrant| -> PyResult<Bound<'py, PyAny>> {
+        let kwargs = PyDict::new(py);
+        kwargs.set_item("kind", &grant.kind)?;
+        kwargs.set_item("value", &grant.value)?;
+        made(py, WIDEN_MODULE, "CommandGrant", &kwargs)
+    },
+    |item: &Bound<'_, PyAny>| -> PyResult<CommandGrant> {
+        const LIST: &str = "session_grants";
+        instance_of(LIST, item, WIDEN_MODULE, "CommandGrant")?;
+        Ok(CommandGrant::new(
+            attr_str(LIST, item, "kind")?,
+            attr_str(LIST, item, "value")?,
+        ))
+    }
+);
+
+state_field_spec!(ProfileAudit, serde_json::Map<String, serde_json::Value>, profile_audit);
+state_list_spec!(
+    ProfileAudit,
+    serde_json::Map<String, serde_json::Value>,
+    |py: Python<'py>, row: &serde_json::Map<String, serde_json::Value>| -> PyResult<Bound<'py, PyAny>> {
+        Ok(pythonize::pythonize(py, row)?)
+    },
+    |item: &Bound<'_, PyAny>| -> PyResult<serde_json::Map<String, serde_json::Value>> {
+        json_map("profile_audit", item, item)
+    }
+);
+
+state_field_spec!(UsageRows, UsageRow, usage_rows);
+state_list_spec!(
+    UsageRows,
+    UsageRow,
+    |py: Python<'py>, row: &UsageRow| -> PyResult<Bound<'py, PyAny>> {
+        let kwargs = PyDict::new(py);
+        kwargs.set_item("seq", row.seq)?;
+        kwargs.set_item("kind", &row.kind)?;
+        kwargs.set_item("run_id", &row.run_id)?;
+        kwargs.set_item("operation_id", &row.operation_id)?;
+        kwargs.set_item("input_tokens", row.input_tokens)?;
+        kwargs.set_item("output_tokens", row.output_tokens)?;
+        kwargs.set_item("success", row.success)?;
+        made(py, LEDGER_MODULE, "UsageRow", &kwargs)
+    },
+    |item: &Bound<'_, PyAny>| -> PyResult<UsageRow> {
+        const LIST: &str = "usage_rows";
+        instance_of(LIST, item, LEDGER_MODULE, "UsageRow")?;
+        Ok(UsageRow {
+            seq: attr_int(LIST, item, "seq")?,
+            kind: attr_str(LIST, item, "kind")?,
+            run_id: attr_str(LIST, item, "run_id")?,
+            operation_id: attr_opt_str(LIST, item, "operation_id")?,
+            input_tokens: attr_int(LIST, item, "input_tokens")?,
+            output_tokens: attr_int(LIST, item, "output_tokens")?,
+            success: attr_bool(LIST, item, "success")?,
+        })
+    }
+);
+
+state_field_spec!(Lanes, Lane, lanes);
+state_list_spec!(
+    Lanes,
+    Lane,
+    |py: Python<'py>, lane: &Lane| -> PyResult<Bound<'py, PyAny>> {
+        let kwargs = PyDict::new(py);
+        kwargs.set_item("lane_id", &lane.lane_id)?;
+        kwargs.set_item("cursor", lane.cursor)?;
+        kwargs.set_item("model", &lane.model)?;
+        kwargs.set_item("toolset", pyo3::types::PyTuple::new(py, &lane.toolset)?)?;
+        kwargs.set_item("locked_by", &lane.locked_by)?;
+        kwargs.set_item("diverged", lane.diverged)?;
+        made(py, LANES_MODULE, "Lane", &kwargs)
+    },
+    |item: &Bound<'_, PyAny>| -> PyResult<Lane> {
+        const LIST: &str = "lanes";
+        instance_of(LIST, item, LANES_MODULE, "Lane")?;
+        let toolset = item
+            .getattr("toolset")?
+            .try_iter()?
+            .map(|name| {
+                let name = name?;
+                match name.cast::<PyString>() {
+                    Ok(text) => Ok(text.to_str()?.to_owned()),
+                    Err(_) => Err(cannot_hold(LIST, item, "toolset holds a non-str")),
+                }
+            })
+            .collect::<PyResult<Vec<_>>>()?;
+        Ok(Lane {
+            lane_id: attr_str(LIST, item, "lane_id")?,
+            cursor: attr_int(LIST, item, "cursor")?,
+            model: attr_str(LIST, item, "model")?,
+            toolset,
+            locked_by: attr_opt_str(LIST, item, "locked_by")?,
+            diverged: attr_bool(LIST, item, "diverged")?,
+        })
+    }
+);
+
+state_field_spec!(Spans, Span, spans);
+state_list_spec!(
+    Spans,
+    Span,
+    |py: Python<'py>, span: &Span| -> PyResult<Bound<'py, PyAny>> {
+        let kwargs = PyDict::new(py);
+        kwargs.set_item("name", &span.name)?;
+        kwargs.set_item("attributes", pythonize::pythonize(py, &span.attributes)?)?;
+        made(py, TELEMETRY_MODULE, "Span", &kwargs)
+    },
+    |item: &Bound<'_, PyAny>| -> PyResult<Span> {
+        const LIST: &str = "spans";
+        instance_of(LIST, item, TELEMETRY_MODULE, "Span")?;
+        Ok(Span {
+            name: attr_str(LIST, item, "name")?,
+            attributes: json_map(LIST, item, &item.getattr("attributes")?)?,
+        })
+    }
+);

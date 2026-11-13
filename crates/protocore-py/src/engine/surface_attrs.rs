@@ -26,8 +26,6 @@ use super::state_list::{self, EngineStateList, ListField};
 use crate::bind::leaves::facade_attr;
 
 const AREA: &str = "engine-surface";
-/// The key of `objects` the `open_intents` sequence is kept under.
-const OPEN_INTENTS: &str = "open_intents";
 
 #[pymethods]
 impl QueryEngineCore {
@@ -123,31 +121,6 @@ impl QueryEngineCore {
         Ok(())
     }
 
-    /// `open_intents` (`:1614`): the durable tool intent records, a live
-    /// sequence over the engine state's list (`state_list`), one object per
-    /// engine.
-    #[getter]
-    fn open_intents(&self, py: Python<'_>) -> PyResult<Py<PyAny>> {
-        let engine = self.engine("open_intents")?;
-        let objects = self.objects.bind(py);
-        if let Some(held) = objects.get_item(OPEN_INTENTS)? {
-            return Ok(held.unbind());
-        }
-        let made = Py::new(
-            py,
-            EngineStateList::new(engine.clone(), ListField::OpenIntents),
-        )?
-        .into_any();
-        objects.set_item(OPEN_INTENTS, &made)?;
-        Ok(made)
-    }
-
-    /// `engine.open_intents = records`: the records become the engine's.
-    #[setter]
-    fn set_open_intents(&self, value: Bound<'_, PyAny>) -> PyResult<()> {
-        state_list::assign(self.engine("open_intents")?, ListField::OpenIntents, &value)
-    }
-
     /// `forget_tool_name(tool_call_id)`.
     fn forget_tool_name(&self, tool_call_id: &str) -> PyResult<()> {
         protocore::runtime::query::stream::forget_tool_name(
@@ -190,3 +163,108 @@ pub(crate) fn register(py: Python<'_>) -> PyResult<()> {
         },
     )
 }
+
+impl QueryEngineCore {
+    /// The live sequence of the list `field`, one object per engine, kept
+    /// in `objects` under `name`.
+    fn state_list(&self, py: Python<'_>, name: &str, field: ListField) -> PyResult<Py<PyAny>> {
+        let engine = self.engine(name)?;
+        let objects = self.objects.bind(py);
+        if let Some(held) = objects.get_item(name)? {
+            return Ok(held.unbind());
+        }
+        let made = Py::new(py, EngineStateList::new(engine.clone(), field))?.into_any();
+        objects.set_item(name, &made)?;
+        Ok(made)
+    }
+}
+
+/// A getter and setter of the list attribute `$name` over `ListField::$field`.
+/// On an object `__init__` did not build (`QueryEngine.__new__(QueryEngine)`)
+/// there is no engine state: the attribute is the instance's own, as every
+/// attribute of the pin's object is then.
+macro_rules! list_attribute {
+    ($name:ident, $setter:ident, $field:ident, $doc:literal) => {
+        #[pymethods]
+        impl QueryEngineCore {
+            #[doc = $doc]
+            #[getter]
+            fn $name(slf: &Bound<'_, Self>) -> PyResult<Py<PyAny>> {
+                if !slf.get().is_built() {
+                    return unbuilt_own(slf.as_any(), stringify!($name));
+                }
+                slf.get()
+                    .state_list(slf.py(), stringify!($name), ListField::$field)
+            }
+
+            #[setter($name)]
+            fn $setter(slf: &Bound<'_, Self>, value: Bound<'_, PyAny>) -> PyResult<()> {
+                if !slf.get().is_built() {
+                    return slf
+                        .as_any()
+                        .getattr("__dict__")?
+                        .set_item(stringify!($name), value);
+                }
+                state_list::assign(
+                    slf.get().engine(stringify!($name))?,
+                    ListField::$field,
+                    &value,
+                )
+            }
+        }
+    };
+}
+
+/// The instance's own `name` of an object `__init__` did not build.
+fn unbuilt_own(object: &Bound<'_, PyAny>, name: &str) -> PyResult<Py<PyAny>> {
+    match object.getattr("__dict__")?.get_item(name) {
+        Ok(value) => Ok(value.unbind()),
+        Err(_) => Err(pyo3::exceptions::PyAttributeError::new_err(format!(
+            "'QueryEngine' object has no attribute '{name}'"
+        ))),
+    }
+}
+
+list_attribute!(
+    open_intents,
+    set_open_intents,
+    OpenIntents,
+    "`open_intents` (`:1614`): the durable tool intent records, whose items are the engine's records (`state_list::OpenIntents`)."
+);
+list_attribute!(
+    active_rule_paths,
+    set_active_rule_paths,
+    ActiveRulePaths,
+    "`active_rule_paths` (`:1607`): the rule files this run activated."
+);
+list_attribute!(
+    discovered_rules,
+    set_discovered_rules,
+    DiscoveredRules,
+    "`discovered_rules` (`:1608`): the rule files discovered."
+);
+list_attribute!(
+    session_grants,
+    set_session_grants,
+    SessionGrants,
+    "`session_grants` (`:1612`): the permissions the session widened."
+);
+list_attribute!(
+    profile_audit,
+    set_profile_audit,
+    ProfileAudit,
+    "`profile_audit` (`:1613`): the execution-profile changes, as rows."
+);
+list_attribute!(
+    usage_rows,
+    set_usage_rows,
+    UsageRows,
+    "`usage_rows` (`:1615`): the usage ledger's rows."
+);
+list_attribute!(lanes, set_lanes, Lanes, "`lanes` (`:1616`).");
+list_attribute!(
+    spans,
+    set_spans,
+    Spans,
+    "`spans` (`:1617`): the run's telemetry spans."
+);

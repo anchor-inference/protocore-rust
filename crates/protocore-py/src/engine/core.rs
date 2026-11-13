@@ -526,6 +526,11 @@ fn not_built(name: &str) -> PyErr {
 }
 
 impl QueryEngineCore {
+    /// Whether `__init__` built the engine.
+    pub(crate) fn is_built(&self) -> bool {
+        self.built.get().is_some()
+    }
+
     /// The crate's engine, or the pin's `AttributeError` for `name` on an
     /// object `__init__` did not build.
     pub(crate) fn engine(&self, name: &str) -> PyResult<&QueryEngine> {
