@@ -142,6 +142,27 @@ impl EngineHost for BindingHost {
         ))
     }
 
+    fn call_attr_with_engine<'a>(&'a self, cx: &CallCx, name: &str) -> PortFuture<'a, HostValue> {
+        let Some(drive) = drive_of(cx) else {
+            return protocore::ports::ready(Err(no_drive(name)));
+        };
+        let weak = self.engine.clone();
+        let name = name.to_string();
+        Box::pin(drive.inline(
+            move |py| {
+                let engine = engine_object(py, &weak)?;
+                Ok(engine
+                    .getattr(name.as_str())?
+                    .call1((engine.clone(),))?
+                    .unbind())
+            },
+            |_py, value| {
+                HostValue::from_host(&value)
+                    .map_err(|e| crate::rt::host_error::port_error_from_py(value.py(), e))
+            },
+        ))
+    }
+
     fn persist_snapshot<'a>(&'a self, cx: &CallCx) -> Option<PortFuture<'a, ()>> {
         if !self.cell.host_has(PERSIST_SNAPSHOT) {
             return None;
