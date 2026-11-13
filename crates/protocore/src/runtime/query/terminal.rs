@@ -2166,6 +2166,253 @@ pub fn suppress_terminal_only_meta_text(
     ))
 }
 
+// ---- long-file convergence at the end of a turn -------------------------------------
+
+/// `_maybe_seal_longfile_at_voluntary_finish(engine)` (`query.py:10178`): a
+/// truncation-gated file the run leaves unsealed is sealed by a synthetic
+/// call of the sealing tool, dispatched preapproved after a scaffold-flagged
+/// `tool_use`, once per run and charged to the forced-finalize budget. Every
+/// skip is silent but the terminal-only one, which is logged.
+pub async fn maybe_seal_longfile_at_voluntary_finish(
+    engine: &QueryEngine,
+    cx: &CallCx,
+    out: &mut dyn crate::runtime::turn_policies::EventSink,
+) -> Result<(), PolicyStop> {
+    use crate::contracts::types::{SYNTHETIC_RECOVERY_LONGFILE_TERMINAL_SEAL, ToolUseBlock};
+    use crate::runtime::longfile_convergence as longfile;
+    use crate::runtime::query::dispatch::{DispatchToolOptions, RoundSink, dispatch_tool_with};
+
+    let (owed, path) = longfile::with_state(engine, |state, _, lcx| {
+        (
+            !state.voluntary_seal_used && state.terminal_seal_required(lcx.rc),
+            state.active_path.clone(),
+        )
+    });
+    if !owed {
+        return Ok(());
+    }
+    if terminal_only_enforced(engine) {
+        let config = engine.config();
+        tracing::warn!(
+            target: LOGGER,
+            "DIAG query.longfile_seal.skipped_terminal_only run={} tenant={} path={}",
+            config.run_id,
+            config.tenant_id,
+            path.as_deref().unwrap_or("None")
+        );
+        return Ok(());
+    }
+    let Some(path) = path.filter(|p| !p.is_empty()) else {
+        return Ok(());
+    };
+    let Some(seal_tool_name) = longfile::sealing_tool_name(&engine.config().tool_roles) else {
+        return Ok(());
+    };
+    if cx
+        .ports()
+        .tools
+        .get(cx, &seal_tool_name)
+        .map_err(PolicyStop::Port)?
+        .is_none()
+    {
+        return Ok(());
+    }
+    let seq = longfile::with_state(engine, |state, _, _| {
+        state.voluntary_seal_used = true;
+        state.salvage_seq += 1;
+        state.salvage_seq
+    });
+    let synthetic_id = format!("toolu-longfile-seal-{}-{seq}", engine.config().run_id);
+    let mut arguments = Map::new();
+    arguments.insert("path".into(), Value::String(path));
+    let seal_call = ToolCall {
+        id: synthetic_id.clone(),
+        name: seal_tool_name.clone(),
+        arguments: arguments.clone(),
+        truncated_by_output_cap: false,
+        args_partial_truncated: false,
+    };
+    crate::runtime::query::stream::remember_tool_name(engine, &synthetic_id, &seal_tool_name);
+    let arguments_json = crate::json_utils::encode::dumps_serde(
+        &Value::Object(arguments),
+        crate::json_utils::encode::DumpOptions {
+            ensure_ascii: false,
+            ..Default::default()
+        },
+    );
+    let mut message = Message::new(
+        MessageRole::Assistant,
+        vec![ContentBlock::ToolUse(ToolUseBlock {
+            tool_call_id: synthetic_id,
+            name: seal_tool_name,
+            arguments_json,
+        })],
+    );
+    message.metadata.insert(
+        SYNTHETIC_RECOVERY_METADATA_KEY.to_string(),
+        Value::from(SYNTHETIC_RECOVERY_LONGFILE_TERMINAL_SEAL),
+    );
+    engine.with_state_host(|s| s.history.push(message));
+    longfile::with_state(engine, |state, _, _| state.commit_forced_finalize());
+    out.emit(state_change_event(
+        engine,
+        "longfile_terminal_seal_voluntary_finish",
+    ))
+    .await?;
+    {
+        let mut sink = RoundSink::forwarding(&mut *out);
+        dispatch_tool_with(
+            engine,
+            cx,
+            &seal_call,
+            &mut sink,
+            DispatchToolOptions {
+                preapproved: true,
+                synthetic_recovery: Some(SYNTHETIC_RECOVERY_LONGFILE_TERMINAL_SEAL.to_owned()),
+                keep_truncated_tail: false,
+            },
+        )
+        .await?;
+    }
+    crate::runtime::query::persist_snapshot(engine, cx).await?;
+    Ok(())
+}
+
+/// `_maybe_drive_longfile_convergence(engine)` (`query.py:10310`): the
+/// stall clock advances for the turn just completed and, when the decision
+/// module forces a tool, the INCOMPLETE continue message goes in, the next
+/// request's tool choice is set, the budget is charged, the snapshot
+/// persisted and the state change emitted. `true` when a forced action was
+/// issued.
+pub async fn maybe_drive_longfile_convergence(
+    engine: &QueryEngine,
+    cx: &CallCx,
+    out: &mut dyn crate::runtime::turn_policies::EventSink,
+) -> Result<bool, PolicyStop> {
+    use crate::contracts::types::{SYNTHETIC_RECOVERY_LONGFILE_CONTINUE, TextBlock};
+    use crate::runtime::longfile_convergence::{self as longfile, ForcedRole};
+    // A forced append or finalize is not the terminal tool, so under the
+    // terminal-only latch or an armed forced terminal call it is not
+    // issued: the stall clock still advances, nothing is charged.
+    if terminal_only_enforced(engine) || forced_terminal::is_armed(engine) {
+        longfile_register_completed_turn(engine);
+        let config = engine.config();
+        tracing::warn!(
+            target: LOGGER,
+            "DIAG query.longfile_convergence.skipped_terminal_only run={} tenant={}",
+            config.run_id,
+            config.tenant_id
+        );
+        return Ok(false);
+    }
+    longfile_register_completed_turn(engine);
+    let Some(forced) = longfile::with_state(engine, |state, clock, lcx| {
+        state.decide_next_forced_tool(lcx.rc, clock)
+    }) else {
+        return Ok(false);
+    };
+    // The decision stands but no single tool carries it (the host named
+    // none for the role, or two): nothing is charged and nothing injected.
+    let Some(forced_name) =
+        longfile::with_state(engine, |_, _, lcx| longfile::forced_tool_name(lcx, forced))
+    else {
+        return Ok(false);
+    };
+    // The INCOMPLETE continue message; the forcing rides on the next
+    // request's tool choice (the forced-tool slot takes the hint set here).
+    let history = engine.history();
+    let text = longfile::with_state(engine, |state, _, lcx| {
+        state.build_continue_message(lcx, &history)
+    })
+    .map_err(|error| {
+        PortError::exception(
+            [
+                "builtins.ValueError",
+                "builtins.Exception",
+                "builtins.BaseException",
+            ],
+            error.to_string(),
+        )
+    })?;
+    let mut message = Message::new(
+        MessageRole::User,
+        vec![ContentBlock::Text(TextBlock::new(text))],
+    );
+    message.metadata.insert(
+        SYNTHETIC_RECOVERY_METADATA_KEY.into(),
+        Value::from(SYNTHETIC_RECOVERY_LONGFILE_CONTINUE),
+    );
+    engine.with_state_host(|s| s.history.push(message));
+    longfile::with_state(engine, |state, clock, _| {
+        state.set_force_next_tool(&forced_name);
+        match forced {
+            ForcedRole::AppendsPath => state.commit_forced_append(clock),
+            ForcedRole::FinalizesPath => state.commit_forced_finalize(),
+        }
+    });
+    crate::runtime::query::persist_snapshot(engine, cx).await?;
+    out.emit(state_change_event(
+        engine,
+        match forced {
+            ForcedRole::AppendsPath => "longfile_forced_append",
+            ForcedRole::FinalizesPath => "longfile_forced_finalize",
+        },
+    ))
+    .await?;
+    Ok(true)
+}
+
+/// `longfile_convergence.register_completed_turn(engine)` (`:458`): a turn
+/// that added no bytes moves the stall clock on.
+pub fn longfile_register_completed_turn(engine: &QueryEngine) {
+    let enabled = engine.rc().longfile_convergence_enabled;
+    engine.with_state_host(|s| {
+        let added = std::mem::take(&mut s.longfile_turn_added_bytes);
+        if enabled && !added {
+            s.turns_since_last_byte_adding_mutation += 1;
+        }
+    });
+}
+
+/// `_emit_state_change(engine, engine.state, engine.state, reason=...)`.
+fn state_change_event(engine: &QueryEngine, reason: &str) -> TurnEvent {
+    let state = engine.state();
+    crate::runtime::query::turn_event(
+        engine,
+        EventType::StateChanged,
+        match json!({"from": state.as_str(), "to": state.as_str(), "reason": reason}) {
+            Value::Object(map) => map,
+            _ => Map::new(),
+        },
+    )
+}
+
+/// [`maybe_seal_longfile_at_voluntary_finish`] with its events yielded by
+/// the drive the call runs on (the host's `async for`).
+pub async fn maybe_seal_longfile_at_voluntary_finish_yielding(
+    engine: &QueryEngine,
+    cx: &CallCx,
+) -> Result<(), TurnError> {
+    let mut sink = super::policies::TurnSink::new(engine, cx);
+    let ran = maybe_seal_longfile_at_voluntary_finish(engine, cx, &mut sink).await;
+    sink.finish(ran)
+}
+
+/// [`maybe_drive_longfile_convergence`] with its events yielded by the
+/// drive the call runs on; its sentinel is the value.
+pub async fn maybe_drive_longfile_convergence_yielding(
+    engine: &QueryEngine,
+    cx: &CallCx,
+) -> Result<bool, TurnError> {
+    let mut sink = super::policies::TurnSink::new(engine, cx);
+    let mut forced = false;
+    let ran = maybe_drive_longfile_convergence(engine, cx, &mut sink)
+        .await
+        .map(|issued| forced = issued);
+    sink.finish(ran)?;
+    Ok(forced)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
