@@ -125,8 +125,8 @@ def test_host_attributes_set_and_clear_their_bit() -> None:
 
 def test_unbuilt_member_names_itself() -> None:
     engine = _engine()
-    with pytest.raises(rs.UnbuiltError, match="QueryEngine.lanes"):
-        engine.lanes  # noqa: B018
+    with pytest.raises(rs.UnbuiltError, match="QueryEngine._candidate_delivery_gate"):
+        engine._candidate_delivery_gate  # noqa: B018
     with pytest.raises(AttributeError):
         engine.not_a_member_of_the_engine  # noqa: B018
 
@@ -502,19 +502,28 @@ def test_the_context_manager_is_the_engines_own() -> None:
         engine.context_manager = object()
 
 
-def test_a_value_a_slot_cannot_hold_is_refused_as_unbuilt() -> None:
+def test_a_value_a_slot_cannot_hold_is_held_and_refused_on_use() -> None:
     engine = _engine()
+    value = object()
+    engine._terminal_only_active = value
+    assert engine._terminal_only_active is value
     with pytest.raises(rs.UnbuiltError, match="_terminal_only_active"):
-        engine._terminal_only_active = object()
+        engine.snapshot()
+    del engine._terminal_only_active
+    assert engine._terminal_only_active is False
+    assert isinstance(engine.snapshot(), dict)
 
 
 def test_a_host_attribute_the_snapshot_cannot_see_is_refused() -> None:
-    # The write itself is refused: the value would sit in `__dict__` where
-    # neither the turn nor the snapshot reads it.
+    # The value is held, not left in `__dict__`, and the snapshot that would
+    # not carry it refuses loudly until it is gone.
     engine = _engine()
-    with pytest.raises(rs.UnbuiltError, match="_identical_tool_counts = dict"):
-        engine._identical_tool_counts = {"shell:ls": 2}
+    engine._identical_tool_counts = {"shell:ls": 2}
     assert "_identical_tool_counts" not in engine.__dict__
+    assert engine._identical_tool_counts == {"shell:ls": 2}
+    with pytest.raises(rs.UnbuiltError, match="_identical_tool_counts"):
+        engine.snapshot()
+    del engine._identical_tool_counts
     assert isinstance(engine.snapshot(), dict)
 
 

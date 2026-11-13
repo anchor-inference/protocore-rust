@@ -70,15 +70,20 @@ def _unbuilt_member(engine: QueryEngine) -> str:
     pytest.skip("every listed member of the pin's engine is built")
 
 
-def test_a_write_to_an_unbuilt_member_is_unbuilt_and_leaves_nothing() -> None:
+def test_a_write_to_an_unbuilt_member_is_held_and_refused_on_use() -> None:
     engine = _engine()
     name = _unbuilt_member(engine)
-    with pytest.raises(UnbuiltError, match=rf"QueryEngine\.{name} = int is not built yet"):
-        setattr(engine, name, 99)
+    setattr(engine, name, 99)
     assert name not in engine.__dict__
-    # The read is still the loud one, not a value the turn never sees.
+    assert getattr(engine, name) == 99
+    # The engine is not used while it holds a value it cannot read.
+    with pytest.raises(UnbuiltError, match=name):
+        engine.snapshot()
+    delattr(engine, name)
+    # The read is again the loud one, not a value the turn never sees.
     with pytest.raises(UnbuiltError):
         getattr(engine, name)
+    assert isinstance(engine.snapshot(), dict)
 
 
 def test_a_delete_of_an_unbuilt_member_is_unbuilt() -> None:

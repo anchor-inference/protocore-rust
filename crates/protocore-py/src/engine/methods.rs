@@ -112,7 +112,7 @@ impl QueryEngineCore {
     #[pyo3(signature = (*, recovery_budget = None))]
     fn rearm(slf: &Bound<'_, Self>, recovery_budget: Option<Bound<'_, PyAny>>) -> PyResult<()> {
         let py = slf.py();
-        let engine = slf.get().engine("rearm")?;
+        let engine = slf.get().engine_unheld("rearm")?;
         if !engine.is_terminal() {
             let error = py
                 .import("protocore.runtime.loop_state")?
@@ -120,6 +120,13 @@ impl QueryEngineCore {
                 .call1((engine.state().to_host(py)?, LoopState::Pending.to_host(py)?))?;
             return Err(PyErr::from_value(error));
         }
+        // Every attribute the pin's re-arm starts over is the fresh
+        // engine's again: what the host set that the state could not hold
+        // is let go of, but for the attributes the re-arm preserves.
+        slf.get().unhold_all_but(
+            py,
+            protocore::runtime::query_engine::rearm::REARM_PRESERVED_ATTRS,
+        )?;
         // `self.total_usage = TokenUsage()`: the object handed out so far
         // keeps its counts and is the engine's no more.
         super::live_surface::detach_usage(slf.get(), py)?;

@@ -24,7 +24,7 @@
 //!   not have raises `UnbuiltError` naming it; a name only a host sets
 //!   raises `AttributeError` while it is not set, as on the pin.
 
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, OnceLock};
 
 use pyo3::exceptions::{PyAttributeError, PyRuntimeError, PyValueError};
@@ -465,7 +465,25 @@ pub(crate) struct QueryEngineCore {
     built: OnceLock<Built>,
     pub(crate) cell: Arc<EngineCell>,
     pub(super) objects: Py<PyDict>,
+    /// How many attributes the host set to a value the engine's state cannot
+    /// hold ([`HELD`] in `objects`): while any is, the engine is not used.
+    held: AtomicUsize,
 }
+
+/// The key of `objects` under which the values the engine's state cannot
+/// hold are kept, by attribute name.
+///
+/// The pin's engine takes any value on any attribute. The native engine
+/// keeps its attributes as typed state, so a value of another type (a test's
+/// `_Poison`, an int where the pin keeps a bool, a pin attribute the native
+/// engine does not model) is kept here, as the host's own object: reading
+/// the attribute gives it back, `del` and an assignment of a value the state
+/// can hold take it out, and a re-arm - which starts every attribute it does
+/// not preserve over - lets go of all of them. While one is held, every use
+/// of the native engine (a turn, a snapshot, a module function reaching the
+/// engine) is refused with `UnbuiltError` naming it: the native engine would
+/// not read it, and the pin's would.
+const HELD: &str = "\0held";
 
 /// The engine `__init__` built.
 struct Built {
@@ -526,6 +544,85 @@ fn not_built(name: &str) -> PyErr {
 }
 
 impl QueryEngineCore {
+    /// The `UnbuiltError` of a use of the engine while values are held.
+    fn held_refusal(&self, name: &str) -> PyErr {
+        // Called on a thread of the host, which holds the GIL already.
+        let names = crate::rt::gil::py_try_enter(|py| -> PyResult<Vec<String>> {
+            match self.objects.bind(py).get_item(HELD)? {
+                Some(held) => held.cast::<PyDict>()?.keys().extract(),
+                None => Ok(Vec::new()),
+            }
+        })
+        .ok()
+        .and_then(Result::ok)
+        .unwrap_or_default();
+        UnbuiltError::new_err(format!(
+            "{}.QueryEngine.{name} with {} set to a value the native engine cannot hold is not \
+             built yet: the native engine keeps these attributes as typed state",
+            super::MODULE,
+            names.join(", ")
+        ))
+    }
+
+    /// The value held for `name`, if one is.
+    fn held_value(&self, py: Python<'_>, name: &str) -> PyResult<Option<Py<PyAny>>> {
+        if self.held.load(Ordering::Acquire) == 0 {
+            return Ok(None);
+        }
+        match self.objects.bind(py).get_item(HELD)? {
+            Some(held) => Ok(held.cast::<PyDict>()?.get_item(name)?.map(Bound::unbind)),
+            None => Ok(None),
+        }
+    }
+
+    /// Hold `value` for `name`.
+    fn hold(&self, py: Python<'_>, name: &str, value: &Bound<'_, PyAny>) -> PyResult<()> {
+        let objects = self.objects.bind(py);
+        let held = match objects.get_item(HELD)? {
+            Some(held) => held.cast_into::<PyDict>()?,
+            None => {
+                let made = PyDict::new(py);
+                objects.set_item(HELD, &made)?;
+                made
+            }
+        };
+        held.set_item(name, value)?;
+        self.held.store(held.len(), Ordering::Release);
+        Ok(())
+    }
+
+    /// Let go of the value held for `name`; whether one was.
+    fn unhold(&self, py: Python<'_>, name: &str) -> PyResult<bool> {
+        if self.held.load(Ordering::Acquire) == 0 {
+            return Ok(false);
+        }
+        let Some(held) = self.objects.bind(py).get_item(HELD)? else {
+            return Ok(false);
+        };
+        let held = held.cast_into::<PyDict>()?;
+        let was = held.del_item(name).is_ok();
+        self.held.store(held.len(), Ordering::Release);
+        Ok(was)
+    }
+
+    /// Let go of every held value but the ones of `keep` (a re-arm, which
+    /// keeps the pin's preserved attributes as they are).
+    pub(crate) fn unhold_all_but(&self, py: Python<'_>, keep: &[&str]) -> PyResult<()> {
+        if self.held.load(Ordering::Acquire) == 0 {
+            return Ok(());
+        }
+        let Some(held) = self.objects.bind(py).get_item(HELD)? else {
+            return Ok(());
+        };
+        let held = held.cast_into::<PyDict>()?;
+        let names: Vec<String> = held.keys().extract()?;
+        for name in names.iter().filter(|n| !keep.contains(&n.as_str())) {
+            held.del_item(name)?;
+        }
+        self.held.store(held.len(), Ordering::Release);
+        Ok(())
+    }
+
     /// Whether `__init__` built the engine.
     pub(crate) fn is_built(&self) -> bool {
         self.built.get().is_some()
@@ -534,6 +631,16 @@ impl QueryEngineCore {
     /// The crate's engine, or the pin's `AttributeError` for `name` on an
     /// object `__init__` did not build.
     pub(crate) fn engine(&self, name: &str) -> PyResult<&QueryEngine> {
+        if self.held.load(Ordering::Acquire) != 0 {
+            return Err(self.held_refusal(name));
+        }
+        self.engine_unheld(name)
+    }
+
+    /// [`Self::engine`] without the refusal of held values: the attribute
+    /// protocol and the re-arm, which read and write attributes, not the
+    /// engine's behaviour.
+    pub(crate) fn engine_unheld(&self, name: &str) -> PyResult<&QueryEngine> {
         let built = self.built.get().ok_or_else(|| not_built(name))?;
         // Code of the host ran before this call: what it reads of the
         // history natively is read after a look at the messages that may
@@ -882,6 +989,7 @@ impl QueryEngineCore {
                 current_task: LevelLock::new(Level::Cell, None),
             }),
             objects: PyDict::new(py).unbind(),
+            held: AtomicUsize::new(0),
         }
     }
 
@@ -1398,39 +1506,36 @@ impl QueryEngineCore {
         name: Bound<'_, PyString>,
         value: Bound<'_, PyAny>,
     ) -> PyResult<()> {
+        let py = slf.py();
+        let this = slf.get();
         if let Some(slot) = slot_attrs::lookup(name.to_str()?) {
-            // The pin's attribute takes any value; a value the native state
-            // cannot hold is a gap of the translation, said as one.
-            return (slot.set)(slf.get().engine(slot.name)?, &value).map_err(|err| {
-                if err.is_instance_of::<UnbuiltError>(slf.py()) {
-                    err
-                } else {
-                    UnbuiltError::new_err(format!(
-                        "{}.QueryEngine.{} = {} is not built yet: the native engine keeps this \
-                         attribute as typed state and cannot hold that value ({err})",
-                        super::MODULE,
-                        slot.name,
-                        value
-                            .get_type()
-                            .name()
-                            .map(|n| n.to_string())
-                            .unwrap_or_default()
-                    ))
+            // The pin's attribute takes any value; one the native state
+            // cannot hold is held as it is (`HELD`).
+            let engine = this.engine_unheld(slot.name)?;
+            this.unhold(py, slot.name)?;
+            let before = (slot.get)(engine, py).ok();
+            match (slot.set)(engine, &value) {
+                Ok(()) => {
+                    // A slot that took a value for its truth keeps a `bool`
+                    // where the pin keeps the object: the object is held,
+                    // and the slot keeps what it had.
+                    let coerced = !value.is_instance_of::<pyo3::types::PyBool>()
+                        && (slot.get)(engine, py)
+                            .is_ok_and(|now| now.bind(py).is_instance_of::<pyo3::types::PyBool>());
+                    if coerced {
+                        if let Some(before) = before {
+                            (slot.set)(engine, before.bind(py))?;
+                        }
+                        this.hold(py, slot.name, &value)?;
+                    }
+                    return Ok(());
                 }
-            });
+                Err(_) => return this.hold(py, slot.name, &value),
+            }
         }
         if unbuilt_member(slf, name.to_str()?) {
-            return Err(UnbuiltError::new_err(format!(
-                "{}.QueryEngine.{} = {} is not built yet: the native engine does not keep this \
-                 attribute, and a value left in the instance's __dict__ would not reach the turn",
-                super::MODULE,
-                name.to_str()?,
-                value
-                    .get_type()
-                    .name()
-                    .map(|n| n.to_string())
-                    .unwrap_or_default()
-            )));
+            // A pin attribute the native engine does not model: held.
+            return this.hold(py, name.to_str()?, &value);
         }
         if slf.get().built.get().is_some()
             && NATIVE_UNREAD.contains(&name.to_str()?)
@@ -1464,8 +1569,16 @@ impl QueryEngineCore {
     }
 
     fn __delattr__(slf: &Bound<'_, Self>, name: Bound<'_, PyString>) -> PyResult<()> {
+        // A held value is let go of; the state keeps what it had.
+        if slf.get().unhold(slf.py(), name.to_str()?)? {
+            return Ok(());
+        }
         if let Some(slot) = slot_attrs::lookup(name.to_str()?) {
-            return slot_attrs::delete(&slot, slf.get().engine(slot.name)?, &class_name(slf));
+            return slot_attrs::delete(
+                &slot,
+                slf.get().engine_unheld(slot.name)?,
+                &class_name(slf),
+            );
         }
         if unbuilt_member(slf, name.to_str()?) {
             return Err(UnbuiltError::new_err(format!(
@@ -1504,8 +1617,11 @@ impl QueryEngineCore {
 
     /// Called when the ordinary lookup found nothing.
     fn __getattr__(slf: &Bound<'_, Self>, name: &str) -> PyResult<Py<PyAny>> {
+        if let Some(value) = slf.get().held_value(slf.py(), name)? {
+            return Ok(value);
+        }
         if let Some(slot) = slot_attrs::lookup(name) {
-            return (slot.get)(slf.get().engine(name)?, slf.py());
+            return (slot.get)(slf.get().engine_unheld(name)?, slf.py());
         }
         let class = class_name(slf);
         // An object `__init__` did not build has no attribute at all.
