@@ -189,16 +189,27 @@ raised, the task inside `asyncio.shield(ensure_future(...))` when its await
 is cancelled - native code hands the future to its drive
 (`DriveScope::detach`, through `CallCx::keeper()`). The binding's drive
 keeps it with the turn's future (`rt/drive.rs`, `Whole`): whoever polls the
-turn polls the work, the turn first, never both at once. So what the turn
-and the work change is interleaved at their awaits only, as the tasks of
-one loop are, and a run can be repeated; nothing is spawned for it. The
-future ends when the turn and all such work have.
+turn polls the work, the turn first, never both at once. So while the turn
+lives what the turn and the work change is interleaved at their awaits
+only, as the tasks of one loop are, and a run can be repeated; nothing is
+spawned for it. The future ends when the turn and all such work have.
+After the turn's end the work is polled on a worker of the runtime, beside
+whatever the loop runs next - the next turn of the same engine included:
+both reach the engine's state under its locks, but a stretch of one is not
+kept whole against the other (an accepted deviation, `docs/native.md`). A
+Rust host's drive (`NativeDrive`) keeps no work of its own: the default
+`DriveScope::detach` makes it a task of the runtime the turn is polled on,
+beside the turn from the start, and outside a runtime the work is lost with
+an ERROR record (a panic in a debug build), never silently.
 
 * The work is a task of its own (`Branch::task`): a call it awaits is a
   task of the host in its own context, a copy of the consumer's.
-* The consumer's cancellation is not for it (`exec::cancel::OnItsOwn`): a
-  cancellable await inside it never takes a request of the drive's signal,
-  whichever signal it was given, so the request stays the turn's.
+* The consumer's cancellation is not for it (`exec::cancel::OnItsOwn`, which
+  the drive's keeper wraps every such work in): a cancellable await inside
+  it never takes a request of the drive's signal, so the request stays the
+  turn's. A signal of the work's own - the one a timeout inside it delivers
+  through, as `asyncio.wait_for` in a task `shield` keeps cancels what it
+  times - is taken as anywhere.
 * The turn's end is handed to the consumer as soon as the turn has it; the
   work is not waited for.
 * Once the consumer took the end (`DriveShared::release`), nobody steps the
@@ -257,7 +268,10 @@ the two would wait for each other. A body that waits for the turn whose
 call made its awaitable says so (`TurnBody::asks_its_maker`: the `next_`
 of a chain), and such an awaitable, made inside a stepped call and first
 stepped by another task while that call is still being stepped, raises
-`UnbuiltError` from that first step instead. Awaited after the handler
+`UnbuiltError` from that first step instead. A sync handler runs in the
+call itself, so the `next_` it makes and hands to `asyncio.ensure_future`
+is made inside the call too (`make` runs under the same `STEPPED` frame)
+and is refused the same way, not left waiting. Awaited after the handler
 returned it is not refused: the turn is not waiting for the handler then.
 
 `test_rt_nested_await.py` (each test bounds its own wait; all of them time
@@ -265,8 +279,9 @@ out without the lending): the wrapped call in the handler's task and
 context, a `next_` called twice, a handler that never asks, the wrapped
 call's error out of `next_`, the consumer's cancellation unwinding tool
 then handler, a handler inside a handler, the consumer's own calls after
-the handler, and a `next_` awaited from another task (refused) or kept
-past its handler (not refused).
+the handler, a `next_` awaited from another task (refused, also when a
+sync handler hands it to `ensure_future`) or kept past its handler (not
+refused).
 
 **After code of the host.** A body may give the drive a hook
 (`TurnBody::after_host`) that the drive runs, with the GIL, on the thread
