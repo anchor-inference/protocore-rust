@@ -39,3 +39,9 @@ static BUNDLED: OnceLock<JinjaPromptTemplateProvider> = OnceLock::new();
 pub fn bundled_prompt_provider() -> &'static JinjaPromptTemplateProvider {
     BUNDLED.get_or_init(|| JinjaPromptTemplateProvider::new(ProviderOptions::default()))
 }
+
+/// Whether this process has built [`bundled_prompt_provider`] (its template
+/// environment) yet.
+pub fn bundled_prompt_provider_built() -> bool {
+    BUNDLED.get().is_some()
+}
