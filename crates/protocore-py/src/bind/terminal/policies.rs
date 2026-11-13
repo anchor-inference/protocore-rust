@@ -32,7 +32,7 @@ use protocore::runtime::turn_policies::terminal_nudge::{
     ForcedTerminalCall, TerminalNudgePolicy, complete_with_reason,
 };
 use pyo3::prelude::*;
-use pyo3::types::{PyCFunction, PyDict, PyFrozenSet, PyList, PyModule};
+use pyo3::types::{PyCFunction, PyDict, PyList, PyModule};
 
 use crate::compat::convert::{
     enum_to_host, enum_value, facade_class, model_from_host, model_to_host,
@@ -490,21 +490,6 @@ impl PyTerminalNudgePolicy {
         TerminalNudgePolicy::NAME
     }
 
-    /// `coordinates`: made at the first read, the facade's enum being
-    /// importable only once the package is.
-    #[getter]
-    fn coordinates(&self, py: Python<'_>) -> PyResult<Py<PyFrozenSet>> {
-        static MADE: pyo3::sync::PyOnceLock<Py<PyFrozenSet>> = pyo3::sync::PyOnceLock::new();
-        MADE.get_or_try_init(py, || {
-            let members = [TurnCoordinate::TurnStart, TurnCoordinate::FinishNudge]
-                .into_iter()
-                .map(|c| enum_to_host(py, &format!("{CONTRACT}.TurnCoordinate"), c.as_str()))
-                .collect::<PyResult<Vec<_>>>()?;
-            Ok(PyFrozenSet::new(py, &members)?.unbind())
-        })
-        .map(|made| made.clone_ref(py))
-    }
-
     /// `async for evt in policy.apply(turn)`.
     fn apply(&self, turn: &Bound<'_, PyAny>) -> PyResult<Py<PyAny>> {
         let py = turn.py();
@@ -537,5 +522,11 @@ pub(super) fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
     let nudge = namespace::module(m, NUDGE)?;
     nudge.add_class::<PyForcedTerminalCall>()?;
     nudge.add_class::<PyTerminalNudgePolicy>()?;
+    // `coordinates = frozenset({TurnCoordinate.turn_start,
+    // TurnCoordinate.finish_nudge})`, a class attribute.
+    crate::bind::policies::class_coordinates::install(
+        &m.py().get_type::<PyTerminalNudgePolicy>(),
+        &["turn_start", "finish_nudge"],
+    )?;
     Ok(())
 }
