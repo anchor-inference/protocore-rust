@@ -10,6 +10,8 @@ from __future__ import annotations
 import asyncio
 import inspect
 
+import pytest
+
 import protocore._rs as rs
 from protocore.contracts.runtime_constants import LoopConstants
 from protocore.contracts.types import Message, MessageRole, TextBlock
@@ -171,3 +173,28 @@ async def test_the_cache_observer_runs_in_the_consuming_task_on_the_loop_thread(
     assert thread == threading.get_ident()
     assert task is consumer
     assert rs.runtime_info()["inline_host_calls"] > before
+
+
+async def test_a_text_turn_makes_fourteen_calls_into_the_host_inline() -> None:
+    # What a plain text turn asks of the host: each a call the consumer makes
+    # in its own task. A new one on this path is a step into Python on every
+    # turn; the number moves only with a change that means it to. Counted by
+    # a build with the GIL counter (feature `count-gil`), as the gate builds.
+    before = rs.runtime_info()
+    if "py_enter_on_workers" not in before:
+        pytest.skip("a build without the GIL counter")
+    engine, llm = _engine()
+    llm.queue_response(text="hi there")
+    async for _ in engine.run(_user("hello")):
+        pass
+    after = rs.runtime_info()
+    moved = {
+        key: after[key] - before[key]
+        for key in ("drives_native", "inline_host_calls", "branch_host_tasks", "py_enter_on_workers")
+    }
+    assert moved == {
+        "drives_native": 1,
+        "inline_host_calls": 14,
+        "branch_host_tasks": 0,
+        "py_enter_on_workers": 0,
+    }
