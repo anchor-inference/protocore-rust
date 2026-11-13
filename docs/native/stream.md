@@ -108,6 +108,62 @@ deep strategy's plan call reads under the same watchdog. The contract for a
 caller that reads a provider stream of its own is the doc comment of
 `IdleWatchdog`.
 
+`_iter_with_idle_watchdog(source, ...)` of the module is that watchdog over a
+host's async iterator: each wait is the loop's
+`asyncio.wait_for(iterator.__anext__(), timeout=...)`, as in the reference,
+and every decision (budget and window, the stall and window warnings, the
+idle error with its `classified` verdict) is the crate's `IdleWatchdog`,
+asked by a few lines of Python glue (`bind/stream/watchdog.rs`). The budgets
+are the caller's (`IdleWatchdog::with_budgets`; without a reasoning budget a
+thinking delta opens no window). The warnings, written under the watchdog's
+lock, are flushed to `logging` before the delta is handed on.
+
+The upstream liveness scenario (`test_stream_liveness.py`) runs the turn on
+`tests/_fixtures/virtual_clock.py`, whose selector jumps the clock to the
+next timer whenever no descriptor is ready. The native turn reads the
+provider on a worker and wakes the loop through its self-pipe; between the
+two the selector sees nothing ready and jumps the 90 s idle timer, so the
+call times out at once. On a real loop the same scenario sends two requests,
+waits 200 s and raises no `llm_stream_idle`. It is a native exception; the
+property is asserted on tokio's paused clock by
+`crates/protocore/tests/stream_liveness.rs`.
+
+### Driven by hand
+
+The pin's tests drive one attempt without a turn: `_rebuild_context_for_recovery(engine)`
+(a coroutine; its value is the crate's `RoundContext`, opaque), a
+`ContextBundle` the host built with `context_manager.build_context` (its
+messages, tools and sections, estimated as the turn does),
+`_StreamAttemptResult()` (the crate's accumulator, in one place: the drive
+reads it at its start and writes it back however it ends) and
+`_drive_one_stream(engine, context, result)`, an async generator over the
+crate's attempt. `_emit_llm_terminal(engine, exc, kind=...)` is an async
+generator over the crate's terminal. `_calibrate_token_estimate`,
+`build_llm_request`, `run_has_final_answer`,
+`_transient_retry_backoff_seconds`, `_first_delta_budget` and
+`_step_reasoning_after_cut` are the crate's functions. The engine's
+`set_token_estimate_calibration`, `reset_recovery_state`,
+`prompt_tokens_now`, `needs_compaction` and `recovery_budget` are methods of
+the native engine object; the counters the turn keeps
+(`last_observed_prompt_tokens`, the no-gain backoff, the calibration's model
+and baseline, `_exact_count_model`, `_reasoning_length_cut_count`,
+`_transient_stream_retry_count`) are slots over the engine's state
+(`bind/stream/engine_methods.rs`).
+
+### The recovery budget
+
+`RunScopedData.recovery_budget` is where the budget lives
+(`RecoveryBudgetState`): `permits`, `draw`, `settle`, the values a snapshot
+and `recoverable_after` read. A budget nobody handed the engine is the
+crate's (`NativeRecoveryBudget`) and costs a turn no call into Python. A
+budget on the host's run state (its field, its setter, `rearm(recovery_budget=)`,
+a restored snapshot) is the only copy: every operation reads the field and
+calls the object's own method, through the drive's `inline_blocking` (off a
+drive, with the GIL here). The first host read of `run_state.recovery_budget`
+or `engine.recovery_budget` turns the crate's budget into the host's object,
+with what the turn drew. `settle` runs once per answered round
+(`query.py:3917`), never per delta.
+
 ### Pending tool-call names
 
 `PendingToolCallNames` is the engine slot of `_pending_tool_call_names`
@@ -199,16 +255,15 @@ answer:
 - a round that stopped with any finish other than `stop`, `tool_use` or
   `length` (the refusal policy's);
 - `manual_compact_checkpoint` and `calibrate_near_compaction_trigger` over a
-  provider that counts requests;
-- the callbacks of the output-cap policy for a round cut mid-call
-  (`_truncated_call_state_path`, `_salvage_truncated_write_to_disk`,
-  `_build_truncation_chunk_recovery_text`, `_is_content_mutation_truncation`,
-  `_truncated_call_paths`, `_longfile.is_enabled`,
-  `_run_chunkable_write_names`, the longfile notes, `_dispatch_tool` of the cut
-  call, `_park_pause_interrupt`, `_interrupt_parked_event`,
-  `_history_tool_result_is_terminal`, `_policy_pair_orphan_tool_calls`).
-  `salvage.partial_content` returns `""` because its signature carries no
-  error, but the policy reaches it only after `driver_enabled`, which refuses.
+  provider that counts requests (the run's exact-count cache is shared state
+  under a lock and cannot be held across the count's await; the module's
+  `_calibrate_near_compaction_trigger` is not bound for the same reason);
+- the synthetic write that lands a cut write's partial body
+  (`_salvage_truncated_write_to_disk`, the terminal area's); the finished
+  siblings of a cut message run through the round's own dispatch, park and
+  orphan pairing (`dispatch::sibling_primitives`), and the cancel checkpoint
+  before each salvage write is honoured
+  (`crates/protocore/tests/stream_salvage_cancel.rs`).
 
 ### Delta bridge
 
