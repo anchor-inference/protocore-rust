@@ -324,6 +324,35 @@ impl crate::types::model::ModelHooks<PyToolResult> for ToolResultHooks {
             Err(err) => Some(Err(err)),
         }
     }
+
+    /// JSON text carries no `EvidenceRecord` instance: a non-empty
+    /// `evidence_records` read from it is refused as the reference refuses
+    /// a record that is not an instance (an error result first).
+    fn check_json(py: Python<'_>, mapping: &Bound<'_, PyAny>) -> PyResult<()> {
+        let Ok(mapping) = mapping.cast::<pyo3::types::PyDict>() else {
+            return Ok(());
+        };
+        let Some(records) = mapping.get_item("evidence_records")? else {
+            return Ok(());
+        };
+        if !records.is_truthy()? {
+            return Ok(());
+        }
+        let is_error = match mapping.get_item("is_error")? {
+            Some(flag) => flag.is_truthy()?,
+            None => false,
+        };
+        let message = if is_error {
+            "an error ToolResult must not contain evidence records"
+        } else {
+            "ToolResult evidence_records must contain EvidenceRecord values"
+        };
+        Err(crate::types::pydantic::pydantic_validation_error(
+            py,
+            "ToolResult",
+            message,
+        ))
+    }
 }
 crate::model_class_meta!(PyToolResult, "ToolResult");
 crate::model_pydantic_schema!(PyToolResult);
