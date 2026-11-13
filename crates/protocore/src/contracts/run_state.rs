@@ -344,7 +344,9 @@ pub struct RunScopedData {
     pub string_type: Option<ToolStreak>,
     pub satisfied_preconditions: BTreeSet<String>,
     pub session_grants: Vec<HostValue>,
-    pub tool_error_counter: Option<HostValue>,
+    /// `tool_error_counter`: the host's `IRunToolErrorCounter`, as the
+    /// dispatcher calls it.
+    pub tool_error_counter: Option<Arc<dyn crate::ports::stores::RunToolErrorCounter>>,
     /// The calibrated drift margin the host wired onto the run; `None`
     /// for a run without one.
     pub adaptive_safety_band: Option<Arc<dyn AdaptiveSafetyBandState>>,

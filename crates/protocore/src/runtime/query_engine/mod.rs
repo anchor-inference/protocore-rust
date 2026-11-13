@@ -798,17 +798,18 @@ impl QueryEngine {
         let clock = self.clock();
         let (now_monotonic, now_epoch) = (clock.monotonic(), clock.time());
         let fresh = self.fresh();
-        self.with_state_host(|s| {
+        // A tool result the caller brings (the answer to a question the run
+        // parked on) is folded into the run's precondition progress once it
+        // is in history (`observe_injected_result_message`, `:2041`).
+        let injected = initial_message
+            .as_ref()
+            .filter(|m| m.role == crate::contracts::types::MessageRole::Tool)
+            .cloned();
+        let admitted = self.with_state_host(|s| {
             let continuation = initial_message.is_none();
             match initial_message {
                 None => history::check_continuation(s.history.read(&fresh))?,
-                Some(message) => {
-                    s.history.push(message);
-                    // `run_tool_preconditions.observe_injected_result_message`
-                    // (`:2041`) is the preconditions area's; it changes
-                    // nothing while the run carries no preconditions, the
-                    // only runs the skeleton drives.
-                }
+                Some(message) => s.history.push(message),
             }
             s.turn_count += 1;
             let carried = continuation.then(|| rearm::take_forcing(s));
@@ -823,7 +824,11 @@ impl QueryEngine {
                 s.run_started_epoch = now_epoch;
             }
             Ok(Admitted { _private: () })
-        })
+        })?;
+        if let Some(message) = injected {
+            crate::runtime::run_tool_preconditions::observe_injected_result_message(self, &message);
+        }
+        Ok(admitted)
     }
 
     /// Drive an admitted run on `cx`: `await self._persist_snapshot()`,

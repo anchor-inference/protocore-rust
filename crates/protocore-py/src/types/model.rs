@@ -2119,6 +2119,14 @@ pub trait ModelHooks<T: pyo3::PyClass> {
         Err(err)
     }
 
+    /// A check of the mapping `model_validate_json` read, before the shared
+    /// reading: what JSON text cannot carry for the model (an object a field
+    /// takes only as an instance) is refused here.
+    fn check_json(py: Python<'_>, mapping: &Bound<'_, PyAny>) -> PyResult<()> {
+        let _ = (py, mapping);
+        Ok(())
+    }
+
     /// The JSON dump of `obj` when the model writes it itself (`None`: the
     /// shared dump writes it).
     fn dump_json(
@@ -3391,6 +3399,7 @@ macro_rules! frozen_py_model {
                     let mapping = $crate::types::pydantic::json_text_to_py(py, $pyname, text)?;
                     $crate::types::model_input::require_mapping(py, $crate::types::model_input::Title::Class(cls), mapping.bind(py), true)?;
                     Self::with_checks(|checks| $crate::types::model_input::check_nested_in(py, Some(checks), $crate::types::model_input::Title::Class(cls), $pyname, mapping.bind(py), true))?;
+                    <Hooks as $crate::types::model::ModelHooks<Self>>::check_json(py, mapping.bind(py))?;
                     let given = $crate::types::pydantic::GivenFields::from_py(mapping.bind(py))?;
                     let (document, host) = { let _title = $crate::types::model_input::TitleGuard::class(cls); Self::with_checks(|checks| $crate::types::model::split_host_mirrored_in(py, Some(checks), $pyname, Self::HOST, Self::MIRROR, Some(mapping.bind(py))))? };
                     Self::from_document(py, document, host, given, true)

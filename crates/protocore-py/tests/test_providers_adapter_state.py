@@ -15,7 +15,7 @@ from __future__ import annotations
 import pytest
 
 from protocore._rs import UnbuiltError
-from protocore.contracts.types import HookEvent
+from protocore.contracts.types import Event, HookEvent
 from protocore.tests_support.adapters import (
     InMemoryBlobStore,
     InMemoryEventStream,
@@ -64,14 +64,38 @@ async def test_calls_reads_the_list_a_subclass_appends_to() -> None:
     ("factory", "name"),
     [
         (InMemoryLLMProvider, "_queue"),
-        (InMemoryBlobStore, "_store"),
-        (InMemoryEventStream, "_streams"),
+        (InMemoryBlobStore, "_lock"),
+        (InMemoryEventStream, "_new_event"),
         (InMemoryHookManager, "_specs"),
     ],
 )
 def test_the_references_private_state_is_unbuilt(factory, name: str) -> None:
     with pytest.raises(UnbuiltError, match=rf"{factory.__name__}\.{name} is not built yet"):
         getattr(factory(), name)
+
+
+async def test_the_blob_store_shows_what_it_holds_read_only() -> None:
+    store = InMemoryBlobStore()
+    md = await store.put("t", b"masked text", content_type="text/plain")
+    view = store._store
+    assert list(view) == [("t", md.ref)]
+    content, held = view[("t", md.ref)]
+    assert content == b"masked text"
+    assert held == md
+    with pytest.raises(TypeError):
+        view[("t", "other")] = (b"x", md)  # type: ignore[index]
+    assert ("t", "other") not in store._store
+
+
+async def test_the_event_stream_shows_what_it_holds_read_only() -> None:
+    stream = InMemoryEventStream()
+    for run in ("r2", "r1", "r2"):
+        await stream.emit(Event(name="x", run_id=run, payload={"tenant_id": "t"}))
+    view = stream._streams
+    assert list(view) == [("t", "r2"), ("t", "r1")]
+    assert [e.run_id for e in view[("t", "r2")]] == ["r2", "r2"]
+    with pytest.raises(TypeError):
+        view[("t", "r3")] = []  # type: ignore[index]
 
 
 def test_another_missing_name_is_an_attribute_error() -> None:
