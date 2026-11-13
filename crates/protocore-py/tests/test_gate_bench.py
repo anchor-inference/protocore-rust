@@ -137,7 +137,7 @@ def test_the_bench_counts_the_turns_of_each_row():
 
 def test_the_gate_runs_the_bench_smoke_after_the_upstream_step():
     text = (ROOT / "scripts" / "gate.sh").read_text(encoding="utf-8")
-    step = '\nrun bench python3 bench/bench_gate.py --quick --json "$LOG_DIR/bench.json"\n'
+    step = '\nrun bench python3 bench/bench_gate.py --quick --report --json "$LOG_DIR/bench.json"\n'
     assert step in text
     assert text.index("\nrun upstream ") < text.index(step) < text.index('echo "== gate =="')
     workflow = (ROOT / ".github" / "workflows" / "gate.yml").read_text(encoding="utf-8")
@@ -153,3 +153,51 @@ def test_a_part_is_named_slower_only_beyond_the_noise():
     states = {c["name"]: c["state"] for c in gate.compare_components(pin, wheel)}
     assert states["a"] == "ok" and states["b"] == "slower than the pin" and states["c"] == "ok"
     assert states["d"].startswith("not built")
+
+
+def _run_main(monkeypatch, capsys, turn: dict, argv: list[str], tmp_path: Path) -> tuple[int, str]:
+    """``bench_gate.main()`` with the children faked: the wheel's turn is ``turn``, the parts are empty."""
+    gate = _bench_gate()
+    python = tmp_path / "python"
+    python.write_text("", encoding="utf-8")
+
+    def child(interpreter, script, args, env, out, log):
+        return turn if script == "turn_bench.py" else {"results": []}
+
+    monkeypatch.setattr(gate, "_child", child)
+    monkeypatch.setattr(sys, "argv", ["bench_gate.py", "--quick", "--wheel-python", str(python),
+                                      "--reference-python", str(python), *argv])
+    code = gate.main()
+    return code, capsys.readouterr().out
+
+
+def test_report_mode_prints_every_verdict_and_fails_nothing(monkeypatch, capsys, tmp_path):
+    slow = _turn(_numbers(12.0, 9.0, 21.0, (50.0, 90.0)), native_drives=6)
+    code, out = _run_main(monkeypatch, capsys, slow, ["--report"], tmp_path)
+    assert code == 0
+    assert "bench       REPORT (turn miss (" in out and "loop miss (" in out and "snapshot miss (" in out
+    assert "memory miss (" in out and "mode        quick, report;" in out
+    # The same numbers without --report fail the gate, as before.
+    code, out = _run_main(monkeypatch, capsys, slow, [], tmp_path)
+    assert code == 1 and "bench       FAIL (missed: turn" in out
+    # Not yet native stays RED without --report and is only reported with it.
+    python_turn = _turn(_numbers(1.0, 1.0, 1.0, (50.0, 51.0)), native_drives=0)
+    code, out = _run_main(monkeypatch, capsys, python_turn, [], tmp_path)
+    assert code == 3 and "bench       RED" in out
+    code, out = _run_main(monkeypatch, capsys, python_turn, ["--report"], tmp_path)
+    assert code == 0 and "turn not yet native" in out
+
+
+def test_report_mode_still_fails_a_part_that_cannot_run(monkeypatch, capsys, tmp_path):
+    gate = _bench_gate()
+
+    def child(*args):
+        raise RuntimeError("turn_bench.py exited 1")
+
+    monkeypatch.setattr(gate, "_child", child)
+    python = tmp_path / "python"
+    python.write_text("", encoding="utf-8")
+    monkeypatch.setattr(sys, "argv", ["bench_gate.py", "--quick", "--report", "--wheel-python", str(python),
+                                      "--reference-python", str(python)])
+    assert gate.main() == 1
+    assert "FAIL        turn_bench.py exited 1" in capsys.readouterr().out
