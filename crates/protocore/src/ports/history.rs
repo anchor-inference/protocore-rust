@@ -268,6 +268,14 @@ impl HistorySnapshot {
         out
     }
 
+    /// The shared messages in order: the list's own `Arc`s, leaf by leaf
+    /// (a walk of `get_shared` over the indexes goes down the trie for
+    /// every message).
+    pub fn iter_shared(&self) -> impl Iterator<Item = &Arc<Message>> + '_ {
+        let mut rest = self.iter_shared_from(0);
+        std::iter::from_fn(move || rest.next_shared())
+    }
+
     /// The messages from `index` on, as the shared `Arc`s.
     fn iter_shared_from(&self, index: usize) -> SharedIter<'_> {
         SharedIter {
