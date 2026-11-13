@@ -51,6 +51,7 @@ use crate::rt::drive::DriveShared;
 use crate::rt::gil::py_try_enter;
 use crate::rt::host_error::{HostError, port_error_from_py};
 use crate::rt::runtime::on_runtime_thread;
+use crate::rt::turn_task::in_turn_poll;
 
 /// How the pin declares a method.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -236,15 +237,19 @@ impl HostObj {
         debug_assert!(matches!(shape.kind, Kind::Sync | Kind::Attr | Kind::Iter));
         let make = Self::make(self.obj.clone(), shape, args);
         let drive = drive_of(cx);
+        // The turn is polled on a worker, or by its consumer on the loop's
+        // thread: a call of the turn either way. Any other thread is a host
+        // thread calling native code itself.
+        let in_turn = on_runtime_thread() || in_turn_poll();
         if self.thread_safe
-            && on_runtime_thread()
+            && in_turn
             && let Some(drive) = drive
         {
             return self.call_direct(drive, make);
         }
         match drive {
             Some(drive) => {
-                if on_runtime_thread() {
+                if in_turn {
                     SYNC_TRAMPOLINE_CALLS.fetch_add(1, Ordering::Relaxed);
                 }
                 drive.inline_blocking(make, Self::convert::<T>)
@@ -258,8 +263,9 @@ impl HostObj {
         }
     }
 
-    /// A sync method of a `thread_safe` object, on this worker, in a copy of
-    /// the consumer's context.
+    /// A sync method of a `thread_safe` object, on the thread that polls the
+    /// turn (a worker, or the loop's thread when the consumer polls), in a
+    /// copy of the consumer's context.
     fn call_direct<T: FromHost>(
         &self,
         drive: &DriveShared,
