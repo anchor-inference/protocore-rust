@@ -46,9 +46,11 @@ macro_rules! config_fields {
 pub(crate) mod config;
 pub(crate) mod convert;
 pub(crate) mod core;
+pub(crate) mod frozen;
 pub(crate) mod held;
 pub(crate) mod history;
 pub(crate) mod host;
+pub(crate) mod items;
 pub(crate) mod live_surface;
 pub(crate) mod methods;
 pub(crate) mod pin_surface;

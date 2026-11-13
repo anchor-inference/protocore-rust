@@ -530,14 +530,27 @@ other value is held (above).
 
 `open_intents`, `active_rule_paths`, `discovered_rules`, `session_grants`,
 `profile_audit`, `usage_rows`, `lanes`, `spans`, `_steer_queue` and
-`_follow_up_queue` are one sequence per engine over the engine state's fields (`engine/state_list.rs`). A list
+`_follow_up_queue` are one sequence per engine over the engine state's fields (`engine/state_list.rs`),
+the attribute's list until the attribute is given another one (an assignment
+or a resume): the sequence handed out so far then becomes a plain list of the
+items it held, the engine's no more, as the pin's old list is, and the
+attribute reads as a new sequence. A list
 operation applies to the facade's objects of the state and puts the result
 back with a compare-and-swap on the state. A record of `open_intents` put in
 or read out stays attached to the engine's record (`mutable::Hooks` on
 `IntentRecord`): field reads take in the state's record, field assignments
-write it back. An item of the other lists reads as a new object of the
-state's value, so a change made inside an item read does not reach the state
-(the pin's code only assigns and appends these). A list operation whose
+write it back, to every place of the list that holds it; a record another
+engine's list holds is refused (`UnbuiltError`). A `UsageRow`, `Lane` or
+`Span` put into `usage_rows`, `lanes` or `spans`, or read out of it, stands
+for the record at its place the same way (`engine/items.rs`), so
+`mark_diverged(engine.lanes, id)` changes the engine's lane; one the list
+lets go of keeps the record as it last was. A container inside a record the
+engine holds - a row of `profile_audit`, `Span.attributes`,
+`IntentRecord.reserved_result_ids`, and `_last_request_manifest` - reads as a
+read-only copy (`engine/frozen.rs`): a change in place raises
+`UnbuiltError`, and a changed copy assigned is written. The paths and the
+frozen records (`RuleFile`, `CommandGrant`) read as new objects of the
+state's values. A list operation whose
 result holds an item of another type makes that list the attribute's held
 value (above).
 
@@ -556,7 +569,14 @@ class. Their property is asked of the native engine by
 destructured field by field (a new field does not compile until it is
 classified), a re-arm keeps exactly the preserved fields and starts every
 other over, and what other modules attach (`EngineSlots`) is dropped with the
-stop flag. Both nodes fail on the wheel (there is no source to read), so
+stop flag. Every attribute of the pin's `_RESET_ON_REARM` (recorded as
+`reset_on_rearm` in `export/gate/golden/engine_inventory.json`) is mapped by
+name to its native home - a state field the re-arm starts over, a field of
+`per_turn`, a module's slot type, or what the engine's re-arm resets beside
+the state (the stop flag, the binding's current turn task and held values,
+`test_engine_surface_rearm_reset.py`) - and the mapping is held both ways: a
+pin attribute without a home, a home that is kept, or a started-over field
+that is nobody's home (and not named as native) fails by name. Both nodes fail on the wheel (there is no source to read), so
 they are native exceptions of this area
 (`export/gate/native_exceptions.d/engine-surface.toml`) with that file's
 tests as their substitutes; a source-shape exception would answer only a

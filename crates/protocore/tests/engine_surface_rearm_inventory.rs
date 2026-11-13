@@ -52,7 +52,7 @@ fn spent() -> EngineState {
     use protocore::contracts::runtime_constants::LoopConstants;
     use protocore::contracts::step_settings::StepSettings;
     use protocore::ports::PortError;
-    use protocore::runtime::compact_checkpoint::CompactCheckpoint;
+    use protocore::runtime::compact_checkpoint::{CompactCheckpoint, SharedCheckpoint};
     use protocore::runtime::context::compaction::CompactionState;
     use protocore::runtime::query_engine::state::{
         HistoryEstimateMemo, IdleCompactionProbe, PromptAnchor,
@@ -134,14 +134,14 @@ fn spent() -> EngineState {
         token_estimate_calibration_model: "m-2".into(),
         last_fitted_request_max_tokens: Some(12),
         last_dispatched_prompt: Some(("m".into(), 30)),
-        compact_checkpoint: Some(CompactCheckpoint {
+        compact_checkpoint: Some(SharedCheckpoint::new(CompactCheckpoint {
             entry_id: "e".into(),
             summary: "s".into(),
             retained_from_index: 1,
             file_op_facts: vec![],
             instructions: String::new(),
             reason: "r".into(),
-        }),
+        })),
         compaction_state: CompactionState {
             retry_count: 2,
             reactive_retry_count: 1,
@@ -722,4 +722,359 @@ fn every_preserved_attribute_of_the_pin_has_a_native_home() {
             "{name} is named as held elsewhere but the pin does not preserve it"
         );
     }
+}
+
+/// Where the native engine keeps an attribute the pin's re-arm starts over.
+#[derive(Clone, Copy, Debug)]
+enum Home {
+    /// A field of the state the re-arm starts over (`started_over`).
+    State(&'static str),
+    /// A field of the state's `per_turn`, started over with it.
+    PerTurn(&'static str),
+    /// A module's state in the engine's slots, which a re-arm drops whole
+    /// (`what_other_modules_attach_is_dropped_by_a_rearm`); named by its
+    /// type, so the home has to exist to compile.
+    Slot(&'static str),
+    /// Held by the engine beside its state and started over by its re-arm:
+    /// the stop flag (`what_other_modules_attach_is_dropped_by_a_rearm`), or
+    /// by the binding's `rearm` (`QueryEngineCore::rearm`: the current turn
+    /// task, the held values it lets go of; its tests
+    /// `test_engine_surface_rearm_reset.py`).
+    Engine(&'static str),
+}
+
+/// The name of a module's slot type, which must be an `EngineSlot`.
+fn slot<T: protocore::ports::engine_view::EngineSlot>() -> &'static str {
+    std::any::type_name::<T>()
+}
+
+/// Every attribute of the pin's `_RESET_ON_REARM` (recorded from the pin as
+/// `reset_on_rearm`) by its native home. Pin attribute -> home; the two
+/// directions are held by the tests below.
+fn reset_homes() -> Vec<(&'static str, Home)> {
+    use Home::{Engine, PerTurn, Slot, State};
+    use protocore::runtime::longfile_convergence::LongfileState;
+    use protocore::runtime::pending_reads::PendingReadsState;
+    use protocore::runtime::query::background::BackgroundDetachReported;
+    use protocore::runtime::query::dispatch::public_delivery::PublicDeliveryState;
+    use protocore::runtime::query::recovery::ReasoningRecovery;
+    use protocore::runtime::query::skills::SkillLoadedBundles;
+    use protocore::runtime::query::stream::PendingToolCallNames;
+    use protocore::runtime::query::terminal::SelfVerifyState;
+    use protocore::runtime::query_engine::live::SessionStateNotice;
+    use protocore::runtime::run_tool_preconditions::RunPreconditionState;
+    use protocore::runtime::soft_stop::SoftStopState;
+    use protocore::runtime::tool_deferral::DeferralSlots;
+    let deferral = slot::<DeferralSlots>();
+    // A module-private type of the dispatch round (`query::dispatch::serial`),
+    // which an integration test cannot name.
+    let round = "protocore::runtime::query::dispatch::serial::RoundState";
+    let delivery = slot::<PublicDeliveryState>();
+    let longfile = slot::<LongfileState>();
+    let reads = slot::<PendingReadsState>();
+    let verify = slot::<SelfVerifyState>();
+    let recovery = slot::<ReasoningRecovery>();
+    let soft_stop = slot::<SoftStopState>();
+    let preconditions = slot::<RunPreconditionState>();
+    vec![
+        ("_advertised_tool_names", Slot(deferral)),
+        (
+            "_background_detach_reported",
+            Slot(slot::<BackgroundDetachReported>()),
+        ),
+        ("_block_idx", State("block_idx")),
+        (
+            "_candidate_delivery_gate",
+            Engine("a value of the config, read as built; one assigned is held and let go"),
+        ),
+        ("_circuit_breaker_notified_tools", Slot(round)),
+        ("_circuit_breaker_streak", Slot(round)),
+        ("_circuit_broken_tools", State("circuit_broken_tools")),
+        (
+            "_classified_reasoning_effort",
+            State("classified_reasoning_effort"),
+        ),
+        (
+            "_compaction_attempted_for_current_turn",
+            State("compaction_attempted_for_current_turn"),
+        ),
+        (
+            "_consecutive_empty_responses",
+            State("consecutive_empty_responses"),
+        ),
+        (
+            "_context_overflow_corrective_retry_count",
+            State("context_overflow_corrective_retry_count"),
+        ),
+        (
+            "_context_overflow_retry_max_tokens",
+            State("context_overflow_retry_max_tokens"),
+        ),
+        (
+            "_current_turn_task",
+            Engine("the binding's current turn task, cleared by its rearm"),
+        ),
+        ("_discovered_when_advertised", Slot(deferral)),
+        (
+            "_empty_completion_redrive_count",
+            PerTurn("empty_completion_redrive_count"),
+        ),
+        ("_exact_count_model", State("exact_count_model")),
+        (
+            "_finalize_prose_gate_used",
+            State("finalize_prose_gate_used"),
+        ),
+        ("_holding_reader_message", Slot(delivery)),
+        ("_identical_tool_counts", State("identical_tool_counts")),
+        ("_idle_compaction_probe", State("idle_compaction_probe")),
+        ("_last_dispatched_prompt", State("last_dispatched_prompt")),
+        (
+            "_last_fitted_request_max_tokens",
+            State("last_fitted_request_max_tokens"),
+        ),
+        ("_longfile_active_file_bytes", Slot(longfile)),
+        ("_longfile_active_file_lines", Slot(longfile)),
+        ("_longfile_active_path", Slot(longfile)),
+        ("_longfile_appends_per_path", Slot(longfile)),
+        ("_longfile_finalized", Slot(longfile)),
+        ("_longfile_forced_appends", Slot(longfile)),
+        ("_longfile_forced_finalizes", Slot(longfile)),
+        ("_longfile_last_mutation_truncated", Slot(longfile)),
+        ("_longfile_mutation_deltas", Slot(longfile)),
+        ("_longfile_salvage_seq", Slot(longfile)),
+        ("_longfile_truncated_paths", Slot(longfile)),
+        ("_longfile_voluntary_seal_used", Slot(longfile)),
+        ("_loop_guard_nudge_count", State("loop_guard_nudge_count")),
+        (
+            "_max_output_recovery_count",
+            State("max_output_recovery_count"),
+        ),
+        ("_mid_chunked_write_paths", Slot(round)),
+        ("_over_cap_tool_call_ids", Slot(round)),
+        ("_pending_interrupts", State("pending_interrupts")),
+        ("_pending_public_message_start", Slot(delivery)),
+        ("_pending_public_reader_turn_events", Slot(delivery)),
+        ("_pending_read_paths", Slot(reads)),
+        ("_pending_reads_abandoned", Slot(reads)),
+        ("_pending_reads_forced_attempts", Slot(reads)),
+        ("_pending_reads_satisfied", Slot(reads)),
+        (
+            "_pending_rules_activated",
+            Engine("read as empty; one assigned is held and let go"),
+        ),
+        (
+            "_pending_tool_call_names",
+            Slot(slot::<PendingToolCallNames>()),
+        ),
+        (
+            "_pointer_answer_repair_attempts",
+            State("pointer_answer_repair_attempts"),
+        ),
+        (
+            "_pointer_answer_repair_released",
+            State("pointer_answer_repair_released"),
+        ),
+        (
+            "_post_tool_empty_nudge_count",
+            PerTurn("post_tool_empty_nudge_count"),
+        ),
+        ("_pre_dispatch_terminal_verify_used", Slot(verify)),
+        ("_pre_terminal_self_verify_used", Slot(verify)),
+        (
+            "_proactive_compaction_attempted_for_next_message",
+            State("proactive_compaction_attempted_for_next_message"),
+        ),
+        (
+            "_proactive_suspension_gates_left",
+            State("proactive_suspension_gates_left"),
+        ),
+        (
+            "_proactive_suspension_prompt_tokens",
+            State("proactive_suspension_prompt_tokens"),
+        ),
+        ("_provider_chain_advances", State("provider_chain_advances")),
+        (
+            "_reactive_compaction_attempted_for_current_turn",
+            State("reactive_compaction_attempted_for_current_turn"),
+        ),
+        (
+            "_reasoning_effort_classified",
+            State("reasoning_effort_classified"),
+        ),
+        (
+            "_reasoning_length_cut_count",
+            State("reasoning_length_cut_count"),
+        ),
+        ("_reasoning_recovery_effort", Slot(recovery)),
+        ("_reasoning_recovery_thinking_enabled", Slot(recovery)),
+        ("_rules_first_tool_call_ids", Slot(round)),
+        ("_run_cause", State("run_cause")),
+        ("_run_delegated", State("run_delegated")),
+        ("_run_settled_emitted", State("run_settled_emitted")),
+        ("_run_started_epoch", State("run_started_epoch")),
+        ("_run_started_monotonic", State("run_started_monotonic")),
+        ("_self_verify_extra_turns_used", Slot(verify)),
+        ("_session_state_dirty", Slot(slot::<SessionStateNotice>())),
+        ("_skill_loaded_bundles", Slot(slot::<SkillLoadedBundles>())),
+        ("_soft_stop_cause", Slot(soft_stop)),
+        ("_soft_stop_stage", Slot(soft_stop)),
+        (
+            "_stop_requested",
+            Engine("the engine's stop flag, lowered by its rearm"),
+        ),
+        (
+            "_terminal_backstop_turn_active",
+            State("terminal_backstop_turn_active"),
+        ),
+        ("_terminal_call_forced", PerTurn("terminal_call_forced")),
+        (
+            "_terminal_call_forced_attempts",
+            PerTurn("terminal_call_forced_attempts"),
+        ),
+        (
+            "_terminal_call_forced_mode",
+            PerTurn("terminal_call_forced_mode"),
+        ),
+        ("_terminal_candidate", Slot(verify)),
+        ("_terminal_candidate_reveto_used", Slot(verify)),
+        ("_terminal_only_active", State("terminal_only_active")),
+        ("_tool_call_ledger", State("tool_call_ledger")),
+        ("_tool_call_ledger_seq", State("tool_call_ledger_seq")),
+        (
+            "_tool_call_ledger_truncated",
+            State("tool_call_ledger_truncated"),
+        ),
+        (
+            "_tool_call_truncated_recovery_count",
+            PerTurn("tool_call_truncated_recovery_count"),
+        ),
+        ("_tool_precondition_attempts", Slot(preconditions)),
+        ("_tool_precondition_calls", Slot(preconditions)),
+        ("_tool_precondition_index", Slot(preconditions)),
+        ("_tool_precondition_last_error", Slot(preconditions)),
+        (
+            "_transient_stream_retry_count",
+            PerTurn("transient_stream_retry_count"),
+        ),
+        ("_truncation_recovery_prompt_counts", Slot(round)),
+        (
+            "_turns_since_last_byte_adding_mutation",
+            State("turns_since_last_byte_adding_mutation"),
+        ),
+        ("_verification_lifecycle", State("verification_lifecycle")),
+        ("_wire_round_seq", State("wire_round_seq")),
+        ("compaction_backoff_left", State("compaction_backoff_left")),
+        (
+            "compaction_backoff_prompt_tokens",
+            State("compaction_backoff_prompt_tokens"),
+        ),
+        ("skip_terminal_hooks", State("skip_terminal_hooks")),
+        ("state", State("state")),
+        ("total_usage", State("total_usage")),
+        ("turn_count", State("turn_count")),
+    ]
+}
+
+/// Fields of the state the re-arm starts over that translate no attribute
+/// of the pin's `_RESET_ON_REARM`, each with what it is instead.
+const STARTED_OVER_NATIVE_ONLY: &[(&str, &str)] = &[
+    (
+        "longfile_turn_added_bytes",
+        "`_longfile_turn_added_bytes`, which the pin's longfile module sets on the engine \
+         outside the constructor (`longfile_convergence.py:165`) and clears each turn",
+    ),
+    (
+        "stored_stream_error",
+        "the `stored_stream_error` argument the pin's turn passes between its own functions \
+         (`query.py:939`), held by the native turn on the state",
+    ),
+];
+
+/// Every attribute the pin's re-arm starts over has a native home, and every
+/// home named is one the native re-arm starts over: an attribute added to the
+/// pin's `_RESET_ON_REARM` without a native home, or a home that is not
+/// started over, fails here by name.
+#[test]
+fn every_reset_attribute_of_the_pin_has_a_native_home() {
+    use std::collections::BTreeSet;
+    let homes = reset_homes();
+    let pin: BTreeSet<String> = pin_list("reset_on_rearm").into_iter().collect();
+    let mapped: BTreeSet<String> = homes.iter().map(|(name, _)| (*name).to_owned()).collect();
+    assert_eq!(homes.len(), mapped.len(), "an attribute is mapped twice");
+    assert_eq!(
+        pin.difference(&mapped).collect::<Vec<_>>(),
+        Vec::<&String>::new(),
+        "started over by the pin's re-arm and given no native home"
+    );
+    assert_eq!(
+        mapped.difference(&pin).collect::<Vec<_>>(),
+        Vec::<&String>::new(),
+        "mapped here but not in the pin's _RESET_ON_REARM"
+    );
+    let (preserved, started_over) = classified();
+    let per_turn = format!("{:?}", PerTurnState::default());
+    for (name, home) in &homes {
+        match home {
+            Home::State(field) => {
+                assert!(
+                    started_over.contains(field),
+                    "{name} is mapped to the state field {field}, which a re-arm does not start over"
+                );
+                assert!(
+                    !preserved.iter().any(|(kept, _)| kept == field),
+                    "{name} is mapped to the kept field {field}"
+                );
+            }
+            Home::PerTurn(field) => {
+                assert!(started_over.contains(&"per_turn"));
+                assert!(
+                    per_turn.contains(&format!("{field}:")),
+                    "{name} is mapped to per_turn.{field}, which PerTurnState does not have"
+                );
+            }
+            Home::Slot(type_name) => assert!(!type_name.is_empty()),
+            Home::Engine(what) => assert!(!what.is_empty()),
+        }
+    }
+    // The other way: every field the native re-arm starts over is the home
+    // of an attribute of the pin's list, or named as a native one.
+    for field in &started_over {
+        let home_of_some = homes.iter().any(|(_, home)| match home {
+            Home::State(f) => f == field,
+            Home::PerTurn(_) => *field == "per_turn",
+            _ => false,
+        });
+        let native = STARTED_OVER_NATIVE_ONLY.iter().any(|(f, _)| f == field);
+        assert!(
+            home_of_some ^ native,
+            "the started-over field {field} is the home of no reset attribute of the pin \
+             and not named as native (or is both)"
+        );
+    }
+}
+
+/// Each field of `per_turn` a pin attribute maps to is moved by `spent()`
+/// and put back by the re-arm, as `a_rearm_keeps_the_continuity_and_starts_the_run_over`
+/// does for the state's own fields.
+#[test]
+fn a_rearm_starts_every_mapped_per_turn_field_over() {
+    let PerTurnState {
+        tool_call_truncated_recovery_count,
+        post_tool_empty_nudge_count,
+        empty_completion_redrive_count,
+        terminal_call_forced,
+        terminal_call_forced_attempts,
+        terminal_call_forced_mode,
+        transient_stream_retry_count,
+    } = spent().per_turn;
+    assert!(tool_call_truncated_recovery_count != 0);
+    assert!(post_tool_empty_nudge_count != 0);
+    assert!(empty_completion_redrive_count != 0);
+    assert!(terminal_call_forced);
+    assert!(terminal_call_forced_attempts != 0);
+    assert!(terminal_call_forced_mode.is_some());
+    assert!(transient_stream_retry_count != 0);
+    let mut after = spent();
+    rearm_state(&mut after);
+    assert_eq!(after.per_turn, PerTurnState::default());
 }

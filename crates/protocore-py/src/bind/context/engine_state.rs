@@ -13,16 +13,19 @@
 //!   be a tuple the native turn cannot compare against, so any other value
 //!   is refused loudly.
 //! * `engine.compact_checkpoint` (`query_engine.py:1606`): the manual
-//!   checkpoint, `None` or a `CompactCheckpoint` read off the crate's value.
-//!   A `CompactCheckpoint` assigned is taken by value (`to_dict()`); any
-//!   other object is refused loudly, as the native engine keeps the
-//!   checkpoint's fields and nothing else.
+//!   checkpoint, `None` or a `CompactCheckpoint`. The engine and the object
+//!   share one checkpoint (`SharedCheckpoint`): a `CompactCheckpoint`
+//!   assigned becomes the engine's, and one read off the engine is the
+//!   engine's, so a field changed on either is what the snapshot and the next
+//!   request read; any other object is refused loudly, as the native engine
+//!   keeps the checkpoint's fields and nothing else.
 
 use pyo3::prelude::*;
 use pyo3::types::PyTuple;
 
 use protocore::runtime::query_engine::QueryEngine;
 
+use crate::bind::window::checkpoint::PyCompactCheckpoint;
 use crate::engine::slot_attrs::{self, SlotAttr};
 use crate::surface::unbuilt::UnbuiltError;
 
@@ -74,21 +77,11 @@ fn set_probe(engine: &QueryEngine, value: &Bound<'_, PyAny>) -> PyResult<()> {
     )))
 }
 
-const CHECKPOINT_MODULE: &str = "protocore.runtime.compact_checkpoint";
-
 fn get_checkpoint(engine: &QueryEngine, py: Python<'_>) -> PyResult<Py<PyAny>> {
-    let Some(checkpoint) = engine.with_state_host(|s| s.compact_checkpoint.clone()) else {
-        return Ok(py.None());
-    };
-    let raw = serde_json::Value::Object(checkpoint.to_dict());
-    Ok(
-        crate::bind::leaves::facade_attr(py, CHECKPOINT_MODULE, "CompactCheckpoint")?
-            .call_method1(
-                "from_dict",
-                (crate::types::pydantic::json_to_py(py, &raw)?,),
-            )?
-            .unbind(),
-    )
+    match engine.with_state_host(|s| s.compact_checkpoint.clone()) {
+        None => Ok(py.None()),
+        Some(cell) => Ok(Py::new(py, PyCompactCheckpoint::shared(cell))?.into_any()),
+    }
 }
 
 fn set_checkpoint(engine: &QueryEngine, value: &Bound<'_, PyAny>) -> PyResult<()> {
@@ -96,25 +89,32 @@ fn set_checkpoint(engine: &QueryEngine, value: &Bound<'_, PyAny>) -> PyResult<()
         engine.with_state_host(|s| s.compact_checkpoint = None);
         return Ok(());
     }
-    let class =
-        crate::bind::leaves::facade_attr(value.py(), CHECKPOINT_MODULE, "CompactCheckpoint")?;
-    if !value.is_instance(&class)? {
+    let Ok(checkpoint) = value.cast::<PyCompactCheckpoint>() else {
         return Err(UnbuiltError::new_err(format!(
             "protocore.runtime.query_engine.QueryEngine.compact_checkpoint = {} is not built \
              yet: the native engine keeps a CompactCheckpoint's fields, and another object \
              would not reach the turn",
             value.get_type().qualname()?
         )));
-    }
-    let raw = crate::types::pydantic::py_to_value(&value.call_method0("to_dict")?)?;
-    let serde_json::Value::Object(raw) = raw else {
-        return Err(pyo3::exceptions::PyTypeError::new_err(
-            "CompactCheckpoint.to_dict() did not return a mapping",
-        ));
     };
-    let checkpoint = protocore::runtime::compact_checkpoint::CompactCheckpoint::from_dict(&raw);
-    engine.with_state_host(|s| s.compact_checkpoint = Some(checkpoint));
+    let cell = PyCompactCheckpoint::adopt(checkpoint)?;
+    engine.with_state_host(|s| s.compact_checkpoint = Some(cell));
     Ok(())
+}
+
+/// Whether two objects `engine.compact_checkpoint` read as are the same
+/// checkpoint of the engine (`None` when they are not both engine
+/// checkpoints): the object read last stands for the attribute while it is
+/// the engine's checkpoint, and not one that merely compares equal to it.
+pub(crate) fn same_checkpoint(old: &Bound<'_, PyAny>, new: &Bound<'_, PyAny>) -> Option<bool> {
+    let old = old.cast::<PyCompactCheckpoint>().ok()?;
+    let new = new.cast::<PyCompactCheckpoint>().ok()?;
+    let (old, new) = (old.borrow(), new.borrow());
+    match (old.cell(), new.cell()) {
+        (Some(old), Some(new)) => Some(old.same(new)),
+        (None, Some(_)) => Some(false),
+        _ => None,
+    }
 }
 
 pub(super) fn register(py: Python<'_>) -> PyResult<()> {

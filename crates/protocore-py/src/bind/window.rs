@@ -20,7 +20,7 @@
 use pyo3::prelude::*;
 
 mod caching;
-mod checkpoint;
+pub(crate) mod checkpoint;
 mod convert;
 mod dataclass;
 mod entry_cap;

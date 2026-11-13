@@ -177,8 +177,43 @@ how the wheel is used:
    both ways: a preserved attribute of the pin classified nowhere natively,
    or a native classification or snapshot key the pin does not have, fails)
    and `crates/protocore/tests/engine_surface_rearm_inventory.rs` (the
-   re-arm side, an exhaustive pattern over the engine's state). The six
-   nodes are native exceptions held to the `TypeError` they fail with.
+   re-arm side, an exhaustive pattern over the engine's state, and every
+   attribute of the pin's `_RESET_ON_REARM` mapped by name to its native
+   home, both ways). The six nodes are native exceptions held to the
+   `TypeError` they fail with.
+
+10. **What an engine's typed state shares with the host's objects**
+   ([`native/engine-surface.md`](native/engine-surface.md), "Live lists").
+   The engine keeps its continuity as typed values; the objects the host is
+   handed stand for them without a second copy where the object is one of
+   the facade's own classes - the `CompactCheckpoint` assigned or read (one
+   `SharedCheckpoint`, its `file_op_facts` a live list), a `UsageRow`,
+   `Lane`, `Span` or `IntentRecord` a list holds, the list attributes until
+   another list is assigned. What is accepted:
+   - a `dict` or `list` *inside* a value the engine holds - a row of
+     `profile_audit`, `Span.attributes`, `IntentRecord.reserved_result_ids`,
+     `_last_request_manifest` - reads as a read-only copy, and a change in
+     place raises `UnbuiltError` naming it; a changed copy assigned is
+     written. (The turn replaces the manifest with every request, so no view
+     of it could be the pin's dict either.)
+   - a builtin `list` or `dict` the host keeps an alias of *after* handing it
+     to the engine (`rows = []; engine.profile_audit = rows; rows.append(x)`,
+     a dict appended to `profile_audit` and changed afterwards, the dict
+     assigned to `_last_request_manifest`, the `file_op_facts` list of a
+     checkpoint taken before the checkpoint was assigned) is the host's own:
+     the engine took its items, and a later change to it does not reach the
+     engine, silently, because a builtin container cannot be watched. The
+     pin's own code assigns fresh lists and appends fresh rows and does not
+     do this.
+   - an `IntentRecord` another engine's `open_intents` holds is refused
+     (`UnbuiltError`) instead of being shared: each engine's turn changes
+     its records natively, and two typed copies would part.
+   - a list the turn itself replaces (the usage ledger's append, the
+     live-control queue operations) keeps the sequence handed out; only an
+     assignment by the host and a resume let go of it as the pin's old list.
+   - `RuleFile`, `CommandGrant` and the paths are frozen values, read as new
+     objects of the state's values each time (`engine.discovered_rules[0] is
+     engine.discovered_rules[0]` is false).
 
 10. **Smaller differences of the dispatch, the retrieval and the policy
     consultation** (owner's decisions):

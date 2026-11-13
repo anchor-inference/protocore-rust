@@ -12,7 +12,7 @@
 //! turn calls the crate's functions directly.
 
 mod carrier;
-mod engine_state;
+pub(crate) mod engine_state;
 mod history;
 mod ledger;
 mod models;
