@@ -19,6 +19,7 @@ pytestmark = pytest.mark.skipif(
 )
 
 
+@pytest.mark.turn_paths("runtime")
 async def test_a_turn_of_many_events_hands_most_of_them_over_by_a_spin(scripted):
     before = runtime_info()
     seen = [event async for event in run_generator(None, scripted([("emit_range", 2000)]))]
@@ -32,6 +33,24 @@ async def test_a_turn_of_many_events_hands_most_of_them_over_by_a_spin(scripted)
     assert after["eventfd_wakeups"] - before["eventfd_wakeups"] < 1000
 
 
+@pytest.mark.turn_paths("consumer")
+async def test_a_turn_its_consumer_polls_wakes_no_thread_for_an_event(scripted):
+    before = runtime_info()
+    seen = [event async for event in run_generator(None, scripted([("emit_range", 2000)]))]
+    after = runtime_info()
+    assert seen == list(range(2000))
+    assert after["inline_turns"] - before["inline_turns"] == 1
+    # A step that spent its budget leaves its next poll to the runtime.
+    polls = {k: after[k] - before[k] for k in ("inline_polls", "runner_polls")}
+    assert sum(polls.values()) >= 2000
+    assert polls["inline_polls"] > 10 * polls["runner_polls"]
+    # No spin on either side: the consumer's step polls the turn itself. The
+    # loop is woken only for the steps that spent their budget, a few per
+    # millisecond of the turn.
+    assert after["spin_hits"] - before["spin_hits"] < 50
+    assert after["eventfd_wakeups"] - before["eventfd_wakeups"] < 200
+
+
 def test_zero_turns_the_spin_off():
     code = textwrap.dedent(
         """
@@ -40,6 +59,7 @@ def test_zero_turns_the_spin_off():
         from protocore.native import run_generator, runtime_info
 
         async def main():
+            native._inline_max_history(0)  # the spin is the runtime path's
             turn = native._TestTurn([("emit_range", 300)], [], [], None)
             return [e async for e in run_generator(None, turn)]
 

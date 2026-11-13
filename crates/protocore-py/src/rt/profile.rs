@@ -37,6 +37,9 @@ pub(crate) enum Span {
     AckWait,
     /// Worker: an inline call pushed until its result came.
     InlineWait,
+    /// The turn polled by its consumer: a sync call of a port made right
+    /// there (the host's code).
+    SyncCall,
     /// Loop: a step's entry until it answered the previous event.
     StepToAck,
     /// Loop: the answer sent until the next request was taken, the part of
@@ -78,6 +81,7 @@ mod on {
         (Span::TurnWork, "turn_work"),
         (Span::AckWait, "ack_wait"),
         (Span::InlineWait, "inline_wait"),
+        (Span::SyncCall, "sync_call"),
         (Span::StepToAck, "step_to_ack"),
         (Span::RequestWait, "request_wait"),
         (Span::Asleep, "asleep"),

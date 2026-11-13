@@ -41,6 +41,7 @@ use super::host_error::{new_cancelled, port_error_into_py};
 use super::loop_queue::queue_for;
 use super::profile::Span;
 use super::sync_cell::SyncCell;
+use super::turn_task::Inline;
 use protocore::ports::DriveScope;
 
 /// What an awaitable of the stream is for.
@@ -171,9 +172,7 @@ impl Drop for TurnStream {
         if let Some(drive) = state.drive.take()
             && state.phase != Phase::Done
         {
-            drive.closed.store(true, Ordering::Release);
-            drive.orphaned.store(true, Ordering::Release);
-            drive.drain();
+            drive.orphan();
         }
     }
 }
@@ -392,12 +391,51 @@ fn spawn_task(
     attach_task(py, &task, finish, &ctl);
 }
 
-/// One step of an awaitable of `slf` in `mode`.
+/// One step of an awaitable of `slf` in `mode`. While it runs the consumer
+/// is in its step: the turn is the consumer's to poll, and is handed back
+/// to the runtime when the step ends, whatever it ends with.
 pub(crate) fn step(
     slf: &Bound<'_, TurnStream>,
     mode: Mode,
     first: bool,
     resume: Resume,
+) -> Outcome {
+    let mut in_step = InStep {
+        drive: with(slf, |s| s.drive.clone()),
+        comes_back: false,
+    };
+    if let Some(drive) = &in_step.drive {
+        drive.enter_step();
+    }
+    step_in(slf, mode, first, resume, &mut in_step)
+}
+
+/// The consumer's step, left when this is dropped.
+struct InStep {
+    drive: Option<Drive>,
+    /// The step only lets the loop's other tasks run and comes back in the
+    /// loop's next iteration: the turn stays the consumer's.
+    comes_back: bool,
+}
+
+impl Drop for InStep {
+    fn drop(&mut self) {
+        if let Some(drive) = &self.drive {
+            if self.comes_back {
+                drive.pause_step();
+            } else {
+                drive.leave_step();
+            }
+        }
+    }
+}
+
+fn step_in(
+    slf: &Bound<'_, TurnStream>,
+    mode: Mode,
+    first: bool,
+    resume: Resume,
+    in_step: &mut InStep,
 ) -> Outcome {
     let py = slf.py();
     with(slf, |s| {
@@ -420,8 +458,15 @@ pub(crate) fn step(
         if let Some(outcome) = begin(slf, mode) {
             return outcome;
         }
-        if let Some(drive) = &clock {
-            drive.step_clock.lap(Span::StepToAck);
+        match &clock {
+            Some(drive) => drive.step_clock.lap(Span::StepToAck),
+            None => {
+                // The turn this very step started.
+                if let Some(drive) = with(slf, |s| s.drive.clone()) {
+                    drive.enter_step();
+                    in_step.drive = Some(drive);
+                }
+            }
         }
     }
     drop(clock);
@@ -562,11 +607,25 @@ pub(crate) fn step(
                 }
             }
             Some(Request::Done(result)) => return end(slf, mode, result),
-            None if with(slf, |s| {
-                s.running_since
-                    .is_some_and(|t| t.elapsed() < super::spin::MAX_STEP_THROUGH_SPINS)
-            }) && drive.spin_for_request() => {}
             None => {
+                // The turn has nothing for the consumer yet. Within the
+                // step's budget the consumer polls it right here, or spins
+                // for the request of a worker that is polling it.
+                let within_budget = with(slf, |s| {
+                    s.running_since
+                        .is_some_and(|t| t.elapsed() < super::spin::MAX_STEP_THROUGH_SPINS)
+                });
+                if within_budget {
+                    let moved = match drive.poll_inline() {
+                        Inline::Woken => true,
+                        Inline::Waits => false,
+                        Inline::Remote => drive.spin_for_request(),
+                    };
+                    drive.step_clock.lap(Span::RequestWait);
+                    if moved || drive.has_request() || drive.queue.has_jobs() {
+                        continue;
+                    }
+                }
                 let event_loop = with(slf, |s| s.event_loop.as_ref().map(|l| l.clone_ref(py)));
                 let Some(event_loop) = event_loop else {
                     return Outcome::Raise(PyRuntimeError::new_err("the drive has no event loop"));
@@ -580,9 +639,42 @@ pub(crate) fn step(
                 }
                 let fut = fut.unbind();
                 let fresh = fut.clone_ref(py);
+                if !within_budget && drive.consumer_polls() && drive.woken() {
+                    // The step spent its budget and the turn can go on: the
+                    // loop's other tasks get their turn, and the consumer
+                    // comes back in the loop's next iteration to poll again.
+                    // No thread is woken for that.
+                    let previous = drive.slot.with(|s| s.waiting.replace(fresh));
+                    drop(previous);
+                    let soon = drive
+                        .waker_callback(py)
+                        .and_then(|wake| event_loop.bind(py).call_method1("call_soon", (wake,)));
+                    if let Err(err) = soon {
+                        return Outcome::Raise(err);
+                    }
+                    in_step.comes_back = true;
+                    drive.step_clock.lap(Span::RequestWait);
+                    return Outcome::Yield(fut);
+                }
                 // Released after the lock (see `set_inline`).
                 let previous = drive.slot.with(|s| s.waiting.replace(fresh));
                 drop(previous);
+                // From here a request wakes the loop, and the runtime polls
+                // the turn. What came before the step was left: within the
+                // budget the step goes on with it, past the budget the loop
+                // is woken for it and gets its other tasks' turn first.
+                drive.leave_step();
+                if drive.has_request() || drive.queue.has_jobs() || drive.woken() {
+                    if within_budget {
+                        drive.enter_step();
+                        let withdrawn = drive.slot.with(|s| s.waiting.take());
+                        drop(withdrawn);
+                        continue;
+                    }
+                    if drive.has_request() {
+                        drive.wake_consumer();
+                    }
+                }
                 drive.step_clock.lap(Span::RequestWait);
                 return Outcome::Yield(fut);
             }

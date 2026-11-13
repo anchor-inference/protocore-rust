@@ -63,6 +63,7 @@ pub(crate) mod sync_cell;
 pub(crate) mod testing;
 pub(crate) mod turn_next;
 pub(crate) mod turn_stream;
+pub(crate) mod turn_task;
 
 /// The package module the bridge publishes into.
 const NAMESPACE: &str = "protocore.native";
@@ -104,6 +105,23 @@ fn runtime_info(py: Python<'_>) -> PyResult<Bound<'_, PyDict>> {
     )?;
     info.set_item("spin_hits", spin::STATS.hits.load(Ordering::Relaxed))?;
     info.set_item("spin_misses", spin::STATS.misses.load(Ordering::Relaxed))?;
+    info.set_item("inline_max_history", turn_task::inline_max_history())?;
+    info.set_item(
+        "inline_turns",
+        turn_task::INLINE_TURNS.load(Ordering::Relaxed),
+    )?;
+    info.set_item(
+        "remote_turns",
+        turn_task::REMOTE_TURNS.load(Ordering::Relaxed),
+    )?;
+    info.set_item(
+        "inline_polls",
+        turn_task::INLINE_POLLS.load(Ordering::Relaxed),
+    )?;
+    info.set_item(
+        "runner_polls",
+        turn_task::RUNNER_POLLS.load(Ordering::Relaxed),
+    )?;
 
     Ok(info)
 }
@@ -130,6 +148,7 @@ pub(crate) fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
         ns.add_function(wrap_pyfunction!(handoff::_arm_wake_relay, &ns)?)?;
         ns.add_function(wrap_pyfunction!(handoff::_armed_job_ran_in, &ns)?)?;
         ns.add_function(wrap_pyfunction!(testing::_settle_before_pop, &ns)?)?;
+        ns.add_function(wrap_pyfunction!(testing::_inline_max_history, &ns)?)?;
         ns.add_function(wrap_pyfunction!(testing::_enter_from_a_worker, &ns)?)?;
         ns.add_function(wrap_pyfunction!(host_error::testing::_read_llm_error, &ns)?)?;
         ns.add_function(wrap_pyfunction!(

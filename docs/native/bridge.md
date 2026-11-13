@@ -7,21 +7,40 @@ Written by this area only (`export/owners.d/bridge.toml`); the shared index is
 
 ## What the bridge does
 
-A native turn runs on a tokio worker and never runs Python. Everything the
+A native turn never runs Python on a thread of the runtime. Everything the
 reference does inline in the body of a turn — yield an event, await a tool, a
 hook, a policy, a store, call a sync method of a port — the turn asks of the
-task that consumes it, and that task runs it itself, on the loop's thread:
+task that consumes it, and that task runs it itself, on the loop's thread.
+
+The turn is one future, and who polls it depends on where the consumer is
+(`rt/turn_task.rs`, "Who polls a turn" below). While the consumer's task is
+inside `await turn.next()` it polls the turn itself, on the loop's thread:
+
+```text
+loop thread (consumer task), one step of await turn.next()
+  answer the previous event            <- the turn's emit returns
+  loop:
+    run the loop queue's jobs (Log, Run)
+    pop Request:  Event  -> StopIteration(event)
+                  Inline -> make the call, step its coroutine, yield its futures
+                  Spawn  -> loop.create_task(...)
+                  Done   -> StopAsyncIteration / raise
+    none: poll the turn's future right here (drive.emit / inline push a
+          Request; a sync method of a port is a plain call)
+```
+
+The rest of the time - and for the whole of a turn on a long history - a
+task of the runtime polls it, and the two sides talk across threads:
 
 ```text
 worker (turn)                         loop thread (consumer task)
   drive.emit / inline / spawn_host      await turn.next()        <- TurnNext
-     push Request -> drive queue             step(): pop Request
-     push Wake    -> loop queue              Event  -> StopIteration(event)
-     write(2) one byte (no GIL)              Inline -> make the call, step its
-  wait (oneshot + watchdog)                            coroutine, yield its futures
-                                             Spawn  -> loop.create_task(...)
-  _pump (add_reader): drain, disarm,         Done   -> StopAsyncIteration / raise
-  run jobs: Log, Wake, Run
+     push Request -> drive queue             step(): pop Request (as above)
+     push Wake    -> loop queue
+     write(2) one byte (no GIL)
+  wait (oneshot + watchdog)
+                                        _pump (add_reader): drain, disarm,
+                                        run jobs: Log, Wake, Run
 ```
 
 So `asyncio.current_task()` in a tool or hook is the consumer's task,
@@ -41,7 +60,9 @@ Files (`crates/protocore-py/src/`):
 |---|---|
 | `rt/runtime.rs` | the one multi-thread runtime, built at the first turn; `PROTOCORE_TOKIO_WORKERS` (default `min(4, CPUs)`) — a property of the process, not a runtime constant; pid check + `os.register_at_fork(after_in_child=_reset_runtime)`, the parent's runtime is forgotten, never dropped |
 | `rt/loop_queue.rs` | one queue per asyncio loop (`WeakKeyDictionary`): lock-free jobs, an `eventfd(2)` on Linux (a socket pair elsewhere, or where none can be made) watched by `loop.add_reader`, one `write(2)` per batch; `call_soon_threadsafe` fallback when `add_reader` is missing (forced by `PROTOCORE_RT_WAKEUP=threadsafe` with the feature `rt-wakeup-fallback`); `weakref.finalize` marks a queue gone |
-| `rt/drive.rs` | `DriveShared` — the binding's `ports::DriveScope` (`emit` lockstep, `cancel`, `host()` = the drive itself, for the compat adapters to downcast); requests (`Event`, `Inline`, `Spawn`, `Done`); `inline`, `spawn_host` (both `HostCall`), `inline_blocking` (a sync port method: the worker blocks in `block_in_place`); `TurnBody` and `launch` (under `TurnScope::run`, `catch_unwind`, the log scope) |
+| `rt/drive.rs` | `DriveShared` — the binding's `ports::DriveScope` (`emit` lockstep, `cancel`, `host()` = the drive itself, for the compat adapters to downcast); requests (`Event`, `Inline`, `Spawn`, `Done`); `inline`, `spawn_host` (both `HostCall`), `inline_blocking` (a sync port method, always run on the loop's thread in the consumer's task: a plain call when the consumer polls the turn, a request the worker waits for in `block_in_place` when a worker does); `TurnBody` (`history_len` decides who polls) and `launch` (under `TurnScope::run`, `catch_unwind`, the log scope) |
+| `rt/turn_task.rs` | `TurnTask`: the turn's future, polled by the consumer in its step (`poll_inline`) and by the runner on the runtime the rest of the time; one waker for both; `PROTOCORE_RT_INLINE_MAX_HISTORY` |
+| `rt/profile.rs` | feature `rt-profile`: stopwatches on both sides of a drive, `protocore._rs.native._profile()` |
 | `rt/host_call.rs` | `HostCall<T>`: a `Future` + `exec::cancel::Interruptible` with output `Result<T, PortError>`; `interrupt` = `CancelledError` into the inline coroutine (on the future it waits on) or `task.cancel()` on a host task; watchdog |
 | `rt/turn_stream.rs`, `rt/turn_next.rs` | the consumer's side: `TurnStream.next()` / `.close()`, the trampoline step, `TurnNext` with `send`/`throw`/`close` |
 | `rt/host_awaitable.rs` | a native coroutine (`await x` = its value) over the same trampoline |
@@ -67,22 +88,91 @@ Features of `protocore-py`, none of them in a release wheel: `rt-testing`
 (the scripted turn), `count-gil` (the GIL counter: `worker_gil_entries`,
 `py_enter_on_workers` appear only with it), `rt-wakeup-fallback`
 (`PROTOCORE_RT_WAKEUP=threadsafe`); `gate` turns on all three, and the gate
-builds its wheel with it. A loop without `add_reader` falls back to
+builds its wheel with it. `rt-profile` (not in `gate`) times the spans of a
+drive: the turn's own work between two requests, its waits for the
+consumer, the consumer's steps, the host's code; `_profile()` returns
+`{"spans": {name: (count, total_ns, longest_ns)}, "long_work": [(request,
+ns)]}` and `_profile_reset()` clears it. A loop without `add_reader` falls back to
 `call_soon_threadsafe` in every build: without it such a loop could not
 drive a turn at all. A wheel without `rt-testing` skips the bridge's tests
 (`conftest.py`).
 
-## The handshake: spin, then sleep
+## Who polls a turn
+
+In the reference the body of `QueryEngine.run` runs in the task that
+iterates it. The native turn is a future, and the task that consumes it
+polls that future itself for as long as it is inside a step of
+`turn.next()`: it holds the loop's thread and the GIL there anyway. An
+event is then the value of the very step that polled, a sync method of a
+port is a plain call, an async one the same trampoline as before, and no
+other thread takes part: a turn of 200 deltas makes no context switch.
+
+Whenever the consumer is not in a step, the turn belongs to its runner, one
+task of the runtime made the first time it is needed:
+
+* the consumer took an event and runs its own code;
+* it is suspended on a future of the host that a coroutine it steps waits
+  on (a tool that sleeps);
+* it sleeps on the turn (a native timer, a native stream, the host tasks of
+  a batch of tools);
+* it closed the stream, or dropped it.
+
+A wake that reaches the turn then (a timer, the end of a host task, an
+answer) is polled on a worker, which asks the consumer through the requests
+and wakes the loop - the protocol every turn used before the consumer could
+poll. That is why the branches of a `gather` go on while the consumer waits
+in a tool, a tool's timeout fires while the tool hangs, and a turn nobody
+consumes still runs its `finally` part. One waker serves both sides
+(`TurnTask`): a wake marks the turn notified and wakes the runner when the
+runner owns it; the consumer in a step sees the mark before it leaves. Only
+one side polls at a time, and a wake during a poll makes the owner poll
+again.
+
+What does not change: the lockstep (the turn stops at its `emit` until the
+consumer asks for the next event, nothing is made ahead), `asyncio
+.current_task()` and the context of everything the host runs, cancellation
+(`throw` into the stepped coroutine, or the drive's `CancelSignal`),
+`stop()`, close and drop, and that no thread of the runtime takes the GIL.
+
+**The step's budget.** A step of the consumer's task goes on polling for
+at most 500 us (`MAX_STEP_THROUGH_SPINS`, counted from the task's last
+resumption, the consumer's own code between two events included). Past it
+the step yields a future the loop resolves in its next iteration
+(`loop.call_soon`), so the loop's other tasks run, and the consumer comes
+back and polls on; the turn stays its own and no thread is woken.
+
+**Long histories stay on the runtime.** A poll cannot be interrupted, so
+the consumer holds the loop for the budget plus the longest stretch of
+native work between two requests of the turn. Such a stretch grows with
+the history the turn reads. A turn whose history, after admission, holds
+`PROTOCORE_RT_INLINE_MAX_HISTORY` messages or more (default 4096; `0`:
+every turn) is therefore never polled by the consumer: its runner polls it
+from the first poll to the last, as before, with the spin below. The limit
+is a property of the process, read once, like the spin and the number of
+workers; `runtime_info()` reports `inline_max_history`, `inline_turns`
+(turns the consumer polled), `remote_turns` (turns of the runtime alone),
+`inline_polls` and `runner_polls`. A body without a history (a hook
+dispatch, a compaction tier, the scripted turn) is always the consumer's.
+
+What the turn queues for the loop while the consumer polls it (its log
+records, its `on_loop` jobs) wakes no loop: the step runs the queue before
+it takes a request, before a sync call the turn makes right there, and
+before it leaves.
+
+## The handshake of a turn the runtime polls: spin, then sleep
 
 An event is a lockstep handshake: the turn pushes it and waits for the
 consumer's answer, the consumer takes it, runs its `async for` body, asks
 for the next one and waits for the turn's next request. Both waits used to
 end in a sleep and a wake-up (the worker parked until the relay woke it;
 the loop slept in `epoll` until the turn's `write(2)`), about 25-50 us per
-event on a loaded machine. Each side now first spins on what it waits for
-(`rt/spin.rs`): the worker on the answer, the consumer's step on the next
-request. A request pushed while the consumer spins wakes no loop
-(`consumer_spinning`, a `SeqCst` flag/fence pair with the push).
+event on a loaded machine. For a turn the runtime alone polls, each side
+first spins on what it waits for (`rt/spin.rs`): the worker on the answer,
+the consumer's step on the next request. A request pushed while the
+consumer is in its step wakes no loop (`attending`, a `SeqCst` flag/fence
+pair with the push). A turn the consumer polls does not spin on a worker:
+the consumer, back in its step, takes the turn over, which it could not
+while a worker held it in a spin.
 
 * budget `PROTOCORE_RT_SPIN_US` (microseconds, default 50, `0` = off), a
   property of the process like the number of workers, read at the first
@@ -151,6 +241,12 @@ than 2 ms during a turn of 10 000 events (the hold leaves out the time the
 kernel kept the loop's thread off the CPU, from `/proc/thread-self/schedstat`,
 so another process's load does not count; best of three turns).
 
+Every test of `test_rt_*.py` and `test_bridge_*.py` runs twice, once with
+the consumer polling its turns and once with every turn on the runtime
+(`conftest.py`: the fixture `turn_path`, `_inline_max_history`); a test of
+one path only says so with `@pytest.mark.turn_paths(...)`, which a test of
+another area uses to ask for both.
+
 `crates/protocore-py/tests/test_bridge_*.py`: the callable adapter and the
 generators both ways (`test_bridge_callable.py`), records and jobs before
 the next request with a step made to wait for the turn every time
@@ -206,7 +302,10 @@ and a start the host stamped long ago against the deadline
   next one (the branches one after another, which the batch width and the
   shared deadline of the summariser rule out).
 - The loop's thread never wakes a task of the runtime itself (`rt/handoff.rs`):
-  an answer, an acknowledged event or the start of a turn is stored lock-free
+  a wake of the turn's own waker is lock-free and made where the answer is
+  sent, and when it has to reach the runner, as any wake of another task of
+  the runtime, it goes through the relay. An answer, an acknowledged event
+  or the start of a runner is stored lock-free
   and the wake goes to one relay thread of the process (`protocore-wake`,
   started at import and again in a child of `fork()`), which schedules the
   task. A child of `fork()` takes the relay over afresh: the parent's queued
