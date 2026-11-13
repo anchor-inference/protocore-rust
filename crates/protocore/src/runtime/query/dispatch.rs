@@ -460,8 +460,6 @@ fn serial_truthy(value: &Value) -> bool {
 
 /// `_is_parallel_safe_tool(engine, tool_call, hook_match_predicate)`
 /// (`query.py:6455`).
-/// `_is_parallel_safe_tool(engine, tool_call, hook_match_predicate)`
-/// (`query.py:6446`).
 pub fn is_parallel_safe_tool(
     cx: &CallCx,
     tool_call: &ToolCall,
