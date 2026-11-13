@@ -28,9 +28,7 @@ use crate::contracts::tool_registry::{
     TOOL_GROUP_RULES_GIVEN_METADATA_KEY, TOOL_GROUP_RULES_MARK_METADATA_KEY,
     TOOLS_LOADED_THIS_STEP_METADATA_KEY,
 };
-use crate::contracts::tool_roles::{
-    ToolArgumentSlot, ToolRole, WORKSPACE_INSPECTION_ROLES, WORKSPACE_MUTATION_ROLES,
-};
+use crate::contracts::tool_roles::{ToolArgumentSlot, ToolRole};
 use crate::contracts::tools::{MetaMap, MetaValue, ToolContext};
 use crate::contracts::types::{
     ContentBlock, ContractModel, HookEvent, Message, MessageRole,
@@ -58,7 +56,7 @@ use crate::runtime::tool_permission::ToolPermissionGate;
 use crate::runtime::tool_preconditions::record_satisfaction;
 use crate::safety::shell::DefaultShellSafetyPolicy;
 
-use super::{AREA, LOGGER, delegation};
+use super::{LOGGER, delegation};
 
 /// `TOOL_CALL_ID_METADATA_KEY` of the run-metadata merge.
 const TOOL_CALL_ID_METADATA_KEY: &str = "tool_call_id";
@@ -1443,28 +1441,21 @@ async fn dispatch_tool_in_step(
         return Ok(());
     }
 
-    // `_activate_rules_from_tool`: the engine discovers no rule files natively.
-    if rc.rules_discovery_enabled
-        && config.tool_roles.has_any_role(
-            Some(&tool_call.name),
-            &[
-                WORKSPACE_INSPECTION_ROLES.as_slice(),
-                WORKSPACE_MUTATION_ROLES.as_slice(),
-            ]
-            .concat(),
+    // `_activate_rules_from_tool(engine, tool_call)` and the rule paths it
+    // newly activated (`query.py:12449-12457`).
+    let newly = crate::runtime::query::skills::activate_rules_from_tool(engine, cx, tool_call)?;
+    if !newly.is_empty() {
+        let mut payload = Map::new();
+        payload.insert(
+            "paths".into(),
+            Value::Array(newly.into_iter().map(Value::String).collect()),
+        );
+        sink.emit(
+            engine,
+            cx,
+            turn_event(engine, EventType::RulesActivated, payload),
         )
-        && (crate::runtime::pending_reads::map_string_argument(
-            &tool_call.arguments,
-            ToolArgumentSlot::Path,
-            &config.tool_roles,
-        )
-        .is_some()
-            || tool_call.arguments.get("pattern").is_some_and(truthy))
-    {
-        return Err(TurnError::unbuilt(
-            AREA,
-            "_activate_rules_from_tool with rules discovery enabled",
-        ));
+        .await?;
     }
 
     let byte_result_content = outcome.content.clone();
