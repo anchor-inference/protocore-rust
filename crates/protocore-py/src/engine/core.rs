@@ -603,6 +603,7 @@ impl QueryEngineCore {
             None => py.get_type::<PyContextManager>(),
         };
         PyContextManager::refuse_replaced_on_class(&cls)?;
+        crate::bind::context_manager::replaced::refuse_replaced_tiers(py)?;
         self.refuse_replaced_adapter_methods(py)
     }
 
