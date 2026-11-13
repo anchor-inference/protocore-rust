@@ -184,6 +184,21 @@ impl EngineHost for BindingHost {
         )
     }
 
+    fn persist_history(&self, cx: &CallCx) -> Option<Result<(), PortError>> {
+        let Some(drive) = drive_of(cx) else {
+            return Some(Err(no_drive("persist_history")));
+        };
+        let weak = self.engine.clone();
+        Some(drive.inline_blocking(
+            move |py| {
+                let engine = engine_object(py, &weak)?;
+                crate::bind::window::persist::persist_history(py, engine.as_any())?;
+                Ok(py.None())
+            },
+            |_py, _value| Ok(()),
+        ))
+    }
+
     fn persist_snapshot<'a>(&'a self, cx: &CallCx) -> Option<PortFuture<'a, ()>> {
         if !self.cell.host_has(PERSIST_SNAPSHOT) {
             return None;
