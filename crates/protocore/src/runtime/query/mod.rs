@@ -114,7 +114,7 @@ pub fn project_public_turn_event(
         ));
     }
     let event = if event.kind == EventType::MessageStop {
-        stamp_run_outcome(engine, cx, event)
+        stamp_run_outcome(engine, cx, event)?
     } else {
         event
     };
@@ -129,11 +129,11 @@ pub fn stamp_run_outcome(
     engine: &QueryEngine,
     cx: Option<&CallCx>,
     mut event: TurnEvent,
-) -> TurnEvent {
+) -> Result<TurnEvent, crate::ports::PortError> {
     use crate::contracts::outcome::{RunCause, RunOutcome};
     let stop_reason = event.payload.get("stop_reason").cloned();
     if stop_reason.as_ref().and_then(Value::as_str) == Some(StopReason::ToolUse.as_str()) {
-        return event;
+        return Ok(event);
     }
     let state = engine.state();
     let reason = stop_reason.as_ref().and_then(Value::as_str);
@@ -165,7 +165,7 @@ pub fn stamp_run_outcome(
         };
     // `recoverable_after(outcome, cause, self.recovery_budget, rc)`: the
     // budget is minted here if nothing minted it yet.
-    let budget = engine.ensure_recovery_budget(cx);
+    let budget = engine.ensure_recovery_budget(cx)?;
     let recoverable = crate::contracts::recovery::recoverable_after(
         outcome,
         cause.as_ref(),
@@ -198,7 +198,7 @@ pub fn stamp_run_outcome(
         "recoverable_after".into(),
         recoverable.map_or(Value::Null, Value::from),
     );
-    event
+    Ok(event)
 }
 
 /// The native `_persist_snapshot` (`query_engine.py:4274-4318`), or the
@@ -1277,7 +1277,7 @@ pub async fn stream_one_assistant_message(
                 || !pending_tool_calls.is_empty()
             {
                 // Something to act on ends the recovery stretch.
-                engine.settle_recovery_budget(Some(cx));
+                engine.settle_recovery_budget(Some(cx))?;
             }
             break result;
         };
@@ -2039,7 +2039,7 @@ pub mod policies {
             // `_empty_completion_redrives_spent` (`query.py:835`).
             redrives_spent: Arc::new(move |cx, _| {
                 let spent = e3.with_state_host(|s| s.per_turn.empty_completion_redrive_count);
-                if !e3.recovery_budget_permits(Some(cx)) {
+                if !e3.recovery_budget_permits(Some(cx))? {
                     return Ok(spent.max(e3.rc().empty_completion_guard_max_redrives));
                 }
                 Ok(spent)
@@ -2050,7 +2050,7 @@ pub mod policies {
                 e4.draw_recovery_budget(
                     Some(cx),
                     crate::contracts::recovery::RecoveryKind::EmptyResponse,
-                );
+                )?;
                 Ok(())
             }),
             append_redrive_nudge: {

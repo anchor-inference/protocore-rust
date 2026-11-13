@@ -184,3 +184,47 @@ async def test_a_context_overflow_on_the_hosts_budget_takes_no_gil_on_a_worker()
     spent = await _turn(engine)
     assert engine.run_state.recovery_budget.__dict__["drawn"] == ["context_overflow"]
     assert spent["py_enter_on_workers"] == 0
+
+
+class _SettleRaises(RecoveryBudget):
+    def settle(self) -> None:
+        raise RuntimeError("settle refused")
+
+
+class _DrawRaises(RecoveryBudget):
+    def draw(self, kind: Any, now: float | None = None) -> bool:
+        raise RuntimeError("draw refused")
+
+
+async def _raised_from_turn(engine: Any) -> tuple[BaseException, list[Any]]:
+    events: list[Any] = []
+    with pytest.raises(RuntimeError) as raised:
+        async for event in engine.run(_hello()):
+            events.append(event)
+    return raised.value, events
+
+
+@pytest.mark.parametrize(
+    ("budget", "llm", "message"),
+    [
+        # The answered round settles the budget.
+        (_SettleRaises, None, "settle refused"),
+        # The empty round draws on it.
+        (_DrawRaises, "empty", "draw refused"),
+    ],
+)
+async def test_what_the_hosts_budget_raises_leaves_the_turn(budget: Any, llm: Any, message: str) -> None:
+    from protocore.runtime.events.types import EventType
+    from protocore.runtime.loop_state import LoopState
+
+    if llm == "empty":
+        llm = _empty_rounds()
+        llm.queue_response(text="hi there")
+    engine = _engine(llm)
+    engine.run_state.recovery_budget = budget(max_attempts=5)
+    error, events = await _raised_from_turn(engine)
+    # As the reference lets the method's exception out of the turn: no
+    # terminal stop, no outcome, the run left where the exception found it.
+    assert str(error) == message
+    assert not any(event.type is EventType.MESSAGE_STOP for event in events)
+    assert engine.state is LoopState.RUNNING

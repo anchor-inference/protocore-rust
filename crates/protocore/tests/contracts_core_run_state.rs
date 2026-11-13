@@ -97,7 +97,7 @@ fn state_with_allowances() -> RunScopedState {
 
 #[test]
 fn a_snapshot_with_a_tree_budget_does_not_ask_it_under_the_state_lock() {
-    let snapshot = state_with_allowances().to_snapshot();
+    let snapshot = state_with_allowances().to_snapshot().unwrap();
     assert_eq!(
         snapshot.get("subagent_tree_budget"),
         Some(&json!({"capacity": 4, "in_use": 3}))
@@ -116,7 +116,7 @@ fn a_snapshot_with_a_tree_budget_does_not_ask_it_under_the_state_lock() {
 
 #[test]
 fn an_empty_state_snapshots_as_nulls() {
-    let snapshot = RunScopedState::default().to_snapshot();
+    let snapshot = RunScopedState::default().to_snapshot().unwrap();
     assert_eq!(snapshot.get("run_work_ledger"), Some(&Value::Null));
     assert_eq!(snapshot.get("subagent_tree_budget"), Some(&Value::Null));
     assert_eq!(snapshot.get("recovery_budget"), Some(&Value::Null));
@@ -124,10 +124,10 @@ fn an_empty_state_snapshots_as_nulls() {
 
 #[test]
 fn a_snapshot_round_trips_through_apply_without_the_lock_order_panic() {
-    let snapshot = Value::Object(state_with_allowances().to_snapshot());
+    let snapshot = Value::Object(state_with_allowances().to_snapshot().unwrap());
     let restored = RunScopedState::default();
-    restored.apply_snapshot(&snapshot, &Allowances);
-    let again = restored.to_snapshot();
+    restored.apply_snapshot(&snapshot, &Allowances).unwrap();
+    let again = restored.to_snapshot().unwrap();
     assert_eq!(
         again.get("subagent_tree_budget"),
         Some(&json!({"capacity": 4, "in_use": 0}))
@@ -142,10 +142,12 @@ fn a_snapshot_round_trips_through_apply_without_the_lock_order_panic() {
 fn a_live_tree_budget_is_kept_on_apply() {
     let state = state_with_allowances();
     let before = state.with(|data| data.subagent_tree_budget.clone());
-    state.apply_snapshot(
-        &json!({"subagent_tree_budget": {"capacity": 9}}),
-        &Allowances,
-    );
+    state
+        .apply_snapshot(
+            &json!({"subagent_tree_budget": {"capacity": 9}}),
+            &Allowances,
+        )
+        .unwrap();
     let after = state.with(|data: &mut RunScopedData| data.subagent_tree_budget.clone());
     assert!(Arc::ptr_eq(&before.unwrap(), &after.unwrap()));
 }
@@ -153,9 +155,9 @@ fn a_live_tree_budget_is_kept_on_apply() {
 #[test]
 fn a_payload_that_is_not_an_object_changes_nothing() {
     let state = state_with_allowances();
-    state.apply_snapshot(&json!([1, 2]), &Allowances);
+    state.apply_snapshot(&json!([1, 2]), &Allowances).unwrap();
     assert_eq!(
-        state.to_snapshot().get("subagent_tree_budget"),
+        state.to_snapshot().unwrap().get("subagent_tree_budget"),
         Some(&json!({"capacity": 4, "in_use": 3}))
     );
 }
@@ -180,7 +182,7 @@ mod charging {
     #[test]
     fn a_minted_ledger_carries_the_caps_of_the_constants() {
         let (state, _ledger) = minted(Some(5), Some(900));
-        let snapshot = state.to_snapshot();
+        let snapshot = state.to_snapshot().unwrap();
         let ledger = snapshot.get("run_work_ledger").unwrap();
         assert_eq!(ledger["max_child_runs"], json!(5));
         assert_eq!(ledger["max_tokens"], json!(900));
@@ -190,7 +192,7 @@ mod charging {
     #[test]
     fn a_missing_cap_reads_as_unlimited() {
         let (state, _ledger) = minted(None, None);
-        let snapshot = state.to_snapshot();
+        let snapshot = state.to_snapshot().unwrap();
         let ledger = snapshot.get("run_work_ledger").unwrap();
         assert_eq!(ledger["max_child_runs"], json!(0));
         assert_eq!(ledger["max_tokens"], json!(0));
@@ -202,7 +204,7 @@ mod charging {
         ledger.charge_tokens(10, 5);
         ledger.charge_tokens(-7, 3);
         ledger.charge_tokens(2, -9);
-        let snapshot = state.to_snapshot();
+        let snapshot = state.to_snapshot().unwrap();
         assert_eq!(snapshot["run_work_ledger"]["tokens_charged"], json!(20));
     }
 
@@ -214,11 +216,11 @@ mod charging {
             state.with(|data| data.ensure_run_work_ledger(&RcAllowances::new(Some(9), Some(9))));
         again.charge_tokens(1, 1);
         assert_eq!(
-            state.to_snapshot()["run_work_ledger"]["tokens_charged"],
+            state.to_snapshot().unwrap()["run_work_ledger"]["tokens_charged"],
             json!(10)
         );
         assert_eq!(
-            state.to_snapshot()["run_work_ledger"]["max_tokens"],
+            state.to_snapshot().unwrap()["run_work_ledger"]["max_tokens"],
             json!(0)
         );
     }
@@ -240,7 +242,7 @@ mod charging {
             worker.join().unwrap();
         }
         assert_eq!(
-            state.to_snapshot()["run_work_ledger"]["tokens_charged"],
+            state.to_snapshot().unwrap()["run_work_ledger"]["tokens_charged"],
             json!(6000)
         );
     }
@@ -260,7 +262,7 @@ mod charging {
             })
         };
         for _ in 0..200 {
-            let snapshot = state.to_snapshot();
+            let snapshot = state.to_snapshot().unwrap();
             assert_eq!(
                 snapshot["subagent_tree_budget"],
                 json!({"capacity": 3, "in_use": 0})
@@ -268,7 +270,7 @@ mod charging {
         }
         charger.join().unwrap();
         assert_eq!(
-            state.to_snapshot()["run_work_ledger"]["tokens_charged"],
+            state.to_snapshot().unwrap()["run_work_ledger"]["tokens_charged"],
             json!(4000)
         );
     }
@@ -277,13 +279,15 @@ mod charging {
     fn a_restored_ledger_keeps_charging_from_what_the_snapshot_stated() {
         let (state, ledger) = minted(Some(2), Some(50));
         ledger.charge_tokens(5, 5);
-        let snapshot = serde_json::Value::Object(state.to_snapshot());
+        let snapshot = serde_json::Value::Object(state.to_snapshot().unwrap());
         let restored = RunScopedState::default();
-        restored.apply_snapshot(&snapshot, &RcAllowances::default());
+        restored
+            .apply_snapshot(&snapshot, &RcAllowances::default())
+            .unwrap();
         let handle = restored.with(|data| data.run_work_ledger.clone()).unwrap();
         handle.charge_tokens(1, 0);
         assert_eq!(
-            restored.to_snapshot()["run_work_ledger"]["tokens_charged"],
+            restored.to_snapshot().unwrap()["run_work_ledger"]["tokens_charged"],
             json!(11)
         );
     }

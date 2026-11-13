@@ -24,7 +24,7 @@ use crate::contracts::recovery::{RecoveryBounds, RecoveryBudget, count_of, mint_
 use crate::contracts::tools::MetaMap;
 use crate::exec::lock::{Level, LevelLock};
 use crate::ports::drive::CallCx;
-use crate::ports::{CancelEventPort, HostValue};
+use crate::ports::{CancelEventPort, HostValue, PortError};
 
 /// How many times in a row the same tool failed the same way.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -133,14 +133,22 @@ pub trait RunAllowances {
 ///
 /// [`NativeRecoveryBudget`] holds the value for a Rust host. A host whose
 /// run state is an object of its own implements it over that object, with
-/// no copy: each call reads and writes the host's budget.
+/// no copy: each call reads and writes the host's budget. What the host's
+/// object raises is the call's error, and the turn lets it out as the
+/// reference lets the method's exception out; the native budget never
+/// fails.
 pub trait RecoveryBudgetState: Send + Sync + fmt::Debug {
     /// The budget's values now; `None` while nothing minted one.
-    fn values(&self, cx: Option<&CallCx>) -> Option<RecoveryBudget>;
+    fn values(&self, cx: Option<&CallCx>) -> Result<Option<RecoveryBudget>, PortError>;
     /// `ensure_recovery_budget(rc)`: mint one if there is none.
-    fn ensure(&self, cx: Option<&CallCx>, bounds: &RecoveryBounds);
+    fn ensure(&self, cx: Option<&CallCx>, bounds: &RecoveryBounds) -> Result<(), PortError>;
     /// `budget.permits()`, minting first.
-    fn permits(&self, cx: Option<&CallCx>, bounds: &RecoveryBounds, now: Option<f64>) -> bool;
+    fn permits(
+        &self,
+        cx: Option<&CallCx>,
+        bounds: &RecoveryBounds,
+        now: Option<f64>,
+    ) -> Result<bool, PortError>;
     /// `budget.draw(kind)`, minting first.
     fn draw(
         &self,
@@ -148,13 +156,13 @@ pub trait RecoveryBudgetState: Send + Sync + fmt::Debug {
         bounds: &RecoveryBounds,
         kind: &str,
         now: Option<f64>,
-    ) -> bool;
+    ) -> Result<bool, PortError>;
     /// `budget.settle()`, minting first.
-    fn settle(&self, cx: Option<&CallCx>, bounds: &RecoveryBounds);
+    fn settle(&self, cx: Option<&CallCx>, bounds: &RecoveryBounds) -> Result<(), PortError>;
     /// A snapshot's budget restored (`RecoveryBudget.from_dict(...)`).
-    fn restore(&self, cx: Option<&CallCx>, budget: RecoveryBudget);
+    fn restore(&self, cx: Option<&CallCx>, budget: RecoveryBudget) -> Result<(), PortError>;
     /// `run_state.recovery_budget = None` (a re-arm without a budget).
-    fn clear(&self, cx: Option<&CallCx>);
+    fn clear(&self, cx: Option<&CallCx>) -> Result<(), PortError>;
     /// Whether the budget lives on a host's object (every call reaches the
     /// host) rather than in the crate.
     fn held_by_host(&self) -> bool {
@@ -168,7 +176,7 @@ pub struct NativeRecoveryBudget(LevelLock<Option<RecoveryBudget>>);
 impl fmt::Debug for NativeRecoveryBudget {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_tuple("NativeRecoveryBudget")
-            .field(&self.values(None))
+            .field(&self.0.with(|held| held.clone()))
             .finish()
     }
 }
@@ -185,14 +193,20 @@ impl NativeRecoveryBudget {
 }
 
 impl RecoveryBudgetState for NativeRecoveryBudget {
-    fn values(&self, _: Option<&CallCx>) -> Option<RecoveryBudget> {
-        self.0.with(|held| held.clone())
+    fn values(&self, _: Option<&CallCx>) -> Result<Option<RecoveryBudget>, PortError> {
+        Ok(self.0.with(|held| held.clone()))
     }
-    fn ensure(&self, _: Option<&CallCx>, bounds: &RecoveryBounds) {
+    fn ensure(&self, _: Option<&CallCx>, bounds: &RecoveryBounds) -> Result<(), PortError> {
         self.minted(bounds, |_| ());
+        Ok(())
     }
-    fn permits(&self, _: Option<&CallCx>, bounds: &RecoveryBounds, now: Option<f64>) -> bool {
-        self.minted(bounds, |budget| budget.permits(now, 0.0))
+    fn permits(
+        &self,
+        _: Option<&CallCx>,
+        bounds: &RecoveryBounds,
+        now: Option<f64>,
+    ) -> Result<bool, PortError> {
+        Ok(self.minted(bounds, |budget| budget.permits(now, 0.0)))
     }
     fn draw(
         &self,
@@ -200,17 +214,20 @@ impl RecoveryBudgetState for NativeRecoveryBudget {
         bounds: &RecoveryBounds,
         kind: &str,
         now: Option<f64>,
-    ) -> bool {
-        self.minted(bounds, |budget| budget.draw(kind, now))
+    ) -> Result<bool, PortError> {
+        Ok(self.minted(bounds, |budget| budget.draw(kind, now)))
     }
-    fn settle(&self, _: Option<&CallCx>, bounds: &RecoveryBounds) {
+    fn settle(&self, _: Option<&CallCx>, bounds: &RecoveryBounds) -> Result<(), PortError> {
         self.minted(bounds, RecoveryBudget::settle);
+        Ok(())
     }
-    fn restore(&self, _: Option<&CallCx>, budget: RecoveryBudget) {
+    fn restore(&self, _: Option<&CallCx>, budget: RecoveryBudget) -> Result<(), PortError> {
         self.0.with(|held| *held = Some(budget));
+        Ok(())
     }
-    fn clear(&self, _: Option<&CallCx>) {
+    fn clear(&self, _: Option<&CallCx>) -> Result<(), PortError> {
         self.0.with(|held| *held = None);
+        Ok(())
     }
 }
 
@@ -379,9 +396,17 @@ impl RunScopedData {
 
     /// Restore what [`RunScopedState::to_snapshot`] stated, leaving the rest
     /// alone; a tree budget already present is kept.
-    pub fn apply_snapshot(&mut self, payload: &Value, allowances: &dyn RunAllowances) {
+    ///
+    /// The recovery budget is restored where it lives; a host's budget is
+    /// reached through the host, so this is not called under the lock of a
+    /// [`RunScopedState`] holding this data.
+    pub fn apply_snapshot(
+        &mut self,
+        payload: &Value,
+        allowances: &dyn RunAllowances,
+    ) -> Result<(), PortError> {
         let Value::Object(payload) = payload else {
-            return;
+            return Ok(());
         };
         if let Some(Value::Object(ledger)) = payload.get("run_work_ledger") {
             self.run_work_ledger = Some(allowances.run_work_ledger_from_snapshot(ledger));
@@ -390,7 +415,7 @@ impl RunScopedData {
             .get("recovery_budget")
             .and_then(RecoveryBudget::from_dict)
         {
-            self.recovery_budget_slot().restore(None, restored);
+            self.recovery_budget_slot().restore(None, restored)?;
         }
         if let Some(Value::Object(budget)) = payload.get("subagent_tree_budget")
             && let Some(capacity) = count_of(budget.get("capacity"))
@@ -398,6 +423,7 @@ impl RunScopedData {
         {
             self.subagent_tree_budget = Some(allowances.subagent_tree_budget(capacity));
         }
+        Ok(())
     }
 }
 
@@ -437,8 +463,9 @@ impl RunScopedState {
     /// Only the handles are read under this state's lock. The shared ledger
     /// and the tree budget take a lock of their own at the same level, so
     /// they are read after this one is let go; asking them under it is a
-    /// lock-order panic.
-    pub fn to_snapshot(&self) -> Map<String, Value> {
+    /// lock-order panic. A host's recovery budget that fails to state its
+    /// values fails the snapshot.
+    pub fn to_snapshot(&self) -> Result<Map<String, Value>, PortError> {
         let (ledger, budget, recovery) = self.with(|data| {
             (
                 data.run_work_ledger.clone(),
@@ -446,9 +473,10 @@ impl RunScopedState {
                 data.recovery_budget.clone(),
             )
         });
-        let recovery = recovery
-            .and_then(|slot| slot.values(None))
-            .map(|budget| budget.to_dict());
+        let recovery = match recovery {
+            Some(slot) => slot.values(None)?.map(|budget| budget.to_dict()),
+            None => None,
+        };
         let mut out = Map::new();
         out.insert(
             "run_work_ledger".into(),
@@ -467,15 +495,20 @@ impl RunScopedState {
             "recovery_budget".into(),
             recovery.map_or(Value::Null, Value::Object),
         );
-        out
+        Ok(out)
     }
 
     /// Restore what [`RunScopedState::to_snapshot`] stated. The allowances
     /// are made before the lock is taken, so a constructor of theirs that
-    /// locks cannot run under it.
-    pub fn apply_snapshot(&self, payload: &Value, allowances: &dyn RunAllowances) {
+    /// locks cannot run under it. A host's recovery budget that refuses the
+    /// restore fails it.
+    pub fn apply_snapshot(
+        &self,
+        payload: &Value,
+        allowances: &dyn RunAllowances,
+    ) -> Result<(), PortError> {
         let Value::Object(map) = payload else {
-            return;
+            return Ok(());
         };
         let ledger = match map.get("run_work_ledger") {
             Some(Value::Object(ledger)) => Some(allowances.run_work_ledger_from_snapshot(ledger)),
@@ -499,8 +532,9 @@ impl RunScopedState {
             recovery.is_some().then(|| data.recovery_budget_slot())
         });
         if let (Some(slot), Some(recovery)) = (slot, recovery) {
-            slot.restore(None, recovery);
+            slot.restore(None, recovery)?;
         }
+        Ok(())
     }
 
     /// The same state (`is`), not an equal one.

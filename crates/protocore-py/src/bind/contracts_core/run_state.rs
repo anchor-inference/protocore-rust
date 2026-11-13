@@ -423,10 +423,13 @@ pub(crate) fn budget_object<'py>(
         return Ok(held);
     };
     let slot = handle.with(|data| data.recovery_budget.clone());
-    let Some(values) = slot
-        .filter(|slot| !slot.held_by_host())
-        .and_then(|slot| slot.values(None))
-    else {
+    let values = match slot.filter(|slot| !slot.held_by_host()) {
+        Some(slot) => slot
+            .values(None)
+            .map_err(|e| crate::rt::host_error::port_error_into_py(py, &e))?,
+        None => None,
+    };
+    let Some(values) = values else {
         return Ok(held);
     };
     let raw = pythonize::pythonize(py, &serde_json::Value::Object(values.to_dict()))
@@ -499,18 +502,22 @@ impl std::fmt::Debug for HostRecoveryBudget {
 
 const RECOVERY: &str = "protocore.contracts.recovery";
 
+/// What an operation on a host's recovery budget answers: the host's
+/// exception is the error.
+type BudgetResult<T> = Result<T, protocore::ports::PortError>;
+
 impl HostRecoveryBudget {
     /// Run `f` on the live state with the GIL: on the drive's own way to the
-    /// host when `cx` is a drive's (`inline_blocking`), here otherwise. A
-    /// failure is logged and read as `fallback` (the turn's recovery paths
-    /// take a refusal then).
+    /// host when `cx` is a drive's (`inline_blocking`), here otherwise. What
+    /// the host's object raises is the error, which the turn lets out as the
+    /// reference lets the method's exception out; a state the host already
+    /// dropped reads as `gone`.
     fn on_state<R: Send + 'static>(
         &self,
         cx: Option<&protocore::ports::drive::CallCx>,
-        what: &'static str,
-        fallback: R,
+        gone: R,
         f: impl for<'py> FnOnce(&Bound<'py, PyRunScopedState>) -> PyResult<R> + Send + 'static,
-    ) -> R {
+    ) -> Result<R, protocore::ports::PortError> {
         let weak = self.state.clone();
         let run = move |py: Python<'_>| -> PyResult<Option<R>> {
             let bound = weak.bind(py).cast::<PyWeakrefReference>()?.clone();
@@ -542,17 +549,7 @@ impl HostRecoveryBudget {
             .map_err(crate::rt::host_error::HostError::into_port)
             .and_then(|r| r),
         };
-        match outcome {
-            Ok(Some(value)) => value,
-            Ok(None) => fallback,
-            Err(error) => {
-                tracing::error!(
-                    target: "protocore.contracts.run_state",
-                    "the run state's recovery budget failed on {what}: {error}"
-                );
-                fallback
-            }
-        }
+        Ok(outcome?.unwrap_or(gone))
     }
 }
 
@@ -584,8 +581,8 @@ impl protocore::contracts::run_state::RecoveryBudgetState for HostRecoveryBudget
     fn values(
         &self,
         cx: Option<&protocore::ports::drive::CallCx>,
-    ) -> Option<protocore::contracts::recovery::RecoveryBudget> {
-        self.on_state(cx, "to_dict", None, |state| {
+    ) -> BudgetResult<Option<protocore::contracts::recovery::RecoveryBudget>> {
+        self.on_state(cx, None, |state| {
             let py = state.py();
             let held = field(&state.borrow().values, py, RECOVERY_BUDGET);
             if held.is_none() {
@@ -603,11 +600,9 @@ impl protocore::contracts::run_state::RecoveryBudgetState for HostRecoveryBudget
         &self,
         cx: Option<&protocore::ports::drive::CallCx>,
         bounds: &protocore::contracts::recovery::RecoveryBounds,
-    ) {
+    ) -> BudgetResult<()> {
         let bounds = *bounds;
-        self.on_state(cx, "ensure_recovery_budget", (), move |state| {
-            ensured(state, &bounds).map(|_| ())
-        });
+        self.on_state(cx, (), move |state| ensured(state, &bounds).map(|_| ()))
     }
 
     fn permits(
@@ -615,9 +610,9 @@ impl protocore::contracts::run_state::RecoveryBudgetState for HostRecoveryBudget
         cx: Option<&protocore::ports::drive::CallCx>,
         bounds: &protocore::contracts::recovery::RecoveryBounds,
         _: Option<f64>,
-    ) -> bool {
+    ) -> BudgetResult<bool> {
         let bounds = *bounds;
-        self.on_state(cx, "permits", false, move |state| {
+        self.on_state(cx, false, move |state| {
             ensured(state, &bounds)?
                 .call_method0("permits")?
                 .is_truthy()
@@ -630,9 +625,9 @@ impl protocore::contracts::run_state::RecoveryBudgetState for HostRecoveryBudget
         bounds: &protocore::contracts::recovery::RecoveryBounds,
         kind: &str,
         _: Option<f64>,
-    ) -> bool {
+    ) -> BudgetResult<bool> {
         let (bounds, kind) = (*bounds, kind.to_owned());
-        self.on_state(cx, "draw", false, move |state| {
+        self.on_state(cx, false, move |state| {
             let kind = recovery_kind(state.py(), &kind)?;
             ensured(state, &bounds)?
                 .call_method1("draw", (kind,))?
@@ -644,32 +639,32 @@ impl protocore::contracts::run_state::RecoveryBudgetState for HostRecoveryBudget
         &self,
         cx: Option<&protocore::ports::drive::CallCx>,
         bounds: &protocore::contracts::recovery::RecoveryBounds,
-    ) {
+    ) -> BudgetResult<()> {
         let bounds = *bounds;
-        self.on_state(cx, "settle", (), move |state| {
+        self.on_state(cx, (), move |state| {
             ensured(state, &bounds)?.call_method0("settle").map(|_| ())
-        });
+        })
     }
 
     fn restore(
         &self,
         cx: Option<&protocore::ports::drive::CallCx>,
         budget: protocore::contracts::recovery::RecoveryBudget,
-    ) {
-        self.on_state(cx, "from_dict", (), move |state| {
+    ) -> BudgetResult<()> {
+        self.on_state(cx, (), move |state| {
             let py = state.py();
             let raw = pythonize::pythonize(py, &serde_json::Value::Object(budget.to_dict()))
                 .map_err(|e| pyo3::exceptions::PyValueError::new_err(e.to_string()))?;
             let made =
                 facade_attr(py, RECOVERY, "RecoveryBudget")?.call_method1("from_dict", (raw,))?;
             put_budget(state, &made)
-        });
+        })
     }
 
-    fn clear(&self, cx: Option<&protocore::ports::drive::CallCx>) {
-        self.on_state(cx, "clear", (), |state| {
+    fn clear(&self, cx: Option<&protocore::ports::drive::CallCx>) -> BudgetResult<()> {
+        self.on_state(cx, (), |state| {
             put_budget(state, &state.py().None().into_bound(state.py()))
-        });
+        })
     }
 
     fn held_by_host(&self) -> bool {
