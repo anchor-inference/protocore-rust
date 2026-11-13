@@ -259,6 +259,7 @@ frozen_py_model!(
     interned = [],
     host = [],
     validate = checked,
+    mirror = ["arguments"],
 );
 crate::model_class_meta!(PyToolCall, "ToolCall");
 crate::model_pydantic_schema!(PyToolCall);
@@ -506,6 +507,16 @@ impl PyMessage {
     #[getter]
     fn text(&self) -> String {
         self.inner.text()
+    }
+}
+
+#[pymethods]
+impl PyToolResult {
+    /// The text the transcript should carry for this result: the
+    /// projection when there is one, the canonical value when there is not.
+    #[getter]
+    fn model_content(&self) -> String {
+        self.inner.model_content().to_owned()
     }
 }
 

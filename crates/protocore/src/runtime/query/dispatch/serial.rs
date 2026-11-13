@@ -37,6 +37,7 @@ use crate::contracts::types::{
     TERMINAL_TOOL_METADATA_KEY, TOOL_RESULT_CONSECUTIVE_CAP_ELIGIBLE_METADATA_KEY, TextBlock,
     ToolCall, ToolResultBlock, ToolUseBlock,
 };
+use crate::ports::PortError;
 use crate::ports::drive::CallCx;
 use crate::ports::tools::Tool;
 use crate::runtime::events::envelope::TurnEvent;
@@ -44,12 +45,13 @@ use crate::runtime::events::types::EventType;
 use crate::runtime::intent::{self, IntentRecord};
 use crate::runtime::query::stream::{forget_tool_name, tool_name_for};
 use crate::runtime::query::terminal::resolved_terminal_tool_name;
-use crate::runtime::query::{persist_snapshot, turn_event, yield_event};
+use crate::runtime::query::{turn_event, yield_event};
 use crate::runtime::query_engine::history::this_run_messages;
 use crate::runtime::query_engine::{QueryEngine, TurnError};
 use crate::runtime::tool_deferral::{SurfaceEngine, hold_call_for_rules, tools_loaded_this_step};
 use crate::runtime::tool_dispatch::{
-    DISPATCH_STRUCTURED_ERROR_METADATA_KEY, DispatchArgs, DispatchOutcome, ToolDispatcher,
+    DISPATCH_STRUCTURED_ERROR_METADATA_KEY, DispatchArgs, DispatchOutcome, ErrorCounter,
+    ToolDispatcher,
 };
 use crate::runtime::tool_permission::ToolPermissionGate;
 use crate::runtime::tool_preconditions::record_satisfaction;
@@ -172,7 +174,7 @@ impl<'s> RoundSink<'s> {
         if event.kind == EventType::ToolCallPending {
             let wait = park_pause_interrupt(engine, &self.call_id, Some(&event), "")?;
             self.parked.push(wait);
-            persist_snapshot(engine, cx).await?;
+            persist(engine, cx).await?;
             yield_event(engine, cx, event).await?;
             self.held = true;
             return Ok(());
@@ -349,7 +351,7 @@ async fn refuse_call_over_cap(
     push_history(engine, tool_message(block));
     forget_tool_name(engine, &tool_call.id);
     if left == 0 {
-        persist_snapshot(engine, cx).await?;
+        persist(engine, cx).await?;
     }
     Ok(())
 }
@@ -388,7 +390,7 @@ async fn answer_with_group_rules(
         tool_message(ToolResultBlock::new(tool_call.id.clone(), content)),
     );
     forget_tool_name(engine, &tool_call.id);
-    persist_snapshot(engine, cx).await
+    persist(engine, cx).await
 }
 
 /// `_terminal_only_error_message(engine, tool_name)`.
@@ -399,27 +401,6 @@ pub(super) fn terminal_only_error_message(engine: &QueryEngine, tool_name: &str)
         "tool '{tool_name}' execution blocked: [terminal-only mode: deadline reached — call {terminal} \
          now with your best-evidence answer]"
     )
-}
-
-/// `_terminal_only_blocks(engine, tool_call)` (`query.py:10421`).
-pub(super) fn terminal_only_blocks(engine: &QueryEngine, tool_call: &ToolCall) -> bool {
-    if !crate::runtime::soft_stop::tools_withdrawn(engine) {
-        return false;
-    }
-    if !engine.with_state_host(|s| s.terminal_only_active) {
-        return false;
-    }
-    let config = engine.config();
-    if crate::runtime::query::terminal::history_has_terminal_tool_result(
-        &engine.history(),
-        config.expected_terminal_tool.as_deref(),
-    ) {
-        return false;
-    }
-    match resolved_terminal_tool_name(engine) {
-        None => false,
-        Some(name) => tool_call.name != name,
-    }
 }
 
 /// `_history_tool_result_is_terminal(engine, tool_call_id)` (`:10479`).
@@ -668,6 +649,15 @@ pub(super) fn tool_metadata(
     Ok(metadata)
 }
 
+/// `await engine._persist_snapshot()` from inside a dispatch. The snapshot
+/// reads the host's object of the run state first, so what the dispatch
+/// wrote into the crate's handle (the streaks, the satisfied
+/// preconditions) goes there before it.
+async fn persist(engine: &QueryEngine, cx: &CallCx) -> Result<(), TurnError> {
+    engine.run_state().push_to_host(cx);
+    crate::runtime::query::persist_snapshot(engine, cx).await
+}
+
 /// The dispatcher `_ensure_tool_dispatcher(engine)` builds (`:13564`).
 pub(super) fn tool_dispatcher(engine: &QueryEngine, cx: &CallCx) -> ToolDispatcher {
     let config = engine.config();
@@ -675,8 +665,13 @@ pub(super) fn tool_dispatcher(engine: &QueryEngine, cx: &CallCx) -> ToolDispatch
     let roles = std::sync::Arc::new(config.tool_roles.clone());
     ToolDispatcher {
         registry: ports.tools.clone(),
-        gate: ToolPermissionGate::for_ports(&ports, roles.clone(), DefaultShellSafetyPolicy::new()),
+        gate: std::sync::Arc::new(ToolPermissionGate::for_ports(
+            &ports,
+            roles.clone(),
+            DefaultShellSafetyPolicy::new(),
+        )),
         hooks: Some(ports.hooks.clone()),
+        tool_error_counter: ErrorCounter::OfRunState,
         roles,
         classifier: config.resilience_classifier.clone(),
         blob_store: Some(ports.blobs.clone()),
@@ -795,7 +790,7 @@ async fn durable_dispatch_start(
             .record_started(cx, invocation_record(&engine, &tool_call, &record, None))
             .await?;
     }
-    persist_snapshot(&engine, cx).await
+    persist(&engine, cx).await
 }
 
 /// `_admit_fresh_result(engine, outcome)` (`query.py:7014`).
@@ -965,11 +960,61 @@ pub async fn dispatch_tool(
     tool_call: &ToolCall,
     sink: &mut RoundSink<'_>,
 ) -> Result<(), TurnError> {
+    dispatch_tool_with(engine, cx, tool_call, sink, DispatchToolOptions::default()).await
+}
+
+/// `_dispatch_tool(engine, tool_call, preapproved=True)`: a call whose
+/// approval is already given (a resumed approval, a web-mode downgrade);
+/// the gate treats approval as satisfied for this call id.
+pub async fn dispatch_tool_preapproved(
+    engine: &QueryEngine,
+    cx: &CallCx,
+    tool_call: &ToolCall,
+    sink: &mut RoundSink<'_>,
+) -> Result<(), TurnError> {
+    dispatch_tool_with(
+        engine,
+        cx,
+        tool_call,
+        sink,
+        DispatchToolOptions {
+            preapproved: true,
+            ..DispatchToolOptions::default()
+        },
+    )
+    .await
+}
+
+/// The keyword arguments of `_dispatch_tool(engine, tool_call, *,
+/// preapproved=False, synthetic_recovery=False,
+/// synthetic_recovery_kind=SYNTHETIC_RECOVERY_GUARANTEED_TERMINAL,
+/// keep_truncated_tail=False)`.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct DispatchToolOptions {
+    /// `preapproved`: the gate treats approval as already given for this
+    /// call id.
+    pub preapproved: bool,
+    /// `synthetic_recovery_kind` when `synthetic_recovery` is set: the
+    /// call's context carries it under `SYNTHETIC_RECOVERY_METADATA_KEY`.
+    pub synthetic_recovery: Option<String>,
+    /// `keep_truncated_tail`: the longfile driver keeps the truncated-tail
+    /// flag across this call's result.
+    pub keep_truncated_tail: bool,
+}
+
+/// `_dispatch_tool(engine, tool_call, **options)`.
+pub async fn dispatch_tool_with(
+    engine: &QueryEngine,
+    cx: &CallCx,
+    tool_call: &ToolCall,
+    sink: &mut RoundSink<'_>,
+    options: DispatchToolOptions,
+) -> Result<(), TurnError> {
     // The run state is read here and written by the dispatch: the host's
     // object of it is read in first and written back after.
     let state = engine.run_state();
     state.pull_from_host(cx);
-    let result = dispatch_tool_in_step(engine, cx, tool_call, sink).await;
+    let result = dispatch_tool_in_step(engine, cx, tool_call, sink, &options).await;
     state.push_to_host(cx);
     result
 }
@@ -979,6 +1024,7 @@ async fn dispatch_tool_in_step(
     cx: &CallCx,
     tool_call: &ToolCall,
     sink: &mut RoundSink<'_>,
+    options: &DispatchToolOptions,
 ) -> Result<(), TurnError> {
     sink.begin(&tool_call.id);
     if with_round(engine, |r| r.over_cap_tool_call_ids.contains(&tool_call.id)) {
@@ -993,7 +1039,7 @@ async fn dispatch_tool_in_step(
     if tool_call.arguments.get("keep") == Some(&Value::Bool(true)) {
         engine.pin_tool_result(&tool_call.id);
     }
-    if terminal_only_blocks(engine, tool_call) {
+    if crate::runtime::query::terminal::terminal_only_blocks(engine, tool_call) {
         let message = terminal_only_error_message(engine, &tool_call.name);
         sink.emit(
             engine,
@@ -1005,7 +1051,7 @@ async fn dispatch_tool_in_step(
         block.is_error = true;
         push_history(engine, tool_message(block));
         forget_tool_name(engine, &tool_call.id);
-        return persist_snapshot(engine, cx).await;
+        return persist(engine, cx).await;
     }
     // The cumulative total-work guard, the serial twin of the deferred
     // path's: a delegation the tree cannot afford is refused before anything
@@ -1039,7 +1085,7 @@ async fn dispatch_tool_in_step(
         );
         push_history(engine, turn);
         forget_tool_name(engine, &tool_call.id);
-        persist_snapshot(engine, cx).await?;
+        persist(engine, cx).await?;
         crate::runtime::query::terminal::log_terminal_veto(engine, tool_call, &veto);
         return Ok(());
     }
@@ -1049,7 +1095,14 @@ async fn dispatch_tool_in_step(
     let dispatcher = tool_dispatcher(engine, cx);
     rehydrate_satisfied_from_history(engine);
     let tool = cx.ports().tools.get(cx, &tool_call.name)?;
-    let metadata = tool_metadata(engine, cx, tool.as_ref(), &tool_call.name)?;
+    let mut metadata = tool_metadata(engine, cx, tool.as_ref(), &tool_call.name)?;
+    // Set last, so a forged run metadata value cannot shadow it.
+    if let Some(kind) = &options.synthetic_recovery {
+        metadata.insert(
+            crate::contracts::types::SYNTHETIC_RECOVERY_METADATA_KEY.into(),
+            MetaValue::Json(Value::String(kind.clone())),
+        );
+    }
     let ctx = ToolContext {
         tenant_id: config.tenant_id.clone(),
         run_id: config.run_id.clone(),
@@ -1122,7 +1175,18 @@ async fn dispatch_tool_in_step(
                 Some(&fingerprint),
                 &|s: &str| crate::prompts::str_repr(s),
             )
-            .map_err(|e| TurnError::Internal(e.0))?;
+            .map_err(|e| {
+                // `IntentPauseMismatch(ValueError)` raised as itself.
+                TurnError::Port(PortError::exception(
+                    [
+                        "protocore.runtime.intent.IntentPauseMismatch",
+                        "builtins.ValueError",
+                        "builtins.Exception",
+                        "builtins.BaseException",
+                    ],
+                    e.0,
+                ))
+            })?;
             existing
         }
         None => {
@@ -1183,6 +1247,9 @@ async fn dispatch_tool_in_step(
             child_run: config.parent_run_id.is_some(),
             preapproved_tool_call_id: preapproved.then_some(tool_call.id.as_str()),
             on_dispatch_start: on_start,
+            constants: None,
+            argument_refusal: None,
+            visibility_policy_object: None,
         };
         let ctx = ctx.clone();
         let dispatcher = &dispatcher;
@@ -1194,7 +1261,7 @@ async fn dispatch_tool_in_step(
             Ok::<_, TurnError>((events, outcome))
         }
     };
-    let (mut buffered, outcome) = dispatch_once(false).await?;
+    let (mut buffered, outcome) = dispatch_once(options.preapproved).await?;
     let mut outcome = admit_fresh_result(engine, cx, outcome).await?;
     if outcome.approval_required {
         mark_intent(engine, &tool_call.id, intent::mark_pending_approval);
@@ -1297,7 +1364,13 @@ async fn dispatch_tool_in_step(
     if !outcome.is_error {
         record_chunk_write_success(engine, tool_call);
     }
-    observe_longfile(engine, tool_call, &byte_result_content, outcome.is_error);
+    observe_longfile(
+        engine,
+        tool_call,
+        &byte_result_content,
+        outcome.is_error,
+        options.keep_truncated_tail,
+    );
     crate::runtime::run_tool_preconditions::observe_tool_result(
         engine,
         &tool_call.name,
@@ -1341,7 +1414,7 @@ async fn dispatch_tool_in_step(
             .retain(|i| i.operation_id != intent_record.operation_id);
     });
     forget_tool_name(engine, &tool_call.id);
-    persist_snapshot(engine, cx).await
+    persist(engine, cx).await
 }
 
 /// A delegation the run-work ledger refused (`query.py:11695-11722` and
@@ -1378,7 +1451,7 @@ async fn refuse_delegation(
     if let Some(permit) = tree_permit {
         delegation::reacquire_permit(cx, permit).await?;
     }
-    persist_snapshot(engine, cx).await
+    persist(engine, cx).await
 }
 
 fn mark_intent(engine: &QueryEngine, tool_call_id: &str, f: fn(&mut IntentRecord)) {
@@ -1438,6 +1511,7 @@ pub(super) fn observe_longfile(
     tool_call: &ToolCall,
     content: &str,
     is_error: bool,
+    keep_truncated: bool,
 ) {
     use crate::runtime::longfile_convergence::{LongfileCx, LongfileState, StallClock, is_enabled};
     let config = engine.config();
@@ -1461,7 +1535,7 @@ pub(super) fn observe_longfile(
                 tool_call,
                 content,
                 is_error,
-                false,
+                keep_truncated,
             );
         });
     engine.with_state_host(|s| {
@@ -1499,7 +1573,7 @@ pub async fn settle_interrupted_tool_intents(
     });
     if stale.is_empty() {
         if dropped {
-            persist_snapshot(engine, cx).await?;
+            persist(engine, cx).await?;
         }
         return Ok(());
     }
@@ -1548,7 +1622,7 @@ pub async fn settle_interrupted_tool_intents(
         )
         .await?;
     }
-    persist_snapshot(engine, cx).await
+    persist(engine, cx).await
 }
 
 /// `_insert_tool_result_after_use(history, tool_call_id=, content=,

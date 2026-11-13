@@ -128,7 +128,7 @@ async fn drain_deferred(
     let engine = &engine;
     let cx = &cx;
     let tool_call = &tool_call;
-    if serial::terminal_only_blocks(engine, tool_call) {
+    if crate::runtime::query::terminal::terminal_only_blocks(engine, tool_call) {
         return Ok(terminal_only_answer(engine, tool_call));
     }
     if let Some(grant) = delegation::charge_child_run_start(engine, cx, tool_call)?
@@ -246,6 +246,9 @@ async fn drain_deferred(
         child_run: config.parent_run_id.is_some(),
         preapproved_tool_call_id: None,
         on_dispatch_start: Some(Box::pin(mark_in_flight)),
+        constants: None,
+        argument_refusal: None,
+        visibility_policy_object: None,
     };
     let mut events = Vec::new();
     let outcome = dispatcher
@@ -360,6 +363,7 @@ fn replay_dispatch_state(
     let dispatcher = serial::tool_dispatcher(engine, cx);
     let (final_kind, final_message) = dispatcher.apply_consecutive_error_cap(
         cx,
+        &crate::runtime::tool_dispatch::DispatchConstants::of(&dispatcher.rc),
         Some(&*state),
         &engine.config().run_id,
         &tool_call.name,
@@ -393,7 +397,7 @@ fn apply_deferred_tool_history(
     if !outcome.is_error {
         serial::record_chunk_write_success(engine, tool_call);
     }
-    serial::observe_longfile(engine, tool_call, &outcome.content, outcome.is_error);
+    serial::observe_longfile(engine, tool_call, &outcome.content, outcome.is_error, false);
     crate::runtime::run_tool_preconditions::observe_tool_result(
         engine,
         &tool_call.name,
@@ -510,7 +514,7 @@ async fn place_results(
             park_deferred_hold(engine, cx, &tool_call.id, events, sink).await?;
             continue;
         }
-        if serial::terminal_only_blocks(engine, tool_call) {
+        if crate::runtime::query::terminal::terminal_only_blocks(engine, tool_call) {
             for event in events {
                 yield_event(engine, cx, event).await?;
             }
