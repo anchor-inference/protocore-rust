@@ -364,22 +364,13 @@ impl Tool for PyTool {
         context: ToolContext,
         arguments: Map<String, Value>,
     ) -> PortFuture<'a, ToolResult> {
-        // What the tool changed of the run's state reaches the crate's
-        // handle again once it returned.
         let handle = context.run_state.clone();
         self.0.call_async_then(
             cx,
             &TL_INVOKE,
             Args::new().pos(context).pos(arguments),
-            move |py| {
-                use crate::bind::contracts_core::run_state::{host_state, native_handle};
-                if let Some(handle) = handle
-                    && let Some(state) = host_state(py, &handle)
-                {
-                    native_handle(&state)?;
-                }
-                Ok(())
-            },
+            push_run_state(handle.clone()),
+            pull_run_state(handle),
         )
     }
     fn invoke_within<'a>(
@@ -395,19 +386,47 @@ impl Tool for PyTool {
             &TL_INVOKE,
             Args::new().pos(context).pos(arguments),
             timeout_seconds,
-            move |py| {
-                use crate::bind::contracts_core::run_state::{host_state, native_handle};
-                if let Some(handle) = handle
-                    && let Some(state) = host_state(py, &handle)
-                {
-                    native_handle(&state)?;
-                }
-                Ok(())
-            },
+            push_run_state(handle.clone()),
+            pull_run_state(handle),
         ))
     }
     fn host_object(&self) -> Option<HostValue> {
         Some(HostValue::new(PyHost(self.0.shared())))
+    }
+}
+
+/// The run's state a host's tool is handed is the host's object, the one
+/// `ctx.run_state` is: before the call it is given what the crate wrote
+/// into its handle since the last push (the satisfied preconditions the
+/// dispatch rehydrated from history, the streaks), so the tool reads what
+/// the crate reads and the pull after the call does not take it back.
+fn push_run_state(
+    handle: Option<protocore::contracts::run_state::RunScopedState>,
+) -> impl FnOnce(Python<'_>) -> PyResult<()> + Send + 'static {
+    move |py| {
+        use crate::bind::contracts_core::run_state::{host_state, push_native_writes};
+        if let Some(handle) = handle
+            && let Some(state) = host_state(py, &handle)
+        {
+            push_native_writes(&state, &handle)?;
+        }
+        Ok(())
+    }
+}
+
+/// What the tool changed of the run's state reaches the crate's handle
+/// again once it returned.
+fn pull_run_state(
+    handle: Option<protocore::contracts::run_state::RunScopedState>,
+) -> impl FnOnce(Python<'_>) -> PyResult<()> + Send + 'static {
+    move |py| {
+        use crate::bind::contracts_core::run_state::{host_state, native_handle};
+        if let Some(handle) = handle
+            && let Some(state) = host_state(py, &handle)
+        {
+            native_handle(&state)?;
+        }
+        Ok(())
     }
 }
 
