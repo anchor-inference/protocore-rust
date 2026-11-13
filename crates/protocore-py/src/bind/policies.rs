@@ -18,6 +18,7 @@ mod engine;
 mod execution_profile;
 mod loop_guard;
 mod loop_strategies;
+mod per_iteration;
 mod pyvalue;
 pub(crate) mod records;
 mod registry;
@@ -29,6 +30,7 @@ pub(crate) fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
     execution_profile::register(m)?;
     loop_guard::register(m)?;
     loop_strategies::register(m)?;
+    per_iteration::register(m)?;
     records::register(m)?;
     registry::register(m)?;
     Ok(())

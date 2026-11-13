@@ -325,7 +325,7 @@ fn bundle_of(context: &Bound<'_, PyAny>) -> PyResult<ContextBundle> {
 
 /// `async for event in strategy.prepare_turn(...)`: a real async generator
 /// over the native step's stream, closed when the generator is.
-fn plan_events(py: Python<'_>) -> PyResult<&Bound<'_, PyAny>> {
+pub(super) fn plan_events(py: Python<'_>) -> PyResult<&Bound<'_, PyAny>> {
     static CELL: pyo3::sync::PyOnceLock<Py<PyAny>> = pyo3::sync::PyOnceLock::new();
     let made = CELL.get_or_try_init(py, || -> PyResult<Py<PyAny>> {
         let code = c"async def _plan_events(turn):\n    try:\n        while True:\n            try:\n                event = await turn.next()\n            except StopAsyncIteration:\n                return\n            yield event\n    finally:\n        await turn.close()\n";
