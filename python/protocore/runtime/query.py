@@ -479,11 +479,11 @@ from protocore._rs.runtime.query import _tool_is_delegation as _tool_is_delegati
 from protocore._rs.runtime.query import _delegation_child_run_count as _delegation_child_run_count
 from protocore._rs.runtime.query import _delegation_is_background as _delegation_is_background
 from protocore._rs.runtime.query import _hook_matchers_could_match_tool as _hook_matchers_could_match_tool
-_pre_tool_use_match_predicate = _Unbuilt("protocore.runtime.query._pre_tool_use_match_predicate")
-_record_batch_tool_intents = _Unbuilt("protocore.runtime.query._record_batch_tool_intents")
-_drain_dispatch_tool_deferred = _Unbuilt("protocore.runtime.query._drain_dispatch_tool_deferred")
+from protocore._rs.runtime.query import _pre_tool_use_match_predicate as _pre_tool_use_match_predicate
+from protocore._rs.runtime.query import _record_batch_tool_intents as _record_batch_tool_intents
+from protocore._rs.runtime.query import _drain_dispatch_tool_deferred as _drain_dispatch_tool_deferred
 _admit_fresh_result = _Unbuilt("protocore.runtime.query._admit_fresh_result")
-_synthesize_delegation_error_result = _Unbuilt("protocore.runtime.query._synthesize_delegation_error_result")
+from protocore._rs.runtime.query import _synthesize_delegation_error_result as _synthesize_delegation_error_result
 _resolve_subagent_tree_budget = _Unbuilt("protocore.runtime.query._resolve_subagent_tree_budget")
 from protocore._rs.runtime.query import _resolve_run_work_ledger as _resolve_run_work_ledger
 _charge_run_work_tokens = _Unbuilt("protocore.runtime.query._charge_run_work_tokens")
