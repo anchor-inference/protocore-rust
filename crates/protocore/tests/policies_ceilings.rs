@@ -493,7 +493,10 @@ fn reasoning_the_model_ended_itself_is_given_back_with_a_continue_prompt() {
     let partial = Arc::new(support::Shared::new(0_u32));
     let mut turn = turn;
     let seen = partial.clone();
-    turn.record_partial_attempt = Some(Arc::new(move || seen.with(|n| *n += 1)));
+    turn.record_partial_attempt = Some(Arc::new(move || {
+        seen.with(|n| *n += 1);
+        Ok(())
+    }));
     let events = e.rig.apply(&e.policy, &turn);
     assert_eq!(tags(&events), ["continue_prompt_event"]);
     assert_eq!(partial.with(|n| *n), 1);

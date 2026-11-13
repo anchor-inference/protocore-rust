@@ -246,7 +246,7 @@ impl OutputCapRecoveryPolicy {
     ) -> PolicyResult {
         let engine: &dyn TurnState = &*turn.engine;
         let args = &self.args;
-        turn.record_partial_attempt();
+        turn.record_partial_attempt()?;
         if (args.recoveries.read)(cx, engine)? >= engine.rc(cx)?.max_output_recovery_rounds {
             return self
                 .exhausted(cx, turn, "max_output_recovery_rounds exhausted", out)
@@ -288,7 +288,7 @@ impl OutputCapRecoveryPolicy {
     ) -> PolicyResult {
         let engine: &dyn TurnState = &*turn.engine;
         let args = &self.args;
-        turn.record_partial_attempt();
+        turn.record_partial_attempt()?;
         if (args.recoveries.read)(cx, engine)? >= engine.rc(cx)?.max_output_recovery_rounds {
             // The model packed an oversized call - a large list argument, say -
             // and ran out of budget on every round of trying again.

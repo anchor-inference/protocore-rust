@@ -147,7 +147,7 @@ async fn a_partial_keeps_the_narration_cut_of_its_stream() {
     };
     let before = engine.history().len();
     let (callback, refusal) = partial_recorder(&engine, &result);
-    callback();
+    callback().unwrap();
     assert!(refusal.raise(Ok::<i32, TurnError>(7)).is_ok_and(|v| v == 7));
     assert_eq!(engine.history().len(), before + 1);
     let recorded = engine.history().iter().last().cloned().unwrap();
@@ -182,7 +182,7 @@ async fn a_partial_keeps_the_narration_cut_of_its_stream() {
         ..StreamAttemptResult::default()
     };
     let (callback, refusal) = partial_recorder(&engine, &plain);
-    callback();
+    callback().unwrap();
     assert!(refusal.raise(Ok::<i32, TurnError>(7)).is_ok_and(|v| v == 7));
     assert_eq!(engine.history().len(), before + 1);
 }

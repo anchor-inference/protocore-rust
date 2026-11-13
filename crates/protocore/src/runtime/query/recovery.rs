@@ -87,8 +87,9 @@ pub fn persist_partial_attempt_to_history(
 /// What `record_partial_attempt` could not do. In the reference the
 /// callback is `functools.partial(_persist_partial_attempt_to_history, ...)`
 /// and its exception leaves the policy that called it; a native
-/// [`TurnCallback`] returns nothing, so the first refusal is kept here and
-/// the loop raises it once the consultation is over ([`Self::raise`]).
+/// refusal is a [`TurnError`], which a [`TurnCallback`] cannot carry, so
+/// the first refusal is kept here and the loop raises it once the
+/// consultation is over ([`Self::raise`]).
 #[derive(Clone, Default)]
 pub struct PartialRefusal(Arc<OnceLock<TurnError>>);
 
@@ -116,6 +117,7 @@ pub fn partial_recorder(
         if let Err(e) = persist_partial_attempt_to_history(&engine, &result) {
             let _ = slot.0.set(e);
         }
+        Ok(())
     });
     (callback, refusal)
 }

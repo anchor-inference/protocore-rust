@@ -8,6 +8,8 @@ from __future__ import annotations
 
 from typing import Any
 
+import pytest
+
 from protocore.contracts.types import (
     COMPACTION_SUMMARY_METADATA_KEY,
     SESSION_HISTORY_SEED_METADATA_KEY,
@@ -417,3 +419,30 @@ async def test_a_nudge_policy_of_host_callables_sets_the_outcome_in_place() -> N
     assert outcome.directive is TurnDirective.end_turn
     assert outcome.reason == "terminal_tool_forced_exhausted"
     assert calls == ["complete=terminal_tool_forced_exhausted"]
+
+
+async def test_an_exception_of_the_hosts_record_partial_attempt_leaves_the_policy() -> None:
+    from protocore.contracts.turn_policy import TurnCoordinate, TurnDirective, TurnFlags
+    from protocore.runtime.query import _CORE_TURN_POLICIES, _turn_at
+
+    engine = _engine()
+    engine.history = [_user("Write the essay")]
+    before = list(engine.history)
+
+    def record() -> None:
+        raise LookupError("the partial could not be kept")
+
+    turn = _turn_at(
+        engine,
+        TurnFlags(),
+        TurnCoordinate.output_truncated,
+        turn_budget=10,
+        finish_reason="length",
+        text_emitted=True,
+        record_partial_attempt=record,
+    )
+    with pytest.raises(LookupError, match="the partial could not be kept"):
+        [event async for event in _CORE_TURN_POLICIES.apply(turn)]
+    # Raised before the policy went on: no resume prompt, no restart.
+    assert list(engine.history) == before
+    assert turn.outcome.directive is TurnDirective.proceed

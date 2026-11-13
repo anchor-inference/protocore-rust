@@ -192,13 +192,10 @@ fn native_turn(
     let record = turn.getattr("record_partial_attempt")?;
     if !is_default(&record, "_do_nothing")? {
         let record = HostFn::new(&record);
+        // What the host's callback raises leaves the policy, as it does in
+        // the reference, before the policy changes anything after it.
         native.record_partial_attempt = Some(Arc::new(move || {
-            if let Err(error) = record.call_value::<()>(None, crate::compat::convert::Args::new()) {
-                tracing::warn!(
-                    target: QUERY,
-                    "record_partial_attempt of the host's turn raised: {error}"
-                );
-            }
+            record.call_value::<()>(None, crate::compat::convert::Args::new())
         }));
     }
     for (field, default) in [
