@@ -13,10 +13,15 @@
 //! facade's `make_tool_group` results, kept as the objects it returned. A
 //! host retriever is called with facade `ToolDocument`s.
 //!
-//! Where it stops: `AnalyzedCatalogue` and `ToolIndex` are the crate's, so
-//! patching them on the module (`monkeypatch.setattr(tool_registry_module,
-//! "ToolIndex", ...)`) does not reach the registry — a native exception of
-//! the area.
+//! The reference builds its catalogue and its indexes through the names
+//! `AnalyzedCatalogue` and `ToolIndex` of this module, so a host can swap
+//! either for a subclass that counts or wraps the construction. The registry
+//! reads both names when the cache misses (and only then) and, when one is no
+//! longer the native class, builds through the class the module holds now;
+//! the object it returns is taken as the cached one, and the crate's own
+//! build is what runs otherwise. The bundled lexicon a registry takes is the
+//! shared `Lexicon.bundled()` instance, so a replaced
+//! `Lexicon.from_translations` is called once for every registry.
 
 use std::collections::{BTreeSet, HashMap};
 use std::sync::Arc;
@@ -25,12 +30,12 @@ use protocore::contracts::tool_registry::ToolVisibilityPolicy;
 use protocore::contracts::tool_retrieval::{RetrievalSettings, ToolDocument};
 use protocore::exec::lock::{Level, LevelLock};
 use protocore::runtime::tool_registry::{
-    LexiconChoice, MAX_CACHED_INDEXES, RegistryCore, Snapshot,
+    Builders, LexiconChoice, MAX_CACHED_INDEXES, RegistryCore, Snapshot,
 };
-use protocore::runtime::tool_retrieval::AnalyzedCatalogue;
+use protocore::runtime::tool_retrieval::{AnalyzedCatalogue, Lexicon, ToolIndex};
 use pyo3::exceptions::PyTypeError;
 use pyo3::prelude::*;
-use pyo3::types::{PyDict, PyList, PyModule, PyString, PyTuple};
+use pyo3::types::{PyDict, PyList, PyModule, PyString, PyTuple, PyType};
 
 use crate::bind::leaves::{add_function, facade_attr};
 use crate::bind::tools::retrieval::{
@@ -41,6 +46,26 @@ use crate::surface::namespace;
 const MODULE: &str = "protocore.runtime.tool_registry";
 
 type Handle = Arc<Py<PyAny>>;
+
+/// The class this module holds under `name` now, when it is not `native`.
+fn replaced<'py>(
+    py: Python<'py>,
+    name: &str,
+    native: Bound<'py, PyType>,
+) -> PyResult<Option<Bound<'py, PyAny>>> {
+    let current = facade_attr(py, MODULE, name)?;
+    Ok((!current.is(&native)).then_some(current))
+}
+
+/// `value` as the instance of native class `T` a replaced constructor made.
+fn made<'py, T: pyo3::PyClass>(value: Bound<'py, PyAny>, class: &str) -> PyResult<Bound<'py, T>> {
+    value.cast_into::<T>().map_err(|failed| {
+        PyTypeError::new_err(format!(
+            "{class} built {}, not a {class}",
+            failed.into_inner().get_type()
+        ))
+    })
+}
 
 /// The tool's optional multilingual retrieval hint.
 #[pyfunction]
@@ -151,6 +176,84 @@ impl PyToolRegistry {
             Some(value) if !value.is_none() => Ok(Some(settings_of(value)?)),
             _ => Ok(None),
         }
+    }
+
+    /// The settings object an index is built for: the caller's, else the
+    /// registry's defaults.
+    fn settings_object<'py>(
+        py: Python<'py>,
+        given: Option<&Bound<'py, PyAny>>,
+    ) -> PyResult<Bound<'py, PyAny>> {
+        match given {
+            Some(value) if !value.is_none() => Ok(value.clone()),
+            _ => {
+                let constants =
+                    facade_attr(py, "protocore.contracts.runtime_constants", "LoopConstants")?
+                        .call0()?;
+                facade_attr(
+                    py,
+                    "protocore.contracts.tool_retrieval",
+                    "RetrievalSettings",
+                )?
+                .call_method1("from_constants", (constants,))
+            }
+        }
+    }
+
+    /// Run `run` with its builds routed through the names this module holds.
+    fn built<R>(
+        &self,
+        py: Python<'_>,
+        settings: Option<&Bound<'_, PyAny>>,
+        run: impl FnOnce(&Builders<'_, PyErr>) -> PyResult<R>,
+    ) -> PyResult<R> {
+        let catalogue = |documents: Vec<ToolDocument>| -> PyResult<Arc<AnalyzedCatalogue>> {
+            let native = py.get_type::<PyAnalyzedCatalogue>();
+            let Some(class) = replaced(py, "AnalyzedCatalogue", native)? else {
+                return Ok(Arc::new(AnalyzedCatalogue::new(documents)));
+            };
+            // The registry keeps its tools by name, not in the order they
+            // were registered, so a replacement is handed name order.
+            let mut documents = documents;
+            documents.sort_by(|left, right| left.name.cmp(&right.name));
+            let given = documents
+                .iter()
+                .map(|document| py_document(py, document))
+                .collect::<PyResult<Vec<_>>>()?;
+            let object = class.call1((PyList::new(py, given)?,))?;
+            Ok(made::<PyAnalyzedCatalogue>(object, "AnalyzedCatalogue")?
+                .get()
+                .inner
+                .clone())
+        };
+        let index = |catalogue: Arc<AnalyzedCatalogue>,
+                     rust_settings: RetrievalSettings,
+                     lexicon: Option<Arc<Lexicon>>|
+         -> PyResult<Arc<ToolIndex>> {
+            let native = py.get_type::<PyToolIndex>();
+            let Some(class) = replaced(py, "ToolIndex", native)? else {
+                return Ok(Arc::new(ToolIndex::new(catalogue, rust_settings, lexicon)));
+            };
+            let wrapped = Py::new(py, PyAnalyzedCatalogue::of(catalogue))?;
+            let lexicon = match (&lexicon, &self.lexicon) {
+                (None, _) => None,
+                (Some(_), Some(given)) => Some(given.clone_ref(py)),
+                (Some(_), None) => Some(PyLexicon::bundled_instance(py)?),
+            };
+            let object = class.call1((wrapped, Self::settings_object(py, settings)?, lexicon))?;
+            Ok(made::<PyToolIndex>(object, "ToolIndex")?
+                .get()
+                .inner
+                .clone())
+        };
+        let lexicon = || -> PyResult<Arc<Lexicon>> {
+            Ok(PyLexicon::bundled_instance(py)?.get().inner.clone())
+        };
+        run(&Builders {
+            catalogue: Some(&catalogue),
+            index: Some(&index),
+            lexicon: Some(&lexicon),
+        })
     }
 
     fn wrap_index(
@@ -347,16 +450,19 @@ impl PyToolRegistry {
         let settings = Self::settings(retrieval)?;
         let document_of = Self::document_of(py);
         let host = self.host_rank(py);
-        let found = self.core.search(
-            query,
-            top_k,
-            whitelist.as_deref(),
-            policy.as_ref(),
-            settings.as_ref(),
-            &document_of,
-            host.as_ref()
-                .map(|f| f as &dyn Fn(&str, &[ToolDocument], i64) -> PyResult<Vec<String>>),
-        )?;
+        let found = self.built(py, retrieval, |builders| {
+            self.core.search_with(
+                query,
+                top_k,
+                whitelist.as_deref(),
+                policy.as_ref(),
+                settings.as_ref(),
+                &document_of,
+                host.as_ref()
+                    .map(|f| f as &dyn Fn(&str, &[ToolDocument], i64) -> PyResult<Vec<String>>),
+                builders,
+            )
+        })?;
         Self::tools(py, found)
     }
 
@@ -382,16 +488,19 @@ impl PyToolRegistry {
             }
         };
         let host = self.host_rank(py);
-        let chosen = self.core.compute_effective_surface(
-            &policy,
-            query,
-            top_k,
-            settings.as_ref(),
-            &document_of,
-            &always_load,
-            host.as_ref()
-                .map(|f| f as &dyn Fn(&str, &[ToolDocument], i64) -> PyResult<Vec<String>>),
-        )?;
+        let chosen = self.built(py, retrieval, |builders| {
+            self.core.compute_effective_surface_with(
+                &policy,
+                query,
+                top_k,
+                settings.as_ref(),
+                &document_of,
+                &always_load,
+                host.as_ref()
+                    .map(|f| f as &dyn Fn(&str, &[ToolDocument], i64) -> PyResult<Vec<String>>),
+                builders,
+            )
+        })?;
         let definitions = chosen
             .into_iter()
             .map(|(_, tool)| tool.bind(py).getattr("definition"))
@@ -434,12 +543,15 @@ impl PyToolRegistry {
             tools: handles,
         };
         let rust_settings = settings_of(settings)?;
-        let index = self.core.index_for(
-            snapshot.generation,
-            &snapshot.tools,
-            &rust_settings,
-            &Self::document_of(py),
-        )?;
+        let index = self.built(py, Some(settings), |builders| {
+            self.core.index_for_with(
+                snapshot.generation,
+                &snapshot.tools,
+                &rust_settings,
+                &Self::document_of(py),
+                builders,
+            )
+        })?;
         self.wrap_index(py, index, settings.clone().unbind())
     }
 

@@ -280,25 +280,53 @@ async fn drive_run_scoped(engine: &QueryEngine, cx: &mut CallCx) -> Result<(), T
     body
 }
 
-/// `retire_own_background_work` (`query_engine.py:2153-2191`) under
-/// `asyncio.shield`.
+/// `await asyncio.shield(asyncio.ensure_future(self.retire_own_background_work()))`
+/// (`query_engine.py:2149-2151`): the retirement is a task of its own that
+/// a cancellation of the drive leaves running - the drive keeps it - while
+/// this await ends cancelled.
 pub(crate) async fn retire_own_background_work(
     engine: &QueryEngine,
     cx: &CallCx,
 ) -> Result<(), TurnError> {
+    let work = retire_now(engine.clone(), cx.fork());
+    match crate::exec::cancel::shield(cx.cancel(), &cx.keeper(), work).await {
+        Ok(retired) => retired,
+        Err(crate::exec::cancel::Cancelled) => Err(TurnError::Cancelled),
+    }
+}
+
+/// `retire_own_background_work` (`query_engine.py:2153-2191`): a terminal
+/// run with a work scope of its own stops what the pool holds under it.
+async fn retire_now(engine: QueryEngine, cx: CallCx) -> Result<(), TurnError> {
     let config = engine.config();
     let scope = config.work_session_id.as_str();
     let pool = cx.ports().background_pool.clone();
-    if scope.is_empty() || scope == config.session_id || pool.is_none() {
+    let Some(pool) = pool else {
+        return Ok(());
+    };
+    if scope.is_empty() || scope == config.session_id {
         return Ok(());
     }
     if !engine.is_terminal() {
         return Ok(());
     }
-    Err(TurnError::unbuilt(
-        "integration",
-        "shield(retire_own_background_work()) with a work scope of the run's own",
-    ))
+    let grace = engine.rc().child_run_retire_grace_seconds;
+    // A pool without `stop_session` is not asked (`:2179-2181`).
+    let Err(error) = pool.stop_session_if_any(&cx, scope, grace).await else {
+        return Ok(());
+    };
+    // `except Exception` (`:2184`): a failure to clean up is not a failure
+    // of the run that just finished.
+    let error = error.swallow_unless_unbuilt()?;
+    tracing::warn!(
+        target: "protocore.runtime.query_engine",
+        exc_info = &error as &(dyn std::error::Error + 'static),
+        "DIAG engine.retire_background_failed run={} tenant={} scope={}",
+        config.run_id,
+        config.tenant_id,
+        scope
+    );
+    Ok(())
 }
 
 /// `fire_lifecycle(engine, point, payload)` (`runtime/correctness_bind.py:69`):
@@ -518,35 +546,6 @@ pub fn this_round_start<'a>(messages: impl IntoIterator<Item = &'a Message>) -> 
     start
 }
 
-/// `_run_produced_output` (`query.py:7662`) over the round's messages: a
-/// tool result, a compaction summary, or an assistant tool call or prose.
-pub fn round_produced_output<'a>(round: impl IntoIterator<Item = &'a Message>) -> bool {
-    use crate::contracts::types::{COMPACTION_SUMMARY_METADATA_KEY, ContentBlock};
-    for message in round {
-        if message.role == MessageRole::Tool {
-            return true;
-        }
-        if message.metadata.get(COMPACTION_SUMMARY_METADATA_KEY) == Some(&Value::Bool(true)) {
-            return true;
-        }
-        if message.role != MessageRole::Assistant {
-            continue;
-        }
-        for block in &message.content_blocks {
-            match block {
-                ContentBlock::ToolUse(_) => return true,
-                ContentBlock::Text(t)
-                    if !crate::runtime::query_engine::history::py_blank(&t.text) =>
-                {
-                    return true;
-                }
-                _ => {}
-            }
-        }
-    }
-    false
-}
-
 /// `persist_history(engine)` (`runtime/history_persist.py:309`): nothing to
 /// hand over without a session history store; with one, the host's
 /// comparison of its own message objects against the marker it keeps
@@ -689,8 +688,11 @@ pub async fn drive_turn(engine: &QueryEngine, cx: &mut CallCx) -> Result<(), Tur
 
     // ── 2. Compaction check (`:2528-2539`), on one estimate of the history.
     let snapshot = engine.history();
-    let estimate = engine.estimate_history(&snapshot);
-    compaction_round::calibrate_near_compaction_trigger(engine, cx, &estimate).await?;
+    let mut estimate = engine.estimate_history(&snapshot);
+    // A count moved the factor: the gate reads the history in its tokens.
+    if compaction_round::calibrate_near_compaction_trigger(engine, cx, &estimate).await? {
+        estimate = engine.estimate_history(&snapshot);
+    }
     let budgets = derive_budgets(&rc);
     // `engine.needs_emergency_compaction()` / `engine.needs_compaction()`:
     // a seam the host put on the engine is the one the pin's turn calls.
@@ -2301,63 +2303,16 @@ pub mod policies {
         let longfile = {
             let engine = engine.clone();
             LongFileConvergencePolicy::new(
-                // `_maybe_seal_longfile_at_voluntary_finish`: a seal the run
-                // owes is not built natively, so one owed is refused loudly.
+                // `_maybe_seal_longfile_at_voluntary_finish` (`query.py:10178`).
                 {
                     let engine = engine.clone();
-                    event_source(move |cx, _, _| {
+                    event_source(move |cx, _, out| {
                         let engine = engine.clone();
                         Box::pin(async move {
-                            use crate::runtime::longfile_convergence as longfile;
-                            let (owed, path) = longfile::with_state(&engine, |state, _, lcx| {
-                                (
-                                    !state.voluntary_seal_used
-                                        && state.terminal_seal_required(lcx.rc),
-                                    state.active_path.clone(),
-                                )
-                            });
-                            // The skips of the reference, in its order:
-                            // nothing owed, the terminal-only latch (said
-                            // so), no path, no sealing tool on the surface -
-                            // the registry asked last.
-                            if !owed {
-                                return Ok(());
-                            }
-                            if crate::runtime::query::terminal::terminal_only_enforced(&engine) {
-                                let config = engine.config();
-                                tracing::warn!(
-                                    target: "protocore.runtime.query",
-                                    "DIAG query.longfile_seal.skipped_terminal_only run={} tenant={} path={}",
-                                    config.run_id,
-                                    config.tenant_id,
-                                    path.as_deref().unwrap_or("None")
-                                );
-                                return Ok(());
-                            }
-                            if !path.is_some_and(|p| !p.is_empty()) {
-                                return Ok(());
-                            }
-                            let Some(sealing) =
-                                longfile::sealing_tool_name(&engine.config().tool_roles)
-                            else {
-                                return Ok(());
-                            };
-                            if cx
-                                .ports()
-                                .tools
-                                .get(cx, &sealing)
-                                .map_err(PolicyStop::Port)?
-                                .is_some()
-                            {
-                                return Err(PolicyStop::Port(
-                                    crate::runtime::query_engine::unbuilt_port_error(
-                                        "terminal",
-                                        "_maybe_seal_longfile_at_voluntary_finish: the voluntary \
-                                         seal of a truncation-gated file",
-                                    ),
-                                ));
-                            }
-                            Ok(())
+                            super::terminal::maybe_seal_longfile_at_voluntary_finish(
+                                &engine, cx, out,
+                            )
+                            .await
                         })
                     })
                 },
@@ -2365,86 +2320,7 @@ pub mod policies {
                 long_file_drive(move |cx, _, out| {
                     let engine = engine.clone();
                     Box::pin(async move {
-                        use crate::contracts::types::{
-                            ContentBlock, Message, MessageRole,
-                            SYNTHETIC_RECOVERY_LONGFILE_CONTINUE, SYNTHETIC_RECOVERY_METADATA_KEY,
-                            TextBlock,
-                        };
-                        use crate::runtime::longfile_convergence::{self as longfile, ForcedRole};
-                        // A forced append or finalize is not the terminal
-                        // tool, so under the terminal-only latch or an armed
-                        // forced terminal call it is not issued: the stall
-                        // clock still advances, nothing is charged.
-                        if super::terminal::terminal_only_enforced(&engine)
-                            || crate::runtime::forced_terminal::is_armed(&engine)
-                        {
-                            register_completed_turn(&engine);
-                            let config = engine.config();
-                            tracing::warn!(
-                                target: "protocore.runtime.query",
-                                "DIAG query.longfile_convergence.skipped_terminal_only run={} tenant={}",
-                                config.run_id,
-                                config.tenant_id
-                            );
-                            return Ok(false);
-                        }
-                        register_completed_turn(&engine);
-                        let Some(forced) = longfile::with_state(&engine, |state, clock, lcx| {
-                            state.decide_next_forced_tool(lcx.rc, clock)
-                        }) else {
-                            return Ok(false);
-                        };
-                        // The decision stands but no single tool carries it
-                        // (the host named none for the role, or two):
-                        // nothing is charged and nothing injected.
-                        let Some(forced_name) = longfile::with_state(&engine, |_, _, lcx| {
-                            longfile::forced_tool_name(lcx, forced)
-                        }) else {
-                            return Ok(false);
-                        };
-                        // The INCOMPLETE continue message; the forcing rides
-                        // on the next request's tool choice (the forced-tool
-                        // slot takes the hint set here).
-                        let history = engine.history();
-                        let text = longfile::with_state(&engine, |state, _, lcx| {
-                            state.build_continue_message(lcx, &history)
-                        })
-                        .map_err(|error| {
-                            PortError::exception(
-                                [
-                                    "builtins.ValueError",
-                                    "builtins.Exception",
-                                    "builtins.BaseException",
-                                ],
-                                error.to_string(),
-                            )
-                        })?;
-                        let mut message = Message::new(
-                            MessageRole::User,
-                            vec![ContentBlock::Text(TextBlock::new(text))],
-                        );
-                        message.metadata.insert(
-                            SYNTHETIC_RECOVERY_METADATA_KEY.into(),
-                            serde_json::Value::from(SYNTHETIC_RECOVERY_LONGFILE_CONTINUE),
-                        );
-                        engine.with_state_host(|s| s.history.push(message));
-                        longfile::with_state(&engine, |state, clock, _| {
-                            state.set_force_next_tool(&forced_name);
-                            match forced {
-                                ForcedRole::AppendsPath => state.commit_forced_append(clock),
-                                ForcedRole::FinalizesPath => state.commit_forced_finalize(),
-                            }
-                        });
-                        super::persist_snapshot(&engine, cx).await?;
-                        out.emit(policy_state_change(
-                            &engine,
-                            match forced {
-                                ForcedRole::AppendsPath => "longfile_forced_append",
-                                ForcedRole::FinalizesPath => "longfile_forced_finalize",
-                            },
-                        ))
-                        .await?;
-                        Ok(true)
+                        super::terminal::maybe_drive_longfile_convergence(&engine, cx, out).await
                     })
                 }),
             )
@@ -3175,14 +3051,72 @@ pub mod policies {
     fn this_round_messages(
         history: &crate::ports::history::HistorySnapshot,
     ) -> Vec<&crate::contracts::types::Message> {
-        let start = super::this_round_start(history.iter());
-        history.iter().skip(start).collect()
+        let messages: Vec<&crate::contracts::types::Message> = history.iter().collect();
+        this_round_of(&messages)
+    }
+
+    /// [`this_round_messages`] over any history in order.
+    fn this_round_of<'m>(
+        history: &[&'m crate::contracts::types::Message],
+    ) -> Vec<&'m crate::contracts::types::Message> {
+        use crate::contracts::types::{
+            MessageOrigin, MessageRole, SYNTHETIC_RECOVERY_METADATA_KEY,
+        };
+        let mut start = 0;
+        for (index, message) in history.iter().enumerate() {
+            let synthetic = message
+                .metadata
+                .get(SYNTHETIC_RECOVERY_METADATA_KEY)
+                .is_some_and(|v| {
+                    !matches!(v, serde_json::Value::Null | serde_json::Value::Bool(false))
+                        && v != ""
+                });
+            if message.role == MessageRole::User
+                && !synthetic
+                && message.origin() != MessageOrigin::Compaction
+            {
+                start = index + 1;
+            }
+        }
+        history[start..].to_vec()
     }
 
     /// `_run_produced_output` (`query.py:7662`).
-    fn run_produced_output(engine: &QueryEngine) -> bool {
+    pub fn run_produced_output(engine: &QueryEngine) -> bool {
         let history = engine.history();
-        super::round_produced_output(this_round_messages(&history))
+        let messages: Vec<&crate::contracts::types::Message> = history.iter().collect();
+        produced_output_in(&messages)
+    }
+
+    /// `_run_produced_output` over a history the caller holds (an object
+    /// whose `history` is a plain list).
+    pub fn produced_output_in(history: &[&crate::contracts::types::Message]) -> bool {
+        use crate::contracts::types::{COMPACTION_SUMMARY_METADATA_KEY, ContentBlock, MessageRole};
+        for message in this_round_of(history) {
+            if message.role == MessageRole::Tool {
+                return true;
+            }
+            if message.metadata.get(COMPACTION_SUMMARY_METADATA_KEY)
+                == Some(&serde_json::Value::Bool(true))
+            {
+                return true;
+            }
+            if message.role != MessageRole::Assistant {
+                continue;
+            }
+            for block in &message.content_blocks {
+                match block {
+                    ContentBlock::ToolUse(_) => return true,
+                    ContentBlock::Text(t)
+                        if !crate::runtime::query_engine::history::py_blank(&t.text) =>
+                    {
+                        return true;
+                    }
+                    _ => {}
+                }
+            }
+        }
+        false
     }
 
     /// `_preserve_completed_answer_on_stream_error` (`query.py:8478`).
@@ -3302,18 +3236,6 @@ pub mod policies {
         engine.with_state_host(|s| {
             s.history.push(assistant);
             s.history.push(user);
-        });
-    }
-
-    /// `longfile_convergence.register_completed_turn` (`:458`) and
-    /// `register_turn_byte_production` (`:444`).
-    fn register_completed_turn(engine: &QueryEngine) {
-        let enabled = engine.rc().longfile_convergence_enabled;
-        engine.with_state_host(|s| {
-            let added = std::mem::take(&mut s.longfile_turn_added_bytes);
-            if enabled && !added {
-                s.turns_since_last_byte_adding_mutation += 1;
-            }
         });
     }
 

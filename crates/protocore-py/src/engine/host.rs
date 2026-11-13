@@ -58,7 +58,7 @@ impl BindingHost {
 /// `self.config = replace(self.config, rc=self.config.rc.model_copy(
 /// update={"token_estimate_calibration": factor}))`, unless it already says
 /// so.
-fn write_calibration(py: Python<'_>, weak: &Py<PyAny>, factor: f64) -> PyResult<()> {
+pub(crate) fn write_calibration(py: Python<'_>, weak: &Py<PyAny>, factor: f64) -> PyResult<()> {
     let engine = engine_object(py, weak)?;
     let core = engine.cast::<QueryEngineCore>()?.get();
     let config = engine.getattr("config")?;
@@ -75,6 +75,7 @@ fn write_calibration(py: Python<'_>, weak: &Py<PyAny>, factor: f64) -> PyResult<
     let kwargs = PyDict::new(py);
     kwargs.set_item("update", update)?;
     let calibrated = rc.call_method("model_copy", (), Some(&kwargs))?;
+    core.follow_manager_rc(py, &calibrated)?;
     let fields = PyDict::new(py);
     fields.set_item("rc", calibrated)?;
     let replaced = py
@@ -84,7 +85,7 @@ fn write_calibration(py: Python<'_>, weak: &Py<PyAny>, factor: f64) -> PyResult<
     core.keep_object(py, CONFIG_SLOT, &replaced)
 }
 
-fn report_calibration(outcome: PyResult<()>) {
+pub(crate) fn report_calibration(outcome: PyResult<()>) {
     if let Err(err) = outcome {
         tracing::error!("engine.config did not follow the learned calibration: {err}");
     }

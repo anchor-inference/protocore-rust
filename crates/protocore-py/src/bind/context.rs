@@ -16,7 +16,6 @@ mod engine_state;
 mod history;
 mod ledger;
 mod models;
-mod run_compaction;
 mod tiers;
 
 use pyo3::prelude::*;
@@ -196,7 +195,6 @@ pub(crate) fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
     ledger::register(m)?;
     tiers::register(m)?;
     engine_state::register(m.py())?;
-    run_compaction::register(m)?;
 
     let ns = namespace::module(m, LEDGER)?;
     ns.add("RANK_OPERATOR", lg::RANK_OPERATOR)?;

@@ -32,7 +32,8 @@ use crate::runtime::events::types::EventType;
 use crate::runtime::query::request;
 use crate::runtime::query_engine::{QueryEngine, TurnError};
 use crate::runtime::request_budget::{
-    estimate_request_prompt_tokens_from, fit_request_to_prompt_tokens,
+    CountFailure, ExactTokenCountCache, FittedRequest, estimate_request_prompt_tokens_from,
+    fit_request_to_context_measured, fit_request_to_prompt_tokens,
 };
 
 /// `_StreamAttemptResult` (`query.py:4882`): what one attempt read.
@@ -155,6 +156,89 @@ pub fn resolve_safety_band_value(
     }
 }
 
+/// `_outbound_system_normalized_warned`: the fire-once latch of the
+/// normalization warning, dropped with the engine's slots at a re-arm
+/// (`_REARM_ATTACHED_DROPPED`).
+#[derive(Default)]
+struct OutboundSystemNormalized {
+    warned: bool,
+}
+
+/// `_normalize_outbound_system_messages(messages)` (`query.py:13163`): every
+/// `system` message past index 0 as a `user`-role copy with the same
+/// content and metadata; the others shared as they are. Returns how many
+/// were turned.
+pub fn normalize_outbound_system_messages(
+    messages: Vec<Arc<Message>>,
+) -> (Vec<Arc<Message>>, usize) {
+    if !messages
+        .iter()
+        .skip(1)
+        .any(|m| m.role == MessageRole::System)
+    {
+        return (messages, 0);
+    }
+    let mut converted = 0;
+    let out = messages
+        .into_iter()
+        .enumerate()
+        .map(|(index, message)| {
+            if index != 0 && message.role == MessageRole::System {
+                converted += 1;
+                let mut copy = (*message).clone();
+                copy.role = MessageRole::User;
+                Arc::new(copy)
+            } else {
+                message
+            }
+        })
+        .collect();
+    (out, converted)
+}
+
+/// [`normalize_outbound_system_messages`], and the warning of the first
+/// conversion of the run (`_outbound_system_normalized_warned`) naming the
+/// boundary it happened at.
+pub fn normalize_outbound_system_messages_warned(
+    engine: &QueryEngine,
+    messages: Vec<Arc<Message>>,
+    boundary: &str,
+) -> Vec<Arc<Message>> {
+    let (messages, converted) = normalize_outbound_system_messages(messages);
+    if converted > 0 {
+        let first = engine
+            .slots()
+            .with_unwitnessed(|slot: &mut OutboundSystemNormalized| {
+                !std::mem::replace(&mut slot.warned, true)
+            });
+        if first {
+            tracing::warn!(
+                target: "protocore.runtime.query",
+                "normalized {converted} non-leading system message(s) to user role at the {boundary}"
+            );
+        }
+    }
+    messages
+}
+
+/// `_apply_context_overflow_retry_output_cap(engine, max_output_tokens)`
+/// (`query.py:7921`): inside a bounded context-overflow recovery the output
+/// headroom is the recovery's, never more than asked.
+pub fn apply_context_overflow_retry_output_cap(
+    engine: &QueryEngine,
+    max_output_tokens: i64,
+) -> i64 {
+    let retry_cap = engine.with_state_host(|s| s.context_overflow_retry_max_tokens);
+    context_overflow_retry_output_cap(retry_cap, max_output_tokens)
+}
+
+fn context_overflow_retry_output_cap(retry_cap: Option<i64>, max_output_tokens: i64) -> i64 {
+    match retry_cap {
+        Some(cap) => max_output_tokens.min(cap),
+        None => max_output_tokens,
+    }
+}
+
 /// Whether `fit_request_to_context_measured` would ask the provider for an
 /// exact count of `request` (`request_budget.py:416-427`): counting is on,
 /// the provider counts requests, and the calibrated estimate is within the
@@ -172,6 +256,150 @@ fn exact_count_would_be_asked(
         rc.model_context_window - rc.request_context_safety_tokens - request.max_tokens;
     crate::runtime::request_budget::near_limit(estimate, clip_limit, rc)
         && cx.ports().llm.request_token_counter().is_some()
+}
+
+/// The run's count cache (`engine._exact_token_counts`), taken out of the
+/// engine for one count and put back however the count ends, a
+/// cancellation included: the cache is not held under the engine's lock
+/// across the provider's await.
+struct TakenCounts {
+    home: Arc<crate::exec::lock::LevelLock<ExactTokenCountCache>>,
+    cache: ExactTokenCountCache,
+}
+
+impl TakenCounts {
+    fn take(engine: &QueryEngine) -> Self {
+        let home = engine.with_state_host(|s| s.exact_token_counts.clone());
+        let cache = home.with(std::mem::take);
+        Self { home, cache }
+    }
+}
+
+impl Drop for TakenCounts {
+    fn drop(&mut self) {
+        let cache = std::mem::take(&mut self.cache);
+        self.home.with(|home| *home = cache);
+    }
+}
+
+/// `await asyncio.wait_for(counter(request), timeout=...)` inside
+/// `count_request_tokens_exactly` (`request_budget.py:262-266`): what the
+/// provider's counter answered, the timeout and an `Exception` as a failure
+/// the estimate covers, a cancellation (or `UnbuiltError`) passed through.
+async fn count_with_timeout(
+    llm: &dyn crate::ports::llm::LlmProvider,
+    cx: &CallCx,
+    timer: &dyn crate::exec::clock::Timer,
+    timeout: f64,
+    request: LLMRequest,
+) -> Result<Option<i64>, CountFailure> {
+    let Some(counter) = llm.request_token_counter() else {
+        return Ok(None);
+    };
+    let call = counter.count_request_tokens(cx, request);
+    // `wait_for` with a timeout at or below zero times out at once; one
+    // too long for a deadline waits for the counter alone.
+    let delay = if timeout.is_nan() {
+        None
+    } else if timeout <= 0.0 {
+        Some(std::time::Duration::ZERO)
+    } else {
+        std::time::Duration::try_from_secs_f64(timeout).ok()
+    };
+    let outcome = match delay {
+        Some(delay) => cancellable_task(cx.cancel(), timeout_task(timer, delay, call)).await,
+        None => cancellable_task(cx.cancel(), call).await.map(Timed::Done),
+    };
+    match outcome {
+        Err(_) => Err(CountFailure::Raised(crate::ports::PortError::cancelled())),
+        Ok(Timed::Elapsed) => Err(CountFailure::Failed("TimeoutError()".to_owned())),
+        Ok(Timed::Done(Ok(measured))) => Ok(measured),
+        Ok(Timed::Done(Err(error))) => match error.swallow_unless_unbuilt() {
+            Ok(error) => {
+                let raised = error.raised();
+                let class = raised.class().rsplit('.').next().unwrap_or_default();
+                Err(CountFailure::Failed(format!(
+                    "{class}({:?})",
+                    raised.message()
+                )))
+            }
+            Err(error) => Err(CountFailure::Raised(error)),
+        },
+    }
+}
+
+/// `await count_request_tokens_exactly(request, engine.llm, rc,
+/// cache=engine._exact_token_counts, estimate=estimate)`
+/// (`request_budget.py:225`): the provider's count, `None` when it cannot
+/// say.
+pub(super) async fn count_request_exactly(
+    engine: &QueryEngine,
+    cx: &CallCx,
+    request: &LLMRequest,
+    rc: &crate::contracts::runtime_constants::LoopConstants,
+    estimate: i64,
+) -> Result<Option<i64>, crate::ports::PortError> {
+    let llm = cx.ports().llm.clone();
+    let timer = engine.timer();
+    let (llm, timer): (
+        &dyn crate::ports::llm::LlmProvider,
+        &dyn crate::exec::clock::Timer,
+    ) = (&*llm, &**timer);
+    let timeout = rc.exact_token_count_timeout_seconds;
+    let mut count = move |request: LLMRequest| {
+        let call: futures::future::BoxFuture<'_, Result<Option<i64>, CountFailure>> =
+            Box::pin(count_with_timeout(llm, cx, timer, timeout, request));
+        call
+    };
+    let counter: Option<crate::runtime::request_budget::CountCall<'_>> =
+        llm.request_token_counter().is_some().then_some(&mut count);
+    let mut taken = TakenCounts::take(engine);
+    crate::runtime::request_budget::count_request_tokens_exactly(
+        request,
+        counter,
+        rc,
+        Some(&mut taken.cache),
+        Some(estimate),
+        None,
+    )
+    .await
+}
+
+/// `await fit_request_to_context_measured(request, rc, engine.llm,
+/// cache=engine._exact_token_counts, on_measured=...)` (`query.py:5263-5273`):
+/// a count is handed to `_calibrate_token_estimate(engine, request,
+/// measured, exact=True)` before the fit is attempted on it.
+async fn fit_request_measured(
+    engine: &QueryEngine,
+    cx: &CallCx,
+    request: LLMRequest,
+    rc: &crate::contracts::runtime_constants::LoopConstants,
+) -> Result<FittedRequest, crate::runtime::request_budget::BudgetError> {
+    let counted_request = request.clone();
+    let llm = cx.ports().llm.clone();
+    let timer = engine.timer();
+    let (llm, timer): (
+        &dyn crate::ports::llm::LlmProvider,
+        &dyn crate::exec::clock::Timer,
+    ) = (&*llm, &**timer);
+    let timeout = rc.exact_token_count_timeout_seconds;
+    let mut count = move |request: LLMRequest| {
+        let call: futures::future::BoxFuture<'_, Result<Option<i64>, CountFailure>> =
+            Box::pin(count_with_timeout(llm, cx, timer, timeout, request));
+        call
+    };
+    let mut on_measured = |measured: i64| {
+        calibrate_token_estimate(engine, &counted_request, measured, true);
+    };
+    let mut taken = TakenCounts::take(engine);
+    fit_request_to_context_measured(
+        request,
+        rc,
+        Some(&mut count),
+        Some(&mut taken.cache),
+        Some(&mut on_measured),
+    )
+    .await
 }
 
 /// `_drive_one_stream` (`query.py:4952-5770`): one provider stream, its
@@ -220,10 +448,8 @@ pub async fn drive_one_stream(
     );
     // `_apply_context_overflow_retry_output_cap` (`query.py:7920`): a
     // bounded context-overflow recovery asks for less output.
-    let max_output_tokens = match engine.with_state(cx, |s| s.context_overflow_retry_max_tokens) {
-        Some(cap) => max_output_tokens.min(cap),
-        None => max_output_tokens,
-    };
+    let retry_cap = engine.with_state(cx, |s| s.context_overflow_retry_max_tokens);
+    let max_output_tokens = context_overflow_retry_output_cap(retry_cap, max_output_tokens);
     let mut messages: Vec<Arc<Message>> = Vec::with_capacity(history.len() + 1);
     let body: Vec<&str> = context
         .system_sections
@@ -251,19 +477,14 @@ pub async fn drive_one_stream(
     } else {
         request::repair_outbound_tool_pairing_with(messages, placeholder)?
     };
-    // `_normalize_outbound_system_messages`: a system message past the
-    // first is turned into a user one (the context area's); the skeleton
-    // refuses a history that carries one.
-    if messages
-        .iter()
-        .skip(1)
-        .any(|m| m.role == MessageRole::System)
-    {
-        return Err(TurnError::unbuilt(
-            "context",
-            "_normalize_outbound_system_messages over a non-leading system message",
-        ));
-    }
+    // `_normalize_outbound_system_messages` (`query.py:5028-5041`): a system
+    // message past the first goes out as a user one, said once per run.
+    let messages = normalize_outbound_system_messages_warned(
+        engine,
+        messages,
+        "request boundary (vLLM-400 guard; likely a legacy compaction summary from a \
+         persisted snapshot)",
+    );
     // `apply_system_and_3(full_messages)` (`query.py:5036`).
     let cache_breakpoints: Vec<crate::contracts::llm::CacheBreakpoint> =
         crate::runtime::prompt_caching::placements(messages.len(), |i| {
@@ -375,18 +596,17 @@ pub async fn drive_one_stream(
     engine.with_state(cx, |s| s.last_dispatched_prompt = None);
     // `fit_request_to_context_measured` (`query.py:5264-5273`): near the
     // edge a provider that counts requests is asked, and its count sizes the
-    // request in place of the estimate. The count's cache cannot be held
-    // across the await under the engine's lock yet, so the native turn
-    // refuses here rather than size by the estimate where the reference
-    // sizes by the count.
-    if exact_count_would_be_asked(&rc, &request, prompt_tokens, cx) {
-        return Err(TurnError::unbuilt(
-            "stream",
-            "fit_request_to_context_measured: the exact token count of a request near the \
-             edge of the window, from a provider that counts requests",
-        ));
-    }
-    let request = match fit_request_to_prompt_tokens(request, &rc, prompt_tokens) {
+    // request in place of the estimate, after it set the calibration. Where
+    // nothing would be asked, the fit is the estimate's, made on the
+    // estimate already in hand.
+    let fitted = if exact_count_would_be_asked(&rc, &request, prompt_tokens, cx) {
+        fit_request_measured(engine, cx, request, &rc)
+            .await
+            .map(|fitted| fitted.request)
+    } else {
+        fit_request_to_prompt_tokens(request, &rc, prompt_tokens)
+    };
+    let request = match fitted {
         Ok(request) => request,
         Err(crate::runtime::request_budget::BudgetError::ContextWindowExceeded(error)) => {
             return Ok(AttemptEnd::Raised(

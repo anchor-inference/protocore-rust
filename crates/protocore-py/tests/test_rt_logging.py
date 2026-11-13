@@ -49,3 +49,24 @@ async def test_levels_python_has_and_tracing_does_not(scripted, caplog):
         (logging.CRITICAL, "critical"),
         (logging.ERROR, "error"),
     ]
+
+
+async def test_a_record_written_under_a_lock_reaches_logging_before_the_next_event(scripted, caplog):
+    # A record written while native code holds a lock is kept until the lock
+    # is let go, and goes ahead of whatever the turn asks of its consumer
+    # next: the event, and the turn's end.
+    caplog.set_level(logging.DEBUG, logger=LOGGER)
+
+    def said():
+        return [r.getMessage() for r in caplog.records if r.name == LOGGER]
+
+    for _ in range(50):
+        caplog.clear()
+        turn = scripted(
+            [("log_locked", LOGGER, 30, "before the event"), ("emit", 1), ("log_locked", LOGGER, 30, "before the end")]
+        )
+        seen = []
+        async for ev in run_generator(None, turn):
+            seen.append((ev, said()))
+        assert seen == [(1, ["before the event"])]
+        assert said() == ["before the event", "before the end"]

@@ -116,17 +116,16 @@ impl StrategyEngine for PlanHost<'_> {
                 "_repair_outbound_tool_pairing over a plan call's history with tool calls",
             ));
         }
-        // `_normalize_outbound_system_messages`.
-        if messages
-            .iter()
-            .skip(1)
-            .any(|m| m.role == MessageRole::System)
-        {
-            return Err(unbuilt(
-                "context",
-                "_normalize_outbound_system_messages over a non-leading system message",
-            ));
-        }
+        // `_normalize_outbound_system_messages` (`loop_strategies.py:327-338`).
+        let messages = super::stream::normalize_outbound_system_messages_warned(
+            self.engine,
+            messages.into_iter().map(Arc::new).collect(),
+            "plan-call boundary (vLLM-400 guard)",
+        );
+        let messages: Vec<Message> = messages
+            .into_iter()
+            .map(|m| Arc::try_unwrap(m).unwrap_or_else(|m| (*m).clone()))
+            .collect();
         Ok(messages)
     }
 
