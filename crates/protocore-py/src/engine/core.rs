@@ -507,7 +507,34 @@ impl QueryEngineCore {
         // history natively is read after a look at the messages that may
         // have been changed in place (`history::look`).
         built.watch.mark();
+        // A look before this one could not read a message of the history:
+        // looked at again now, and raised while it still cannot be read.
+        if built.watch.failure().is_some() {
+            self.look_now()?;
+        }
         Ok(&built.engine)
+    }
+
+    /// Look at the messages of `engine.history` now, on a thread of the
+    /// host, and raise when one of them does not read as a message
+    /// (`history::look_failure`). The look the next native read would make
+    /// is made here, so that read does not make it again.
+    pub(crate) fn look_now(&self) -> PyResult<()> {
+        let Some(built) = self.built.get() else {
+            return Ok(());
+        };
+        // Under a native lock the GIL is not taken: what the last look
+        // found is what is raised.
+        let failure = crate::rt::gil::py_try_enter(|py| {
+            built.watch.looked();
+            let _ = self.sync_history(py);
+            built.watch.failure()
+        })
+        .unwrap_or_else(|_| built.watch.failure());
+        match failure {
+            Some(what) => Err(super::history::look_failure(&what)),
+            None => Ok(()),
+        }
     }
 
     /// Put the messages of `engine.history` Python changed in place into

@@ -381,11 +381,22 @@ a dictionary without a call the extension sees. So:
   the history's facts once more. A look made in the turn's poll is part of
   the consumer's step and is counted against the step's budget like any
   other work of the poll.
-- **A message that is no longer a message.** A look that cannot read what
-  Python made of a message (a value in its metadata that is not data)
-  cannot raise into the read it precedes: it is reported through
-  `sys.unraisablehook`, the history keeps the value it had, and the
-  message stays watched, so every later look says it again.
+- **A message that is no longer a message.** A message's `metadata` and a
+  block's dictionary take any object, as on construction: the crate's
+  value holds what of it is data (a value that is not data reads as
+  `null`). A message whose reasoning items hold a value that is not data
+  cannot be read as a message at all, and the history cannot hold what the
+  reference would read, not even a key changed correctly beside it. The
+  look keeps what went wrong (`history::Watch::failure`) and the message
+  stays watched; the look itself cannot raise into the read it precedes,
+  so the next place that can raise does, with `UnbuiltError`: the
+  admission of a run (which looks first and refuses to start), the turn
+  itself (a look of the turn that fails cancels the turn at its next
+  await, refuses its events from then and ends it with the error), and
+  every call from Python that reaches the engine
+  (`QueryEngineCore::engine`), which looks again first: while the message
+  still does not read, each call raises; once Python takes the value out,
+  the look reads the message as it stands, changes beside it included.
 - **What is not seen.** A block object the host kept and changed before the
   message that was built from it handed anything out
   (`b = ToolResultBlock(...); m = Message(content_blocks=[b]);

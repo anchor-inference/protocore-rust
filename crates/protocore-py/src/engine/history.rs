@@ -93,7 +93,6 @@ struct Open {
 
 /// What a history shares with whoever has to know, without the GIL,
 /// whether a sync has anything to look at.
-#[derive(Default)]
 pub(crate) struct Watch {
     /// Code of the host ran since the messages were last looked at.
     host_ran: AtomicBool,
@@ -101,6 +100,12 @@ pub(crate) struct Watch {
     open: AtomicUsize,
     /// How far into the log of hand-outs the history has read.
     seen: AtomicU64,
+    /// The last look met a message that does not read back as a message
+    /// (a value that is not data in its metadata): what was wrong, until a
+    /// look reads every watched message again.
+    failed: LevelLock<Option<String>>,
+    /// `failed` is set: read without the lock.
+    has_failed: AtomicBool,
 }
 
 impl Watch {
@@ -111,13 +116,43 @@ impl Watch {
             host_ran: AtomicBool::new(false),
             open: AtomicUsize::new(0),
             seen: AtomicU64::new(HANDED_OUT.load(Ordering::Acquire)),
+            failed: LevelLock::new(Level::Cell, None),
+            has_failed: AtomicBool::new(false),
         })
+    }
+
+    /// What the last look could not read, when it could not: the history
+    /// then holds the message as it was before, which is not what the
+    /// reference would read. Told to the host at the next place that can
+    /// raise ([`look_failure`]).
+    pub(crate) fn failure(&self) -> Option<String> {
+        if !self.has_failed.load(Ordering::Acquire) {
+            return None;
+        }
+        self.failed.with(|failed| failed.clone())
+    }
+
+    fn fail(&self, what: String) {
+        self.failed.with(|failed| *failed = Some(what));
+        self.has_failed.store(true, Ordering::Release);
+    }
+
+    fn clear_failure(&self) {
+        if self.has_failed.swap(false, Ordering::AcqRel) {
+            self.failed.with(|failed| *failed = None);
+        }
     }
 
     /// Code of the host ran (or may have: a call from Python reached the
     /// engine): the next native read of the history looks first.
     pub(crate) fn mark(&self) {
         self.host_ran.store(true, Ordering::Release);
+    }
+
+    /// A look is made right now: the note that code of the host ran is
+    /// taken by it.
+    pub(crate) fn looked(&self) {
+        self.host_ran.store(false, Ordering::Release);
     }
 
     /// Whether code of the host ran since this was last asked.
@@ -184,11 +219,10 @@ pub(crate) fn look(watch: &Arc<Watch>, weak: &Arc<Py<PyAny>>) {
             let Ok(core) = engine.cast::<super::core::QueryEngineCore>() else {
                 return;
             };
-            // No caller to raise to from inside a read: said to the
-            // interpreter, and the message stays watched.
-            if let Err(err) = core.get().sync_history(py) {
-                err.write_unraisable(py, Some(&engine));
-            }
+            // No caller to raise to from inside a read: the watch keeps
+            // what went wrong, and the next place that can raise does
+            // (`Watch::failure`).
+            let _ = core.get().sync_history(py);
         }
     };
     if crate::rt::runtime::on_runtime_thread() {
@@ -211,6 +245,20 @@ pub(crate) fn look(watch: &Arc<Watch>, weak: &Arc<Py<PyAny>>) {
     } else {
         watch.mark();
     }
+}
+
+/// The error a host meets once a look could not read a message of the
+/// history ([`Watch::failure`]): the reference holds any value in a
+/// message's metadata, the crate's history only data, so the history holds
+/// that message as it was before, and nothing native is read past it
+/// without saying so.
+pub(crate) fn look_failure(what: &str) -> PyErr {
+    crate::surface::unbuilt::note_unbuilt_hit();
+    crate::surface::unbuilt::UnbuiltError::new_err(format!(
+        "a message of engine.history changed in place no longer reads as a message ({what}): \
+         a value that is not data in a message is not built yet: its native translation \
+         (area engine-surface) has not landed in this wheel"
+    ))
 }
 
 /// The types area's hook: `object` wrote fields into its dictionary.
@@ -272,7 +320,12 @@ impl EngineHistory {
     /// Put the messages Python changed in place into the engine's history
     /// as they stand now. See the module's notes.
     pub(crate) fn sync(&self, py: Python<'_>) -> PyResult<()> {
-        if !self.watch.may_have_changed() || self.syncing.swap(true, Ordering::AcqRel) {
+        if !self.watch.may_have_changed() {
+            // Nothing watched: nothing that fails to read either.
+            self.watch.clear_failure();
+            return Ok(());
+        }
+        if self.syncing.swap(true, Ordering::AcqRel) {
             return Ok(());
         }
         struct Done<'a>(&'a AtomicBool);
@@ -289,10 +342,6 @@ impl EngineHistory {
         let mut kept = Vec::with_capacity(open.len());
         let mut failed = None;
         for mut entry in open.drain(..) {
-            if failed.is_some() {
-                kept.push(entry);
-                continue;
-            }
             match message_standing(entry.object.bind(py), &entry.held) {
                 Ok(Standing::Fixed) => drop(entry),
                 Ok(Standing::Same) => kept.push(entry),
@@ -303,9 +352,12 @@ impl EngineHistory {
                 }
                 Err(err) => {
                     // What Python put there is not a message any more: it
-                    // stays watched and the caller is told.
+                    // stays watched, the others are still looked at, and
+                    // the first such error is what the host is told.
                     kept.push(entry);
-                    failed = Some(err);
+                    if failed.is_none() {
+                        failed = Some(err);
+                    }
                 }
             }
         }
@@ -350,8 +402,14 @@ impl EngineHistory {
         // Released after the lock, as every Python object is.
         drop(displaced);
         match failed {
-            Some(err) => Err(err),
-            None => Ok(()),
+            Some(err) => {
+                self.watch.fail(err.to_string());
+                Err(err)
+            }
+            None => {
+                self.watch.clear_failure();
+                Ok(())
+            }
         }
     }
 

@@ -232,6 +232,94 @@ async def test_a_turn_reads_what_a_hook_changed_in_place() -> None:
     assert run_has_final_answer(engine) is True
 
 
+# --- a message that no longer reads as one ---------------------------------
+
+def _unbuilt() -> type[BaseException]:
+    from protocore._rs import UnbuiltError
+
+    return UnbuiltError
+
+
+async def _drain(engine: QueryEngine, message: Message) -> list:
+    return [event async for event in engine.run(message)]
+
+
+# A message's metadata and a block's take any object, as on construction:
+# the crate's value gets what of it is data. Its reasoning items do not, so
+# a value that is not data there leaves the whole message unreadable.
+
+
+def _reasoned() -> list[Message]:
+    """`_finished()`, the call's message carrying reasoning items."""
+    call, result = _finished()
+    call = Message(
+        role=call.role, content_blocks=call.content_blocks, metadata=dict(call.metadata),
+        reasoning_items=[{"type": "reasoning", "id": "r1"}],
+    )
+    return [call, result]
+
+
+async def test_a_message_that_stops_reading_as_one_refuses_the_run() -> None:
+    """A correct change and a value that is not data in the same message:
+    the history cannot hold the message as it stands, and the run says so
+    rather than reading the message as it was."""
+    llm = InMemoryLLMProvider()
+    engine = _engine(llm)
+    engine.history.extend(_reasoned())
+    llm.queue_response(text="the answer")
+    call = engine.history[0]
+    for message in engine.history:
+        message.metadata.pop(SESSION_HISTORY_SEED_METADATA_KEY)
+    call.reasoning_items[0]["handle"] = object()
+    with pytest.raises(_unbuilt(), match="no longer reads as a message"):
+        await _drain(engine, _user("go"))
+    # And so does every later call that reads the history, until the value
+    # is taken out again: then the change made beside it is what is read.
+    with pytest.raises(_unbuilt()):
+        _history_has_terminal_tool_result(engine)
+    del call.reasoning_items[0]["handle"]
+    assert SESSION_HISTORY_SEED_METADATA_KEY not in _dumped(engine)[0]["metadata"]
+    await _drain(engine, _user("go"))
+    assert run_has_final_answer(engine) is True
+
+
+def test_a_read_after_the_look_that_failed_raises() -> None:
+    engine = _engine()
+    engine.history.extend(_reasoned())
+    message = engine.history[0]
+    message.metadata.pop(SESSION_HISTORY_SEED_METADATA_KEY)
+    message.reasoning_items[0]["when"] = object()
+    # The read that meets it first cannot raise from inside the native
+    # read; the next call into the engine does, and every one after it.
+    _history_has_terminal_tool_result(engine)
+    with pytest.raises(_unbuilt()):
+        _dumped(engine)
+    with pytest.raises(_unbuilt()):
+        _dumped(engine)
+    message.reasoning_items[0]["when"] = [1, 2]
+    dumped = _dumped(engine)[0]
+    assert SESSION_HISTORY_SEED_METADATA_KEY not in dumped["metadata"]
+    assert dumped["reasoning_items"][0]["when"] == [1, 2]
+
+
+async def test_a_message_that_stops_reading_as_one_during_the_turn_ends_it() -> None:
+    llm = InMemoryLLMProvider()
+    engine = _engine(llm)
+    engine.history.extend(_reasoned())
+    items = engine.history[0].reasoning_items  # handed out before the turn
+    llm.queue_tool_call_response(tool_call_id="t1", tool_name="Missing", tool_input={})
+    llm.queue_response(text="the answer")
+    seen = []
+    with pytest.raises(_unbuilt(), match="no longer reads as a message"):
+        async for event in engine.run(_user("go")):
+            seen.append(event)
+            if len(seen) == 1:
+                items[0]["handle"] = object()
+    # The turn did not read on past the message it could not read: the
+    # second request never went out.
+    assert len(llm.calls) <= 1
+
+
 # --- which messages are looked at -----------------------------------------
 
 def _watched(engine: QueryEngine) -> int:
