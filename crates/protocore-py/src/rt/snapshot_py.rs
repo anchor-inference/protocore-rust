@@ -38,7 +38,98 @@ use serde_json::{Map, Value};
 /// each beside its message: the engine's slot.
 #[derive(Default)]
 pub(crate) struct MessageViews {
-    kept: Vec<(Arc<Message>, Py<PyAny>)>,
+    kept: Vec<(Arc<Message>, View)>,
+}
+
+/// A JSON value as Python objects, kept: what a copy is made from. A dict
+/// or a list knows which of its values are dicts or lists themselves, so a
+/// copy is the container copied whole and those values put in anew.
+enum View {
+    /// A string, a number, `None`, `True`, `False`: the same object in
+    /// every copy.
+    Leaf(Py<PyAny>),
+    Dict {
+        made: Py<PyDict>,
+        nested: Vec<(Py<PyString>, View)>,
+    },
+    List {
+        made: Py<PyList>,
+        nested: Vec<(usize, View)>,
+    },
+}
+
+impl View {
+    /// The kept object itself: what a container that holds this value
+    /// holds, never handed out.
+    fn kept<'py>(&self, py: Python<'py>) -> Bound<'py, PyAny> {
+        match self {
+            View::Leaf(made) => made.bind(py).clone(),
+            View::Dict { made, .. } => made.bind(py).clone().into_any(),
+            View::List { made, .. } => made.bind(py).clone().into_any(),
+        }
+    }
+
+    /// A copy: new dicts and lists all the way down, the strings and
+    /// numbers the same objects.
+    fn copy<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyAny>> {
+        Ok(match self {
+            View::Leaf(made) => made.bind(py).clone(),
+            View::Dict { made, nested } => {
+                let fresh = made.bind(py).copy()?;
+                for (key, value) in nested {
+                    fresh.set_item(key.bind(py), value.copy(py)?)?;
+                }
+                fresh.into_any()
+            }
+            View::List { made, nested } => {
+                let made = made.bind(py);
+                let fresh = made.get_slice(0, made.len());
+                for (index, value) in nested {
+                    fresh.set_item(*index, value.copy(py)?)?;
+                }
+                fresh.into_any()
+            }
+        })
+    }
+}
+
+/// `value` as a [`View`].
+fn to_view(keys: &mut Keys<'_>, value: &Value) -> PyResult<View> {
+    let py = keys.py;
+    Ok(match value {
+        Value::Array(items) => {
+            let made = PyList::empty(py);
+            let mut nested = Vec::new();
+            for (index, item) in items.iter().enumerate() {
+                let view = to_view(keys, item)?;
+                made.append(view.kept(py))?;
+                if !matches!(view, View::Leaf(_)) {
+                    nested.push((index, view));
+                }
+            }
+            View::List {
+                made: made.unbind(),
+                nested,
+            }
+        }
+        Value::Object(map) => {
+            let made = PyDict::new(py);
+            let mut nested = Vec::new();
+            for (key, item) in map {
+                let key = keys.get(key);
+                let view = to_view(keys, item)?;
+                made.set_item(&key, view.kept(py))?;
+                if !matches!(view, View::Leaf(_)) {
+                    nested.push((key.unbind(), view));
+                }
+            }
+            View::Dict {
+                made: made.unbind(),
+                nested,
+            }
+        }
+        leaf => View::Leaf(to_py(keys, leaf)?.unbind()),
+    })
 }
 
 /// The keys of the dicts being made: one Python string for each distinct
@@ -101,32 +192,6 @@ fn map_to_py<'py>(keys: &mut Keys<'py>, map: &Map<String, Value>) -> PyResult<Bo
     Ok(dict)
 }
 
-/// A copy of what [`to_py`] made: new dicts and lists all the way down,
-/// the strings and numbers the same objects.
-fn copy<'py>(made: &Bound<'py, PyAny>) -> PyResult<Bound<'py, PyAny>> {
-    if let Ok(dict) = made.cast_exact::<PyDict>() {
-        let fresh = dict.copy()?;
-        for (key, value) in dict.iter() {
-            if value.is_exact_instance_of::<PyDict>() || value.is_exact_instance_of::<PyList>() {
-                fresh.set_item(key, copy(&value)?)?;
-            }
-        }
-        return Ok(fresh.into_any());
-    }
-    if let Ok(list) = made.cast_exact::<PyList>() {
-        let fresh = PyList::empty(made.py());
-        for item in list.iter() {
-            if item.is_exact_instance_of::<PyDict>() || item.is_exact_instance_of::<PyList>() {
-                fresh.append(copy(&item)?)?;
-            } else {
-                fresh.append(item)?;
-            }
-        }
-        return Ok(fresh.into_any());
-    }
-    Ok(made.clone())
-}
-
 /// The snapshot `shared` of `engine` as `engine.snapshot()` returns it.
 pub(crate) fn snapshot_to_py<'py>(
     py: Python<'py>,
@@ -172,7 +237,7 @@ pub(crate) fn snapshot_to_py<'py>(
 fn dump_history<'py>(
     keys: &mut Keys<'py>,
     history: &protocore::ports::history::HistorySnapshot,
-    kept: &mut Vec<(Arc<Message>, Py<PyAny>)>,
+    kept: &mut Vec<(Arc<Message>, View)>,
 ) -> PyResult<Bound<'py, PyList>> {
     let py = keys.py;
     let out = PyList::empty(py);
@@ -183,7 +248,7 @@ fn dump_history<'py>(
                 .get(index)
                 .is_some_and(|(m, _)| Arc::ptr_eq(m, message))
         {
-            out.append(copy(kept[index].1.bind(py))?)?;
+            out.append(kept[index].1.copy(py)?)?;
             continue;
         }
         if same {
@@ -192,9 +257,9 @@ fn dump_history<'py>(
             let stale = kept.split_off(index);
             drop(stale);
         }
-        let made = to_py(keys, &message.to_json())?;
-        out.append(copy(&made)?)?;
-        kept.push((message.clone(), made.unbind()));
+        let made = to_view(keys, &message.to_json())?;
+        out.append(made.copy(py)?)?;
+        kept.push((message.clone(), made));
     }
     if same && kept.len() > history.len() {
         let stale = kept.split_off(history.len());
