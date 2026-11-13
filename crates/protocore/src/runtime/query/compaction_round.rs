@@ -338,7 +338,7 @@ pub async fn run_compaction_into(
     let rc = manager.rc();
     let budgets = derive_budgets(&rc);
     let tokens_before = manager.current_prompt_tokens(&history_vec(&engine.history()));
-    super::persist_history(engine).map_err(PolicyStop::from)?;
+    super::persist_history(engine, cx).map_err(PolicyStop::from)?;
     let history_before_pass = engine.history();
     out.emit(turn_event(
         engine,
@@ -665,7 +665,7 @@ pub async fn handle_context_window_exceeded(
     let manager_rc = manager.rc();
     let budgets = derive_budgets(&manager_rc);
     let tokens_before = manager.current_prompt_tokens(&history_vec(&engine.history()));
-    super::persist_history(engine).map_err(PolicyStop::from)?;
+    super::persist_history(engine, cx).map_err(PolicyStop::from)?;
     let history_before_pass = engine.history();
     out.emit(turn_event(
         engine,

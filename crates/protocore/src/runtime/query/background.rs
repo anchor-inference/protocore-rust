@@ -100,7 +100,7 @@ pub async fn maybe_place_background_wakes(
     let mut history = engine.history();
     history.push(std::sync::Arc::new(message));
     engine.set_history(history);
-    super::persist_history(engine)?;
+    super::persist_history(engine, cx)?;
     Ok(BackgroundWakeOutcome {
         task_ids: ids,
         detached_reason,

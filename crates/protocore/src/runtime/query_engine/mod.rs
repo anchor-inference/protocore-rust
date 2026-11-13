@@ -273,6 +273,16 @@ pub trait EngineHost: Send + Sync {
         ))
     }
 
+    /// `persist_history(engine)` (`runtime/history_persist.py:309`) when the
+    /// host attached a session history store (`persist_history_delta` or
+    /// `persist_session_history` on the engine, [`has_attr`]): the host
+    /// compares its message objects against the marker and hands the store
+    /// the delta. `None` when the host has no such store.
+    fn persist_history(&self, cx: &CallCx) -> Option<Result<(), PortError>> {
+        let _ = cx;
+        None
+    }
+
     /// `await self._persist_snapshot()` when the host replaced the method on
     /// the instance or the class (a test double that intercepts it); `None`
     /// runs the native one.

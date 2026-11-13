@@ -403,16 +403,21 @@ fn commit_usage(engine: &QueryEngine) -> Result<Option<TurnEvent>, TurnError> {
     Ok(None)
 }
 
-/// `persist_history(engine)` (`runtime/history_persist.py`): nothing to hand
-/// over without a session history store.
-fn persist_history(engine: &QueryEngine) -> Result<(), TurnError> {
+/// `persist_history(engine)` (`runtime/history_persist.py:309`): nothing to
+/// hand over without a session history store; with one, the host's
+/// comparison of its own message objects against the marker it keeps
+/// ([`crate::runtime::query_engine::EngineHost::persist_history`]).
+pub(crate) fn persist_history(engine: &QueryEngine, cx: &CallCx) -> Result<(), TurnError> {
     if let Some(host) = engine.host()
         && (host.has_attr("persist_history_delta") || host.has_attr("persist_session_history"))
     {
-        return Err(TurnError::unbuilt(
-            "integration",
-            "persist_history(engine) with a session history store attached",
-        ));
+        return match host.persist_history(cx) {
+            Some(written) => written.map_err(TurnError::from),
+            None => Err(TurnError::unbuilt(
+                "integration",
+                "persist_history(engine) with a session history store attached",
+            )),
+        };
     }
     Ok(())
 }
@@ -504,7 +509,7 @@ pub async fn drive_turn(engine: &QueryEngine, cx: &mut CallCx) -> Result<(), Tur
         s.reset_block_idx();
         s.total_usage.reset_turn();
     });
-    persist_history(engine)?;
+    persist_history(engine, cx)?;
     skills::populate_discovered_rules(engine, cx).await?;
     dispatch::replay_recorded_tool_outcomes(engine, cx).await?;
     dispatch::settle_interrupted_tool_intents(engine, cx).await?;
