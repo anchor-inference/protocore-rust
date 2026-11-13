@@ -57,7 +57,9 @@ use std::task::{Context, Poll};
 
 use crate::exec::cancel::{Interruptible, IsCancelled};
 
-pub use drive::{CallCx, CancelEventPort, DriveId, DriveScope, NativeDrive, PortsRef, TurnScope};
+pub use drive::{
+    CallCx, CancelEventPort, DriveId, DriveKeeper, DriveScope, NativeDrive, PortsRef, TurnScope,
+};
 
 /// An object of the host carried through the crate untouched: a Python
 /// object in the binding, anything a Rust host likes. The crate never looks

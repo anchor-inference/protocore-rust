@@ -99,6 +99,10 @@ impl<T> HostCall<T> {
                         Some((current, Some(fut))) if *current == id => Some(fut.clone_ref(py)),
                         _ => None,
                     });
+                    // A call the loop answered itself, the drive having no
+                    // consumer any more, is a task of the host.
+                    let fut =
+                        fut.or_else(|| ctl.task.with(|t| t.as_ref().map(|t| t.clone_ref(py))));
                     if let Some(fut) = fut {
                         let _ = fut.bind(py).call_method0("cancel");
                     }
