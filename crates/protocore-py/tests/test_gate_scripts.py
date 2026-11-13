@@ -326,10 +326,13 @@ def test_the_scanner_does_not_count_unseen_instance_patches_as_honoured(tmp_path
     for site in sites:
         by_target.setdefault(site.target, []).append(site)
     klass = lambda target: sorted({site.klass for site in by_target[target]})  # noqa: E731
-    # The binding refuses a method replaced on an engine's manager with UnbuiltError: the node stops loudly.
-    assert klass("engine.context_manager.run_compaction") == ["refused"]
-    assert klass("engine.context_manager.has_proactive_work") == ["refused"]  # an assignment is a patch too
-    assert klass("engine.needs_compaction") == ["host"]  # no refusal: the seam is read by nobody
+    # The turn calls the compaction methods of an engine's manager through the host when they are
+    # replaced (HOSTED_METHODS, host_pass.rs): reached, an assignment as much as a monkeypatch.
+    assert klass("engine.context_manager.run_compaction") == ["port"]
+    # A plain assignment is recorded only when the binding does not honour it.
+    assert "engine.context_manager.has_proactive_work" not in by_target
+    # The engine's compaction gates set on the instance are called by the turn (call_attr_truthy).
+    assert klass("engine.needs_compaction") == ["port"]
     assert klass("engine.llm") == ["port"]
     assert "engine.context_manager._compaction_llm" not in by_target  # data the binding does read back
 
@@ -342,7 +345,8 @@ def test_the_scanner_does_not_count_unseen_instance_patches_as_honoured(tmp_path
     # The scan believes the refusal only while the binding's source holds it: with the flag, the
     # __setattr__ or the UnbuiltError gone, or a method the native class does not have, it is open again.
     names = scanner._native_manager_methods()
-    assert {"run_compaction", "has_proactive_work", "force_compaction"} <= names
+    assert {"needs_compaction", "build_context"} <= names
+    assert not {"run_compaction", "has_proactive_work", "force_compaction"} & names
     source = tmp_path / "manager.rs"
     for text in ("", "fn run_compaction() {}", "engine_held fn __setattr__ UnbuiltError"):
         source.write_text(text, encoding="utf-8")
