@@ -464,8 +464,15 @@ impl std::future::Future for PullOnError {
     ) -> std::task::Poll<Self::Output> {
         let this = &mut *self;
         let out = std::task::ready!(this.call.as_mut().poll(task));
-        if out.is_err() {
-            this.handle.pull_from_host(&this.cx);
+        if let Err(error) = &out
+            && let Err(unsynced) = this.handle.pull_from_host(&this.cx)
+        {
+            // The call failed already and fails with its own error; the
+            // run state the tool wrote before it could not be read back.
+            tracing::error!(
+                target: "protocore.contracts.run_state",
+                "the run state could not be read back after the tool failed ({error}): {unsynced}"
+            );
         }
         std::task::Poll::Ready(out)
     }

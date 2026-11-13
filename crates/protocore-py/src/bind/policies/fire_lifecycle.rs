@@ -83,11 +83,17 @@ fn fire_lifecycle(
     payload: &Bound<'_, PyAny>,
 ) -> PyResult<Py<PyAny>> {
     let py = engine.py();
-    let native = engine
-        .cast::<QueryEngineCore>()?
-        .get()
-        .engine("fire_lifecycle")?
-        .clone();
+    // The reference takes any engine (`engine: Any`); the dispatch here is
+    // the crate's, over the wheel's engine only.
+    let Ok(core) = engine.cast::<QueryEngineCore>() else {
+        crate::surface::unbuilt::note_unbuilt_hit();
+        return Err(crate::surface::unbuilt::UnbuiltError::new_err(format!(
+            "{MODULE}.fire_lifecycle on an engine that is not the native QueryEngine ({}) is \
+             not built yet: the native dispatch reads the native engine's registrations",
+            engine.get_type()
+        )));
+    };
+    let native = core.get().engine("fire_lifecycle")?.clone();
     let point: String = point
         .getattr("value")
         .unwrap_or_else(|_| point.clone())

@@ -609,10 +609,12 @@ pub(super) async fn dispatch_read_batch(
     max_messages: &mut i64,
 ) -> Result<BatchEnd, TurnError> {
     let state = engine.run_state();
-    state.pull_from_host(cx);
+    state.pull_from_host(cx)?;
     let result = read_batch_in_step(engine, cx, flags, batch, sink, max_messages).await;
-    state.push_to_host(cx);
-    result
+    let pushed = state.push_to_host(cx);
+    let result = result?;
+    pushed?;
+    Ok(result)
 }
 
 async fn read_batch_in_step(
@@ -799,7 +801,7 @@ pub(super) async fn dispatch_delegation_batch(
     max_messages: &mut i64,
 ) -> Result<BatchEnd, TurnError> {
     let state = engine.run_state();
-    state.pull_from_host(cx);
+    state.pull_from_host(cx)?;
     let result = delegation_batch_in_step(
         engine,
         cx,
@@ -810,8 +812,10 @@ pub(super) async fn dispatch_delegation_batch(
         max_messages,
     )
     .await;
-    state.push_to_host(cx);
-    result
+    let pushed = state.push_to_host(cx);
+    let result = result?;
+    pushed?;
+    Ok(result)
 }
 
 async fn delegation_batch_in_step(

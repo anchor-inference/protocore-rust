@@ -225,22 +225,6 @@ impl PyPerIterationCompactionPolicy {
         Policy::NAME
     }
 
-    /// `frozenset({TurnCoordinate.iteration_end})`, read off an instance: the
-    /// enum is the facade's, which is not importable while the extension
-    /// itself is being built.
-    #[getter]
-    fn coordinates(&self, py: Python<'_>) -> PyResult<Py<PyAny>> {
-        let coordinate = crate::bind::leaves::facade_attr(
-            py,
-            "protocore.contracts.turn_policy",
-            "TurnCoordinate",
-        )?
-        .getattr("iteration_end")?;
-        Ok(pyo3::types::PyFrozenSet::new(py, [coordinate])?
-            .into_any()
-            .unbind())
-    }
-
     /// `async for event in policy.apply(turn)`.
     fn apply(&self, py: Python<'_>, turn: &Bound<'_, PyAny>) -> PyResult<Py<PyAny>> {
         let engine = Arc::new(turn.getattr("engine")?.unbind());
@@ -381,5 +365,11 @@ impl TurnBody for Apply {
 pub(super) fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
     let ns = crate::surface::namespace::module(m, MODULE)?;
     ns.add_class::<PyPerIterationCompactionPolicy>()?;
+    // `coordinates = frozenset({TurnCoordinate.iteration_end})`, a class
+    // attribute.
+    super::class_coordinates::install(
+        &m.py().get_type::<PyPerIterationCompactionPolicy>(),
+        &["iteration_end"],
+    )?;
     Ok(())
 }

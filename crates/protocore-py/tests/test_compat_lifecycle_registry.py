@@ -118,8 +118,10 @@ async def test_an_around_host_gets_a_next_that_runs_the_rest_of_the_chain() -> N
     async def around(context, next_):
         seen.append(context)
         inner = await next_(context.with_payload({**context.payload, "wrapped": True}))
-        assert isinstance(inner, LifecycleOutcome)
-        return inner
+        # The work answers what it answers, as it is: a mapping shaped like
+        # an outcome is not read as one.
+        assert type(inner) is dict
+        return LifecycleOutcome(payload=inner["payload"])
 
     registry = Registry(around=around)
     (answer,) = await collect(engine(registry), [("around", {"k": 1})])
@@ -157,6 +159,8 @@ async def test_the_native_registry_runs_a_python_around_handler_through_the_port
     async def wrap(context, next_):
         order.append("before")
         out = await next_(context)
+        # The rest of the chain answers its outcome.
+        assert isinstance(out, LifecycleOutcome)
         order.append("after")
         return out
 

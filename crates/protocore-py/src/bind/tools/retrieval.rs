@@ -15,9 +15,11 @@
 //!
 //! A Python subclass of a native class is made by the native `__new__` from
 //! the arguments the call gave; its `__init__` runs afterwards, and the
-//! native `__init__` its `super().__init__(...)` reaches changes nothing, so
-//! a subclass counts or wraps a construction but cannot change what is
-//! built by changing the arguments it passes up.
+//! native `__init__` its `super().__init__(...)` reaches builds nothing. A
+//! subclass counts or wraps a construction; one that passes up arguments
+//! other than the ones the object was made from (documents filtered, other
+//! settings) would be built from the originals, so that native `__init__`
+//! refuses it with `UnbuiltError` instead.
 
 use std::collections::HashSet;
 use std::sync::Arc;
@@ -38,6 +40,38 @@ pub(crate) const MODULE: &str = "protocore.runtime.tool_retrieval";
 
 fn string_attr(object: &Bound<'_, PyAny>, name: &str) -> PyResult<String> {
     object.getattr(name)?.extract()
+}
+
+/// `UnbuiltError`: `class` (a subclass of native `native`) passed up to the
+/// native `__init__` other arguments than the ones the object was made from.
+fn refuse_other_arguments(object: &Bound<'_, PyAny>, native: &str, what: &str) -> PyErr {
+    crate::surface::unbuilt::note_unbuilt_hit();
+    let class = object
+        .get_type()
+        .qualname()
+        .map_or_else(|_| native.to_owned(), |name| name.to_string());
+    crate::surface::unbuilt::UnbuiltError::new_err(format!(
+        "{native}.__init__ of {class} with {what} other than the ones the object was \
+         constructed with is not built yet: the native {native} is built by __new__ from the \
+         constructor's arguments, and what __init__ is given would be ignored"
+    ))
+}
+
+/// The positional-or-keyword argument `name` at `index` of a native
+/// `__init__`'s `*args, **kwargs`.
+fn init_argument<'py>(
+    args: &Bound<'py, PyTuple>,
+    kwargs: Option<&Bound<'py, PyDict>>,
+    index: usize,
+    name: &str,
+) -> PyResult<Option<Bound<'py, PyAny>>> {
+    if index < args.len() {
+        return Ok(Some(args.get_item(index)?));
+    }
+    match kwargs {
+        Some(kwargs) => kwargs.get_item(name),
+        None => Ok(None),
+    }
 }
 
 /// The crate's copy of a `ToolDocument`-shaped object.
@@ -362,6 +396,20 @@ fn lexicon_from_translations(
     })
 }
 
+/// The `(source, targets)` pairs of a `Lexicon(expansions)` mapping.
+fn lexicon_pairs(expansions: &Bound<'_, PyAny>) -> PyResult<Vec<(String, Vec<String>)>> {
+    let mut pairs: Vec<(String, Vec<String>)> = Vec::new();
+    for pair in expansions.call_method0("items")?.try_iter()? {
+        let (source, targets): (String, Bound<'_, PyAny>) = pair?.extract()?;
+        let mut items = Vec::new();
+        for target in targets.try_iter()? {
+            items.push(target?.extract::<String>()?);
+        }
+        pairs.push((source, items));
+    }
+    Ok(pairs)
+}
+
 /// Put `Lexicon.from_translations` on the class as a `classmethod`.
 fn install_from_translations(py: Python<'_>, ns: &Bound<'_, PyModule>) -> PyResult<()> {
     let function = wrap_pyfunction!(lexicon_from_translations, ns)?;
@@ -379,22 +427,39 @@ fn install_from_translations(py: Python<'_>, ns: &Bound<'_, PyModule>) -> PyResu
 impl PyLexicon {
     /// The state is made by `__new__`; this is what a subclass's
     /// `super().__init__(...)` reaches, with the arguments its `__init__` got.
-    #[pyo3(signature = (*_args, **_kwargs))]
-    fn __init__(&self, _args: &Bound<'_, PyTuple>, _kwargs: Option<&Bound<'_, PyDict>>) {}
+    /// A subclass that passes up other expansions is refused (see the module
+    /// notes); the native class itself got the same arguments in `__new__`.
+    #[pyo3(signature = (*args, **kwargs))]
+    fn __init__(
+        slf: &Bound<'_, Self>,
+        args: &Bound<'_, PyTuple>,
+        kwargs: Option<&Bound<'_, PyDict>>,
+    ) -> PyResult<()> {
+        if slf.get_type().is(slf.py().get_type::<Self>()) {
+            return Ok(());
+        }
+        let Some(expansions) = init_argument(args, kwargs, 0, "expansions")? else {
+            return Err(refuse_other_arguments(
+                slf.as_any(),
+                "Lexicon",
+                "no expansions",
+            ));
+        };
+        let given = core::Lexicon::new(lexicon_pairs(&expansions)?);
+        if given.expansions() != slf.get().inner.expansions() {
+            return Err(refuse_other_arguments(
+                slf.as_any(),
+                "Lexicon",
+                "expansions",
+            ));
+        }
+        Ok(())
+    }
 
     #[new]
     fn new(expansions: &Bound<'_, PyAny>) -> PyResult<Self> {
-        let mut pairs: Vec<(String, Vec<String>)> = Vec::new();
-        for pair in expansions.call_method0("items")?.try_iter()? {
-            let (source, targets): (String, Bound<'_, PyAny>) = pair?.extract()?;
-            let mut items = Vec::new();
-            for target in targets.try_iter()? {
-                items.push(target?.extract::<String>()?);
-            }
-            pairs.push((source, items));
-        }
         Ok(Self {
-            inner: Arc::new(core::Lexicon::new(pairs)),
+            inner: Arc::new(core::Lexicon::new(lexicon_pairs(expansions)?)),
         })
     }
 
@@ -493,6 +558,10 @@ pub(crate) struct PyAnalyzedCatalogue {
     /// facade `ToolDocument`s of the crate's copies, made on first read.
     documents: PyOnceLock<Py<PyTuple>>,
     fallback: PyOnceLock<Py<PyFallbackMatcher>>,
+    /// The address of the object `__new__` read the documents from (0 for
+    /// a catalogue made otherwise): an iterator it consumed is the same
+    /// object a subclass may pass up again, and cannot be read twice.
+    made_from: usize,
 }
 
 impl PyAnalyzedCatalogue {
@@ -516,6 +585,7 @@ impl PyAnalyzedCatalogue {
             inner,
             documents: given,
             fallback: PyOnceLock::new(),
+            made_from: 0,
         })
     }
 
@@ -525,6 +595,7 @@ impl PyAnalyzedCatalogue {
             inner,
             documents: PyOnceLock::new(),
             fallback: PyOnceLock::new(),
+            made_from: 0,
         }
     }
 
@@ -547,8 +618,44 @@ impl PyAnalyzedCatalogue {
 impl PyAnalyzedCatalogue {
     /// The state is made by `__new__`; this is what a subclass's
     /// `super().__init__(...)` reaches, with the arguments its `__init__` got.
-    #[pyo3(signature = (*_args, **_kwargs))]
-    fn __init__(&self, _args: &Bound<'_, PyTuple>, _kwargs: Option<&Bound<'_, PyDict>>) {}
+    /// Documents other than the ones the catalogue was made from are refused
+    /// (see the module notes).
+    #[pyo3(signature = (*args, **kwargs))]
+    fn __init__(
+        slf: &Bound<'_, Self>,
+        args: &Bound<'_, PyTuple>,
+        kwargs: Option<&Bound<'_, PyDict>>,
+    ) -> PyResult<()> {
+        if slf.get_type().is(slf.py().get_type::<Self>()) {
+            return Ok(());
+        }
+        let Some(documents) = init_argument(args, kwargs, 0, "documents")? else {
+            return Err(refuse_other_arguments(
+                slf.as_any(),
+                "AnalyzedCatalogue",
+                "no documents",
+            ));
+        };
+        let this = slf.get();
+        let same_object = documents.as_ptr() as usize == this.made_from;
+        // An iterator `__new__` consumed cannot have changed since.
+        if same_object && documents.try_iter()?.is(&documents) {
+            return Ok(());
+        }
+        let mut given = documents
+            .try_iter()?
+            .map(|document| document_of(&document?))
+            .collect::<PyResult<Vec<_>>>()?;
+        given.sort_by(|left, right| left.name.cmp(&right.name));
+        if given != this.inner.documents() {
+            return Err(refuse_other_arguments(
+                slf.as_any(),
+                "AnalyzedCatalogue",
+                "documents",
+            ));
+        }
+        Ok(())
+    }
 
     #[new]
     fn new(py: Python<'_>, documents: &Bound<'_, PyAny>) -> PyResult<Self> {
@@ -557,7 +664,9 @@ impl PyAnalyzedCatalogue {
             let document = document?;
             given.push((document_of(&document)?, document.unbind()));
         }
-        Self::build(py, given)
+        let mut built = Self::build(py, given)?;
+        built.made_from = documents.as_ptr() as usize;
+        Ok(built)
     }
 
     #[getter]
@@ -677,8 +786,51 @@ impl PyToolIndex {
 impl PyToolIndex {
     /// The state is made by `__new__`; this is what a subclass's
     /// `super().__init__(...)` reaches, with the arguments its `__init__` got.
-    #[pyo3(signature = (*_args, **_kwargs))]
-    fn __init__(&self, _args: &Bound<'_, PyTuple>, _kwargs: Option<&Bound<'_, PyDict>>) {}
+    /// A catalogue, settings or lexicon other than the ones the index was
+    /// made from are refused (see the module notes).
+    #[pyo3(signature = (*args, **kwargs))]
+    fn __init__(
+        slf: &Bound<'_, Self>,
+        args: &Bound<'_, PyTuple>,
+        kwargs: Option<&Bound<'_, PyDict>>,
+    ) -> PyResult<()> {
+        if slf.get_type().is(slf.py().get_type::<Self>()) {
+            return Ok(());
+        }
+        let this = slf.get();
+        let refuse = |what: &str| Err(refuse_other_arguments(slf.as_any(), "ToolIndex", what));
+        let catalogue = init_argument(args, kwargs, 0, "catalogue")?;
+        let same_catalogue = catalogue.as_ref().is_some_and(|given| {
+            given
+                .cast::<PyAnalyzedCatalogue>()
+                .is_ok_and(|given| Arc::ptr_eq(&given.get().inner, this.inner.catalogue()))
+        });
+        if !same_catalogue {
+            return refuse("a catalogue");
+        }
+        let same_settings = match init_argument(args, kwargs, 1, "settings")? {
+            Some(given) => settings_of(&given).is_ok_and(|given| given == *this.inner.settings()),
+            None => false,
+        };
+        if !same_settings {
+            return refuse("settings");
+        }
+        // The index keeps no lexicon under a zero lexicon weight, whichever
+        // it was given.
+        let given = init_argument(args, kwargs, 2, "lexicon")?.filter(|given| !given.is_none());
+        let same_lexicon = match (this.inner.lexicon(), given) {
+            (None, None) => true,
+            (None, Some(_)) => this.inner.settings().lexicon_weight <= 0.0,
+            (Some(_), None) => false,
+            (Some(held), Some(given)) => given
+                .cast::<PyLexicon>()
+                .is_ok_and(|given| Arc::ptr_eq(&given.get().inner, held)),
+        };
+        if !same_lexicon {
+            return refuse("a lexicon");
+        }
+        Ok(())
+    }
 
     #[new]
     fn new(

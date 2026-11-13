@@ -18,8 +18,11 @@
 //! either for a subclass that counts or wraps the construction. The registry
 //! reads both names when the cache misses (and only then) and, when one is no
 //! longer the native class, builds through the class the module holds now;
-//! the object it returns is taken as the cached one, and the crate's own
-//! build is what runs otherwise. The bundled lexicon a registry takes is the
+//! the native object it returns is what the registry keeps, and the crate's
+//! own build is what runs otherwise. A subclass that replaces a member the
+//! registry would use (`rank`, `fallback`, `documents`, ...) or passes up
+//! other arguments than it was made from is refused with `UnbuiltError`:
+//! the registry ranks with the crate's code and would never call it. The bundled lexicon a registry takes is the
 //! shared `Lexicon.bundled()` instance, so a replaced
 //! `Lexicon.from_translations` is called once for every registry.
 
@@ -58,13 +61,67 @@ fn replaced<'py>(
 }
 
 /// `value` as the instance of native class `T` a replaced constructor made.
-fn made<'py, T: pyo3::PyClass>(value: Bound<'py, PyAny>, class: &str) -> PyResult<Bound<'py, T>> {
-    value.cast_into::<T>().map_err(|failed| {
+///
+/// The registry keeps the crate's object of it and ranks with the crate's
+/// code, so a subclass that replaces a member of the native class (`rank`,
+/// `fallback`, `documents`, ...) on the class or the instance would never be
+/// called: that is refused with `UnbuiltError`.
+fn made<'py, T: pyo3::PyClass + pyo3::type_object::PyTypeInfo>(
+    value: Bound<'py, PyAny>,
+    class: &str,
+) -> PyResult<Bound<'py, T>> {
+    let made = value.cast_into::<T>().map_err(|failed| {
         PyTypeError::new_err(format!(
             "{class} built {}, not a {class}",
             failed.into_inner().get_type()
         ))
-    })
+    })?;
+    refuse_replaced_members(made.as_any(), &made.py().get_type::<T>(), class)?;
+    Ok(made)
+}
+
+/// `UnbuiltError` when `object`, an instance of native class `native` or of a
+/// subclass of it, carries its own version of a member of `native`.
+fn refuse_replaced_members(
+    object: &Bound<'_, PyAny>,
+    native: &Bound<'_, PyType>,
+    class: &str,
+) -> PyResult<()> {
+    let class_of = object.get_type();
+    let mut owners: Vec<(Bound<'_, PyAny>, String)> = Vec::new();
+    if let Some(own) = object.getattr_opt("__dict__")? {
+        owners.push((own, "the instance".to_owned()));
+    }
+    if !class_of.is(native) {
+        for base in class_of.mro().iter() {
+            if base.is(native) {
+                break;
+            }
+            let name: String = base.getattr("__qualname__")?.extract()?;
+            owners.push((base.getattr("__dict__")?, name));
+        }
+    }
+    let members = native.getattr("__dict__")?;
+    for (namespace, owner) in owners {
+        for key in namespace.try_iter()? {
+            let key = key?;
+            let Ok(name) = key.extract::<String>() else {
+                continue;
+            };
+            if name.starts_with("__") && name.ends_with("__") {
+                continue;
+            }
+            if members.contains(&key)? {
+                crate::surface::unbuilt::note_unbuilt_hit();
+                return Err(crate::surface::unbuilt::UnbuiltError::new_err(format!(
+                    "a {class} whose {name} is replaced (on {owner}) is not built yet as the \
+                     registry's {class}: the registry keeps the native {class} and never calls \
+                     the replacement"
+                )));
+            }
+        }
+    }
+    Ok(())
 }
 
 /// The tool's optional multilingual retrieval hint.

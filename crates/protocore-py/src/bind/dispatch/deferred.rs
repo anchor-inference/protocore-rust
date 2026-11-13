@@ -16,7 +16,6 @@ use serde_json::{Map, Value};
 use crate::bind::leaves::add_function;
 use crate::compat::convert::{FromHost, model_from_host};
 use crate::engine::view::native_engine;
-use crate::surface::unbuilt::{UnbuiltError, note_unbuilt_hit};
 
 const MODULE: &str = "protocore.runtime.query";
 
@@ -39,18 +38,11 @@ fn opt_map(obj: &Bound<'_, PyAny>, name: &str) -> PyResult<Option<Map<String, Va
 }
 
 /// The host's `DispatchOutcome` read field by field into the crate's.
-/// Typed evidence on it is refused loudly: the deferred tail of the crate
-/// never carries records past the ingest.
+/// `evidence_records` and `evidence_producer` are not read: the outcome
+/// reaches the history tail after `_ingest_tool_evidence` took them
+/// (`query.py:4482`, `:4711`), and the tail never looks at them
+/// (`query.py:7461-7536`).
 pub(super) fn outcome_from_py(outcome: &Bound<'_, PyAny>) -> PyResult<DispatchOutcome> {
-    if outcome.getattr("evidence_records")?.is_truthy()?
-        || !outcome.getattr("evidence_producer")?.is_none()
-    {
-        note_unbuilt_hit();
-        return Err(UnbuiltError::new_err(
-            "_apply_deferred_tool_history over an outcome carrying typed evidence is not built \
-             yet: its native translation (area dispatch) has not landed in this wheel",
-        ));
-    }
     let tool_call: ToolCall = model_from_host(
         &outcome.getattr("tool_call")?,
         "protocore.contracts.types.ToolCall",

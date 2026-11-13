@@ -473,6 +473,59 @@ impl PyDirectStrategy {
     }
 }
 
+/// The methods of the plan step the reference's `prepare_turn` reaches
+/// through `self` (`loop_strategies.py:255-276`, `:410-461`, `:569-609`,
+/// `:764`). The crate's step runs its own; a subclass that replaces one would
+/// be skipped without a word.
+const PLAN_STEPS: [&str; 7] = [
+    "_fetch_plan",
+    "_fetch_plan_fallback",
+    "_record_plan_usage",
+    "_validated_plan_args",
+    "_reasoning_step_payload",
+    "_append_plan_turn",
+    "_plan_turn_reasoning",
+];
+
+/// Refuse loudly when `strategy` (a subclass's instance, or the instance
+/// itself) replaces a step of the plan the crate's `entry` would run in its
+/// place. Read once, when the step opens.
+fn refuse_replaced_plan_steps(
+    strategy: &Bound<'_, PyAny>,
+    entry: &str,
+    steps: &[&str],
+) -> PyResult<()> {
+    let py = strategy.py();
+    let native = py.get_type::<PyDeepStrategy>();
+    let class = strategy.get_type();
+    let mut owners: Vec<(Bound<'_, PyAny>, String)> = Vec::new();
+    if let Some(own) = strategy.getattr_opt("__dict__")? {
+        owners.push((own, "the instance".to_owned()));
+    }
+    if !class.is(&native) {
+        for base in class.mro().iter() {
+            if base.is(&native) {
+                break;
+            }
+            let name = base.getattr("__qualname__")?.extract::<String>()?;
+            owners.push((base.getattr("__dict__")?, name));
+        }
+    }
+    for (namespace, owner) in owners {
+        for &step in steps {
+            if namespace.contains(step)? {
+                crate::surface::unbuilt::note_unbuilt_hit();
+                return Err(crate::surface::unbuilt::UnbuiltError::new_err(format!(
+                    "DeepStrategy.{entry} with {step} replaced (on {owner}) is not built yet: \
+                     the native plan step runs its own {step} and would never call the \
+                     replacement"
+                )));
+            }
+        }
+    }
+    Ok(())
+}
+
 /// Deep (SGR) mode - one forced plan step, then the shared action loop.
 #[pyclass(
     name = "DeepStrategy",
@@ -493,7 +546,7 @@ impl PyDeepStrategy {
     /// its events. Another object's plan step goes through the loop's
     /// primitives (`runtime/query.py`), which only the native engine has.
     fn prepare_turn(
-        &self,
+        slf: &Bound<'_, Self>,
         engine: &Bound<'_, PyAny>,
         context: &Bound<'_, PyAny>,
     ) -> PyResult<Py<PyAny>> {
@@ -501,6 +554,7 @@ impl PyDeepStrategy {
         let Ok(core) = engine.cast::<crate::engine::core::QueryEngineCore>() else {
             return Err(raise(py, unbuilt("DeepStrategy.prepare_turn")));
         };
+        refuse_replaced_plan_steps(slf.as_any(), "prepare_turn", &PLAN_STEPS)?;
         let native = core.get().engine("prepare_turn")?.clone();
         let context = bundle_of(context)?;
         let stream = Py::new(
@@ -530,7 +584,7 @@ impl PyDeepStrategy {
     /// plan call on the wheel's engine; the plan args or `None`.
     #[pyo3(signature = (engine, full_messages, surface_names, include_summary, *, max_tokens))]
     fn _fetch_plan_fallback(
-        &self,
+        slf: &Bound<'_, Self>,
         engine: &Bound<'_, PyAny>,
         full_messages: &Bound<'_, PyAny>,
         surface_names: &Bound<'_, PyAny>,
@@ -541,6 +595,12 @@ impl PyDeepStrategy {
         let Ok(core) = engine.cast::<crate::engine::core::QueryEngineCore>() else {
             return Err(raise(py, unbuilt("DeepStrategy._fetch_plan_fallback")));
         };
+        // The crate's fallback validates and accounts with its own steps.
+        refuse_replaced_plan_steps(
+            slf.as_any(),
+            "_fetch_plan_fallback",
+            &["_record_plan_usage", "_validated_plan_args"],
+        )?;
         let native = core.get().engine("_fetch_plan_fallback")?.clone();
         let messages = crate::bind::context_manager::common::messages_of(full_messages)?
             .into_iter()
