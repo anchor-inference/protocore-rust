@@ -34,6 +34,7 @@ pub mod rearm;
 pub mod resume;
 pub mod snapshot;
 pub mod state;
+pub mod verification;
 
 use std::sync::Arc;
 

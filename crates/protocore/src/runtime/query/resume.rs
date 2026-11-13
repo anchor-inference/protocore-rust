@@ -17,14 +17,20 @@
 use indexmap::IndexMap;
 use serde_json::{Map, Value};
 
-use crate::contracts::interrupt::InterruptResolution;
-use crate::contracts::types::{Message, ToolCall};
+use crate::contracts::interrupt::{
+    InterruptKind, InterruptResolution, find_interrupt_for_call, release_interrupt,
+};
+use crate::contracts::types::{
+    ContentBlock, Message, MessageRole, OPERATOR_WORDS_METADATA_KEY, ToolCall, ToolResultBlock,
+};
 use crate::ports::drive::CallCx;
 use crate::runtime::events::envelope::TurnEvent;
 use crate::runtime::events::types::EventType;
+use crate::runtime::intent;
 use crate::runtime::live_control::{
     KIND_FOLLOW_UP, KIND_STEER, QueueEntry, QueuedPrompt, placed_as_user_message, placed_count,
 };
+use crate::runtime::loop_state::LoopState;
 use crate::runtime::query_engine::{QueryEngine, TurnError};
 
 const AREA: &str = "resume";
@@ -61,17 +67,140 @@ pub async fn resume_interrupts(
     Err(TurnError::unbuilt(AREA, "resume_interrupts"))
 }
 
+/// The qualified name of `InterruptResolutionError` and its base.
+const INTERRUPT_RESOLUTION_ERROR: [&str; 2] = [
+    "protocore.contracts.interrupt.InterruptResolutionError",
+    "builtins.ValueError",
+];
+
+/// `raise InterruptResolutionError(message)`.
+fn resolution_error(message: String) -> TurnError {
+    TurnError::Port(crate::ports::PortError::exception(
+        INTERRUPT_RESOLUTION_ERROR,
+        message,
+    ))
+}
+
+/// `_history_has_tool_result(engine, tool_call_id)` (`query.py:12905`).
+pub fn history_has_tool_result(engine: &QueryEngine, tool_call_id: &str) -> bool {
+    engine.history().iter().any(|message| {
+        message.content_blocks.iter().any(
+            |block| matches!(block, ContentBlock::ToolResult(r) if r.tool_call_id == tool_call_id),
+        )
+    })
+}
+
+/// `_insert_tool_result_after_use(engine.history, ...)` (`query.py:11460`):
+/// the result placed directly after the assistant turn that made the call.
+fn insert_tool_result_after_use(
+    engine: &QueryEngine,
+    tool_call_id: &str,
+    content: &str,
+    is_error: bool,
+    metadata: Map<String, Value>,
+) -> bool {
+    let history = engine.history();
+    let Some(index) = history.iter().position(|m| {
+        m.role == MessageRole::Assistant
+            && m.content_blocks
+                .iter()
+                .any(|b| matches!(b, ContentBlock::ToolUse(u) if u.tool_call_id == tool_call_id))
+    }) else {
+        return false;
+    };
+    let mut block = ToolResultBlock::new(tool_call_id.to_owned(), content.to_owned());
+    block.is_error = is_error;
+    block.metadata = metadata;
+    let result = Message::new(MessageRole::Tool, vec![ContentBlock::ToolResult(block)]);
+    let mut rebuilt = crate::ports::engine_view::HistorySnapshot::new();
+    for i in 0..history.len() {
+        if let Some(shared) = history.get_shared(i) {
+            rebuilt.push(shared.clone());
+        }
+        if i == index {
+            rebuilt.push(std::sync::Arc::new(result.clone()));
+        }
+    }
+    engine.set_history(rebuilt);
+    true
+}
+
+/// `_settle_parked_call(engine, *, tool_call_id, content, is_error,
+/// operator_reply)` (`query.py:11104`): the result written where the
+/// tool's would have gone, the durable record settled and dropped, the
+/// call's name forgotten.
+fn settle_parked_call(
+    engine: &QueryEngine,
+    tool_call_id: &str,
+    content: &str,
+    is_error: bool,
+    operator_reply: bool,
+) {
+    let mut metadata = Map::new();
+    if operator_reply {
+        metadata.insert(OPERATOR_WORDS_METADATA_KEY.into(), Value::Bool(true));
+    }
+    insert_tool_result_after_use(engine, tool_call_id, content, is_error, metadata);
+    engine.with_state_host(|s| {
+        if let Some(at) = intent::find_intent(&s.open_intents, tool_call_id) {
+            intent::settle_intent(&mut s.open_intents[at], content);
+            // `_forget_intent`: the record whose call history now answers.
+            s.open_intents.remove(at);
+        }
+    });
+    super::stream::forget_tool_name(engine, tool_call_id);
+}
+
 /// `answer_pending(engine, tool_call_id, content, *, is_error,
-/// operator_words)` (`query.py:12761`).
+/// operator_words)` (`query.py:12761`): the answer written as the result of
+/// the call that asked, the wait released, the run out of `AWAITING` once
+/// nothing else is parked, and a snapshot persisted. An approval, or a call
+/// the run is not waiting on, is refused with nothing changed.
 pub async fn answer_pending(
-    _engine: &QueryEngine,
-    _cx: &mut CallCx,
-    _tool_call_id: &str,
-    _content: &str,
-    _is_error: bool,
-    _operator_words: bool,
+    engine: &QueryEngine,
+    cx: &mut CallCx,
+    tool_call_id: &str,
+    content: &str,
+    is_error: bool,
+    operator_words: bool,
 ) -> Result<(), TurnError> {
-    Err(TurnError::unbuilt(AREA, "answer_pending"))
+    let open = engine.with_state_host(|s| s.pending_interrupts.clone());
+    let Some(waiting) = find_interrupt_for_call(&open, tool_call_id).cloned() else {
+        let ids: Vec<String> = open
+            .iter()
+            .map(|i| crate::prompts::str_repr(&i.tool_call_id))
+            .collect();
+        return Err(resolution_error(format!(
+            "this run is not waiting on call {}; it is waiting on [{}]",
+            crate::prompts::str_repr(tool_call_id),
+            ids.join(", ")
+        )));
+    };
+    if waiting.kind == InterruptKind::Approval {
+        return Err(resolution_error(format!(
+            "call {} is parked for an approval, which is decided rather than answered; \
+             resolve it with resume_interrupts or resume_approved_tool",
+            crate::prompts::str_repr(tool_call_id)
+        )));
+    }
+    if !history_has_tool_result(engine, tool_call_id) {
+        settle_parked_call(
+            engine,
+            tool_call_id,
+            content,
+            is_error,
+            operator_words && waiting.kind == InterruptKind::Question,
+        );
+    }
+    engine.with_state_host(|s| {
+        s.pending_interrupts =
+            release_interrupt(&s.pending_interrupts, Some(&waiting.interrupt_id), None);
+    });
+    let still_waiting = engine.with_state_host(|s| !s.pending_interrupts.is_empty());
+    if engine.state() == LoopState::Awaiting && !still_waiting {
+        engine.transition_to(LoopState::Running)?;
+    }
+    super::persist_snapshot(engine, cx).await
 }
 
 /// `resume_approved_tool(engine, tool_call)` (`query.py:12815`).
