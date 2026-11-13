@@ -382,6 +382,30 @@ impl Tool for PyTool {
             },
         )
     }
+    fn invoke_within<'a>(
+        &'a self,
+        cx: &CallCx,
+        context: ToolContext,
+        arguments: Map<String, Value>,
+        timeout_seconds: f64,
+    ) -> Option<PortFuture<'a, ToolResult>> {
+        let handle = context.run_state.clone();
+        Some(self.0.call_async_within_then(
+            cx,
+            &TL_INVOKE,
+            Args::new().pos(context).pos(arguments),
+            timeout_seconds,
+            move |py| {
+                use crate::bind::contracts_core::run_state::{host_state, native_handle};
+                if let Some(handle) = handle
+                    && let Some(state) = host_state(py, &handle)
+                {
+                    native_handle(&state)?;
+                }
+                Ok(())
+            },
+        ))
+    }
     fn host_object(&self) -> Option<HostValue> {
         Some(HostValue::new(PyHost(self.0.shared())))
     }
