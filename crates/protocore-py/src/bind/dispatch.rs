@@ -31,6 +31,7 @@ mod permission;
 mod post_init;
 mod preconditions;
 mod query_names;
+mod round_guards;
 mod run_preconditions;
 mod semaphore;
 mod widen;
@@ -46,6 +47,7 @@ pub(crate) fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
     dispatcher::register(m)?;
     query_names::register(m)?;
     engine_calls::register(m)?;
+    round_guards::register(m)?;
     deferred::register(m)?;
     semaphore::register(m)?;
     parked_call::register(m)?;
