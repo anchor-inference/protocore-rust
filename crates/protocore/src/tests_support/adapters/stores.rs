@@ -144,6 +144,17 @@ impl InMemoryBlobStore {
         py_head(&found, limit)
     }
 
+    /// `_store.items()`: every stored blob by `(tenant_id, ref)`, in the
+    /// order stored.
+    pub fn entries_now(&self) -> Vec<((String, String), (Arc<Vec<u8>>, BlobMetadata))> {
+        self.store.with(|store| {
+            store
+                .iter()
+                .map(|(key, value)| (key.clone(), value.clone()))
+                .collect()
+        })
+    }
+
     /// The chunks of `get_stream`.
     pub fn chunks(content: &[u8]) -> Vec<Vec<u8>> {
         content
@@ -297,7 +308,8 @@ fn events_of(stored: Vec<Stored>) -> Vec<Event> {
 
 #[derive(Default)]
 struct Streams {
-    streams: HashMap<(String, String), Vec<Stored>>,
+    /// In the order the keys were first emitted to, as the reference's dict.
+    streams: IndexMap<(String, String), Vec<Stored>>,
     /// Bumped on every emit to a key someone subscribed to.
     generations: HashMap<(String, String), Arc<tokio::sync::Notify>>,
 }
@@ -380,6 +392,21 @@ impl InMemoryEventStream {
             };
             stream.drain(..start as usize);
         });
+    }
+
+    /// `_streams.items()`: every key's events, keys in the order first
+    /// emitted to.
+    pub fn entries_now(&self) -> Vec<((String, String), Vec<Event>)> {
+        let held: Vec<((String, String), Vec<Stored>)> = self.state.with(|state| {
+            state
+                .streams
+                .iter()
+                .map(|(key, stored)| (key.clone(), stored.clone()))
+                .collect()
+        });
+        held.into_iter()
+            .map(|(key, stored)| (key, events_of(stored)))
+            .collect()
     }
 
     /// `stream_for(tenant_id, run_id)`.
