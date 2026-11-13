@@ -270,10 +270,90 @@ frozen_py_model!(
     "protocore.contracts.types",
     core::ToolResult,
     interned = [],
-    host = [],
+    // `tuple[Any, ...]` of `EvidenceRecord` instances: the caller's objects
+    // are held as given (no dump carries a record's identity).
+    host = ["evidence_records"],
     validate = checked,
+    hooks = ToolResultHooks,
     mirror = ["ui_payload"],
 );
+
+struct ToolResultHooks;
+
+impl crate::types::model::ModelHooks<PyToolResult> for ToolResultHooks {
+    /// `_validate_evidence_records` (`contracts/types.py:1422`): an error
+    /// result carries no records, and a record is an `EvidenceRecord`
+    /// instance. The records themselves are the host field; everything else
+    /// is read the shared way.
+    fn build(
+        py: Python<'_>,
+        kwargs: &Bound<'_, pyo3::types::PyDict>,
+    ) -> Option<PyResult<PyToolResult>> {
+        let records = kwargs.get_item("evidence_records").ok().flatten()?;
+        let check = || -> PyResult<()> {
+            if !records.is_truthy()? {
+                return Ok(());
+            }
+            let is_error = match kwargs.get_item("is_error")? {
+                Some(flag) => flag.is_truthy()?,
+                None => false,
+            };
+            if is_error {
+                return Err(crate::types::pydantic::pydantic_validation_error(
+                    py,
+                    "ToolResult",
+                    "an error ToolResult must not contain evidence records",
+                ));
+            }
+            let class = py
+                .import("protocore.contracts.evidence")?
+                .getattr("EvidenceRecord")?;
+            for item in records.try_iter()? {
+                if !item?.is_instance(&class)? {
+                    return Err(crate::types::pydantic::pydantic_validation_error(
+                        py,
+                        "ToolResult",
+                        "ToolResult evidence_records must contain EvidenceRecord values",
+                    ));
+                }
+            }
+            Ok(())
+        };
+        match check() {
+            Ok(()) => None,
+            Err(err) => Some(Err(err)),
+        }
+    }
+
+    /// JSON text carries no `EvidenceRecord` instance: a non-empty
+    /// `evidence_records` read from it is refused as the reference refuses
+    /// a record that is not an instance (an error result first).
+    fn check_json(py: Python<'_>, mapping: &Bound<'_, PyAny>) -> PyResult<()> {
+        let Ok(mapping) = mapping.cast::<pyo3::types::PyDict>() else {
+            return Ok(());
+        };
+        let Some(records) = mapping.get_item("evidence_records")? else {
+            return Ok(());
+        };
+        if !records.is_truthy()? {
+            return Ok(());
+        }
+        let is_error = match mapping.get_item("is_error")? {
+            Some(flag) => flag.is_truthy()?,
+            None => false,
+        };
+        let message = if is_error {
+            "an error ToolResult must not contain evidence records"
+        } else {
+            "ToolResult evidence_records must contain EvidenceRecord values"
+        };
+        Err(crate::types::pydantic::pydantic_validation_error(
+            py,
+            "ToolResult",
+            message,
+        ))
+    }
+}
 crate::model_class_meta!(PyToolResult, "ToolResult");
 crate::model_pydantic_schema!(PyToolResult);
 

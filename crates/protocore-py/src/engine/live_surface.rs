@@ -126,6 +126,9 @@ impl QueryEngineCore {
     /// `total_usage`: the engine's live counters.
     #[getter]
     fn total_usage(&self, py: Python<'_>) -> PyResult<Py<PyAny>> {
+        if let Some(held) = self.held_value(py, "total_usage")? {
+            return Ok(held);
+        }
         let engine = self.engine("total_usage")?;
         let objects = self.objects.bind(py);
         if let Some(held) = objects.get_item(USAGE_OBJECT)? {

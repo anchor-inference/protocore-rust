@@ -241,6 +241,8 @@ pub async fn drain_deferred(
         constants: None,
         argument_refusal: None,
         visibility_policy_object: None,
+        // A gathered call defers its admission to the replay.
+        admit_evidence: None,
     };
     let mut events = Vec::new();
     let outcome = dispatcher
@@ -299,14 +301,10 @@ fn replay_dispatch_state(
     if outcome.approval_required {
         return Ok(outcome);
     }
-    // `_ingest_tool_evidence`: the native dispatcher admits no records, so a
-    // result that still carries some is not something this path can place.
-    if !outcome.evidence_records.is_empty() {
-        return Err(TurnError::unbuilt(
-            AREA,
-            "_ingest_tool_evidence for a call of a fanned-out batch",
-        ));
-    }
+    // Gathered calls defer their evidence so the ledger follows the order
+    // the model asked in: an admission failure becomes a dispatch failure
+    // before any other state of the replay sees a success.
+    let outcome = ingest_tool_evidence(engine, outcome);
     engine.record_tool_call(&tool_call.name, outcome.success);
     let state = engine.run_state();
     let rc = engine.rc();
@@ -378,9 +376,50 @@ fn replay_dispatch_state(
     Ok(replaced)
 }
 
+/// `_ingest_tool_evidence(engine, outcome)` (`query.py:7538`): append a
+/// successful outcome's typed evidence, or fail that outcome closed.
+pub fn ingest_tool_evidence(engine: &QueryEngine, outcome: DispatchOutcome) -> DispatchOutcome {
+    if outcome.evidence_records.is_empty() {
+        return outcome;
+    }
+    let fail = |mut outcome: DispatchOutcome, content: String| {
+        outcome.success = false;
+        outcome.is_error = true;
+        outcome.error_kind = Some(DispatchErrorKind::Execution);
+        outcome.content = content;
+        outcome.evidence_records = Vec::new();
+        outcome
+    };
+    if outcome.is_error || !outcome.success {
+        return fail(
+            outcome,
+            "tool evidence is invalid on an unsuccessful dispatch".to_owned(),
+        );
+    }
+    let Some(producer) = outcome.evidence_producer.clone() else {
+        return fail(
+            outcome,
+            "tool evidence has no registered producer binding".to_owned(),
+        );
+    };
+    match engine.append_tool_evidence(&outcome.evidence_records, Some(&producer)) {
+        Ok(()) => outcome,
+        Err(message) => {
+            tracing::warn!(
+                target: LOGGER,
+                "tool evidence rejected run={} call_id={} error={}",
+                engine.config().run_id,
+                outcome.tool_call.id,
+                "ValueError"
+            );
+            fail(outcome, format!("tool evidence rejected: {message}"))
+        }
+    }
+}
+
 /// `_apply_deferred_tool_history(engine, tool_call, outcome,
 /// track_circuit_breaker=)` (`:7461`).
-fn apply_deferred_tool_history(
+pub fn apply_deferred_tool_history(
     engine: &QueryEngine,
     tool_call: &ToolCall,
     outcome: &DispatchOutcome,

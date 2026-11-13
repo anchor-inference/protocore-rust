@@ -9,11 +9,11 @@
 # other (c) - nothing of the turn.
 
 total_nodes = 4915
-native_nodes = 13
+native_nodes = 12
 host_nodes = 3
 refused_nodes = 6
 exception_ceiling = 49
-sites = { port = 23, host = 6, refused = 9, native = 13, other = 4 }
+sites = { port = 24, host = 6, refused = 9, native = 12, other = 4 }
 
 [[site]]
 class = "native"
@@ -90,17 +90,6 @@ why = "protocore.runtime.context.manager (native, area context-manager) calls pr
 scope = "test:test_a_fold_that_raises_does_not_abort_the_pass"
 nodes = [
     "tests/unit/runtime/test_context_manager.py::test_a_fold_that_raises_does_not_abort_the_pass",
-]
-
-[[site]]
-class = "native"
-at = "tests/unit/runtime/test_query_engine_snapshot_offload.py:58"
-how = "monkeypatch.setattr"
-target = "protocore.runtime.query_engine.asyncio.to_thread"
-why = "protocore.runtime.query_engine (native, area engine-surface) calls asyncio directly; native code does not look asyncio up in the module"
-scope = "test:test_persist_snapshot_offloads_serialization_to_thread"
-nodes = [
-    "tests/unit/runtime/test_query_engine_snapshot_offload.py::test_persist_snapshot_offloads_serialization_to_thread",
 ]
 
 [[site]]
@@ -401,6 +390,17 @@ why = "an attribute of an object the test holds: a port, a seam or a host attrib
 scope = "test:test_peek_force_next_tool_ignores_non_string"
 nodes = [
     "tests/unit/runtime/test_longfile_convergence.py::test_peek_force_next_tool_ignores_non_string",
+]
+
+[[site]]
+class = "port"
+at = "tests/unit/runtime/test_query_engine_snapshot_offload.py:58"
+how = "monkeypatch.setattr"
+target = "protocore.runtime.query_engine.asyncio.to_thread"
+why = "protocore.runtime.query_engine (native, area engine-surface): _persist_snapshot is Python in the facade module and calls asyncio.to_thread through the module's asyncio when it runs"
+scope = "test:test_persist_snapshot_offloads_serialization_to_thread"
+nodes = [
+    "tests/unit/runtime/test_query_engine_snapshot_offload.py::test_persist_snapshot_offloads_serialization_to_thread",
 ]
 
 [[site]]

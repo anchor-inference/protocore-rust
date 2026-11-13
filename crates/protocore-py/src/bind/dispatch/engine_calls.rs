@@ -263,8 +263,10 @@ enum Job {
         host_call: Py<PyAny>,
         dispatch_order: Option<usize>,
         dispatch_group: Option<String>,
+        permit: Option<Arc<protocore::runtime::subagent_budget::SharedSubagentTreePermit>>,
     },
     Predicate,
+    Discard,
 }
 
 struct EngineAwait {
@@ -294,11 +296,11 @@ impl TurnBody for EngineAwait {
         let EngineAwait { engine, job } = *self;
         Box::pin(async move {
             use protocore::runtime::query::dispatch::{
-                drain_dispatch_tool_deferred, pre_tool_use_match_predicate,
-                record_batch_tool_intents,
+                discard_answered_tool_outcomes, drain_dispatch_tool_deferred,
+                pre_tool_use_match_predicate, record_batch_tool_intents,
             };
             let scope: Arc<dyn DriveScope> = drive.clone();
-            let cx = engine.call_cx(scope, drive.id());
+            let mut cx = engine.call_cx(scope, drive.id());
             // The run state is read from the host's object first and
             // written back after, as `_dispatch_tool` does.
             let state = engine.run_state();
@@ -312,13 +314,14 @@ impl TurnBody for EngineAwait {
                     host_call,
                     dispatch_order,
                     dispatch_group,
+                    permit,
                 } => drain_dispatch_tool_deferred(
                     engine.clone(),
                     engine.call_cx(drive.clone(), drive.id()),
                     tool_call,
                     dispatch_order,
                     dispatch_group,
-                    None,
+                    permit,
                 )
                 .await
                 .map(|(events, outcome)| Answer::Drained {
@@ -329,6 +332,9 @@ impl TurnBody for EngineAwait {
                 Job::Predicate => pre_tool_use_match_predicate(&engine, &cx)
                     .await
                     .map(Answer::Predicate),
+                Job::Discard => discard_answered_tool_outcomes(&engine, &mut cx)
+                    .await
+                    .map(|()| Answer::Nothing),
             };
             state.push_to_host(&cx);
             match answer {
@@ -377,13 +383,22 @@ fn _drain_dispatch_tool_deferred(
     dispatch_group: Option<String>,
     tree_permit: Option<Bound<'_, PyAny>>,
 ) -> PyResult<Py<PyAny>> {
-    if tree_permit.is_some_and(|p| !p.is_none()) {
-        note_unbuilt_hit();
-        return Err(UnbuiltError::new_err(
-            "_drain_dispatch_tool_deferred with a host's tree_permit is not built yet: its \
-             native translation (area dispatch) has not landed in this wheel",
-        ));
-    }
+    // A permit of the native `SubagentTreeBudget` is the crate's own
+    // shared permit; any other object is one the crate cannot drive.
+    let permit = match tree_permit.filter(|p| !p.is_none()) {
+        None => None,
+        Some(permit) => match permit.cast::<crate::bind::leaves::budgets::PySubagentTreePermit>() {
+            Ok(native) => Some(native.get().native()),
+            Err(_) => {
+                note_unbuilt_hit();
+                return Err(UnbuiltError::new_err(
+                    "_drain_dispatch_tool_deferred with a tree_permit that is not the native \
+                     SubagentTreePermit is not built yet: its native translation (area \
+                     dispatch) has not landed in this wheel",
+                ));
+            }
+        },
+    };
     let native = native_engine(engine)?;
     let call: ToolCall = model_from_host(tool_call, "protocore.contracts.types.ToolCall")?;
     awaitable(
@@ -394,6 +409,7 @@ fn _drain_dispatch_tool_deferred(
             host_call: tool_call.clone().unbind(),
             dispatch_order,
             dispatch_group,
+            permit,
         },
     )
 }
@@ -424,6 +440,17 @@ fn _synthesize_delegation_error_result(
 fn _pre_tool_use_match_predicate(py: Python<'_>, engine: &Bound<'_, PyAny>) -> PyResult<Py<PyAny>> {
     let native = native_engine(engine)?;
     awaitable(py, native, Job::Predicate)
+}
+
+/// `_discard_answered_tool_outcomes(engine)` (`query.py:11433`): a
+/// coroutine that forgets the stored outcomes history now answers.
+#[pyfunction]
+fn _discard_answered_tool_outcomes(
+    py: Python<'_>,
+    engine: &Bound<'_, PyAny>,
+) -> PyResult<Py<PyAny>> {
+    let native = native_engine(engine)?;
+    awaitable(py, native, Job::Discard)
 }
 
 /// `resume_approved_tool(engine, tool_call)` (`query.py:12815`).
@@ -496,6 +523,7 @@ pub(super) fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
         wrap_pyfunction!(_drain_dispatch_tool_deferred, &ns)?,
         wrap_pyfunction!(_synthesize_delegation_error_result, &ns)?,
         wrap_pyfunction!(_pre_tool_use_match_predicate, &ns)?,
+        wrap_pyfunction!(_discard_answered_tool_outcomes, &ns)?,
         wrap_pyfunction!(resume_approved_tool, &ns)?,
         wrap_pyfunction!(resume_interrupts, &ns)?,
     ] {

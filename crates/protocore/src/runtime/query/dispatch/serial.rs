@@ -22,6 +22,7 @@ use crate::contracts::evidence::{RunTreeOrigin, ToolEvidenceContext};
 use crate::contracts::interrupt::{
     InterruptKind, PendingInterrupt, find_interrupt_for_call, new_interrupt_id, park_interrupt,
 };
+use crate::contracts::middleware::LifecycleVerdict;
 use crate::contracts::tool_outcome::{ToolInvocationRecord, ToolInvocationState};
 use crate::contracts::tool_registry::{
     TOOL_GROUP_RULES_GIVEN_METADATA_KEY, TOOL_GROUP_RULES_MARK_METADATA_KEY,
@@ -216,6 +217,44 @@ pub fn mark_pending_approval(
     tool_name: &str,
     payload: Map<String, Value>,
 ) -> Result<PendingInterrupt, TurnError> {
+    park_wait(
+        engine,
+        tool_call_id,
+        tool_name,
+        payload,
+        InterruptKind::Approval,
+    )
+}
+
+/// `engine.mark_awaiting_answer(tool_call_id, tool_name=, payload=)`
+/// (`query_engine.py:2891`): a call that ran far enough to ask and waits
+/// for the answer, parked as a question. The call's intent is the caller's
+/// to move (`mark_paused_ask_user`).
+pub fn mark_awaiting_answer(
+    engine: &QueryEngine,
+    tool_call_id: &str,
+    tool_name: &str,
+    payload: Map<String, Value>,
+) -> Result<PendingInterrupt, TurnError> {
+    park_wait(
+        engine,
+        tool_call_id,
+        tool_name,
+        payload,
+        InterruptKind::Question,
+    )
+}
+
+/// `engine.park_interrupt(PendingInterrupt(...))` (`query_engine.py:2833`)
+/// stamped on the engine's clock; an approval also moves the call's intent
+/// off "dispatched" (`mark_pending_approval`, `:2856`).
+fn park_wait(
+    engine: &QueryEngine,
+    tool_call_id: &str,
+    tool_name: &str,
+    payload: Map<String, Value>,
+    kind: InterruptKind,
+) -> Result<PendingInterrupt, TurnError> {
     // `int(time.time() * 1000)` on the engine's clock.
     let created = (engine.clock().time() * 1000.0) as i64;
     let ttl = engine.rc().pending_interrupt_ttl_seconds;
@@ -226,7 +265,7 @@ pub fn mark_pending_approval(
     };
     let interrupt = PendingInterrupt {
         interrupt_id: new_interrupt_id(),
-        kind: InterruptKind::Approval,
+        kind,
         tool_call_id: tool_call_id.to_owned(),
         tool_name: name,
         payload,
@@ -235,7 +274,9 @@ pub fn mark_pending_approval(
     };
     engine.with_state_host(|s| {
         s.pending_interrupts = park_interrupt(&s.pending_interrupts, interrupt);
-        if let Some(at) = intent::find_intent(&s.open_intents, tool_call_id) {
+        if kind == InterruptKind::Approval
+            && let Some(at) = intent::find_intent(&s.open_intents, tool_call_id)
+        {
             intent::mark_pending_approval(&mut s.open_intents[at]);
         }
         find_interrupt_for_call(&s.pending_interrupts, tool_call_id)
@@ -270,10 +311,7 @@ pub fn park_pause_interrupt(
     let asks = payload.get("ask_user").is_some_and(truthy)
         || payload.get("kind").and_then(Value::as_str) == Some("ask_user");
     if asks {
-        return Err(TurnError::unbuilt(
-            AREA,
-            "engine.mark_awaiting_answer for an ask-user pause",
-        ));
+        return mark_awaiting_answer(engine, tool_call_id, &name, payload);
     }
     mark_pending_approval(engine, tool_call_id, &name, payload)
 }
@@ -737,31 +775,6 @@ pub(super) fn tool_dispatcher(engine: &QueryEngine, cx: &CallCx) -> ToolDispatch
         rc: config.rc.clone(),
         timer: engine.timer(),
     }
-}
-
-/// `fire_lifecycle(engine, point, payload)` while no registration is live:
-/// nothing to fire. A live one is not built natively.
-fn refuse_live_lifecycle(
-    engine: &QueryEngine,
-    cx: &CallCx,
-    point: HookEvent,
-) -> Result<(), TurnError> {
-    let Some(registry) = cx.ports().lifecycle_hooks.clone() else {
-        return Ok(());
-    };
-    if !engine.rc().typed_hooks_enabled {
-        return Ok(());
-    }
-    if registry.registrations(cx, Some(&point))?.is_empty() {
-        return Ok(());
-    }
-    Err(TurnError::unbuilt(
-        "policies",
-        format!(
-            "fire_lifecycle at {} with live registrations",
-            point.as_str()
-        ),
-    ))
 }
 
 /// `_invocation_record(engine, tool_call, intent, outcome=)` (`:11282`).
@@ -1254,7 +1267,49 @@ async fn dispatch_tool_in_step(
             made
         }
     };
-    refuse_live_lifecycle(engine, cx, HookEvent::PreToolUse)?;
+    // Whether a call may run is decided at this coordinate and nowhere else.
+    let mut pre_payload = Map::new();
+    pre_payload.insert("tool_name".into(), Value::from(tool_call.name.clone()));
+    pre_payload.insert(
+        "arguments".into(),
+        Value::Object(tool_call.arguments.clone()),
+    );
+    let (pre_tool, pre_tool_evt) =
+        crate::runtime::query::fire_lifecycle(engine, cx, HookEvent::PreToolUse, pre_payload)
+            .await?;
+    if let Some(evt) = pre_tool_evt {
+        sink.emit(engine, cx, evt).await?;
+    }
+    match pre_tool.verdict {
+        LifecycleVerdict::Deny | LifecycleVerdict::FailRun => return Ok(()),
+        LifecycleVerdict::RequireApproval => {
+            let mut payload = Map::new();
+            payload.insert(
+                "approval_token".into(),
+                pre_tool
+                    .approval_token
+                    .clone()
+                    .map_or(Value::Null, Value::from),
+            );
+            mark_pending_approval(engine, &tool_call.id, &tool_call.name, payload)?;
+            persist_snapshot(engine, cx).await?;
+            let mut pending = Map::new();
+            pending.insert("tool_call_id".into(), Value::from(tool_call.id.clone()));
+            pending.insert("requires_approval".into(), Value::Bool(true));
+            pending.insert(
+                "approval_token".into(),
+                pre_tool.approval_token.map_or(Value::Null, Value::from),
+            );
+            sink.emit(
+                engine,
+                cx,
+                turn_event(engine, EventType::ToolCallPending, pending),
+            )
+            .await?;
+            return Ok(());
+        }
+        _ => {}
+    }
     // The charge stands past every seam that can still stop the call, keyed
     // on the call id: a parked call that comes back is charged once.
     if let Some(grant) = delegation::charge_child_run_start(engine, cx, tool_call)?
@@ -1275,6 +1330,14 @@ async fn dispatch_tool_in_step(
 
     let policy = engine.effective_tool_policy();
     let allowlist = engine.effective_subagent_tool_allowlist();
+    // `admit_evidence=lambda records, producer:
+    // engine.append_tool_evidence(records, producer=producer)`.
+    let admit = |records: &[crate::contracts::evidence::EvidenceRecord],
+                 producer: &crate::contracts::evidence::EvidenceProducerBinding| {
+        engine
+            .append_tool_evidence(records, Some(producer))
+            .map_err(crate::runtime::tool_dispatch::EvidenceRefusal::Rejected)
+    };
     let dispatch_once = |preapproved: bool| {
         let on_start = (!intent_record.repeat_is_safe()).then(|| {
             Box::pin(durable_dispatch_start(
@@ -1294,6 +1357,7 @@ async fn dispatch_tool_in_step(
             constants: None,
             argument_refusal: None,
             visibility_policy_object: None,
+            admit_evidence: Some(&admit),
         };
         let ctx = ctx.clone();
         let dispatcher = &dispatcher;
@@ -1311,12 +1375,38 @@ async fn dispatch_tool_in_step(
         assert_pause_envelope_matches_intent(&intent_record, &buffered)?;
         mark_intent(engine, &tool_call.id, intent::mark_pending_approval);
     } else if outcome.ask_user_required {
-        return Err(TurnError::unbuilt(
-            AREA,
-            "an ask-user pause of the native dispatcher",
-        ));
+        // The tool ran, asked the user something and waits for the answer:
+        // that answer is the result, so nothing goes to history and
+        // nothing is settled. The record says the call waits.
+        assert_pause_envelope_matches_intent(&intent_record, &buffered)?;
+        let pause_payload = outcome
+            .ask_user_payload
+            .clone()
+            .map_or(Value::Null, Value::Object);
+        engine.with_state_host(|s| {
+            if let Some(at) = intent::find_intent(&s.open_intents, &tool_call.id) {
+                intent::mark_paused_ask_user(&mut s.open_intents[at], |tool_name| {
+                    intent::fingerprint_arguments(tool_name, &pause_payload)
+                });
+            }
+        });
+        mark_awaiting_answer(
+            engine,
+            &tool_call.id,
+            &tool_call.name,
+            outcome.ask_user_payload.clone().unwrap_or_default(),
+        )?;
+        if let Some(permit) = &tree_permit {
+            delegation::reacquire_permit(cx, permit).await?;
+        }
+        for evt in buffered {
+            sink.emit(engine, cx, evt).await?;
+        }
+        forget_tool_name(engine, &tool_call.id);
+        persist_snapshot(engine, cx).await?;
+        return Ok(());
     } else {
-        finish_outcome(engine, cx, tool_call, &intent_record, &outcome).await?;
+        finish_outcome(engine, cx, tool_call, &intent_record, &outcome, sink).await?;
     }
 
     if let Some(permit) = &tree_permit {
@@ -1378,19 +1468,13 @@ async fn dispatch_tool_in_step(
     }
 
     let byte_result_content = outcome.content.clone();
-    if engine.run_state().with(|d| {
-        crate::runtime::tool_dispatch::coerce_non_negative_int(
-            d.tool_call_soft_caps
-                .get(&tool_call.name)
-                .map(|v| Value::from(*v))
-                .as_ref(),
-        )
-        .is_some_and(|limit| limit > 0)
-    }) {
-        return Err(TurnError::unbuilt(
-            AREA,
-            "the per-tool soft cap warning of a subagent run",
-        ));
+    // Two advisory soft caps; the per-tool one of a subagent run is
+    // counted here and annotates the result the model reads.
+    let mut soft_cap_warnings: Vec<Map<String, Value>> = Vec::new();
+    if let Some(warning) =
+        super::soft_cap::record_tool_call_soft_cap_warning(&engine.run_state(), &tool_call.name)
+    {
+        soft_cap_warnings.push(warning);
     }
     engine.record_tool_call(&tool_call.name, !outcome.is_error);
     let surface_events = crate::runtime::tool_deferral::observe_dispatched_tool(
@@ -1400,6 +1484,31 @@ async fn dispatch_tool_in_step(
         &tool_call.id,
         &outcome,
     )?;
+    if let Some(primary) = soft_cap_warnings.last().cloned() {
+        let mut annotated_content = outcome.content.clone();
+        let mut annotated_metadata = outcome.metadata.clone().unwrap_or_default();
+        for warning in &soft_cap_warnings {
+            annotated_content =
+                super::soft_cap::append_soft_cap_warning_to_content(&annotated_content, warning);
+            annotated_metadata = super::soft_cap::merge_soft_cap_warning_metadata(
+                Some(&annotated_metadata),
+                warning,
+            );
+        }
+        outcome.content = annotated_content.clone();
+        outcome.metadata = Some(annotated_metadata.clone());
+        buffered = buffered
+            .into_iter()
+            .map(|evt| {
+                super::soft_cap::annotate_tool_result_event(
+                    evt,
+                    &primary,
+                    &annotated_content,
+                    &annotated_metadata,
+                )
+            })
+            .collect();
+    }
     for evt in rewrite_tool_result_events(buffered, &outcome) {
         sink.emit(engine, cx, evt).await?;
     }
@@ -1515,6 +1624,7 @@ async fn finish_outcome(
     tool_call: &ToolCall,
     intent_record: &IntentRecord,
     outcome: &DispatchOutcome,
+    sink: &mut RoundSink<'_>,
 ) -> Result<(), TurnError> {
     record_outcome_finished(engine, cx, tool_call, intent_record, outcome).await?;
     let preview: String = outcome
@@ -1539,7 +1649,15 @@ async fn finish_outcome(
             "persist_correctness(engine) with a writer",
         ));
     }
-    refuse_live_lifecycle(engine, cx, HookEvent::PostToolUse)?;
+    let mut post_payload = Map::new();
+    post_payload.insert("tool_name".into(), Value::from(tool_call.name.clone()));
+    post_payload.insert("ok".into(), Value::Bool(!outcome.is_error));
+    let (_after_tool, after_tool_evt) =
+        crate::runtime::query::fire_lifecycle(engine, cx, HookEvent::PostToolUse, post_payload)
+            .await?;
+    if let Some(evt) = after_tool_evt {
+        sink.emit(engine, cx, evt).await?;
+    }
     if engine.rc().usage_ledger_enabled {
         return Err(TurnError::unbuilt(
             "policies",

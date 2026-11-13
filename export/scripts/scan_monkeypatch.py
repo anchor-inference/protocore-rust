@@ -147,6 +147,13 @@ HONOURED: dict[str, tuple[Path, str, Path, str, str]] = {
         "test_a_replaced_estimate_is_called_by_the_turns_fit",
         "the module's functions call the name through the module, and a turn reads it off the module "
         "when it opens and hands a replacement to the native fit, which calls it once per request"),
+    "protocore.runtime.query_engine.asyncio.to_thread": (
+        REPO_ROOT / "crates" / "protocore-py" / "src" / "engine" / "wrapper.py",
+        "await asyncio.to_thread(self.snapshot)",
+        BIND_TESTS / "test_engine_surface_snapshot_offload.py",
+        "test_a_replaced_to_thread_serialises_the_persisted_snapshot",
+        "_persist_snapshot is Python in the facade module and calls asyncio.to_thread through the "
+        "module's asyncio when it runs"),
 }
 
 
