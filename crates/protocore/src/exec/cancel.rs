@@ -356,6 +356,11 @@ pub trait Detach: Send + Sync {
 /// it one: a call into the host it awaits is a task of the host
 /// ([`Branch::task`](super::join::Branch::task)), and the drive's
 /// cancellation is not for it ([`OnItsOwn`]) - only this await takes it.
+///
+/// The task `ensure_future` makes has not run when the await begins, so that
+/// await always suspends in the reference, and a request already pending is
+/// thrown into it: here such a request is taken before `work` is polled,
+/// and `work` is handed over to start where it is kept.
 pub async fn shield<F>(
     sig: &CancelSignal,
     detach: &dyn Detach,
@@ -366,6 +371,12 @@ where
     F::Output: Send + 'static,
 {
     let mut work = Box::pin(OnItsOwn::new(super::join::Branch::task(work)));
+    if sig.try_take() {
+        detach.detach(Box::pin(async move {
+            work.await;
+        }));
+        return Err(Cancelled);
+    }
     let mut notified = pin!(sig.notify.notified());
     let mut suspended = false;
     let early = poll_fn(|cx| {
