@@ -128,7 +128,7 @@ async fn drain_deferred(
     let engine = &engine;
     let cx = &cx;
     let tool_call = &tool_call;
-    if serial::terminal_only_blocks(engine, tool_call) {
+    if crate::runtime::query::terminal::terminal_only_blocks(engine, tool_call) {
         return Ok(terminal_only_answer(engine, tool_call));
     }
     if let Some(grant) = delegation::charge_child_run_start(engine, cx, tool_call)?
@@ -514,7 +514,7 @@ async fn place_results(
             park_deferred_hold(engine, cx, &tool_call.id, events, sink).await?;
             continue;
         }
-        if serial::terminal_only_blocks(engine, tool_call) {
+        if crate::runtime::query::terminal::terminal_only_blocks(engine, tool_call) {
             for event in events {
                 yield_event(engine, cx, event).await?;
             }

@@ -403,27 +403,6 @@ pub(super) fn terminal_only_error_message(engine: &QueryEngine, tool_name: &str)
     )
 }
 
-/// `_terminal_only_blocks(engine, tool_call)` (`query.py:10421`).
-pub(super) fn terminal_only_blocks(engine: &QueryEngine, tool_call: &ToolCall) -> bool {
-    if !crate::runtime::soft_stop::tools_withdrawn(engine) {
-        return false;
-    }
-    if !engine.with_state_host(|s| s.terminal_only_active) {
-        return false;
-    }
-    let config = engine.config();
-    if crate::runtime::query::terminal::history_has_terminal_tool_result(
-        &engine.history(),
-        config.expected_terminal_tool.as_deref(),
-    ) {
-        return false;
-    }
-    match resolved_terminal_tool_name(engine) {
-        None => false,
-        Some(name) => tool_call.name != name,
-    }
-}
-
 /// `_history_tool_result_is_terminal(engine, tool_call_id)` (`:10479`).
 pub fn history_tool_result_is_terminal(engine: &QueryEngine, tool_call_id: &str) -> bool {
     let history = engine.history();
@@ -1038,7 +1017,7 @@ async fn dispatch_tool_in_step(
     if tool_call.arguments.get("keep") == Some(&Value::Bool(true)) {
         engine.pin_tool_result(&tool_call.id);
     }
-    if terminal_only_blocks(engine, tool_call) {
+    if crate::runtime::query::terminal::terminal_only_blocks(engine, tool_call) {
         let message = terminal_only_error_message(engine, &tool_call.name);
         sink.emit(
             engine,
