@@ -21,7 +21,9 @@ use protocore::ports::drive::{DriveId, NativeDrive};
 use protocore::ports::history::HistorySnapshot;
 use protocore::runtime::compact_checkpoint::CompactCheckpoint;
 use protocore::runtime::events::types::EventType;
-use protocore::runtime::query::request::{llm_history, repair_outbound_tool_pairing};
+use protocore::runtime::query::request::{
+    llm_history, repair_outbound_tool_pairing, repair_outbound_tool_pairing_with,
+};
 use protocore::runtime::query_engine::QueryEngine;
 use protocore::tests_support::adapters::RecordedCall;
 use serde_json::{Map, Value};
@@ -395,4 +397,57 @@ fn view_and_repair_timing() {
             );
         }
     }
+}
+
+/// The placeholder asked for lazily: never when every call has its result,
+/// once however many calls lack one, and the repaired list is the eager
+/// repair's, block for block.
+#[test]
+fn the_lazy_placeholder_is_asked_for_once_and_only_for_a_missing_result() {
+    use protocore::contracts::types::{ContentBlock, ToolResultBlock, ToolUseBlock};
+    let call = |id: &str| {
+        ContentBlock::ToolUse(ToolUseBlock {
+            tool_call_id: id.into(),
+            name: "t".into(),
+            arguments_json: "{}".into(),
+        })
+    };
+    let result = |id: &str| ContentBlock::ToolResult(ToolResultBlock::new(id, "ok"));
+    let shared = |role, blocks| Arc::new(Message::new(role, blocks));
+    let paired = vec![
+        shared(MessageRole::User, vec![]),
+        shared(MessageRole::Assistant, vec![call("a")]),
+        shared(MessageRole::Tool, vec![result("a")]),
+    ];
+    let orphaned = vec![
+        shared(MessageRole::Assistant, vec![call("a"), call("b")]),
+        shared(MessageRole::Assistant, vec![call("c")]),
+        shared(MessageRole::Tool, vec![result("b")]),
+    ];
+    let blocks = |list: &[Arc<Message>]| {
+        list.iter()
+            .map(|m| {
+                (
+                    m.role,
+                    serde_json::to_value(&m.content_blocks).expect("blocks"),
+                )
+            })
+            .collect::<Vec<_>>()
+    };
+    for (list, expected_asks) in [(paired, 0), (orphaned, 1)] {
+        let mut asks = 0;
+        let lazy = repair_outbound_tool_pairing_with(list.clone(), || {
+            asks += 1;
+            Ok::<_, std::convert::Infallible>("gone".to_owned())
+        })
+        .expect("infallible");
+        assert_eq!(asks, expected_asks);
+        let eager = repair_outbound_tool_pairing(list, "gone");
+        assert_eq!(blocks(&lazy), blocks(&eager));
+    }
+    let failed = repair_outbound_tool_pairing_with(
+        vec![shared(MessageRole::Assistant, vec![call("x")])],
+        || Err("render failed"),
+    );
+    assert_eq!(failed.err(), Some("render failed"));
 }
