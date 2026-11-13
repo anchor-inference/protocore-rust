@@ -323,3 +323,97 @@ def test_a_tool_result_is_terminal_by_its_own_call_and_metadata() -> None:
     assert _history_tool_result_is_terminal(engine, "b") is False
     assert _history_tool_result_is_terminal(engine, "c") is False
     assert _history_tool_result_is_terminal(engine, "missing") is False
+
+
+# --- a consultation the host makes ----------------------------------------------------
+
+
+def _finalize_engine(**rc: Any) -> Any:
+    from protocore.runtime import forced_terminal
+
+    engine = _engine(terminal_tool_nudge_enabled=True, **rc)
+    engine.history = [_user("compare"), _assistant(TextBlock(text="The answer."))]
+    forced_terminal.arm(engine)
+    return engine
+
+
+def test_turn_at_builds_the_contexts_dataclass() -> None:
+    from protocore.contracts.turn_policy import TurnContext, TurnCoordinate, TurnFlags
+    from protocore.runtime.query import _turn_at
+
+    engine = _engine()
+    flags = TurnFlags()
+    turn = _turn_at(engine, flags, TurnCoordinate.turn_start, turn_budget=7, finish_reason="stop")
+    assert isinstance(turn, TurnContext)
+    assert turn.engine is engine and turn.flags is flags
+    assert turn.turn_budget == 7 and turn.finish_reason == "stop"
+    assert turn.coordinate is TurnCoordinate.turn_start
+
+
+async def test_the_core_policies_lift_the_forcing_for_a_question() -> None:
+    from protocore.contracts.turn_policy import TurnCoordinate, TurnDirective, TurnFlags
+    from protocore.runtime import forced_terminal
+    from protocore.runtime.query import _CORE_TURN_POLICIES, _turn_at
+
+    engine = _finalize_engine()
+    engine.history = [*engine.history, _user("And for SQLite?")]
+    turn = _turn_at(engine, TurnFlags(), TurnCoordinate.turn_start, turn_budget=10)
+    events = [event async for event in _CORE_TURN_POLICIES.apply(turn)]
+    assert events == []
+    assert turn.outcome.directive is TurnDirective.proceed
+    # The engine expects no terminal tool: nothing is owed, the forcing goes.
+    assert forced_terminal.is_armed(engine) is False
+
+
+async def test_a_nudge_policy_of_host_callables_sets_the_outcome_in_place() -> None:
+    from protocore.contracts.turn_policy import TurnCoordinate, TurnDirective, TurnFlags
+    from protocore.runtime.events import EventType, TurnEvent
+    from protocore.runtime.query import _turn_at
+    from protocore.runtime.turn_policies.terminal_nudge import (
+        ForcedTerminalCall,
+        TerminalNudgePolicy,
+    )
+
+    calls: list[str] = []
+
+    async def complete(_engine: Any, reason: str) -> Any:
+        calls.append(f"complete={reason}")
+        yield TurnEvent(type=EventType.STATE_CHANGED, run_id="r", payload={"reason": reason})
+
+    def charge(_engine: Any) -> int:
+        calls.append("charge")
+        return 1
+
+    forced = ForcedTerminalCall(
+        answer_delivered=lambda _e: True,
+        tool_registered=lambda _e: True,
+        arm=lambda _e: True,
+        armed=lambda _e: True,
+        release=lambda _e: calls.append("release"),
+        question_pending=lambda _e: False,
+        working_again=lambda _e: False,
+        work_requested=lambda _e: False,
+        write_first_before_sealing=lambda _e: False,
+        slot_taken=lambda _e: False,
+        charge=charge,
+        set_mode=lambda _e, mode: calls.append(f"mode={mode}"),
+        exhausted=lambda _e: True,
+        complete=complete,
+    )
+    policy = TerminalNudgePolicy(
+        required=lambda _e: True,
+        append=lambda _e: None,
+        state_change=lambda _e, _r: TurnEvent(type=EventType.STATE_CHANGED, run_id="r", payload={}),
+        forced=forced,
+    )
+    assert policy.name == "terminal_nudge"
+    assert TurnCoordinate.turn_start in policy.coordinates
+    engine = _engine()
+    turn = _turn_at(engine, TurnFlags(), TurnCoordinate.turn_start, turn_budget=10)
+    outcome = turn.outcome
+    events = [event async for event in policy.apply(turn)]
+    assert [e.payload["reason"] for e in events] == ["terminal_tool_forced_exhausted"]
+    assert turn.outcome is outcome
+    assert outcome.directive is TurnDirective.end_turn
+    assert outcome.reason == "terminal_tool_forced_exhausted"
+    assert calls == ["complete=terminal_tool_forced_exhausted"]

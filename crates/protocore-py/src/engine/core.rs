@@ -1571,6 +1571,9 @@ impl QueryEngineCore {
             .get()
             .map(|b| b.weak.clone_ref(py))
             .ok_or_else(|| not_built("run"))?;
+        crate::bind::stream::request_budget::hand_over_replaced_prompt_estimator(
+            py, engine, &weak,
+        )?;
         engine.set_host(Box::new(BindingHost::new(
             this.cell.clone(),
             weak.clone_ref(py),

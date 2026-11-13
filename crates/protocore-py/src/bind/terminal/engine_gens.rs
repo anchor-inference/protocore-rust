@@ -32,6 +32,10 @@ pub(crate) type Work = Box<
         + Sync,
 >;
 
+/// What runs on the loop's thread once the generator's drive ended,
+/// however it ended: the host's objects take what the work left.
+pub(crate) type After = Box<dyn FnOnce(Python<'_>) -> PyResult<()> + Send + Sync>;
+
 const NO_VALUE: u8 = 0;
 const FALSE: u8 = 1;
 const TRUE: u8 = 2;
@@ -134,7 +138,7 @@ impl TurnBody for EngineWork {
 fn generator(py: Python<'_>) -> PyResult<&Bound<'_, PyAny>> {
     static CELL: PyOnceLock<Py<PyAny>> = PyOnceLock::new();
     let made = CELL.get_or_try_init(py, || -> PyResult<Py<PyAny>> {
-        let code = c"async def _engine_work_events(opener):\n    turn = opener()\n    try:\n        while True:\n            try:\n                event = await turn.next()\n            except StopAsyncIteration:\n                break\n            yield event\n    finally:\n        await turn.close()\n    if opener.has_value():\n        yield opener.value()\n";
+        let code = c"async def _engine_work_events(opener):\n    turn = opener()\n    try:\n        while True:\n            try:\n                event = await turn.next()\n            except StopAsyncIteration:\n                break\n            yield event\n    finally:\n        try:\n            await turn.close()\n        finally:\n            opener.finish()\n    if opener.has_value():\n        yield opener.value()\n";
         let file: String = py.import("protocore._rs")?.getattr("__file__")?.extract()?;
         let file = std::ffi::CString::new(file)
             .map_err(|e| pyo3::exceptions::PyValueError::new_err(e.to_string()))?;
@@ -151,10 +155,18 @@ struct Opener {
     owner: Py<PyAny>,
     work: Option<Work>,
     value: Arc<AtomicU8>,
+    after: Option<After>,
 }
 
 #[pymethods]
 impl Opener {
+    fn finish(&mut self, py: Python<'_>) -> PyResult<()> {
+        match self.after.take() {
+            Some(after) => after(py),
+            None => Ok(()),
+        }
+    }
+
     fn __call__(&mut self, py: Python<'_>) -> PyResult<Py<TurnStream>> {
         let work = self.work.take();
         Py::new(
@@ -194,6 +206,16 @@ pub(crate) fn events(
     engine: QueryEngine,
     work: Work,
 ) -> PyResult<Py<PyAny>> {
+    events_then(owner, engine, work, None)
+}
+
+/// [`events`], and `after` once the drive ended, however it ended.
+pub(crate) fn events_then(
+    owner: &Bound<'_, PyAny>,
+    engine: QueryEngine,
+    work: Work,
+    after: Option<After>,
+) -> PyResult<Py<PyAny>> {
     let py = owner.py();
     let opener = Py::new(
         py,
@@ -202,6 +224,7 @@ pub(crate) fn events(
             owner: weak(owner)?,
             work: Some(work),
             value: Arc::new(AtomicU8::new(NO_VALUE)),
+            after,
         },
     )?;
     Ok(generator(py)?.call1((opener,))?.unbind())

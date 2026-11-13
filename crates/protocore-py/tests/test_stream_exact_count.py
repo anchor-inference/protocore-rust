@@ -159,3 +159,33 @@ async def test_the_gate_asks_nothing_far_from_the_trigger() -> None:
     engine.history.append(_message(10))
     await _calibrate_near_compaction_trigger(engine)
     assert llm.counted == []
+
+
+def test_a_replaced_estimate_is_called_by_the_turns_fit(monkeypatch: Any) -> None:
+    """A host that puts its own estimate_request_prompt_tokens in the module
+    sizes the turn's request with it, as the reference's fit reads the name."""
+    import asyncio
+
+    asyncio.run(_replaced_estimate_turns(monkeypatch))
+
+
+async def _replaced_estimate_turns(monkeypatch: Any) -> None:
+    import protocore.runtime.request_budget as request_budget
+
+    seen: list[Any] = []
+
+    def estimate_request_prompt_tokens(request: Any, constants: Any) -> int:
+        seen.append(request)
+        return constants.model_context_window - constants.request_context_safety_tokens - 1
+
+    monkeypatch.setattr(request_budget, "estimate_request_prompt_tokens", estimate_request_prompt_tokens)
+    llm = _provider(counts=False)
+    engine = _engine(llm)
+    assert await _outcome(engine, FAR) == "completed"
+    assert len(seen) == 1 and seen[0].observability is not None
+    assert llm.calls[0].max_tokens == 1
+    # The module's own name back in place: the next turn reads it again.
+    monkeypatch.undo()
+    engine.rearm()
+    assert await _outcome(engine, FAR) == "completed"
+    assert len(seen) == 1 and llm.calls[-1].max_tokens > 1

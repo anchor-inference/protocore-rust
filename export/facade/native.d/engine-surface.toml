@@ -109,4 +109,6 @@ names = [
     "protocore.runtime.query._run_compaction",
     "protocore.runtime.query._calibrate_near_compaction_trigger",
     "protocore.runtime.query._history_tool_result_is_terminal",
+    "protocore.runtime.query._turn_at",
+    "protocore.runtime.query._CORE_TURN_POLICIES",
 ]
