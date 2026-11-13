@@ -2076,16 +2076,70 @@ pub mod policies {
         let longfile = {
             let engine = engine.clone();
             LongFileConvergencePolicy::new(
-                // `_maybe_seal_longfile_at_voluntary_finish`: a seal needs a
-                // file in flight, and a file is in flight only after a chunk
-                // tool ran; the skeleton dispatches none.
-                event_source(|_, _, _| Box::pin(async { Ok(()) })),
+                // `_maybe_seal_longfile_at_voluntary_finish`: a seal the run
+                // owes is not built natively, so one owed is refused loudly.
+                {
+                    let engine = engine.clone();
+                    event_source(move |cx, _, _| {
+                        let engine = engine.clone();
+                        Box::pin(async move {
+                            use crate::runtime::longfile_convergence as longfile;
+                            let (owed, path) = longfile::with_state(&engine, |state, _, lcx| {
+                                (
+                                    !state.voluntary_seal_used
+                                        && state.terminal_seal_required(lcx.rc),
+                                    state.active_path.clone(),
+                                )
+                            });
+                            // The skips of the reference: the terminal-only
+                            // latch, no path, no sealing tool on the surface.
+                            let sealing = longfile::sealing_tool_name(&engine.config().tool_roles);
+                            let on_surface = match &sealing {
+                                Some(name) => cx
+                                    .ports()
+                                    .tools
+                                    .get(cx, name)
+                                    .map_err(PolicyStop::Port)?
+                                    .is_some(),
+                                None => false,
+                            };
+                            if owed
+                                && !crate::runtime::query::terminal::terminal_only_enforced(&engine)
+                                && path.is_some_and(|p| !p.is_empty())
+                                && on_surface
+                            {
+                                return Err(PolicyStop::Port(
+                                    crate::runtime::query_engine::unbuilt_port_error(
+                                        "terminal",
+                                        "_maybe_seal_longfile_at_voluntary_finish: the voluntary \
+                                         seal of a truncation-gated file",
+                                    ),
+                                ));
+                            }
+                            Ok(())
+                        })
+                    })
+                },
                 long_file_drive(move |_, _, _| {
                     let engine = engine.clone();
                     Box::pin(async move {
                         register_completed_turn(&engine);
-                        // `decide_next_forced_tool`: no file in flight, no
-                        // forced tool.
+                        // `decide_next_forced_tool`: a forced tool of the
+                        // driver is not built natively, so one decided is
+                        // refused loudly.
+                        let forced = crate::runtime::longfile_convergence::with_state(
+                            &engine,
+                            |state, clock, lcx| state.decide_next_forced_tool(lcx.rc, clock),
+                        );
+                        if forced.is_some() {
+                            return Err(PolicyStop::Port(
+                                crate::runtime::query_engine::unbuilt_port_error(
+                                    "stream",
+                                    "the forced-tool slot of a request with tools, claimed by \
+                                     the convergence driver's forced tool",
+                                ),
+                            ));
+                        }
                         Ok(false)
                     })
                 }),

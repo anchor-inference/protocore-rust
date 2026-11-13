@@ -40,6 +40,11 @@ use crate::runtime::turn_policies::TurnPolicyRegistry;
 
 pub mod delegation;
 mod fanout;
+
+pub use fanout::{
+    Drained, drain_deferred as drain_dispatch_tool_deferred, record_batch_tool_intents,
+    synthesize_delegation_error_result,
+};
 mod serial;
 
 pub use serial::{
@@ -341,7 +346,7 @@ impl HookMatch {
 }
 
 /// `_pre_tool_use_match_predicate(engine)` (`query.py:6716`).
-async fn pre_tool_use_match_predicate(
+pub async fn pre_tool_use_match_predicate(
     engine: &QueryEngine,
     cx: &CallCx,
 ) -> Result<Option<HookMatch>, TurnError> {

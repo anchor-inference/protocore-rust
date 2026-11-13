@@ -173,6 +173,237 @@ fn _replay_recorded_tool_outcomes(
     open(py, native, Call::Replay)
 }
 
+// ---- the batch helpers of the parallel dispatch ------------------------------------------
+
+/// What an awaitable over the engine hands back, made on the loop's thread.
+enum Answer {
+    Nothing,
+    Drained {
+        tool_call: Py<PyAny>,
+        events: Vec<protocore::runtime::events::envelope::TurnEvent>,
+        outcome: Box<protocore::runtime::tool_dispatch::DispatchOutcome>,
+    },
+    Predicate(Option<protocore::runtime::query::dispatch::HookMatch>),
+}
+
+impl crate::rt::drive::IntoPy for Answer {
+    fn into_py(self: Box<Self>, py: Python<'_>) -> PyResult<Py<PyAny>> {
+        match *self {
+            Answer::Nothing => Ok(py.None()),
+            Answer::Drained {
+                tool_call,
+                events,
+                outcome,
+            } => drained_to_py(py, &tool_call, events, *outcome),
+            Answer::Predicate(None) => Ok(py.None()),
+            Answer::Predicate(Some(matcher)) => {
+                Ok(Py::new(py, HookPredicate { matcher })?.into_any())
+            }
+        }
+    }
+}
+
+fn drained_to_py(
+    py: Python<'_>,
+    tool_call: &Py<PyAny>,
+    events: Vec<protocore::runtime::events::envelope::TurnEvent>,
+    outcome: protocore::runtime::tool_dispatch::DispatchOutcome,
+) -> PyResult<Py<PyAny>> {
+    let items = pyo3::types::PyList::empty(py);
+    for event in events {
+        items.append(crate::bind::leaves::events::turn_event_to_py(py, event)?)?;
+    }
+    let outcome = super::dispatcher::outcome_to_py(py, tool_call, outcome)?;
+    Ok(
+        pyo3::types::PyTuple::new(py, [items.into_any().unbind(), outcome])?
+            .into_any()
+            .unbind(),
+    )
+}
+
+/// `predicate(tool_name)`: whether any enabled PreToolUse hook could match.
+#[pyclass(frozen)]
+struct HookPredicate {
+    matcher: protocore::runtime::query::dispatch::HookMatch,
+}
+
+#[pymethods]
+impl HookPredicate {
+    fn __call__(&self, tool_name: &str) -> bool {
+        self.matcher.could_match(tool_name)
+    }
+}
+
+enum Job {
+    RecordBatch(Vec<ToolCall>),
+    Drain {
+        tool_call: ToolCall,
+        host_call: Py<PyAny>,
+        dispatch_order: Option<usize>,
+        dispatch_group: Option<String>,
+    },
+    Predicate,
+}
+
+struct EngineAwait {
+    engine: QueryEngine,
+    job: Option<Job>,
+}
+
+fn no_events(
+    _py: Python<'_>,
+    _event: protocore::runtime::events::envelope::TurnEvent,
+) -> PyResult<Py<PyAny>> {
+    Err(pyo3::exceptions::PyRuntimeError::new_err(
+        "this coroutine yields no events",
+    ))
+}
+
+impl TurnBody for EngineAwait {
+    fn events(&self) -> EventToPy {
+        no_events
+    }
+
+    fn is_turn(&self) -> bool {
+        false
+    }
+
+    fn run(self: Box<Self>, drive: Drive) -> BoxFuture<'static, DriveResult> {
+        let EngineAwait { engine, job } = *self;
+        Box::pin(async move {
+            use protocore::runtime::query::dispatch::{
+                drain_dispatch_tool_deferred, pre_tool_use_match_predicate,
+                record_batch_tool_intents,
+            };
+            let scope: Arc<dyn DriveScope> = drive.clone();
+            let cx = engine.call_cx(scope, drive.id());
+            // The run state is read from the host's object first and
+            // written back after, as `_dispatch_tool` does.
+            let state = engine.run_state();
+            state.pull_from_host(&cx);
+            let answer = match job.expect("an engine coroutine runs once") {
+                Job::RecordBatch(calls) => record_batch_tool_intents(&engine, &cx, &calls)
+                    .await
+                    .map(|()| Answer::Nothing),
+                Job::Drain {
+                    tool_call,
+                    host_call,
+                    dispatch_order,
+                    dispatch_group,
+                } => drain_dispatch_tool_deferred(
+                    engine.clone(),
+                    engine.call_cx(drive.clone(), drive.id()),
+                    tool_call,
+                    dispatch_order,
+                    dispatch_group,
+                    None,
+                )
+                .await
+                .map(|(events, outcome)| Answer::Drained {
+                    tool_call: host_call,
+                    events,
+                    outcome: Box::new(outcome),
+                }),
+                Job::Predicate => pre_tool_use_match_predicate(&engine, &cx)
+                    .await
+                    .map(Answer::Predicate),
+            };
+            state.push_to_host(&cx);
+            match answer {
+                Ok(answer) => Ok(Some(Box::new(answer) as Box<dyn crate::rt::drive::IntoPy>)),
+                Err(error) => Err(failure_of(error)),
+            }
+        })
+    }
+}
+
+fn awaitable(py: Python<'_>, engine: QueryEngine, job: Job) -> PyResult<Py<PyAny>> {
+    Ok(crate::rt::host_awaitable::host_awaitable(
+        py,
+        Box::new(EngineAwait {
+            engine,
+            job: Some(job),
+        }),
+    )?
+    .into_any())
+}
+
+/// `_record_batch_tool_intents(engine, tool_calls)`.
+#[pyfunction]
+fn _record_batch_tool_intents(
+    py: Python<'_>,
+    engine: &Bound<'_, PyAny>,
+    tool_calls: &Bound<'_, PyAny>,
+) -> PyResult<Py<PyAny>> {
+    let native = native_engine(engine)?;
+    let calls: Vec<ToolCall> = tool_calls
+        .try_iter()?
+        .map(|c| c.and_then(|c| model_from_host(&c, "protocore.contracts.types.ToolCall")))
+        .collect::<PyResult<_>>()?;
+    awaitable(py, native, Job::RecordBatch(calls))
+}
+
+/// `_drain_dispatch_tool_deferred(engine, tool_call, *, dispatch_order=None,
+/// dispatch_group=None, tree_permit=None)`.
+#[pyfunction]
+#[pyo3(signature = (engine, tool_call, *, dispatch_order=None, dispatch_group=None, tree_permit=None))]
+fn _drain_dispatch_tool_deferred(
+    py: Python<'_>,
+    engine: &Bound<'_, PyAny>,
+    tool_call: &Bound<'_, PyAny>,
+    dispatch_order: Option<usize>,
+    dispatch_group: Option<String>,
+    tree_permit: Option<Bound<'_, PyAny>>,
+) -> PyResult<Py<PyAny>> {
+    if tree_permit.is_some_and(|p| !p.is_none()) {
+        note_unbuilt_hit();
+        return Err(UnbuiltError::new_err(
+            "_drain_dispatch_tool_deferred with a host's tree_permit is not built yet: its \
+             native translation (area dispatch) has not landed in this wheel",
+        ));
+    }
+    let native = native_engine(engine)?;
+    let call: ToolCall = model_from_host(tool_call, "protocore.contracts.types.ToolCall")?;
+    awaitable(
+        py,
+        native,
+        Job::Drain {
+            tool_call: call,
+            host_call: tool_call.clone().unbind(),
+            dispatch_order,
+            dispatch_group,
+        },
+    )
+}
+
+/// `_synthesize_delegation_error_result(engine, tool_call, exc)`.
+#[pyfunction]
+fn _synthesize_delegation_error_result(
+    py: Python<'_>,
+    engine: &Bound<'_, PyAny>,
+    tool_call: &Bound<'_, PyAny>,
+    exc: &Bound<'_, PyAny>,
+) -> PyResult<Py<PyAny>> {
+    let native = native_engine(engine)?;
+    let call: ToolCall = model_from_host(tool_call, "protocore.contracts.types.ToolCall")?;
+    let class_name = exc.get_type().name()?.to_string();
+    let detail = exc.str()?.to_string();
+    let (events, outcome) = protocore::runtime::query::dispatch::synthesize_delegation_error_result(
+        &native,
+        &call,
+        &class_name,
+        &detail,
+    );
+    drained_to_py(py, &tool_call.clone().unbind(), events, outcome)
+}
+
+/// `_pre_tool_use_match_predicate(engine)`.
+#[pyfunction]
+fn _pre_tool_use_match_predicate(py: Python<'_>, engine: &Bound<'_, PyAny>) -> PyResult<Py<PyAny>> {
+    let native = native_engine(engine)?;
+    awaitable(py, native, Job::Predicate)
+}
+
 pub(super) fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
     let ns = crate::surface::namespace::module(m, MODULE)?;
     add_function(&ns, MODULE, wrap_pyfunction!(_dispatch_tool, &ns)?)?;
@@ -181,5 +412,13 @@ pub(super) fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
         MODULE,
         wrap_pyfunction!(_replay_recorded_tool_outcomes, &ns)?,
     )?;
+    for function in [
+        wrap_pyfunction!(_record_batch_tool_intents, &ns)?,
+        wrap_pyfunction!(_drain_dispatch_tool_deferred, &ns)?,
+        wrap_pyfunction!(_synthesize_delegation_error_result, &ns)?,
+        wrap_pyfunction!(_pre_tool_use_match_predicate, &ns)?,
+    ] {
+        add_function(&ns, MODULE, function)?;
+    }
     Ok(())
 }

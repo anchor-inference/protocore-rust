@@ -452,7 +452,7 @@ impl RaisedReader for HostRaisedReader {
 
 /// The crate's outcome as the reference's `DispatchOutcome`, carrying the
 /// host's own call object.
-fn outcome_to_py(
+pub(super) fn outcome_to_py(
     py: Python<'_>,
     tool_call: &Py<PyAny>,
     outcome: DispatchOutcome,

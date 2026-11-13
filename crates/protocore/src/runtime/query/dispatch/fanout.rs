@@ -55,7 +55,7 @@ use super::serial::{self, RoundSink};
 use super::{AREA, LOGGER, delegation};
 
 /// What one branch of a batch hands back: its events, held, and its outcome.
-type Drained = (Vec<TurnEvent>, DispatchOutcome);
+pub type Drained = (Vec<TurnEvent>, DispatchOutcome);
 
 /// `await engine._persist_snapshot()` from inside a batch. The snapshot
 /// reads the host's object of the run state first, so what the batch wrote
@@ -69,7 +69,7 @@ async fn persist(engine: &QueryEngine, cx: &CallCx) -> Result<(), TurnError> {
 /// `_record_batch_tool_intents(engine, tool_calls)` (`query.py:6775`): the
 /// whole batch made durable in one snapshot before any of it runs,
 /// recorded and not yet marked in flight.
-async fn record_batch_tool_intents(
+pub async fn record_batch_tool_intents(
     engine: &QueryEngine,
     cx: &CallCx,
     batch: &[ToolCall],
@@ -117,7 +117,7 @@ fn terminal_only_answer(engine: &QueryEngine, tool_call: &ToolCall) -> Drained {
 /// `_drain_dispatch_tool_deferred(engine, tool_call, dispatch_order=,
 /// dispatch_group=, tree_permit=)` (`query.py:6815`): one call of a batch,
 /// its history append and its snapshot left to the caller.
-async fn drain_deferred(
+pub async fn drain_deferred(
     engine: QueryEngine,
     cx: CallCx,
     tool_call: ToolCall,
@@ -664,7 +664,7 @@ fn resolve_subagent_tree_budget(
 }
 
 /// `_synthesize_delegation_error_result(engine, tool_call, exc)` (`:7041`).
-fn synthesize_delegation_error_result(
+pub fn synthesize_delegation_error_result(
     engine: &QueryEngine,
     tool_call: &ToolCall,
     class_name: &str,
