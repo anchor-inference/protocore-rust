@@ -2105,22 +2105,38 @@ pub mod policies {
                                     state.active_path.clone(),
                                 )
                             });
-                            // The skips of the reference: the terminal-only
-                            // latch, no path, no sealing tool on the surface.
-                            let sealing = longfile::sealing_tool_name(&engine.config().tool_roles);
-                            let on_surface = match &sealing {
-                                Some(name) => cx
-                                    .ports()
-                                    .tools
-                                    .get(cx, name)
-                                    .map_err(PolicyStop::Port)?
-                                    .is_some(),
-                                None => false,
+                            // The skips of the reference, in its order:
+                            // nothing owed, the terminal-only latch (said
+                            // so), no path, no sealing tool on the surface -
+                            // the registry asked last.
+                            if !owed {
+                                return Ok(());
+                            }
+                            if crate::runtime::query::terminal::terminal_only_enforced(&engine) {
+                                let config = engine.config();
+                                tracing::warn!(
+                                    target: "protocore.runtime.query",
+                                    "DIAG query.longfile_seal.skipped_terminal_only run={} tenant={} path={}",
+                                    config.run_id,
+                                    config.tenant_id,
+                                    path.as_deref().unwrap_or("None")
+                                );
+                                return Ok(());
+                            }
+                            if !path.is_some_and(|p| !p.is_empty()) {
+                                return Ok(());
+                            }
+                            let Some(sealing) =
+                                longfile::sealing_tool_name(&engine.config().tool_roles)
+                            else {
+                                return Ok(());
                             };
-                            if owed
-                                && !crate::runtime::query::terminal::terminal_only_enforced(&engine)
-                                && path.is_some_and(|p| !p.is_empty())
-                                && on_surface
+                            if cx
+                                .ports()
+                                .tools
+                                .get(cx, &sealing)
+                                .map_err(PolicyStop::Port)?
+                                .is_some()
                             {
                                 return Err(PolicyStop::Port(
                                     crate::runtime::query_engine::unbuilt_port_error(
