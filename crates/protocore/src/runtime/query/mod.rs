@@ -403,6 +403,55 @@ fn commit_usage(engine: &QueryEngine) -> Result<Option<TurnEvent>, TurnError> {
     Ok(None)
 }
 
+/// Where `_this_round_messages` (`query.py:7631`) starts: after the last
+/// message a caller put in - a user message that is not one of the runtime's
+/// nudges (a truthy `SYNTHETIC_RECOVERY_METADATA_KEY`) and not a record of
+/// compaction (`MessageOrigin::Compaction`).
+pub fn this_round_start<'a>(messages: impl IntoIterator<Item = &'a Message>) -> usize {
+    use crate::contracts::types::{MessageOrigin, SYNTHETIC_RECOVERY_METADATA_KEY};
+    let mut start = 0;
+    for (index, message) in messages.into_iter().enumerate() {
+        if message.role == MessageRole::User
+            && !crate::runtime::context::compaction::units::truthy(
+                message.metadata.get(SYNTHETIC_RECOVERY_METADATA_KEY),
+            )
+            && message.origin() != MessageOrigin::Compaction
+        {
+            start = index + 1;
+        }
+    }
+    start
+}
+
+/// `_run_produced_output` (`query.py:7662`) over the round's messages: a
+/// tool result, a compaction summary, or an assistant tool call or prose.
+pub fn round_produced_output<'a>(round: impl IntoIterator<Item = &'a Message>) -> bool {
+    use crate::contracts::types::{COMPACTION_SUMMARY_METADATA_KEY, ContentBlock};
+    for message in round {
+        if message.role == MessageRole::Tool {
+            return true;
+        }
+        if message.metadata.get(COMPACTION_SUMMARY_METADATA_KEY) == Some(&Value::Bool(true)) {
+            return true;
+        }
+        if message.role != MessageRole::Assistant {
+            continue;
+        }
+        for block in &message.content_blocks {
+            match block {
+                ContentBlock::ToolUse(_) => return true,
+                ContentBlock::Text(t)
+                    if !crate::runtime::query_engine::history::py_blank(&t.text) =>
+                {
+                    return true;
+                }
+                _ => {}
+            }
+        }
+    }
+    false
+}
+
 /// `persist_history(engine)` (`runtime/history_persist.py:309`): nothing to
 /// hand over without a session history store; with one, the host's
 /// comparison of its own message objects against the marker it keeps
@@ -3017,57 +3066,14 @@ pub mod policies {
     fn this_round_messages(
         history: &crate::ports::history::HistorySnapshot,
     ) -> Vec<&crate::contracts::types::Message> {
-        use crate::contracts::types::{
-            MessageOrigin, MessageRole, SYNTHETIC_RECOVERY_METADATA_KEY,
-        };
-        let mut start = 0;
-        for (index, message) in history.iter().enumerate() {
-            let synthetic = message
-                .metadata
-                .get(SYNTHETIC_RECOVERY_METADATA_KEY)
-                .is_some_and(|v| {
-                    !matches!(v, serde_json::Value::Null | serde_json::Value::Bool(false))
-                        && v != ""
-                });
-            if message.role == MessageRole::User
-                && !synthetic
-                && message.origin() != MessageOrigin::Compaction
-            {
-                start = index + 1;
-            }
-        }
+        let start = super::this_round_start(history.iter());
         history.iter().skip(start).collect()
     }
 
     /// `_run_produced_output` (`query.py:7662`).
     fn run_produced_output(engine: &QueryEngine) -> bool {
-        use crate::contracts::types::{COMPACTION_SUMMARY_METADATA_KEY, ContentBlock, MessageRole};
         let history = engine.history();
-        for message in this_round_messages(&history) {
-            if message.role == MessageRole::Tool {
-                return true;
-            }
-            if message.metadata.get(COMPACTION_SUMMARY_METADATA_KEY)
-                == Some(&serde_json::Value::Bool(true))
-            {
-                return true;
-            }
-            if message.role != MessageRole::Assistant {
-                continue;
-            }
-            for block in &message.content_blocks {
-                match block {
-                    ContentBlock::ToolUse(_) => return true,
-                    ContentBlock::Text(t)
-                        if !crate::runtime::query_engine::history::py_blank(&t.text) =>
-                    {
-                        return true;
-                    }
-                    _ => {}
-                }
-            }
-        }
-        false
+        super::round_produced_output(this_round_messages(&history))
     }
 
     /// `_preserve_completed_answer_on_stream_error` (`query.py:8478`).
