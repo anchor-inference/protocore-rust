@@ -33,7 +33,7 @@ use crate::runtime::query::request;
 use crate::runtime::query_engine::{QueryEngine, TurnError};
 use crate::runtime::request_budget::{
     CountFailure, ExactTokenCountCache, FittedRequest, estimate_request_prompt_tokens_from,
-    fit_request_to_context_measured, fit_request_to_prompt_tokens,
+    fit_request_to_prompt_tokens,
 };
 
 /// `_StreamAttemptResult` (`query.py:4882`): what one attempt read.
@@ -374,6 +374,7 @@ async fn fit_request_measured(
     cx: &CallCx,
     request: LLMRequest,
     rc: &crate::contracts::runtime_constants::LoopConstants,
+    host_estimate: Option<i64>,
 ) -> Result<FittedRequest, crate::runtime::request_budget::BudgetError> {
     let counted_request = request.clone();
     let llm = cx.ports().llm.clone();
@@ -391,10 +392,16 @@ async fn fit_request_measured(
     let mut on_measured = |measured: i64| {
         calibrate_token_estimate(engine, &counted_request, measured, true);
     };
+    // `estimate_request_prompt_tokens(request, rc)` as the request-budget
+    // module holds it: the host's replacement's answer when there is one.
+    let estimate = host_estimate.unwrap_or_else(|| {
+        crate::runtime::request_budget::estimate_request_prompt_tokens(&request, rc)
+    });
     let mut taken = TakenCounts::take(engine);
-    fit_request_to_context_measured(
+    crate::runtime::request_budget::fit_request_to_context_measured_from(
         request,
         rc,
+        estimate,
         Some(&mut count),
         Some(&mut taken.cache),
         Some(&mut on_measured),
@@ -588,8 +595,15 @@ pub async fn drive_one_stream(
     let raw_estimate = estimate.uncalibrated
         + system_tokens
         + crate::runtime::request_budget::request_surface_tokens(&request.tools, &rc);
-    let prompt_tokens =
-        estimate_request_prompt_tokens_from(&request, &rc, estimate.uncalibrated + system_tokens);
+    // `estimate_request_prompt_tokens` as the request-budget module holds
+    // it: a host's replacement sizes the request (asked once per request).
+    let host_estimate = match engine.host().filter(|host| host.host_request_estimate()) {
+        Some(host) => Some(host.host_estimate_request_prompt_tokens(cx, &request)?),
+        None => None,
+    };
+    let prompt_tokens = host_estimate.unwrap_or_else(|| {
+        estimate_request_prompt_tokens_from(&request, &rc, estimate.uncalibrated + system_tokens)
+    });
     // Cleared before the fit (`query.py:5262`): a fit that refuses the
     // request locally raises what a provider does, and the rejection's
     // handler must not read a size the provider never saw as evidence.
@@ -600,7 +614,7 @@ pub async fn drive_one_stream(
     // nothing would be asked, the fit is the estimate's, made on the
     // estimate already in hand.
     let fitted = if exact_count_would_be_asked(&rc, &request, prompt_tokens, cx) {
-        fit_request_measured(engine, cx, request, &rc)
+        fit_request_measured(engine, cx, request, &rc, host_estimate)
             .await
             .map(|fitted| fitted.request)
     } else {

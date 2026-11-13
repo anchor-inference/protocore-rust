@@ -338,6 +338,11 @@ pub(crate) async fn fire_lifecycle(
     point: HookEvent,
     payload: Map<String, Value>,
 ) -> Result<(LifecycleOutcome, Option<TurnEvent>), TurnError> {
+    // `from protocore.runtime.correctness_bind import fire_lifecycle` at
+    // every coordinate: a replacement the host made is the one called.
+    if let Some(host) = engine.host().filter(|host| host.host_lifecycle()) {
+        return Ok(host.host_fire_lifecycle(cx, point, payload).await?);
+    }
     let registry = cx.ports().lifecycle_hooks.clone();
     let live = registry.filter(|_| engine.rc().typed_hooks_enabled);
     let Some(registry) = live else {

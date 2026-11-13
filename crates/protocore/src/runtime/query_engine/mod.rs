@@ -289,6 +289,97 @@ pub trait EngineHost: Send + Sync {
         ))
     }
 
+    /// Whether `protocore.runtime.request_budget.estimate_request_prompt_tokens`
+    /// was replaced (the reference's fit looks it up in its module at every
+    /// request): settled once, when the turn opens.
+    fn host_request_estimate(&self) -> bool {
+        false
+    }
+
+    /// `estimate_request_prompt_tokens(request, engine.config.rc)` of the
+    /// host's replacement.
+    fn host_estimate_request_prompt_tokens(
+        &self,
+        cx: &CallCx,
+        request: &crate::contracts::llm::LLMRequest,
+    ) -> Result<i64, PortError> {
+        let _ = (cx, request);
+        Err(PortError::exception(
+            ["builtins.AttributeError", "builtins.Exception"],
+            "estimate_request_prompt_tokens is not replaced",
+        ))
+    }
+
+    /// Whether `protocore.runtime.correctness_bind.fire_lifecycle` was
+    /// replaced (the reference's turn imports it at every coordinate):
+    /// settled once, when the turn opens.
+    fn host_lifecycle(&self) -> bool {
+        false
+    }
+
+    /// `await fire_lifecycle(engine, point, payload)` of the host's
+    /// replacement: the outcome and the event to yield.
+    fn host_fire_lifecycle<'a>(
+        &'a self,
+        cx: &CallCx,
+        point: crate::contracts::types::HookEvent,
+        payload: Map<String, Value>,
+    ) -> PortFuture<
+        'a,
+        (
+            crate::contracts::middleware::LifecycleOutcome,
+            Option<crate::runtime::events::envelope::TurnEvent>,
+        ),
+    > {
+        let _ = (cx, point, payload);
+        crate::ports::ready(Err(PortError::exception(
+            ["builtins.AttributeError", "builtins.Exception"],
+            "fire_lifecycle is not replaced",
+        )))
+    }
+
+    /// Whether the turn reaches compaction through the host's manager: a
+    /// method of `engine.context_manager` replaced on the instance or the
+    /// class (or redefined by a subclass), or a tier of the manager's module
+    /// replaced. Settled once, when the turn opens; `false` keeps every pass
+    /// native.
+    fn host_manager(&self) -> bool {
+        false
+    }
+
+    /// `await engine.context_manager.force_compaction(...)` (`force`) or
+    /// `run_compaction(...)` with the reference's keywords over the engine's
+    /// own history and compaction state (`query.py:2988-3001`,
+    /// `:6074-6087`). The attempt, or the exhaustion's message and cause.
+    fn host_compaction_pass<'a>(
+        &'a self,
+        cx: &CallCx,
+        call: HostPassCall,
+    ) -> PortFuture<'a, HostPassOutcome> {
+        let _ = (cx, call);
+        crate::ports::ready(Err(PortError::exception(
+            ["builtins.AttributeError", "builtins.Exception"],
+            "'QueryEngine' object has no attribute 'context_manager'",
+        )))
+    }
+
+    /// `engine.context_manager.has_proactive_work(engine.history,
+    /// engine.compaction_state, force=..., protect_tail_from_index=...,
+    /// llm_tiers=...)` (`query.py:2836`).
+    fn host_has_proactive_work(
+        &self,
+        cx: &CallCx,
+        force: bool,
+        protect_tail_from_index: Option<i64>,
+        llm_tiers: bool,
+    ) -> Result<bool, PortError> {
+        let _ = (cx, force, protect_tail_from_index, llm_tiers);
+        Err(PortError::exception(
+            ["builtins.AttributeError", "builtins.Exception"],
+            "'QueryEngine' object has no attribute 'context_manager'",
+        ))
+    }
+
     /// `persist_history(engine)` (`runtime/history_persist.py:309`) when the
     /// host attached a session history store (`persist_history_delta` or
     /// `persist_session_history` on the engine, [`has_attr`]): the host
@@ -1022,6 +1113,31 @@ impl QueryEngine {
         Arc::new(EngineTurnState(self.clone()))
     }
 }
+
+/// The keywords of a compaction pass the host's manager runs.
+#[derive(Clone, Debug)]
+pub struct HostPassCall {
+    /// `force_compaction` rather than `run_compaction`.
+    pub force: bool,
+    /// `reactive=True` (the reactive pass only).
+    pub reactive: bool,
+    pub tenant_id: String,
+    pub model_name: String,
+    pub observability: Option<crate::contracts::llm::LLMObservabilityContext>,
+    pub protect_tail_from_index: Option<i64>,
+    pub llm_tiers: bool,
+    pub overhead_tokens: i64,
+}
+
+/// What a host's manager pass ended with: the attempt, or the
+/// `CompactionExhaustedError`'s message and the exception it was raised from.
+pub type HostPassOutcome = Result<
+    crate::runtime::context::compaction::CompactionAttempt,
+    (
+        String,
+        Option<crate::runtime::context::manager::TierFailure>,
+    ),
+>;
 
 /// The error of a member whose area is not built yet, as a port error: the
 /// binding raises it as its `UnbuiltError` (a stand-in the gate counts),

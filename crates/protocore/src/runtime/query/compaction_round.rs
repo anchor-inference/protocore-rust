@@ -179,9 +179,25 @@ pub fn proactive_llm_tiers_allowed(engine: &QueryEngine) -> bool {
 /// or the tiers, asked without running, find nothing.
 fn proactive_pass_is_idle(
     engine: &QueryEngine,
+    cx: &CallCx,
     force: bool,
     protect_tail_from_index: Option<i64>,
     llm_tiers: bool,
+) -> Result<bool, TurnError> {
+    proactive_pass_is_idle_by(engine, force, protect_tail_from_index, llm_tiers, |host| {
+        Ok(host.host_has_proactive_work(cx, force, protect_tail_from_index, llm_tiers)?)
+    })
+}
+
+/// [`proactive_pass_is_idle`] with the host's `has_proactive_work` asked
+/// through `host_probe` when the turn reaches compaction through the host's
+/// manager (`EngineHost::host_manager`).
+pub fn proactive_pass_is_idle_by(
+    engine: &QueryEngine,
+    force: bool,
+    protect_tail_from_index: Option<i64>,
+    llm_tiers: bool,
+    host_probe: impl FnOnce(&dyn crate::runtime::query_engine::EngineHost) -> Result<bool, TurnError>,
 ) -> Result<bool, TurnError> {
     let history = engine.history();
     let manager = engine.context_manager();
@@ -203,11 +219,16 @@ fn proactive_pass_is_idle(
     if same {
         return Ok(true);
     }
-    let state = engine.with_state_host(|s| s.compaction_state.clone());
-    let messages = history_vec(&history);
-    let has_work = manager
-        .has_proactive_work(&messages, &state, force, protect_tail_from_index, llm_tiers)
-        .map_err(|e| TurnError::Internal(e.to_string()))?;
+    let has_work = match host_manager(engine) {
+        Some(host) => host_probe(host.as_ref().as_ref())?,
+        None => {
+            let state = engine.with_state_host(|s| s.compaction_state.clone());
+            let messages = history_vec(&history);
+            manager
+                .has_proactive_work(&messages, &state, force, protect_tail_from_index, llm_tiers)
+                .map_err(|e| TurnError::Internal(e.to_string()))?
+        }
+    };
     if has_work {
         engine.with_state_host(|s| s.idle_compaction_probe = None);
         return Ok(false);
@@ -350,7 +371,7 @@ pub async fn run_compaction_into(
     out: &mut dyn EventSink,
 ) -> Result<(), PolicyStop> {
     let llm_tiers = proactive_llm_tiers_allowed(engine);
-    if proactive_pass_is_idle(engine, force, protect_tail_from_index, llm_tiers)
+    if proactive_pass_is_idle(engine, cx, force, protect_tail_from_index, llm_tiers)
         .map_err(PolicyStop::from)?
     {
         return Ok(());
@@ -422,20 +443,27 @@ pub async fn run_compaction_into(
         overhead_tokens: engine.request_overhead_tokens(),
         reactive: false,
     };
-    let mut history = history_vec(&history_before_pass);
-    let mut state = engine.with_state_host(|s| s.compaction_state.clone());
-    let outcome = if force {
-        manager
-            .force_compaction(cx, &mut history, &mut state, model.as_ref(), &request)
+    let outcome = if let Some(host) = host_manager(engine) {
+        host_pass(engine, cx, host, force, &request, model.as_ref())
             .await
+            .map_err(PolicyStop::from)?
     } else {
-        manager
-            .run_compaction(cx, &mut history, &mut state, model.as_ref(), &request)
-            .await
+        let mut history = history_vec(&history_before_pass);
+        let mut state = engine.with_state_host(|s| s.compaction_state.clone());
+        let outcome = if force {
+            manager
+                .force_compaction(cx, &mut history, &mut state, model.as_ref(), &request)
+                .await
+        } else {
+            manager
+                .run_compaction(cx, &mut history, &mut state, model.as_ref(), &request)
+                .await
+        };
+        // The pass works on the engine's own list and state (`history=engine.
+        // history`, `compaction_state=engine.compaction_state`).
+        write_back(engine, &history_before_pass, &history, state);
+        outcome
     };
-    // The pass works on the engine's own list and state (`history=engine.
-    // history`, `compaction_state=engine.compaction_state`).
-    write_back(engine, &history_before_pass, &history, state);
 
     let attempt = match outcome {
         Ok(attempt) => attempt,
@@ -730,12 +758,19 @@ pub async fn handle_context_window_exceeded(
         overhead_tokens: engine.request_overhead_tokens(),
         reactive: true,
     };
-    let mut history = history_vec(&history_before_pass);
-    let mut state = engine.with_state_host(|s| s.compaction_state.clone());
-    let outcome = manager
-        .force_compaction(cx, &mut history, &mut state, model.as_ref(), &request)
-        .await;
-    write_back(engine, &history_before_pass, &history, state);
+    let outcome = if let Some(host) = host_manager(engine) {
+        host_pass(engine, cx, host, true, &request, model.as_ref())
+            .await
+            .map_err(PolicyStop::from)?
+    } else {
+        let mut history = history_vec(&history_before_pass);
+        let mut state = engine.with_state_host(|s| s.compaction_state.clone());
+        let outcome = manager
+            .force_compaction(cx, &mut history, &mut state, model.as_ref(), &request)
+            .await;
+        write_back(engine, &history_before_pass, &history, state);
+        outcome
+    };
     let attempt = match outcome {
         Ok(attempt) => attempt,
         Err(PassError::Port(error)) => return Err(PolicyStop::Port(error)),
@@ -813,6 +848,50 @@ const REACTIVE_REASON: &str = "reactive_413";
 
 /// What a pass wrote stays on the engine, whatever it ended with: the
 /// history when it changed, and the state.
+/// The engine's host when the turn reaches compaction through the host's
+/// manager (settled when the turn opened, `EngineHost::host_manager`).
+fn host_manager(
+    engine: &QueryEngine,
+) -> Option<Arc<Box<dyn crate::runtime::query_engine::EngineHost>>> {
+    engine.host().filter(|host| host.host_manager())
+}
+
+/// A pass through the host's manager (`compaction_call(history=engine.history,
+/// compaction_state=engine.compaction_state, ...)`): the manager works on the
+/// engine's own list and state, so nothing is written back here. The
+/// summariser's requests are the manager's to record; a run with a request
+/// manifest sink would lose them, so it stops loudly instead.
+async fn host_pass(
+    engine: &QueryEngine,
+    cx: &CallCx,
+    host: Arc<Box<dyn crate::runtime::query_engine::EngineHost>>,
+    force: bool,
+    request: &PassRequest,
+    model: Option<&crate::runtime::context::compaction::CompactionModel>,
+) -> Result<Result<crate::runtime::context::compaction::CompactionAttempt, PassError>, TurnError> {
+    if engine.config().request_manifest_sink.is_some() {
+        return Err(TurnError::unbuilt(
+            AREA,
+            "a compaction pass through the host's manager with a request manifest sink",
+        ));
+    }
+    let call = crate::runtime::query_engine::HostPassCall {
+        force,
+        reactive: request.reactive,
+        tenant_id: request.tenant_id.clone(),
+        model_name: engine.effective_model_name(),
+        observability: model.and_then(|m| m.observability.clone()),
+        protect_tail_from_index: request.protect_tail_from_index,
+        llm_tiers: request.llm_tiers,
+        overhead_tokens: request.overhead_tokens,
+    };
+    Ok(match host.host_compaction_pass(cx, call).await {
+        Ok(Ok(attempt)) => Ok(attempt),
+        Ok(Err((message, cause))) => Err(PassError::Exhausted { message, cause }),
+        Err(error) => Err(PassError::Port(error)),
+    })
+}
+
 fn write_back(
     engine: &QueryEngine,
     before: &HistorySnapshot,
