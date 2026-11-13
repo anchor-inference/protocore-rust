@@ -115,6 +115,9 @@ checkpoint's summary message is stamped when it is built; its `created_at` is no
 
 - A request is built from the engine's `HistorySnapshot` without copying a
   message: `LLMRequest.messages` holds the history's `Arc<Message>`s.
+- `_llm_history` does not rebuild the list either: `evicted_history` is the
+  history itself when no result is evicted (the same messages in the same
+  order when some are), and the passes read it leaf by leaf (`iter_shared`).
 - `OutboundPipeline` (`runtime/query/request.rs`) runs every per-message view
   pass (eviction, image retention, and the window's passes as they land) in one
   walk. A pass decides once over the whole history (`ViewStage::plan`), reports

@@ -145,6 +145,23 @@ and each `await`. `tests/ports_history_share.rs` checks the sharing; with
 3.7 / 51 ms for `Arc<[Arc<Message>]>` (every append copies every pointer) and
 0.6 / 2.1 ms for this list (`Vec::push` in place: 1.0 / 4.3 ms).
 
+A fact that is a fold over the messages in order is kept with the list
+(`HistoryFact`, `HistorySnapshot::fact`): every clone of a history and every
+list made by appending to one share the kept states, and a fact asked of a
+list that extends the version it was folded over takes only the messages
+appended since. A list that was rebuilt, cut or changed in the middle shares
+nothing with the kept version from the first message that differs, and is
+folded again from the start; either way the state is the fold over the whole
+list. The fold takes no parameters, so a predicate that has some (a tool's
+name, a floor) reads its answer from an index the state keeps. Whether one
+version extends another is `shared_prefix_len`: the leading messages both hold
+as the same `Arc`s, read from the trie (a node both hold is skipped whole), so
+after an append it walks one path and the two tails. `iter_shared` walks the
+shared messages leaf by leaf. `tests/ports_history_facts.rs` holds a fact to
+the fold by a pass on lists appended to, cloned and appended on both sides,
+rebuilt, cut, with a message replaced or removed and a prefix compacted away,
+asked in any order, and shows that after an append one message is taken.
+
 Four types whose modules are not ported yet are still named stand-ins (a
 JSON value under the type's own name; `STAND_INS` lists them with their
 pinned module): `ToolPermissionDecision`, `QueryEngineConfig`, `TokenUsage`,

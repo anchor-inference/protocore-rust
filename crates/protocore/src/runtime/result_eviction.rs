@@ -585,7 +585,7 @@ pub fn evict_history_with_names(
     roles: &ToolRoleMap,
     given: Option<HashMap<String, String>>,
 ) -> Result<(Vec<ViewMessage>, Vec<String>), PortError> {
-    let shared = || (0..history.len()).filter_map(|i| history.get_shared(i).cloned());
+    let shared = || history.iter_shared().cloned();
     let Some(plan) = EvictionPlan::with_names(history, rc, pinned_ids, roles, given) else {
         return Ok((shared().collect(), Vec::new()));
     };
@@ -598,6 +598,40 @@ pub fn evict_history_with_names(
         }
     }
     Ok((view, evicted))
+}
+
+/// [`evict_history_for_llm`] as a history: the list itself, not a copy of
+/// it, when no result is replaced - the same messages in the same order
+/// either way.
+pub fn evicted_history(
+    history: &HistorySnapshot,
+    rc: &LoopConstants,
+    render: &mut Render<'_>,
+    pinned_ids: &HashSet<String>,
+    roles: &ToolRoleMap,
+) -> Result<(HistorySnapshot, Vec<String>), PortError> {
+    let Some(plan) = EvictionPlan::new(history, rc, pinned_ids, roles) else {
+        return Ok((history.clone(), Vec::new()));
+    };
+    let mut evicted = Vec::new();
+    // The view is made at the first message that is rewritten.
+    let mut view: Option<Vec<ViewMessage>> = None;
+    for (index, message) in history.iter_shared().enumerate() {
+        match plan.apply(message, render, &mut evicted)? {
+            Some(rewritten) => view
+                .get_or_insert_with(|| history.iter_shared().take(index).cloned().collect())
+                .push(Arc::new(rewritten)),
+            None => {
+                if let Some(view) = view.as_mut() {
+                    view.push(message.clone());
+                }
+            }
+        }
+    }
+    Ok(match view {
+        Some(view) => (view.into_iter().collect(), evicted),
+        None => (history.clone(), evicted),
+    })
 }
 
 /// Cap tool output lines (`apply_line_cap`); `max_lines <= 0` is a no-op.

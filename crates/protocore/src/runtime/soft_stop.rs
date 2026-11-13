@@ -210,19 +210,56 @@ pub fn notice_message(rc: &LoopConstants, cause_name: &str) -> Option<Message> {
 }
 
 fn is_notice(message: &Message) -> bool {
-    message.metadata.get(SYNTHETIC_RECOVERY_METADATA_KEY)
-        == Some(&Value::from(SYNTHETIC_RECOVERY_SOFT_STOP))
+    message
+        .metadata
+        .get(SYNTHETIC_RECOVERY_METADATA_KEY)
+        .and_then(Value::as_str)
+        == Some(SYNTHETIC_RECOVERY_SOFT_STOP)
+}
+
+/// How many notices a history carries, kept with it and brought up to
+/// date by the messages appended since
+/// ([`crate::ports::history::HistoryFact`]).
+#[derive(Default)]
+pub struct Notices {
+    /// In the whole history.
+    all: usize,
+    /// In this run's messages (`_this_run_messages`).
+    of_this_run: usize,
+}
+
+impl crate::ports::history::HistoryFact for Notices {
+    fn take(&mut self, _index: usize, message: &std::sync::Arc<Message>) {
+        if !is_notice(message) {
+            return;
+        }
+        self.all += 1;
+        if message
+            .metadata
+            .get(crate::contracts::types::SESSION_HISTORY_SEED_METADATA_KEY)
+            != Some(&Value::Bool(true))
+        {
+            self.of_this_run += 1;
+        }
+    }
 }
 
 /// `_has_notice(engine)` (`:333`): this run's history carries the notice.
 pub fn has_notice(history: &HistorySnapshot) -> bool {
+    history.fact(|notices: &Notices| notices.of_this_run > 0)
+}
+
+/// [`has_notice`] by a pass over the whole history, as the reference makes
+/// it: what the kept count is checked against.
+#[doc(hidden)]
+pub fn has_notice_by_pass(history: &HistorySnapshot) -> bool {
     this_run_messages(history).any(is_notice)
 }
 
 /// The history without the notices (`leave`, `:381`), and how many were
 /// removed.
 pub fn without_notices(history: &HistorySnapshot) -> (HistorySnapshot, usize) {
-    let removed = history.iter().filter(|m| is_notice(m)).count();
+    let removed = history.fact(|notices: &Notices| notices.all);
     if removed == 0 {
         return (history.clone(), 0);
     }

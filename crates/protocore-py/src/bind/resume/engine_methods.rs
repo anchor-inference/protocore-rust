@@ -298,15 +298,16 @@ impl QueryEngineCore {
             )?),
             None => None,
         };
-        let payload = match host_reads(slf, engine)? {
-            Some(reads) => source.snapshot_host_reads(engine, &reads),
-            None => source.snapshot(engine),
-        }
-        .map_err(turn_error)?;
+        // The history is held shared: each message's dump is kept as Python
+        // objects beside the engine and a snapshot is handed a copy
+        // (`rt::snapshot_py`).
+        let payload = source
+            .snapshot_outside_a_drive(engine, host_reads(slf, engine)?.as_ref())
+            .map_err(turn_error)?;
         if let (Some(state), Some(handle)) = (run_state, handle.as_ref()) {
             crate::bind::contracts_core::run_state::adopt_allowances(state, handle)?;
         }
-        Ok(pythonize::pythonize(py, &payload)?)
+        Ok(crate::rt::snapshot_py::snapshot_to_py(py, engine, &payload)?.into_any())
     }
 
     /// `queued()`.
