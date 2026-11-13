@@ -322,6 +322,27 @@ pub trait SnapshotSource: Send + Sync {
         self.snapshot(engine)
     }
 
+    /// [`snapshot`](Self::snapshot) or, with `reads`,
+    /// [`snapshot_host_reads`](Self::snapshot_host_reads), its history
+    /// possibly held shared and dumped when the payload is read. By default
+    /// the payload is built whole.
+    fn snapshot_outside_a_drive(
+        &self,
+        engine: &QueryEngine,
+        reads: Option<&crate::runtime::query_engine::snapshot::HostReads>,
+    ) -> Result<crate::ports::snapshot::SharedSnapshot, TurnError> {
+        let built = match reads {
+            Some(reads) => self.snapshot_host_reads(engine, reads)?,
+            None => self.snapshot(engine)?,
+        };
+        match built {
+            Value::Object(payload) => Ok(crate::ports::snapshot::SharedSnapshot::ready(payload)),
+            other => Err(TurnError::Internal(format!(
+                "a snapshot is a mapping, not {other}"
+            ))),
+        }
+    }
+
     /// [`snapshot_with`](Self::snapshot_with), its history possibly held
     /// shared and dumped when the payload is read
     /// ([`SharedSnapshot`](crate::ports::snapshot::SharedSnapshot)). By

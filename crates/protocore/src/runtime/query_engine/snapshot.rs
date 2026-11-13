@@ -199,6 +199,20 @@ impl SnapshotSource for EngineSnapshot {
             .map(|(payload, _)| Value::Object(payload))
     }
 
+    fn snapshot_outside_a_drive(
+        &self,
+        engine: &QueryEngine,
+        reads: Option<&HostReads>,
+    ) -> Result<SharedSnapshot, TurnError> {
+        let reads = match reads {
+            Some(reads) => Reads::Host(reads),
+            None => Reads::None,
+        };
+        let (payload, history) = build(engine, reads, History::Deferred)?;
+        let dump: Arc<dyn HistoryDump> = self.history.clone();
+        Ok(SharedSnapshot::deferred(payload, history, dump))
+    }
+
     /// The payload with its history held shared: every other field is
     /// built now, the history is dumped (through the same cache) when the
     /// payload is read.

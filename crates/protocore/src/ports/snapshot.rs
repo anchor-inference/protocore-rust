@@ -98,6 +98,14 @@ impl SharedSnapshot {
         self.history.is_some()
     }
 
+    /// The payload as it was given, and the history its
+    /// [`SNAPSHOT_HISTORY_KEY`] stands for when that is not dumped yet: for
+    /// a reader that makes the snapshot something other than JSON values
+    /// and takes the messages as they are shared.
+    pub fn parts(&self) -> (&Map<String, Value>, Option<&HistorySnapshot>) {
+        (&self.payload, self.history.as_ref().map(|(h, _)| h))
+    }
+
     /// The payload as `snapshot()` returns it.
     pub fn materialize(&self) -> Map<String, Value> {
         let mut payload = self.payload.clone();
