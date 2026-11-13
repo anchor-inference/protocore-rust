@@ -113,8 +113,13 @@ def test_list_operations_write_the_state() -> None:
 
 def test_what_the_state_cannot_hold_is_refused_loudly() -> None:
     engine = _engine()
-    with pytest.raises(rs.UnbuiltError):
-        engine.open_intents.append({"tool_call_id": "x"})
+    # An item that is not a record: the list is held as the host made it,
+    # and the turn, which reads the records, is refused until it goes.
+    engine.open_intents.append({"tool_call_id": "x"})
+    assert engine.open_intents == [{"tool_call_id": "x"}]
+    with pytest.raises(rs.UnbuiltError, match="open_intents"):
+        engine.snapshot()
+    del engine.open_intents
     assert engine.open_intents == []
     record = _record(engine)
     engine.open_intents.append(record)
