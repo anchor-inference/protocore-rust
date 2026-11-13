@@ -424,7 +424,7 @@ struct HostRaisedReader;
 
 impl RaisedReader for HostRaisedReader {
     fn structured_error(&self, raised: &Raised) -> Option<Map<String, Value>> {
-        Python::attach(|py| {
+        crate::rt::gil::py_enter(|py| {
             let exc = origin_of(py, raised)?;
             let value = exc.getattr("structured_error").ok()?;
             let dict = value.cast::<PyDict>().ok()?;
@@ -433,7 +433,7 @@ impl RaisedReader for HostRaisedReader {
     }
 
     fn ask_user_payload(&self, raised: &Raised) -> Result<Option<Map<String, Value>>, PortError> {
-        Python::attach(|py| {
+        crate::rt::gil::py_enter(|py| {
             let Some(exc) = origin_of(py, raised) else {
                 return Ok(None);
             };
@@ -550,6 +550,11 @@ struct Read {
     blobs: Option<Arc<dyn protocore::ports::stores::BlobStore>>,
     lifecycle: Option<Arc<dyn protocore::ports::hooks::LifecycleRegistry>>,
     on_start: Option<Arc<Py<PyAny>>>,
+    policy_object: HostValue,
+    gate: Arc<Py<PyAny>>,
+    hooks_object: Arc<Py<PyAny>>,
+    ports: Arc<arc_swap::ArcSwap<protocore::ports::Ports>>,
+    call_object: Arc<Py<PyAny>>,
 }
 
 struct DispatchCall {
@@ -644,6 +649,11 @@ impl TurnBody for DispatchCall {
             blobs: some(&me.blob_store).map(|b| detect::blob_store(&b)),
             lifecycle: opt(args, "lifecycle")?.map(|l| detect::lifecycle_registry(&l)),
             on_start: opt(args, "on_dispatch_start")?.map(|f| Arc::new(f.unbind())),
+            policy_object: host_value(&policy_obj),
+            gate: Arc::new(me.gate.clone_ref(py)),
+            hooks_object: Arc::new(me.hooks.clone_ref(py)),
+            ports: crate::rt::callable::no_ports(py),
+            call_object: Arc::new(self.host_call.clone_ref(py)),
         });
         Ok(())
     }
@@ -658,27 +668,20 @@ impl TurnBody for DispatchCall {
 
     fn run(self: Box<Self>, drive: Drive) -> BoxFuture<'static, DriveResult> {
         let DispatchCall {
-            dispatcher,
+            dispatcher: _,
             host_call,
             read,
             ..
         } = *self;
         let read = read.expect("admitted");
         Box::pin(async move {
-            let (gate, hooks_obj) = Python::attach(|py| {
-                let me = dispatcher.bind(py).borrow();
-                (
-                    Arc::new(me.gate.clone_ref(py)),
-                    Arc::new(me.hooks.clone_ref(py)),
-                )
-            });
             let timer: Arc<Box<dyn protocore::exec::clock::Timer>> =
                 Arc::new(Box::new(PyLoopTimer::new(drive.clone())));
             let native = core::ToolDispatcher {
                 registry: read.registry.clone(),
                 gate: Arc::new(HostGate {
-                    gate,
-                    hooks: hooks_obj,
+                    gate: read.gate.clone(),
+                    hooks: read.hooks_object.clone(),
                     drive: drive.clone(),
                 }),
                 hooks: read.hooks.clone(),
@@ -690,7 +693,7 @@ impl TurnBody for DispatchCall {
                 rc: Arc::new(LoopConstants::default()),
                 timer,
             };
-            let ports = Python::attach(|py| crate::rt::callable::no_ports(py));
+            let ports = read.ports.clone();
             let scope: Arc<dyn protocore::ports::DriveScope> = drive.clone();
             let cx = CallCx::new(
                 scope,
@@ -700,7 +703,7 @@ impl TurnBody for DispatchCall {
                 read.ctx.tenant_id.clone(),
             );
             let on_start = read.on_start.clone().map(|callable| {
-                let call_obj = Python::attach(|py| host_call.clone_ref(py));
+                let call_obj = read.call_object.clone();
                 let started = drive.inline(
                     move |py| Ok(callable.bind(py).call1((call_obj.bind(py),))?.unbind()),
                     |_py, _value| Ok(()),
@@ -717,6 +720,7 @@ impl TurnBody for DispatchCall {
                 on_dispatch_start: on_start,
                 constants: Some(read.constants),
                 argument_refusal: read.refusal.clone(),
+                visibility_policy_object: Some(read.policy_object.clone()),
             };
             let mut events = Vec::new();
             let result = native
@@ -725,7 +729,7 @@ impl TurnBody for DispatchCall {
             // What the crate wrote into the run's state reaches the host's
             // object, on every way out.
             if let Some(handle) = read.ctx.run_state.clone() {
-                Python::attach(|py| {
+                crate::rt::gil::py_enter(|py| {
                     if let Some(state) = host_state(py, &handle) {
                         let _ = crate::bind::contracts_core::run_state::push_native_writes(
                             &state, &handle,

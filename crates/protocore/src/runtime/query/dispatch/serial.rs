@@ -1199,6 +1199,7 @@ async fn dispatch_tool_in_step(
             on_dispatch_start: on_start,
             constants: None,
             argument_refusal: None,
+            visibility_policy_object: None,
         };
         let ctx = ctx.clone();
         let dispatcher = &dispatcher;

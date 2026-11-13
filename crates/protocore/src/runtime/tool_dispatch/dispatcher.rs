@@ -506,6 +506,9 @@ pub struct DispatchArgs<'a> {
     /// Arguments the caller could not hand over as JSON: step 2 refuses
     /// the call with them.
     pub argument_refusal: Option<ArgumentRefusal>,
+    /// The caller's own object of `visibility_policy`, which the context
+    /// carries to the tool as it was given.
+    pub visibility_policy_object: Option<crate::ports::HostValue>,
 }
 
 /// Why a call's arguments never reached the crate.
@@ -934,10 +937,13 @@ impl ToolDispatcher {
             .or_insert_with(|| MetaValue::Json(Value::from(tool_call.id.clone())));
         // The live policy, as JSON; the binding hands it to a host's tool as
         // the policy model.
-        metadata.insert(
-            TOOL_VISIBILITY_POLICY_METADATA_KEY.into(),
-            MetaValue::Json(serde_json::to_value(args.visibility_policy).unwrap_or(Value::Null)),
-        );
+        let policy = match &args.visibility_policy_object {
+            Some(object) => MetaValue::Host(object.clone()),
+            None => {
+                MetaValue::Json(serde_json::to_value(args.visibility_policy).unwrap_or(Value::Null))
+            }
+        };
+        metadata.insert(TOOL_VISIBILITY_POLICY_METADATA_KEY.into(), policy);
         let allowlist: Option<BTreeSet<String>> = args
             .subagent_whitelist
             .map(|w| w.iter().cloned().collect::<BTreeSet<_>>())

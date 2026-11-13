@@ -20,6 +20,7 @@ mod child;
 mod common;
 mod delegation;
 mod dispatcher;
+mod engine_calls;
 mod intent;
 mod outcomes;
 mod permission;
@@ -39,6 +40,7 @@ pub(crate) fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
     run_preconditions::register(m)?;
     dispatcher::register(m)?;
     query_names::register(m)?;
+    engine_calls::register(m)?;
     m.add(
         "NonToolResultShape",
         m.py().get_type::<NonToolResultShape>(),
