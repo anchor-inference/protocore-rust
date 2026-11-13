@@ -287,3 +287,113 @@ def test_work_left_running_does_not_hang_on_a_loop_that_went_away(scripted):
     assert wait_until(lambda: len(turn.outcomes) == 2, timeout=10), turn.outcomes
     assert calls == []
     assert turn.outcomes == ["ok", "left:port:protocore.native.HostLoopClosed"]
+
+
+# ----------------------------------------------------------------------
+# The engine's own turn: a batch of concurrent-safe calls
+# ----------------------------------------------------------------------
+
+
+class _Stop(BaseException):
+    """Not an ``Exception``: the dispatch does not make a tool error of it."""
+
+
+async def test_a_read_of_a_batch_goes_on_after_another_one_failed_the_turn():
+    from protocore.contracts.hooks import HookActionKind, HookEvent, HookResult
+    from protocore.contracts.llm import LLMStreamEvent
+    from protocore.contracts.runtime_constants import LoopConstants
+    from protocore.contracts.tools import Tool
+    from protocore.contracts.types import (
+        Message,
+        MessageRole,
+        TextBlock,
+        ToolDefinition,
+        ToolParameterSchema,
+        ToolResult,
+    )
+    from protocore.runtime.query_engine import QueryEngine, QueryEngineConfig
+    from protocore.tests_support.adapters import (
+        InMemoryBlobStore,
+        InMemoryEventStream,
+        InMemoryHookManager,
+        InMemorySkillStore,
+        InMemoryToolRegistry,
+    )
+
+    gate = asyncio.Event()
+    log = []
+    stop = _Stop("the host stops the run")
+
+    class Read(Tool):
+        is_concurrent_safe = True
+        is_destructive = False
+
+        @property
+        def name(self):
+            return "Read"
+
+        @property
+        def definition(self):
+            return ToolDefinition(
+                name="Read",
+                description="read a file",
+                parameters=ToolParameterSchema(properties={"path": {"type": "string"}}, required=[]),
+            )
+
+        async def invoke(self, context, arguments):
+            path = arguments["path"]
+            log.append(("started", path))
+            if path == "fails":
+                await asyncio.sleep(0.01)
+                raise stop
+            await gate.wait()
+            log.append(("returned", path))
+            return ToolResult(tool_call_id="", content=f"read {path}")
+
+    class Hooks(InMemoryHookManager):
+        async def invoke(self, event, payload, tenant_id):
+            if event is HookEvent.post_tool_use:
+                await asyncio.sleep(0)
+                log.append(("post_tool_use", payload.get("tool_call_id")))
+            return HookResult(action=HookActionKind.ALLOW)
+
+    class LLM:
+        async def stream_with_tools(self, request):
+            yield LLMStreamEvent(name="message_start", payload={})
+            for call_id, path in (("c-slow", "slow"), ("c-fails", "fails")):
+                yield LLMStreamEvent(name="tool_use_start", payload={"tool_call_id": call_id, "tool_name": "Read"})
+                yield LLMStreamEvent(name="tool_use_stop", payload={"tool_call_id": call_id, "final_input": {"path": path}})
+            yield LLMStreamEvent(name="message_stop", payload={"stop_reason": "tool_use"})
+
+        def count_tokens(self, text, model=None):
+            return max(1, len(text) // 4)
+
+    registry = InMemoryToolRegistry()
+    registry.register(Read())
+    engine = QueryEngine(
+        config=QueryEngineConfig(
+            run_id="run-batch",
+            tenant_id="tenant-test",
+            session_id="sess-batch",
+            model_name="m",
+            rc=LoopConstants(model_context_window=8_192),
+        ),
+        llm_provider=LLM(),
+        tool_registry=registry,
+        event_stream=InMemoryEventStream(),
+        hook_manager=Hooks(),
+        skill_store=InMemorySkillStore(),
+        blob_store=InMemoryBlobStore(),
+    )
+    message = Message(role=MessageRole.user, content_blocks=[TextBlock(text="read both")])
+    # `asyncio.gather(*calls)`: the first failure is the turn's, at once.
+    with pytest.raises(_Stop) as caught:
+        async for _ in engine.run(message):
+            pass
+    assert caught.value is stop
+    assert ("started", "slow") in log and ("returned", "slow") not in log
+    # The other call was neither cancelled nor dropped: it runs on, and the
+    # dispatch behind it still reaches the host.
+    gate.set()
+    assert await _until(lambda: ("post_tool_use", "c-slow") in log), log
+    assert log.index(("returned", "slow")) < log.index(("post_tool_use", "c-slow"))
