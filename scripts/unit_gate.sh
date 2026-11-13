@@ -184,7 +184,7 @@ else
 fi
 
 # --- the area's upstream subset on the wheel ------------------------------
-run upstream env -u VIRTUAL_ENV python3 export/scripts/run_upstream_tests.py --area "$area" --reuse-reference
+run upstream env -u VIRTUAL_ENV python3 export/scripts/run_upstream_tests.py --area "$area"
 upstream_rc=$?
 unit_block=$(sed -n "/^== unit gate $area ==\$/,\$p" "$LOG_DIR/upstream.log")
 red=0

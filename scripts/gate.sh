@@ -13,9 +13,10 @@
 # Every step writes its full output to $GATE_LOG_DIR/<step>.log (default
 # target/gate) and the run ends with one block of results.
 #
-#   scripts/gate.sh                     # everything
-#   GATE_REUSE_REFERENCE=1 scripts/gate.sh  # reuse the reference run of an
-#                                       # earlier gate with the same pin, lock and interpreter
+#   scripts/gate.sh                     # everything; the reference run and the
+#                                       # golden checks of an earlier gate with the same key (pin,
+#                                       # lock, interpreter, plugin, files) are reused
+#   GATE_FRESH=1 scripts/gate.sh        # ask the pin for all of them again
 #   GATE_FMT=report scripts/gate.sh     # report rustfmt differences, do not fail
 #
 # Exit status: 0 when every step passes; 3 when the only things that do not
@@ -179,11 +180,7 @@ case "$checks_rc" in
 esac
 
 # --- the upstream suite at the pin ----------------------------------------
-upstream_args=()
-if [ -n "${GATE_REUSE_REFERENCE:-}" ]; then
-    upstream_args+=(--reuse-reference)
-fi
-run upstream env -u VIRTUAL_ENV python3 export/scripts/run_upstream_tests.py "${upstream_args[@]}"
+run upstream env -u VIRTUAL_ENV python3 export/scripts/run_upstream_tests.py
 upstream_rc=$?
 upstream_block=$(sed -n '/^== upstream gate ==$/,$p' "$LOG_DIR/upstream.log")
 # "failed 23 = excepted 17 + open 6": the runner's split of the failed nodes (a native

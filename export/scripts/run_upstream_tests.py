@@ -91,6 +91,7 @@ from pathlib import Path
 REPO_ROOT = Path(__file__).resolve().parents[2]
 SCRIPTS = Path(__file__).resolve().parent
 sys.path.insert(0, str(SCRIPTS))
+import _gate_build  # noqa: E402
 from _subsets import load as load_subsets  # noqa: E402
 from _upstream import pin, pinned_tree, require_held, tree_commit, tree_differences  # noqa: E402
 
@@ -935,12 +936,105 @@ def _unit_verdict(area: str, *, result: dict[str, str], extra: list[str], refere
     return 0
 
 
+#: Format of the reference cache; a change of what a cached result means bumps it.
+REFERENCE_CACHE_FORMAT = 2
+
+
+def _reference_key(sha: str, tests: list[str], env_spec: dict) -> dict:
+    """What the reference result is a function of.
+
+    The pinned commit and the test paths; the interpreter and the lock (the
+    venv is made of them, and of the checkout); the reference environment's
+    own file (the tool versions); the plugin that records the result; the
+    ceilings the plugin is given; and the format of this cache.
+    """
+    return {"format": REFERENCE_CACHE_FORMAT, "pin": sha, "lock": env_spec["lock_sha256"],
+            "python": env_spec["python"], "env": _sha256(ENV_FILE), "tests": tests,
+            "plugin": _sha256(SCRIPTS / "_gate_plugin.py"),
+            "timeouts": [NODE_TIMEOUT_SECONDS, NODE_TIMEOUT_REPEAT_SECONDS, NODE_TIMEOUT_GRACE_SECONDS]}
+
+
+def _reproduced(reference: dict, whole: bool) -> bool:
+    """Whether the reference holds what the pin's own suite gives (a part of it: no failure)."""
+    counts = _counts(reference["outcomes"])
+    if whole:
+        return (len(reference["collected"]) == EXPECTED_REFERENCE["nodes"]
+                and all(counts[k] == v for k, v in EXPECTED_REFERENCE.items() if k != "nodes")
+                and not reference["collection_errors"])
+    return not (counts["failed"] or counts["error"] or reference["collection_errors"])
+
+
+def _ensure_reference_venv(ref_venv: Path, root: Path, sha: str, env_spec: dict) -> Path:
+    """The reference's venv, made again only when it is not the one this pin, lock and interpreter need.
+
+    The benchmark runs the reference's parts on this interpreter, so a run
+    that reused the reference's *result* still needs the venv.
+    """
+    py = ref_venv / "bin" / "python"
+    stamp = ref_venv / "gate-venv.json"
+    wanted = {"pin": sha, "root": str(root), "lock": env_spec["lock_sha256"], "python": env_spec["python"]}
+    try:
+        if py.exists() and json.loads(stamp.read_text(encoding="utf-8")) == wanted:
+            return py
+    except (OSError, ValueError):
+        pass
+    py = _make_venv(ref_venv, env_spec["python"], ["-e", str(root)])
+    stamp.write_text(json.dumps(wanted), encoding="utf-8")
+    return py
+
+
+def _obtain_reference(root: Path, sha: str, tests: list[str], whole: bool, env_spec: dict, ref_venv: Path,
+                      ref_cache: Path, fresh: bool = False) -> dict:
+    """The reference result: the cached one for this key, else a run of the pinned package.
+
+    The pin does not move, so the same key gives the same result. A result is
+    kept only when it reproduces what the pin's suite gives (a flaky failure
+    under load is not kept) and the cache is read under a lock, so a process
+    that is making it (``gate_prepare.py``) is waited for, not repeated.
+    """
+    if not tests:
+        # An area without upstream test files: its answer is the wheel, its
+        # checks and the binding's tests.
+        return {"collected": [], "outcomes": {}, "collection_errors": {}, "params": {}, "seconds": 0}
+    key = _reference_key(sha, tests, env_spec)
+    GATE_DIR.mkdir(parents=True, exist_ok=True)
+    with _gate_build.locked(f"reference-{ref_cache.stem}{GATE_DIR.name.removeprefix('upstream-gate')}"):
+        if not fresh and ref_cache.exists():
+            try:
+                cached = json.loads(ref_cache.read_text(encoding="utf-8"))
+            except ValueError:
+                cached = {}
+            if cached.get("key") == key:
+                _ensure_reference_venv(ref_venv, root, sha, env_spec)
+                log(f"reference: reused (same pin, lock, interpreter, environment file, plugin and test paths; "
+                    f"made in {cached['summary'].get('seconds', '?')} s)")
+                return cached["summary"]
+        t0 = time.monotonic()
+        ref_py = _make_venv(ref_venv, env_spec["python"], ["-e", str(root)])
+        (ref_venv / "gate-venv.json").write_text(json.dumps(
+            {"pin": sha, "root": str(root), "lock": env_spec["lock_sha256"], "python": env_spec["python"]}),
+            encoding="utf-8")
+        ref_env = _clean_env(ref_venv)
+        log("reference env: " + _versions(ref_py, ref_env))
+        reference = _pytest(ref_py, ref_env, root, "reference", tests, {})
+        reference["seconds"] = round(time.monotonic() - t0, 1)
+        if _reproduced(reference, whole):
+            ref_cache.write_text(json.dumps({"key": key, "summary": reference}), encoding="utf-8")
+        else:
+            ref_cache.unlink(missing_ok=True)
+        return reference
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
     parser.add_argument("tests", nargs="*", default=["tests"],
                         help="upstream test files or directories, relative to the upstream root (default: tests)")
     parser.add_argument("--reuse-reference", action="store_true",
-                        help="reuse the reference result of an earlier run with the same pin, lock and interpreter")
+                        help="the default, kept so that old command lines work: the reference result of an earlier "
+                             "run with the same key (pin, lock, interpreter, environment file, plugin, test paths) "
+                             "is reused")
+    parser.add_argument("--fresh-reference", action="store_true",
+                        help="run the reference again whatever the cache holds (GATE_FRESH=1 does too)")
     parser.add_argument("--python", help="run on this interpreter of the matrix of export/gate/reference_env.toml "
                                          "instead of its `python`; venvs and results get the version as a suffix "
                                          "(target/gate/venv-*-<version>, target/upstream-gate-<version>)")
@@ -990,35 +1084,12 @@ def main() -> int:
     # whole suite's result.
     ref_cache = GATE_DIR / ("reference-cache.json" if whole else
                             f"reference-cache-{hashlib.sha256(' '.join(tests).encode()).hexdigest()[:12]}.json")
-    key = {"pin": sha, "lock": env_spec["lock_sha256"], "python": env_spec["python"], "tests": tests,
-           "plugin": _sha256(SCRIPTS / "_gate_plugin.py")}
-    reference = None
-    if not tests:
-        # An area without upstream test files: its answer is the wheel, its
-        # checks and the binding's tests.
-        reference = {"collected": [], "outcomes": {}, "collection_errors": {}, "params": {}, "seconds": 0}
-    if reference is None and args.reuse_reference and ref_cache.exists():
-        cached = json.loads(ref_cache.read_text(encoding="utf-8"))
-        if cached.get("key") == key:
-            reference = cached["summary"]
-            log("reference: reused the result of an earlier run with the same pin, lock and interpreter")
-    if reference is None:
-        t0 = time.monotonic()
-        ref_py = _make_venv(ref_venv, env_spec["python"], ["-e", str(root)])
-        ref_env = _clean_env(ref_venv)
-        log("reference env: " + _versions(ref_py, ref_env))
-        reference = _pytest(ref_py, ref_env, root, "reference", tests, {})
-        reference["seconds"] = round(time.monotonic() - t0, 1)
-        ref_cache.write_text(json.dumps({"key": key, "summary": reference}), encoding="utf-8")
+    reference = _obtain_reference(root, sha, tests, whole, env_spec, ref_venv, ref_cache,
+                                  fresh=args.fresh_reference or bool(os.environ.get("GATE_FRESH")))
     ref_counts = _counts(reference["outcomes"])
     ref_line = (f"nodes={len(reference['collected'])} passed={ref_counts['passed']} skipped={ref_counts['skipped']} "
                 f"failed={ref_counts['failed']} errors={ref_counts['error'] + len(reference['collection_errors'])}")
-    if whole:
-        reproduced = (len(reference["collected"]) == EXPECTED_REFERENCE["nodes"]
-                      and all(ref_counts[k] == v for k, v in EXPECTED_REFERENCE.items() if k != "nodes")
-                      and not reference["collection_errors"])
-    else:
-        reproduced = not (ref_counts["failed"] or ref_counts["error"] or reference["collection_errors"])
+    reproduced = _reproduced(reference, whole)
     changed = tree_differences(root, sha)
     if not reproduced or changed:
         log("")
