@@ -132,6 +132,8 @@ pub struct RoundSink<'s> {
     /// A policy's sink: the events go there as they are, and the policy's
     /// walk parks what a gate held (`dispatch_parking_holds`).
     forward: Option<&'s mut dyn crate::runtime::turn_policies::EventSink>,
+    /// Whether a `tool_call_pending` parks the call (`dispatch_parking_holds`).
+    parks: bool,
 }
 
 impl<'s> RoundSink<'s> {
@@ -141,6 +143,7 @@ impl<'s> RoundSink<'s> {
             held: false,
             call_id: String::new(),
             forward: None,
+            parks: true,
         }
     }
 
@@ -151,6 +154,21 @@ impl<'s> RoundSink<'s> {
             held: false,
             call_id: String::new(),
             forward: Some(out),
+            parks: true,
+        }
+    }
+
+    /// `async for evt in _dispatch_tool(...): yield evt` with no parking
+    /// walk around it (the resume entries, `query.py:12708`, `:12862`):
+    /// every event goes to the consumer as it is, a `tool_call_pending`
+    /// included, and nothing is parked.
+    pub fn plain() -> Self {
+        Self {
+            parked: Vec::new(),
+            held: false,
+            call_id: String::new(),
+            forward: None,
+            parks: false,
         }
     }
 
@@ -171,7 +189,7 @@ impl<'s> RoundSink<'s> {
         if let Some(out) = self.forward.as_mut() {
             return out.emit(event).await.map_err(|_| TurnError::Closed);
         }
-        if event.kind == EventType::ToolCallPending {
+        if self.parks && event.kind == EventType::ToolCallPending {
             let wait = park_pause_interrupt(engine, &self.call_id, Some(&event), "")?;
             self.parked.push(wait);
             persist(engine, cx).await?;
