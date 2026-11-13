@@ -25,6 +25,7 @@ mod history_calls;
 mod intent;
 mod outcomes;
 mod pairing;
+mod parked_call;
 mod permission;
 mod post_init;
 mod preconditions;
@@ -43,6 +44,7 @@ pub(crate) fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
     dispatcher::register(m)?;
     query_names::register(m)?;
     engine_calls::register(m)?;
+    parked_call::register(m)?;
     history_calls::register(m)?;
     m.add(
         "NonToolResultShape",

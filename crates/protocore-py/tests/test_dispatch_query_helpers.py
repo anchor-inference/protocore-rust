@@ -64,3 +64,65 @@ def test_a_terminal_result_of_another_tool_does_not_answer_a_declared_terminal_t
     assert native._history_tool_result_is_terminal(_engine(history, expected="Write"), "a") is True
     errored = [_use("a", "Write", {}), _result("a", terminal=True, is_error=True)]
     assert native._history_tool_result_is_terminal(_engine(errored), "a") is False
+
+
+def test_a_parked_call_is_rebuilt_from_the_transcript() -> None:
+    engine = _engine([_use("a", "Read", {"path": "x"})])
+    call = native._tool_call_from_history(engine, "a")
+    assert (call.id, call.name, call.arguments) == ("a", "Read", {"path": "x"})
+    with pytest.raises(InterruptResolutionError, match="'missing'"):
+        native._tool_call_from_history(engine, "missing")
+    broken = _engine([Message(role=MessageRole.assistant, content_blocks=[
+        ToolUseBlock(tool_call_id="b", name="Read", arguments_json="not json")
+    ])])
+    assert native._tool_call_from_history(broken, "b").arguments == {}
+
+
+def test_corrected_input_rewrites_the_transcript_entry() -> None:
+    engine = _engine([_use("a", "Read", {"path": "x"})])
+    call = native._tool_call_from_history(engine, "a")
+    corrected = native._apply_updated_input(engine, call, {"path": "y"})
+    assert corrected.arguments == {"path": "y"}
+    assert native._tool_call_from_history(engine, "a").arguments == {"path": "y"}
+
+
+def test_parsed_arguments_keep_text_that_is_not_json() -> None:
+    assert native._parsed_arguments('{"a": 1}') == {"a": 1}
+    assert native._parsed_arguments("") == {}
+    assert native._parsed_arguments("not json") == "not json"
+
+
+def _parked(call_id: str, kind: InterruptKind = InterruptKind.approval) -> PendingInterrupt:
+    return PendingInterrupt(
+        interrupt_id=f"int-{call_id}",
+        kind=kind,
+        tool_call_id=call_id,
+        tool_name="Read",
+        payload={},
+        created_at_ms=0,
+    )
+
+
+def test_an_approval_must_match_the_parked_call() -> None:
+    history = [_use("a", "Read", {"path": "x"})]
+    engine = _engine(history, pending=[_parked("a")])
+    native._assert_history_has_matching_pending_tool_use(
+        engine, SimpleNamespace(id="a", name="Read", arguments={"path": "x"})
+    )
+    with pytest.raises(ValueError, match="pending tool input: a"):
+        native._assert_history_has_matching_pending_tool_use(
+            engine, SimpleNamespace(id="a", name="Read", arguments={"path": "y"})
+        )
+    with pytest.raises(ValueError, match="pending tool name: a"):
+        native._assert_history_has_matching_pending_tool_use(
+            engine, SimpleNamespace(id="a", name="Write", arguments={"path": "x"})
+        )
+    with pytest.raises(ValueError, match=r"expected one of \['a'\], got 'b'"):
+        native._assert_history_has_matching_pending_tool_use(
+            engine, SimpleNamespace(id="b", name="Read", arguments={})
+        )
+    question = _engine(history, pending=[_parked("a", InterruptKind.question)])
+    with pytest.raises(ValueError, match="not a parked approval"):
+        native._assert_history_has_matching_pending_tool_use(
+            question, SimpleNamespace(id="a", name="Read", arguments={"path": "x"})
+        )
