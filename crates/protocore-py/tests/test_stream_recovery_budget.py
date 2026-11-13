@@ -3,13 +3,14 @@
 # file, You can obtain one at https://mozilla.org/MPL/2.0/.
 """Where the run's recovery budget lives, and what reaching it costs a turn.
 
-A budget nobody handed the engine is the crate's own: an answered round
-settles it without any call into Python. A budget the host put on the run
-state is the only copy: the turn settles that very object, through the
-drive's own way to the host (inline calls on the loop's thread), and takes
-the GIL on a worker no more often than a turn over the crate's budget does.
-A read of ``engine.recovery_budget`` turns the crate's budget into that
-object, carrying what the turn drew.
+A budget nobody handed the engine is the crate's own: the turn draws on it
+and settles it without any call into Python, and a read of
+``engine.recovery_budget`` turns it into the host's object, carrying what
+the turn drew. A budget the host put on the run state is the only copy: the
+turn draws on and settles that very object through the drive's own way to
+the host (inline calls on the loop's thread), and no runtime worker takes
+the GIL for it. The GIL count needs the ``count-gil`` feature; a build
+without it skips those tests.
 """
 from __future__ import annotations
 
@@ -23,7 +24,7 @@ from protocore.contracts.recovery import RecoveryBudget
 from protocore.contracts.types import Message, MessageRole, TextBlock
 
 
-def _engine(llm: Any = None) -> Any:
+def _engine(llm: Any = None, **rc: Any) -> Any:
     from protocore.contracts.runtime_constants import LoopConstants
     from protocore.runtime.query_engine import QueryEngine, QueryEngineConfig
     from protocore.tests_support.adapters import (
@@ -41,7 +42,7 @@ def _engine(llm: Any = None) -> Any:
     return QueryEngine(
         config=QueryEngineConfig(
             run_id="r", tenant_id="t", account_id="a", session_id="s", model_name="m",
-            tool_rules_mark_key="k", rc=LoopConstants(recovery_budget_max_attempts=5),
+            tool_rules_mark_key="k", rc=LoopConstants(recovery_budget_max_attempts=5, **rc),
         ),
         llm_provider=llm,
         tool_registry=InMemoryToolRegistry(),
@@ -56,26 +57,54 @@ def _hello() -> Message:
     return Message(role=MessageRole.user, content_blocks=[TextBlock(text="hello")])
 
 
-async def _turn(engine: Any) -> dict[str, int]:
+def _counts_gil() -> bool:
+    """Whether this build counts the GIL entries made on the runtime's workers
+    (feature ``count-gil``); a release wheel does not, and a test of that
+    count is skipped there rather than reading zero on both sides."""
+    return "py_enter_on_workers" in runtime_info()
+
+
+needs_gil_count = pytest.mark.skipif(not _counts_gil(), reason="needs the count-gil feature")
+
+
+async def _turn(engine: Any, outcome: str = "completed") -> dict[str, int]:
     before = runtime_info()
     events = [event async for event in engine.run(_hello())]
     after = runtime_info()
-    assert events[-1].payload["outcome"] == "completed"
-    return {
-        key: after.get(key, 0) - before.get(key, 0)
-        for key in ("py_enter_on_workers", "inline_host_calls")
-    }
+    assert events[-1].payload["outcome"] == outcome
+    return {key: after[key] - before[key] for key in after}
 
 
-async def test_the_engines_own_budget_is_settled_without_a_worker_taking_the_gil() -> None:
-    engine = _engine()
-    await _turn(engine)
+def _empty_rounds() -> Any:
+    """A provider that answers nothing: every round is an empty one."""
+    from protocore.tests_support.adapters import InMemoryLLMProvider
+
+    llm = InMemoryLLMProvider()
+    for _ in range(3):
+        llm.queue_response(text="")
+    return llm
+
+
+async def test_the_engines_own_budget_carries_what_the_turn_drew() -> None:
+    # One empty round is drawn on the budget, the second is past the bound
+    # and ends the turn: nothing answered, so nothing settled the draw.
+    engine = _engine(_empty_rounds(), max_consecutive_empty_responses=1)
+    await _turn(engine, "failed")
     # The first read hands the host the crate's budget, as the turn left it.
     budget = engine.recovery_budget
     assert isinstance(budget, RecoveryBudget)
-    assert budget.max_attempts == 5 and budget.attempts == 0
+    assert budget.max_attempts == 5 and budget.attempts == 1
+    assert budget.by_kind == {"empty_response": 1}
     assert engine.recovery_budget is budget
     assert engine.run_state.recovery_budget is budget
+
+
+@needs_gil_count
+@pytest.mark.turn_paths("consumer", "runtime")
+async def test_the_engines_own_budget_is_drawn_without_a_worker_taking_the_gil() -> None:
+    engine = _engine(_empty_rounds(), max_consecutive_empty_responses=1)
+    spent = await _turn(engine, "failed")
+    assert spent["py_enter_on_workers"] == 0
 
 
 async def test_a_budget_the_host_gave_is_the_one_the_turn_settles() -> None:
@@ -84,18 +113,21 @@ async def test_a_budget_the_host_gave_is_the_one_the_turn_settles() -> None:
     engine.run_state.recovery_budget = given
     spent = await _turn(engine)
     own = await _turn(_engine())
-    # The answered round settled the host's own object, in place.
+    # The answered round settled the host's own object, in place, through
+    # the drive's calls to the host.
     assert engine.run_state.recovery_budget is given
     assert engine.recovery_budget is given
     assert given.attempts == 0 and given.by_kind == {} and given.started_at is None
-    assert spent["py_enter_on_workers"] == own["py_enter_on_workers"]
     assert spent["inline_host_calls"] > own["inline_host_calls"]
 
 
-def _counts_gil() -> bool:
-    """Whether this build counts the GIL entries made on the runtime's workers
-    (feature ``count-gil``); a release wheel does not."""
-    return "py_enter_on_workers" in runtime_info()
+@needs_gil_count
+@pytest.mark.turn_paths("consumer", "runtime")
+async def test_a_budget_the_host_gave_is_settled_without_a_worker_taking_the_gil() -> None:
+    engine = _engine()
+    engine.run_state.recovery_budget = RecoveryBudget(max_attempts=5, attempts=2)
+    spent = await _turn(engine)
+    assert spent["py_enter_on_workers"] == 0
 
 
 class _OverflowOnce:
@@ -128,7 +160,6 @@ class _Recording(RecoveryBudget):
         return super().draw(kind, now)
 
 
-@pytest.mark.turn_paths("consumer", "runtime")
 async def test_a_context_overflow_draws_on_the_hosts_budget_from_the_loops_thread() -> None:
     engine = _engine(_OverflowOnce())
     given = _Recording(max_attempts=5)
@@ -143,5 +174,13 @@ async def test_a_context_overflow_draws_on_the_hosts_budget_from_the_loops_threa
     # Reached through the drive's way to the host, never by a worker
     # entering Python on its own.
     assert after["inline_host_calls"] > before["inline_host_calls"]
-    if _counts_gil():
-        assert after["py_enter_on_workers"] == before["py_enter_on_workers"]
+
+
+@needs_gil_count
+@pytest.mark.turn_paths("consumer", "runtime")
+async def test_a_context_overflow_on_the_hosts_budget_takes_no_gil_on_a_worker() -> None:
+    engine = _engine(_OverflowOnce())
+    engine.run_state.recovery_budget = _Recording(max_attempts=5)
+    spent = await _turn(engine)
+    assert engine.run_state.recovery_budget.__dict__["drawn"] == ["context_overflow"]
+    assert spent["py_enter_on_workers"] == 0
