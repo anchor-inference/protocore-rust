@@ -1712,16 +1712,9 @@ fn compaction_event_payload(
 /// `engine.compaction_state`: the engine's own state (see
 /// [`PyCompactionState`]); a new object is a view of the same state.
 fn get_engine_state(engine: &QueryEngine, py: Python<'_>) -> PyResult<Py<PyAny>> {
-    use crate::bind::resume::records::{memo_get, memo_put};
-    // One object for the engine's life: every one of them reads the same
-    // state, so the one handed out first (or the one the host assigned)
-    // is handed out again.
-    if let Some(held) = memo_get(py, engine, "compaction_state")? {
-        return Ok(held.unbind());
-    }
-    let made = Py::new(py, PyCompactionState::of_engine(engine.clone()))?.into_any();
-    memo_put(py, engine, "compaction_state", made.bind(py))?;
-    Ok(made)
+    // A view of the engine's state: the engine remembers the object it
+    // answered (`QueryEngineCore::remembered`), so a read is the same one.
+    Ok(Py::new(py, PyCompactionState::of_engine(engine.clone()))?.into_any())
 }
 
 /// `engine.compaction_state = state`: the engine takes the object's values
@@ -1737,28 +1730,16 @@ fn set_engine_state(engine: &QueryEngine, value: &Bound<'_, PyAny>) -> PyResult<
             value.get_type().qualname()?
         )));
     };
-    let adopted = {
-        let mut held = state.borrow_mut();
-        match held.engine() {
-            Some(own) if own.same(engine) => true,
-            Some(_) => {
-                let core = held.to_core(py)?;
-                engine.with_state_host(|s| s.compaction_state = core);
-                false
-            }
-            None => {
-                held.adopt_into(py, engine)?;
-                true
-            }
+    let mut held = state.borrow_mut();
+    match held.engine() {
+        Some(own) if own.same(engine) => Ok(()),
+        Some(_) => {
+            let core = held.to_core(py)?;
+            engine.with_state_host(|s| s.compaction_state = core);
+            Ok(())
         }
-    };
-    // The engine holds the object assigned to it (`engine.compaction_state
-    // is state`); another engine's state was copied, and this engine's own
-    // object stays the one it answers.
-    if adopted {
-        crate::bind::resume::records::memo_put(py, engine, "compaction_state", state.as_any())?;
+        None => held.adopt_into(py, engine),
     }
-    Ok(())
 }
 
 pub(crate) fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {

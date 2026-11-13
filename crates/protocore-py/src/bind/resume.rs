@@ -35,8 +35,15 @@ mod entry;
 mod history_marker;
 mod interrupts;
 mod live_control;
-pub(crate) mod records;
 mod round;
+
+/// A queue entry read from, and handed to, the host: the engine area's live
+/// queues (`engine::state_list`) convert their entries with these.
+#[allow(
+    unused_imports,
+    reason = "read by the engine area, which may land after this"
+)]
+pub(crate) use live_control::{entry_of as queue_entry_of, entry_to_py as queue_entry_to_py};
 mod rules_activation;
 mod skill_index;
 
@@ -49,7 +56,6 @@ pub(crate) fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
     interrupts::register(m)?;
     answer::register(m)?;
     round::register(m)?;
-    records::register(m.py())?;
     background::register(m)?;
     catalog::register(m)?;
     entry::register(m)?;

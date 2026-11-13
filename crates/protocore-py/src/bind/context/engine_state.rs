@@ -77,27 +77,18 @@ fn set_probe(engine: &QueryEngine, value: &Bound<'_, PyAny>) -> PyResult<()> {
 const CHECKPOINT_MODULE: &str = "protocore.runtime.compact_checkpoint";
 
 fn get_checkpoint(engine: &QueryEngine, py: Python<'_>) -> PyResult<Py<PyAny>> {
-    use crate::bind::resume::records::{memo_get, memo_put};
     let Some(checkpoint) = engine.with_state_host(|s| s.compact_checkpoint.clone()) else {
         return Ok(py.None());
     };
-    // The object handed out (or assigned) last, while it still stands for
-    // the engine's checkpoint: a read is the same object, a re-arm keeps it.
-    if let Some(held) = memo_get(py, engine, "compact_checkpoint")?
-        && let Ok(serde_json::Value::Object(raw)) =
-            crate::types::pydantic::py_to_value(&held.call_method0("to_dict")?)
-        && protocore::runtime::compact_checkpoint::CompactCheckpoint::from_dict(&raw) == checkpoint
-    {
-        return Ok(held.unbind());
-    }
     let raw = serde_json::Value::Object(checkpoint.to_dict());
-    let made = crate::bind::leaves::facade_attr(py, CHECKPOINT_MODULE, "CompactCheckpoint")?
-        .call_method1(
-            "from_dict",
-            (crate::types::pydantic::json_to_py(py, &raw)?,),
-        )?;
-    memo_put(py, engine, "compact_checkpoint", &made)?;
-    Ok(made.unbind())
+    Ok(
+        crate::bind::leaves::facade_attr(py, CHECKPOINT_MODULE, "CompactCheckpoint")?
+            .call_method1(
+                "from_dict",
+                (crate::types::pydantic::json_to_py(py, &raw)?,),
+            )?
+            .unbind(),
+    )
 }
 
 fn set_checkpoint(engine: &QueryEngine, value: &Bound<'_, PyAny>) -> PyResult<()> {
@@ -123,7 +114,7 @@ fn set_checkpoint(engine: &QueryEngine, value: &Bound<'_, PyAny>) -> PyResult<()
     };
     let checkpoint = protocore::runtime::compact_checkpoint::CompactCheckpoint::from_dict(&raw);
     engine.with_state_host(|s| s.compact_checkpoint = Some(checkpoint));
-    crate::bind::resume::records::memo_put(value.py(), engine, "compact_checkpoint", value)
+    Ok(())
 }
 
 pub(super) fn register(py: Python<'_>) -> PyResult<()> {

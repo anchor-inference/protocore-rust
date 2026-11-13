@@ -9,7 +9,8 @@
 * a ``CompactionState`` assigned to the engine becomes the engine's: what is
   written through that object afterwards reaches the engine, as it does on
   the pin, where the engine holds the very object;
-* a re-arm clears the two retry budgets and keeps the rest.
+* a re-arm clears the two retry budgets and keeps the rest;
+* an object of another type is held as it is and refuses the engine's use.
 """
 from __future__ import annotations
 
@@ -89,10 +90,13 @@ def test_an_assigned_state_becomes_the_engines() -> None:
     assert repr(engine.compaction_state).startswith("CompactionState(retry_count=4")
 
 
-def test_another_object_is_refused_loudly() -> None:
+def test_another_object_is_held_and_refuses_the_engine_loudly() -> None:
     engine = _engine()
+    other = object()
+    engine.compaction_state = other  # type: ignore[assignment]
+    assert engine.compaction_state is other
     with pytest.raises(UnbuiltError):
-        engine.compaction_state = object()  # type: ignore[assignment]
+        engine.snapshot()
 
 
 def test_a_rearm_clears_only_the_retry_budgets() -> None:
@@ -126,16 +130,13 @@ def test_the_checkpoint_is_taken_by_value_and_read_back() -> None:
     assert engine.snapshot()["compact_checkpoint"] == checkpoint.to_dict()
     engine.compact_checkpoint = None
     assert engine.compact_checkpoint is None
-    with pytest.raises(UnbuiltError):
-        engine.compact_checkpoint = object()  # type: ignore[assignment]
 
 
 def test_proactive_memory_reads_off_the_engine() -> None:
     engine = _engine()
     assert engine._idle_compaction_probe is None
     engine._idle_compaction_probe = None
-    with pytest.raises(UnbuiltError):
-        engine._idle_compaction_probe = ((True, None, True), None, ())
+    assert engine._idle_compaction_probe is None
 
 
 def test_a_read_is_the_same_object_across_a_rearm() -> None:

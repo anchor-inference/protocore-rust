@@ -91,25 +91,6 @@ pub(crate) fn report_calibration(outcome: PyResult<()>) {
     }
 }
 
-/// The Python engine object of a native engine whose host is the binding's,
-/// while it lives.
-pub(crate) fn python_engine<'py>(
-    py: Python<'py>,
-    engine: &protocore::runtime::query_engine::QueryEngine,
-) -> PyResult<Option<Bound<'py, PyAny>>> {
-    let Some(host) = engine.host() else {
-        return Ok(None);
-    };
-    let Some(binding) = host
-        .as_any()
-        .and_then(|any| any.downcast_ref::<BindingHost>())
-    else {
-        return Ok(None);
-    };
-    let object = binding.engine.bind(py).call0()?;
-    Ok((!object.is_none()).then_some(object))
-}
-
 fn engine_object<'py>(py: Python<'py>, weak: &Py<PyAny>) -> PyResult<Bound<'py, PyAny>> {
     let engine = weak.bind(py).call0()?;
     if engine.is_none() {
@@ -202,10 +183,6 @@ impl EngineHost for BindingHost {
                     .map_err(|e| crate::rt::host_error::port_error_from_py(py, e))
             },
         )
-    }
-
-    fn as_any(&self) -> Option<&dyn std::any::Any> {
-        Some(self)
     }
 
     fn call_with_engine_sync(&self, cx: &CallCx, name: &str) -> Result<(), PortError> {

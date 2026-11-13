@@ -105,5 +105,96 @@ def test_the_fitted_request_cap_is_the_engines_state() -> None:
     assert engine._last_fitted_request_max_tokens == 512
     engine.reset_recovery_state()
     assert engine._last_fitted_request_max_tokens is None
-    with pytest.raises(rs.UnbuiltError):
-        engine._last_fitted_request_max_tokens = "many"
+    engine._last_fitted_request_max_tokens = "many"
+    assert engine._last_fitted_request_max_tokens == "many"
+    with pytest.raises(rs.UnbuiltError, match="_last_fitted_request_max_tokens"):
+        engine.reset_recovery_state()
+    engine._last_fitted_request_max_tokens = 7
+    assert engine._last_fitted_request_max_tokens == 7
+    engine.reset_recovery_state()
+
+
+def test_a_rearm_lets_go_of_the_task_that_drove_the_last_turn() -> None:
+    from protocore.runtime.loop_state import LoopState
+
+    engine = _engine()
+    engine.transition_to(LoopState.RUNNING)
+    engine.transition_to(LoopState.COMPLETED)
+    engine._current_turn_task = object()
+    engine.rearm()
+    assert engine._current_turn_task is None
+
+
+def test_a_rearm_lets_go_of_held_values_but_the_preserved_ones() -> None:
+    from protocore.runtime.loop_state import LoopState
+
+    engine = _engine()
+    engine.transition_to(LoopState.RUNNING)
+    engine.transition_to(LoopState.COMPLETED)
+    started_over, kept = object(), object()
+    engine._block_idx = started_over
+    engine._live_model_name = kept
+    with pytest.raises(rs.UnbuiltError, match="_block_idx"):
+        engine.snapshot()
+    engine.rearm()
+    assert engine._block_idx == 0
+    # `_live_model_name` is in the pin's preserved set: kept as it was, and
+    # the engine is still not used while it is held.
+    assert engine._live_model_name is kept
+    with pytest.raises(rs.UnbuiltError, match="_live_model_name"):
+        engine.snapshot()
+
+
+def test_a_flag_slot_keeps_only_a_bool() -> None:
+    engine = _engine()
+    engine._terminal_call_forced = True
+    marker = object()
+    engine._terminal_call_forced = marker
+    assert engine._terminal_call_forced is marker
+    with pytest.raises(rs.UnbuiltError, match="_terminal_call_forced"):
+        engine.snapshot()
+    del engine._terminal_call_forced
+    # The state kept what it had before the value it could not hold.
+    assert engine._terminal_call_forced is True
+
+
+def test_the_attributes_the_native_turn_never_moves_read_as_the_pins_fresh_values() -> None:
+    engine = _engine()
+    assert engine._pending_public_message_start is None
+    assert engine._pending_public_reader_turn_events == []
+    assert engine._holding_reader_message is False
+    assert engine._pending_rules_activated == []
+    gate = engine._candidate_delivery_gate
+    assert gate.is_gated is False
+    # The same value is no change; another is held and refused on use.
+    engine._holding_reader_message = False
+    assert isinstance(engine.snapshot(), dict)
+    engine._holding_reader_message = True
+    assert engine._holding_reader_message is True
+    with pytest.raises(rs.UnbuiltError, match="_holding_reader_message"):
+        engine.snapshot()
+    del engine._holding_reader_message
+    assert engine._holding_reader_message is False
+
+
+def test_the_turns_private_records_are_the_engines_state() -> None:
+    engine = _engine()
+    engine._loop_guard_nudge_count = 2
+    engine._last_dispatched_prompt = ("m", 120)
+    engine._over_cap_tool_call_ids = {"c1"}
+    engine._rules_first_tool_call_ids = {"c2": "g"}
+    engine._truncation_recovery_prompt_counts = {"Write": 1}
+    engine._pending_tool_call_names = {"c3": "Read"}
+    engine._tool_call_ledger = [{"tool": "Read", "ok": True}]
+    assert engine._loop_guard_nudge_count == 2
+    assert engine._last_dispatched_prompt == ("m", 120)
+    assert engine._over_cap_tool_call_ids == {"c1"}
+    assert engine._rules_first_tool_call_ids == {"c2": "g"}
+    assert engine._truncation_recovery_prompt_counts == {"Write": 1}
+    assert engine.tool_name_for("c3") == "Read"
+    assert engine._tool_call_ledger == [{"tool": "Read", "ok": True}]
+    assert engine._idle_compaction_probe is None
+    assert engine._skill_loaded_bundles == []
+    assert engine._verification_lifecycle == engine.verification_lifecycle
+    engine.reset_recovery_state()
+    assert engine._last_dispatched_prompt is None

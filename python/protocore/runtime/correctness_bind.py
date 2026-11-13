@@ -19,7 +19,7 @@ from protocore.runtime.events import EventType, TurnEvent
 persist_correctness = _Unbuilt("protocore.runtime.correctness_bind.persist_correctness")
 commit_usage = _Unbuilt("protocore.runtime.correctness_bind.commit_usage")
 lifecycle_registry = _Unbuilt("protocore.runtime.correctness_bind.lifecycle_registry")
-fire_lifecycle = _Unbuilt("protocore.runtime.correctness_bind.fire_lifecycle")
+from protocore._rs.runtime.correctness_bind import fire_lifecycle as fire_lifecycle
 mark_intent_recovery = _Unbuilt("protocore.runtime.correctness_bind.mark_intent_recovery")
 __all__ = [
     "commit_usage",

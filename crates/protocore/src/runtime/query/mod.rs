@@ -343,6 +343,18 @@ pub(crate) async fn fire_lifecycle(
     if let Some(host) = engine.host().filter(|host| host.host_lifecycle()) {
         return Ok(host.host_fire_lifecycle(cx, point, payload).await?);
     }
+    fire_lifecycle_native(engine, cx, point, payload).await
+}
+
+/// `correctness_bind.fire_lifecycle(engine, point, payload)` itself: the
+/// coordinate dispatched to the run's live registrations, whatever the host
+/// put in the module's place (what a replacement that delegates calls).
+pub async fn fire_lifecycle_native(
+    engine: &QueryEngine,
+    cx: &CallCx,
+    point: HookEvent,
+    payload: Map<String, Value>,
+) -> Result<(LifecycleOutcome, Option<TurnEvent>), TurnError> {
     let registry = cx.ports().lifecycle_hooks.clone();
     let live = registry.filter(|_| engine.rc().typed_hooks_enabled);
     let Some(registry) = live else {
