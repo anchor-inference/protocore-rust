@@ -20,7 +20,7 @@ use futures::future::BoxFuture;
 use super::contract::{Event, TurnEvent};
 use super::snapshot::SnapshotEvent;
 use super::{PortError, PortFuture, Ports};
-use crate::exec::cancel::CancelSignal;
+use crate::exec::cancel::{CancelSignal, Detach};
 use crate::exec::emitter::{self, Closed, Emitter, EventPull};
 
 /// What a drive offers the turn running in it.
@@ -38,6 +38,18 @@ pub trait DriveScope: Send + Sync + 'static {
     /// The host's side of the drive — for the binding, the trampoline that
     /// runs a host call in the consumer's task. `None` for a Rust host.
     fn host(&self) -> Option<&(dyn Any + Send + Sync)>;
+
+    /// Keep `work` running to its end beside the turn and after it: the
+    /// task `asyncio.shield` leaves behind, the branches a fail-fast
+    /// `asyncio.gather` leaves running. Nobody waits for it and nothing
+    /// cancels it; what it asks of the host is answered for as long as the
+    /// host is there. By default it is a task of the runtime the turn is
+    /// polled on (dropped when there is none).
+    fn detach(&self, work: BoxFuture<'static, ()>) {
+        if let Ok(handle) = tokio::runtime::Handle::try_current() {
+            drop(handle.spawn(work));
+        }
+    }
 }
 
 /// The identity of one drive.
@@ -178,6 +190,29 @@ impl CallCx {
     /// [`DriveScope::emit`] of the drive.
     pub fn emit(&self, ev: TurnEvent) -> BoxFuture<'_, Result<(), Closed>> {
         self.scope.emit(ev)
+    }
+
+    /// Where work this drive leaves running goes
+    /// ([`DriveScope::detach`]), as the [`Detach`] `shield` and a fail-fast
+    /// `gather` hand it to.
+    pub fn keeper(&self) -> DriveKeeper {
+        DriveKeeper(self.scope.clone())
+    }
+}
+
+/// The [`Detach`] of a drive: [`DriveScope::detach`].
+pub struct DriveKeeper(Arc<dyn DriveScope>);
+
+impl DriveKeeper {
+    /// The keeper of `scope`, for code that holds the drive itself.
+    pub fn of(scope: Arc<dyn DriveScope>) -> Self {
+        Self(scope)
+    }
+}
+
+impl Detach for DriveKeeper {
+    fn detach(&self, work: BoxFuture<'static, ()>) {
+        self.0.detach(work);
     }
 }
 

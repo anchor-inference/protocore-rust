@@ -31,7 +31,9 @@ use std::pin::{Pin, pin};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::task::{Context, Poll};
 
-use super::cancel::{CancelOutcome, CancelSignal, Cancelled, Detach, Interruptible, Settled};
+use super::cancel::{
+    CancelOutcome, CancelSignal, Cancelled, Detach, Interruptible, OnItsOwn, Settled,
+};
 
 tokio::task_local! {
     static BRANCH: u64;
@@ -190,10 +192,11 @@ where
     T: Interruptible + Send + 'static,
     T::Output: CancelOutcome + BranchOutcome + Send + 'static,
 {
+    // A branch left running is a task nobody cancels with the drive.
     let hand_over = |branch: Branch<T>| {
-        detach.detach(Box::pin(async move {
+        detach.detach(Box::pin(OnItsOwn::new(async move {
             branch.await;
-        }));
+        })));
     };
     let failed: fn(&T::Output) -> bool = |o| o.is_failure();
     run(sig, branches, Some((&hand_over, failed))).await
