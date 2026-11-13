@@ -667,6 +667,57 @@ pub(super) fn tool_metadata(
     Ok(metadata)
 }
 
+/// `IntentPauseMismatch(ValueError)` raised as itself.
+fn pause_mismatch(e: intent::IntentPauseMismatch) -> TurnError {
+    TurnError::Port(PortError::exception(
+        [
+            "protocore.runtime.intent.IntentPauseMismatch",
+            "builtins.ValueError",
+            "builtins.Exception",
+            "builtins.BaseException",
+        ],
+        e.0,
+    ))
+}
+
+/// `_assert_pause_envelope_matches_intent(intent, buffered)`
+/// (`query.py:11145`): every `tool_call_pending` the dispatch buffered that
+/// names a call must describe the recorded intent, or the run stops.
+pub(super) fn assert_pause_envelope_matches_intent(
+    record: &intent::IntentRecord,
+    buffered: &[TurnEvent],
+) -> Result<(), TurnError> {
+    for event in buffered {
+        if event.kind != EventType::ToolCallPending {
+            continue;
+        }
+        let Some(call_id) = event.payload.get("tool_call_id").and_then(Value::as_str) else {
+            continue;
+        };
+        // `str(payload.get("tool_name", intent.tool_name))`.
+        let tool_name = match event.payload.get("tool_name") {
+            None => record.tool_name.clone(),
+            Some(Value::String(name)) => name.clone(),
+            Some(other) => crate::runtime::live_control::py_str(other),
+        };
+        // `payload.get("tool_input")`: `None` when absent or null.
+        let arguments = event.payload.get("tool_input").filter(|v| !v.is_null());
+        let fingerprint = arguments.map(|arguments| {
+            let tool_name = tool_name.clone();
+            move || intent::fingerprint_arguments(&tool_name, arguments)
+        });
+        intent::assert_pause_matches(
+            record,
+            call_id,
+            &tool_name,
+            fingerprint.as_ref().map(|f| f as &dyn Fn() -> String),
+            &|s: &str| crate::prompts::str_repr(s),
+        )
+        .map_err(pause_mismatch)?;
+    }
+    Ok(())
+}
+
 /// The dispatcher `_ensure_tool_dispatcher(engine)` builds (`:13564`).
 pub(super) fn tool_dispatcher(engine: &QueryEngine, cx: &CallCx) -> ToolDispatcher {
     let config = engine.config();
@@ -1184,18 +1235,7 @@ async fn dispatch_tool_in_step(
                 Some(&fingerprint),
                 &|s: &str| crate::prompts::str_repr(s),
             )
-            .map_err(|e| {
-                // `IntentPauseMismatch(ValueError)` raised as itself.
-                TurnError::Port(PortError::exception(
-                    [
-                        "protocore.runtime.intent.IntentPauseMismatch",
-                        "builtins.ValueError",
-                        "builtins.Exception",
-                        "builtins.BaseException",
-                    ],
-                    e.0,
-                ))
-            })?;
+            .map_err(pause_mismatch)?;
             existing
         }
         None => {
@@ -1273,6 +1313,7 @@ async fn dispatch_tool_in_step(
     let (mut buffered, outcome) = dispatch_once(options.preapproved).await?;
     let mut outcome = admit_fresh_result(engine, cx, outcome).await?;
     if outcome.approval_required {
+        assert_pause_envelope_matches_intent(&intent_record, &buffered)?;
         mark_intent(engine, &tool_call.id, intent::mark_pending_approval);
     } else if outcome.ask_user_required {
         return Err(TurnError::unbuilt(
@@ -1715,5 +1756,37 @@ mod tests {
             json!("consecutive_error_cap")
         );
         assert!(!out[0].payload.contains_key("metadata"));
+    }
+
+    /// `_assert_pause_envelope_matches_intent`: a pending envelope that
+    /// names another call, another tool or other arguments than the record
+    /// stops the run; one that matches, or names no call, passes.
+    #[test]
+    fn a_pause_envelope_must_describe_the_recorded_intent() {
+        let mut record = intent::IntentRecord::new("op", "Send", "c1", Vec::new(), "never");
+        record.arguments_fingerprint = intent::fingerprint_arguments("Send", &json!({"to": "a"}));
+        let pending = |payload: Value| {
+            let Value::Object(payload) = payload else {
+                unreachable!()
+            };
+            TurnEvent::new(EventType::ToolCallPending, "r".to_owned(), payload)
+        };
+        let ok = [
+            pending(json!({"tool_call_id": "c1", "tool_name": "Send", "tool_input": {"to": "a"}})),
+            pending(json!({"tool_call_id": "c1", "tool_input": null})),
+            pending(json!({"tool_call_id": 7, "tool_name": "Other"})),
+        ];
+        assert!(assert_pause_envelope_matches_intent(&record, &ok).is_ok());
+        for bad in [
+            json!({"tool_call_id": "c2", "tool_name": "Send"}),
+            json!({"tool_call_id": "c1", "tool_name": "Other"}),
+            json!({"tool_call_id": "c1", "tool_name": "Send", "tool_input": {"to": "b"}}),
+        ] {
+            let err = assert_pause_envelope_matches_intent(&record, &[pending(bad)]).unwrap_err();
+            let TurnError::Port(port) = err else {
+                panic!("{err:?}")
+            };
+            assert!(port.is_instance("protocore.runtime.intent.IntentPauseMismatch"));
+        }
     }
 }
