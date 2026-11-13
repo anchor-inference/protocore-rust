@@ -100,10 +100,9 @@ impl IntoPy for Py<PyAny> {
 /// What a drive runs on the thread that just ran code of the host, with
 /// the GIL, before native code of the turn goes on: the body's way to take
 /// in what that code changed without a call the extension saw
-/// ([`TurnBody::after_host`]). It answers how long it took, nothing when it
-/// had nothing to look at: a step of the consumer does not count that time
-/// as the turn's work.
-pub(crate) type AfterHost = Box<dyn Fn(Python<'_>) -> Duration + Send + Sync>;
+/// ([`TurnBody::after_host`]). It is run at every such place, so it is a
+/// note that the code ran, not the work of taking the changes in.
+pub(crate) type AfterHost = Box<dyn Fn(Python<'_>) + Send + Sync>;
 
 /// How a drive makes its [`TurnEvent`]s Python objects.
 pub(crate) type EventToPy = fn(Python<'_>, TurnEvent) -> PyResult<Py<PyAny>>;
@@ -539,10 +538,9 @@ impl DriveShared {
     /// on, the body takes in what it changed ([`AfterHost`]). Called where
     /// such code hands back to the turn - the consumer's step, the answer
     /// of a call into the host, a call made right in the turn's poll.
-    pub(crate) fn after_host(&self, py: Python<'_>) -> Duration {
-        match self.after_host.get() {
-            Some(hook) => hook(py),
-            None => Duration::ZERO,
+    pub(crate) fn after_host(&self, py: Python<'_>) {
+        if let Some(hook) = self.after_host.get() {
+            hook(py);
         }
     }
 

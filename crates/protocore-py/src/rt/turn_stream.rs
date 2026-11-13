@@ -450,17 +450,8 @@ fn step_in(
         drive
             .step_clock
             .lap(if first { Span::Consumer } else { Span::Asleep });
-        // The consumer's own code ran since its last step. What the body
-        // takes in of it is not the turn's work: the step's budget starts
-        // after it, so a step always has its budget to poll with.
-        let spent = drive.after_host(py);
-        if !spent.is_zero() {
-            with(slf, |s| {
-                if let Some(since) = s.running_since.as_mut() {
-                    *since += spent;
-                }
-            });
-        }
+        // The consumer's own code ran since its last step.
+        drive.after_host(py);
     }
     if first {
         if mode == Mode::Next {
@@ -547,14 +538,7 @@ fn step_in(
             drive.step_clock.lap(Span::RequestWait);
             drive.queue.pump(py);
             // The log records the turn wrote went to the host's handlers.
-            let spent = drive.after_host(py);
-            if !spent.is_zero() {
-                with(slf, |s| {
-                    if let Some(since) = s.running_since.as_mut() {
-                        *since += spent;
-                    }
-                });
-            }
+            drive.after_host(py);
             drive.step_clock.lap(Span::Pump);
         }
         let refuse = mode != Mode::Next
