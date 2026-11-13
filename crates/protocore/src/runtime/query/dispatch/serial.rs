@@ -1005,18 +1005,37 @@ async fn dispatch_tool_in_step(
     {
         return refuse_delegation(engine, cx, tool_call, &message, &reason, None, sink).await;
     }
+    // The prose gate, the candidate re-veto of a repair turn and the
+    // pre-dispatch verify of a terminal call (`query.py:11751-12035`).
+    if let Some(veto) = crate::runtime::query::terminal::terminal_call_gate(engine, cx, tool_call)?
+    {
+        sink.emit(
+            engine,
+            cx,
+            error_result_event(engine, &tool_call.id, veto.error_kind, &veto.veto_error),
+        )
+        .await?;
+        let mut block = ToolResultBlock::new(tool_call.id.clone(), veto.veto_error.clone());
+        block.is_error = true;
+        push_history(engine, tool_message(block));
+        let mut turn = Message::new(
+            MessageRole::User,
+            vec![ContentBlock::Text(crate::contracts::types::TextBlock::new(
+                veto.turn.clone(),
+            ))],
+        );
+        turn.metadata.insert(
+            crate::contracts::types::SYNTHETIC_RECOVERY_METADATA_KEY.to_string(),
+            Value::from(veto.recovery),
+        );
+        push_history(engine, turn);
+        forget_tool_name(engine, &tool_call.id);
+        persist_snapshot(engine, cx).await?;
+        crate::runtime::query::terminal::log_terminal_veto(engine, tool_call, &veto);
+        return Ok(());
+    }
     let config = engine.config();
     let rc = config.rc.clone();
-    if config.expected_terminal_tool.as_deref() == Some(tool_call.name.as_str())
-        && (rc.finalize_prose_gate_enabled
-            || rc.terminal_candidate_preserve_enabled
-            || rc.pre_dispatch_terminal_verify_enabled)
-    {
-        return Err(TurnError::unbuilt(
-            AREA,
-            "the prose gate, candidate repair and pre-dispatch verify of a terminal call",
-        ));
-    }
 
     let dispatcher = tool_dispatcher(engine, cx);
     rehydrate_satisfied_from_history(engine);
