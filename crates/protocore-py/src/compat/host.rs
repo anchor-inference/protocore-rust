@@ -291,7 +291,11 @@ impl HostObj {
                 })?;
                 Ok(copy.call_method1("run", (thunk,))?.unbind())
             };
-            match run() {
+            let made = run();
+            // Before the turn reads on: what the object's code changed in
+            // place.
+            drive.after_host(py);
+            match made {
                 Ok(v) => Self::convert::<T>(py, v.into_bound(py)),
                 Err(err) => Err(port_error_from_py(py, err)),
             }
