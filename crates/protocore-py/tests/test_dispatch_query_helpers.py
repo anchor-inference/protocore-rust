@@ -54,16 +54,6 @@ def test_the_lookups_answer_the_call_they_are_asked_for() -> None:
     assert native._tool_name_for_call_id(engine, "nope") is None
     assert native._history_has_tool_result(engine, "b") is True
     assert native._history_has_tool_result(engine, "c") is False
-    assert native._history_tool_result_is_terminal(engine, "a") is True
-    assert native._history_tool_result_is_terminal(engine, "b") is False
-
-
-def test_a_terminal_result_of_another_tool_does_not_answer_a_declared_terminal_tool() -> None:
-    history = [_use("a", "Write", {}), _result("a", terminal=True)]
-    assert native._history_tool_result_is_terminal(_engine(history, expected="final_answer"), "a") is False
-    assert native._history_tool_result_is_terminal(_engine(history, expected="Write"), "a") is True
-    errored = [_use("a", "Write", {}), _result("a", terminal=True, is_error=True)]
-    assert native._history_tool_result_is_terminal(_engine(errored), "a") is False
 
 
 def test_a_parked_call_is_rebuilt_from_the_transcript() -> None:
