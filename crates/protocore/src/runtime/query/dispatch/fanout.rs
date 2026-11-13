@@ -836,8 +836,10 @@ async fn delegation_batch_in_step(
     if let Some(permit) = &tree_permit {
         permit.release_while_waiting();
     }
+    // Outside the `try` whose `finally` reacquires: a failed write of the
+    // intents leaves the slot released, as the reference does.
+    record_batch_tool_intents(engine, cx, batch).await?;
     let gathered = async {
-        record_batch_tool_intents(engine, cx, batch).await?;
         let branches: Vec<_> = batch
             .iter()
             .enumerate()

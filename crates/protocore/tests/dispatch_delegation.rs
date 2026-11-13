@@ -453,3 +453,59 @@ async fn two_delegations_in_one_message_run_at_the_same_time() {
         ]
     );
 }
+
+/// A snapshot that fails once the batch's intents are recorded.
+struct FailsOnReservedIntents;
+
+impl protocore::runtime::query_engine::SnapshotSource for FailsOnReservedIntents {
+    fn snapshot(&self, engine: &QueryEngine) -> Result<Value, TurnError> {
+        if engine.with_state_host(|s| !s.open_intents.is_empty()) {
+            return Err(TurnError::Internal("the snapshot store is down".into()));
+        }
+        Ok(json!({}))
+    }
+}
+
+/// `_record_batch_tool_intents` stands outside the `try` whose `finally`
+/// takes the slot again: when writing the batch's intents fails, the run's
+/// permit stays released.
+#[tokio::test]
+async fn a_failed_write_of_the_batch_intents_leaves_the_slot_released() {
+    let llm = InMemoryLLMProvider::new();
+    llm.queue_multi_tool_call_response(
+        &[
+            ("d-1".to_owned(), "Delegate".to_owned(), Map::new()),
+            ("d-2".to_owned(), "Delegate".to_owned(), Map::new()),
+        ],
+        "",
+    );
+    llm.queue_response("done", StopReason::EndTurn, 1, 1);
+    let budget = SubagentTreeBudget::shared(1, 0);
+    assert_eq!(
+        budget.try_acquire(None),
+        protocore::runtime::subagent_budget::Attempt::Acquired
+    );
+    let permit = SharedSubagentTreePermit::shared(budget.clone(), true);
+    let (tool, seen) = delegate(1, None);
+    let rc = LoopConstants {
+        max_concurrent_subagents: 2,
+        ..rc(10)
+    };
+    let engine = engine_with(&llm, rc, tool);
+    engine.set_seams(EngineSeams {
+        snapshot: Some(Arc::new(FailsOnReservedIntents)),
+        ..EngineSeams::default()
+    });
+    engine.run_state().with(|d| {
+        d.subagent_tree_permit = Some(HostValue::new(()));
+        d.subagent_tree_permit_native = Some(permit.clone());
+        d.subagent_tree_budget = Some(budget.clone());
+    });
+    let err = one_call(&engine)
+        .await
+        .expect_err("the intents' snapshot fails");
+    assert!(err.to_string().contains("snapshot store is down"), "{err}");
+    assert!(seen.with(|s| s.is_empty()), "no child ran");
+    assert!(!permit.held());
+    assert_eq!(budget.in_use(), 0);
+}
