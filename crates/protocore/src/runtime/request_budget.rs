@@ -520,10 +520,24 @@ pub async fn fit_request_to_context_measured(
     request: LLMRequest,
     rc: &LoopConstants,
     counter: Option<CountCall<'_>>,
-    mut cache: Option<&mut ExactTokenCountCache>,
+    cache: Option<&mut ExactTokenCountCache>,
     on_measured: Option<&mut (dyn FnMut(i64) + Send)>,
 ) -> Result<FittedRequest, BudgetError> {
     let estimate = estimate_request_prompt_tokens(&request, rc);
+    fit_request_to_context_measured_from(request, rc, estimate, counter, cache, on_measured).await
+}
+
+/// [`fit_request_to_context_measured`] on an `estimate` the caller made
+/// (`estimate_request_prompt_tokens` as the module holds it, which a host
+/// may have replaced).
+pub async fn fit_request_to_context_measured_from(
+    request: LLMRequest,
+    rc: &LoopConstants,
+    estimate: i64,
+    counter: Option<CountCall<'_>>,
+    mut cache: Option<&mut ExactTokenCountCache>,
+    on_measured: Option<&mut (dyn FnMut(i64) + Send)>,
+) -> Result<FittedRequest, BudgetError> {
     let raw = py_round(estimate as f64 / rc.token_estimate_calibration);
     let mut measured = None;
     let clip_limit =
