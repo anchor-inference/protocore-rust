@@ -162,8 +162,13 @@ tests = [
 reads = [
     "read protocore/runtime/query.py",
 ]
-reason = "reads the package's own text on the reference; to be answered by a substitute"
-native_substitute = ""
+reason = """Reads inspect.getsource(query._dispatch_tool) for the tree permit's release and
+reacquire, and the module's text for the removed per-call-site wrapper; on the wheel
+_dispatch_tool is a builtin with no source. The property - a serial delegation's tree slot is
+released and taken again only in the dispatch of one call (dispatch_tool_in_step), the
+fan-out's own wait being the only other place, and the old wrapper is gone - is asserted over
+the crate's sources."""
+native_substitute = "crates/protocore/tests/dispatch_source_shape.rs::the_delegation_slot_is_released_and_taken_again_only_where_the_reference_does"
 
 [[exceptions]]
 upstream_test = "tests/unit/runtime/test_rearm_state_inventory.py"
