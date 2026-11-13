@@ -21,6 +21,12 @@ names = [
     "protocore.runtime.query._tool_is_delegation",
     "protocore.runtime.query._dispatch_tool",
     "protocore.runtime.query._replay_recorded_tool_outcomes",
+    # Built by the dispatch area (bind/dispatch/delegation.rs).
+    "protocore.runtime.query._is_parallel_safe_tool",
+    "protocore.runtime.query._is_delegation_parallel_safe",
+    "protocore.runtime.query._delegation_child_run_count",
+    "protocore.runtime.query._delegation_is_background",
+    "protocore.runtime.query._hook_matchers_could_match_tool",
     # Built by the resume area (bind/resume/answer.rs, bind/resume/background.rs).
     "protocore.runtime.query.BACKGROUND_DETACHED_NO_POOL",
     "protocore.runtime.query.BACKGROUND_DETACHED_SESSION_NOT_REATTACHED",
@@ -37,4 +43,5 @@ names = [
     "protocore.runtime.query.build_llm_request",
     "protocore.runtime.query.run_has_final_answer",
     "protocore.runtime.query._transient_retry_backoff_seconds",
+    "protocore.runtime.query._step_reasoning_after_cut",
 ]

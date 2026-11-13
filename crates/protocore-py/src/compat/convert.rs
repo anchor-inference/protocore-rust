@@ -52,6 +52,13 @@ pub(crate) fn host_object<'py>(py: Python<'py>, value: &HostValue) -> Option<Bou
                 .downcast_ref::<crate::rt::host_error::PyOrigin>()
                 .map(|h| h.0.bind(py).clone())
         })
+        .or_else(|| {
+            // A tree permit the crate minted for a child it dispatches: the
+            // host's object over the same shared permit.
+            value
+                .downcast_ref::<std::sync::Arc<protocore::runtime::subagent_budget::SharedSubagentTreePermit>>()
+                .and_then(|permit| crate::bind::leaves::budgets::permit_object(py, permit).ok())
+        })
 }
 
 /// A Rust value as the Python object a host method takes.

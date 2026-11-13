@@ -192,7 +192,7 @@ impl QueryEngineCore {
     fn _stamp_run_outcome(slf: &Bound<'_, Self>, event: Bound<'_, PyAny>) -> PyResult<Py<PyAny>> {
         let engine = slf.get().engine("_stamp_run_outcome")?;
         let event = crate::rt::callable::turn_event_from_py(&event)?;
-        let stamped = protocore::runtime::query::stamp_run_outcome(engine, event);
+        let stamped = protocore::runtime::query::stamp_run_outcome(engine, None, event);
         crate::bind::leaves::events::turn_event_to_py(slf.py(), stamped)
     }
 

@@ -179,13 +179,13 @@ pub fn advance_provider_chain(engine: &QueryEngine) -> ChainAdvance {
                 return Ok(String::new());
             }
             // Checked before the step and drawn after it.
-            if !engine.recovery_budget_permits() {
+            if !engine.recovery_budget_permits(Some(cx)) {
                 return Ok(String::new());
             }
             if !chain.advance(cx, &kind).await? {
                 return Ok(String::new());
             }
-            draw(&engine, RecoveryKind::ChainAdvance);
+            draw(&engine, Some(cx), RecoveryKind::ChainAdvance);
             engine.with_state_host(|s| s.provider_chain_advances += 1);
             let llm = chain.current(cx)?;
             let name = chain.current_model_name(cx)?;
@@ -413,29 +413,29 @@ pub fn transient_retry_backoff_seconds(
 /// drawn from the run's recovery budget.
 pub fn draw_transient_retry(engine: &QueryEngine) -> RunPredicate {
     let engine = engine.clone();
-    Arc::new(move |_, _| Ok(draw(&engine, RecoveryKind::TransientRetry)))
+    Arc::new(move |cx, _| Ok(draw(&engine, Some(cx), RecoveryKind::TransientRetry)))
 }
 
 /// `engine.recovery_budget.draw(kind)`, for the turn's other recoveries.
 pub(super) fn draw_recovery(engine: &QueryEngine, kind: RecoveryKind) -> bool {
-    draw(engine, kind)
+    draw(engine, None, kind)
 }
 
 /// `engine.recovery_budget.draw(kind)`.
-fn draw(engine: &QueryEngine, kind: RecoveryKind) -> bool {
-    engine.draw_recovery_budget(kind)
+fn draw(engine: &QueryEngine, cx: Option<&CallCx>, kind: RecoveryKind) -> bool {
+    engine.draw_recovery_budget(cx, kind)
 }
 
 /// `_charge_empty_round` (`query.py:513`): the counter, and a draw on the
 /// recovery budget; a refused draw reports the round as past the bound.
 pub fn charge_empty_round(engine: &QueryEngine) -> crate::runtime::turn_policies::RunFn<i64> {
     let engine = engine.clone();
-    Arc::new(move |_, _| {
+    Arc::new(move |cx, _| {
         let spent = engine.with_state_host(|s| {
             s.consecutive_empty_responses += 1;
             s.consecutive_empty_responses
         });
-        if !draw(&engine, RecoveryKind::EmptyResponse) {
+        if !draw(&engine, Some(cx), RecoveryKind::EmptyResponse) {
             return Ok(spent.max(engine.rc().max_consecutive_empty_responses + 1));
         }
         Ok(spent)

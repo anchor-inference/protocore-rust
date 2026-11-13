@@ -77,7 +77,6 @@ mutable_dataclass!(
     (CANCEL_EVENT, cancel_event, set_cancel_event),
     (TOOL_SHARED_STATE_LOCK, tool_shared_state_lock, set_tool_shared_state_lock),
     (RUN_WORK_LEDGER, run_work_ledger, set_run_work_ledger),
-    (RECOVERY_BUDGET, recovery_budget, set_recovery_budget),
     (SUBAGENT_TREE_BUDGET, subagent_tree_budget, set_subagent_tree_budget),
     (SUBAGENT_TREE_PERMIT, subagent_tree_permit, set_subagent_tree_permit),
     (TOOL_CALL_SOFT_CAPS, tool_call_soft_caps, set_tool_call_soft_caps),
@@ -253,6 +252,7 @@ pub(crate) fn native_handle(state: &Bound<'_, PyRunScopedState>) -> PyResult<Run
     let sync: Arc<dyn protocore::contracts::run_state::RunStateHostSync> = Arc::new(HostSync {
         state: weak.clone(),
     });
+    let budget_held = !field(&state.borrow().values, state.py(), RECOVERY_BUDGET).is_none();
     let budget: Arc<dyn protocore::contracts::run_state::RecoveryBudgetState> =
         Arc::new(HostRecoveryBudget { state: weak });
     handle.with(|data| {
@@ -276,8 +276,16 @@ pub(crate) fn native_handle(state: &Bound<'_, PyRunScopedState>) -> PyResult<Run
         data.run_metadata = run_metadata;
         if data.host_sync.is_none() {
             data.host_sync = Some(sync);
-            // The budget lives on the host's object; the handle reaches it
-            // there on every use and keeps no copy.
+        }
+        // A budget the host's object holds lives there: the handle reaches
+        // it on every use and keeps no copy. Without one the budget the
+        // crate mints is the handle's own, native.
+        if budget_held
+            && !data
+                .recovery_budget
+                .as_ref()
+                .is_some_and(|slot| slot.held_by_host())
+        {
             data.recovery_budget = Some(budget);
         }
     });
@@ -393,6 +401,83 @@ impl protocore::contracts::run_state::RunStateHostSync for HostSync {
     }
 }
 
+/// `run_state.recovery_budget` as the host reads it. A budget the crate
+/// minted and drew from (the handle's native one) becomes the host's object
+/// here, at the first read: made from its values, put on the field, and the
+/// handle reaches it there from then on - one copy at every moment.
+pub(crate) fn budget_object<'py>(
+    state: &Bound<'py, PyRunScopedState>,
+) -> PyResult<Bound<'py, PyAny>> {
+    let py = state.py();
+    let held = field(&state.borrow().values, py, RECOVERY_BUDGET);
+    if !held.is_none() {
+        return Ok(held);
+    }
+    let handle = state
+        .borrow()
+        .native
+        .get(py)
+        .and_then(|found| found.downcast_ref::<RunScopedState>())
+        .cloned();
+    let Some(handle) = handle else {
+        return Ok(held);
+    };
+    let slot = handle.with(|data| data.recovery_budget.clone());
+    let Some(values) = slot
+        .filter(|slot| !slot.held_by_host())
+        .and_then(|slot| slot.values(None))
+    else {
+        return Ok(held);
+    };
+    let raw = pythonize::pythonize(py, &serde_json::Value::Object(values.to_dict()))
+        .map_err(|e| pyo3::exceptions::PyValueError::new_err(e.to_string()))?;
+    let made = facade_attr(py, RECOVERY, "RecoveryBudget")?.call_method1("from_dict", (raw,))?;
+    put_budget(state, &made)?;
+    Ok(made)
+}
+
+/// `run_state.recovery_budget = value`: the field, and where the handle
+/// reaches the budget - the host's object, or a fresh native budget for
+/// `None`.
+pub(crate) fn put_budget(
+    state: &Bound<'_, PyRunScopedState>,
+    value: &Bound<'_, PyAny>,
+) -> PyResult<()> {
+    let py = state.py();
+    state.borrow_mut().values[RECOVERY_BUDGET] = value.clone().unbind();
+    let handle = state
+        .borrow()
+        .native
+        .get(py)
+        .and_then(|found| found.downcast_ref::<RunScopedState>())
+        .cloned();
+    if let Some(handle) = handle {
+        let slot: Arc<dyn protocore::contracts::run_state::RecoveryBudgetState> = if value.is_none()
+        {
+            protocore::contracts::run_state::NativeRecoveryBudget::new(None)
+        } else {
+            Arc::new(HostRecoveryBudget {
+                state: Arc::new(PyWeakrefReference::new(state)?.into_any().unbind()),
+            })
+        };
+        handle.with(|data| data.recovery_budget = Some(slot));
+    }
+    Ok(())
+}
+
+#[pymethods]
+impl PyRunScopedState {
+    #[getter]
+    fn recovery_budget<'py>(slf: &Bound<'py, Self>) -> PyResult<Bound<'py, PyAny>> {
+        budget_object(slf)
+    }
+
+    #[setter]
+    fn set_recovery_budget(slf: &Bound<'_, Self>, value: Bound<'_, PyAny>) -> PyResult<()> {
+        put_budget(slf, &value)
+    }
+}
+
 /// The recovery budget of a host's run state, where the reference keeps it:
 /// the object in `run_state.recovery_budget`. Every operation reads that
 /// field and calls the object's own method (`permits()`, `draw(kind)`,
@@ -415,16 +500,19 @@ impl std::fmt::Debug for HostRecoveryBudget {
 const RECOVERY: &str = "protocore.contracts.recovery";
 
 impl HostRecoveryBudget {
-    /// Run `f` on the live state with the GIL; a failure is logged and read
-    /// as `fallback` (the turn's recovery paths take a refusal then).
-    fn on_state<R>(
+    /// Run `f` on the live state with the GIL: on the drive's own way to the
+    /// host when `cx` is a drive's (`inline_blocking`), here otherwise. A
+    /// failure is logged and read as `fallback` (the turn's recovery paths
+    /// take a refusal then).
+    fn on_state<R: Send + 'static>(
         &self,
+        cx: Option<&protocore::ports::drive::CallCx>,
         what: &'static str,
         fallback: R,
-        f: impl for<'py> FnOnce(&Bound<'py, PyRunScopedState>) -> PyResult<R>,
+        f: impl for<'py> FnOnce(&Bound<'py, PyRunScopedState>) -> PyResult<R> + Send + 'static,
     ) -> R {
         let weak = self.state.clone();
-        let outcome = crate::rt::gil::py_try_enter(|py| -> PyResult<Option<R>> {
+        let run = move |py: Python<'_>| -> PyResult<Option<R>> {
             let bound = weak.bind(py).cast::<PyWeakrefReference>()?.clone();
             match bound.upgrade() {
                 Some(obj) => match obj.cast_into::<PyRunScopedState>() {
@@ -433,21 +521,34 @@ impl HostRecoveryBudget {
                 },
                 None => Ok(None),
             }
-        });
-        match outcome {
-            Ok(Ok(Some(value))) => value,
-            Ok(Ok(None)) => fallback,
-            Ok(Err(error)) => {
-                tracing::error!(
-                    target: "protocore.contracts.run_state",
-                    "the run state's recovery budget raised on {what}: {error}"
-                );
-                fallback
+        };
+        let drive = cx.and_then(crate::compat::host::drive_of);
+        let outcome: Result<Option<R>, protocore::ports::PortError> = match drive {
+            Some(drive) => {
+                let (tx, rx) = std::sync::mpsc::channel();
+                drive
+                    .inline_blocking(
+                        move |py| {
+                            let _ = tx.send(run(py)?);
+                            Ok(py.None())
+                        },
+                        |_, _| Ok(()),
+                    )
+                    .map(|()| rx.try_recv().ok().flatten())
             }
+            None => crate::rt::gil::py_try_enter(|py| {
+                run(py).map_err(|e| crate::rt::host_error::port_error_from_py(py, e))
+            })
+            .map_err(crate::rt::host_error::HostError::into_port)
+            .and_then(|r| r),
+        };
+        match outcome {
+            Ok(Some(value)) => value,
+            Ok(None) => fallback,
             Err(error) => {
                 tracing::error!(
                     target: "protocore.contracts.run_state",
-                    "the run state's recovery budget could not be reached for {what}: {error:?}"
+                    "the run state's recovery budget failed on {what}: {error}"
                 );
                 fallback
             }
@@ -480,8 +581,11 @@ fn recovery_kind<'py>(py: Python<'py>, kind: &str) -> PyResult<Bound<'py, PyAny>
 }
 
 impl protocore::contracts::run_state::RecoveryBudgetState for HostRecoveryBudget {
-    fn values(&self) -> Option<protocore::contracts::recovery::RecoveryBudget> {
-        self.on_state("to_dict", None, |state| {
+    fn values(
+        &self,
+        cx: Option<&protocore::ports::drive::CallCx>,
+    ) -> Option<protocore::contracts::recovery::RecoveryBudget> {
+        self.on_state(cx, "to_dict", None, |state| {
             let py = state.py();
             let held = field(&state.borrow().values, py, RECOVERY_BUDGET);
             if held.is_none() {
@@ -495,59 +599,81 @@ impl protocore::contracts::run_state::RecoveryBudgetState for HostRecoveryBudget
         })
     }
 
-    fn ensure(&self, bounds: &protocore::contracts::recovery::RecoveryBounds) {
-        self.on_state("ensure_recovery_budget", (), |state| {
-            ensured(state, bounds).map(|_| ())
+    fn ensure(
+        &self,
+        cx: Option<&protocore::ports::drive::CallCx>,
+        bounds: &protocore::contracts::recovery::RecoveryBounds,
+    ) {
+        let bounds = *bounds;
+        self.on_state(cx, "ensure_recovery_budget", (), move |state| {
+            ensured(state, &bounds).map(|_| ())
         });
     }
 
     fn permits(
         &self,
+        cx: Option<&protocore::ports::drive::CallCx>,
         bounds: &protocore::contracts::recovery::RecoveryBounds,
         _: Option<f64>,
     ) -> bool {
-        self.on_state("permits", false, |state| {
-            ensured(state, bounds)?.call_method0("permits")?.is_truthy()
+        let bounds = *bounds;
+        self.on_state(cx, "permits", false, move |state| {
+            ensured(state, &bounds)?
+                .call_method0("permits")?
+                .is_truthy()
         })
     }
 
     fn draw(
         &self,
+        cx: Option<&protocore::ports::drive::CallCx>,
         bounds: &protocore::contracts::recovery::RecoveryBounds,
         kind: &str,
         _: Option<f64>,
     ) -> bool {
-        self.on_state("draw", false, |state| {
-            let kind = recovery_kind(state.py(), kind)?;
-            ensured(state, bounds)?
+        let (bounds, kind) = (*bounds, kind.to_owned());
+        self.on_state(cx, "draw", false, move |state| {
+            let kind = recovery_kind(state.py(), &kind)?;
+            ensured(state, &bounds)?
                 .call_method1("draw", (kind,))?
                 .is_truthy()
         })
     }
 
-    fn settle(&self, bounds: &protocore::contracts::recovery::RecoveryBounds) {
-        self.on_state("settle", (), |state| {
-            ensured(state, bounds)?.call_method0("settle").map(|_| ())
+    fn settle(
+        &self,
+        cx: Option<&protocore::ports::drive::CallCx>,
+        bounds: &protocore::contracts::recovery::RecoveryBounds,
+    ) {
+        let bounds = *bounds;
+        self.on_state(cx, "settle", (), move |state| {
+            ensured(state, &bounds)?.call_method0("settle").map(|_| ())
         });
     }
 
-    fn restore(&self, budget: protocore::contracts::recovery::RecoveryBudget) {
-        self.on_state("from_dict", (), |state| {
+    fn restore(
+        &self,
+        cx: Option<&protocore::ports::drive::CallCx>,
+        budget: protocore::contracts::recovery::RecoveryBudget,
+    ) {
+        self.on_state(cx, "from_dict", (), move |state| {
             let py = state.py();
             let raw = pythonize::pythonize(py, &serde_json::Value::Object(budget.to_dict()))
                 .map_err(|e| pyo3::exceptions::PyValueError::new_err(e.to_string()))?;
             let made =
                 facade_attr(py, RECOVERY, "RecoveryBudget")?.call_method1("from_dict", (raw,))?;
-            state.borrow_mut().values[RECOVERY_BUDGET] = made.unbind();
-            Ok(())
+            put_budget(state, &made)
         });
     }
 
-    fn clear(&self) {
-        self.on_state("clear", (), |state| {
-            state.borrow_mut().values[RECOVERY_BUDGET] = state.py().None();
-            Ok(())
+    fn clear(&self, cx: Option<&protocore::ports::drive::CallCx>) {
+        self.on_state(cx, "clear", (), |state| {
+            put_budget(state, &state.py().None().into_bound(state.py()))
         });
+    }
+
+    fn held_by_host(&self) -> bool {
+        true
     }
 }
 
@@ -920,13 +1046,14 @@ impl PyRunScopedState {
         rc: &Bound<'py, PyAny>,
     ) -> PyResult<Bound<'py, PyAny>> {
         let py = slf.py();
-        let held = field(&slf.borrow().values, py, RECOVERY_BUDGET);
-        if held.is_none() {
-            let minted = facade_attr(py, "protocore.contracts.recovery", "mint_recovery_budget")?
-                .call1((rc,))?;
-            slf.borrow_mut().values[RECOVERY_BUDGET] = minted.unbind();
+        let held = budget_object(slf)?;
+        if !held.is_none() {
+            return Ok(held);
         }
-        Ok(field(&slf.borrow().values, py, RECOVERY_BUDGET))
+        let minted = facade_attr(py, "protocore.contracts.recovery", "mint_recovery_budget")?
+            .call1((rc,))?;
+        put_budget(slf, &minted)?;
+        Ok(minted)
     }
 
     /// Return the tree's concurrency budget, minting it at first fan-out.
@@ -1044,7 +1171,8 @@ impl PyRunScopedState {
             pair.set_item("in_use", budget.getattr("in_use")?)?;
             out.set_item("subagent_tree_budget", pair)?;
         }
-        let recovery = field(&this.values, py, RECOVERY_BUDGET);
+        drop(this);
+        let recovery = budget_object(slf)?;
         out.set_item(
             "recovery_budget",
             if recovery.is_none() {
@@ -1076,7 +1204,7 @@ impl PyRunScopedState {
                     .unwrap_or_else(|| py.None().into_bound(py)),),
             )?;
         if !recovery.is_none() {
-            slf.borrow_mut().values[RECOVERY_BUDGET] = recovery.unbind();
+            put_budget(slf, &recovery)?;
         }
         if let Some(found) = payload
             .get_item("subagent_tree_budget")?

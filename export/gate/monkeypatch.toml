@@ -2,15 +2,18 @@
 # Every patch the pinned tests make, by class: port (a) - the turn reaches the target
 # through Python, no exception needed; host - the test holds the object but the binding
 # does not see the patch (an instance's context_manager, the compaction seams, the clock
-# on resume), every node needs the binding to watch it or a native exception; native (b) -
+# on resume), every node needs the binding to watch it or a native exception; refused -
+# an engine's manager refuses the replaced method with UnbuiltError, the node stops loudly;
+# native (b) -
 # the native turn calls the target directly, every node needs a native exception;
 # other (c) - nothing of the turn.
 
 total_nodes = 4915
 native_nodes = 23
-host_nodes = 13
+host_nodes = 7
+refused_nodes = 6
 exception_ceiling = 49
-sites = { port = 9, host = 21, native = 22, other = 4 }
+sites = { port = 9, host = 12, refused = 9, native = 22, other = 4 }
 
 [[site]]
 class = "native"
@@ -262,39 +265,6 @@ nodes = [
 
 [[site]]
 class = "host"
-at = "tests/unit/runtime/test_exact_token_count.py:452"
-how = "monkeypatch.setattr"
-target = "engine.context_manager.force_compaction"
-why = "a method of the instance's context_manager: the crate's manager runs its own pass and never looks the name up in the instance dict; the binding does not watch the patch"
-scope = "test:test_a_count_that_proves_overflow_calibrates_before_the_refusal"
-nodes = [
-    "tests/unit/runtime/test_exact_token_count.py::test_a_count_that_proves_overflow_calibrates_before_the_refusal",
-]
-
-[[site]]
-class = "host"
-at = "tests/unit/runtime/test_llm_request_builder.py:587"
-how = "assignment"
-target = "engine.context_manager.run_compaction"
-why = "a method of the instance's context_manager: the crate's manager runs its own pass and never looks the name up in the instance dict; the binding does not watch the patch"
-scope = "test:test_live_model_override_reaches_the_compaction_summariser"
-nodes = [
-    "tests/unit/runtime/test_llm_request_builder.py::test_live_model_override_reaches_the_compaction_summariser",
-]
-
-[[site]]
-class = "host"
-at = "tests/unit/runtime/test_llm_request_builder.py:590"
-how = "assignment"
-target = "engine.context_manager.has_proactive_work"
-why = "a method of the instance's context_manager: the crate's manager runs its own pass and never looks the name up in the instance dict; the binding does not watch the patch"
-scope = "test:test_live_model_override_reaches_the_compaction_summariser"
-nodes = [
-    "tests/unit/runtime/test_llm_request_builder.py::test_live_model_override_reaches_the_compaction_summariser",
-]
-
-[[site]]
-class = "host"
 at = "tests/unit/runtime/test_query_hardening.py:807"
 how = "monkeypatch.setattr"
 target = "engine.needs_emergency_compaction"
@@ -313,17 +283,6 @@ why = "the seam needs_emergency_compaction: the native turn decides compaction i
 scope = "test:test_a_proactive_pass_with_nothing_eligible_is_never_opened"
 nodes = [
     "tests/unit/runtime/test_query_hardening.py::test_a_proactive_pass_with_nothing_eligible_is_never_opened",
-]
-
-[[site]]
-class = "host"
-at = "tests/unit/runtime/test_query_hardening.py:3973"
-how = "monkeypatch.setattr"
-target = "engine.context_manager.has_proactive_work"
-why = "a method of the instance's context_manager: the crate's manager runs its own pass and never looks the name up in the instance dict; the binding does not watch the patch"
-scope = "test:test_an_idle_probe_is_not_repeated_until_the_history_changes"
-nodes = [
-    "tests/unit/runtime/test_query_hardening.py::test_an_idle_probe_is_not_repeated_until_the_history_changes",
 ]
 
 [[site]]
@@ -361,50 +320,6 @@ nodes = [
 
 [[site]]
 class = "host"
-at = "tests/unit/runtime/test_query_hardening.py:4226"
-how = "assignment"
-target = "engine.context_manager.has_proactive_work"
-why = "a method of the instance's context_manager: the crate's manager runs its own pass and never looks the name up in the instance dict; the binding does not watch the patch"
-scope = "test:test_the_no_gain_backoff_skips_iterations_in_a_real_run"
-nodes = [
-    "tests/unit/runtime/test_query_hardening.py::test_the_no_gain_backoff_skips_iterations_in_a_real_run",
-]
-
-[[site]]
-class = "host"
-at = "tests/unit/runtime/test_query_hardening.py:4233"
-how = "assignment"
-target = "engine.context_manager.run_compaction"
-why = "a method of the instance's context_manager: the crate's manager runs its own pass and never looks the name up in the instance dict; the binding does not watch the patch"
-scope = "test:test_the_no_gain_backoff_skips_iterations_in_a_real_run"
-nodes = [
-    "tests/unit/runtime/test_query_hardening.py::test_the_no_gain_backoff_skips_iterations_in_a_real_run",
-]
-
-[[site]]
-class = "host"
-at = "tests/unit/runtime/test_query_tool_pairing_repair.py:1311"
-how = "assignment"
-target = "engine.context_manager.run_compaction"
-why = "a method of the instance's context_manager: the crate's manager runs its own pass and never looks the name up in the instance dict; the binding does not watch the patch"
-scope = "test:test_routine_compaction_exhaustion_leaves_a_pairing_valid_history"
-nodes = [
-    "tests/unit/runtime/test_query_tool_pairing_repair.py::test_routine_compaction_exhaustion_leaves_a_pairing_valid_history",
-]
-
-[[site]]
-class = "host"
-at = "tests/unit/runtime/test_query_tool_pairing_repair.py:1312"
-how = "assignment"
-target = "engine.context_manager.has_proactive_work"
-why = "a method of the instance's context_manager: the crate's manager runs its own pass and never looks the name up in the instance dict; the binding does not watch the patch"
-scope = "test:test_routine_compaction_exhaustion_leaves_a_pairing_valid_history"
-nodes = [
-    "tests/unit/runtime/test_query_tool_pairing_repair.py::test_routine_compaction_exhaustion_leaves_a_pairing_valid_history",
-]
-
-[[site]]
-class = "host"
 at = "tests/unit/runtime/test_query_tool_pairing_repair.py:1315"
 how = "assignment"
 target = "engine.needs_compaction"
@@ -412,17 +327,6 @@ why = "the seam needs_compaction: the native turn decides compaction itself and 
 scope = "test:test_routine_compaction_exhaustion_leaves_a_pairing_valid_history"
 nodes = [
     "tests/unit/runtime/test_query_tool_pairing_repair.py::test_routine_compaction_exhaustion_leaves_a_pairing_valid_history",
-]
-
-[[site]]
-class = "host"
-at = "tests/unit/runtime/test_request_budget.py:236"
-how = "monkeypatch.setattr"
-target = "engine.context_manager.force_compaction"
-why = "a method of the instance's context_manager: the crate's manager runs its own pass and never looks the name up in the instance dict; the binding does not watch the patch"
-scope = "test:test_local_overflow_compacts_once_without_calling_provider"
-nodes = [
-    "tests/unit/runtime/test_request_budget.py::test_local_overflow_compacts_once_without_calling_provider",
 ]
 
 [[site]]
@@ -493,6 +397,105 @@ why = "the clock in a test that resumes a snapshot: the native resume reads the 
 scope = "test:test_future_epoch_repeated_resume_keeps_one_consumed_budget"
 nodes = [
     "tests/unit/runtime/test_terminal_finalize.py::test_future_epoch_repeated_resume_keeps_one_consumed_budget",
+]
+
+[[site]]
+class = "refused"
+at = "tests/unit/runtime/test_exact_token_count.py:452"
+how = "monkeypatch.setattr"
+target = "engine.context_manager.force_compaction"
+why = "a method of the instance's context_manager: the crate's manager runs its own pass, so an engine's manager refuses the replacement with UnbuiltError (the binding's __setattr__)"
+scope = "test:test_a_count_that_proves_overflow_calibrates_before_the_refusal"
+nodes = [
+    "tests/unit/runtime/test_exact_token_count.py::test_a_count_that_proves_overflow_calibrates_before_the_refusal",
+]
+
+[[site]]
+class = "refused"
+at = "tests/unit/runtime/test_llm_request_builder.py:587"
+how = "assignment"
+target = "engine.context_manager.run_compaction"
+why = "a method of the instance's context_manager: the crate's manager runs its own pass, so an engine's manager refuses the replacement with UnbuiltError (the binding's __setattr__)"
+scope = "test:test_live_model_override_reaches_the_compaction_summariser"
+nodes = [
+    "tests/unit/runtime/test_llm_request_builder.py::test_live_model_override_reaches_the_compaction_summariser",
+]
+
+[[site]]
+class = "refused"
+at = "tests/unit/runtime/test_llm_request_builder.py:590"
+how = "assignment"
+target = "engine.context_manager.has_proactive_work"
+why = "a method of the instance's context_manager: the crate's manager runs its own pass, so an engine's manager refuses the replacement with UnbuiltError (the binding's __setattr__)"
+scope = "test:test_live_model_override_reaches_the_compaction_summariser"
+nodes = [
+    "tests/unit/runtime/test_llm_request_builder.py::test_live_model_override_reaches_the_compaction_summariser",
+]
+
+[[site]]
+class = "refused"
+at = "tests/unit/runtime/test_query_hardening.py:3973"
+how = "monkeypatch.setattr"
+target = "engine.context_manager.has_proactive_work"
+why = "a method of the instance's context_manager: the crate's manager runs its own pass, so an engine's manager refuses the replacement with UnbuiltError (the binding's __setattr__)"
+scope = "test:test_an_idle_probe_is_not_repeated_until_the_history_changes"
+nodes = [
+    "tests/unit/runtime/test_query_hardening.py::test_an_idle_probe_is_not_repeated_until_the_history_changes",
+]
+
+[[site]]
+class = "refused"
+at = "tests/unit/runtime/test_query_hardening.py:4226"
+how = "assignment"
+target = "engine.context_manager.has_proactive_work"
+why = "a method of the instance's context_manager: the crate's manager runs its own pass, so an engine's manager refuses the replacement with UnbuiltError (the binding's __setattr__)"
+scope = "test:test_the_no_gain_backoff_skips_iterations_in_a_real_run"
+nodes = [
+    "tests/unit/runtime/test_query_hardening.py::test_the_no_gain_backoff_skips_iterations_in_a_real_run",
+]
+
+[[site]]
+class = "refused"
+at = "tests/unit/runtime/test_query_hardening.py:4233"
+how = "assignment"
+target = "engine.context_manager.run_compaction"
+why = "a method of the instance's context_manager: the crate's manager runs its own pass, so an engine's manager refuses the replacement with UnbuiltError (the binding's __setattr__)"
+scope = "test:test_the_no_gain_backoff_skips_iterations_in_a_real_run"
+nodes = [
+    "tests/unit/runtime/test_query_hardening.py::test_the_no_gain_backoff_skips_iterations_in_a_real_run",
+]
+
+[[site]]
+class = "refused"
+at = "tests/unit/runtime/test_query_tool_pairing_repair.py:1311"
+how = "assignment"
+target = "engine.context_manager.run_compaction"
+why = "a method of the instance's context_manager: the crate's manager runs its own pass, so an engine's manager refuses the replacement with UnbuiltError (the binding's __setattr__)"
+scope = "test:test_routine_compaction_exhaustion_leaves_a_pairing_valid_history"
+nodes = [
+    "tests/unit/runtime/test_query_tool_pairing_repair.py::test_routine_compaction_exhaustion_leaves_a_pairing_valid_history",
+]
+
+[[site]]
+class = "refused"
+at = "tests/unit/runtime/test_query_tool_pairing_repair.py:1312"
+how = "assignment"
+target = "engine.context_manager.has_proactive_work"
+why = "a method of the instance's context_manager: the crate's manager runs its own pass, so an engine's manager refuses the replacement with UnbuiltError (the binding's __setattr__)"
+scope = "test:test_routine_compaction_exhaustion_leaves_a_pairing_valid_history"
+nodes = [
+    "tests/unit/runtime/test_query_tool_pairing_repair.py::test_routine_compaction_exhaustion_leaves_a_pairing_valid_history",
+]
+
+[[site]]
+class = "refused"
+at = "tests/unit/runtime/test_request_budget.py:236"
+how = "monkeypatch.setattr"
+target = "engine.context_manager.force_compaction"
+why = "a method of the instance's context_manager: the crate's manager runs its own pass, so an engine's manager refuses the replacement with UnbuiltError (the binding's __setattr__)"
+scope = "test:test_local_overflow_compacts_once_without_calling_provider"
+nodes = [
+    "tests/unit/runtime/test_request_budget.py::test_local_overflow_compacts_once_without_calling_provider",
 ]
 
 [[site]]
