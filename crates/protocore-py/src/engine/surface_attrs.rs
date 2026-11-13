@@ -1,0 +1,192 @@
+// This Source Code Form is subject to the terms of the Mozilla Public
+// License, v. 2.0. If a copy of the MPL was not distributed with this
+// file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
+//! Members of the pin's `QueryEngine` read straight off the crate engine's
+//! state and the host's config as it stands now:
+//!
+//! * `effective_thinking_enabled` (`query_engine.py:4331`),
+//!   `effective_subagent_tool_allowlist` (`:2555`), `latest_user_message`
+//!   (`:4320`), `prompt_provider` (`:2371`),
+//!   `proactive_compaction_suspended` (`:2810`);
+//! * `remember_tool_name` / `forget_tool_name` (`:2814-2821`) over the
+//!   crate's `_pending_tool_call_names` slot;
+//! * `_last_fitted_request_max_tokens` (`:1320`), the engine state's field,
+//!   as a slot.
+
+use pyo3::IntoPyObjectExt;
+use pyo3::prelude::*;
+use pyo3::types::PyFrozenSet;
+
+use protocore::runtime::query_engine::QueryEngine;
+
+use super::core::QueryEngineCore;
+use super::slot_attrs::{self, SlotAttr};
+use super::state_list::{self, EngineStateList, ListField};
+use crate::bind::leaves::facade_attr;
+
+const AREA: &str = "engine-surface";
+/// The key of `objects` the `open_intents` sequence is kept under.
+const OPEN_INTENTS: &str = "open_intents";
+
+#[pymethods]
+impl QueryEngineCore {
+    /// `effective_thinking_enabled`: the reasoning recovery's override,
+    /// else the live control's, else `self.config.thinking_enabled` as the
+    /// host's config holds it now.
+    #[getter]
+    fn effective_thinking_enabled(slf: &Bound<'_, Self>) -> PyResult<Py<PyAny>> {
+        let py = slf.py();
+        let engine = slf.get().engine("effective_thinking_enabled")?;
+        if let Some(thinking) =
+            protocore::runtime::query::recovery::reasoning_recovery(engine).thinking_enabled
+        {
+            return thinking.into_py_any(py);
+        }
+        match engine.with_state_host(|s| s.live_thinking_enabled) {
+            Some(thinking) => thinking.into_py_any(py),
+            None => Ok(slf
+                .as_any()
+                .getattr("config")?
+                .getattr("thinking_enabled")?
+                .unbind()),
+        }
+    }
+
+    /// `effective_subagent_tool_allowlist`: `None` for an agent that
+    /// declared nothing, else the declaration with the tool-surface floor,
+    /// narrowed by the never-delegated roles.
+    #[getter]
+    fn effective_subagent_tool_allowlist(slf: &Bound<'_, Self>) -> PyResult<Py<PyAny>> {
+        let py = slf.py();
+        let this = slf.get();
+        let engine = this.engine("effective_subagent_tool_allowlist")?;
+        // The config as it stands now: a host that changed a field in place
+        // (`object.__setattr__(engine.config, ...)`) is read.
+        engine.set_config(this.native_config(&slf.as_any().getattr("config")?)?);
+        match engine.effective_subagent_tool_allowlist() {
+            None => Ok(py.None()),
+            Some(names) => Ok(PyFrozenSet::new(py, names)?.into_any().unbind()),
+        }
+    }
+
+    /// `latest_user_message`: the tail-most user message of the history,
+    /// the very object the history holds.
+    #[getter]
+    fn latest_user_message(slf: &Bound<'_, Self>) -> PyResult<Py<PyAny>> {
+        let py = slf.py();
+        slf.get().engine("latest_user_message")?;
+        let user = facade_attr(py, "protocore.contracts.types", "MessageRole")?.getattr("user")?;
+        let history = slf.as_any().getattr("history")?;
+        for at in (0..history.len()?).rev() {
+            let message = history.get_item(at)?;
+            if message.getattr("role")?.is(&user) {
+                return Ok(message.unbind());
+            }
+        }
+        Ok(py.None())
+    }
+
+    /// `prompt_provider`: the config's provider, or the bundled one when the
+    /// config names none.
+    #[getter]
+    fn prompt_provider(slf: &Bound<'_, Self>) -> PyResult<Py<PyAny>> {
+        let py = slf.py();
+        slf.get().engine("prompt_provider")?;
+        let configured = slf.as_any().getattr("config")?.getattr("prompt_provider")?;
+        if !configured.is_none() {
+            return Ok(configured.unbind());
+        }
+        Ok(
+            facade_attr(py, "protocore.prompts", "bundled_prompt_provider")?
+                .call0()?
+                .unbind(),
+        )
+    }
+
+    /// `proactive_compaction_suspended`: proactive compaction's LLM tiers
+    /// are standing down after exhaustion.
+    #[getter]
+    fn proactive_compaction_suspended(&self) -> PyResult<bool> {
+        Ok(self
+            .engine("proactive_compaction_suspended")?
+            .with_state_host(|s| s.proactive_suspension_gates_left > 0))
+    }
+
+    /// `remember_tool_name(tool_call_id, tool_name)`.
+    fn remember_tool_name(&self, tool_call_id: &str, tool_name: &str) -> PyResult<()> {
+        protocore::runtime::query::stream::remember_tool_name(
+            self.engine("remember_tool_name")?,
+            tool_call_id,
+            tool_name,
+        );
+        Ok(())
+    }
+
+    /// `open_intents` (`:1614`): the durable tool intent records, a live
+    /// sequence over the engine state's list (`state_list`), one object per
+    /// engine.
+    #[getter]
+    fn open_intents(&self, py: Python<'_>) -> PyResult<Py<PyAny>> {
+        let engine = self.engine("open_intents")?;
+        let objects = self.objects.bind(py);
+        if let Some(held) = objects.get_item(OPEN_INTENTS)? {
+            return Ok(held.unbind());
+        }
+        let made = Py::new(
+            py,
+            EngineStateList::new(engine.clone(), ListField::OpenIntents),
+        )?
+        .into_any();
+        objects.set_item(OPEN_INTENTS, &made)?;
+        Ok(made)
+    }
+
+    /// `engine.open_intents = records`: the records become the engine's.
+    #[setter]
+    fn set_open_intents(&self, value: Bound<'_, PyAny>) -> PyResult<()> {
+        state_list::assign(self.engine("open_intents")?, ListField::OpenIntents, &value)
+    }
+
+    /// `forget_tool_name(tool_call_id)`.
+    fn forget_tool_name(&self, tool_call_id: &str) -> PyResult<()> {
+        protocore::runtime::query::stream::forget_tool_name(
+            self.engine("forget_tool_name")?,
+            tool_call_id,
+        );
+        Ok(())
+    }
+}
+
+/// `engine._last_fitted_request_max_tokens`: the wire cap of the request
+/// last fitted, `None` before one.
+fn get_fitted(engine: &QueryEngine, py: Python<'_>) -> PyResult<Py<PyAny>> {
+    engine
+        .with_state_host(|s| s.last_fitted_request_max_tokens)
+        .into_py_any(py)
+}
+
+fn set_fitted(engine: &QueryEngine, value: &Bound<'_, PyAny>) -> PyResult<()> {
+    let value: Option<i64> = if value.is_none() {
+        None
+    } else {
+        Some(value.extract()?)
+    };
+    engine.with_state_host(|s| s.last_fitted_request_max_tokens = value);
+    Ok(())
+}
+
+pub(crate) fn register(py: Python<'_>) -> PyResult<()> {
+    // A record `open_intents` holds is the engine's record (`state_list`).
+    crate::bind::dispatch::install_record_hooks(state_list::INTENT_HOOKS);
+    slot_attrs::register(
+        py,
+        SlotAttr {
+            name: "_last_fitted_request_max_tokens",
+            area: AREA,
+            get: get_fitted,
+            set: set_fitted,
+            del: None,
+        },
+    )
+}
