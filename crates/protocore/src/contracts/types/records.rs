@@ -83,9 +83,19 @@ pub struct ToolResult {
     #[serde(default)]
     pub metadata: Map<String, Value>,
     /// Typed evidence a successful tool observed. The reference accepts only
-    /// `EvidenceRecord` instances here, so JSON input must leave it empty.
-    #[serde(default, deserialize_with = "no_evidence_from_json")]
+    /// `EvidenceRecord` instances here, so JSON input cannot carry any.
+    #[serde(default, skip_deserializing)]
     pub evidence_records: Vec<EvidenceRecord>,
+    /// How many `evidence_records` a JSON input carried: none can be read,
+    /// and the model's own check refuses them after it has refused an error
+    /// result that carries any (the reference's order).
+    #[serde(
+        rename = "evidence_records",
+        default,
+        skip_serializing,
+        deserialize_with = "count_json_evidence"
+    )]
+    pub evidence_given: usize,
     #[serde(default)]
     pub model_projection: Option<String>,
     #[serde(default)]
@@ -98,18 +108,10 @@ pub struct ToolResult {
     pub path: Option<String>,
 }
 
-fn no_evidence_from_json<'de, D: serde::Deserializer<'de>>(
+fn count_json_evidence<'de, D: serde::Deserializer<'de>>(
     deserializer: D,
-) -> Result<Vec<EvidenceRecord>, D::Error> {
-    use serde::de::Error as _;
-    let items = Vec::<Value>::deserialize(deserializer)?;
-    if items.is_empty() {
-        Ok(Vec::new())
-    } else {
-        Err(D::Error::custom(
-            "ToolResult evidence_records must contain EvidenceRecord values",
-        ))
-    }
+) -> Result<usize, D::Error> {
+    Ok(Vec::<Value>::deserialize(deserializer)?.len())
 }
 
 impl ToolResult {
@@ -120,6 +122,7 @@ impl ToolResult {
             is_error: false,
             metadata: Map::new(),
             evidence_records: Vec::new(),
+            evidence_given: 0,
             model_projection: None,
             ui_payload: None,
             canonical_ref: None,
@@ -146,8 +149,11 @@ impl ContractModel for ToolResult {
         if let Some(payload) = &self.ui_payload {
             reject_runaway_nesting(payload, "ToolResult.ui_payload")?;
         }
-        if self.is_error && !self.evidence_records.is_empty() {
+        if self.is_error && (!self.evidence_records.is_empty() || self.evidence_given > 0) {
             return Err("an error ToolResult must not contain evidence records".into());
+        }
+        if self.evidence_given > 0 {
+            return Err("ToolResult evidence_records must contain EvidenceRecord values".into());
         }
         self.evidence_records
             .iter()
@@ -616,5 +622,38 @@ impl ContractModel for SubagentTask {
             ));
         }
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod evidence_order_tests {
+    use super::*;
+
+    fn read(json: serde_json::Value) -> Result<(), String> {
+        let result: ToolResult = serde_json::from_value(json).map_err(|e| e.to_string())?;
+        result.validate()
+    }
+
+    #[test]
+    fn an_error_result_with_evidence_is_refused_as_an_error_result_first() {
+        let err = read(serde_json::json!({
+            "tool_call_id": "c", "content": "failed", "is_error": true,
+            "evidence_records": [{"anything": 1}],
+        }))
+        .unwrap_err();
+        assert_eq!(err, "an error ToolResult must not contain evidence records");
+    }
+
+    #[test]
+    fn evidence_json_cannot_carry_is_refused_on_a_successful_result() {
+        let err = read(serde_json::json!({
+            "tool_call_id": "c", "content": "ok", "evidence_records": [{"anything": 1}],
+        }))
+        .unwrap_err();
+        assert_eq!(
+            err,
+            "ToolResult evidence_records must contain EvidenceRecord values"
+        );
+        assert!(read(serde_json::json!({"tool_call_id": "c", "content": "ok"})).is_ok());
     }
 }
