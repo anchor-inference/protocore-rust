@@ -4,7 +4,7 @@ area = "prompts"
 
 # The golden renders are the pin's own: recorded again from the pin's whole
 # test suite and the synthetic cases, they must come out the same
-# (GATE_REUSE_REFERENCE=1 reuses a pass on the same file, generator, lock and pin).
+# (a pass on the same file, generator, scripts, arguments, lock and pin is reused; GATE_FRESH=1 asks again).
 [[check]]
 name = "golden_prompts"
 run = ["python3", "export/gate/golden_cases/prompts.py", "--check"]
