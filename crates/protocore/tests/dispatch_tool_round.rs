@@ -80,12 +80,21 @@ fn engine_with(
     rc: LoopConstants,
     concurrent: bool,
 ) -> (QueryEngine, Calls) {
+    engine_with_hooks(llm, rc, concurrent, InMemoryHookManager::new())
+}
+
+fn engine_with_hooks(
+    llm: &InMemoryLLMProvider,
+    rc: LoopConstants,
+    concurrent: bool,
+    hooks: InMemoryHookManager,
+) -> (QueryEngine, Calls) {
     let registry = Arc::new(ToolRegistry::new(LexiconChoice::Off, None));
     let ports = Ports::new(
         Arc::new(llm.clone()),
         registry.clone(),
         Arc::new(InMemoryEventStream::new()),
-        Arc::new(InMemoryHookManager::new()),
+        Arc::new(hooks),
         Arc::new(harness::NoSkills),
         Arc::new(InMemoryBlobStore::new()),
     );
@@ -318,4 +327,76 @@ async fn an_orphaned_call_is_paired_after_its_message_on_a_teardown() {
     // Idempotent: a second teardown pairs nothing more.
     protocore::runtime::query::helpers::synthesize_missing_tool_results(&engine).unwrap();
     assert_eq!(engine.history().len(), 5);
+}
+
+/// A pre-tool hook that asks for approval: a plain dispatch parks the call,
+/// a preapproved one runs it and lands its result.
+#[tokio::test]
+async fn a_preapproved_dispatch_runs_a_call_the_gate_would_hold() {
+    use protocore::contracts::hooks::{HookAction, HookResult};
+    use protocore::contracts::types::{HookEvent, ToolCall};
+    use protocore::runtime::query::dispatch::{
+        DispatchToolOptions, RoundSink, dispatch_tool_preapproved, dispatch_tool_with,
+    };
+    use protocore::runtime::turn_policies::VecSink;
+
+    let approval = || {
+        let Value::Object(modifications) =
+            json!({"requires_approval": true, "approval_token": "tok-1"})
+        else {
+            unreachable!()
+        };
+        HookResult {
+            action: HookAction::Allow,
+            reason: "awaiting user".into(),
+            modifications,
+            raw_results: Vec::new(),
+        }
+    };
+    let rc = || LoopConstants {
+        approval_gate_web_enabled: true,
+        ..plain_rc()
+    };
+
+    let llm = InMemoryLLMProvider::new();
+    let hooks = InMemoryHookManager::new();
+    hooks.queue_action(HookEvent::PreToolUse, approval());
+    let (held, held_calls) = engine_with_hooks(&llm, rc(), false, hooks);
+    let (drive, _pull) = NativeDrive::open();
+    let cx = held.call_cx(drive, DriveId::next());
+    let call = ToolCall::new("Lookup", args("x"));
+    dispatch_tool_with(
+        &held,
+        &cx,
+        &call,
+        &mut RoundSink::forwarding(&mut VecSink::default()),
+        DispatchToolOptions::default(),
+    )
+    .await
+    .unwrap();
+    assert!(
+        held_calls.with(|c| c.is_empty()),
+        "the gate holds the plain dispatch"
+    );
+    assert!(results(&held).is_empty());
+
+    let llm = InMemoryLLMProvider::new();
+    let hooks = InMemoryHookManager::new();
+    hooks.queue_action(HookEvent::PreToolUse, approval());
+    let (engine, calls) = engine_with_hooks(&llm, rc(), false, hooks);
+    let (drive, _pull) = NativeDrive::open();
+    let cx = engine.call_cx(drive, DriveId::next());
+    dispatch_tool_preapproved(
+        &engine,
+        &cx,
+        &call,
+        &mut RoundSink::forwarding(&mut VecSink::default()),
+    )
+    .await
+    .unwrap();
+    assert_eq!(calls.with(|c| c.clone()), vec![args("x")]);
+    let got = results(&engine);
+    assert_eq!(got.len(), 1);
+    assert_eq!(got[0].0, call.id);
+    assert!(!got[0].2);
 }

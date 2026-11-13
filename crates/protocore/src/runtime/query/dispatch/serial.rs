@@ -963,6 +963,28 @@ pub async fn dispatch_tool(
     dispatch_tool_with(engine, cx, tool_call, sink, DispatchToolOptions::default()).await
 }
 
+/// `_dispatch_tool(engine, tool_call, preapproved=True)`: a call whose
+/// approval is already given (a resumed approval, a web-mode downgrade);
+/// the gate treats approval as satisfied for this call id.
+pub async fn dispatch_tool_preapproved(
+    engine: &QueryEngine,
+    cx: &CallCx,
+    tool_call: &ToolCall,
+    sink: &mut RoundSink<'_>,
+) -> Result<(), TurnError> {
+    dispatch_tool_with(
+        engine,
+        cx,
+        tool_call,
+        sink,
+        DispatchToolOptions {
+            preapproved: true,
+            ..DispatchToolOptions::default()
+        },
+    )
+    .await
+}
+
 /// The keyword arguments of `_dispatch_tool(engine, tool_call, *,
 /// preapproved=False, synthetic_recovery=False,
 /// synthetic_recovery_kind=SYNTHETIC_RECOVERY_GUARANTEED_TERMINAL,
