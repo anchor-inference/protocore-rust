@@ -46,7 +46,6 @@ names = [
     "protocore.runtime.query._synthesize_missing_tool_results",
     "protocore.runtime.query._tool_name_for_call_id",
     "protocore.runtime.query._history_has_tool_result",
-    "protocore.runtime.query._history_tool_result_is_terminal",
     "protocore.runtime.query._tool_call_from_history",
     "protocore.runtime.query._apply_updated_input",
     "protocore.runtime.query._parsed_arguments",
