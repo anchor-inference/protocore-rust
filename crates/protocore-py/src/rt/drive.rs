@@ -483,6 +483,11 @@ impl DriveShared {
 
     fn push(&self, req: Request) {
         self.turn_clock.lap_work(|| req.label());
+        // The records this thread wrote under a lock since its poll began
+        // go ahead of the request: the consumer runs the loop's jobs before
+        // it takes a request, and the poll may go on (the wait for an
+        // answer spins) long after the consumer took this one.
+        crate::log_bridge::flush_pending();
         self.requests.push(req);
         if self.orphaned.load(Ordering::Acquire) {
             self.drain();

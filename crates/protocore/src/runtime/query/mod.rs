@@ -280,25 +280,53 @@ async fn drive_run_scoped(engine: &QueryEngine, cx: &mut CallCx) -> Result<(), T
     body
 }
 
-/// `retire_own_background_work` (`query_engine.py:2153-2191`) under
-/// `asyncio.shield`.
+/// `await asyncio.shield(asyncio.ensure_future(self.retire_own_background_work()))`
+/// (`query_engine.py:2149-2151`): the retirement is a task of its own that
+/// a cancellation of the drive leaves running - the drive keeps it - while
+/// this await ends cancelled.
 pub(crate) async fn retire_own_background_work(
     engine: &QueryEngine,
     cx: &CallCx,
 ) -> Result<(), TurnError> {
+    let work = retire_now(engine.clone(), cx.fork());
+    match crate::exec::cancel::shield(cx.cancel(), &cx.keeper(), work).await {
+        Ok(retired) => retired,
+        Err(crate::exec::cancel::Cancelled) => Err(TurnError::Cancelled),
+    }
+}
+
+/// `retire_own_background_work` (`query_engine.py:2153-2191`): a terminal
+/// run with a work scope of its own stops what the pool holds under it.
+async fn retire_now(engine: QueryEngine, cx: CallCx) -> Result<(), TurnError> {
     let config = engine.config();
     let scope = config.work_session_id.as_str();
     let pool = cx.ports().background_pool.clone();
-    if scope.is_empty() || scope == config.session_id || pool.is_none() {
+    let Some(pool) = pool else {
+        return Ok(());
+    };
+    if scope.is_empty() || scope == config.session_id {
         return Ok(());
     }
     if !engine.is_terminal() {
         return Ok(());
     }
-    Err(TurnError::unbuilt(
-        "integration",
-        "shield(retire_own_background_work()) with a work scope of the run's own",
-    ))
+    let grace = engine.rc().child_run_retire_grace_seconds;
+    // A pool without `stop_session` is not asked (`:2179-2181`).
+    let Err(error) = pool.stop_session_if_any(&cx, scope, grace).await else {
+        return Ok(());
+    };
+    // `except Exception` (`:2184`): a failure to clean up is not a failure
+    // of the run that just finished.
+    let error = error.swallow_unless_unbuilt()?;
+    tracing::warn!(
+        target: "protocore.runtime.query_engine",
+        exc_info = &error as &(dyn std::error::Error + 'static),
+        "DIAG engine.retire_background_failed run={} tenant={} scope={}",
+        config.run_id,
+        config.tenant_id,
+        scope
+    );
+    Ok(())
 }
 
 /// `fire_lifecycle(engine, point, payload)` (`runtime/correctness_bind.py:69`):

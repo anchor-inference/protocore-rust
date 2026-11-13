@@ -229,6 +229,33 @@ fn a_shielded_operation_keeps_running_after_the_cancellation() {
 }
 
 #[test]
+fn a_request_pending_when_a_shield_begins_is_the_shields_and_the_work_still_runs() {
+    // `await shield(ensure_future(work))` always suspends: the task has not
+    // run yet, so a cancellation pending at that await is thrown into it,
+    // and the task runs on.
+    let ran = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let flag = ran.clone();
+    let work = async move {
+        flag.store(true, Ordering::SeqCst);
+    };
+    let sig = CancelSignal::new();
+    sig.request();
+    let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+    let kept = Kept(tx);
+    let mut waiting = Box::pin(shield(&sig, &kept, work));
+    assert!(matches!(
+        poll_once(&mut waiting),
+        Poll::Ready(Err(Cancelled))
+    ));
+    assert_eq!(sig.pending(), 0);
+    assert!(!ran.load(Ordering::SeqCst), "started where it is kept");
+    drop(waiting);
+    let mut detached = rx.try_recv().expect("the work was handed over");
+    assert!(poll_once(&mut detached).is_ready());
+    assert!(ran.load(Ordering::SeqCst));
+}
+
+#[test]
 fn a_shielded_operation_is_a_task_of_its_own_from_the_start() {
     use protocore::exec::join::current_branch;
     let timer = ManualTimer::new();
