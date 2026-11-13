@@ -140,16 +140,50 @@ in the three modules.
   the chunked-write paths live in the engine slot `RoundState`
   (`snapshot_fields()` names the two snapshot keys).
 
+- **Delegation** (`query/dispatch/delegation.rs`). The delegation contract
+  of the registered tool (`_delegation_tool`, `_delegation_child_run_count`,
+  `_delegation_is_background`), the tree's cumulative ledger
+  (`_resolve_run_work_ledger`: the run state's `SharedRunWorkLedger`), the
+  refusal before anything is spent and its text (exhausted / short), the
+  charge once every seam has let the call past, keyed on the call id, and
+  this run's tree permit (`RunScopedData::subagent_tree_permit_native`,
+  derived from the host's `SubagentTreePermit` at pull): its slot is given
+  back across the join on a foreground child and taken again after,
+  cancellably. A host permit the crate cannot drive is `Unbuilt`, never read
+  as no permit.
+- **Fan-out** (`query/dispatch/fanout.rs`). Two or more adjacent
+  concurrent-safe calls, and two or more adjacent delegation calls when
+  `max_concurrent_subagents >= 2`, run together (`exec::join::gather`, one
+  forked call context per branch): the batch's intents made durable in one
+  snapshot, `_drain_dispatch_tool_deferred` per call, the transcript-order
+  state put back and replayed in the order the model asked
+  (`_replay_dispatch_state`), a held call parked (`park_deferred_hold`), the
+  wind-down's synthetic answer kept as it is, nothing placed after a call
+  that ended the turn. A delegation child takes the group's width first,
+  then one tree slot on a permit of its own, handed to the host's tool as a
+  `SubagentTreePermit` over the same shared permit
+  (`compat/convert.rs`); a child that raised an `Exception` answers with its
+  own error result. Every snapshot inside a batch writes the crate's handle
+  to the host's run state first (the snapshot reads the host's object).
+- **Pairing repairs as Python names** (`bind/dispatch/pairing.rs`):
+  `_repair_outbound_tool_pairing` (the caller's own objects where the repair
+  kept a message) and `_synthesize_missing_tool_results` (the crate's plan,
+  `query::dispatch::missing_tool_results`, the list rebuilt in place).
+
 Tests: `crates/protocore/tests/dispatch_tool_round.rs` drives native turns
 with a native tool (a call runs once, a misspelt name, the per-message cap,
-a fanned-out batch refused).
+a fanned-out batch placed in the order asked);
+`crates/protocore/tests/dispatch_delegation.rs` the serial charge, the
+exhausted and short refusals, the permit across the join, a background call
+keeping its slot, a foreign permit refused loudly, a fanned-out pair charged
+and two delegations of one message overlapping.
 
 ## Where it stops
 
-- `TurnError::Unbuilt` (area `dispatch`): a fanned-out batch of two or more
-  concurrent-safe calls (`_drain_dispatch_tool_deferred`, the replay in LLM
-  order) and the concurrent delegation group; any delegation call (run-work
-  budget, tree permit, child charge); a terminal call while the prose gate,
+- `TurnError::Unbuilt` (area `dispatch`): a host tree permit that is not
+  the crate's; a run-work ledger or tree budget on the run state that is not
+  the crate's; an ask-user pause or typed evidence inside a fanned-out batch;
+  a terminal call while the prose gate,
   the candidate repair or the pre-dispatch verify is on; a per-tool soft cap of a subagent run; an
   ask-user pause; a tool with an evidence producer binding; a tool raced
   against the run's cancel event; a live `tool_execute` around-chain; rule
