@@ -971,22 +971,38 @@ async fn resume_pulled(
                     Some(Value::String(name)) if !name.is_empty() => name.clone(),
                     _ => return Err(refused("snapshot is missing provider_chain_model_name")),
                 };
-                if advances > walked {
-                    // The walk moves the host's chain and swaps the provider
-                    // (`self.llm = chain.current()`).
-                    return Err(ResumeError::Turn(TurnError::unbuilt(
-                        AREA,
-                        "_restore_provider_chain_position walking the chain forward",
-                    )));
+                let rung_repr = crate::contracts::config::python_str_repr(&rung);
+                let seated_on = chain.current_model_name(cx).map_err(TurnError::from)?;
+                // The walk is relative: forward by what is left between where
+                // the chain stands and where the snapshot says it should be.
+                for _ in walked..advances {
+                    if !chain
+                        .advance(cx, "snapshot_restore")
+                        .await
+                        .map_err(TurnError::from)?
+                    {
+                        return Err(refused(format!(
+                            "provider chain is exhausted before reaching the snapshot rung \
+                             {rung_repr}"
+                        )));
+                    }
                 }
-                let seated = chain.current_model_name(cx).map_err(TurnError::from)?;
-                if seated != rung {
+                if chain.current_model_name(cx).map_err(TurnError::from)? != rung {
                     return Err(refused(format!(
-                        "provider chain does not contain the snapshot rung {} at position \
-                         {advances}",
-                        crate::contracts::config::python_str_repr(&rung)
+                        "provider chain does not contain the snapshot rung {rung_repr} at \
+                         position {advances}"
                     )));
                 }
+                // `self.llm = chain.current()`: the whole provider moves.
+                let llm = chain.current(cx).map_err(TurnError::from)?;
+                engine.replace_llm(llm, None);
+                engine.with_state_host(|s| {
+                    s.provider_chain_advances = advances;
+                    if seated_on != rung {
+                        // Announced by the next drive (`_restored_model_change`).
+                        s.restored_model_change = Some((seated_on, rung));
+                    }
+                });
             }
         }
     }

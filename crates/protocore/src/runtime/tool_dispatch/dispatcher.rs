@@ -45,13 +45,15 @@ use crate::ports::PortError;
 use crate::ports::drive::CallCx;
 use crate::ports::hooks::{HookManager, LifecycleRegistry};
 use crate::ports::policy::ResilienceClassifier;
-use crate::ports::stores::BlobStore;
+use crate::ports::stores::{BlobStore, RunToolErrorCounter};
 use crate::ports::tools::{Tool, ToolRegistry};
 use crate::prompts::str_repr;
 use crate::runtime::events::envelope::TurnEvent;
 use crate::runtime::events::types::EventType;
 use crate::runtime::query_engine::TurnError;
-use crate::runtime::tool_permission::{CheckArgs, PermissionStage, ToolPermissionGate};
+use crate::runtime::tool_permission::{
+    CheckArgs, PermissionStage, ToolPermissionDecision, ToolPermissionGate,
+};
 use crate::runtime::tool_preconditions::{check_preconditions, record_satisfaction};
 use crate::runtime::tool_retrieval::tool_line;
 
@@ -74,11 +76,30 @@ pub const TOOL_ALLOWLIST_METADATA_KEY: &str = "protocore.tool_allowlist";
 /// `ADVERTISED_TOOLS_METADATA_KEY`.
 pub const ADVERTISED_TOOLS_METADATA_KEY: &str = "protocore.advertised_tools";
 
-const DEFAULT_CONSECUTIVE_ERROR_CAP: i64 = 4;
-const TRANSPORT_DOWN_CANONICAL_SUFFIX: &str = ":TRANSPORT_DOWN";
-const DEFAULT_TRANSPORT_DOWN_THRESHOLD: i64 = 3;
-const DEFAULT_STRING_TYPE_TERMINAL_CAP: i64 = 3;
-const UNKNOWN_TOOL_SUGGESTIONS: usize = 3;
+/// `STRUCTURED_ERROR_FINALIZATION_RECOMMENDED_KEY`.
+pub const STRUCTURED_ERROR_FINALIZATION_RECOMMENDED_KEY: &str = "finalization_recommended";
+/// `STRUCTURED_ERROR_REASON_KEY`.
+pub const STRUCTURED_ERROR_REASON_KEY: &str = "reason";
+/// `TOOL_CALL_SOFT_CAP_METADATA_KEY`.
+pub const TOOL_CALL_SOFT_CAP_METADATA_KEY: &str = "tool_call_soft_cap";
+/// `TOOL_CALL_SOFT_CAP_WARNINGS_METADATA_KEY`.
+pub const TOOL_CALL_SOFT_CAP_WARNINGS_METADATA_KEY: &str = "tool_call_soft_cap_warnings";
+
+/// `_DEFAULT_CONSECUTIVE_ERROR_CAP`.
+pub const DEFAULT_CONSECUTIVE_ERROR_CAP: i64 = 4;
+/// `_TRANSPORT_DOWN_CANONICAL_SUFFIX`.
+pub const TRANSPORT_DOWN_CANONICAL_SUFFIX: &str = ":TRANSPORT_DOWN";
+/// `_DEFAULT_TRANSPORT_DOWN_THRESHOLD`.
+pub const DEFAULT_TRANSPORT_DOWN_THRESHOLD: i64 = 3;
+/// `_STRING_TYPE_CANONICAL_MARKER`.
+pub const STRING_TYPE_CANONICAL_MARKER: &str = "string_type";
+/// `_DEFAULT_STRING_TYPE_TERMINAL_CAP`.
+pub const DEFAULT_STRING_TYPE_TERMINAL_CAP: i64 = 3;
+/// `_UNKNOWN_TOOL_SUGGESTIONS`.
+pub const UNKNOWN_TOOL_SUGGESTIONS: usize = 3;
+/// The class a host's tool raises in the port for a value that is not a
+/// `ToolResult`, its message the value's type name.
+pub const NON_TOOL_RESULT_CLASS: &str = "protocore._rs.NonToolResultShape";
 const NEAR_NAME_CUTOFF: f64 = 0.6;
 const MAX_DATA_NESTING_DEPTH_FALLBACK: i64 = crate::constants::MAX_DATA_NESTING_DEPTH as i64;
 
@@ -210,40 +231,176 @@ pub fn coerce_non_negative_int(value: Option<&Value>) -> Option<i64> {
     (coerced >= 0).then_some(coerced)
 }
 
-/// The run's streak caps and thresholds, as the dispatcher resolves them.
-fn consecutive_error_cap(rc: &LoopConstants) -> i64 {
-    let value = rc.tool_dispatch_consecutive_error_cap;
-    if value >= 2 {
-        value
-    } else {
-        DEFAULT_CONSECUTIVE_ERROR_CAP
+/// `_TOOL_CANCEL_DRAIN_FALLBACK_SECONDS`.
+pub const TOOL_CANCEL_DRAIN_FALLBACK_SECONDS: f64 = 2.0;
+
+/// What `_run_constants(ctx)` holds for the dispatcher, read the way each
+/// `_resolve_*` helper reads it: `None` is a field the constants do not
+/// carry (or one `int()` / `float()` refuses).
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct RawDispatchConstants {
+    /// `bool(getattr(rc, "agent_finalize_tool_as_terminal", False))`.
+    pub agent_finalize_tool_as_terminal: bool,
+    /// `max_data_nesting_depth` when it is an `int` and not a `bool`.
+    pub max_data_nesting_depth: Option<i64>,
+    /// `int(rc.tool_dispatch_consecutive_error_cap)`.
+    pub tool_dispatch_consecutive_error_cap: Option<i64>,
+    /// `int(rc.sandbox_down_system_message_threshold)`.
+    pub sandbox_down_system_message_threshold: Option<i64>,
+    /// `int(rc.tool_dispatch_string_type_terminal_cap)`.
+    pub tool_dispatch_string_type_terminal_cap: Option<i64>,
+    /// `bool(getattr(rc, "tool_preconditions_enabled", True))`.
+    pub tool_preconditions_enabled: bool,
+    /// `tool_cancel_drain_seconds` when it is an `int` or a `float`.
+    pub tool_cancel_drain_seconds: Option<f64>,
+}
+
+/// The run constants one dispatch reads (`_run_constants(ctx)` and the
+/// `_resolve_*` helpers over it), resolved once per call.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct DispatchConstants {
+    pub agent_finalize_tool_as_terminal: bool,
+    pub max_data_nesting_depth: i64,
+    pub consecutive_error_cap: i64,
+    pub transport_down_threshold: i64,
+    pub string_type_terminal_cap: i64,
+    pub tool_preconditions_enabled: bool,
+    pub tool_cancel_drain_seconds: f64,
+}
+
+impl DispatchConstants {
+    /// A run that carries no constants: every helper's own fallback.
+    pub fn without_run_constants() -> Self {
+        Self {
+            agent_finalize_tool_as_terminal: false,
+            max_data_nesting_depth: MAX_DATA_NESTING_DEPTH_FALLBACK,
+            consecutive_error_cap: DEFAULT_CONSECUTIVE_ERROR_CAP,
+            transport_down_threshold: DEFAULT_TRANSPORT_DOWN_THRESHOLD,
+            string_type_terminal_cap: DEFAULT_STRING_TYPE_TERMINAL_CAP,
+            tool_preconditions_enabled: true,
+            tool_cancel_drain_seconds: TOOL_CANCEL_DRAIN_FALLBACK_SECONDS,
+        }
+    }
+
+    /// The helpers over constants the run carries.
+    pub fn resolve(raw: RawDispatchConstants) -> Self {
+        let at_least = |value: Option<i64>, floor: i64, default: i64| match value {
+            Some(v) if v >= floor => v,
+            _ => default,
+        };
+        Self {
+            agent_finalize_tool_as_terminal: raw.agent_finalize_tool_as_terminal,
+            max_data_nesting_depth: match raw.max_data_nesting_depth {
+                Some(v) if v > 0 => v,
+                _ => MAX_DATA_NESTING_DEPTH_FALLBACK,
+            },
+            consecutive_error_cap: at_least(
+                raw.tool_dispatch_consecutive_error_cap,
+                2,
+                DEFAULT_CONSECUTIVE_ERROR_CAP,
+            ),
+            transport_down_threshold: at_least(
+                raw.sandbox_down_system_message_threshold,
+                1,
+                DEFAULT_TRANSPORT_DOWN_THRESHOLD,
+            ),
+            string_type_terminal_cap: at_least(
+                raw.tool_dispatch_string_type_terminal_cap,
+                2,
+                DEFAULT_STRING_TYPE_TERMINAL_CAP,
+            ),
+            tool_preconditions_enabled: raw.tool_preconditions_enabled,
+            tool_cancel_drain_seconds: match raw.tool_cancel_drain_seconds {
+                Some(v) if v > 0.0 => v,
+                _ => TOOL_CANCEL_DRAIN_FALLBACK_SECONDS,
+            },
+        }
+    }
+
+    /// The crate's own constants as the run's.
+    pub fn of(rc: &LoopConstants) -> Self {
+        Self::resolve(RawDispatchConstants {
+            agent_finalize_tool_as_terminal: rc.agent_finalize_tool_as_terminal,
+            max_data_nesting_depth: Some(rc.max_data_nesting_depth),
+            tool_dispatch_consecutive_error_cap: Some(rc.tool_dispatch_consecutive_error_cap),
+            sandbox_down_system_message_threshold: Some(rc.sandbox_down_system_message_threshold),
+            tool_dispatch_string_type_terminal_cap: Some(rc.tool_dispatch_string_type_terminal_cap),
+            tool_preconditions_enabled: rc.tool_preconditions_enabled,
+            tool_cancel_drain_seconds: Some(rc.tool_cancel_drain_seconds),
+        })
     }
 }
 
-fn transport_down_threshold(rc: &LoopConstants) -> i64 {
-    let value = rc.sandbox_down_system_message_threshold;
-    if value >= 1 {
-        value
-    } else {
-        DEFAULT_TRANSPORT_DOWN_THRESHOLD
-    }
+/// `ToolDispatchCancelled`: the run's cancel event stopped a dispatch.
+pub fn tool_dispatch_cancelled(run_id: &str) -> PortError {
+    PortError::Cancelled(crate::ports::Raised::new(
+        [
+            "protocore.runtime.tool_dispatch.ToolDispatchCancelled",
+            "asyncio.exceptions.CancelledError",
+            "builtins.BaseException",
+        ],
+        format!("tool dispatch cancelled for run {}", str_repr(run_id)),
+    ))
 }
 
-fn string_type_terminal_cap(rc: &LoopConstants) -> i64 {
-    let value = rc.tool_dispatch_string_type_terminal_cap;
-    if value >= 2 {
-        value
-    } else {
-        DEFAULT_STRING_TYPE_TERMINAL_CAP
-    }
+/// What the dispatcher reads off an exception a tool raised: attributes of
+/// the host's own object, which only the host can read.
+pub trait RaisedReader: Send + Sync {
+    /// `getattr(exc, "structured_error", None)` when it is a `dict`.
+    fn structured_error(&self, raised: &crate::ports::Raised) -> Option<Map<String, Value>>;
+    /// `pause.payload.model_dump()` of an `AskUserPauseRequested`.
+    fn ask_user_payload(
+        &self,
+        raised: &crate::ports::Raised,
+    ) -> Result<Option<Map<String, Value>>, PortError>;
 }
 
-fn max_data_nesting_depth(rc: &LoopConstants) -> i64 {
-    let raw = rc.max_data_nesting_depth;
-    if raw <= 0 {
-        MAX_DATA_NESTING_DEPTH_FALLBACK
-    } else {
-        raw
+static RAISED_READER: std::sync::OnceLock<Arc<dyn RaisedReader>> = std::sync::OnceLock::new();
+
+/// The host's reader of raised exceptions, installed once by the host.
+pub fn install_raised_reader(reader: Arc<dyn RaisedReader>) {
+    let _ = RAISED_READER.set(reader);
+}
+
+fn raised_reader() -> Option<&'static Arc<dyn RaisedReader>> {
+    RAISED_READER.get()
+}
+
+/// The dispatcher's `tool_error_counter`.
+#[derive(Clone)]
+pub enum ErrorCounter {
+    /// The turn's dispatcher: the counter of the run's state
+    /// (`tool_error_counter=engine.run_state.tool_error_counter`).
+    OfRunState,
+    /// The counter the dispatcher was built with.
+    Given(Option<Arc<dyn RunToolErrorCounter>>),
+}
+
+/// What `self._gate.check(...)` is to the dispatcher: the crate's gate, or
+/// the object a host handed in.
+pub trait DispatchGate: Send + Sync {
+    fn check<'a>(
+        &'a self,
+        cx: &'a CallCx,
+        tool: &'a Arc<dyn Tool>,
+        arguments: &'a Map<String, Value>,
+        ctx: &'a ToolContext,
+        args: CheckArgs<'a>,
+    ) -> BoxFuture<'a, Result<ToolPermissionDecision, PortError>>;
+}
+
+impl DispatchGate for ToolPermissionGate {
+    fn check<'a>(
+        &'a self,
+        cx: &'a CallCx,
+        tool: &'a Arc<dyn Tool>,
+        arguments: &'a Map<String, Value>,
+        ctx: &'a ToolContext,
+        args: CheckArgs<'a>,
+    ) -> BoxFuture<'a, Result<ToolPermissionDecision, PortError>> {
+        Box::pin(ToolPermissionGate::check(
+            self, cx, tool, arguments, ctx, args,
+        ))
     }
 }
 
@@ -279,6 +436,59 @@ struct Failure {
     replay_extra: Option<Map<String, Value>>,
 }
 
+/// `ToolDispatcher._is_transport_down(message, tool_name, classifier)`.
+pub fn is_transport_down(
+    cx: &CallCx,
+    message: &str,
+    tool_name: Option<&str>,
+    classifier: Option<&dyn ResilienceClassifier>,
+) -> Result<bool, PortError> {
+    let Some(classifier) = classifier else {
+        return Ok(false);
+    };
+    match classifier.classify_error_text(cx, message, tool_name) {
+        Ok(Some(verdict)) => Ok(TRANSPORT_DOWN_ERROR_CLASSES.contains(&verdict)),
+        Ok(None) => Ok(false),
+        Err(err) if is_unbuilt(&err) || !matches!(err, PortError::Exception(_)) => Err(err),
+        Err(_) => {
+            tracing::warn!(
+                target: LOGGER,
+                "resilience classifier raised on a dispatch error for tool={}; treating the failure as unclassified",
+                tool_name.unwrap_or("<unknown>")
+            );
+            Ok(false)
+        }
+    }
+}
+
+/// `ToolDispatcher._error_signature(kind, message, tool_name=None,
+/// roles=EMPTY_TOOL_ROLE_MAP, classifier=None)`.
+pub fn error_signature(
+    cx: &CallCx,
+    kind: DispatchErrorKind,
+    message: &str,
+    tool_name: Option<&str>,
+    roles: &ToolRoleMap,
+    classifier: Option<&dyn ResilienceClassifier>,
+) -> Result<String, PortError> {
+    if is_transport_down(cx, message, tool_name, classifier)? {
+        return Ok(format!(
+            "{}{TRANSPORT_DOWN_CANONICAL_SUFFIX}",
+            tool_name.unwrap_or("unknown")
+        ));
+    }
+    if let Some(name) = tool_name
+        && roles.has_role(Some(name), ToolRole::RunsShell)
+        && SHELL_CMD_MISSING_RE.is_match(message)
+    {
+        return Ok(format!("{name}:SHELL_CMD_MISSING"));
+    }
+    let payload = format!("{}|{}", kind.as_str(), normalize_error_text(message));
+    let digest = <sha2::Sha256 as sha2::Digest>::digest(payload.as_bytes());
+    let hex: String = digest.iter().map(|b| format!("{b:02x}")).collect();
+    Ok(hex[..16].to_owned())
+}
+
 /// The run-scoped answer to "how was this call started": what
 /// `ToolDispatcher.dispatch` takes besides the call.
 pub struct DispatchArgs<'a> {
@@ -290,6 +500,24 @@ pub struct DispatchArgs<'a> {
     /// `on_dispatch_start`, awaited once past every gate, just before the
     /// tool is invoked; a future is lazy, so one never reached never runs.
     pub on_dispatch_start: Option<BoxFuture<'a, Result<(), TurnError>>>,
+    /// The run's constants as `ctx.run_state.rc` states them, when the
+    /// caller read them there; `None` is the dispatcher's own.
+    pub constants: Option<DispatchConstants>,
+    /// Arguments the caller could not hand over as JSON: step 2 refuses
+    /// the call with them.
+    pub argument_refusal: Option<ArgumentRefusal>,
+    /// The caller's own object of `visibility_policy`, which the context
+    /// carries to the tool as it was given.
+    pub visibility_policy_object: Option<crate::ports::HostValue>,
+}
+
+/// Why a call's arguments never reached the crate.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum ArgumentRefusal {
+    /// Nested deeper than the run's ceiling.
+    TooDeep,
+    /// `json.dumps` refused them: its message.
+    NotJson(String),
 }
 
 /// `ToolDispatcher(registry=..., permission_gate=..., hook_manager=...,
@@ -297,8 +525,9 @@ pub struct DispatchArgs<'a> {
 /// blob_store=...)` over the crate's ports.
 pub struct ToolDispatcher {
     pub registry: Arc<dyn ToolRegistry>,
-    pub gate: ToolPermissionGate,
+    pub gate: Arc<dyn DispatchGate>,
     pub hooks: Option<Arc<dyn HookManager>>,
+    pub tool_error_counter: ErrorCounter,
     pub roles: Arc<ToolRoleMap>,
     pub classifier: Option<Arc<dyn ResilienceClassifier>>,
     pub blob_store: Option<Arc<dyn BlobStore>>,
@@ -320,30 +549,6 @@ impl ToolDispatcher {
         self.timer.now().saturating_sub(started).as_millis() as i64
     }
 
-    /// `_is_transport_down(message, tool_name, classifier)`.
-    fn is_transport_down(
-        &self,
-        cx: &CallCx,
-        message: &str,
-        tool_name: &str,
-    ) -> Result<bool, PortError> {
-        let Some(classifier) = &self.classifier else {
-            return Ok(false);
-        };
-        match classifier.classify_error_text(cx, message, Some(tool_name)) {
-            Ok(Some(verdict)) => Ok(TRANSPORT_DOWN_ERROR_CLASSES.contains(&verdict)),
-            Ok(None) => Ok(false),
-            Err(err) if is_unbuilt(&err) || !matches!(err, PortError::Exception(_)) => Err(err),
-            Err(_) => {
-                tracing::warn!(
-                    target: LOGGER,
-                    "resilience classifier raised on a dispatch error for tool={tool_name}; treating the failure as unclassified"
-                );
-                Ok(false)
-            }
-        }
-    }
-
     /// `_error_signature(kind, message, tool_name, roles, classifier)`.
     pub fn error_signature(
         &self,
@@ -352,24 +557,25 @@ impl ToolDispatcher {
         message: &str,
         tool_name: &str,
     ) -> Result<String, PortError> {
-        if self.is_transport_down(cx, message, tool_name)? {
-            return Ok(format!("{tool_name}{TRANSPORT_DOWN_CANONICAL_SUFFIX}"));
-        }
-        if self.roles.has_role(Some(tool_name), ToolRole::RunsShell)
-            && SHELL_CMD_MISSING_RE.is_match(message)
-        {
-            return Ok(format!("{tool_name}:SHELL_CMD_MISSING"));
-        }
-        let payload = format!("{}|{}", kind.as_str(), normalize_error_text(message));
-        let digest = <sha2::Sha256 as sha2::Digest>::digest(payload.as_bytes());
-        let hex: String = digest.iter().map(|b| format!("{b:02x}")).collect();
-        Ok(hex[..16].to_owned())
+        error_signature(
+            cx,
+            kind,
+            message,
+            Some(tool_name),
+            &self.roles,
+            self.classifier.as_deref(),
+        )
     }
 
     /// `_apply_consecutive_error_cap(ctx, tool_name, kind, message)`.
+    #[allow(
+        clippy::too_many_arguments,
+        reason = "the reference's arguments and the run's constants"
+    )]
     pub fn apply_consecutive_error_cap(
         &self,
         cx: &CallCx,
+        constants: &DispatchConstants,
         state: Option<&RunScopedState>,
         run_id: &str,
         tool_name: &str,
@@ -380,7 +586,7 @@ impl ToolDispatcher {
             return Ok((kind, message.to_owned()));
         };
         let signature = self.error_signature(cx, kind, message, tool_name)?;
-        let rc = &self.rc;
+        let rc = constants;
         let (count, td_armed, st_count) = state.with(|data| {
             let count = match &data.consecutive_error {
                 Some(prior)
@@ -404,7 +610,7 @@ impl ToolDispatcher {
                     signature: Some(signature.clone()),
                     count: new_count,
                 });
-                if new_count == transport_down_threshold(rc) {
+                if new_count == rc.transport_down_threshold {
                     data.transport_down_injection_pending = true;
                     td_armed = Some(new_count);
                 }
@@ -432,11 +638,11 @@ impl ToolDispatcher {
             tracing::warn!(
                 target: LOGGER,
                 "DIAG tool_dispatch.transport_down_threshold_reached run={run_id} signature={signature} count={new_count} threshold={}",
-                transport_down_threshold(rc)
+                rc.transport_down_threshold
             );
         }
         if let Some(new_count) = st_count {
-            let cap = string_type_terminal_cap(rc);
+            let cap = rc.string_type_terminal_cap;
             if new_count >= cap {
                 tracing::warn!(
                     target: LOGGER,
@@ -458,7 +664,7 @@ impl ToolDispatcher {
                 ));
             }
         }
-        let cap = consecutive_error_cap(rc);
+        let cap = rc.consecutive_error_cap;
         if count >= cap {
             tracing::warn!(
                 target: LOGGER,
@@ -487,20 +693,48 @@ impl ToolDispatcher {
         }
     }
 
-    /// `_record_tool_error(ctx)`: the run's error counter is a host object,
-    /// which the native dispatch cannot call yet.
-    fn record_tool_error(&self, ctx: &ToolContext) -> Result<(), TurnError> {
-        let wired = ctx
+    /// `_record_tool_error(ctx)`: best effort; a counter that raises is
+    /// logged and the dispatch goes on.
+    async fn record_tool_error(&self, cx: &CallCx, ctx: &ToolContext) -> Result<(), TurnError> {
+        let counter = match &self.tool_error_counter {
+            ErrorCounter::Given(counter) => counter.clone(),
+            ErrorCounter::OfRunState => {
+                let wired = ctx
+                    .run_state
+                    .as_ref()
+                    .is_some_and(|s| s.with(|d| d.tool_error_counter.is_some()));
+                if wired {
+                    return Err(TurnError::unbuilt(
+                        AREA,
+                        "IRunToolErrorCounter.increment_tool_errors_count from the native dispatcher",
+                    ));
+                }
+                None
+            }
+        };
+        let Some(counter) = counter else {
+            return Ok(());
+        };
+        // `_resolve_error_attribution_run_id(ctx)`.
+        let target = ctx
             .run_state
             .as_ref()
-            .is_some_and(|s| s.with(|d| d.tool_error_counter.is_some()));
-        if wired {
-            return Err(TurnError::unbuilt(
-                AREA,
-                "IRunToolErrorCounter.increment_tool_errors_count from the native dispatcher",
-            ));
+            .and_then(|s| s.with(|d| d.root_run_id.clone()))
+            .filter(|r| !r.is_empty())
+            .unwrap_or_else(|| ctx.run_id.clone());
+        match counter.increment_tool_errors_count(cx, &target, 1).await {
+            Ok(()) => Ok(()),
+            Err(PortError::Exception(raised))
+                if !raised.is_instance("protocore._rs.UnbuiltError") =>
+            {
+                tracing::warn!(
+                    target: LOGGER,
+                    "tool_error_counter increment failed run_id={target}"
+                );
+                Ok(())
+            }
+            Err(other) => Err(other.into()),
         }
-        Ok(())
     }
 
     /// `_post_tool_use(tool_call, ctx, content=, error_kind=, duration_ms=)`:
@@ -569,6 +803,7 @@ impl ToolDispatcher {
     async fn fail(
         &self,
         cx: &CallCx,
+        k: &DispatchConstants,
         tool_call: &ToolCall,
         ctx: &ToolContext,
         failure: Failure,
@@ -582,6 +817,7 @@ impl ToolDispatcher {
         } = failure;
         let (final_kind, final_msg) = self.apply_consecutive_error_cap(
             cx,
+            k,
             ctx.run_state.as_ref(),
             &ctx.run_id,
             &tool_call.name,
@@ -593,7 +829,7 @@ impl ToolDispatcher {
             .await?;
         events.extend(fired);
         // `_emit_failure`.
-        self.record_tool_error(ctx)?;
+        self.record_tool_error(cx, ctx).await?;
         events.push(event(
             EventType::ToolResult,
             &ctx.run_id,
@@ -692,16 +928,22 @@ impl ToolDispatcher {
         args: DispatchArgs<'a>,
         events: &mut Vec<TurnEvent>,
     ) -> Result<DispatchOutcome, TurnError> {
+        let k = args
+            .constants
+            .unwrap_or_else(|| DispatchConstants::of(&self.rc));
         let mut metadata = copy_metadata(&ctx);
         metadata
             .entry("tool_call_id".into())
             .or_insert_with(|| MetaValue::Json(Value::from(tool_call.id.clone())));
         // The live policy, as JSON; the binding hands it to a host's tool as
         // the policy model.
-        metadata.insert(
-            TOOL_VISIBILITY_POLICY_METADATA_KEY.into(),
-            MetaValue::Json(serde_json::to_value(args.visibility_policy).unwrap_or(Value::Null)),
-        );
+        let policy = match &args.visibility_policy_object {
+            Some(object) => MetaValue::Host(object.clone()),
+            None => {
+                MetaValue::Json(serde_json::to_value(args.visibility_policy).unwrap_or(Value::Null))
+            }
+        };
+        metadata.insert(TOOL_VISIBILITY_POLICY_METADATA_KEY.into(), policy);
         let allowlist: Option<BTreeSet<String>> = args
             .subagent_whitelist
             .map(|w| w.iter().cloned().collect::<BTreeSet<_>>())
@@ -722,10 +964,7 @@ impl ToolDispatcher {
         // ── Step 1: registry lookup.
         let Some(tool) = self.registry.get(cx, &tool_call.name)? else {
             let msg = if CONTRACT_HALLUCINATION_RE.is_match(&tool_call.name) {
-                contract_hallucination_hint(
-                    &tool_call.name,
-                    self.rc.agent_finalize_tool_as_terminal,
-                )
+                contract_hallucination_hint(&tool_call.name, k.agent_finalize_tool_as_terminal)
             } else {
                 let mut msg = format!("unknown tool: {}", str_repr(&tool_call.name));
                 let nearest = self.nearest_admitted_names(
@@ -742,6 +981,7 @@ impl ToolDispatcher {
             return self
                 .fail(
                     cx,
+                    &k,
                     tool_call,
                     &ctx,
                     Failure {
@@ -772,14 +1012,38 @@ impl ToolDispatcher {
         )?;
 
         // ── Step 2: the argument checks.
-        let depth_ceiling = max_data_nesting_depth(&self.rc);
-        if nesting_exceeds(&Value::Object(tool_call.arguments.clone()), depth_ceiling) {
+        let depth_ceiling = k.max_data_nesting_depth;
+        if args.argument_refusal == Some(ArgumentRefusal::TooDeep)
+            || nesting_exceeds(&Value::Object(tool_call.arguments.clone()), depth_ceiling)
+        {
             let msg = format!(
                 "tool arguments nest deeper than {depth_ceiling} levels — re-issue the call with a flatter payload{unseen_signature}"
             );
             return self
                 .fail(
                     cx,
+                    &k,
+                    tool_call,
+                    &ctx,
+                    Failure {
+                        kind: DispatchErrorKind::Validation,
+                        message: msg,
+                        duration_ms: 0,
+                        replay_extra: None,
+                    },
+                    events,
+                )
+                .await;
+        }
+
+        // `json.dumps(tool_call.arguments, ensure_ascii=False)`: arguments
+        // that are not JSON never reach the crate; the caller says so.
+        if let Some(ArgumentRefusal::NotJson(exc)) = &args.argument_refusal {
+            let msg = format!("tool arguments not JSON-serialisable: {exc}{unseen_signature}");
+            return self
+                .fail(
+                    cx,
+                    &k,
                     tool_call,
                     &ctx,
                     Failure {
@@ -856,6 +1120,7 @@ impl ToolDispatcher {
             return self
                 .fail(
                     cx,
+                    &k,
                     tool_call,
                     &ctx,
                     Failure {
@@ -874,7 +1139,7 @@ impl ToolDispatcher {
             .unwrap_or_else(|| tool_call.arguments.clone());
 
         // ── The tool's declared preconditions.
-        let preconditions = if self.rc.tool_preconditions_enabled {
+        let preconditions = if k.tool_preconditions_enabled {
             tool.definition(cx).ok().and_then(|d| {
                 d.preconditions
                     .filter(|p| !p.is_empty())
@@ -895,6 +1160,7 @@ impl ToolDispatcher {
                 return self
                     .fail(
                         cx,
+                        &k,
                         tool_call,
                         &ctx,
                         Failure {
@@ -916,20 +1182,16 @@ impl ToolDispatcher {
             .run_state
             .as_ref()
             .and_then(|s| s.with(|d| d.cancel_event.clone()));
-        if let Some(cancel) = &cancel_event {
-            if cancel.is_set(cx)? {
-                tracing::warn!(
-                    target: LOGGER,
-                    "DIAG tool_dispatch.cancelled_pre_dispatch tool={} run={} — cancel set before invoke; not starting the tool",
-                    tool_call.name,
-                    ctx.run_id
-                );
-                return Err(PortError::cancelled().into());
-            }
-            return Err(TurnError::unbuilt(
-                AREA,
-                "a tool invocation raced against the run's cancel event",
-            ));
+        if let Some(cancel) = &cancel_event
+            && cancel.is_set(cx)?
+        {
+            tracing::warn!(
+                target: LOGGER,
+                "DIAG tool_dispatch.cancelled_pre_dispatch tool={} run={} — cancel set before invoke; not starting the tool",
+                tool_call.name,
+                ctx.run_id
+            );
+            return Err(tool_dispatch_cancelled(&ctx.run_id).into());
         }
         if let Some(on_start) = args.on_dispatch_start {
             on_start.await?;
@@ -945,16 +1207,24 @@ impl ToolDispatcher {
             ));
         }
         let started = self.timer.now();
-        let invoke = tool.invoke(cx, ctx.clone(), final_args.clone());
-        let timed = if effective_timeout > 0.0 {
-            timeout_task(
-                self.timer.as_ref().as_ref(),
-                Duration::from_secs_f64(effective_timeout),
-                invoke,
-            )
-            .await
-        } else {
-            Timed::Elapsed
+        let timed = match &cancel_event {
+            None => {
+                self.invoke_timed(cx, tool.as_ref(), &ctx, &final_args, effective_timeout)
+                    .await
+            }
+            Some(cancel) => {
+                self.invoke_raced_with_cancel(
+                    cx,
+                    tool.as_ref(),
+                    &tool_call.name,
+                    &ctx,
+                    &final_args,
+                    effective_timeout,
+                    cancel.as_ref(),
+                    k.tool_cancel_drain_seconds,
+                )
+                .await?
+            }
         };
         let duration_ms = self.elapsed_ms(started);
         let raised_timeout =
@@ -967,6 +1237,28 @@ impl ToolDispatcher {
                 if matches!(err, PortError::Cancelled(_) | PortError::Base(_)) || is_unbuilt(&err) {
                     return Err(err.into());
                 }
+                if err.is_instance(NON_TOOL_RESULT_CLASS) {
+                    let msg = format!(
+                        "tool {} returned non-ToolResult shape: {}",
+                        str_repr(&tool_call.name),
+                        err.raised().message()
+                    );
+                    return self
+                        .fail(
+                            cx,
+                            &k,
+                            tool_call,
+                            &ctx,
+                            Failure {
+                                kind: DispatchErrorKind::Execution,
+                                message: msg,
+                                duration_ms,
+                                replay_extra: None,
+                            },
+                            events,
+                        )
+                        .await;
+                }
                 if err.is_instance("protocore.contracts.tools.ToolPolicyDenied") {
                     let message = err.raised().message();
                     let reason = if message.is_empty() {
@@ -977,6 +1269,7 @@ impl ToolDispatcher {
                     return self
                         .fail(
                             cx,
+                            &k,
                             tool_call,
                             &ctx,
                             Failure {
@@ -990,10 +1283,34 @@ impl ToolDispatcher {
                         .await;
                 }
                 if err.is_instance("protocore.tools.ask_user.AskUserPauseRequested") {
-                    return Err(TurnError::unbuilt(
-                        AREA,
-                        "AskUserPauseRequested raised by a tool in the native dispatcher",
+                    let payload = match raised_reader() {
+                        Some(reader) => reader.ask_user_payload(err.raised())?,
+                        None => None,
+                    };
+                    let Some(payload) = payload else {
+                        return Err(TurnError::unbuilt(
+                            AREA,
+                            "the payload of an AskUserPauseRequested no host reader can read",
+                        ));
+                    };
+                    events.push(event(
+                        EventType::ToolCallPending,
+                        &ctx.run_id,
+                        json!({
+                            "tool_call_id": tool_call.id,
+                            "tool_name": tool_call.name,
+                            "tool_input": Value::Object(tool_call.arguments.clone()),
+                            "requires_approval": false,
+                            "ask_user": true,
+                            "kind": "ask_user",
+                            "ask_user_payload": Value::Object(payload.clone()),
+                        }),
                     ));
+                    let mut outcome = DispatchOutcome::new(tool_call.clone(), false, "", false);
+                    outcome.ask_user_required = true;
+                    outcome.ask_user_payload = Some(payload);
+                    outcome.duration_ms = duration_ms;
+                    return Ok(outcome);
                 }
                 let mut msg = format!(
                     "tool {} execution failed: {}",
@@ -1016,16 +1333,28 @@ impl ToolDispatcher {
                     tool_call.name,
                     tool_call.id
                 );
+                // `getattr(exc, "structured_error", None)`, forwarded when a dict.
+                let structured_error_extra = raised_reader()
+                    .and_then(|reader| reader.structured_error(err.raised()))
+                    .map(|structured| {
+                        let mut extra = Map::new();
+                        extra.insert(
+                            DISPATCH_STRUCTURED_ERROR_METADATA_KEY.into(),
+                            Value::Object(structured),
+                        );
+                        extra
+                    });
                 return self
                     .fail(
                         cx,
+                        &k,
                         tool_call,
                         &ctx,
                         Failure {
                             kind: DispatchErrorKind::Execution,
                             message: msg,
                             duration_ms,
-                            replay_extra: None,
+                            replay_extra: structured_error_extra,
                         },
                         events,
                     )
@@ -1041,6 +1370,7 @@ impl ToolDispatcher {
             return self
                 .fail(
                     cx,
+                    &k,
                     tool_call,
                     &ctx,
                     Failure {
@@ -1090,11 +1420,12 @@ impl ToolDispatcher {
                 replay_message.push_str(&unseen_signature);
             }
             if count_as_error {
-                self.record_tool_error(&ctx)?;
+                self.record_tool_error(cx, &ctx).await?;
             }
             if cap_eligible {
                 let (kind, msg) = self.apply_consecutive_error_cap(
                     cx,
+                    &k,
                     ctx.run_state.as_ref(),
                     &ctx.run_id,
                     &tool_call.name,
@@ -1109,7 +1440,7 @@ impl ToolDispatcher {
         } else {
             Self::reset_consecutive_error_streak(ctx.run_state.as_ref());
             // `_record_precondition_satisfaction`.
-            if self.rc.tool_preconditions_enabled
+            if k.tool_preconditions_enabled
                 && let Some(state) = &ctx.run_state
             {
                 let path_fields = tool.definition(cx).ok().and_then(|d| d.path_fields);
@@ -1231,6 +1562,115 @@ impl ToolDispatcher {
         outcome.images = images;
         outcome.replay_message = outcome_replay_message;
         Ok(outcome)
+    }
+
+    /// `asyncio.wait_for(tool.invoke(ctx, final_args), timeout=...)`.
+    async fn invoke_timed(
+        &self,
+        cx: &CallCx,
+        tool: &dyn Tool,
+        ctx: &ToolContext,
+        final_args: &Map<String, Value>,
+        effective_timeout: f64,
+    ) -> Timed<Result<crate::contracts::types::ToolResult, PortError>> {
+        if effective_timeout <= 0.0 {
+            return Timed::Elapsed;
+        }
+        let invoke = tool.invoke(cx, ctx.clone(), final_args.clone());
+        timeout_task(
+            self.timer.as_ref().as_ref(),
+            Duration::from_secs_f64(effective_timeout),
+            invoke,
+        )
+        .await
+    }
+
+    /// `_invoke_tool_raced_with_cancel(...)`: the timed invocation against
+    /// the run's cancel event. The event first: the invocation is
+    /// interrupted, drained for at most `drain_seconds`, and the dispatch
+    /// raises `ToolDispatchCancelled`.
+    #[allow(
+        clippy::too_many_arguments,
+        reason = "the reference's keyword arguments"
+    )]
+    async fn invoke_raced_with_cancel(
+        &self,
+        cx: &CallCx,
+        tool: &dyn Tool,
+        tool_name: &str,
+        ctx: &ToolContext,
+        final_args: &Map<String, Value>,
+        effective_timeout: f64,
+        cancel: &dyn crate::ports::drive::CancelEventPort,
+        drain_seconds: f64,
+    ) -> Result<Timed<Result<crate::contracts::types::ToolResult, PortError>>, TurnError> {
+        use crate::exec::cancel::Interruptible;
+        use std::future::Future;
+        use std::task::Poll;
+
+        if cancel.is_set(cx)? {
+            tracing::warn!(
+                target: LOGGER,
+                "DIAG tool_dispatch.cancelled_before_invoke tool={tool_name} run={} — cancel already set; not starting the tool",
+                ctx.run_id
+            );
+            return Err(tool_dispatch_cancelled(&ctx.run_id).into());
+        }
+        if effective_timeout <= 0.0 {
+            return Ok(Timed::Elapsed);
+        }
+        // `tool_task = asyncio.ensure_future(...)`: the tool runs as a task
+        // of its own, so the race below sees the cancel event while it runs.
+        let invoke =
+            crate::exec::join::Branch::task(tool.invoke(cx, ctx.clone(), final_args.clone()));
+        let mut timed = std::pin::pin!(timeout_task(
+            self.timer.as_ref().as_ref(),
+            Duration::from_secs_f64(effective_timeout),
+            invoke,
+        ));
+        let mut waiter = cancel.wait(cx);
+        // `asyncio.wait({tool_task, cancel_task}, FIRST_COMPLETED)`: the
+        // tool's result wins a tie.
+        let first = std::future::poll_fn(|task_cx| {
+            if let Poll::Ready(out) = timed.as_mut().poll(task_cx) {
+                return Poll::Ready(Some(out));
+            }
+            match waiter.as_mut().poll(task_cx) {
+                Poll::Ready(_) => Poll::Ready(None),
+                Poll::Pending => Poll::Pending,
+            }
+        })
+        .await;
+        if let Some(out) = first {
+            // The watcher is torn down with the race.
+            waiter.as_mut().interrupt();
+            drop(waiter);
+            return Ok(out);
+        }
+        drop(waiter);
+        if !cancel.is_set(cx)? {
+            // A watcher that ended without the event set: the tool goes on.
+            return Ok(timed.await);
+        }
+        timed.as_mut().interrupt();
+        let drain = crate::exec::clock::sleep(
+            self.timer.as_ref().as_ref(),
+            Duration::from_secs_f64(drain_seconds),
+        );
+        let mut drain = std::pin::pin!(drain);
+        std::future::poll_fn(|task_cx| {
+            if timed.as_mut().poll(task_cx).is_ready() || drain.as_mut().poll(task_cx).is_ready() {
+                return Poll::Ready(());
+            }
+            Poll::Pending
+        })
+        .await;
+        tracing::warn!(
+            target: LOGGER,
+            "DIAG tool_dispatch.cancelled_in_flight tool={tool_name} run={} — run cancel raced the in-flight tool task; raising cancelled",
+            ctx.run_id
+        );
+        Err(tool_dispatch_cancelled(&ctx.run_id).into())
     }
 
     /// `_store_inline_images(images, ctx)`.

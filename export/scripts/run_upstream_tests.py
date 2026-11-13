@@ -601,15 +601,21 @@ def _classify(reference: dict, wheel: dict) -> tuple[dict[str, str], list[str]]:
     return result, extra
 
 
-# Turn functions of the reference that do not drive a turn by themselves.
-NOT_A_DRIVE = {"QueryEngine.resume_from_snapshot"}
+# The reference's functions that drive a turn. The public entries the gate
+# also traces (`resume`, `resume_interrupts`, `resume_approved_tool`,
+# `answer_pending`, `QueryEngine.resume_from_snapshot`) only reach a turn
+# through one of these: `resume` calls `engine.run`, `answer_pending` persists
+# the snapshot and leaves the turn to the next `run(None)`, and an entry that
+# refuses before `run` (a snapshot of another run, two drives to choose
+# between) drives nothing. A node is a turn node when one of these ran.
+DRIVES = {"QueryEngine.run", "_query", "_query_raw", "_drive_turn"}
 
 
 def _native_path(reference: dict, wheel: dict, result: dict[str, str]) -> dict:
     """Did the wheel drive natively where the reference drove a turn?
 
     ``turn_nodes``: nodes during which the reference ran a turn function
-    (``_gate_plugin._TURN_FUNCTIONS``, less ``NOT_A_DRIVE``). A turn node that
+    (one of ``DRIVES`` among ``_gate_plugin._TURN_FUNCTIONS``). A turn node that
     passes on the wheel must have moved ``drives_native`` of
     ``protocore._rs.runtime_info()``; a node during which ``drives_total``
     moved more than ``drives_native`` drove a turn that was not native. Both
@@ -618,7 +624,7 @@ def _native_path(reference: dict, wheel: dict, result: dict[str, str]) -> dict:
     """
     turns = reference.get("turns", {})
     trace = wheel.get("trace", {})
-    turn_nodes = sorted(n for n, fns in turns.items() if set(fns) - NOT_A_DRIVE)
+    turn_nodes = sorted(n for n, fns in turns.items() if set(fns) & DRIVES)
     passed = [n for n in turn_nodes if result.get(n) == "passed"]
     without = [n for n in passed if trace.get(n, {}).get("drives_native", 0) <= 0]
     not_native = sorted(n for n, moved in trace.items()

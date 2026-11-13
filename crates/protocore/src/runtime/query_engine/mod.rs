@@ -251,6 +251,17 @@ pub trait EngineHost: Send + Sync {
         )))
     }
 
+    /// `await engine.<name>(engine)` of an attribute [`has_attr`] reported:
+    /// a seam the host put on the instance that takes the engine itself
+    /// (`reload_live_control`, `persist_live_control`, `query.py:1585-1600`).
+    fn call_attr_with_engine<'a>(&'a self, cx: &CallCx, name: &str) -> PortFuture<'a, HostValue> {
+        let _ = cx;
+        crate::ports::ready(Err(PortError::exception(
+            ["builtins.AttributeError", "builtins.Exception"],
+            format!("'QueryEngine' object has no attribute '{name}'"),
+        )))
+    }
+
     /// `await self._persist_snapshot()` when the host replaced the method on
     /// the instance or the class (a test double that intercepts it); `None`
     /// runs the native one.

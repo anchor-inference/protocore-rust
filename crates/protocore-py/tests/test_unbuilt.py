@@ -151,7 +151,7 @@ def test_hits_count_refusals(stub: _Unbuilt) -> None:
 
 
 def test_facade_names_are_stand_ins() -> None:
-    from protocore.runtime.query import _dispatch_tool
+    from protocore.runtime.query import _apply_deferred_tool_history
 
-    assert isinstance(_dispatch_tool, _Unbuilt)
-    assert "protocore.runtime.query._dispatch_tool" in _rs.unbuilt_names()
+    assert isinstance(_apply_deferred_tool_history, _Unbuilt)
+    assert "protocore.runtime.query._apply_deferred_tool_history" in _rs.unbuilt_names()
