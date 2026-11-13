@@ -10,10 +10,10 @@
 
 total_nodes = 4915
 native_nodes = 13
-host_nodes = 7
+host_nodes = 3
 refused_nodes = 6
 exception_ceiling = 49
-sites = { port = 18, host = 12, refused = 9, native = 13, other = 4 }
+sites = { port = 23, host = 6, refused = 9, native = 13, other = 4 }
 
 [[site]]
 class = "native"
@@ -224,76 +224,6 @@ why = "the seam needs_compaction: the native turn decides compaction itself and 
 scope = "test:test_routine_compaction_exhaustion_leaves_a_pairing_valid_history"
 nodes = [
     "tests/unit/runtime/test_query_tool_pairing_repair.py::test_routine_compaction_exhaustion_leaves_a_pairing_valid_history",
-]
-
-[[site]]
-class = "host"
-at = "tests/unit/runtime/test_terminal_finalize.py:90"
-how = "monkeypatch.setattr"
-target = "time.monotonic"
-why = "the clock in a test that resumes a snapshot: the native resume reads the engine's own Clock (SystemClock), not the time module; the binding does not watch the patch"
-scope = "helper:_fixed_monotonic"
-nodes = [
-    "tests/unit/runtime/test_terminal_finalize.py::test_future_epoch_repeated_resume_keeps_one_consumed_budget",
-    "tests/unit/runtime/test_terminal_finalize.py::test_run_preserves_negative_resume_reanchor_but_stamps_zero",
-    "tests/unit/runtime/test_terminal_finalize.py::test_snapshot_resume_deadline_survives_lower_monotonic_uptime[150.0-True]",
-    "tests/unit/runtime/test_terminal_finalize.py::test_snapshot_resume_deadline_survives_lower_monotonic_uptime[300.0-False]",
-]
-
-[[site]]
-class = "host"
-at = "tests/unit/runtime/test_terminal_finalize.py:410"
-how = "monkeypatch.setattr"
-target = "time.time"
-why = "the clock in a test that resumes a snapshot: the native resume reads the engine's own Clock (SystemClock), not the time module; the binding does not watch the patch"
-scope = "test:test_snapshot_resume_deadline_survives_lower_monotonic_uptime"
-nodes = [
-    "tests/unit/runtime/test_terminal_finalize.py::test_snapshot_resume_deadline_survives_lower_monotonic_uptime[150.0-True]",
-    "tests/unit/runtime/test_terminal_finalize.py::test_snapshot_resume_deadline_survives_lower_monotonic_uptime[300.0-False]",
-]
-
-[[site]]
-class = "host"
-at = "tests/unit/runtime/test_terminal_finalize.py:434"
-how = "monkeypatch.setattr"
-target = "time.time"
-why = "the clock in a test that resumes a snapshot: the native resume reads the engine's own Clock (SystemClock), not the time module; the binding does not watch the patch"
-scope = "test:test_run_preserves_negative_resume_reanchor_but_stamps_zero"
-nodes = [
-    "tests/unit/runtime/test_terminal_finalize.py::test_run_preserves_negative_resume_reanchor_but_stamps_zero",
-]
-
-[[site]]
-class = "host"
-at = "tests/unit/runtime/test_terminal_finalize.py:481"
-how = "monkeypatch.setattr"
-target = "time.time"
-why = "the clock in a test that resumes a snapshot: the native resume reads the engine's own Clock (SystemClock), not the time module; the binding does not watch the patch"
-scope = "test:test_future_epoch_repeated_resume_keeps_one_consumed_budget"
-nodes = [
-    "tests/unit/runtime/test_terminal_finalize.py::test_future_epoch_repeated_resume_keeps_one_consumed_budget",
-]
-
-[[site]]
-class = "host"
-at = "tests/unit/runtime/test_terminal_finalize.py:489"
-how = "monkeypatch.setattr"
-target = "time.time"
-why = "the clock in a test that resumes a snapshot: the native resume reads the engine's own Clock (SystemClock), not the time module; the binding does not watch the patch"
-scope = "test:test_future_epoch_repeated_resume_keeps_one_consumed_budget"
-nodes = [
-    "tests/unit/runtime/test_terminal_finalize.py::test_future_epoch_repeated_resume_keeps_one_consumed_budget",
-]
-
-[[site]]
-class = "host"
-at = "tests/unit/runtime/test_terminal_finalize.py:503"
-how = "monkeypatch.setattr"
-target = "time.time"
-why = "the clock in a test that resumes a snapshot: the native resume reads the engine's own Clock (SystemClock), not the time module; the binding does not watch the patch"
-scope = "test:test_future_epoch_repeated_resume_keeps_one_consumed_budget"
-nodes = [
-    "tests/unit/runtime/test_terminal_finalize.py::test_future_epoch_repeated_resume_keeps_one_consumed_budget",
 ]
 
 [[site]]
@@ -552,7 +482,67 @@ nodes = [
     "tests/unit/runtime/test_terminal_finalize.py::test_deadline_not_reached_when_fresh",
     "tests/unit/runtime/test_terminal_finalize.py::test_deadline_reached_within_slack",
     "tests/unit/runtime/test_terminal_finalize.py::test_deadline_slack_ge_budget_finalises_promptly",
+    "tests/unit/runtime/test_terminal_finalize.py::test_future_epoch_repeated_resume_keeps_one_consumed_budget",
     "tests/unit/runtime/test_terminal_finalize.py::test_output_reserve_fires_on_deadline_backstop_turn",
+    "tests/unit/runtime/test_terminal_finalize.py::test_run_preserves_negative_resume_reanchor_but_stamps_zero",
+    "tests/unit/runtime/test_terminal_finalize.py::test_snapshot_resume_deadline_survives_lower_monotonic_uptime[150.0-True]",
+    "tests/unit/runtime/test_terminal_finalize.py::test_snapshot_resume_deadline_survives_lower_monotonic_uptime[300.0-False]",
+]
+
+[[site]]
+class = "port"
+at = "tests/unit/runtime/test_terminal_finalize.py:410"
+how = "monkeypatch.setattr"
+target = "time.time"
+why = "the clock: the binding reads it through Python (PyClock)"
+scope = "test:test_snapshot_resume_deadline_survives_lower_monotonic_uptime"
+nodes = [
+    "tests/unit/runtime/test_terminal_finalize.py::test_snapshot_resume_deadline_survives_lower_monotonic_uptime[150.0-True]",
+    "tests/unit/runtime/test_terminal_finalize.py::test_snapshot_resume_deadline_survives_lower_monotonic_uptime[300.0-False]",
+]
+
+[[site]]
+class = "port"
+at = "tests/unit/runtime/test_terminal_finalize.py:434"
+how = "monkeypatch.setattr"
+target = "time.time"
+why = "the clock: the binding reads it through Python (PyClock)"
+scope = "test:test_run_preserves_negative_resume_reanchor_but_stamps_zero"
+nodes = [
+    "tests/unit/runtime/test_terminal_finalize.py::test_run_preserves_negative_resume_reanchor_but_stamps_zero",
+]
+
+[[site]]
+class = "port"
+at = "tests/unit/runtime/test_terminal_finalize.py:481"
+how = "monkeypatch.setattr"
+target = "time.time"
+why = "the clock: the binding reads it through Python (PyClock)"
+scope = "test:test_future_epoch_repeated_resume_keeps_one_consumed_budget"
+nodes = [
+    "tests/unit/runtime/test_terminal_finalize.py::test_future_epoch_repeated_resume_keeps_one_consumed_budget",
+]
+
+[[site]]
+class = "port"
+at = "tests/unit/runtime/test_terminal_finalize.py:489"
+how = "monkeypatch.setattr"
+target = "time.time"
+why = "the clock: the binding reads it through Python (PyClock)"
+scope = "test:test_future_epoch_repeated_resume_keeps_one_consumed_budget"
+nodes = [
+    "tests/unit/runtime/test_terminal_finalize.py::test_future_epoch_repeated_resume_keeps_one_consumed_budget",
+]
+
+[[site]]
+class = "port"
+at = "tests/unit/runtime/test_terminal_finalize.py:503"
+how = "monkeypatch.setattr"
+target = "time.time"
+why = "the clock: the binding reads it through Python (PyClock)"
+scope = "test:test_future_epoch_repeated_resume_keeps_one_consumed_budget"
+nodes = [
+    "tests/unit/runtime/test_terminal_finalize.py::test_future_epoch_repeated_resume_keeps_one_consumed_budget",
 ]
 
 [[site]]
