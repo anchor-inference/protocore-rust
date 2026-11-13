@@ -76,4 +76,8 @@ names = [
     "protocore.runtime.query._pre_dispatch_terminal_verify_applies",
     "protocore.runtime.query._apply_terminal_synthesis_output_reserve",
     "protocore.runtime.query._step_reasoning_after_cut",
+    "protocore.runtime.query._record_batch_tool_intents",
+    "protocore.runtime.query._drain_dispatch_tool_deferred",
+    "protocore.runtime.query._synthesize_delegation_error_result",
+    "protocore.runtime.query._pre_tool_use_match_predicate",
 ]
