@@ -50,8 +50,11 @@ def test_the_streak_is_what_the_snapshot_carries() -> None:
     assert engine.snapshot()["circuit_breaker_streak"] == streak
     engine._circuit_breaker_streak = None
     assert engine.snapshot()["circuit_breaker_streak"] is None
-    with pytest.raises(rs.UnbuiltError):
-        engine._circuit_breaker_streak = ["Read"]
+    engine._circuit_breaker_streak = ["Read"]
+    with pytest.raises(rs.UnbuiltError, match="_circuit_breaker_streak"):
+        engine.snapshot()
+    del engine._circuit_breaker_streak
+    assert engine._circuit_breaker_streak is None
 
 
 def test_the_notified_latch_is_a_live_set_a_rearm_empties() -> None:
