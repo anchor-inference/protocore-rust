@@ -126,3 +126,27 @@ def test_a_record_the_state_holds_travels_in_the_snapshot() -> None:
     assert engine.snapshot()["session_grants"] == [{"kind": "program", "value": "git"}]
     engine.session_grants.clear()
     assert engine.snapshot()["session_grants"] == []
+
+
+def test_the_request_manifest_changed_in_place_is_refused_not_lost() -> None:
+    # The engine keeps the manifest's reference as typed state and replaces
+    # it with each request: the dict it reads as is the engine's value, so a
+    # change in place is refused loudly, and a changed copy assigned is what
+    # the engine reads and carries.
+    engine = _engine()
+    engine._last_request_manifest = {"manifest_id": "old", "attempt_id": "a-1"}
+    saved = engine._last_request_manifest
+    with pytest.raises(rs.UnbuiltError, match="_last_request_manifest"):
+        saved["manifest_id"] = "new"
+    with pytest.raises(rs.UnbuiltError, match="_last_request_manifest"):
+        saved.update(manifest_id="new")
+    assert engine._last_request_manifest["manifest_id"] == "old"
+    assert engine._last_request_manifest is saved
+    engine._last_request_manifest = {**saved, "manifest_id": "new"}
+    assert engine._last_request_manifest == {"manifest_id": "new", "attempt_id": "a-1"}
+    _spend_a_turn(engine)
+    engine.rearm()
+    assert engine._last_request_manifest["manifest_id"] == "new"
+    copied = dict(engine._last_request_manifest)
+    copied["manifest_id"] = "edited"
+    assert type(copied) is dict
