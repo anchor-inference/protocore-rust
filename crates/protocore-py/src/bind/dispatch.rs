@@ -14,6 +14,7 @@ mod common;
 mod delegation;
 mod intent;
 mod outcomes;
+mod pairing;
 mod permission;
 mod post_init;
 mod preconditions;
@@ -29,5 +30,6 @@ pub(crate) fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
     preconditions::register(m)?;
     run_preconditions::register(m)?;
     delegation::register(m)?;
+    pairing::register(m)?;
     Ok(())
 }
