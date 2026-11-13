@@ -54,6 +54,7 @@ pub(crate) mod host_awaitable;
 pub(crate) mod host_call;
 pub(crate) mod host_error;
 pub(crate) mod loop_queue;
+pub(crate) mod profile;
 pub(crate) mod py_clock;
 pub(crate) mod runtime;
 pub(crate) mod spin;
@@ -169,6 +170,7 @@ pub(crate) fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
         &ns
     )?)?;
     ns.add_function(wrap_pyfunction!(_loop_wakeup, &ns)?)?;
+    profile::register(&ns)?;
     // A child of fork() has none of the runtime's threads.
     if let Ok(os) = py.import("os")
         && os.hasattr("register_at_fork")?

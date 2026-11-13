@@ -59,6 +59,7 @@ use super::gil::py_try_enter;
 use super::host_call::{CallKind, HostCall, Start};
 use super::host_error::{HostError, new_cancelled, port_error_from_py};
 use super::loop_queue::{LoopJob, QueueCore, upgrade};
+use super::profile::{Clock, Span};
 use super::runtime::{self, on_runtime_thread};
 use super::spin::Spinner;
 
@@ -71,6 +72,11 @@ pub(crate) const WATCHDOG: Duration = Duration::from_millis(500);
 /// thread.
 pub(crate) trait IntoPy: Send {
     fn into_py(self: Box<Self>, py: Python<'_>) -> PyResult<Py<PyAny>>;
+
+    /// What the value is, for the profile of a drive.
+    fn label(&self) -> String {
+        String::from("value")
+    }
 }
 
 impl IntoPy for Py<PyAny> {
@@ -90,6 +96,10 @@ struct EventValue {
 impl IntoPy for EventValue {
     fn into_py(self: Box<Self>, py: Python<'_>) -> PyResult<Py<PyAny>> {
         (self.convert)(py, self.event)
+    }
+
+    fn label(&self) -> String {
+        format!("{:?}", self.event.kind)
     }
 }
 
@@ -167,6 +177,18 @@ pub(crate) enum Request {
     Done(DriveResult),
 }
 
+impl Request {
+    /// What the request is, for the profile of a drive.
+    fn label(&self) -> String {
+        match self {
+            Request::Event { event, .. } => event.label(),
+            Request::Inline { .. } => String::from("inline call"),
+            Request::Spawn { .. } => String::from("host task"),
+            Request::Done(_) => String::from("done"),
+        }
+    }
+}
+
 /// What only the loop's thread touches, behind a leaf lock so the drive can
 /// be shared with the worker.
 #[derive(Default)]
@@ -224,6 +246,10 @@ pub(crate) struct DriveShared {
     /// The consumer is spinning for the next request: a request needs no
     /// wake-up of the loop.
     consumer_spinning: AtomicBool,
+    /// The stopwatch of the turn's side of the handshake.
+    pub(crate) turn_clock: Clock,
+    /// The stopwatch of the consumer's side.
+    pub(crate) step_clock: Clock,
 }
 
 /// The start of one call of a gather branch, on the loop's thread.
@@ -250,6 +276,8 @@ pub(crate) fn new_drive(queue: Arc<QueueCore>, events: EventToPy) -> Drive {
         ack_spin: Spinner::new(),
         request_spin: Spinner::new(),
         consumer_spinning: AtomicBool::new(false),
+        turn_clock: Clock::new(),
+        step_clock: Clock::new(),
     })
 }
 
@@ -355,6 +383,7 @@ impl DriveShared {
     }
 
     fn push(&self, req: Request) {
+        self.turn_clock.lap_work(|| req.label());
         self.requests.push(req);
         if self.orphaned.load(Ordering::Acquire) {
             self.drain();
@@ -416,10 +445,12 @@ impl DriveShared {
     }
 
     async fn wait_ack(&self, rx: handoff::Receiver<bool>) -> bool {
-        if let Some(answer) = self.ack_spin.spin(|| rx.try_recv()) {
-            return answer.unwrap_or(false);
-        }
-        self.sleep_for_ack(rx).await
+        let answer = match self.ack_spin.spin(|| rx.try_recv()) {
+            Some(answer) => answer.unwrap_or(false),
+            None => self.sleep_for_ack(rx).await,
+        };
+        self.turn_clock.lap(Span::AckWait);
+        answer
     }
 
     async fn sleep_for_ack(&self, rx: handoff::Receiver<bool>) -> bool {
@@ -755,7 +786,7 @@ impl DriveShared {
             finish,
             ctl,
         });
-        tokio::task::block_in_place(|| {
+        let out = tokio::task::block_in_place(|| {
             loop {
                 match rx.recv_timeout(WATCHDOG) {
                     Ok(out) => return out,
@@ -769,7 +800,9 @@ impl DriveShared {
                     }
                 }
             }
-        })
+        });
+        self.turn_clock.lap(Span::InlineWait);
+        out
     }
 
     /// Run `f` on the loop's thread, outside the consuming task (cancelling
@@ -894,6 +927,7 @@ pub(crate) fn launch(body: Box<dyn TurnBody>, drive: Drive) -> PyResult<()> {
     }
     let current = drive.clone();
     runtime::spawn(async move {
+        drive.turn_clock.restart();
         let scoped = TurnScope::run(
             id,
             CURRENT.scope(current, AssertUnwindSafe(fut).catch_unwind()),

@@ -34,6 +34,9 @@ count-gil = []
 # `PROTOCORE_RT_WAKEUP=threadsafe` forces the `call_soon_threadsafe` wake-up
 # on any loop. A loop without `add_reader` takes that path in every build.
 rt-wakeup-fallback = []
+# Time the spans of a drive's handshake on both of its sides
+# (`protocore._rs.native._profile()`); a few clock readings per event.
+rt-profile = []
 gate = ["rt-testing", "count-gil", "rt-wakeup-fallback"]
 
 [dependencies]

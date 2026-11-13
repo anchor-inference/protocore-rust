@@ -126,6 +126,7 @@ impl<T> Future for HostCall<T> {
         }
         if let Poll::Ready(answer) = Pin::new(&mut this.rx).poll(cx) {
             this.done = true;
+            this.drive.turn_clock.lap(super::profile::Span::InlineWait);
             return Poll::Ready(answer.unwrap_or_else(|_| Err(this.drive.gone().into_port())));
         }
         while this.watchdog.as_mut().poll(cx).is_ready() {

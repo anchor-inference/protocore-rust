@@ -39,6 +39,7 @@ use super::drive::{
 };
 use super::host_error::{new_cancelled, port_error_into_py};
 use super::loop_queue::queue_for;
+use super::profile::Span;
 use super::sync_cell::SyncCell;
 use protocore::ports::DriveScope;
 
@@ -217,6 +218,7 @@ fn start(slf: &Bound<'_, TurnStream>) -> Result<(), PyErr> {
         ));
     };
     let drive = new_drive(queue, body.events());
+    drive.step_clock.restart();
     drive.set_consumer_task((!task.is_none()).then(|| task.clone().unbind()));
     let admitted = body.admit(py);
     with(slf, |s| {
@@ -232,6 +234,7 @@ fn start(slf: &Bound<'_, TurnStream>) -> Result<(), PyErr> {
         return Err(err);
     }
     launch(body, drive.clone())?;
+    drive.step_clock.lap(Span::Start);
     with(slf, |s| {
         s.drive = Some(drive);
         s.phase = Phase::Running;
@@ -404,6 +407,12 @@ pub(crate) fn step(
             s.running_since = Some(std::time::Instant::now());
         }
     });
+    let clock = with(slf, |s| s.drive.clone());
+    if let Some(drive) = &clock {
+        drive
+            .step_clock
+            .lap(if first { Span::Consumer } else { Span::Asleep });
+    }
     if first {
         if mode == Mode::Next {
             crate::log_bridge::refresh_levels(py);
@@ -411,7 +420,11 @@ pub(crate) fn step(
         if let Some(outcome) = begin(slf, mode) {
             return outcome;
         }
+        if let Some(drive) = &clock {
+            drive.step_clock.lap(Span::StepToAck);
+        }
     }
+    drop(clock);
     let mut resume = Some(resume);
     loop {
         // A host coroutine being stepped gets the resumption.
@@ -447,6 +460,9 @@ pub(crate) fn step(
                     (st.finish)(py, Err(err));
                 }
             }
+            if let Some(drive) = &drive {
+                drive.step_clock.lap(Span::InlineCall);
+            }
             continue;
         }
         // Otherwise the task was waiting on the turn itself.
@@ -472,12 +488,18 @@ pub(crate) fn step(
         // have run it: the turn may push both while this task still steps
         // (its first step, the step that answered an event).
         if drive.queue.has_jobs() {
+            drive.step_clock.lap(Span::RequestWait);
             drive.queue.pump(py);
+            drive.step_clock.lap(Span::Pump);
         }
         let refuse = mode != Mode::Next
             || drive.closed.load(Ordering::Acquire)
             || drive.refuse_events.load(Ordering::Acquire);
-        match drive.pop() {
+        let request = drive.pop();
+        if request.is_some() {
+            drive.step_clock.lap(Span::RequestWait);
+        }
+        match request {
             Some(Request::Event { event, ack }) => {
                 if refuse {
                     let _ = ack.send(false);
@@ -486,6 +508,7 @@ pub(crate) fn step(
                 match event.into_py(py) {
                     Ok(obj) => {
                         with(slf, |s| s.pending_ack = Some(ack));
+                        drive.step_clock.lap(Span::EventToPy);
                         return Outcome::Item(obj);
                     }
                     Err(err) => {
@@ -525,6 +548,7 @@ pub(crate) fn step(
                     }
                 } else {
                     finish(py, Ok(made.clone().unbind()));
+                    drive.step_clock.lap(Span::InlineCall);
                 }
             }
             Some(Request::Spawn { make, finish, ctl }) => {
@@ -559,6 +583,7 @@ pub(crate) fn step(
                 // Released after the lock (see `set_inline`).
                 let previous = drive.slot.with(|s| s.waiting.replace(fresh));
                 drop(previous);
+                drive.step_clock.lap(Span::RequestWait);
                 return Outcome::Yield(fut);
             }
         }
