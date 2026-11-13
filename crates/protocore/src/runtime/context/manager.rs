@@ -57,6 +57,15 @@ pub struct ContextBundle {
     pub budgets: TokenBudgets,
 }
 
+/// A [`ContextBundle`] without the lists its caller handed in
+/// ([`ContextManager::context_frame`]).
+#[derive(Clone, Debug)]
+pub struct ContextFrame {
+    pub system_prompt_sections: Vec<String>,
+    pub active_language: String,
+    pub budgets: TokenBudgets,
+}
+
 /// `"ru"` or `"en"` by the language profile of the message's text
 /// (`detect_active_language`).
 pub fn detect_active_language(latest_message: Option<&Message>) -> &'static str {
@@ -624,9 +633,35 @@ impl ContextManager {
         system_prompt_sections: &[String],
         skill_index_block: &str,
     ) -> ContextBundle {
+        let frame = self.context_frame(
+            history.last().map(|m| m.as_ref()),
+            skills_loaded,
+            system_prompt_sections,
+            skill_index_block,
+        );
+        ContextBundle {
+            system_prompt_sections: frame.system_prompt_sections,
+            tools: tools.to_vec(),
+            messages: history.to_vec(),
+            active_language: frame.active_language,
+            budgets: frame.budgets,
+        }
+    }
+
+    /// What `build_context` works out itself - the system prompt sections,
+    /// the active language (read off `latest`, the history's last message)
+    /// and the budgets - for a caller that keeps the history and the tools
+    /// it would hand over, which the bundle only carries back as copies.
+    pub fn context_frame(
+        &self,
+        latest: Option<&Message>,
+        skills_loaded: &[SkillBundle],
+        system_prompt_sections: &[String],
+        skill_index_block: &str,
+    ) -> ContextFrame {
         let rc = self.rc();
         let budgets = derive_budgets(&rc);
-        let language = detect_active_language(history.last().map(|m| m.as_ref()));
+        let language = detect_active_language(latest);
         let mut sections: Vec<String> = system_prompt_sections.to_vec();
         if !skill_index_block.is_empty() {
             sections.push(skill_index_block.to_string());
@@ -636,10 +671,8 @@ impl ContextManager {
             .map(|b| (b.manifest.name.as_str(), b.body.as_str()))
             .collect();
         sections.extend(loaded_skill_sections(&skills, &budgets, &rc));
-        ContextBundle {
+        ContextFrame {
             system_prompt_sections: sections,
-            tools: tools.to_vec(),
-            messages: history.to_vec(),
             active_language: language.to_string(),
             budgets,
         }

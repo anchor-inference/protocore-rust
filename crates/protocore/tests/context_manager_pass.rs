@@ -750,3 +750,48 @@ async fn a_fold_part_not_built_ends_the_pass_with_unbuilt() {
     }
     assert_eq!(state.retry_count, 0);
 }
+
+/// `context_frame` is `build_context` without the lists it was handed: the
+/// sections, the language and the budgets are the bundle's.
+#[test]
+fn the_frame_of_a_context_is_the_bundle_without_its_lists() {
+    use protocore::contracts::types::{ContentBlock, Message, MessageRole, TextBlock};
+    let mgr = ContextManager::new(
+        rc(json!({"model_context_window": 4_096})),
+        Arc::new(InMemoryBlobStore::new()),
+        None,
+        None,
+        Default::default(),
+    );
+    let said = |role, text: &str| {
+        Arc::new(Message::new(
+            role,
+            vec![ContentBlock::Text(TextBlock::new(text))],
+        ))
+    };
+    let sections = vec!["You are an agent.".to_string(), "Be brief.".to_string()];
+    for (history, index) in [
+        (vec![], ""),
+        (
+            vec![said(MessageRole::User, "hello there")],
+            "## Skills\n- one",
+        ),
+        (
+            vec![
+                said(MessageRole::User, "hello"),
+                said(MessageRole::User, "привет, расскажи про проект подробнее"),
+            ],
+            "",
+        ),
+    ] {
+        let bundle = mgr.build_context(&history, &[], &[], &sections, index);
+        let frame = mgr.context_frame(history.last().map(|m| m.as_ref()), &[], &sections, index);
+        assert_eq!(frame.system_prompt_sections, bundle.system_prompt_sections);
+        assert_eq!(frame.active_language, bundle.active_language);
+        assert_eq!(
+            serde_json::to_value(&frame.budgets).unwrap(),
+            serde_json::to_value(&bundle.budgets).unwrap()
+        );
+        assert_eq!(bundle.messages.len(), history.len());
+    }
+}
