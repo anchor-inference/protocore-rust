@@ -297,6 +297,16 @@ impl QueryEngineCore {
         )
     }
 
+    /// `_engine_evidence_origin()`: this execution attempt's typed identity.
+    fn _engine_evidence_origin(slf: &Bound<'_, Self>) -> PyResult<Py<PyAny>> {
+        let engine = slf.get().engine("_engine_evidence_origin")?;
+        crate::compat::convert::model_to_host(
+            slf.py(),
+            &evidence_class("RunTreeOrigin"),
+            &engine.engine_evidence_origin(),
+        )
+    }
+
     /// `replace_verification_lifecycle(value)`: install a restored
     /// lifecycle once it is bound to this engine's run tree.
     fn replace_verification_lifecycle(

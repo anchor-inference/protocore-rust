@@ -178,19 +178,57 @@ exhausted and short refusals, the permit across the join, a background call
 keeping its slot, a foreign permit refused loudly, a fanned-out pair charged
 and two delegations of one message overlapping.
 
+## Built in wave 5
+
+- **Query helpers over the reference's duck-typed engine**
+  (`bind/dispatch/history_calls.rs`, `parked_call.rs`): `_tool_name_for_call_id`,
+  `_history_has_tool_result`, `_history_tool_result_is_terminal`,
+  `_tool_call_from_history`, `_apply_updated_input` (on the native engine the
+  corrected fingerprint goes into the crate's open intents), `_parsed_arguments`,
+  `_assert_history_has_matching_pending_tool_use`.
+- **Engine coroutines and calls** (`engine_calls.rs`, `deferred.rs`,
+  `round_guards.rs`, `semaphore.rs`): `_discard_answered_tool_outcomes`,
+  `_apply_deferred_tool_history`, `_block_identical_tools` (one call at a
+  time, the caller's call objects handed back), `_unload_tools_over_cap`,
+  `_dispatch_subagent_under_semaphore` (a coroutine of the extension's
+  helpers: the caller's semaphore, a slot of the native budget, the drain
+  with that permit). `_drain_dispatch_tool_deferred` takes the native
+  `SubagentTreePermit`.
+- **Soft cap** (`query/dispatch/soft_cap.rs`): the per-tool cap of a
+  subagent run counts under the run state's own lock and annotates the
+  result, its metadata and the `tool_result` event; the counts and warnings
+  reach the host's `ToolCallSoftCapState` in place.
+- **Gated candidate delivery** (`query/dispatch/public_delivery.rs`): the
+  reader envelope is an engine slot (not preserved by a re-arm).
+- **Ask-user pause**: the intent goes to paused with the question's
+  fingerprint, a question interrupt is parked, nothing reaches history.
+- **Evidence**: the producer binding is frozen in the call's context;
+  records are stamped and admitted through the serial dispatch's
+  `append_tool_evidence`, or deferred to the fan-out replay
+  (`ingest_tool_evidence`), which admits them in the model's order before
+  any other state sees the success.
+- **Lifecycle**: `pre_tool_use` (deny / fail_run stop, require_approval
+  parks) and `post_tool_use` fire through live registrations; the tool runs
+  inside the `tool_execute` around-chain; the run state's
+  `IRunToolErrorCounter` is counted.
+
 ## Where it stops
 
 - `TurnError::Unbuilt` (area `dispatch`): a host tree permit that is not
   the crate's; a run-work ledger or tree budget on the run state that is not
-  the crate's; an ask-user pause or typed evidence inside a fanned-out batch;
+  the crate's; an ask-user pause inside a fanned-out batch;
   a terminal call while the prose gate,
-  the candidate repair or the pre-dispatch verify is on; a per-tool soft cap of a subagent run; an
-  ask-user pause; a tool with an evidence producer binding; a tool raced
-  against the run's cancel event; a live `tool_execute` around-chain; rule
-  activation with discovery on; a run error counter wired on the run state.
-- Area `policies`: live pre/post_tool_use lifecycle registrations,
-  `commit_usage` with the usage ledger, `persist_correctness` with a writer,
-  recovery spans of a settled intent with `intent_settlement_enabled`.
+  the candidate repair or the pre-dispatch verify is on; a tool raced
+  against the run's cancel event; rule activation with discovery on; the
+  `next` of a host's `tool_execute` around handler on a turn the bridge
+  drives (the bridge runs the handler as a call of the turn and takes no
+  other call until it returns, so the tool could never run: refused, not
+  left hanging); `admit_evidence` handed to a host's
+  `ToolDispatcher.dispatch` (a synchronous Python callable the dispatch
+  takes no GIL for).
+- Area `policies`: `commit_usage` with the usage ledger,
+  `persist_correctness` with a writer, recovery spans of a settled intent
+  with `intent_settlement_enabled`.
 - A host's tool is handed the facade's `ToolContext`
   (`compat/convert.rs`): its `run_state` is the host's own `RunScopedState`
   object for the crate's handle (a weak registry in
@@ -214,6 +252,17 @@ and two delegations of one message overlapping.
   facade's stand-ins.
 
 ## Known differences
+
+- The soft cap counts under the run state's own lock rather than awaiting the
+  host's lock object; it stores the run's shared tool lock as
+  `cap_state.lock` as the pin does, and leaves it `None` where the pin would
+  mint a fresh `asyncio.Lock` (no shared lock on the run state).
+- `InMemoryBlobStore._store` and `InMemoryEventStream._streams` are
+  read-only mappings read off the native adapters when asked; a write
+  into them raises `TypeError` instead of reaching the store.
+- `ToolResult.evidence_records` holds the caller's objects as given (a list
+  stays a list where Pydantic would make a tuple); the reference's
+  validator runs at construction.
 
 - `InMemoryToolOutcomeStore.list_run` returns the stored record objects
   as the pin does; arguments of the store's methods are read when the
