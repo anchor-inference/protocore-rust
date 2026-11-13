@@ -320,11 +320,15 @@ fn chain(py: Python<'_>, err: PyErr, saved: Option<PyErr>) -> PyErr {
 /// The end of the turn as the awaitable of `mode` reports it.
 fn end(slf: &Bound<'_, TurnStream>, mode: Mode, result: DriveResult) -> Outcome {
     let py = slf.py();
-    let saved = with(slf, |s| {
+    let (saved, drive) = with(slf, |s| {
         s.phase = Phase::Done;
-        s.drive = None;
-        s.saved_cancel.take()
+        (s.saved_cancel.take(), s.drive.take())
     });
+    // Nobody steps the drive from here: what the turn left running calls
+    // the host through the loop.
+    if let Some(drive) = drive {
+        drive.release(py);
+    }
     match result {
         Ok(value) => {
             if let Some(saved) = saved {
@@ -566,7 +570,9 @@ fn step_in(
                     }
                 }
             }
-            Some(Request::Inline { make, finish, ctl }) => {
+            Some(Request::Inline {
+                make, finish, ctl, ..
+            }) => {
                 if ctl.cancel_requested.load(Ordering::Acquire) {
                     finish(py, Err(new_cancelled(py)));
                     continue;

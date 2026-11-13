@@ -591,44 +591,6 @@ async fn place_results(
     Ok(end)
 }
 
-/// Where the reads of a batch still running go when another one failed.
-/// On a native drive they run on to their end on the turn's runtime, as
-/// the tasks `asyncio.gather` leaves behind do. A host's drive answers the
-/// host calls of its turn only while its consumer steps the turn, which
-/// stops once the turn ended: there a call left running is dropped, and
-/// the batch fails loudly instead.
-struct Orphans {
-    keep: bool,
-    dropped: std::sync::atomic::AtomicBool,
-}
-
-impl Orphans {
-    fn new(keep: bool) -> Self {
-        Self {
-            keep,
-            dropped: std::sync::atomic::AtomicBool::new(false),
-        }
-    }
-
-    fn dropped(&self) -> bool {
-        self.dropped.load(std::sync::atomic::Ordering::Acquire)
-    }
-}
-
-impl crate::exec::cancel::Detach for Orphans {
-    fn detach(&self, work: futures::future::BoxFuture<'static, ()>) {
-        if self.keep {
-            if let Ok(handle) = tokio::runtime::Handle::try_current() {
-                drop(handle.spawn(work));
-            }
-        } else {
-            self.dropped
-                .store(true, std::sync::atomic::Ordering::Release);
-            drop(work);
-        }
-    }
-}
-
 /// The outcome of a branch as `gather` hands it back.
 fn settled<T>(outcome: crate::exec::cancel::Settled<Result<T, TurnError>>) -> Result<T, TurnError> {
     match outcome {
@@ -679,24 +641,18 @@ async fn read_batch_in_step(
     // `return_exceptions=False`: the first branch to fail in time is the
     // batch's failure at once; the others are neither cancelled nor waited
     // for, they run on to their end.
-    let orphans = Orphans::new(cx.host().is_none());
-    let gathered = match crate::exec::join::gather_fail_fast(cx.cancel(), &orphans, branches).await
-    {
-        Ok(gathered) => gathered,
-        Err(crate::exec::join::GatherError::Cancelled) => return Err(TurnError::Cancelled),
-        Err(crate::exec::join::GatherError::Failed { output, .. }) => {
-            if orphans.dropped() {
-                return Err(TurnError::unbuilt(
-                    AREA,
-                    "a read batch that fails while other calls of it still run on a host's \
-                     drive (a call left running has no consumer for its host calls once the \
-                     turn ended)",
-                ));
+    // They are the drive's to keep: tasks of the loop in the reference,
+    // which go on beside the turn and after it.
+    let left_running = cx.keeper();
+    let gathered =
+        match crate::exec::join::gather_fail_fast(cx.cancel(), &left_running, branches).await {
+            Ok(gathered) => gathered,
+            Err(crate::exec::join::GatherError::Cancelled) => return Err(TurnError::Cancelled),
+            Err(crate::exec::join::GatherError::Failed { output, .. }) => {
+                settled(output)?;
+                unreachable!("a failed branch has an error for its output")
             }
-            settled(output)?;
-            unreachable!("a failed branch has an error for its output")
-        }
-    };
+        };
     let mut results = Vec::with_capacity(gathered.len());
     for (tool_call, outcome) in batch.iter().zip(gathered) {
         results.push((tool_call, settled(outcome)?));
