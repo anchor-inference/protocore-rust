@@ -11,6 +11,7 @@ use std::sync::Arc;
 
 use pyo3::exceptions::{PyTypeError, PyValueError};
 use pyo3::prelude::*;
+use pyo3::types::{PyDict, PyList};
 
 use protocore::contracts::llm::{CacheBreakpoint, LLMObservabilityContext, LLMRequest};
 use protocore::contracts::runtime_constants::SharedLoopConstants;
@@ -21,6 +22,8 @@ use protocore::runtime::query::request::{RequestArgs, build_llm_request as build
 use crate::compat::convert::{FromHost, ToHost, model_from_host};
 use crate::engine::core::QueryEngineCore;
 use crate::surface::namespace;
+use crate::types::contracts::llm::llm_request_from_native;
+use crate::types::contracts::types::shared_message;
 
 const QUERY: &str = "protocore.runtime.query";
 
@@ -66,11 +69,27 @@ fn build_llm_request(
     volatile_suffix_messages: i64,
     observability: Option<&Bound<'_, PyAny>>,
 ) -> PyResult<Py<PyAny>> {
-    let messages = listed(messages, |m| Message::from_host(m).map(Arc::new))?;
-    let tools = match tools {
-        Some(tools) => listed(tools, ToolDefinition::from_host)?,
+    // `list(messages)`, `list(tools)`: the caller's own objects, read once.
+    let given_messages = messages.try_iter()?.collect::<PyResult<Vec<_>>>()?;
+    let given_tools = match tools {
+        Some(tools) => tools.try_iter()?.collect::<PyResult<Vec<_>>>()?,
         None => Vec::new(),
     };
+    // A native message is read as the allocation it holds, so the request
+    // shares the caller's messages and none of them is dumped and parsed.
+    let shared: Option<Vec<Arc<Message>>> = given_messages.iter().map(shared_message).collect();
+    let native = shared.is_some();
+    let messages = match shared {
+        Some(messages) => messages,
+        None => given_messages
+            .iter()
+            .map(|m| Message::from_host(m).map(Arc::new))
+            .collect::<PyResult<Vec<_>>>()?,
+    };
+    let tools = given_tools
+        .iter()
+        .map(ToolDefinition::from_host)
+        .collect::<PyResult<Vec<_>>>()?;
     let response_format = match response_format {
         Some(format) if !format.is_none() => Some(
             pythonize::depythonize::<serde_json::Map<String, serde_json::Value>>(format)
@@ -78,18 +97,20 @@ fn build_llm_request(
         ),
         _ => None,
     };
-    let cache_breakpoints = match cache_breakpoints {
-        Some(points) if !points.is_none() => Some(listed(points, |p| {
+    let given_breakpoints = cache_breakpoints.filter(|points| !points.is_none());
+    let cache_breakpoints = match given_breakpoints {
+        Some(points) => Some(listed(points, |p| {
             model_from_host::<CacheBreakpoint>(p, "protocore.contracts.llm.CacheBreakpoint")
         })?),
-        _ => None,
+        None => None,
     };
-    let observability = match observability {
-        Some(context) if !context.is_none() => Some(model_from_host::<LLMObservabilityContext>(
+    let given_observability = observability.filter(|context| !context.is_none());
+    let observability = match given_observability {
+        Some(context) => Some(model_from_host::<LLMObservabilityContext>(
             context,
             "protocore.contracts.llm.LLMObservabilityContext",
         )?),
-        _ => None,
+        None => None,
     };
     let request: LLMRequest = build(RequestArgs {
         model,
@@ -107,7 +128,30 @@ fn build_llm_request(
         observability,
     })
     .map_err(|e| PyValueError::new_err(e.to_string()))?;
-    request.to_host(py)
+    if !native {
+        // A message that is not a native one (a mapping, another class) is
+        // read as the model reads it, and the request is made of the value.
+        return request.to_host(py);
+    }
+    // `LLMRequest(model=..., messages=list(messages), tools=list(tools),
+    // max_tokens=..., temperature=..., extra=extra, observability=...)`
+    // (`query.py:1768-1776`): the keywords of that call, over the value
+    // already built from the same objects.
+    let extra = pythonize::pythonize(py, &request.extra)
+        .map_err(|e| PyValueError::new_err(e.to_string()))?;
+    if let Some(points) = given_breakpoints {
+        // `extra["cache_breakpoints"] = cache_breakpoints`: the caller's.
+        extra.set_item("cache_breakpoints", points)?;
+    }
+    let kwargs = PyDict::new(py);
+    kwargs.set_item("model", &request.model)?;
+    kwargs.set_item("messages", PyList::new(py, &given_messages)?)?;
+    kwargs.set_item("tools", PyList::new(py, &given_tools)?)?;
+    kwargs.set_item("max_tokens", request.max_tokens)?;
+    kwargs.set_item("temperature", request.temperature)?;
+    kwargs.set_item("extra", extra)?;
+    kwargs.set_item("observability", given_observability)?;
+    llm_request_from_native(py, request, &kwargs)
 }
 
 /// `run_has_final_answer(engine)`.

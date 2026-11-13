@@ -37,7 +37,7 @@ use crate::runtime::result_eviction::{
     CloneWithout, CloneWithoutContent, EvictionPlan, Render, evicted_history,
 };
 use crate::runtime::stale_result_trim::trim_stale_results;
-use crate::runtime::tool_image_retention::{ImageRetentionPlan, retain_recent_tool_images};
+use crate::runtime::tool_image_retention::{ImageRetentionPlan, retain_recent_tool_images_in};
 use crate::runtime::tool_result_split::{project_result_content, py_len, split_plan};
 
 /// The arguments of [`build_llm_request`] (`build_llm_request(*, ...)`).
@@ -406,7 +406,7 @@ pub fn llm_history(
     // `:1187-1193`: after the checkpoint and the trim.
     if rc.tool_result_image_keep.is_some() {
         let mut image_render = render;
-        view = retain_recent_tool_images(&view, rc, &mut image_render)?;
+        view = retain_recent_tool_images_in(view, rc, &mut image_render)?;
     }
     // `:1194-1226`: the projection replaces the text in the view only.
     if rc.tool_result_split_enabled {
@@ -509,7 +509,7 @@ pub fn repair_outbound_tool_pairing_with<E>(
             }
         }
     }
-    let mut out: Vec<Arc<Message>> = Vec::with_capacity(messages.len());
+    let mut out = Repaired::of(&messages);
     let mut seen_tool_use_ids: HashSet<&str> = HashSet::new();
     let mut emitted_result_ids: HashSet<&str> = HashSet::new();
     for shared in &messages {
@@ -547,7 +547,7 @@ pub fn repair_outbound_tool_pairing_with<E>(
                 copy.content_blocks = blocks;
                 out.push(Arc::new(copy));
             } else {
-                out.push(Arc::clone(shared));
+                out.keep(shared);
             }
             // `:13116-13138`: each kept call's result right after it.
             for call_id in kept_tool_use_ids {
@@ -579,7 +579,7 @@ pub fn repair_outbound_tool_pairing_with<E>(
             .iter()
             .any(|block| matches!(block, ContentBlock::ToolResult(_)))
         {
-            out.push(Arc::clone(shared));
+            out.keep(shared);
             continue;
         }
         let blocks: Vec<ContentBlock> = shared
@@ -595,7 +595,70 @@ pub fn repair_outbound_tool_pairing_with<E>(
         copy.content_blocks = blocks;
         out.push(Arc::new(copy));
     }
-    Ok(out)
+    // A list the repair left as it was - no call, no result - is the list
+    // itself; one it only cut short at the end is that list, cut.
+    let (kept, repaired) = out.done();
+    match repaired {
+        Some(repaired) => Ok(repaired),
+        None => {
+            let mut messages = messages;
+            messages.truncate(kept);
+            Ok(messages)
+        }
+    }
+}
+
+/// The list a repair writes, made only once it differs from the list it
+/// reads: until then what was written is the first `kept` messages of the
+/// source, and nothing is copied.
+struct Repaired<'m> {
+    source: &'m [Arc<Message>],
+    kept: usize,
+    out: Option<Vec<Arc<Message>>>,
+}
+
+impl<'m> Repaired<'m> {
+    fn of(source: &'m [Arc<Message>]) -> Self {
+        Self {
+            source,
+            kept: 0,
+            out: None,
+        }
+    }
+
+    /// Write a message of the source as it is.
+    fn keep(&mut self, shared: &Arc<Message>) {
+        if self.out.is_none()
+            && self
+                .source
+                .get(self.kept)
+                .is_some_and(|next| Arc::ptr_eq(next, shared))
+        {
+            self.kept += 1;
+            return;
+        }
+        self.written().push(Arc::clone(shared));
+    }
+
+    /// Write a message the repair made.
+    fn push(&mut self, made: Arc<Message>) {
+        self.written().push(made);
+    }
+
+    fn written(&mut self) -> &mut Vec<Arc<Message>> {
+        let (source, kept) = (self.source, self.kept);
+        self.out.get_or_insert_with(|| {
+            let mut out = Vec::with_capacity(source.len());
+            out.extend_from_slice(&source[..kept]);
+            out
+        })
+    }
+
+    /// How many leading messages of the source were written and nothing
+    /// else, or the list written.
+    fn done(self) -> (usize, Option<Vec<Arc<Message>>>) {
+        (self.kept, self.out)
+    }
 }
 
 /// The history as a list of its shared messages: one pointer copy each.

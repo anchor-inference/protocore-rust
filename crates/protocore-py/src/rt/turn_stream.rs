@@ -98,6 +98,9 @@ struct State {
     /// When the consumer's task last came back from a suspension: the
     /// start of the step of the loop it is running in.
     running_since: Option<std::time::Instant>,
+    /// The drive whose call into the host made this awaitable, when it was
+    /// made inside the step of one.
+    made_in: Option<Drive>,
 }
 
 /// A native turn as the consumer sees it.
@@ -119,6 +122,7 @@ impl TurnStream {
                 stepping: None,
                 saved_cancel: None,
                 running_since: None,
+                made_in: stepped_now(),
             }),
         }
     }
@@ -183,7 +187,40 @@ enum IterStep {
     Raise(PyErr),
 }
 
-fn step_iter(py: Python<'_>, iter: &Bound<'_, PyAny>, resume: Resume) -> IterStep {
+thread_local! {
+    /// The drives whose call into the host is being stepped on this thread
+    /// right now, the innermost last: code of the host that begins to await
+    /// a native awaitable does so inside the step of the last one.
+    static STEPPED: std::cell::RefCell<Vec<Drive>> = const { std::cell::RefCell::new(Vec::new()) };
+}
+
+/// The drive whose call into the host is being stepped right now, if the
+/// running code is inside such a step.
+fn stepped_now() -> Option<Drive> {
+    STEPPED.with(|stack| stack.borrow().last().cloned())
+}
+
+fn step_iter(
+    py: Python<'_>,
+    drive: Option<&Drive>,
+    iter: &Bound<'_, PyAny>,
+    resume: Resume,
+) -> IterStep {
+    struct Stepped(bool);
+    impl Drop for Stepped {
+        fn drop(&mut self) {
+            if self.0 {
+                STEPPED.with(|stack| stack.borrow_mut().pop());
+            }
+        }
+    }
+    let _stepped = Stepped(match drive {
+        Some(drive) => {
+            STEPPED.with(|stack| stack.borrow_mut().push(drive.clone()));
+            true
+        }
+        None => false,
+    });
     let res = match resume {
         Resume::Send => iter.call_method1("send", (py.None(),)),
         Resume::Throw(err) => iter.call_method1("throw", (err.into_value(py),)),
@@ -216,9 +253,30 @@ fn start(slf: &Bound<'_, TurnStream>) -> Result<(), PyErr> {
             "the native turn was already started",
         ));
     };
+    // An awaitable that waits for the turn whose call made it, awaited by
+    // another task while that call is still being stepped: the turn's
+    // consumer is inside the call and cannot come here.
+    let made_in = with(slf, |s| s.made_in.take());
+    if body.asks_its_maker()
+        && let Some(maker) = &made_in
+        && maker.steps_a_call()
+        && !maker.consumed_by(&task)
+    {
+        with(slf, |s| s.phase = Phase::Done);
+        return Err(crate::surface::unbuilt::UnbuiltError::new_err(
+            "awaiting the next_ of an around handler from a task other than the one the handler \
+             runs in is not built yet: its native translation (area bridge) has not landed in \
+             this wheel",
+        ));
+    }
     let drive = new_drive(queue, body.events());
     drive.step_clock.restart();
     drive.set_consumer_task((!task.is_none()).then(|| task.clone().unbind()));
+    // Begun inside a call of the host another drive's consumer - this very
+    // task - is stepping: that drive's calls are made here meanwhile.
+    if let Some(outer) = stepped_now() {
+        outer.lend(&drive);
+    }
     let admitted = body.admit(py);
     with(slf, |s| {
         s.event_loop = Some(event_loop.unbind());
@@ -495,7 +553,15 @@ fn step_in(
                 st.cancel_thrown = true;
             }
             let drive = with(slf, |s| s.drive.clone());
-            match step_iter(py, st.iter.bind(py), how) {
+            let stepped = step_iter(py, drive.as_ref(), st.iter.bind(py), how);
+            if !matches!(stepped, IterStep::Yield(_))
+                && let Some(drive) = &drive
+            {
+                // The call returned: the task is inside no awaitable it
+                // began in it any more.
+                drive.take_back();
+            }
+            match stepped {
                 IterStep::Yield(yielded) => {
                     let id = st.ctl.id;
                     set_inline(&drive, Some((id, Some(yielded.clone_ref(py)))));
@@ -588,6 +654,9 @@ fn step_in(
                 if made.hasattr("__await__").unwrap_or(false) {
                     match made.call_method0("__await__") {
                         Ok(iter) => {
+                            // This drive's step makes the call, whichever
+                            // drive asked for it.
+                            ctl.server.with(|s| *s = Some(drive.clone()));
                             set_inline(&Some(drive.clone()), Some((ctl.id, None)));
                             with(slf, |s| {
                                 s.stepping = Some(Stepping {

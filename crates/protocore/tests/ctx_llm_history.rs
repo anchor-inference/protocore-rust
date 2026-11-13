@@ -451,3 +451,206 @@ fn the_lazy_placeholder_is_asked_for_once_and_only_for_a_missing_result() {
     );
     assert_eq!(failed.err(), Some("render failed"));
 }
+
+/// The repair as it is written in the reference, every message of its
+/// output pushed onto a new list: what [`repair_outbound_tool_pairing`]
+/// must return, whichever part of its input it hands back uncopied.
+fn repair_by_copy(messages: &[Arc<Message>], placeholder: &str) -> Vec<Arc<Message>> {
+    use protocore::contracts::types::{ContentBlock, ToolResultBlock};
+    use std::collections::{HashMap, HashSet};
+    let mut result_block_by_id: HashMap<&str, &ToolResultBlock> = HashMap::new();
+    for message in messages {
+        for block in &message.content_blocks {
+            if let ContentBlock::ToolResult(result) = block {
+                result_block_by_id
+                    .entry(result.tool_call_id.as_str())
+                    .or_insert(result);
+            }
+        }
+    }
+    let mut out: Vec<Arc<Message>> = Vec::new();
+    let mut seen_tool_use_ids: HashSet<&str> = HashSet::new();
+    let mut emitted_result_ids: HashSet<&str> = HashSet::new();
+    for shared in messages {
+        if shared.role == MessageRole::Assistant {
+            let mut kept_tool_use_ids: Vec<&str> = Vec::new();
+            let mut changed = false;
+            for block in &shared.content_blocks {
+                if let ContentBlock::ToolUse(call) = block {
+                    if !seen_tool_use_ids.insert(call.tool_call_id.as_str()) {
+                        changed = true;
+                        continue;
+                    }
+                    kept_tool_use_ids.push(call.tool_call_id.as_str());
+                }
+            }
+            if changed {
+                let mut seen_here: HashSet<&str> = HashSet::new();
+                let blocks: Vec<ContentBlock> = shared
+                    .content_blocks
+                    .iter()
+                    .filter(|block| match block {
+                        ContentBlock::ToolUse(call) => {
+                            kept_tool_use_ids.contains(&call.tool_call_id.as_str())
+                                && seen_here.insert(call.tool_call_id.as_str())
+                        }
+                        _ => true,
+                    })
+                    .cloned()
+                    .collect();
+                if blocks.is_empty() {
+                    continue;
+                }
+                let mut copy = Message::new(shared.role, blocks);
+                copy.metadata = shared.metadata.clone();
+                out.push(Arc::new(copy));
+            } else {
+                out.push(Arc::clone(shared));
+            }
+            for call_id in kept_tool_use_ids {
+                if !emitted_result_ids.insert(call_id) {
+                    continue;
+                }
+                let block = match result_block_by_id.get(call_id) {
+                    Some(real) => (*real).clone(),
+                    None => {
+                        let mut synthetic = ToolResultBlock::new(call_id, placeholder);
+                        synthetic.is_error = true;
+                        synthetic
+                    }
+                };
+                out.push(Arc::new(Message::new(
+                    MessageRole::Tool,
+                    vec![ContentBlock::ToolResult(block)],
+                )));
+            }
+            continue;
+        }
+        if !shared
+            .content_blocks
+            .iter()
+            .any(|block| matches!(block, ContentBlock::ToolResult(_)))
+        {
+            out.push(Arc::clone(shared));
+            continue;
+        }
+        let blocks: Vec<ContentBlock> = shared
+            .content_blocks
+            .iter()
+            .filter(|block| !matches!(block, ContentBlock::ToolResult(_)))
+            .cloned()
+            .collect();
+        if blocks.is_empty() {
+            continue;
+        }
+        let mut copy = Message::new(shared.role, blocks);
+        copy.metadata = shared.metadata.clone();
+        out.push(Arc::new(copy));
+    }
+    out
+}
+
+/// The repair hands back the list it was given when it changes nothing, and
+/// on any list writes what the copying repair writes: the same messages in
+/// the same order, the source's own allocations exactly where that one
+/// keeps them.
+#[test]
+fn the_repair_copies_only_a_list_it_changes() {
+    use protocore::contracts::types::{ContentBlock, TextBlock, ToolResultBlock, ToolUseBlock};
+    // A fixed sequence: every run walks the same lists.
+    let mut state: u64 = 0x9E37_79B9_7F4A_7C15;
+    let mut next = move |bound: u64| {
+        state = state
+            .wrapping_mul(6_364_136_223_846_793_005)
+            .wrapping_add(1_442_695_040_888_963_407);
+        (state >> 33) % bound
+    };
+    let text = |t: &str| ContentBlock::Text(TextBlock::new(t));
+    let call = |id: u64| {
+        ContentBlock::ToolUse(ToolUseBlock {
+            tool_call_id: format!("c{id}"),
+            name: "t".into(),
+            arguments_json: "{}".into(),
+        })
+    };
+    let result = |id: u64| ContentBlock::ToolResult(ToolResultBlock::new(format!("c{id}"), "ok"));
+    let where_in = |source: &[Arc<Message>], list: &[Arc<Message>]| -> Vec<Option<usize>> {
+        list.iter()
+            .map(|m| source.iter().position(|s| Arc::ptr_eq(s, m)))
+            .collect()
+    };
+    let written = |list: &[Arc<Message>]| {
+        list.iter()
+            .map(|m| {
+                (
+                    m.role,
+                    serde_json::to_value(&m.content_blocks).expect("blocks"),
+                    m.metadata.clone(),
+                )
+            })
+            .collect::<Vec<_>>()
+    };
+    let mut unchanged = 0;
+    let mut cut = 0;
+    for case in 0..600 {
+        // The first third holds no call and no result: nothing to repair.
+        let plain = case < 200;
+        let len = next(12) as usize;
+        let mut source: Vec<Arc<Message>> = Vec::with_capacity(len);
+        for _ in 0..len {
+            let role = match next(4) {
+                0 => MessageRole::User,
+                1 | 2 => MessageRole::Assistant,
+                _ => MessageRole::Tool,
+            };
+            let mut blocks = Vec::new();
+            for _ in 0..next(3) {
+                blocks.push(match (plain, next(5)) {
+                    (true, _) | (false, 0) => text("words"),
+                    (false, 1 | 2) => call(next(4)),
+                    (false, _) => result(next(5)),
+                });
+            }
+            let mut message = Message::new(role, blocks);
+            if next(4) == 0 {
+                message.metadata.insert("k".into(), Value::from(next(9)));
+            }
+            // Now and then the very message that came before, again.
+            match (next(8), source.last()) {
+                (0, Some(last)) => source.push(Arc::clone(last)),
+                _ => source.push(Arc::new(message)),
+            }
+        }
+        let buffer = source.as_ptr();
+        let expected = repair_by_copy(&source, "gone");
+        let repaired = repair_outbound_tool_pairing(source.clone(), "gone");
+        assert_eq!(written(&repaired), written(&expected), "case {case}");
+        assert_eq!(
+            where_in(&source, &repaired),
+            where_in(&source, &expected),
+            "case {case}"
+        );
+        // Handed the list itself: when the output is a prefix of it, that
+        // very buffer comes back.
+        let prefix = expected.len() <= len
+            && expected
+                .iter()
+                .zip(&source)
+                .all(|(written, given)| Arc::ptr_eq(written, given));
+        let own = repair_outbound_tool_pairing(source, "gone");
+        if prefix {
+            assert_eq!(
+                own.as_ptr(),
+                buffer,
+                "case {case}: copied a list left as it was"
+            );
+            unchanged += usize::from(expected.len() == len);
+            cut += usize::from(expected.len() < len);
+        }
+    }
+    assert!(
+        unchanged >= 200,
+        "the lists with nothing to repair: {unchanged}"
+    );
+    assert!(cut > 0, "a list the repair only cuts short: {cut}");
+}

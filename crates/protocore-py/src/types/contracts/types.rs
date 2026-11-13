@@ -608,6 +608,15 @@ impl PyToolResultImage {
     }
 }
 
+/// The record a native `Message` keeps of what its caller supplied, shared
+/// (`PyMessage::own_given`); `None` when a reader of its record has to ask
+/// the object.
+pub(crate) fn message_given(
+    message: &Bound<'_, PyAny>,
+) -> Option<crate::types::pydantic::GivenFields> {
+    PyMessage::own_given(message)
+}
+
 /// The crate's own allocation behind a native `Message` as it stands now
 /// (shared, not copied); `None` for any other object. Its address is the
 /// message's identity for as long as the object, or anything sharing the

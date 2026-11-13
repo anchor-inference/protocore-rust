@@ -138,6 +138,7 @@ pub(crate) fn field_values<T: Serialize>(
         read: &mut read,
         next: 0,
         only: only.clone(),
+        held: host.names(),
         failure: None,
     };
     match inner.serialize(&mut sink) {
@@ -502,6 +503,9 @@ struct Sink<'a, 'py> {
     next: usize,
     /// The one field wanted, when only one is.
     only: Option<String>,
+    /// The fields the model holds an object for: a reader gets that object,
+    /// so what the value holds there is not read.
+    held: Vec<String>,
     failure: Option<PyErr>,
 }
 
@@ -512,6 +516,9 @@ impl Sink<'_, '_> {
         };
         self.next = index + 1;
         if self.only.as_deref().is_some_and(|only| only != name) {
+            return Ok(());
+        }
+        if self.held.iter().any(|held| held == name) {
             return Ok(());
         }
         if let Some(Some(default)) = self.layout.defaults.get().map(|all| &all[index])

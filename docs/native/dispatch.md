@@ -219,11 +219,8 @@ and two delegations of one message overlapping.
   the crate's; an ask-user pause inside a fanned-out batch;
   a terminal call while the prose gate,
   the candidate repair or the pre-dispatch verify is on; a tool raced
-  against the run's cancel event; rule activation with discovery on; the
-  `next` of a host's `tool_execute` around handler on a turn the bridge
-  drives (the bridge runs the handler as a call of the turn and takes no
-  other call until it returns, so the tool could never run: refused, not
-  left hanging); `admit_evidence` handed to a host's
+  against the run's cancel event; rule activation with discovery on;
+  `admit_evidence` handed to a host's
   `ToolDispatcher.dispatch` (a synchronous Python callable the dispatch
   takes no GIL for).
 - Area `policies`: `commit_usage` with the usage ledger,

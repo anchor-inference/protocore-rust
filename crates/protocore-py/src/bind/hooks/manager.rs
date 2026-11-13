@@ -431,6 +431,15 @@ impl IntoPy for OutcomeValue {
     }
 }
 
+/// What a `next_` answered that is not an outcome, as the value it is.
+struct PlainValue(Value);
+
+impl IntoPy for PlainValue {
+    fn into_py(self: Box<Self>, py: Python<'_>) -> PyResult<Py<PyAny>> {
+        json_to_py(py, &self.0)
+    }
+}
+
 enum Op {
     Dispatch,
     Around(Py<PyAny>),
@@ -461,6 +470,12 @@ impl TurnBody for LifecycleCall {
         false
     }
 
+    /// A handler's `next_` waits for whatever runs the chain to run the
+    /// rest of it.
+    fn asks_its_maker(&self) -> bool {
+        matches!(self.op, Some(Op::Next(_)))
+    }
+
     fn run(self: Box<Self>, drive: Drive) -> BoxFuture<'static, DriveResult> {
         let LifecycleCall {
             manager,
@@ -476,15 +491,20 @@ impl TurnBody for LifecycleCall {
                 Op::Around(work) => manager.around(ctx, host_work(Arc::new(work))).await,
                 Op::Next(next) => {
                     return match capture_next_error(next(ctx)).await {
+                        // `AroundNext` answers `Any`. The rest of a chain
+                        // answers its outcome; the work a caller of
+                        // `around` wraps - which the host registry it was
+                        // handed to calls as its `next_` - answers whatever
+                        // it likes, the dispatch's tool call nothing
+                        // (`produced.append(await _run_tool())`). What does
+                        // not read as an outcome is handed back as it is.
                         Ok(value) => {
-                            let outcome: LifecycleOutcome =
-                                serde_json::from_value(value).map_err(|e| {
-                                    TurnFailure::Port(PortError::exception(
-                                        NEXT_FAILED.iter().copied(),
-                                        e.to_string(),
-                                    ))
-                                })?;
-                            Ok(Some(Box::new(OutcomeValue(outcome)) as Box<dyn IntoPy>))
+                            match serde_json::from_value::<LifecycleOutcome>(value.clone()) {
+                                Ok(outcome) if value.is_object() => {
+                                    Ok(Some(Box::new(OutcomeValue(outcome)) as Box<dyn IntoPy>))
+                                }
+                                _ => Ok(Some(Box::new(PlainValue(value)) as Box<dyn IntoPy>)),
+                            }
                         }
                         Err((_, Some(err))) => Err(TurnFailure::Port(err)),
                         Err((failure, None)) => Err(TurnFailure::Port(PortError::exception(
