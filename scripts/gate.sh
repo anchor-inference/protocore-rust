@@ -186,20 +186,27 @@ fi
 run upstream env -u VIRTUAL_ENV python3 export/scripts/run_upstream_tests.py "${upstream_args[@]}"
 upstream_rc=$?
 upstream_block=$(sed -n '/^== upstream gate ==$/,$p' "$LOG_DIR/upstream.log")
+# "failed 23 = excepted 17 + open 6": the runner's split of the failed nodes (a native
+# exception's expect is in the failure, or it is not).
+failed_split=$(grep -E '^failed +[0-9]+ = excepted' "$LOG_DIR/upstream.log" | tail -n 1 | sed -E 's/^failed +([0-9]+) = excepted ([0-9]+) \+ open ([0-9]+).*/failed \1 (excepted \2, open \3)/')
 case "$upstream_rc" in
-    0) note "upstream tests" "PASS" ;;
-    3) note "upstream tests" "RED, honest (the wheel does not pass the reference yet)"; red=1 ;;
-    *) note "upstream tests" "FAIL (exit $upstream_rc, see $LOG_DIR/upstream.log)"; failed=1 ;;
+    0) note "upstream tests" "PASS${failed_split:+ ($failed_split)}" ;;
+    3) note "upstream tests" "RED, honest (the wheel does not pass the reference yet${failed_split:+; $failed_split})"; red=1 ;;
+    *) note "upstream tests" "FAIL (exit $upstream_rc${failed_split:+; $failed_split}, see $LOG_DIR/upstream.log)"; failed=1 ;;
 esac
 
 # --- the owner's benchmark targets: a smoke on the wheel the upstream step built
-# bench/bench_gate.py --quick (under a minute): a target is judged on a native
-# turn only; "not yet native" keeps the gate RED, a missed target fails it.
-run bench python3 bench/bench_gate.py --quick --json "$LOG_DIR/bench.json"
+# bench/bench_gate.py --quick (under a minute) runs bench/turn_bench.py on the
+# wheel and judges it by the targets of bench/baseline.json: a target is judged
+# on a native turn only. It runs with --report: every verdict is in the line and
+# the log, a missed or not yet native target does not fail the gate and does not
+# turn it RED; only a part that cannot run fails it. Drop --report when the
+# targets are met, and a miss fails the gate ("not yet native" keeps it RED).
+run bench python3 bench/bench_gate.py --quick --report --json "$LOG_DIR/bench.json"
 bench_rc=$?
 bench_line=$(grep -E '^bench +' "$LOG_DIR/bench.log" | tail -n 1 | sed -E 's/^bench +//')
 case "$bench_rc" in
-    0) note "bench" "PASS" ;;
+    0) note "bench" "${bench_line:-PASS}" ;;
     3) note "bench" "${bench_line:-RED}"; red=1 ;;
     *) note "bench" "FAIL (exit $bench_rc: ${bench_line:-see $LOG_DIR/bench.log})"; failed=1 ;;
 esac

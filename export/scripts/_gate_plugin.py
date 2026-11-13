@@ -174,6 +174,7 @@ _NODE_ITEMS: dict[str, object] = {}  # node -> item, for nodes settled again at 
 _TAMPERED_OUTSIDE: list[str] = []
 _RAW: dict[str, str] = {}  # node -> pytest's own outcome (reruns)
 _STUB_NAMES: dict[str, list[str]] = {}  # node -> stand-ins its UnbuiltError named
+_FAIL_TEXT: dict[str, str] = {}  # failed or error node -> what its first failure said (the chain's messages)
 _ONLY: set[str] | None = set(_SPEC["only"]) if _SPEC.get("only") is not None else None
 # node id or test file -> what the test read of the sources
 _SOURCE_READS: dict[str, list[str]] = {}
@@ -373,6 +374,32 @@ def _unbuilt_names(exc: BaseException | None) -> list[str]:
         if name and name not in names:
             names.append(name)
     return names
+
+
+#: The most of a failure's text kept per node.
+_FAIL_TEXT_LIMIT = 8000
+
+
+def _failure_text(report: pytest.TestReport) -> str:
+    """What a failed report says, for the gate to compare with an exception's ``expect``.
+
+    The message of every exception of the chain (the cause and the context
+    included) and the ``E`` lines of its traceback, which carry pytest's
+    assert rewriting; not the captured output and logs, which are no part of
+    the failure.
+    """
+    longrepr = report.longrepr
+    chain = getattr(longrepr, "chain", None)
+    parts: list[str] = []
+    if chain:
+        for traceback, crash, _ in chain:
+            if crash is not None:
+                parts.append(crash.message)
+            for entry in getattr(traceback, "reprentries", []):
+                parts.extend(line[1:].strip() for line in getattr(entry, "lines", []) if line.startswith("E "))
+    elif longrepr is not None:
+        parts.append(str(longrepr))
+    return "\n".join(dict.fromkeys(p for p in parts if p))[:_FAIL_TEXT_LIMIT]
 
 
 def _check_loaded(when: str) -> None:
@@ -844,6 +871,8 @@ def pytest_runtest_makereport(item: pytest.Item, call):
         if report.when == "teardown":
             _stub_by_outcome(nodeid)
         return
+    if report.failed and nodeid not in _FAIL_TEXT:
+        _FAIL_TEXT[nodeid] = _failure_text(report)
     if report.when == "call":
         if hasattr(report, "wasxfail"):
             _OUTCOMES[nodeid] = "xpassed" if report.passed else "xfailed"
@@ -1021,6 +1050,7 @@ def pytest_sessionfinish(session: pytest.Session, exitstatus: int) -> None:
         "params": _PARAMS,
         "stub_reasons": _REASONS,
         "stub_names": _STUB_NAMES,
+        "failure_text": {n: t for n, t in _FAIL_TEXT.items() if _OUTCOMES.get(n) in ("failed", "error")},
         "turns": _TURNS,
         "reference_source_reads": {} if _WHEEL else _reference_reads(),
         "trace": _TRACE,
