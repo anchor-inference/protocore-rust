@@ -592,18 +592,33 @@ pub async fn drive_one_stream(
         ..request::RequestArgs::default()
     })
     .map_err(|e| TurnError::Internal(e.to_string()))?;
-    let raw_estimate = estimate.uncalibrated
-        + system_tokens
-        + crate::runtime::request_budget::request_surface_tokens(&request.tools, &rc);
-    // `estimate_request_prompt_tokens` as the request-budget module holds
-    // it: a host's replacement sizes the request (asked once per request).
+    // `estimate_request_prompt_tokens(request, rc)` (`request_budget.py:413`)
+    // as the request-budget module holds it: a host's replacement sizes the
+    // request (asked once per request; whether it is replaced was settled
+    // when the turn opened), and the raw figure is recovered from it as the
+    // reference's fit recovers it (`round(estimate / calibration)`).
     let host_estimate = match engine.host().filter(|host| host.host_request_estimate()) {
         Some(host) => Some(host.host_estimate_request_prompt_tokens(cx, &request)?),
         None => None,
     };
-    let prompt_tokens = host_estimate.unwrap_or_else(|| {
-        estimate_request_prompt_tokens_from(&request, &rc, estimate.uncalibrated + system_tokens)
-    });
+    let (raw_estimate, prompt_tokens) = match host_estimate {
+        None => (
+            estimate.uncalibrated
+                + system_tokens
+                + crate::runtime::request_budget::request_surface_tokens(&request.tools, &rc),
+            estimate_request_prompt_tokens_from(
+                &request,
+                &rc,
+                estimate.uncalibrated + system_tokens,
+            ),
+        ),
+        Some(estimate) => (
+            crate::runtime::context::compaction::py_round(
+                estimate as f64 / rc.token_estimate_calibration,
+            ),
+            estimate,
+        ),
+    };
     // Cleared before the fit (`query.py:5262`): a fit that refuses the
     // request locally raises what a provider does, and the rejection's
     // handler must not read a size the provider never saw as evidence.

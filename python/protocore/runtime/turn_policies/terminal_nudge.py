@@ -37,7 +37,6 @@ see; the forcing's own state is the run's, snapshot-persisted, and everything
 else about the decision is here.
 """
 from __future__ import annotations
-from protocore._rs import _Unbuilt
 from collections.abc import AsyncIterator, Callable
 from dataclasses import dataclass
 from typing import Any
@@ -60,6 +59,6 @@ from protocore.runtime.turn_policies import (
     RunPredicate,
     StateChangeEmitter,
 )
-ForcedTerminalCall = _Unbuilt("protocore.runtime.turn_policies.terminal_nudge.ForcedTerminalCall")
-TerminalNudgePolicy = _Unbuilt("protocore.runtime.turn_policies.terminal_nudge.TerminalNudgePolicy")
+from protocore._rs.runtime.turn_policies.terminal_nudge import ForcedTerminalCall as ForcedTerminalCall
+from protocore._rs.runtime.turn_policies.terminal_nudge import TerminalNudgePolicy as TerminalNudgePolicy
 __all__ = ["ForcedTerminalCall", "TerminalNudgePolicy"]

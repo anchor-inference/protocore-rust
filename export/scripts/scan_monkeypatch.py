@@ -201,6 +201,30 @@ HONOURED: dict[str, tuple[Path, str, Path, str, str]] = {
 }
 
 
+# The resume reads the host's clock: ``resume_from_snapshot`` sets the engine's clock to
+# the host's (PyClock) before it re-anchors, so a test that patches ``time`` and resumes
+# reaches the native resume. Believed only while the binding's source carries the switch
+# (``needle``) and the binding test that patches the clock around a resume is defined;
+# ``check_honoured.py`` shows the scan goes red without either.
+# (binding source, needle, proof file, proof test)
+RESUME_HOST_CLOCK: tuple[Path, str, Path, str] = (
+    REPO_ROOT / "crates" / "protocore-py" / "src" / "bind" / "resume" / "engine_methods.rs",
+    ".set_clock(Box::new(crate::rt::py_clock::PyClock::new(",
+    BIND_TESTS / "test_resume_host_clock.py",
+    "test_the_resume_re_anchors_on_the_hosts_clock",
+)
+
+
+def _resume_reads_host_clock(claim: tuple[Path, str, Path, str] | None = None) -> bool:
+    """Whether the native resume reads the clock a test patched (see ``RESUME_HOST_CLOCK``)."""
+    source, needle, proof, test = RESUME_HOST_CLOCK if claim is None else claim
+    if not source.exists() or needle not in source.read_text(encoding="utf-8"):
+        return False
+    return proof.exists() and re.search(
+        rf"^(async )?def {re.escape(test)}\(", proof.read_text(encoding="utf-8"), re.M
+    ) is not None
+
+
 def _honoured(dotted: str, table: dict[str, tuple[Path, str, Path, str, str]] | None = None) -> str | None:
     """Why the binding sees a patch of ``dotted``, or None when it does not (or no longer does)."""
     found = (HONOURED if table is None else table).get(dotted)
@@ -586,9 +610,9 @@ def scan(pin: Path) -> list[Site]:
                 scope, quals = "module", [q for q, _ in _functions(tree) if q.rsplit("::", 1)[-1].startswith("test")]
             else:
                 scope, quals = _tests_reaching(tree, fn)
-            if klass == "port" and "clock" in why:
+            if klass == "port" and "clock" in why and not _resume_reads_host_clock():
                 # The binding reads the clock through Python while it drives a
-                # turn; resume_from_snapshot reads the engine's own Clock.
+                # turn; a resume that reads the engine's own Clock does not.
                 functions = dict(_functions(tree))
                 resumes = [q for q in quals if q in functions and _reaches_name(tree, functions[q], RESUME_ENTRY)]
                 if resumes:
