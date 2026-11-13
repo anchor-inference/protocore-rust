@@ -19,8 +19,8 @@ use protocore::contracts::types::HookEvent;
 use protocore::ports::hooks::{AroundNext, Disposer, Handler, LifecycleRegistry, RegisterArgs};
 use protocore::ports::{CallCx, PortError, PortFuture, ready};
 use protocore::runtime::correctness_bind::{
-    CommitUsage, CorrectnessHost, IntentView, commit_usage, fire_lifecycle, lifecycle_registry,
-    mark_intent_recovery, persist_correctness,
+    CommitUsage, CorrectnessHost, IntentView, LifecycleIdentity, commit_usage, fire_lifecycle,
+    fire_lifecycle_through, lifecycle_registry, mark_intent_recovery, persist_correctness,
 };
 use protocore::runtime::events::types::EventType;
 use protocore::runtime::telemetry::Span;
@@ -317,6 +317,57 @@ fn fire_dispatches_the_context_and_reports_an_allow_without_a_reason() {
     assert_eq!(context.session_id, "sess");
     assert_eq!(context.tenant_id, "ten");
     assert_eq!(context.payload, payload());
+}
+
+#[test]
+fn fire_through_a_known_registry_dispatches_with_the_given_identity() {
+    let (cx, _g) = cx();
+    let (engine, seen) = hooks_on(1, LifecycleOutcome::default());
+    let registry = engine.registry.clone().unwrap();
+    let identity = LifecycleIdentity {
+        run_id: "run-9".to_owned(),
+        session_id: "s9".to_owned(),
+        tenant_id: "t9".to_owned(),
+    };
+    let (outcome, event) = run(fire_lifecycle_through(
+        &cx,
+        registry.as_ref(),
+        &identity,
+        HookEvent::TurnStart,
+        &payload(),
+    ))
+    .unwrap();
+    assert!(outcome.allowed());
+    let event = event.unwrap();
+    assert_eq!(event.run_id, "run-9");
+    assert_eq!(
+        Value::Object(event.payload),
+        json!({"hook": "turn_start", "decision": "allow"})
+    );
+    let context = seen.with(|s| s[0].clone());
+    assert_eq!(
+        (context.run_id, context.session_id, context.tenant_id),
+        ("run-9".to_owned(), "s9".to_owned(), "t9".to_owned())
+    );
+    assert_eq!(context.payload, payload());
+}
+
+#[test]
+fn fire_through_with_nobody_registered_allows_with_the_payload_and_no_event() {
+    let (cx, _g) = cx();
+    let (engine, seen) = hooks_on(0, LifecycleOutcome::default());
+    let registry = engine.registry.clone().unwrap();
+    let (outcome, event) = run(fire_lifecycle_through(
+        &cx,
+        registry.as_ref(),
+        &LifecycleIdentity::default(),
+        HookEvent::TurnStart,
+        &payload(),
+    ))
+    .unwrap();
+    assert_eq!(outcome.payload, payload());
+    assert!(event.is_none());
+    assert!(seen.with(|s| s.is_empty()));
 }
 
 #[test]
