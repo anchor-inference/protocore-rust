@@ -523,7 +523,8 @@ const STABLE: &[&str] = &["_exact_token_counts", "_candidate_delivery_gate"];
 
 /// Slots whose assigned object is the one the attribute reads as next (the
 /// pin's engine holds the very object): a `CompactionState`, which becomes
-/// a view of the engine's state, and a `CompactCheckpoint`, taken by value.
+/// a view of the engine's state, and a `CompactCheckpoint`, which becomes
+/// the engine's checkpoint.
 const ASSIGNED_IS_READ: &[&str] = &["compaction_state", "compact_checkpoint"];
 
 /// The engine's properties whose getter answers a held value first, so a
@@ -611,7 +612,10 @@ impl QueryEngineCore {
             let new = value.bind(py);
             let same = old.is(new)
                 || STABLE.contains(&name)
-                || (old.get_type().is(new.get_type()) && old.eq(new).unwrap_or(false));
+                || match crate::bind::context::engine_state::same_checkpoint(&old, new) {
+                    Some(same) => same,
+                    None => old.get_type().is(new.get_type()) && old.eq(new).unwrap_or(false),
+                };
             if same {
                 return Ok(old.unbind());
             }

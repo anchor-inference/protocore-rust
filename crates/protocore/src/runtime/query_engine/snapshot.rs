@@ -498,7 +498,7 @@ fn build(
                 compact_checkpoint: s
                     .compact_checkpoint
                     .as_ref()
-                    .map(|checkpoint| checkpoint.to_dict()),
+                    .map(|checkpoint| checkpoint.get().to_dict()),
                 skill_catalog_block_sha256: s
                     .skill_catalog_block
                     .as_ref()

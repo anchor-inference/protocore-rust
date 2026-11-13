@@ -52,7 +52,7 @@ fn spent() -> EngineState {
     use protocore::contracts::runtime_constants::LoopConstants;
     use protocore::contracts::step_settings::StepSettings;
     use protocore::ports::PortError;
-    use protocore::runtime::compact_checkpoint::CompactCheckpoint;
+    use protocore::runtime::compact_checkpoint::{CompactCheckpoint, SharedCheckpoint};
     use protocore::runtime::context::compaction::CompactionState;
     use protocore::runtime::query_engine::state::{
         HistoryEstimateMemo, IdleCompactionProbe, PromptAnchor,
@@ -134,14 +134,14 @@ fn spent() -> EngineState {
         token_estimate_calibration_model: "m-2".into(),
         last_fitted_request_max_tokens: Some(12),
         last_dispatched_prompt: Some(("m".into(), 30)),
-        compact_checkpoint: Some(CompactCheckpoint {
+        compact_checkpoint: Some(SharedCheckpoint::new(CompactCheckpoint {
             entry_id: "e".into(),
             summary: "s".into(),
             retained_from_index: 1,
             file_op_facts: vec![],
             instructions: String::new(),
             reason: "r".into(),
-        }),
+        })),
         compaction_state: CompactionState {
             retry_count: 2,
             reactive_retry_count: 1,

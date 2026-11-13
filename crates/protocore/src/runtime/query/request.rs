@@ -392,6 +392,7 @@ pub fn llm_history(
     let (evicted_view, evicted) =
         evicted_history(history, rc, &mut evict_render, &pinned, &config.tool_roles)?;
     // `:1170`: `apply_checkpoint(view, getattr(engine, "compact_checkpoint", None))`.
+    let checkpoint = checkpoint.map(|shared| shared.get());
     let mut view = apply_checkpoint(&evicted_view, checkpoint.as_ref());
     // `:1171-1186`: after the checkpoint, before the split; the decision is
     // sticky and the engine keeps it.

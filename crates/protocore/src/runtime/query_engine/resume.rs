@@ -1301,7 +1301,9 @@ async fn resume_pulled(
         // is a list, else empty (`:4062-4073`).
         s.pinned_tool_result_ids = string_entries(snapshot, "pinned_tool_result_ids");
         s.trimmed_tool_result_ids = string_entries(snapshot, "trimmed_tool_result_ids");
-        s.compact_checkpoint = continuity.compact_checkpoint;
+        s.compact_checkpoint = continuity
+            .compact_checkpoint
+            .map(crate::runtime::compact_checkpoint::SharedCheckpoint::new);
         let records = continuity.records;
         s.active_rule_paths = records.active_rule_paths;
         s.discovered_rules = records.discovered_rules;

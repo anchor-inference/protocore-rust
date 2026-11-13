@@ -28,7 +28,7 @@ use crate::contracts::types::Message;
 use crate::exec::lock::{Level, LevelLock};
 use crate::ports::drive::CallCx;
 use crate::ports::history::HistorySnapshot;
-use crate::runtime::compact_checkpoint::CompactCheckpoint;
+use crate::runtime::compact_checkpoint::SharedCheckpoint;
 use crate::runtime::context::compaction::CompactionState;
 use crate::runtime::loop_state::LoopState;
 use crate::runtime::tool_deferral::DeferralState;
@@ -189,8 +189,8 @@ pub struct EngineState {
     pub last_fitted_request_max_tokens: Option<i64>,
     /// `_last_dispatched_prompt` (`query.py:5340`): `(model, raw estimate)`.
     pub last_dispatched_prompt: Option<(String, i64)>,
-    /// `compact_checkpoint`.
-    pub compact_checkpoint: Option<CompactCheckpoint>,
+    /// `compact_checkpoint`: shared with the host's object of it.
+    pub compact_checkpoint: Option<SharedCheckpoint>,
     /// `compaction_state`.
     pub compaction_state: CompactionState,
     /// `_proactive_suspension_gates_left` / `_proactive_suspension_prompt_tokens`.

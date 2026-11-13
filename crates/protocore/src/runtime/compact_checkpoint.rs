@@ -107,6 +107,53 @@ impl CompactCheckpoint {
     }
 }
 
+/// A checkpoint as an engine holds it: one value every holder shares, as the
+/// pin's engine holds one `CompactCheckpoint` object (`query_engine.py:1606`)
+/// that the host may hold too. A field changed through one holder is what
+/// every other one reads; an engine that takes another checkpoint lets go of
+/// this one, which keeps what it has. A clone is another holder of the same
+/// value; two holders compare by value.
+#[derive(Clone)]
+pub struct SharedCheckpoint(Arc<crate::exec::lock::LevelLock<CompactCheckpoint>>);
+
+impl SharedCheckpoint {
+    pub fn new(checkpoint: CompactCheckpoint) -> Self {
+        Self(Arc::new(crate::exec::lock::LevelLock::new(
+            crate::exec::lock::Level::Cell,
+            checkpoint,
+        )))
+    }
+
+    /// The value as it is now.
+    pub fn get(&self) -> CompactCheckpoint {
+        self.0.with(|checkpoint| checkpoint.clone())
+    }
+
+    /// Read or change the value in place.
+    pub fn with<R>(&self, f: impl FnOnce(&mut CompactCheckpoint) -> R) -> R {
+        self.0.with(f)
+    }
+
+    /// Whether `other` holds this very value.
+    pub fn same(&self, other: &SharedCheckpoint) -> bool {
+        Arc::ptr_eq(&self.0, &other.0)
+    }
+}
+
+impl PartialEq for SharedCheckpoint {
+    fn eq(&self, other: &Self) -> bool {
+        self.same(other) || self.get() == other.get()
+    }
+}
+
+impl Eq for SharedCheckpoint {}
+
+impl std::fmt::Debug for SharedCheckpoint {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        self.get().fmt(f)
+    }
+}
+
 /// `str(value)` of a JSON value as Python reads it back.
 fn json_str(value: &Value) -> String {
     match value {

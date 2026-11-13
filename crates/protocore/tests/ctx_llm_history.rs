@@ -104,7 +104,10 @@ fn configured(engine: QueryEngine, case: &Value) -> QueryEngine {
     engine.with_state_host(|s| s.trimmed_tool_result_ids = trimmed.into_iter().collect());
     if let Some(raw) = case["checkpoint"].as_object() {
         let checkpoint = CompactCheckpoint::from_dict(raw);
-        engine.with_state_host(|s| s.compact_checkpoint = Some(checkpoint));
+        engine.with_state_host(|s| {
+            s.compact_checkpoint =
+                Some(protocore::runtime::compact_checkpoint::SharedCheckpoint::new(checkpoint))
+        });
     }
     for id in strings(&case["pinned"]) {
         engine.pin_tool_result(&id);
