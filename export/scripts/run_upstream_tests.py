@@ -461,7 +461,11 @@ def _run_on_wheel(shards: Shards, root: Path, tests: list[str], files: list[str]
         results.append(run(len(parts), envs[0], quiet, f"{name or 'wheel'}-quiet"))
         sys.stdout.write("".join(outputs[len(parts)]))
         sys.stdout.flush()
-    return results[0] if len(results) == 1 else _gate_shards.merge(results)
+    merged = results[0] if len(results) == 1 else _gate_shards.merge(results)
+    merged["shard_report"] = {"shards": len(parts), "alone": bool(quiet), "files": len(files),
+                              "partition": _gate_shards.partition_problems(files, shares, quiet),
+                              "duplicates": _gate_shards.duplicated(merged.get("collected", []))}
+    return merged
 
 
 SWAPS = ("none", "absent")
@@ -1468,6 +1472,8 @@ def main() -> int:
     # 4. comparison ----------------------------------------------------------
     result, extra = _classify(reference, wheel)
     native_path = _native_path(reference, wheel, result)
+    shard_report = wheel.get("shard_report") or {"shards": 1, "alone": False, "files": 0, "partition": [],
+                                                 "duplicates": []}
     counts = _counts(result)
     split_counts = _split_counts(result, failure_class)
     collection_errors = wheel["collection_errors"]
@@ -1519,6 +1525,9 @@ def main() -> int:
         honest_problems.append(f"{len(identity['problems'])} problems in the identity rerun")
     for line in identity["problems"]:
         log(f"identity: {line}")
+    shard_problems = _gate_shards.report_problems(shard_report, counts["missing"])
+    if shard_problems:
+        honest_problems.append("the nodes were not shared out once each: " + "; ".join(shard_problems))
     if dirty:
         honest_problems.append(f"the wheel was built from a tree with {len(dirty)} uncommitted paths")
     if native_path["without_native_drive"]:
@@ -1551,7 +1560,7 @@ def main() -> int:
               "spawned_python": wheel.get("spawned_python", {}),
               "collect_taint": wheel.get("collect_taint", {}), "fixture_taint": wheel.get("fixture_taint", []),
               "collection_errors": collection_errors, "stubs": facts["stubs"],
-              "identity": identity, "native_path": native_path}
+              "identity": identity, "native_path": native_path, "shard_report": shard_report}
     (GATE_DIR / "comparison.json").write_text(json.dumps(report, indent=0), encoding="utf-8")
 
     def row(name: str, c: Counter) -> str:
@@ -1580,6 +1589,11 @@ def main() -> int:
     log(f"wheel run   collected={len(wheel['collected'])} collection_errors={len(collection_errors)} "
         f"(UnbuiltError: {len(collection_errors) - len(not_unbuilt)}) "
         + _cells(split_counts) + f"  ({wheel_seconds} s)")
+    accounted = len(result) - counts["missing"]
+    log(f"shards      {shard_report['shards']}{' + 1 alone' if shard_report['alone'] else ''} "
+        f"({shard_report['files']} test files): {accounted} of {len(reference['collected'])} reference nodes ran, "
+        f"{len(shard_report['duplicates'])} ran in more than one shard, {counts['missing']} in none : "
+        f"{'OK' if not shard_problems else 'FAIL'}")
     n_failed = counts["failed"] + counts["error"]
     log(f"failed      {n_failed} = excepted {len(failed_excepted)} + open {len(failed_open)}"
         f"  (excepted: a native exception's expect is in the failure; open: it is not; "

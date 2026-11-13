@@ -455,3 +455,49 @@ def test_the_release_wheel_has_no_quiet_part_but_arrives_for_the_turns(runner, m
     runner._binding_tests(Path("/venv/bin/python"), {}, tmp_path, turns, release=True)
     assert len(seen) == 1 and "-n" in seen[0] and not any(a.startswith("--ignore=") for a in seen[0])
     assert turns.arrived == 1
+
+
+# --- exceptions nobody needs, and how the nodes were shared out --------------
+
+def test_the_plan_that_loses_or_repeats_a_file_is_a_problem(shards):
+    files = ["tests/a.py", "tests/b.py", "tests/c.py"]
+    assert shards.partition_problems(files, [["tests/a.py"], ["tests/b.py"]], ["tests/c.py"]) == []
+    assert "no shard" in shards.partition_problems(files, [["tests/a.py"], ["tests/b.py"]], [])[0]
+    assert "more than one shard" in shards.partition_problems(files, [["tests/a.py", "tests/b.py"], ["tests/b.py"]],
+                                                               ["tests/c.py"])[0]
+    assert "not the run's" in shards.partition_problems(files, [files, ["tests/z.py"]], [])[0]
+
+
+def test_a_node_that_ran_twice_or_in_no_shard_fails_the_run(shards):
+    assert shards.duplicated(["a::1", "b::1", "a::1", "c::1", "a::1"]) == ["a::1"]
+    clean = {"partition": [], "duplicates": []}
+    assert shards.report_problems(clean, 0) == []
+    assert "ran in more than one shard" in shards.report_problems({**clean, "duplicates": ["a::1"]}, 0)[0]
+    assert "ran in no shard" in shards.report_problems(clean, 2)[0]
+    assert shards.report_problems({"partition": ["1 test files in no shard: x"], "duplicates": []}, 0)
+
+
+def test_the_merged_summary_of_the_shards_says_how_the_nodes_were_shared(runner, shards, monkeypatch, tmp_path):
+    files = [f"tests/t{i:02}.py" for i in range(40)]
+    collected = [f"{f}::t" for f in files]
+
+    class Env(dict):
+        pass
+
+    envs = [{"venv": tmp_path, "py": tmp_path, "env": {}, "site": tmp_path, "reports": tmp_path} for _ in range(2)]
+
+    def fake(py, env, root, mode, paths, extra, name=None, output=None):
+        return {"collected": [f"{f}::t" for f in paths] + (["tests/t00.py::t"] if name and name.endswith("shard1") else []),
+                "outcomes": {}, "collection_errors": {}, "problems": []}
+
+    monkeypatch.setattr(runner, "_pytest_all", fake)
+    monkeypatch.setattr(runner, "_install_child_hook", lambda *a, **k: tmp_path / "pointer.json")
+    monkeypatch.setattr(runner._gate_shards, "MIN_FILES_PER_SHARD", 5)
+    sh = runner.Shards(envs, {"shards": 2, "quiet": ["tests/t01.py"], "together": [], "binding_quiet": []}, {})
+    merged = runner._run_on_wheel(sh, tmp_path, ["tests"], files, {}, None)
+    report = merged["shard_report"]
+    assert report["shards"] == 2 and report["alone"] is True and report["files"] == 40
+    assert report["partition"] == []
+    # shard 1 reported a node of a file that belongs to the other shard: it ran twice, and the run says so
+    assert report["duplicates"] == ["tests/t00.py::t"]
+    assert sorted(set(merged["collected"])) == sorted(collected)

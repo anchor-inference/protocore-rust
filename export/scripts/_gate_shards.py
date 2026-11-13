@@ -100,6 +100,46 @@ def file_costs(files: list[str], collected: list[str], durations: dict[str, floa
     return cost
 
 
+def partition_problems(files: list[str], shares: list[list[str]], quiet: list[str]) -> list[str]:
+    """What is wrong with a plan: a file in no share, or in two."""
+    placed = [f for share in shares for f in share] + list(quiet)
+    seen: dict[str, int] = {}
+    for f in placed:
+        seen[f] = seen.get(f, 0) + 1
+    twice = sorted(f for f, n in seen.items() if n > 1)
+    lost = sorted(set(files) - set(seen))
+    stray = sorted(set(seen) - set(files))
+    return ([f"{len(lost)} test files in no shard: {', '.join(lost[:3])}"] if lost else []) \
+        + ([f"{len(twice)} test files in more than one shard: {', '.join(twice[:3])}"] if twice else []) \
+        + ([f"{len(stray)} files in a shard that are not the run's: {', '.join(stray[:3])}"] if stray else [])
+
+
+def duplicated(collected: list[str]) -> list[str]:
+    """The nodes the shards between them collected more than once."""
+    seen: set[str] = set()
+    twice: set[str] = set()
+    for nodeid in collected:
+        (twice if nodeid in seen else seen).add(nodeid)
+    return sorted(twice)
+
+
+def report_problems(report: dict, missing: int) -> list[str]:
+    """What the run of the shards says is wrong with how the nodes were shared out.
+
+    ``report`` is what ``run_upstream_tests._run_on_wheel`` leaves in the
+    summary (``shard_report``): the plan's own faults and the nodes that ran
+    in more than one process; ``missing`` is how many reference nodes no
+    process accounted for.
+    """
+    problems = list(report.get("partition", []))
+    if report.get("duplicates"):
+        problems.append(f"{len(report['duplicates'])} nodes ran in more than one shard: "
+                        f"{', '.join(report['duplicates'][:3])}")
+    if missing:
+        problems.append(f"{missing} reference nodes ran in no shard")
+    return problems
+
+
 _LIST_KEYS = ("collected", "touched_stub", "passed_touching_stub", "parametrized_by_stand_in")
 _DICT_KEYS = ("outcomes", "collection_errors", "source_reads", "params", "stub_reasons", "stub_names",
               "failure_text", "spawned_python", "collect_taint", "raw", "turns", "trace", "timed_out",
