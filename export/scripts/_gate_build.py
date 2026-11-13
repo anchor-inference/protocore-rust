@@ -2,26 +2,63 @@
 # This Source Code Form is subject to the terms of the Mozilla Public
 # License, v. 2.0. If a copy of the MPL was not distributed with this
 # file, You can obtain one at https://mozilla.org/MPL/2.0/.
-"""What the gate keeps between runs, and the lock that makes one process wait for another.
+"""The wheels of the gate, built once and kept by what they were built from.
 
-``cache_root`` is where results are kept (``PROTOCORE_GATE_CACHE``, else
-``target/gate/cache``); ``locked`` is an exclusive ``flock`` on a file there, so
-a process that asks for what another is making waits for it and then finds it.
+A release wheel (fat LTO, one codegen unit) takes ten minutes to build. The
+gate needs two - the one it runs the suite and the benchmark on (feature
+``gate``) and the one a release ships (no feature) - and every gate run and
+every unit gate asks for them again. A wheel is a function of the files
+``maturin`` reads, so the gate keeps each wheel under a key of those files and
+builds it only when the key is new:
+
+* the **inputs** are every top-level entry of the tree except the ones that
+  cannot reach a wheel (``docs``, ``export``, ``scripts``, ``bench``, the
+  Markdown of the repository's front, ``.github``, ``clippy.toml``): ``crates``,
+  ``python``, ``Cargo.toml``, ``Cargo.lock``, ``pyproject.toml``,
+  ``rust-toolchain.toml``, the licence files and anything new a tree adds, which
+  counts until someone says it does not. Each is its git object id at ``HEAD``;
+* the **profile** is what the build does with them: the cargo features, the
+  interpreter, ``rustc -vV``, ``maturin --version`` and the compiler
+  environment (``RUSTFLAGS``, ``CARGO_PROFILE_*``, ...). The release profile's
+  settings live in ``Cargo.toml``, an input;
+* a tree with an uncommitted or untracked path among the inputs has no key: its
+  wheel is built, used for this run and never kept (the gate fails such a tree
+  anyway - the wheel answers for a commit only).
+
+The wheel is built in a cargo target directory of its own (``target/gate/
+cargo-<kind>``) so the two builds run together, and while the gate's own
+``cargo clippy`` and ``cargo test`` hold ``target/``. ``flock`` on a lock per
+kind makes a second process that asks for the same wheel wait for the first.
+``GATE_FRESH=1`` builds every wheel again.
 """
 from __future__ import annotations
 
 import fcntl
+import hashlib
 import os
+import shutil
+import subprocess
 import sys
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from pathlib import Path
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 
+#: Top-level entries no wheel is made of.
+NOT_INPUTS = frozenset({"docs", "export", "scripts", "bench", ".github", "README.md", "CONTRIBUTING.md",
+                        "SECURITY.md", "CHANGELOG.md", "clippy.toml"})
+#: Environment variables that change what a compiler makes of the same files.
+BUILD_ENV_PREFIXES = ("RUSTFLAGS", "CARGO_ENCODED_RUSTFLAGS", "CARGO_PROFILE_", "CARGO_BUILD_TARGET", "RUSTC",
+                      "CARGO_TARGET_", "MATURIN_", "PYO3_", "CC", "CXX", "CFLAGS", "LDFLAGS", "RUSTUP_TOOLCHAIN")
+#: Format of the cache; a change of how a key is made bumps it.
+FORMAT = "1"
+#: Wheels of one kind kept besides the newest.
+KEEP = 2
+
 
 def cache_root() -> Path:
-    """Where results are kept: ``PROTOCORE_GATE_CACHE``, else ``target/gate/cache``."""
+    """Where wheels and the reference result are kept: ``PROTOCORE_GATE_CACHE``, else ``target/gate/cache``."""
     env = os.environ.get("PROTOCORE_GATE_CACHE")
     root = Path(env).expanduser().resolve() if env else _target_dir() / "gate" / "cache"
     root.mkdir(parents=True, exist_ok=True)
@@ -31,6 +68,11 @@ def cache_root() -> Path:
 def _target_dir() -> Path:
     env = os.environ.get("CARGO_TARGET_DIR")
     return Path(env).expanduser().resolve() if env else REPO_ROOT / "target"
+
+
+def cargo_target_dir(kind: str) -> Path:
+    """The cargo target directory the wheel of ``kind`` is built in."""
+    return _target_dir() / "gate" / f"cargo-{kind}"
 
 
 @contextmanager
@@ -44,5 +86,102 @@ def locked(name: str) -> Iterator[None]:
             fcntl.flock(handle, fcntl.LOCK_UN)
 
 
+def _git(*args: str) -> subprocess.CompletedProcess:
+    env = {**os.environ, "GIT_NO_REPLACE_OBJECTS": "1"}
+    return subprocess.run(["git", "-C", str(REPO_ROOT), *args], capture_output=True, text=True, env=env)
+
+
+def input_digest() -> tuple[str | None, list[str]]:
+    """The digest of the wheel's inputs at ``HEAD``, and the input paths that are not what ``HEAD`` holds.
+
+    ``(None, ...)`` when the tree cannot be keyed: not a git tree, or an input
+    path is modified or untracked (the second element names up to ten).
+    """
+    tree = _git("ls-tree", "HEAD")
+    if tree.returncode != 0:
+        return None, ["git cannot read this tree"]
+    entries = []
+    for line in tree.stdout.splitlines():
+        meta, _, name = line.partition("\t")
+        if name not in NOT_INPUTS:
+            entries.append(f"{name} {meta.split()[2]}")
+    pathspec = [".", *(f":(exclude){name}" for name in sorted(NOT_INPUTS))]
+    status = _git("status", "--porcelain=v1", "--untracked-files=all", "--", *pathspec)
+    if status.returncode != 0:
+        return None, ["git status failed"]
+    dirty = [line for line in status.stdout.splitlines() if line.strip()]
+    if dirty:
+        return None, dirty[:10]
+    return hashlib.sha256("\n".join(entries).encode()).hexdigest(), []
+
+
+def _tool(*argv: str) -> str:
+    try:
+        run = subprocess.run(list(argv), capture_output=True, text=True)
+    except OSError:
+        return "(missing)"
+    return (run.stdout + run.stderr).strip()
+
+
+def profile_digest(kind: str, features: str | None, python: str) -> str:
+    """What the build does with the inputs: features, interpreter, compiler, tools, environment."""
+    env = sorted(f"{k}={v}" for k, v in os.environ.items() if k.startswith(BUILD_ENV_PREFIXES))
+    parts = [FORMAT, kind, f"features={features or ''}", f"python={python}", _tool("rustc", "-vV"),
+             _tool("cargo", "--version"), _tool("maturin", "--version"), *env]
+    return hashlib.sha256("\n".join(parts).encode()).hexdigest()
+
+
+def wheel_key(kind: str, features: str | None, python: str) -> tuple[str | None, list[str]]:
+    """The key of a wheel, or ``None`` and why it has none."""
+    if os.environ.get("GATE_FRESH"):
+        return None, ["GATE_FRESH is set"]
+    inputs, dirty = input_digest()
+    if inputs is None:
+        return None, dirty
+    return hashlib.sha256((inputs + profile_digest(kind, features, python)).encode()).hexdigest()[:24], []
+
+
+def lookup(kind: str, key: str) -> Path | None:
+    folder = cache_root() / "wheels" / kind / key
+    wheels = sorted(folder.glob("*.whl")) if folder.is_dir() else []
+    return wheels[0] if len(wheels) == 1 and (folder / "ok").exists() else None
+
+
+def _keep(kind: str, key: str) -> None:
+    """Keep the newest ``KEEP`` wheels of a kind; a wheel is a hundred megabytes with its target."""
+    base = cache_root() / "wheels" / kind
+    others = sorted((p for p in base.iterdir() if p.is_dir() and p.name != key), key=lambda p: p.stat().st_mtime,
+                    reverse=True)
+    for stale in others[KEEP - 1:]:
+        shutil.rmtree(stale, ignore_errors=True)
+
+
+def obtain(kind: str, features: str | None, python: str, build: Callable[[Path], Path],
+           say: Callable[[str], None]) -> tuple[Path, str]:
+    """The wheel of ``kind``: kept under its key, else ``build(out_dir)`` made it.
+
+    Returns the wheel's path and how it came: ``reused`` (same key), ``built``
+    (kept now) or ``built, not kept`` (the tree has no key). A second process
+    asking for the same kind waits for the first and then finds its wheel.
+    """
+    with locked(f"wheel-{kind}"):
+        key, why = wheel_key(kind, features, python)
+        if key is not None:
+            hit = lookup(kind, key)
+            if hit is not None:
+                say(f"wheel {kind}: reused {hit.parent.name} (same inputs and profile)")
+                return hit, "reused"
+        out = cache_root() / "wheels" / kind / (key or "uncached")
+        shutil.rmtree(out, ignore_errors=True)
+        out.mkdir(parents=True)
+        say(f"wheel {kind}: building ({'key ' + key if key else 'no key: ' + '; '.join(why[:3])})")
+        wheel = build(out)
+        if key is None:
+            return wheel, "built, not kept"
+        (out / "ok").write_text(key + "\n", encoding="utf-8")
+        _keep(kind, key)
+        return wheel, "built"
+
+
 if __name__ == "__main__":
-    sys.exit("_gate_build.py is a module of run_upstream_tests.py")
+    sys.exit("_gate_build.py is a module of run_upstream_tests.py and gate_prepare.py")

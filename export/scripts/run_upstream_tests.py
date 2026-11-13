@@ -76,12 +76,14 @@ a run is not a gate, says so, and exits 2.
 from __future__ import annotations
 
 import argparse
+import concurrent.futures
 import hashlib
 import json
 import os
 import shutil
 import subprocess
 import sys
+import threading
 import time
 import tomllib
 import zipfile
@@ -444,8 +446,17 @@ def _tree_state() -> tuple[str, list[str]]:
     return head.stdout.strip(), [line for line in status.stdout.splitlines() if line.strip()]
 
 
+_PRINT = threading.Lock()
+
+
 def _build_wheel(py: Path, env: dict[str, str], features: str | None = GATE_WHEEL_FEATURES,
-                 out_dir: Path | None = None) -> Path:
+                 out_dir: Path | None = None, target_dir: Path | None = None, jobs: int | None = None,
+                 label: str = "wheel") -> Path:
+    """``maturin build --release`` in a cargo target directory of its own.
+
+    The compiler's output is kept and printed in one piece when the build ends,
+    so two builds that go together do not interleave their lines.
+    """
     out_dir = out_dir or GATE_DIR / "wheel"
     shutil.rmtree(out_dir, ignore_errors=True)
     maturin = shutil.which("maturin", path=env.get("PATH"))
@@ -453,16 +464,70 @@ def _build_wheel(py: Path, env: dict[str, str], features: str | None = GATE_WHEE
         raise SystemExit("maturin is not on PATH")
     build_env = dict(env)
     build_env.pop("PYTHONDONTWRITEBYTECODE", None)
+    if target_dir is not None:
+        build_env["CARGO_TARGET_DIR"] = str(target_dir)
+    if jobs is not None:
+        build_env["CARGO_BUILD_JOBS"] = str(jobs)
     # The binding's own tests need the bridge's test aids (the scripted turn,
     # the GIL counter, the forced fallback wake-up): feature `gate` of
     # protocore-py. A release wheel is built without them.
-    subprocess.check_call([maturin, "build", "--release", *(["--features", features] if features else []),
-                           "-i", str(py), "-o", str(out_dir)],
-                          cwd=REPO_ROOT, env=build_env)
+    cmd = [maturin, "build", "--release", *(["--features", features] if features else []),
+           "-i", str(py), "-o", str(out_dir)]
+    started = time.monotonic()
+    proc = subprocess.run(cmd, cwd=REPO_ROOT, env=build_env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+                          text=True)
+    with _PRINT:
+        log(f"+ ({label}: CARGO_TARGET_DIR={build_env.get('CARGO_TARGET_DIR', '')} "
+            f"CARGO_BUILD_JOBS={build_env.get('CARGO_BUILD_JOBS', '')}) " + " ".join(cmd))
+        sys.stdout.write(proc.stdout)
+        log(f"({label}: maturin took {round(time.monotonic() - started, 1)} s, exit {proc.returncode})")
+    if proc.returncode != 0:
+        raise SystemExit(f"maturin build failed ({label}, exit {proc.returncode})")
     wheels = sorted(out_dir.glob("*.whl"))
     if len(wheels) != 1:
         raise SystemExit(f"maturin left {len(wheels)} wheels in {out_dir}")
     return wheels[0]
+
+
+def _jobs() -> int:
+    """The cargo jobs one of two builds that go together gets: half of ``CARGO_BUILD_JOBS`` (else of the cores)."""
+    total = int(os.environ.get("CARGO_BUILD_JOBS") or (os.cpu_count() or 4))
+    return max(1, total // 2)
+
+
+def _obtain_wheel(kind: str, python: str, suffix: str, features: str | None, jobs: int | None) -> tuple[Path, str]:
+    """The gate's wheel (``gate``, feature ``gate``) or the release's (``release``, none), kept by its key."""
+    venv = REPO_ROOT / "target" / "gate" / f"{'venv-wheel' if kind == 'gate' else 'venv-release'}{suffix}"
+
+    def build(out_dir: Path) -> Path:
+        build_py = _make_venv(venv, python, [])
+        return _build_wheel(build_py, _clean_env(venv), features, out_dir,
+                            target_dir=_gate_build.cargo_target_dir(f"{kind}{suffix}"), jobs=jobs, label=kind)
+
+    def say(line: str) -> None:
+        with _PRINT:
+            log(line)
+
+    return _gate_build.obtain(f"{kind}{suffix}", features, python, build, say)
+
+
+def _obtain_wheels(python: str, suffix: str) -> dict[str, tuple[Path, str]]:
+    """Both wheels, each in its own cargo target directory and both at once.
+
+    A wheel that is kept for this tree is reused; one that is not is built, and
+    the two builds share the machine (half the cargo jobs each).
+    """
+    kinds = {"gate": GATE_WHEEL_FEATURES, "release": None}
+    with concurrent.futures.ThreadPoolExecutor(max_workers=2) as pool:
+        futures = {k: pool.submit(_obtain_wheel, k, python, suffix, f, _jobs()) for k, f in kinds.items()}
+        return {k: futures[k].result() for k in kinds}
+
+
+def _publish_wheel(wheel: Path, folder: Path) -> Path:
+    """The wheel in the directory the gate has always left it in (``target/upstream-gate/wheel``)."""
+    shutil.rmtree(folder, ignore_errors=True)
+    folder.mkdir(parents=True)
+    return Path(shutil.copy2(wheel, folder / wheel.name))
 
 
 #: What only the gate's wheel may carry: the bridge's test aids and the names
@@ -473,8 +538,8 @@ RELEASE_ABSENT = (b"_TestTurn", b"_TestState", b"PROTOCORE_RT_WAKEUP", b"py_ente
 RELEASE_COUNTERS = ["drives_native", "drives_total", "inline_host_calls", "branch_host_tasks", "sync_direct_calls"]
 
 
-def _release_wheel(python: str, root: Path, suffix: str, must_run: list[str]) -> dict:
-    """The wheel a release ships, built without any feature, in a venv of its own.
+def _release_wheel(python: str, root: Path, suffix: str, must_run: list[str], wheel_file: Path) -> dict:
+    """The wheel a release ships, built without any feature (``wheel_file``), in a venv of its own.
 
     The upstream suite and the binding's tests run on the gate's wheel, which
     carries the bridge's test aids; this is the other one. Checked: every
@@ -485,8 +550,6 @@ def _release_wheel(python: str, root: Path, suffix: str, must_run: list[str]) ->
     conftest), and so do the must-run nodes.
     """
     venv = REPO_ROOT / "target" / "gate" / f"venv-release{suffix}"
-    build_py = _make_venv(venv, python, [])
-    wheel_file = _build_wheel(build_py, _clean_env(venv), features=None, out_dir=GATE_DIR / "wheel-release")
     py = _make_venv(venv, python, [str(wheel_file)])
     env = _clean_env(venv)
     site = _site_packages(py, env)
@@ -1103,35 +1166,49 @@ def main() -> int:
     # 2. wheel ---------------------------------------------------------------
     t0 = time.monotonic()
     wheel_venv = REPO_ROOT / "target" / "gate" / f"venv-wheel{suffix}"
-    build_py = _make_venv(wheel_venv, env_spec["python"], [])
     # The wheel answers for a commit only when it is built from that commit's
     # tree: a change not committed, or a file git does not track, makes the
     # run a FAIL (it still runs, for the numbers).
     head_sha, dirty = _tree_state()
     for line in dirty[:20]:
         log(f"tree: not committed: {line}")
-    wheel_file = _build_wheel(build_py, _clean_env(wheel_venv))
+    # Both wheels (the gate's and the release's) are built once for this tree
+    # and profile, together, or taken from where an earlier run kept them.
+    wheels = _obtain_wheels(env_spec["python"], suffix)
+    for kind, (path, how) in wheels.items():
+        log(f"wheel {kind}: {path.name} ({how})")
+    wheel_file = _publish_wheel(wheels["gate"][0], GATE_DIR / "wheel")
+    release_file = _publish_wheel(wheels["release"][0], GATE_DIR / "wheel-release")
     wheel_py = _make_venv(wheel_venv, env_spec["python"], [str(wheel_file)])
     wheel_env = _clean_env(wheel_venv)
     site = _site_packages(wheel_py, wheel_env)
     log("wheel env: " + _versions(wheel_py, wheel_env))
-    facts = _check_wheel(wheel_py, wheel_env, wheel_file, site)
+    # The wheel a release ships (no features): the same checks, its own tests.
+    release_must_run = [n for n in reference["collected"] if _file_of(n) == MUST_RUN_FILE
+                        and reference["outcomes"].get(n) == "skipped"]
+
+    def check_gate_wheel() -> tuple[dict, subprocess.CompletedProcess]:
+        facts = _check_wheel(wheel_py, wheel_env, wheel_file, site)
+        # The binding's tests compare some native objects with the pin's own
+        # modules, loaded from the pinned checkout.
+        binding = subprocess.run([str(wheel_py), "-P", "-m", "pytest", "-q", "-p", "no:cacheprovider", "--no-cov",
+                                  str(BINDING_TESTS)], capture_output=True, text=True,
+                                 env={**wheel_env, "PROTOCORE_PINNED_TREE": str(root)}, cwd=str(GATE_DIR))
+        return facts, binding
+
+    # The two checks use venvs of their own and the machine has the cores.
+    with concurrent.futures.ThreadPoolExecutor(max_workers=2) as pool:
+        gate_future = pool.submit(check_gate_wheel)
+        release_future = pool.submit(_release_wheel, env_spec["python"], root, suffix, release_must_run, release_file)
+        facts, binding = gate_future.result()
+        release = release_future.result()
     for problem in facts["problems"]:
         log(f"wheel check: {problem}")
-    # The binding's tests compare some native objects with the pin's own
-    # modules, loaded from the pinned checkout.
-    binding = subprocess.run([str(wheel_py), "-P", "-m", "pytest", "-q", "-p", "no:cacheprovider", "--no-cov",
-                              str(BINDING_TESTS)], capture_output=True, text=True,
-                             env={**wheel_env, "PROTOCORE_PINNED_TREE": str(root)}, cwd=str(GATE_DIR))
     binding_line = (binding.stdout.strip().splitlines() or ["(no output)"])[-1]
     log(f"binding tests: exit {binding.returncode}: {binding_line}")
     binding_failing = _keep_binding_output(binding, "wheel") if binding.returncode != 0 else []
     for line in binding_failing:
         log(f"binding tests: {line}")
-    # The wheel a release ships (no features): the same checks, its own tests.
-    release_must_run = [n for n in reference["collected"] if _file_of(n) == MUST_RUN_FILE
-                        and reference["outcomes"].get(n) == "skipped"]
-    release = _release_wheel(env_spec["python"], root, suffix, release_must_run)
     for problem in release["problems"]:
         log(f"release wheel: {problem}")
     log(f"release wheel: {release['wheel']}: {len(release['problems'])} problems; binding tests: "
