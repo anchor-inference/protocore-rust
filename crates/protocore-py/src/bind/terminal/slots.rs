@@ -553,6 +553,53 @@ fn self_verify_slots(py: Python<'_>) -> PyResult<()> {
             Ok(())
         }
     );
+    slot!(
+        py,
+        "_pre_dispatch_terminal_verify_used",
+        |e: &QueryEngine, py| self_verify(e, |s| s.pre_dispatch_used).into_py_any(py),
+        |e: &QueryEngine, v: &Bound<'_, PyAny>| {
+            let v = v.is_truthy()?;
+            self_verify(e, |s| s.pre_dispatch_used = v);
+            Ok(())
+        }
+    );
+    slot!(
+        py,
+        "_terminal_candidate_reveto_used",
+        |e: &QueryEngine, py| self_verify(e, |s| s.candidate_reveto_used).into_py_any(py),
+        |e: &QueryEngine, v: &Bound<'_, PyAny>| {
+            let v = v.is_truthy()?;
+            self_verify(e, |s| s.candidate_reveto_used = v);
+            Ok(())
+        }
+    );
+    // `_terminal_candidate`: `None` or the preserved draft's dict (a copy:
+    // the reference only ever assigns it whole).
+    slot!(
+        py,
+        "_terminal_candidate",
+        |e: &QueryEngine, py: Python<'_>| match self_verify(e, |s| s.candidate.clone()) {
+            None => Ok(py.None()),
+            Some(candidate) =>
+                crate::types::pydantic::json_to_py(py, &serde_json::Value::Object(candidate),),
+        },
+        |e: &QueryEngine, v: &Bound<'_, PyAny>| {
+            let v = if v.is_none() {
+                None
+            } else {
+                match crate::types::pydantic::json_from_py(v)? {
+                    serde_json::Value::Object(candidate) => Some(candidate),
+                    _ => {
+                        return Err(pyo3::exceptions::PyTypeError::new_err(
+                            "_terminal_candidate is a dict or None",
+                        ));
+                    }
+                }
+            };
+            self_verify(e, |s| s.candidate = v);
+            Ok(())
+        }
+    );
     Ok(())
 }
 

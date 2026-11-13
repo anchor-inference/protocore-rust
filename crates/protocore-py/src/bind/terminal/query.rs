@@ -99,7 +99,36 @@ fn append_terminal_tool_nudge(engine: &Bound<'_, PyAny>) -> PyResult<()> {
 #[pyfunction]
 #[pyo3(name = "_terminal_deadline_reached")]
 fn terminal_deadline_reached(engine: &Bound<'_, PyAny>) -> PyResult<bool> {
-    Ok(protocore::runtime::query::recovery::terminal_deadline_reached(&native_engine(engine)?))
+    if engine
+        .cast::<crate::engine::core::QueryEngineCore>()
+        .is_ok()
+    {
+        return Ok(
+            protocore::runtime::query::recovery::terminal_deadline_reached(&native_engine(engine)?),
+        );
+    }
+    // Any other object is read as the pin reads it: `engine.config.rc`,
+    // `getattr(engine, "_run_started_monotonic", 0.0)`, `time.monotonic()`.
+    let py = engine.py();
+    let rc = engine.getattr("config")?.getattr("rc")?;
+    let budget: f64 = rc.getattr("agent_max_seconds")?.extract()?;
+    if budget <= 0.0 {
+        return Ok(false);
+    }
+    let started: f64 = match engine.getattr("_run_started_monotonic") {
+        Ok(value) => value.extract()?,
+        Err(err) if err.is_instance_of::<pyo3::exceptions::PyAttributeError>(py) => 0.0,
+        Err(err) => return Err(err),
+    };
+    if started == 0.0 {
+        return Ok(false);
+    }
+    let slack: f64 = rc
+        .getattr("agent_deadline_finalize_slack_seconds")?
+        .extract()?;
+    let threshold = (budget - slack).max(0.0);
+    let now: f64 = py.import("time")?.call_method0("monotonic")?.extract()?;
+    Ok(now - started >= threshold)
 }
 
 /// `_is_terminal_tool_name(name, terminal_tool)` (`query.py:8351`): any
@@ -217,6 +246,92 @@ fn terminal_only_error_message(
     ))
 }
 
+/// `_finalize_prose_gate_applies(engine, tool_call)` (`query.py:8861`).
+#[pyfunction]
+#[pyo3(name = "_finalize_prose_gate_applies")]
+fn finalize_prose_gate_applies(
+    engine: &Bound<'_, PyAny>,
+    call: &Bound<'_, PyAny>,
+) -> PyResult<bool> {
+    let py = engine.py();
+    let native = native_engine(engine)?;
+    let call = tool_call(call)?;
+    let cx = host_cx(&native);
+    py.detach(|| core::finalize_prose_gate_applies(&native, &cx, &call))
+        .map_err(|e| raise(py, PortError::from(e)))
+}
+
+/// `_terminal_candidate_message(tool_call)` (`query.py:8130`).
+#[pyfunction]
+#[pyo3(name = "_terminal_candidate_message")]
+fn terminal_candidate_message(call: &Bound<'_, PyAny>) -> PyResult<String> {
+    Ok(core::terminal_candidate_message(&tool_call(call)?))
+}
+
+/// `_terminal_candidate_snapshot_args(tool_call)` (`query.py:8148`).
+#[pyfunction]
+#[pyo3(name = "_terminal_candidate_snapshot_args")]
+fn terminal_candidate_snapshot_args(call: &Bound<'_, PyAny>) -> PyResult<Py<PyAny>> {
+    let args = core::terminal_candidate_snapshot_args(&tool_call(call)?);
+    crate::types::pydantic::json_to_py(call.py(), &serde_json::Value::Object(args))
+}
+
+/// `_terminal_candidate_hash(message)` (`query.py:8163`).
+#[pyfunction]
+#[pyo3(name = "_terminal_candidate_hash")]
+fn terminal_candidate_hash(message: &str) -> String {
+    core::terminal_candidate_hash(message)
+}
+
+/// `_resolve_terminal_candidate_corrective(engine, tool_call, corrective)`
+/// (`query.py:8168`).
+#[pyfunction]
+#[pyo3(name = "_resolve_terminal_candidate_corrective")]
+fn resolve_terminal_candidate_corrective(
+    engine: &Bound<'_, PyAny>,
+    call: &Bound<'_, PyAny>,
+    corrective: Option<String>,
+) -> PyResult<Option<String>> {
+    Ok(core::resolve_terminal_candidate_corrective(
+        &native_engine(engine)?,
+        &tool_call(call)?,
+        corrective,
+    ))
+}
+
+/// `_terminal_candidate_repair_applies(engine, tool_call)` (`query.py:8282`).
+#[pyfunction]
+#[pyo3(name = "_terminal_candidate_repair_applies")]
+fn terminal_candidate_repair_applies(
+    engine: &Bound<'_, PyAny>,
+    call: &Bound<'_, PyAny>,
+) -> PyResult<bool> {
+    Ok(core::terminal_candidate_repair_applies(
+        &native_engine(engine)?,
+        &tool_call(call)?,
+    ))
+}
+
+/// `_count_terminal_answer_cited_refs(tool_call)` (`query.py:9452`).
+#[pyfunction]
+#[pyo3(name = "_count_terminal_answer_cited_refs")]
+fn count_terminal_answer_cited_refs(call: &Bound<'_, PyAny>) -> PyResult<usize> {
+    Ok(core::count_terminal_answer_cited_refs(&tool_call(call)?))
+}
+
+/// `_pre_dispatch_terminal_verify_applies(engine, tool_call)` (`query.py:9476`).
+#[pyfunction]
+#[pyo3(name = "_pre_dispatch_terminal_verify_applies")]
+fn pre_dispatch_terminal_verify_applies(
+    engine: &Bound<'_, PyAny>,
+    call: &Bound<'_, PyAny>,
+) -> PyResult<bool> {
+    Ok(core::pre_dispatch_terminal_verify_applies(
+        &native_engine(engine)?,
+        &tool_call(call)?,
+    ))
+}
+
 pub(super) fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
     let ns: Bound<'_, PyModule> = namespace::module(m, MODULE)?;
     ns.add_function(wrap_pyfunction!(resolved_terminal_tool_name, &ns)?)?;
@@ -237,5 +352,16 @@ pub(super) fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
     ns.add_function(wrap_pyfunction!(terminal_only_enforced, &ns)?)?;
     ns.add_function(wrap_pyfunction!(terminal_only_blocks, &ns)?)?;
     ns.add_function(wrap_pyfunction!(terminal_only_error_message, &ns)?)?;
+    ns.add_function(wrap_pyfunction!(finalize_prose_gate_applies, &ns)?)?;
+    ns.add_function(wrap_pyfunction!(terminal_candidate_message, &ns)?)?;
+    ns.add_function(wrap_pyfunction!(terminal_candidate_snapshot_args, &ns)?)?;
+    ns.add_function(wrap_pyfunction!(terminal_candidate_hash, &ns)?)?;
+    ns.add_function(wrap_pyfunction!(
+        resolve_terminal_candidate_corrective,
+        &ns
+    )?)?;
+    ns.add_function(wrap_pyfunction!(terminal_candidate_repair_applies, &ns)?)?;
+    ns.add_function(wrap_pyfunction!(count_terminal_answer_cited_refs, &ns)?)?;
+    ns.add_function(wrap_pyfunction!(pre_dispatch_terminal_verify_applies, &ns)?)?;
     Ok(())
 }
