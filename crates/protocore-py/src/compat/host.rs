@@ -184,13 +184,15 @@ impl HostObj {
         ))
     }
 
-    /// [`call_async`](Self::call_async), with `after` run on the loop's
-    /// thread once the coroutine returned, before its value is read.
+    /// [`call_async`](Self::call_async), with `before` run on the loop's
+    /// thread before the call is made and `after` once the coroutine
+    /// returned, before its value is read.
     pub(crate) fn call_async_then<T: FromHost>(
         &self,
         cx: &CallCx,
         shape: &'static Shape,
         args: Args,
+        before: impl FnOnce(Python<'_>) -> PyResult<()> + Send + 'static,
         after: impl FnOnce(Python<'_>) -> PyResult<()> + Send + 'static,
     ) -> PortFuture<'static, T> {
         debug_assert!(matches!(shape.kind, Kind::Async | Kind::MaybeAsync));
@@ -198,8 +200,12 @@ impl HostObj {
             return ready(Err(no_drive(shape)));
         };
         ASYNC_CALLS.fetch_add(1, Ordering::Relaxed);
+        let make = Self::make(self.obj.clone(), shape, args);
         Box::pin(drive.inline(
-            Self::make(self.obj.clone(), shape, args),
+            move |py| {
+                before(py)?;
+                make(py)
+            },
             move |py, value| {
                 after(py).map_err(|err| port_error_from_py(py, err))?;
                 Self::convert::<T>(py, value)
@@ -216,6 +222,7 @@ impl HostObj {
         shape: &'static Shape,
         args: Args,
         timeout_seconds: f64,
+        before: impl FnOnce(Python<'_>) -> PyResult<()> + Send + 'static,
         after: impl FnOnce(Python<'_>) -> PyResult<()> + Send + 'static,
     ) -> PortFuture<'static, T> {
         debug_assert!(matches!(shape.kind, Kind::Async | Kind::MaybeAsync));
@@ -226,6 +233,7 @@ impl HostObj {
         let make = Self::make(self.obj.clone(), shape, args);
         Box::pin(drive.inline(
             move |py| {
+                before(py)?;
                 let call = make(py)?;
                 Ok(py
                     .import("asyncio")?

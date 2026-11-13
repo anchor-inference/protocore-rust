@@ -400,3 +400,317 @@ async fn a_preapproved_dispatch_runs_a_call_the_gate_would_hold() {
     assert_eq!(got[0].0, call.id);
     assert!(!got[0].2);
 }
+
+/// A concurrent-safe tool that sleeps, notes that it woke, then raises a
+/// `BaseException` the dispatcher does not answer for.
+struct Raising {
+    name: &'static str,
+    delay: std::time::Duration,
+    woke: Arc<std::sync::atomic::AtomicBool>,
+}
+
+impl Tool for Raising {
+    fn name(&self, _: &CallCx) -> Result<String, PortError> {
+        Ok(self.name.to_owned())
+    }
+    fn definition(&self, _: &CallCx) -> Result<ToolDefinition, PortError> {
+        Ok(serde_json::from_value(json!({
+            "name": self.name,
+            "description": format!("{} tool", self.name),
+            "parameters": {"type": "object", "properties": {}, "required": []},
+        }))
+        .unwrap())
+    }
+    fn is_concurrent_safe(&self, _: &CallCx) -> Result<bool, PortError> {
+        Ok(true)
+    }
+    fn invoke<'a>(
+        &'a self,
+        _: &CallCx,
+        _: ToolContext,
+        _: Map<String, Value>,
+    ) -> PortFuture<'a, ToolResult> {
+        let delay = self.delay;
+        let woke = self.woke.clone();
+        let name = self.name;
+        protocore::ports::native(async move {
+            tokio::time::sleep(delay).await;
+            woke.store(true, std::sync::atomic::Ordering::SeqCst);
+            Err(PortError::Base(protocore::ports::Raised::new(
+                ["builtins.KeyboardInterrupt"],
+                format!("{name} raised"),
+            )))
+        })
+    }
+}
+
+/// `asyncio.gather(..., return_exceptions=False)` over a read batch: the
+/// branch that fails first in time is the batch's failure, at once, though
+/// an earlier call of the message fails later; that call is neither
+/// cancelled nor waited for and runs on to its end.
+#[tokio::test]
+async fn a_read_batch_fails_with_the_first_failure_in_time() {
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::time::{Duration, Instant};
+
+    let llm = InMemoryLLMProvider::new();
+    llm.queue_multi_tool_call_response(
+        &[
+            ("a".to_owned(), "Slow".to_owned(), Map::new()),
+            ("b".to_owned(), "Fast".to_owned(), Map::new()),
+        ],
+        "",
+    );
+    llm.queue_response("done", StopReason::EndTurn, 1, 1);
+    let rc = LoopConstants {
+        parallel_read_tools_enabled: true,
+        ..plain_rc()
+    };
+    let (engine, _calls) = engine_with(&llm, rc, true);
+    let (drive, _pull) = NativeDrive::open();
+    let cx = engine.call_cx(drive, DriveId::next());
+    let slow_woke = Arc::new(AtomicBool::new(false));
+    let fast_woke = Arc::new(AtomicBool::new(false));
+    for (name, delay, woke) in [
+        ("Slow", Duration::from_millis(600), slow_woke.clone()),
+        ("Fast", Duration::from_millis(20), fast_woke.clone()),
+    ] {
+        engine
+            .ports()
+            .tools
+            .register(&cx, Arc::new(Raising { name, delay, woke }))
+            .unwrap();
+    }
+    let admitted = engine.admit(Some(hello())).unwrap();
+    let started = Instant::now();
+    let (mut pull, task) = start(&engine, admitted);
+    // The stream stays open while a call left running holds the drive.
+    let events = tokio::spawn(async move { collect(&mut pull).await });
+    let err = task.await.unwrap().expect_err("the batch fails");
+    let elapsed = started.elapsed();
+    assert!(
+        err.to_string().contains("Fast raised"),
+        "the failure first in time, not first in position: {err}"
+    );
+    assert!(
+        elapsed < Duration::from_millis(500),
+        "the batch does not wait for the slow call: {elapsed:?}"
+    );
+    assert!(fast_woke.load(Ordering::SeqCst));
+    assert!(!slow_woke.load(Ordering::SeqCst));
+    tokio::time::sleep(Duration::from_millis(900)).await;
+    assert!(
+        slow_woke.load(Ordering::SeqCst),
+        "the slow call runs on to its end, not cancelled"
+    );
+    events.await.unwrap();
+}
+
+/// A drive that says it has a host: the binding's consumer answers its host
+/// calls only while it steps the turn.
+struct HostLike(Arc<NativeDrive>);
+
+impl protocore::ports::DriveScope for HostLike {
+    fn emit(
+        &self,
+        ev: protocore::runtime::events::envelope::TurnEvent,
+    ) -> futures::future::BoxFuture<'_, Result<(), protocore::exec::emitter::Closed>> {
+        self.0.emit(ev)
+    }
+    fn cancel(&self) -> &protocore::exec::cancel::CancelSignal {
+        self.0.cancel()
+    }
+    fn host(&self) -> Option<&(dyn std::any::Any + Send + Sync)> {
+        Some(&())
+    }
+}
+
+/// On a host's drive a read batch whose first failure leaves other calls
+/// running cannot leave them to run on: it fails loudly as unbuilt.
+#[tokio::test]
+async fn a_read_batch_failing_with_calls_left_running_on_a_host_drive_is_unbuilt() {
+    use std::sync::atomic::AtomicBool;
+    use std::time::Duration;
+
+    let llm = InMemoryLLMProvider::new();
+    llm.queue_multi_tool_call_response(
+        &[
+            ("a".to_owned(), "Slow".to_owned(), Map::new()),
+            ("b".to_owned(), "Fast".to_owned(), Map::new()),
+        ],
+        "",
+    );
+    llm.queue_response("done", StopReason::EndTurn, 1, 1);
+    let rc = LoopConstants {
+        parallel_read_tools_enabled: true,
+        ..plain_rc()
+    };
+    let (engine, _calls) = engine_with(&llm, rc, true);
+    let (drive, mut pull) = NativeDrive::open();
+    let cx = engine.call_cx(drive.clone(), DriveId::next());
+    for (name, delay) in [
+        ("Slow", Duration::from_millis(400)),
+        ("Fast", Duration::from_millis(20)),
+    ] {
+        engine
+            .ports()
+            .tools
+            .register(
+                &cx,
+                Arc::new(Raising {
+                    name,
+                    delay,
+                    woke: Arc::new(AtomicBool::new(false)),
+                }),
+            )
+            .unwrap();
+    }
+    drop(cx);
+    let admitted = engine.admit(Some(hello())).unwrap();
+    let cx = engine.call_cx(Arc::new(HostLike(drive)), DriveId::next());
+    let task = tokio::spawn(engine.drive(cx, admitted));
+    collect(&mut pull).await;
+    let err = task.await.unwrap().expect_err("the batch fails");
+    assert!(
+        matches!(
+            err,
+            protocore::runtime::query_engine::TurnError::Unbuilt { .. }
+        ),
+        "{err}"
+    );
+}
+
+/// A tool whose concurrency flag cannot be read.
+struct Unreadable;
+
+impl Tool for Unreadable {
+    fn name(&self, _: &CallCx) -> Result<String, PortError> {
+        Ok("Unreadable".to_owned())
+    }
+    fn definition(&self, _: &CallCx) -> Result<ToolDefinition, PortError> {
+        Ok(serde_json::from_value(json!({
+            "name": "Unreadable",
+            "description": "a tool",
+            "parameters": {"type": "object", "properties": {}, "required": []},
+        }))
+        .unwrap())
+    }
+    fn is_concurrent_safe(&self, _: &CallCx) -> Result<bool, PortError> {
+        Err(PortError::exception(
+            ["builtins.RuntimeError", "builtins.Exception"],
+            "the concurrency flag is unreadable",
+        ))
+    }
+    fn invoke<'a>(
+        &'a self,
+        _: &CallCx,
+        _: ToolContext,
+        _: Map<String, Value>,
+    ) -> PortFuture<'a, ToolResult> {
+        ready(Ok(ToolResult::new("", "ran")))
+    }
+}
+
+/// `_is_parallel_safe_tool` is asked of every call of the message, the ones
+/// past the per-message cap included, and only then masked: a tool whose
+/// flag cannot be read fails the turn though its call would not have run.
+#[tokio::test]
+async fn the_parallel_check_is_asked_of_a_call_past_the_cap_too() {
+    let llm = InMemoryLLMProvider::new();
+    llm.queue_multi_tool_call_response(
+        &[
+            ("a".to_owned(), "Lookup".to_owned(), args("1")),
+            ("b".to_owned(), "Unreadable".to_owned(), Map::new()),
+        ],
+        "",
+    );
+    llm.queue_response("done", StopReason::EndTurn, 1, 1);
+    let rc = LoopConstants {
+        max_tool_calls_per_turn: 1,
+        parallel_read_tools_enabled: true,
+        ..plain_rc()
+    };
+    let (engine, calls) = engine_with(&llm, rc, true);
+    let (drive, _pull) = NativeDrive::open();
+    let cx = engine.call_cx(drive, DriveId::next());
+    engine
+        .ports()
+        .tools
+        .register(&cx, Arc::new(Unreadable))
+        .unwrap();
+    drop(cx);
+    let admitted = engine.admit(Some(hello())).unwrap();
+    let (mut pull, task) = start(&engine, admitted);
+    let _ = collect(&mut pull).await;
+    let err = task
+        .await
+        .unwrap()
+        .expect_err("the flag's error is the turn's");
+    assert!(err.to_string().contains("unreadable"), "{err}");
+    assert!(calls.with(|c| c.is_empty()));
+}
+
+/// A tool of the `sandbox` side-effect class: the shell safety policy, with
+/// no command spelling declared, sends every call of it for approval.
+struct Sandbox;
+
+impl Tool for Sandbox {
+    fn name(&self, _: &CallCx) -> Result<String, PortError> {
+        Ok("Sandbox".to_owned())
+    }
+    fn definition(&self, _: &CallCx) -> Result<ToolDefinition, PortError> {
+        Ok(serde_json::from_value(json!({
+            "name": "Sandbox",
+            "description": "runs a command",
+            "parameters": {"type": "object", "properties": {"cmd": {"type": "string"}}, "required": []},
+        }))
+        .unwrap())
+    }
+    fn side_effect_class(&self, _: &CallCx) -> Result<Option<String>, PortError> {
+        Ok(Some("sandbox".to_owned()))
+    }
+    fn invoke<'a>(
+        &'a self,
+        _: &CallCx,
+        _: ToolContext,
+        _: Map<String, Value>,
+    ) -> PortFuture<'a, ToolResult> {
+        ready(Ok(ToolResult::new("", "ran")))
+    }
+}
+
+struct FixedClock;
+
+impl protocore::exec::clock::Clock for FixedClock {
+    fn monotonic(&self) -> f64 {
+        1000.25
+    }
+    fn time(&self) -> f64 {
+        1767323045.5
+    }
+}
+
+/// `created = int(time.time() * 1000)` of `mark_pending_approval`: a wait
+/// parked by the dispatch is stamped on the engine's clock.
+#[tokio::test]
+async fn a_parked_wait_is_stamped_on_the_engines_clock() {
+    let llm = InMemoryLLMProvider::new();
+    llm.queue_tool_call_response("call-1", "Sandbox", Some(&args("x")), "", 0);
+    let (engine, _calls) = engine_with(&llm, plain_rc(), false);
+    engine.set_clock(Box::new(FixedClock));
+    let (drive, _pull) = NativeDrive::open();
+    let cx = engine.call_cx(drive, DriveId::next());
+    engine
+        .ports()
+        .tools
+        .register(&cx, Arc::new(Sandbox))
+        .unwrap();
+    drop(cx);
+    let admitted = engine.admit(Some(hello())).unwrap();
+    let (mut pull, task) = start(&engine, admitted);
+    let _ = collect(&mut pull).await;
+    task.await.unwrap().unwrap();
+    let waits = engine.pending_interrupts();
+    assert_eq!(waits.len(), 1);
+    assert_eq!(waits[0].created_at_ms, 1_767_323_045_500);
+}

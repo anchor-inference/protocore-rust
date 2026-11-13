@@ -134,7 +134,7 @@ async fn resume_interrupts_driven(
         if let Some(updated) = &resolution.updated_input {
             tool_call = apply_updated_input(engine, &tool_call, updated.clone());
         }
-        let mut sink = super::dispatch::RoundSink::new();
+        let mut sink = super::dispatch::RoundSink::plain();
         super::dispatch::dispatch_tool_preapproved(engine, cx, &tool_call, &mut sink).await?;
     }
     finish_resumed_drive(engine, cx, true).await
@@ -597,7 +597,7 @@ pub async fn resume_approved_tool(
                 engine.transition_to(LoopState::Running)?;
                 super::persist_snapshot(engine, cx).await?;
             }
-            let mut sink = super::dispatch::RoundSink::new();
+            let mut sink = super::dispatch::RoundSink::plain();
             super::dispatch::dispatch_tool_preapproved(engine, cx, &tool_call, &mut sink).await?;
             clear_pending_approval(engine, &tool_call.id);
             finish_resumed_drive(engine, cx, false).await

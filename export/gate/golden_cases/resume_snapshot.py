@@ -23,7 +23,21 @@ adapters from ``config`` (the fields that differ from the defaults) and
 - ``turn``: a whole text turn (``reply`` queued on the provider, or the
   ``script`` of stream events, or - with ``provider_raises`` - a provider
   whose stream raises ``RuntimeError`` with that message, so the run ends
-  failed and the snapshot carries its cause).
+  failed and the snapshot carries its cause);
+- ``reserve``: the intents of a batch, recorded and not yet in flight
+  (``commit_intent(..., state=RESERVED)`` for each ``[tool, call id,
+  arguments]`` of ``reserve``, put on ``engine.open_intents``);
+- ``set``: the engine fields of ``set`` written as they are
+  (``terminal_candidate``, ``terminal_candidate_reveto_used``,
+  ``pre_dispatch_terminal_verify_used``, ``live_thinking_enabled``).
+
+``tools`` names the tools registered before the actions: ``Sandbox`` is a
+tool of the ``sandbox`` side-effect class, which the shell safety policy
+sends for approval when no command spelling is declared.
+
+The ids the core mints at random (an interrupt's ``interrupt_id``, an
+intent's ``operation_id`` and ``reserved_result_ids``) are written as zeros
+of the same shape; the replay masks them the same way.
 
 The clocks are fixed (``clock``) and every message carries its own
 ``created_at``, so the file does not depend on the date; the rules mark is
@@ -51,7 +65,9 @@ import protocore.runtime.query_engine as qe_module
 from protocore.contracts.evidence import VerificationDelivery
 from protocore.contracts.llm import LLMStreamEvent
 from protocore.contracts.runtime_constants import LoopConstants
-from protocore.contracts.types import Message
+from protocore.contracts.tools import Tool, ToolContext
+from protocore.contracts.types import Message, ToolDefinition, ToolParameterSchema, ToolResult
+from protocore.runtime.intent import RESERVED, commit_intent
 from protocore.runtime.query_engine import QueryEngine, QueryEngineConfig
 from protocore.tests_support.adapters import (
     InMemoryBlobStore,
@@ -129,7 +145,60 @@ CASES: list[dict[str, Any]] = [
      ]},
     {"name": "after_provider_failure", "actions": ["turn"], "message": _msg("user", _text("hi")),
      "provider_raises": "boom"},
+    {"name": "approval_parked", "tools": ["Sandbox"], "actions": ["turn"],
+     "message": _msg("user", _text("run ls")),
+     "script": [
+         {"name": "message_start", "payload": {}},
+         {"name": "tool_use_start", "payload": {"tool_call_id": "toolu_sb", "tool_name": "Sandbox"}},
+         {"name": "tool_use_stop", "payload": {"tool_call_id": "toolu_sb", "final_input": {"cmd": "ls"}}},
+         {"name": "message_stop", "payload": {"stop_reason": "tool_use"}},
+     ]},
+    {"name": "batch_reserved", "actions": ["reserve"],
+     "reserve": [["Read", "toolu_r1", {"path": "a.txt"}],
+                 ["Write", "toolu_w1", {"path": "b.txt", "content": "ünïcode"}]]},
+    {"name": "terminal_candidate", "actions": ["set"],
+     "set": {"terminal_candidate": {"text": "the first draft", "assistant_message_idx": 3},
+             "terminal_candidate_reveto_used": True,
+             "pre_dispatch_terminal_verify_used": True}},
+    {"name": "live_thinking_enabled", "actions": ["set"], "set": {"live_thinking_enabled": True}},
 ]
+
+
+class _Sandbox(Tool):
+    """A tool of the ``sandbox`` side-effect class; it never runs here."""
+
+    side_effect_class = "sandbox"
+
+    @property
+    def name(self) -> str:
+        return "Sandbox"
+
+    @property
+    def definition(self) -> ToolDefinition:
+        return ToolDefinition(name="Sandbox", description="runs a command",
+                              parameters=ToolParameterSchema(properties={"cmd": {"type": "string"}},
+                                                             required=[]))
+
+    async def invoke(self, context: ToolContext, arguments: dict[str, Any]) -> ToolResult:  # noqa: ARG002
+        return ToolResult(tool_call_id="", content="ran")
+
+
+TOOLS = {"Sandbox": _Sandbox}
+
+
+def _zeros(minted: str) -> str:
+    """``int_<hex>`` / ``op_<hex>`` / ``res_<hex>`` as zeros of the same shape."""
+    prefix, _, digits = minted.partition("_")
+    return f"{prefix}_{'0' * len(digits)}"
+
+
+def _stable(snap: dict[str, Any]) -> dict[str, Any]:
+    for interrupt in snap.get("pending_interrupts") or []:
+        interrupt["interrupt_id"] = _zeros(interrupt["interrupt_id"])
+    for intent in snap.get("open_intents") or []:
+        intent["operation_id"] = _zeros(intent["operation_id"])
+        intent["reserved_result_ids"] = [_zeros(r) for r in intent["reserved_result_ids"]]
+    return snap
 
 
 def _build(case: dict[str, Any], llm: InMemoryLLMProvider) -> QueryEngine:
@@ -197,6 +266,8 @@ async def _case(case: dict[str, Any]) -> dict[str, Any]:
     engine = _build(case, llm)
     if "history" in case:
         engine.history = [Message.model_validate(m) for m in case["history"]]
+    for tool in case.get("tools", []):
+        engine.tools.register(TOOLS[tool]())
     for action in case.get("actions", []):
         if action == "admit":
             await _admit_only(engine, Message.model_validate(case["message"]))
@@ -213,10 +284,18 @@ async def _case(case: dict[str, Any]) -> dict[str, Any]:
                 llm.queue_response(text=case["reply"])
             async for _ in engine.run(Message.model_validate(case["message"])):
                 pass
+        elif action == "reserve":
+            for tool_name, call_id, arguments in case["reserve"]:
+                engine.open_intents.append(commit_intent(
+                    tool_name=tool_name, tool_call_id=call_id, rc=engine.config.rc,
+                    arguments=arguments, state=RESERVED, roles=engine.config.tool_roles))
+        elif action == "set":
+            for key, value in case["set"].items():
+                setattr(engine, f"_{key}", value)
         else:
             raise SystemExit(f"unknown action {action}")
     clock.mono = CLOCK["later"]
-    snap = engine.snapshot()
+    snap = _stable(engine.snapshot())
     if "turn" in case.get("actions", []):
         for message in snap["history"]:
             message["created_at"] = CREATED
