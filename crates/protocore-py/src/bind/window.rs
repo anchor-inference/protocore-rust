@@ -26,7 +26,7 @@ mod dataclass;
 mod entry_cap;
 mod fence;
 mod manifest;
-mod persist;
+pub(crate) mod persist;
 mod split;
 mod trim;
 

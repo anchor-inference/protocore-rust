@@ -67,7 +67,7 @@ fn callable_attr<'py>(engine: &Bound<'py, PyAny>, name: &str) -> Option<Bound<'p
 
 /// Hand the store what changed in the working history, if anything did.
 #[pyfunction]
-fn persist_history(py: Python<'_>, engine: &Bound<'_, PyAny>) -> PyResult<()> {
+pub(crate) fn persist_history(py: Python<'_>, engine: &Bound<'_, PyAny>) -> PyResult<()> {
     let incremental = callable_attr(engine, "persist_history_delta");
     let persister = callable_attr(engine, "persist_session_history");
     if incremental.is_none() && persister.is_none() {
