@@ -90,7 +90,7 @@ pub async fn yield_event(
     cx: &CallCx,
     event: TurnEvent,
 ) -> Result<(), TurnError> {
-    for projected in project_public_turn_event(engine, event)? {
+    for projected in project_public_turn_event(engine, Some(cx), event)? {
         cx.emit(projected).await?;
     }
     Ok(())
@@ -102,6 +102,7 @@ pub async fn yield_event(
 /// candidate-delivery area's.
 pub fn project_public_turn_event(
     engine: &QueryEngine,
+    cx: Option<&CallCx>,
     event: TurnEvent,
 ) -> Result<Vec<TurnEvent>, TurnError> {
     if engine.config().verification_delivery
@@ -113,7 +114,7 @@ pub fn project_public_turn_event(
         ));
     }
     let event = if event.kind == EventType::MessageStop {
-        stamp_run_outcome(engine, event)
+        stamp_run_outcome(engine, cx, event)
     } else {
         event
     };
@@ -124,7 +125,11 @@ pub fn project_public_turn_event(
 /// (`:2309-2331`) for a run with no wind-down (`soft_stop.cause` is `None`
 /// until the soft-stop area builds it), the queued input left unplaced
 /// (`leftover_queued_ids`) and no recorded cause.
-pub fn stamp_run_outcome(engine: &QueryEngine, mut event: TurnEvent) -> TurnEvent {
+pub fn stamp_run_outcome(
+    engine: &QueryEngine,
+    cx: Option<&CallCx>,
+    mut event: TurnEvent,
+) -> TurnEvent {
     use crate::contracts::outcome::{RunCause, RunOutcome};
     let stop_reason = event.payload.get("stop_reason").cloned();
     if stop_reason.as_ref().and_then(Value::as_str) == Some(StopReason::ToolUse.as_str()) {
@@ -160,7 +165,7 @@ pub fn stamp_run_outcome(engine: &QueryEngine, mut event: TurnEvent) -> TurnEven
         };
     // `recoverable_after(outcome, cause, self.recovery_budget, rc)`: the
     // budget is minted here if nothing minted it yet.
-    let budget = engine.ensure_recovery_budget();
+    let budget = engine.ensure_recovery_budget(cx);
     let recoverable = crate::contracts::recovery::recoverable_after(
         outcome,
         cause.as_ref(),
@@ -1264,7 +1269,7 @@ pub async fn stream_one_assistant_message(
                 || !pending_tool_calls.is_empty()
             {
                 // Something to act on ends the recovery stretch.
-                engine.settle_recovery_budget();
+                engine.settle_recovery_budget(Some(cx));
             }
             break result;
         };
@@ -2024,17 +2029,20 @@ pub mod policies {
             }),
             has_final_answer: Arc::new(move |_, _| Ok(e2.has_final_answer())),
             // `_empty_completion_redrives_spent` (`query.py:835`).
-            redrives_spent: Arc::new(move |_, _| {
+            redrives_spent: Arc::new(move |cx, _| {
                 let spent = e3.with_state_host(|s| s.per_turn.empty_completion_redrive_count);
-                if !e3.recovery_budget_permits() {
+                if !e3.recovery_budget_permits(Some(cx)) {
                     return Ok(spent.max(e3.rc().empty_completion_guard_max_redrives));
                 }
                 Ok(spent)
             }),
             // `_charge_empty_completion_redrive` (`query.py:850`).
-            charge_redrive: Arc::new(move |_, _| {
+            charge_redrive: Arc::new(move |cx, _| {
                 e4.with_state_host(|s| s.per_turn.empty_completion_redrive_count += 1);
-                e4.draw_recovery_budget(crate::contracts::recovery::RecoveryKind::EmptyResponse);
+                e4.draw_recovery_budget(
+                    Some(cx),
+                    crate::contracts::recovery::RecoveryKind::EmptyResponse,
+                );
                 Ok(())
             }),
             append_redrive_nudge: {

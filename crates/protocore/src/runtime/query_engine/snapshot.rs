@@ -838,7 +838,7 @@ fn build(
     );
     put(
         RUN_SCOPED_STATE_SNAPSHOT_KEY,
-        Value::Object(run_scoped_snapshot(&run_state)),
+        Value::Object(run_scoped_snapshot(&run_state, cx)),
     );
     put(
         "compact_checkpoint",
@@ -1089,7 +1089,7 @@ fn compaction_state(state: &crate::runtime::context::compaction::CompactionState
 /// shared ledger and tree budget read after the run state's lock is let go:
 /// both may take a lock of their own at the same level, which must not be
 /// taken under it.
-fn run_scoped_snapshot(run_state: &RunScopedState) -> Map<String, Value> {
+fn run_scoped_snapshot(run_state: &RunScopedState, cx: Option<&CallCx>) -> Map<String, Value> {
     let (ledger, budget, recovery) = run_state.with(|data| {
         (
             data.run_work_ledger.clone(),
@@ -1099,7 +1099,7 @@ fn run_scoped_snapshot(run_state: &RunScopedState) -> Map<String, Value> {
     });
     // Read where the budget lives, after the run state's lock is let go.
     let recovery = recovery
-        .and_then(|slot| slot.values())
+        .and_then(|slot| slot.values(cx))
         .map(|budget| budget.to_dict());
     let mut out = Map::new();
     out.insert(

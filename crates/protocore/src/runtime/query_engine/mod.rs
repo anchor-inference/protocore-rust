@@ -822,7 +822,7 @@ impl QueryEngine {
             data.recovery_budget.clone()
         });
         if let Some(budget) = budget {
-            budget.clear();
+            budget.clear(None);
         }
         // Loaded tools over the cap are unloaded at a turn boundary
         // (`:2684`).
@@ -1045,11 +1045,14 @@ impl QueryEngine {
     /// The values are read off where the budget lives
     /// ([`RunScopedData::recovery_budget_slot`]), after the run state's lock
     /// is let go.
-    pub fn ensure_recovery_budget(&self) -> crate::contracts::recovery::RecoveryBudget {
+    pub fn ensure_recovery_budget(
+        &self,
+        cx: Option<&CallCx>,
+    ) -> crate::contracts::recovery::RecoveryBudget {
         let bounds = self.recovery_bounds();
         let slot = self.recovery_budget_slot();
-        slot.ensure(&bounds);
-        slot.values()
+        slot.ensure(cx, &bounds);
+        slot.values(cx)
             .unwrap_or_else(|| crate::contracts::recovery::mint_recovery_budget(&bounds))
     }
 
@@ -1061,17 +1064,21 @@ impl QueryEngine {
     }
 
     /// `engine.recovery_budget.permits()`.
-    pub fn recovery_budget_permits(&self) -> bool {
+    pub fn recovery_budget_permits(&self, cx: Option<&CallCx>) -> bool {
         let bounds = self.recovery_bounds();
         self.recovery_budget_slot()
-            .permits(&bounds, Some(self.clock().time()))
+            .permits(cx, &bounds, Some(self.clock().time()))
     }
 
     /// `engine.recovery_budget.draw(kind)`.
-    pub fn draw_recovery_budget(&self, kind: crate::contracts::recovery::RecoveryKind) -> bool {
+    pub fn draw_recovery_budget(
+        &self,
+        cx: Option<&CallCx>,
+        kind: crate::contracts::recovery::RecoveryKind,
+    ) -> bool {
         let bounds = self.recovery_bounds();
         self.recovery_budget_slot()
-            .draw(&bounds, kind.as_str(), Some(self.clock().time()))
+            .draw(cx, &bounds, kind.as_str(), Some(self.clock().time()))
     }
 
     /// The recovery bounds the rc states.
@@ -1087,9 +1094,9 @@ impl QueryEngine {
     }
 
     /// `engine.recovery_budget.settle()`.
-    pub fn settle_recovery_budget(&self) {
+    pub fn settle_recovery_budget(&self, cx: Option<&CallCx>) {
         let bounds = self.recovery_bounds();
-        self.recovery_budget_slot().settle(&bounds);
+        self.recovery_budget_slot().settle(cx, &bounds);
     }
 
     /// `set_token_estimate_calibration(factor, *, model_name)` (`:4451`):
