@@ -31,6 +31,7 @@ mod post_init;
 mod preconditions;
 mod query_names;
 mod run_preconditions;
+mod semaphore;
 mod widen;
 
 pub(crate) fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
@@ -44,6 +45,7 @@ pub(crate) fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
     dispatcher::register(m)?;
     query_names::register(m)?;
     engine_calls::register(m)?;
+    semaphore::register(m)?;
     parked_call::register(m)?;
     history_calls::register(m)?;
     m.add(
