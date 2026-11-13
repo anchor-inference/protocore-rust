@@ -82,7 +82,7 @@ Do not pipe it into `tail`: read the exit status and the block. Steps (logs in
 | `clippy release` | `cargo clippy --workspace --all-targets`: the build the shipped wheel is, where `cfg(not(feature = ...))` code compiles | the same |
 | `cargo test` | `cargo test --workspace`; the area's own test targets (the `crates/*/tests/<x>.rs` and `<x>/main.rs` its fragment owns, golden tests included) are listed with passed/failed | a failure, or an own target that did not run |
 | `owners` | `check_owners.py --diff $UNIT_GATE_BASE --area <area>` (base `main`) | the branch changed a file of another area |
-| `upstream` | `run_upstream_tests.py --area <area> --reuse-reference`: the reference and the wheel on the files of `export/gate/subsets.d/<area>.toml`, the wheel's checks, the binding's tests (all of them); and the release wheel (below) | see below |
+| `upstream` | `run_upstream_tests.py --area <area>`: the reference and the wheel on the files of `export/gate/subsets.d/<area>.toml`, the wheel's checks, the binding's tests (all of them); and the release wheel (below) | see below |
 | `tree` | `git status` | anything uncommitted or untracked: the wheel answers for a commit |
 
 The suite and the binding's tests run on a wheel built with feature `gate`
@@ -143,9 +143,68 @@ every stand-in of that last name; a node that only moved the counter of
 stand-in uses is `(not named)`.
 
 The reference result is cached per set of files (`target/upstream-gate/
-reference-cache-<hash>.json`) and reused when the pin, the lock, the
-interpreter, the plugin and the files are the same. Each worktree has its own
-`target/`; `PROTOCORE_PINNED_DIR` is shared or not as `_upstream.py` says.
+reference-cache.json`, `reference-cache-<hash>.json` for an area) and reused,
+without a flag, when its key is the same: the pin, the lock, the interpreter,
+`export/UPSTREAM`, `export/gate/reference_env.toml`, the plugin, the node ceilings and the test
+paths. A result is kept only when it reproduces what the pin's suite gives.
+`--fresh-reference` or `GATE_FRESH=1` runs the reference again. Each worktree
+has its own `target/` (`PROTOCORE_GATE_CACHE` moves the cache's lock files and
+wheels elsewhere, so worktrees can share them); `PROTOCORE_PINNED_DIR` is
+shared or not as `_upstream.py` says.
+
+## How the gate keeps its time
+
+A whole gate used to take half an hour or more, most of it the same work done
+again. What it keeps and what it runs together, none of it changing a verdict:
+
+- **Kept by key.** The reference result (above); the golden checks of
+  `_gate_golden.py` (key: golden file, generator, every script of
+  `export/scripts/` and case of `export/gate/golden_cases/`, arguments, lock,
+  reference environment, pinned tree); both wheels (`_gate_build.py`).
+  `GATE_FRESH=1` asks for everything again.
+- **Wheels.** The gate's wheel (feature `gate`: the suite, the binding's tests
+  and the benchmark run on it) and the release wheel (no feature) are built
+  once per key and kept in `target/gate/cache/wheels/<kind>/<key>/` (the newest
+  two of each kind). The key is the git object ids of every file of the tree
+  except the top-level `docs`, `export`, `scripts`, `bench`, `.github`, the
+  Markdown of the front and `clippy.toml`, and the `tests`, `benches` and
+  `examples` of each crate, plus the profile: cargo features, interpreter,
+  `rustc -vV`, `maturin --version`, the compiler's environment (`RUSTFLAGS`,
+  `RUSTC*`, every `CARGO_*` but the ones that only say where things are kept,
+  `MATURIN_*`, `PYO3_*`, `PROTOCORE_*`). A new top-level entry counts as an
+  input until `NOT_INPUTS` says otherwise. A tree with any uncommitted or
+  untracked path has no key: its wheel is built, used and not kept. Each build has a cargo target directory of its own
+  (`target/gate/cargo-gate`, `cargo-release`), so the two go together and
+  `cargo clippy` and `cargo test` do not wait for them.
+- **Beside the Rust steps.** `scripts/gate.sh` and `scripts/unit_gate.sh` start
+  `run_upstream_tests.py --prepare` after the stale-extension step: the
+  reference run and both wheels are made while fmt, clippy, the Rust tests and
+  the checks run (`$LOG_DIR/prepare.log`), and the upstream step waits for it
+  and finds them made. `GATE_NO_PREPARE=1` does without.
+- **Checks.** The checks of `gate.d/` (the generators' `--check`, the goldens,
+  the provider parity) run `GATE_CHECK_JOBS` at a time (default 4, 1 = one
+  after the other); their lines come out in the order of the fragments.
+- **Shards.** The wheel run, and each of the identity reruns, is cut across
+  `shards` pytest processes (`export/gate/shards.toml`, `GATE_SHARDS=1` for
+  one process), each in a venv of its own (`target/gate/venv-wheel-shard<k>`,
+  the child hook's pointer and reports belong to a venv). A test file is not
+  cut; files go longest first onto the lightest shard by the durations the
+  plugin recorded (`durations-wheel.json`, else the reference's). The files
+  that assert a wall-clock budget (`quiet`) run alone afterwards, in one
+  process, so this gate's own processes are not what loads the machine under
+  them. `_gate_shards.merge` joins the summaries; the verdict, the block and
+  `comparison.json` have the form a single process gives. The benchmark is not
+  sharded: it runs alone on the finished wheel, as before.
+- **Every node once.** The block's `shards` line gives the number of shards, the
+  test files and how many reference nodes ran, ran in more than one shard or in
+  none; a file in no shard or two, or a node that ran twice or not at all, FAILs
+  the run (`shard_report` in `comparison.json`).
+- **Binding tests.** The binding's own tests (`crates/protocore-py/tests`), on
+  the gate's wheel and on the release wheel, run on `GATE_BINDING_JOBS` pytest-xdist
+  workers (default 4, in the gate's lock; 1 = one process). The two runs go
+  together; the files of `binding_quiet` in `shards.toml` (`test_rt_gil.py`
+  measures a thread's time on a CPU) run afterwards, alone, one wheel after the
+  other, and the counts of the parts are added in the one summary line.
 
 ## A node that does not end: the per-node timeout
 
@@ -268,8 +327,10 @@ deltas through `async for`, 8 parallel Python async tools (50 ms sleep and
 no-op), during the 3k turn a 1 ms ticker's lag and the longest time one
 callback held the loop (the time the kernel kept the loop's thread off the CPU
 left out, from `/proc/thread-self/schedstat`), the first and a repeated
-`snapshot()` at 3k and its JSON size, RSS after the 3k history and after 20
-runs (`rearm()` between them) in a fresh interpreter. A scenario that reaches
+`snapshot()` at 3k and its JSON size, the memory after the 3k history and after
+20 runs (`rearm()` between them) in a fresh interpreter: anonymous (`RssAnon`
+of `/proc/self/status`, judged), file (`RssFile`) and total resident set
+(both reported only; see "The memory target" below). A scenario that reaches
 a stand-in prints `unavailable` with the name. Every row records the turns
 it ran (its warm-up included) and how far the runtime's `drives_native` and
 `drives_total` moved meanwhile; a row that runs no turn (the snapshot) records
@@ -285,8 +346,8 @@ prompt goldens.
 
 `bench/baseline.json` holds the owner's four approved targets (turn <= 5 ms
 at every history size; no callback holds the loop > 2 ms during a turn at
-3k; a repeated snapshot at 3k <= 5 ms; RSS after 20 runs within +-10% of RSS
-after the history) and the reference's numbers at the pin with the
+3k; a repeated snapshot at 3k <= 5 ms; anonymous memory after 20 runs within
++-10% of anonymous memory after the history) and the reference's numbers at the pin with the
 configuration they were taken in; `bench/record_baseline.py` records it
 again (pinned to cores 2-5).
 
@@ -310,6 +371,36 @@ on every gate, shows how far the wheel is from the owner's targets and fails
 nothing until they are reached. When they are, drop `--report` in
 `scripts/gate.sh` and a missed target fails the gate. The metric of the bench
 is `w4-bridge`'s to polish; the gate only judges what it prints.
+
+### The memory target
+
+The target judges the **anonymous** resident memory (`RssAnon` of
+`/proc/self/status`: heap, stacks, what the process allocated), after the 3k
+history and after 20 runs, in a fresh interpreter, within +-10 %. The bench also
+prints the file part (`RssFile`: the pages of `_rs.so` and the other mapped
+files) and the total resident set on a `memory info` line and in the report;
+they judge nothing. Until 2026-11-13 the target judged the total.
+
+Why it changed. The total moves with the layout of the code in the library, not
+with what a turn allocates: a probe module of about 170 KB that nothing calls,
+linked into the extension, raised the growth from 8.74 % to 9.40 % (the margin to
+the 10 % line went from 1.3 to 0.6 points), every byte of it file pages. The
+anonymous figure was the same to the KiB:
+
+| 5 runs (median) | total growth | anonymous growth | anonymous after history -> after 20 runs |
+|---|---|---|---|
+| wheel before the probe | +8.74 % | +5.22 % | 46.828 -> 49.273 MiB |
+| the same with 170 KB of unused code | +9.40 % | +5.23 % | 46.824 -> 49.277 MiB |
+| `7b0c172` | +8.52 % | +5.23 % | 46.922 -> 49.375 MiB |
+
+A target that moves when unused code is added judges the linker. The metric is
+defined, with these numbers, in `bench/baseline.json` (`config.memory_metric`;
+`bench/record_baseline.py` keeps it when it records again, and records the
+reference's anonymous and file figures beside the total). A kernel without
+`RssAnon` (not Linux, or before 4.5) is a loud refusal: `memory_fields` raises
+`MemoryUnavailable`, the memory rows print `unavailable: MemoryUnavailable: ...`
+and the target is never `pass` (not a zero that passes). Tests:
+`crates/protocore-py/tests/test_gate_bench.py`.
 
 ## CI: `.github/workflows/gate.yml`
 
@@ -416,7 +507,16 @@ it was taken from the failure on the wheel; for a node that passes or is a
 not seen (found by running the node with module patches ignored) or, for the
 two that wait for `compaction_state`, the stand-in's own message - those two
 entries are to be rewritten when the stand-in lands. Nothing excuses a node
-that passes; the entry is read only when the node fails.
+that passes: an exception on a node that **passes** is `stale` - it hides the
+regression of the day the node fails for another reason - and the run fails on
+it (`stale` lines and `exceptions ... stale=N` in the block, `stale_exceptions`
+in `comparison.json`; a unit gate FAILs too). Remove the entry. Two kinds are
+not stale and are listed: an exception on a node that is a `stub` waits for the
+port that makes the node run (`exceptions_on_stub`); and one on a node
+`scan_monkeypatch.py` requires an exception for (class `native` or `host` in
+`monkeypatch.toml`: the node patches what the native turn calls directly, and may
+pass all the same) is that check's ledger (`exceptions_kept_by_scan`) - taking it
+away FAILs the `monkeypatch` check, so it goes when the scan stops requiring it.
 
 ## Who owns which file
 
@@ -475,5 +575,6 @@ gate's lock (`export/scripts/_gate_golden.py`), and the file must come out byte
 for byte: `contracts_core`, `contracts_stores`, `budgets`, `runtime_constants`,
 `json_utils` (and its 3.13 / 3.14 cases on the matrix interpreters of
 `reference_env.toml`), `prompts` (recorded again from the pin's whole suite,
-about two minutes). With `GATE_REUSE_REFERENCE=1` a check whose golden file,
-generator, lock and pin are those of a check that passed is not run again.
+about two minutes). A check whose golden file, generator and the scripts it may import,
+arguments, lock, reference environment and pin are those of a check that passed
+is not run again (`GATE_FRESH=1` asks again).

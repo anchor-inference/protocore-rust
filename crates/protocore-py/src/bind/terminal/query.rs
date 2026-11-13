@@ -348,8 +348,254 @@ fn apply_terminal_synthesis_output_reserve(
     ))
 }
 
+/// `_run_produced_output(engine)` (`query.py:7662`): whether this round has
+/// prose, a tool call, a tool result or a compaction summary of its own.
+#[pyfunction]
+#[pyo3(name = "_run_produced_output")]
+fn run_produced_output(engine: &Bound<'_, PyAny>) -> PyResult<bool> {
+    use protocore::runtime::query::policies;
+    if engine
+        .cast::<crate::engine::core::QueryEngineCore>()
+        .is_ok()
+    {
+        return Ok(policies::run_produced_output(&native_engine(engine)?));
+    }
+    // Any other object is read as the pin reads it: its `history`.
+    let history: Vec<protocore::contracts::types::Message> = engine
+        .getattr("history")?
+        .try_iter()?
+        .map(|message| model(&message?))
+        .collect::<PyResult<_>>()?;
+    let messages: Vec<&protocore::contracts::types::Message> = history.iter().collect();
+    Ok(policies::produced_output_in(&messages))
+}
+
+// ---- the corrective turn before finalising ------------------------------------------
+
+/// `_maybe_inject_pre_terminal_self_verify` on an object that is not the
+/// native engine, read and written as the pin reads and writes it
+/// (`query.py:8063-8117`): attributes with their `getattr` defaults, the
+/// trigger called with the object, the corrective appended to its
+/// `history`, its `_persist_snapshot()` awaited.
+struct SelfVerifyOnObject {
+    engine: Py<PyAny>,
+}
+
+fn attr_or<'py>(
+    obj: &Bound<'py, PyAny>,
+    name: &str,
+    default: Bound<'py, PyAny>,
+) -> PyResult<Bound<'py, PyAny>> {
+    match obj.getattr(name) {
+        Ok(value) => Ok(value),
+        Err(err) if err.is_instance_of::<pyo3::exceptions::PyAttributeError>(obj.py()) => {
+            Ok(default)
+        }
+        Err(err) => Err(err),
+    }
+}
+
+impl crate::bind::stream::driven::Machine for SelfVerifyOnObject {
+    fn start(&mut self, py: Python<'_>) -> PyResult<crate::bind::stream::driven::Next> {
+        use crate::bind::stream::driven::Next;
+        let declined = || {
+            Ok(Next::Return(
+                pyo3::types::PyBool::new(py, false)
+                    .to_owned()
+                    .into_any()
+                    .unbind(),
+            ))
+        };
+        let engine = self.engine.bind(py);
+        let config = engine.getattr("config")?;
+        let rc = config.getattr("rc")?;
+        if !rc
+            .getattr("pre_terminal_self_verify_enabled")?
+            .is_truthy()?
+        {
+            return declined();
+        }
+        let falsy = pyo3::types::PyBool::new(py, false).to_owned().into_any();
+        if attr_or(engine, "_pre_terminal_self_verify_used", falsy.clone())?.is_truthy()? {
+            return declined();
+        }
+        let zero = 0_i64.into_pyobject(py)?.into_any();
+        let used = attr_or(engine, "_self_verify_extra_turns_used", zero.clone())?;
+        if used.ge(rc.getattr("pre_terminal_self_verify_max_extra_turns")?)? {
+            return declined();
+        }
+        let trigger = config.getattr("pre_terminal_self_verify_trigger")?;
+        if trigger.is_none() {
+            return declined();
+        }
+        let corrective = match trigger.call1((engine,)) {
+            Ok(corrective) => corrective,
+            Err(err) if err.is_instance_of::<pyo3::exceptions::PyException>(py) => {
+                tracing::warn!(
+                    target: MODULE,
+                    "DIAG query.pre_terminal_self_verify.trigger_failed run={} error={}",
+                    config.getattr("run_id")?.str()?,
+                    err.value(py).str()?,
+                );
+                return declined();
+            }
+            Err(err) => return Err(err),
+        };
+        if !corrective.is_truthy()? {
+            return declined();
+        }
+        engine.setattr("_pre_terminal_self_verify_used", true)?;
+        let used = attr_or(engine, "_self_verify_extra_turns_used", zero)?;
+        engine.setattr("_self_verify_extra_turns_used", used.add(1)?)?;
+        let types = py.import("protocore.contracts.types")?;
+        let text = pyo3::types::PyDict::new(py);
+        text.set_item("text", corrective)?;
+        let block = types.getattr("TextBlock")?.call((), Some(&text))?;
+        let metadata = pyo3::types::PyDict::new(py);
+        metadata.set_item(
+            types.getattr("SYNTHETIC_RECOVERY_METADATA_KEY")?,
+            types.getattr("SYNTHETIC_RECOVERY_PRE_TERMINAL_SELF_VERIFY")?,
+        )?;
+        let kwargs = pyo3::types::PyDict::new(py);
+        kwargs.set_item("role", types.getattr("MessageRole")?.getattr("user")?)?;
+        kwargs.set_item("content_blocks", vec![block])?;
+        kwargs.set_item("metadata", metadata)?;
+        let message = types.getattr("Message")?.call((), Some(&kwargs))?;
+        engine
+            .getattr("history")?
+            .call_method1("append", (message,))?;
+        Ok(Next::Await(
+            engine.call_method0("_persist_snapshot")?.unbind(),
+        ))
+    }
+
+    fn resume(
+        &mut self,
+        py: Python<'_>,
+        result: PyResult<Py<PyAny>>,
+    ) -> PyResult<crate::bind::stream::driven::Next> {
+        result?;
+        let engine = self.engine.bind(py);
+        let config = engine.getattr("config")?;
+        tracing::warn!(
+            target: MODULE,
+            "DIAG query.pre_terminal_self_verify.injected run={} tenant={} turn={}",
+            config.getattr("run_id")?.str()?,
+            config.getattr("tenant_id")?.str()?,
+            engine.call_method0("turn_id")?.str()?,
+        );
+        Ok(crate::bind::stream::driven::Next::Return(
+            pyo3::types::PyBool::new(py, true)
+                .to_owned()
+                .into_any()
+                .unbind(),
+        ))
+    }
+}
+
+/// `async _maybe_inject_pre_terminal_self_verify(engine)` (`query.py:8038`).
+/// The native engine runs the crate's function as a drive of its own; any
+/// other object is read as the pin reads it.
+#[pyfunction]
+#[pyo3(name = "_maybe_inject_pre_terminal_self_verify")]
+fn maybe_inject_pre_terminal_self_verify(engine: &Bound<'_, PyAny>) -> PyResult<Py<PyAny>> {
+    let py = engine.py();
+    if engine
+        .cast::<crate::engine::core::QueryEngineCore>()
+        .is_err()
+    {
+        let machine = SelfVerifyOnObject {
+            engine: engine.clone().unbind(),
+        };
+        return Ok(crate::bind::stream::driven::coroutine(
+            py,
+            "_maybe_inject_pre_terminal_self_verify",
+            machine,
+        )?
+        .into_any());
+    }
+    let native = native_engine(engine)?;
+    super::engine_gens::awaitable(
+        engine,
+        native,
+        Box::new(|engine, mut cx| {
+            Box::pin(async move {
+                core::maybe_inject_pre_terminal_self_verify(&engine, &mut cx)
+                    .await
+                    .map(Some)
+            })
+        }),
+    )
+}
+
+// ---- long-file convergence at the end of a turn -------------------------------------
+
+/// `async for evt in _maybe_seal_longfile_at_voluntary_finish(engine)`
+/// (`query.py:10178`).
+#[pyfunction]
+#[pyo3(name = "_maybe_seal_longfile_at_voluntary_finish")]
+fn maybe_seal_longfile_at_voluntary_finish(engine: &Bound<'_, PyAny>) -> PyResult<Py<PyAny>> {
+    let native = native_engine(engine)?;
+    super::engine_gens::events(
+        engine,
+        native,
+        Box::new(|engine, cx| {
+            Box::pin(async move {
+                core::maybe_seal_longfile_at_voluntary_finish_yielding(&engine, &cx)
+                    .await
+                    .map(|()| None)
+            })
+        }),
+    )
+}
+
+/// `async for item in _maybe_drive_longfile_convergence(engine)`
+/// (`query.py:10310`): the events, then the `bool` sentinel.
+#[pyfunction]
+#[pyo3(name = "_maybe_drive_longfile_convergence")]
+fn maybe_drive_longfile_convergence(engine: &Bound<'_, PyAny>) -> PyResult<Py<PyAny>> {
+    let native = native_engine(engine)?;
+    super::engine_gens::events(
+        engine,
+        native,
+        Box::new(|engine, cx| {
+            Box::pin(async move {
+                core::maybe_drive_longfile_convergence_yielding(&engine, &cx)
+                    .await
+                    .map(Some)
+            })
+        }),
+    )
+}
+
+/// `_history_tool_result_is_terminal(engine, tool_call_id)` (`query.py:10479`).
+#[pyfunction]
+#[pyo3(name = "_history_tool_result_is_terminal")]
+fn history_tool_result_is_terminal(
+    engine: &Bound<'_, PyAny>,
+    tool_call_id: &str,
+) -> PyResult<bool> {
+    Ok(
+        protocore::runtime::query::dispatch::history_tool_result_is_terminal(
+            &native_engine(engine)?,
+            tool_call_id,
+        ),
+    )
+}
+
 pub(super) fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
     let ns: Bound<'_, PyModule> = namespace::module(m, MODULE)?;
+    ns.add_function(wrap_pyfunction!(history_tool_result_is_terminal, &ns)?)?;
+    ns.add_function(wrap_pyfunction!(
+        maybe_inject_pre_terminal_self_verify,
+        &ns
+    )?)?;
+    ns.add_function(wrap_pyfunction!(
+        maybe_seal_longfile_at_voluntary_finish,
+        &ns
+    )?)?;
+    ns.add_function(wrap_pyfunction!(maybe_drive_longfile_convergence, &ns)?)?;
+    ns.add_function(wrap_pyfunction!(run_produced_output, &ns)?)?;
     ns.add_function(wrap_pyfunction!(resolved_terminal_tool_name, &ns)?)?;
     ns.add_function(wrap_pyfunction!(history_has_terminal_tool_result, &ns)?)?;
     ns.add_function(wrap_pyfunction!(terminal_tool_nudge_required, &ns)?)?;

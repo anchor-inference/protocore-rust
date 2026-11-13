@@ -6,8 +6,11 @@ from __future__ import annotations
 
 import importlib.util
 import json
+import os
 import sys
 from pathlib import Path
+
+import pytest
 
 ROOT = Path(__file__).resolve().parents[3]
 
@@ -16,6 +19,15 @@ def _bench_gate():
     sys.path.insert(0, str(ROOT / "bench"))
     spec = importlib.util.spec_from_file_location("_bench_gate", ROOT / "bench" / "bench_gate.py")
     module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+def _turn_bench():
+    sys.path.insert(0, str(ROOT / "bench"))
+    spec = importlib.util.spec_from_file_location("_turn_bench_for_tests", ROOT / "bench" / "turn_bench.py")
+    module = importlib.util.module_from_spec(spec)
+    sys.modules[spec.name] = module  # its dataclasses look their module up
     spec.loader.exec_module(module)
     return module
 
@@ -44,8 +56,12 @@ def _turn(values: dict[str, float | str], native_drives: int | None, python_rows
 def _numbers(turn_ms: float, hold_ms: float, snap_ms: float, rss: tuple[float, float]) -> dict:
     out = {f"turn text h={s}": turn_ms for s in (0, 1000, 3000)}
     out.update({f"turn one tool call h={s}": turn_ms for s in (0, 1000, 3000)})
+    # ``rss`` is the anonymous memory, the figure the target judges; the total and the file part are reported
+    # with figures that would fail a target if they were judged.
     out.update({"loop hold max h=3000": hold_ms, "snapshot repeated h=3000": snap_ms,
-                "rss after history h=3000": rss[0], "rss after 20 turns h=3000": rss[1]})
+                "rss anon after history h=3000": rss[0], "rss anon after 20 turns h=3000": rss[1],
+                "rss file after history h=3000": 30.0, "rss file after 20 turns h=3000": 60.0,
+                "rss after history h=3000": rss[0] + 30.0, "rss after 20 turns h=3000": rss[1] + 60.0})
     return out
 
 
@@ -59,8 +75,14 @@ def test_the_baseline_holds_the_owners_targets_and_the_reference_numbers():
                                    "snapshot_repeat_ms_max": 5.0, "memory_growth_max": 0.1}
     reference = baseline["reference"]["turn_bench"]
     for name in ("turn text h=0", "turn text h=1000", "turn text h=3000", "loop hold max h=3000",
-                 "snapshot repeated h=3000", "rss after history h=3000", "rss after 20 turns h=3000"):
+                 "snapshot repeated h=3000", "rss after history h=3000", "rss after 20 turns h=3000",
+                 "rss anon after history h=3000", "rss anon after 20 turns h=3000",
+                 "rss file after history h=3000", "rss file after 20 turns h=3000"):
         assert isinstance(reference[name], float), name
+    metric = baseline["config"]["memory_metric"]
+    assert "RssAnon" in metric["judged"] and metric["changed"] == "2026-11-13"
+    assert metric["null_experiment"]["with_170kb_unused_code"]["anon_growth_pct"] == pytest.approx(
+        metric["null_experiment"]["without_probe"]["anon_growth_pct"], abs=0.05)
 
 
 def test_a_scenario_that_reaches_a_stand_in_is_not_yet_native():
@@ -201,3 +223,76 @@ def test_report_mode_still_fails_a_part_that_cannot_run(monkeypatch, capsys, tmp
                                       "--reference-python", str(python)])
     assert gate.main() == 1
     assert "FAIL        turn_bench.py exited 1" in capsys.readouterr().out
+
+
+# --- the memory target judges anonymous memory -------------------------------
+
+STATUS = "Name:\tpython\nVmRSS:\t  90000 kB\nRssAnon:\t   46000 kB\nRssFile:\t   34000 kB\nRssShmem:\t       0 kB\n"
+
+
+def test_the_memory_figure_is_rssanon_of_proc_status(tmp_path):
+    bench = _turn_bench()
+    status = tmp_path / "status"
+    status.write_text(STATUS, encoding="ascii")
+    fields = bench.memory_fields(str(status))
+    assert fields["anon"] == 46000 * 1024 and fields["file"] == 34000 * 1024
+    # Not the total resident set, not VmRSS: RssAnon alone is what the target judges.
+    assert fields["anon"] not in (fields["rss"], 90000 * 1024)
+
+
+@pytest.mark.skipif(not os.path.exists("/proc/self/status"), reason="needs Linux")
+def test_on_linux_the_figure_is_what_this_process_holds_in_anonymous_pages():
+    bench = _turn_bench()
+    before = bench.memory_fields()
+    ballast = bytearray(64 * 2**20)  # touched pages: anonymous memory
+    ballast[::4096] = b"x" * len(ballast[::4096])
+    after = bench.memory_fields()
+    assert after["anon"] - before["anon"] >= 60 * 2**20
+    del ballast
+
+
+@pytest.mark.parametrize("text, complaint", [
+    ("Name:\tpython\nVmRSS:\t 90000 kB\nRssFile:\t 34000 kB\n", "no RssAnon line"),
+    ("Name:\tpython\nRssAnon:\t 46000 kB\n", "no RssFile line"),
+    ("RssAnon:\t lots kB\nRssFile:\t 1 kB\n", "RssAnon is not"),
+    ("", "no RssAnon line"),
+])
+def test_a_kernel_without_the_field_is_a_loud_refusal_not_a_zero(tmp_path, text, complaint):
+    bench = _turn_bench()
+    status = tmp_path / "status"
+    status.write_text(text, encoding="ascii")
+    with pytest.raises(bench.MemoryUnavailable, match=complaint):
+        bench.memory_fields(str(status))
+
+
+def test_where_there_is_no_proc_status_the_figure_refuses(tmp_path):
+    bench = _turn_bench()
+    with pytest.raises(bench.MemoryUnavailable, match="cannot read"):
+        bench.memory_fields(str(tmp_path / "no-such-status"))
+
+
+def test_the_target_judges_the_anonymous_rows_and_not_the_total_or_the_file_part():
+    # Anonymous +4.9 % passes though the total grew 70 %; anonymous +11 % misses though the total grew 1 %.
+    assert _states(_turn(_numbers(1.0, 1.0, 1.0, (100.0, 104.9)), 3))["memory"] == "pass"
+    assert _states(_turn(_numbers(1.0, 1.0, 1.0, (100.0, 111.0)), 3))["memory"] == "miss"
+    numbers = _numbers(1.0, 1.0, 1.0, (100.0, 104.0))
+    numbers["rss after 20 turns h=3000"] = numbers["rss after history h=3000"] * 0.5
+    assert _states(_turn(numbers, 3))["memory"] == "pass"
+
+
+def test_a_run_that_cannot_read_anonymous_memory_never_passes_the_target():
+    numbers = _numbers(1.0, 1.0, 1.0, (100.0, 104.0))
+    why = "MemoryUnavailable: /proc/self/status has no RssAnon line (needs Linux 4.5 or later)"
+    numbers["rss anon after history h=3000"] = why
+    numbers["rss anon after 20 turns h=3000"] = why
+    verdict = {v["target"]: v for v in _bench_gate().judge_targets(_turn(numbers, 3), _baseline())}["memory"]
+    assert verdict["state"] == "not yet native" and "MemoryUnavailable" in verdict["measured"]
+    # A turn with no anonymous rows at all (an old turn_bench) says "not measured", not a pass.
+    old = {k: v for k, v in _numbers(1.0, 1.0, 1.0, (100.0, 104.0)).items() if "anon" not in k}
+    assert _states(_turn(old, 3))["memory"] == "not yet native"
+
+
+def test_the_report_names_the_file_part_and_the_total_beside_the_judged_figure():
+    line = _bench_gate().memory_info(_turn(_numbers(1.0, 1.0, 1.0, (100.0, 104.0)), 3))
+    assert line == ("anon (judged) 100.0 -> 104.0 MiB (+4.0%); file 30.0 -> 60.0 MiB (+100.0%); "
+                    "total 130.0 -> 164.0 MiB (+26.2%)")

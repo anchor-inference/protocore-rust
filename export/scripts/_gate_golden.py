@@ -14,12 +14,15 @@ the file must come out byte for byte. A generator's ``--check`` calls it::
 
     python3 export/gate/golden_cases/json_utils.py --check
 
-With ``GATE_REUSE_REFERENCE=1`` a check whose inputs (the golden file, the
-generator, the lock, the pin) are those of a check that passed before is
-not run again.
+A check whose inputs - the golden file, the generator and the other scripts
+of ``export/scripts/`` and ``export/gate/golden_cases/`` it may import, the
+arguments, the lock, the reference environment, the pinned tree - are those of
+a check that passed before is not run again: the pin does not move, so the
+same question asks the same answer. ``GATE_FRESH=1`` asks every time.
 """
 from __future__ import annotations
 
+import fcntl
 import hashlib
 import os
 import subprocess
@@ -54,17 +57,33 @@ def python_for(version: str | None) -> str:
     wanted = hashlib.sha256(LOCK.read_bytes() + version.encode()).hexdigest()
     if py.exists() and stamp.exists() and stamp.read_text().strip() == wanted:
         return str(py)
-    uv = _uv()
-    subprocess.check_call([uv, "venv", "-q", "--clear", "--no-python-downloads", "--python", version, str(venv)])
-    subprocess.check_call([uv, "pip", "install", "-q", "--python", str(py), "--require-hashes", "-r", str(LOCK)])
-    stamp.write_text(wanted + "\n")
+    VENVS.mkdir(parents=True, exist_ok=True)
+    # Checks run side by side (_gate_checks.py): one makes the venv, the others wait for it.
+    with (VENVS / f"venv-golden-{version}.lock").open("a+") as handle:
+        fcntl.flock(handle, fcntl.LOCK_EX)
+        if py.exists() and stamp.exists() and stamp.read_text().strip() == wanted:
+            return str(py)
+        uv = _uv()
+        subprocess.check_call([uv, "venv", "-q", "--clear", "--no-python-downloads", "--python", version, str(venv)])
+        subprocess.check_call([uv, "pip", "install", "-q", "--python", str(py), "--require-hashes", "-r", str(LOCK)])
+        stamp.write_text(wanted + "\n")
     return str(py)
 
 
-def _inputs(golden: Path, generator: Path, tree: Path, version: str | None) -> str:
+def _code_digest() -> bytes:
+    """What every generator may import: the scripts and the case files, by content."""
     digest = hashlib.sha256()
-    for part in (golden.read_bytes(), generator.read_bytes(), LOCK.read_bytes(), str(tree).encode(),
-                 (version or "reference").encode()):
+    files = sorted([*SCRIPTS.glob("*.py"), *(REPO_ROOT / "export" / "gate" / "golden_cases").glob("*.py")])
+    for path in files:
+        digest.update(path.relative_to(REPO_ROOT).as_posix().encode() + b"\0" + hashlib.sha256(path.read_bytes()).digest())
+    return digest.digest()
+
+
+def _inputs(golden: Path, generator: Path, tree: Path, version: str | None, args: list[str], to_file: bool) -> str:
+    digest = hashlib.sha256()
+    for part in (golden.read_bytes(), generator.read_bytes(), LOCK.read_bytes(), REFERENCE_ENV.read_bytes(),
+                 str(tree).encode(), (version or "reference").encode(), "\0".join(args).encode(), _code_digest(),
+                 str(int(to_file)).encode()):
         digest.update(hashlib.sha256(part).digest())
     return digest.hexdigest()
 
@@ -81,9 +100,10 @@ def check(generator: str, golden: str, args: list[str], *, version: str | None =
     script = REPO_ROOT / generator
     want = GOLDEN / golden
     stamp = STAMPS / f"{golden}.ok"
-    inputs = _inputs(want, script, tree, version)
-    if os.environ.get("GATE_REUSE_REFERENCE") == "1" and stamp.exists() and stamp.read_text().strip() == inputs:
-        print(f"ok    {want.relative_to(REPO_ROOT)}: as the pin answered (reused: same file, generator, lock and pin)")
+    inputs = _inputs(want, script, tree, version, args, to_file)
+    if not os.environ.get("GATE_FRESH") and stamp.exists() and stamp.read_text().strip() == inputs:
+        print(f"ok    {want.relative_to(REPO_ROOT)}: as the pin answered (reused: same file, generator, scripts, "
+              f"arguments, lock and pin)")
         return 0
     python = python_for(version)
     env = {k: v for k, v in os.environ.items() if not k.startswith(("PYTHON", "VIRTUAL_ENV"))}

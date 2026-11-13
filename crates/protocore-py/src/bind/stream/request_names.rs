@@ -192,8 +192,160 @@ fn _transient_retry_backoff_seconds(
     Ok(transient_retry_backoff_seconds(&rc, attempt, &exc))
 }
 
+/// The crate engine behind the native engine object `engine`, for `what`.
+fn native(
+    engine: &Bound<'_, PyAny>,
+    what: &str,
+) -> PyResult<protocore::runtime::query_engine::QueryEngine> {
+    let core = engine
+        .cast::<QueryEngineCore>()
+        .map_err(|_| PyTypeError::new_err(format!("{what} expects the native QueryEngine")))?;
+    Ok(core.get().engine(what)?.clone())
+}
+
+/// `_apply_context_overflow_retry_output_cap(engine, max_output_tokens)`.
+#[pyfunction]
+fn _apply_context_overflow_retry_output_cap(
+    engine: &Bound<'_, PyAny>,
+    max_output_tokens: i64,
+) -> PyResult<i64> {
+    let native = native(engine, "_apply_context_overflow_retry_output_cap")?;
+    Ok(
+        protocore::runtime::query::stream::apply_context_overflow_retry_output_cap(
+            &native,
+            max_output_tokens,
+        ),
+    )
+}
+
+/// `_transient_retry_permitted(engine)`.
+#[pyfunction]
+fn _transient_retry_permitted(engine: &Bound<'_, PyAny>) -> PyResult<bool> {
+    let native = native(engine, "_transient_retry_permitted")?;
+    Ok(protocore::runtime::query::recovery::transient_retry_permitted_now(&native))
+}
+
+/// The body of `_await_transient_retry_backoff`: the crate's wait, in the
+/// awaiting task.
+struct BackoffBody {
+    engine: protocore::runtime::query_engine::QueryEngine,
+    seconds: f64,
+}
+
+impl crate::rt::drive::TurnBody for BackoffBody {
+    fn events(&self) -> crate::rt::drive::EventToPy {
+        crate::bind::leaves::events::turn_event_to_py
+    }
+
+    fn is_turn(&self) -> bool {
+        false
+    }
+
+    fn run(
+        self: Box<Self>,
+        _drive: crate::rt::drive::Drive,
+    ) -> futures::future::BoxFuture<'static, crate::rt::drive::DriveResult> {
+        let BackoffBody { engine, seconds } = *self;
+        Box::pin(async move {
+            protocore::runtime::query::recovery::transient_retry_backoff_wait(&engine, seconds)
+                .await;
+            Ok(None)
+        })
+    }
+}
+
+/// `async _await_transient_retry_backoff(engine, seconds)`.
+#[pyfunction]
+fn _await_transient_retry_backoff(engine: &Bound<'_, PyAny>, seconds: f64) -> PyResult<Py<PyAny>> {
+    let native = native(engine, "_await_transient_retry_backoff")?;
+    Ok(crate::rt::host_awaitable::host_awaitable(
+        engine.py(),
+        Box::new(BackoffBody {
+            engine: native,
+            seconds,
+        }),
+    )?
+    .into_any())
+}
+
+/// `_prepend_system_sections(sections, messages)` (`query.py:12997`): one
+/// system message of the non-empty sections joined by a blank line, then
+/// the messages themselves (the same objects).
+#[pyfunction]
+fn _prepend_system_sections<'py>(
+    sections: &Bound<'py, PyAny>,
+    messages: &Bound<'py, PyAny>,
+) -> PyResult<Bound<'py, pyo3::types::PyList>> {
+    let py = sections.py();
+    let messages: Vec<Bound<'py, PyAny>> = messages.try_iter()?.collect::<PyResult<_>>()?;
+    if !sections.is_truthy()? {
+        return pyo3::types::PyList::new(py, messages);
+    }
+    let mut body: Vec<Bound<'py, PyAny>> = Vec::new();
+    for section in sections.try_iter()? {
+        let section = section?;
+        if section.is_truthy()? {
+            body.push(section);
+        }
+    }
+    let body = pyo3::types::PyString::new(py, "\n\n").call_method1("join", (body,))?;
+    if !body.is_truthy()? {
+        return pyo3::types::PyList::new(py, messages);
+    }
+    let types = py.import("protocore.contracts.types")?;
+    let text = pyo3::types::PyDict::new(py);
+    text.set_item("text", body)?;
+    let block = types.getattr("TextBlock")?.call((), Some(&text))?;
+    let kwargs = pyo3::types::PyDict::new(py);
+    kwargs.set_item("role", types.getattr("MessageRole")?.getattr("system")?)?;
+    kwargs.set_item("content_blocks", vec![block])?;
+    let system = types.getattr("Message")?.call((), Some(&kwargs))?;
+    let mut out = Vec::with_capacity(messages.len() + 1);
+    out.push(system);
+    out.extend(messages);
+    pyo3::types::PyList::new(py, out)
+}
+
+/// `_normalize_outbound_system_messages(messages)` (`query.py:13163`): every
+/// `system` message past index 0 as a `user`-role copy (content and
+/// metadata kept), the others the same objects; and how many were turned.
+#[pyfunction]
+fn _normalize_outbound_system_messages<'py>(
+    messages: &Bound<'py, PyAny>,
+) -> PyResult<(Bound<'py, pyo3::types::PyList>, usize)> {
+    let py = messages.py();
+    let role = py
+        .import("protocore.contracts.types")?
+        .getattr("MessageRole")?;
+    let system = role.getattr("system")?;
+    let update = pyo3::types::PyDict::new(py);
+    update.set_item("role", role.getattr("user")?)?;
+    let kwargs = pyo3::types::PyDict::new(py);
+    kwargs.set_item("update", update)?;
+    let mut converted = 0;
+    let mut out = Vec::new();
+    for (index, message) in messages.try_iter()?.enumerate() {
+        let message = message?;
+        if index != 0 && message.getattr("role")?.is(&system) {
+            out.push(message.call_method("model_copy", (), Some(&kwargs))?);
+            converted += 1;
+        } else {
+            out.push(message);
+        }
+    }
+    Ok((pyo3::types::PyList::new(py, out)?, converted))
+}
+
 pub(super) fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
     let ns = namespace::module(m, QUERY)?;
+    ns.add_function(wrap_pyfunction!(_prepend_system_sections, &ns)?)?;
+    ns.add_function(wrap_pyfunction!(_normalize_outbound_system_messages, &ns)?)?;
+    ns.add_function(wrap_pyfunction!(
+        _apply_context_overflow_retry_output_cap,
+        &ns
+    )?)?;
+    ns.add_function(wrap_pyfunction!(_transient_retry_permitted, &ns)?)?;
+    ns.add_function(wrap_pyfunction!(_await_transient_retry_backoff, &ns)?)?;
     ns.add_function(wrap_pyfunction!(build_llm_request, &ns)?)?;
     ns.add_function(wrap_pyfunction!(run_has_final_answer, &ns)?)?;
     ns.add_function(wrap_pyfunction!(_transient_retry_backoff_seconds, &ns)?)?;
