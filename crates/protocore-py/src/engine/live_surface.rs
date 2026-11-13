@@ -67,15 +67,24 @@ impl QueryEngineCore {
     ) -> PyResult<()> {
         let this = slf.get();
         let engine = this.engine("apply_live_controls")?;
-        let next_thinking = thinking_enabled.unwrap_or_else(|| engine.effective_thinking_enabled());
-        // `self.config.run_mode`: the host's config object as it is now (a
-        // host may change it in place), not the native copy of the last
-        // drive.
-        let run_mode: String = slf
-            .as_any()
-            .getattr("config")?
-            .getattr("run_mode")?
-            .extract()?;
+        // `self.config`: the host's config object as it is now (a host may
+        // change it in place), not the native copy of the last drive; the
+        // run mode and the configured thinking are both read off it.
+        let config = slf.as_any().getattr("config")?;
+        let run_mode: String = config.getattr("run_mode")?.extract()?;
+        // `self.effective_thinking_enabled` (`query_engine.py:4331`): the
+        // reasoning recovery's override, the live control's, else the
+        // config's.
+        let next_thinking = match thinking_enabled {
+            Some(thinking) => thinking,
+            None => match protocore::runtime::query::recovery::reasoning_recovery(engine)
+                .thinking_enabled
+                .or_else(|| engine.with_state_host(|s| s.live_thinking_enabled))
+            {
+                Some(thinking) => thinking,
+                None => config.getattr("thinking_enabled")?.is_truthy()?,
+            },
+        };
         if let Some(reason) = thinking_refusal(&run_mode, next_thinking) {
             return Err(PyValueError::new_err(reason));
         }

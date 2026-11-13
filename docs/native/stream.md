@@ -71,8 +71,13 @@ steps in the reference's order:
   request manifest (`manifest_request`, with the `provider_rung`,
   `request_manifest_id` and tool-surface digest of the step settings) and the
   `tool_surface_advertised` event;
-- the output cap: the budget's ratio, then the smaller cap a bounded
-  context-overflow recovery asked for
+- the output cap (`query.py:4975-5002`): the budget's ratio; less the
+  run's adaptive safety band (`resolve_safety_band_value`, the host's band
+  asked for `current()` through the drive, 0 with the kill-switch off, with
+  no band or when it raises an `Exception`); floored on the forced-final
+  turn by `terminal_synthesis_output_reserve_tokens`, never above the
+  ratio's cap (`apply_terminal_synthesis_output_reserve`); then the smaller
+  cap a bounded context-overflow recovery asked for
   (`_apply_context_overflow_retry_output_cap`), and the hard fit of the
   request into the window; a request the local fit refuses is an
   `LLMContextWindowExceeded`, which goes the reactive way, not an
@@ -120,13 +125,14 @@ lock, are flushed to `logging` before the delta is handed on.
 
 The upstream liveness scenario (`test_stream_liveness.py`) runs the turn on
 `tests/_fixtures/virtual_clock.py`, whose selector jumps the clock to the
-next timer whenever no descriptor is ready. The native turn reads the
-provider on a worker and wakes the loop through its self-pipe; between the
-two the selector sees nothing ready and jumps the 90 s idle timer, so the
-call times out at once. On a real loop the same scenario sends two requests,
-waits 200 s and raises no `llm_stream_idle`. It is a native exception; the
-property is asserted on tokio's paused clock by
-`crates/protocore/tests/stream_liveness.rs`.
+next timer whenever no descriptor is ready. On the default path the consumer
+polls the native turn in its own step, and the scenario passes as it does on
+the reference. A turn polled by the runtime only (a history past
+`PROTOCORE_RT_INLINE_MAX_HISTORY`) reads the provider on a worker and wakes
+the loop through its self-pipe; between the two that selector sees nothing
+ready and jumps the 90 s idle timer. That path's property is asserted on
+tokio's paused clock by `crates/protocore/tests/stream_liveness.rs`; the
+scenario carries no native exception.
 
 ### Driven by hand
 
@@ -135,7 +141,8 @@ The pin's tests drive one attempt without a turn: `_rebuild_context_for_recovery
 `ContextBundle` the host built with `context_manager.build_context` (its
 messages, tools and sections, estimated as the turn does),
 `_StreamAttemptResult()` (the crate's accumulator, in one place: the drive
-reads it at its start and writes it back however it ends) and
+changes it on every delta, so the host reads the result so far between
+events) and
 `_drive_one_stream(engine, context, result)`, an async generator over the
 crate's attempt. `_emit_llm_terminal(engine, exc, kind=...)` is an async
 generator over the crate's terminal. `_calibrate_token_estimate`,
@@ -161,8 +168,14 @@ a restored snapshot) is the only copy: every operation reads the field and
 calls the object's own method, through the drive's `inline_blocking` (off a
 drive, with the GIL here). The first host read of `run_state.recovery_budget`
 or `engine.recovery_budget` turns the crate's budget into the host's object,
-with what the turn drew. `settle` runs once per answered round
-(`query.py:3917`), never per delta.
+with what the turn drew: the crate's budget hands itself over under its own
+lock (`RecoveryBudgetState::hand_over`), so a draw the turn makes on a worker
+meanwhile is either in the values or made on the host's object. `repr`, `==`
+and `__reduce__` of the run state read the field through the same getter.
+What the host's object raises is the operation's error and leaves the turn,
+the snapshot or the resume, as the method's exception leaves the
+reference's. `settle` runs once per answered round (`query.py:3917`), never
+per delta.
 
 ### Pending tool-call names
 
@@ -254,8 +267,10 @@ answer:
   read-back gate would claim it;
 - a round that stopped with any finish other than `stop`, `tool_use` or
   `length` (the refusal policy's);
-- `manual_compact_checkpoint` and `calibrate_near_compaction_trigger` over a
-  provider that counts requests (the run's exact-count cache is shared state
+- `manual_compact_checkpoint`, and over a provider that counts requests
+  both `calibrate_near_compaction_trigger` and the exact count of
+  `fit_request_to_context_measured` for a request whose estimate is within
+  the margin of the clip limit (`drive_one_stream`) (the run's exact-count cache is shared state
   under a lock and cannot be held across the count's await; the module's
   `_calibrate_near_compaction_trigger` is not bound for the same reason);
 - the synthetic write that lands a cut write's partial body

@@ -641,6 +641,6 @@ _ensure_tool_dispatcher = _Unbuilt("protocore.runtime.query._ensure_tool_dispatc
 _lifecycle_registry = _Unbuilt("protocore.runtime.query._lifecycle_registry")
 _safe_hook_invoke = _Unbuilt("protocore.runtime.query._safe_hook_invoke")
 _as_provider_deltas = _Unbuilt("protocore.runtime.query._as_provider_deltas")
-_resolve_safety_band_value = _Unbuilt("protocore.runtime.query._resolve_safety_band_value")
+from protocore._rs.runtime.query import _resolve_safety_band_value as _resolve_safety_band_value
 __all__ = ["answer_pending", "resume", "resume_approved_tool", "resume_interrupts"]
 _CORE_TURN_POLICIES = _Unbuilt("protocore.runtime.query._CORE_TURN_POLICIES")

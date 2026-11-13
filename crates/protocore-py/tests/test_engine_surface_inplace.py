@@ -612,3 +612,19 @@ async def test_random_reads_aliases_and_changes_are_what_the_turn_sends(seed: in
             # The history grows by the turn's two messages; the opened ones
             # stay in their places.
             assert list(engine.history)[:count] == messages
+
+
+def test_live_controls_read_the_mode_and_the_thinking_off_the_same_config() -> None:
+    # A host that switches its config in place to a thinking deep run: the
+    # check reads both fields where the host put them, as the reference reads
+    # self.config, and the run mode alone does not refuse.
+    engine = _engine()
+    assert engine.config.thinking_enabled is False
+    object.__setattr__(engine.config, "thinking_enabled", True)
+    object.__setattr__(engine.config, "run_mode", "deep")
+    engine.apply_live_controls(model_name="other")
+    assert engine._live_thinking_enabled is None
+    # Thinking switched back off in place: the deep run refuses again.
+    object.__setattr__(engine.config, "thinking_enabled", False)
+    with pytest.raises(ValueError, match="deep_requires_thinking"):
+        engine.apply_live_controls(model_name="another")

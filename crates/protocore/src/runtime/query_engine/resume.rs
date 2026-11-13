@@ -1242,7 +1242,8 @@ async fn resume_pulled(
     );
     engine
         .run_state()
-        .apply_snapshot(&persisted_run_state, &allowances);
+        .apply_snapshot(&persisted_run_state, &allowances)
+        .map_err(TurnError::from)?;
     Ok(ResumeOutcome {
         model_name: engine.config().model_name.clone(),
         token_estimate_calibration: factor,
