@@ -84,7 +84,44 @@ facade's `AgentEnvelope.model_validate`, `json.dumps` with the reference's
 arguments; only an `OutputParserException` or a `ValidationError` becomes an
 `EnvelopeParseError`, chained from it.
 
+## The registry in the engine
+
+A host registry (the native `HookManager` included: the engine holds it as an
+object of the host, whose handlers run inline in the consuming task) is a port
+of the crate (`compat/ports/hooks.rs`):
+
+- `registrations(point)` reads each `LifecycleRegistration` (the pin's frozen
+  dataclass: point, kind, owner, handler, scope, priority, timeout, seq) into
+  the crate's; the handler becomes a call of the host's own callable
+  (`bind/hooks/manager.rs::registration_from_host`). The engine asks it only
+  whether a coordinate has any registration.
+- `dispatch(context)` is the host's coroutine; the answer is read as a
+  `LifecycleOutcome`.
+- `around(context, next_)` hands the host a `next_` that runs the rest of the
+  chain as a native coroutine (the one an around handler of the native registry
+  is handed); the host's exception comes out as itself.
+- `register` stays unbuilt through the port (nothing in the engine registers):
+  it would need a native handler as a Python callable.
+- A crate registration cannot be handed back to the host (`ToHost`): its handler
+  is native by then. The port never does it.
+
+The turn fires the registry at `run_start`, `turn_start`, `context_transform`,
+`request_prepare`, `response_received`, `request_error`, `turn_end`,
+`run_finalize` and the compaction coordinates with the pin's payloads
+(`query/mod.rs::fire_lifecycle`, over `correctness_bind::fire_lifecycle_through`),
+yields the `hook_fired` envelope, and ends the turn on a veto
+(`hook_denied` stop). The context a `context_transform` chain returns is the
+one the request is built from (`apply_context_transform`: `system_prompt_sections`
+only as a list of strings, `active_language` only as a non-empty string; any
+other shape leaves the context as it was).
+
+Tests: `test_compat_lifecycle_registry.py`, `test_compat_permission_decision.py`
+(the port, through the stub engine), `test_integration_lifecycle_turn.py` (a
+turn on the wheel; the same file passes on the pin).
+
 ## Where it stops
 
-- Nothing reaches the engine yet: the turn's call sites of the registry
-  (`tool_dispatch`, `correctness_bind`) belong to the areas that port them.
+- The tool coordinates (`pre_tool_use`, `post_tool_use` and the `tool_execute`
+  around chain) belong to the dispatch area: the dispatcher refuses a live
+  registration there until it is wired to `fire_lifecycle_through` and
+  `LifecycleRegistry::around`.
