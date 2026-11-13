@@ -56,7 +56,7 @@ pub struct FoldOptions {
 }
 
 /// Positions the fold may consolidate (`_foldable_indices`).
-fn foldable_indices(
+pub fn foldable_indices(
     history: &[Arc<Message>],
     eligible_upper: usize,
     rc: &LoopConstants,

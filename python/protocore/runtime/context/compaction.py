@@ -206,7 +206,7 @@ _content_is_already_compacted = _Unbuilt("protocore.runtime.context.compaction._
 from protocore._rs.runtime.context.compaction import _stable_turn_key as _stable_turn_key
 from protocore._rs.runtime.context.compaction import current_tool_batch_protect_index as current_tool_batch_protect_index
 _effective_eligible_upper = _Unbuilt("protocore.runtime.context.compaction._effective_eligible_upper")
-_is_compaction_summary = _Unbuilt("protocore.runtime.context.compaction._is_compaction_summary")
+from protocore._rs.runtime.context.compaction import _is_compaction_summary as _is_compaction_summary
 _content_preview = _Unbuilt("protocore.runtime.context.compaction._content_preview")
 _tier1_sheds_reasoning = _Unbuilt("protocore.runtime.context.compaction._tier1_sheds_reasoning")
 _tier1_reference_candidate = _Unbuilt("protocore.runtime.context.compaction._tier1_reference_candidate")
@@ -220,11 +220,11 @@ _mask_result = _Unbuilt("protocore.runtime.context.compaction._mask_result")
 from protocore._rs.runtime.context.compaction import run_tier1_truncation as run_tier1_truncation
 _tool_use_ids = _Unbuilt("protocore.runtime.context.compaction._tool_use_ids")
 _tool_result_ids = _Unbuilt("protocore.runtime.context.compaction._tool_result_ids")
-_SummarisationUnit = _Unbuilt("protocore.runtime.context.compaction._SummarisationUnit")
-_first_user_turn_index = _Unbuilt("protocore.runtime.context.compaction._first_user_turn_index")
-_session_history_seed_indices = _Unbuilt("protocore.runtime.context.compaction._session_history_seed_indices")
+from protocore._rs.runtime.context.compaction import _SummarisationUnit as _SummarisationUnit
+from protocore._rs.runtime.context.compaction import _first_user_turn_index as _first_user_turn_index
+from protocore._rs.runtime.context.compaction import _session_history_seed_indices as _session_history_seed_indices
 _compaction_reference_indices = _Unbuilt("protocore.runtime.context.compaction._compaction_reference_indices")
-_build_summarisation_units = _Unbuilt("protocore.runtime.context.compaction._build_summarisation_units")
+from protocore._rs.runtime.context.compaction import _build_summarisation_units as _build_summarisation_units
 from protocore._rs.runtime.context.compaction import _wrap_compaction_summary as _wrap_compaction_summary
 _compaction_wrapper_floor_tokens = _Unbuilt("protocore.runtime.context.compaction._compaction_wrapper_floor_tokens")
 RequestRecorder = Callable[[LLMRequest], Awaitable[Any]]
@@ -249,7 +249,7 @@ _group_small_units = _Unbuilt("protocore.runtime.context.compaction._group_small
 from protocore._rs.runtime.context.compaction import tier2_has_work as tier2_has_work
 from protocore._rs.runtime.context.compaction import run_tier2_summarisation as run_tier2_summarisation
 from protocore._rs.runtime.context.compaction import COMPACTION_FOLD_METADATA_KEY as COMPACTION_FOLD_METADATA_KEY
-_foldable_indices = _Unbuilt("protocore.runtime.context.compaction._foldable_indices")
+from protocore._rs.runtime.context.compaction import _foldable_indices as _foldable_indices
 _fold_spans = _Unbuilt("protocore.runtime.context.compaction._fold_spans")
 _fold_item_text = _Unbuilt("protocore.runtime.context.compaction._fold_item_text")
 _fold_anchor_key = _Unbuilt("protocore.runtime.context.compaction._fold_anchor_key")

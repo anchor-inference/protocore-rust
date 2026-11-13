@@ -59,7 +59,7 @@ pub use floor::{
 };
 pub use fold::{
     COMPACTION_FOLD_METADATA_KEY, FoldOptions, fold_anchor_key, fold_item_text, fold_spans,
-    run_tier3_fold, tier3_has_work,
+    foldable_indices, run_tier3_fold, tier3_has_work,
 };
 pub use summariser::{
     CompactionModel, CompactionStore, DeadlineFor, RequestRecorder, SummaryOutcome, budget_words,
@@ -68,7 +68,8 @@ pub use tier2::{Tier2Options, prune_failed_anchor_keys, run_tier2_summarisation,
 pub use units::{
     SummarisationUnit, build_summarisation_units, clip_middle, compaction_wrapper_floor_tokens,
     first_user_turn_index, is_compaction_artefact, is_plain_operator_turn, operator_turn_indices,
-    render_span_for_summary, summariser_input_cap, wrap_compaction_summary,
+    render_span_for_summary, session_history_seed_indices, summariser_input_cap,
+    wrap_compaction_summary,
 };
 
 /// The history a tier rewrites in place.

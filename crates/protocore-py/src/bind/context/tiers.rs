@@ -1084,6 +1084,147 @@ fn current_tool_batch_protect_index(history: &Bound<'_, PyAny>) -> PyResult<Opti
     Ok(cp::current_tool_batch_protect_index(&messages(history)?))
 }
 
+/// `_SummarisationUnit`: one tool-pairing component of the eligible region,
+/// a slotted dataclass of the pin (`anchor_idx`, `indices` as a tuple).
+#[pyclass(
+    name = "_SummarisationUnit",
+    module = "protocore.runtime.context.compaction"
+)]
+pub(crate) struct PySummarisationUnit {
+    #[pyo3(get, set)]
+    anchor_idx: Py<PyAny>,
+    #[pyo3(get, set)]
+    indices: Py<PyAny>,
+}
+
+#[pymethods]
+impl PySummarisationUnit {
+    #[new]
+    fn new(anchor_idx: Py<PyAny>, indices: Py<PyAny>) -> Self {
+        Self {
+            anchor_idx,
+            indices,
+        }
+    }
+
+    #[classattr]
+    fn __match_args__(py: Python<'_>) -> PyResult<Py<PyTuple>> {
+        Ok(PyTuple::new(py, ["anchor_idx", "indices"])?.unbind())
+    }
+
+    fn __richcmp__(
+        slf: &Bound<'_, Self>,
+        other: &Bound<'_, PyAny>,
+        op: CompareOp,
+    ) -> PyResult<Py<PyAny>> {
+        let py = slf.py();
+        if !matches!(op, CompareOp::Eq | CompareOp::Ne) || !other.get_type().is(slf.get_type()) {
+            return Ok(py.NotImplemented());
+        }
+        let Ok(other) = other.cast::<Self>() else {
+            return Ok(py.NotImplemented());
+        };
+        let (mine, theirs) = (slf.borrow(), other.borrow());
+        let mine = PyTuple::new(py, [mine.anchor_idx.bind(py), mine.indices.bind(py)])?;
+        let theirs = PyTuple::new(py, [theirs.anchor_idx.bind(py), theirs.indices.bind(py)])?;
+        let equal = mine.eq(theirs)?;
+        Ok(PyBool::new(py, equal == matches!(op, CompareOp::Eq))
+            .to_owned()
+            .into_any()
+            .unbind())
+    }
+
+    #[classattr]
+    #[allow(non_upper_case_globals)]
+    const __hash__: Option<Py<PyAny>> = None;
+
+    fn __repr__(&self, py: Python<'_>) -> PyResult<String> {
+        Ok(format!(
+            "_SummarisationUnit(anchor_idx={}, indices={})",
+            self.anchor_idx.bind(py).repr()?,
+            self.indices.bind(py).repr()?
+        ))
+    }
+}
+
+/// `_build_summarisation_units(history, eligible_upper, *, protected_indices=frozenset())`.
+#[pyfunction]
+#[pyo3(name = "_build_summarisation_units", signature = (history, eligible_upper, *, protected_indices=None))]
+fn build_summarisation_units(
+    py: Python<'_>,
+    history: &Bound<'_, PyAny>,
+    eligible_upper: i64,
+    protected_indices: Option<&Bound<'_, PyAny>>,
+) -> PyResult<Vec<Py<PySummarisationUnit>>> {
+    let mut protected = std::collections::HashSet::new();
+    if let Some(indices) = protected_indices {
+        for index in indices.try_iter()? {
+            // A negative position names no message the region can hold.
+            if let Ok(index) = usize::try_from(index?.extract::<i64>()?) {
+                protected.insert(index);
+            }
+        }
+    }
+    let upper = usize::try_from(eligible_upper.max(0)).unwrap_or(usize::MAX);
+    cp::build_summarisation_units(&messages(history)?, upper, &protected)
+        .into_iter()
+        .map(|unit| {
+            Py::new(
+                py,
+                PySummarisationUnit {
+                    anchor_idx: unit.anchor_idx.into_pyobject(py)?.into_any().unbind(),
+                    indices: PyTuple::new(py, unit.indices)?.into_any().unbind(),
+                },
+            )
+        })
+        .collect()
+}
+
+/// `_is_compaction_summary(message)`.
+#[pyfunction]
+#[pyo3(name = "_is_compaction_summary")]
+fn is_compaction_summary(message: &Bound<'_, PyAny>) -> PyResult<bool> {
+    Ok(cp::is_compaction_summary(
+        &super::models::core_of::<Message>(message, "Message")?,
+    ))
+}
+
+/// `_first_user_turn_index(history)`.
+#[pyfunction]
+#[pyo3(name = "_first_user_turn_index")]
+fn first_user_turn_index(history: &Bound<'_, PyAny>) -> PyResult<Option<usize>> {
+    Ok(cp::first_user_turn_index(&messages(history)?))
+}
+
+/// `_session_history_seed_indices(history)`.
+#[pyfunction]
+#[pyo3(name = "_session_history_seed_indices")]
+fn session_history_seed_indices<'py>(
+    py: Python<'py>,
+    history: &Bound<'py, PyAny>,
+) -> PyResult<Bound<'py, PyFrozenSet>> {
+    PyFrozenSet::new(py, cp::session_history_seed_indices(&messages(history)?))
+}
+
+/// `_foldable_indices(history, eligible_upper, rc, *, compact_seeded_history=False)`:
+/// a negative `eligible_upper` selects nothing, as `range()` of it does.
+#[pyfunction]
+#[pyo3(name = "_foldable_indices", signature = (history, eligible_upper, rc, *, compact_seeded_history=false))]
+fn foldable_indices<'py>(
+    py: Python<'py>,
+    history: &Bound<'py, PyAny>,
+    eligible_upper: i64,
+    rc: &Bound<'py, PyAny>,
+    compact_seeded_history: bool,
+) -> PyResult<Bound<'py, PyFrozenSet>> {
+    let rc = snapshot_of(rc)?;
+    let upper = usize::try_from(eligible_upper.max(0)).unwrap_or(usize::MAX);
+    PyFrozenSet::new(
+        py,
+        cp::foldable_indices(&messages(history)?, upper, &rc, compact_seeded_history),
+    )
+}
+
 /// `compaction_event_payload(attempt, *, reason)`: the attempt read by
 /// attribute, as the reference reads it.
 #[pyfunction]
@@ -1162,6 +1303,7 @@ fn compaction_event_payload(
 pub(crate) fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
     let ns = namespace::module(m, COMPACTION)?;
     ns.add_class::<PyCompactionState>()?;
+    ns.add_class::<PySummarisationUnit>()?;
     for f in [
         wrap_pyfunction!(run_tier1_truncation, &ns)?,
         wrap_pyfunction!(run_tier2_summarisation, &ns)?,
@@ -1175,6 +1317,11 @@ pub(crate) fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
         wrap_pyfunction!(place_ledger, &ns)?,
         wrap_pyfunction!(current_tool_batch_protect_index, &ns)?,
         wrap_pyfunction!(compaction_event_payload, &ns)?,
+        wrap_pyfunction!(is_compaction_summary, &ns)?,
+        wrap_pyfunction!(first_user_turn_index, &ns)?,
+        wrap_pyfunction!(session_history_seed_indices, &ns)?,
+        wrap_pyfunction!(foldable_indices, &ns)?,
+        wrap_pyfunction!(build_summarisation_units, &ns)?,
     ] {
         add_function(&ns, COMPACTION, f)?;
     }
