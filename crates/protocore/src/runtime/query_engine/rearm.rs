@@ -175,6 +175,7 @@ pub fn rearm_state(state: &mut EngineState) {
         resumed_background_task_ids,
         exact_token_counts,
         live_reasoning_effort,
+        live_thinking_enabled,
         last_request_manifest,
         pinned_tool_result_ids,
         trimmed_tool_result_ids,
@@ -220,6 +221,8 @@ pub fn rearm_state(state: &mut EngineState) {
         stored_stream_error: _,
         classified_reasoning_effort: _,
         reasoning_effort_classified: _,
+        // Reset: the verification lifecycle of the run.
+        verification_lifecycle: _,
         // Reset: the death-spiral flag and the answer-quality latches.
         skip_terminal_hooks: _,
         finalize_prose_gate_used: _,
@@ -257,6 +260,7 @@ pub fn rearm_state(state: &mut EngineState) {
         resumed_background_task_ids,
         exact_token_counts,
         live_reasoning_effort,
+        live_thinking_enabled,
         last_request_manifest,
         pinned_tool_result_ids,
         trimmed_tool_result_ids,

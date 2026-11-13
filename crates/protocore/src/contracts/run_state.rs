@@ -23,6 +23,7 @@ use serde_json::{Map, Value};
 use crate::contracts::recovery::{RecoveryBounds, RecoveryBudget, count_of, mint_recovery_budget};
 use crate::contracts::tools::MetaMap;
 use crate::exec::lock::{Level, LevelLock};
+use crate::ports::drive::CallCx;
 use crate::ports::{CancelEventPort, HostValue};
 
 /// How many times in a row the same tool failed the same way.
@@ -122,6 +123,97 @@ pub trait RunAllowances {
     fn subagent_tree_budget(&self, capacity: i64) -> Arc<dyn SubagentTreeBudgetState>;
 }
 
+/// The run's recovery budget where it lives (`run_state.recovery_budget`):
+/// the operations the turn makes on it (`query.py:521`, `:620`, `:842`,
+/// `:853`, `:3300-3304`, `:3917`, `:5990`) and the reads a snapshot and
+/// `recoverable_after` make. `cx` is the drive the call is made from, when
+/// there is one: a host's budget is then reached on the drive's own way to
+/// the host. `settle` runs once per answered round (`:3917`). A budget is minted with `bounds` on first use
+/// (`ensure_recovery_budget(rc)`), as the reference's property does.
+///
+/// [`NativeRecoveryBudget`] holds the value for a Rust host. A host whose
+/// run state is an object of its own implements it over that object, with
+/// no copy: each call reads and writes the host's budget.
+pub trait RecoveryBudgetState: Send + Sync + fmt::Debug {
+    /// The budget's values now; `None` while nothing minted one.
+    fn values(&self, cx: Option<&CallCx>) -> Option<RecoveryBudget>;
+    /// `ensure_recovery_budget(rc)`: mint one if there is none.
+    fn ensure(&self, cx: Option<&CallCx>, bounds: &RecoveryBounds);
+    /// `budget.permits()`, minting first.
+    fn permits(&self, cx: Option<&CallCx>, bounds: &RecoveryBounds, now: Option<f64>) -> bool;
+    /// `budget.draw(kind)`, minting first.
+    fn draw(
+        &self,
+        cx: Option<&CallCx>,
+        bounds: &RecoveryBounds,
+        kind: &str,
+        now: Option<f64>,
+    ) -> bool;
+    /// `budget.settle()`, minting first.
+    fn settle(&self, cx: Option<&CallCx>, bounds: &RecoveryBounds);
+    /// A snapshot's budget restored (`RecoveryBudget.from_dict(...)`).
+    fn restore(&self, cx: Option<&CallCx>, budget: RecoveryBudget);
+    /// `run_state.recovery_budget = None` (a re-arm without a budget).
+    fn clear(&self, cx: Option<&CallCx>);
+    /// Whether the budget lives on a host's object (every call reaches the
+    /// host) rather than in the crate.
+    fn held_by_host(&self) -> bool {
+        false
+    }
+}
+
+/// [`RecoveryBudgetState`] holding its value.
+pub struct NativeRecoveryBudget(LevelLock<Option<RecoveryBudget>>);
+
+impl fmt::Debug for NativeRecoveryBudget {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_tuple("NativeRecoveryBudget")
+            .field(&self.values(None))
+            .finish()
+    }
+}
+
+impl NativeRecoveryBudget {
+    pub fn new(budget: Option<RecoveryBudget>) -> Arc<Self> {
+        Arc::new(Self(LevelLock::new(Level::Cell, budget)))
+    }
+
+    fn minted<R>(&self, bounds: &RecoveryBounds, f: impl FnOnce(&mut RecoveryBudget) -> R) -> R {
+        self.0
+            .with(|held| f(held.get_or_insert_with(|| mint_recovery_budget(bounds))))
+    }
+}
+
+impl RecoveryBudgetState for NativeRecoveryBudget {
+    fn values(&self, _: Option<&CallCx>) -> Option<RecoveryBudget> {
+        self.0.with(|held| held.clone())
+    }
+    fn ensure(&self, _: Option<&CallCx>, bounds: &RecoveryBounds) {
+        self.minted(bounds, |_| ());
+    }
+    fn permits(&self, _: Option<&CallCx>, bounds: &RecoveryBounds, now: Option<f64>) -> bool {
+        self.minted(bounds, |budget| budget.permits(now, 0.0))
+    }
+    fn draw(
+        &self,
+        _: Option<&CallCx>,
+        bounds: &RecoveryBounds,
+        kind: &str,
+        now: Option<f64>,
+    ) -> bool {
+        self.minted(bounds, |budget| budget.draw(kind, now))
+    }
+    fn settle(&self, _: Option<&CallCx>, bounds: &RecoveryBounds) {
+        self.minted(bounds, RecoveryBudget::settle);
+    }
+    fn restore(&self, _: Option<&CallCx>, budget: RecoveryBudget) {
+        self.0.with(|held| *held = Some(budget));
+    }
+    fn clear(&self, _: Option<&CallCx>) {
+        self.0.with(|held| *held = None);
+    }
+}
+
 /// Everything one run carries across its own tool calls.
 #[derive(Clone, Default)]
 pub struct RunScopedData {
@@ -132,7 +224,10 @@ pub struct RunScopedData {
     pub cancel_event: Option<Arc<dyn CancelEventPort>>,
     pub tool_shared_state_lock: Option<HostValue>,
     pub run_work_ledger: Option<Arc<dyn RunWorkLedgerState>>,
-    pub recovery_budget: Option<RecoveryBudget>,
+    /// Where the run's recovery budget lives; `None` until the first use
+    /// gives the state a [`NativeRecoveryBudget`] (see
+    /// [`RunScopedData::recovery_budget_slot`]).
+    pub recovery_budget: Option<Arc<dyn RecoveryBudgetState>>,
     pub subagent_tree_budget: Option<Arc<dyn SubagentTreeBudgetState>>,
     /// The executing child's tree-budget permit.
     pub subagent_tree_permit: Option<HostValue>,
@@ -252,10 +347,13 @@ impl RunScopedData {
         self.tool_call_soft_cap_state.counts = saved.soft_cap_counts.clone();
     }
 
-    /// The run's recovery budget, minted with `bounds` if it has none.
-    pub fn ensure_recovery_budget(&mut self, bounds: &RecoveryBounds) -> &mut RecoveryBudget {
+    /// Where the run's recovery budget lives, a [`NativeRecoveryBudget`]
+    /// made here if the state has none. Its operations are called after
+    /// this state's lock is let go (a host's budget takes the host's lock).
+    pub fn recovery_budget_slot(&mut self) -> Arc<dyn RecoveryBudgetState> {
         self.recovery_budget
-            .get_or_insert_with(|| mint_recovery_budget(bounds))
+            .get_or_insert_with(|| NativeRecoveryBudget::new(None))
+            .clone()
     }
 
     /// The tree's work ledger, minted here if the run has none.
@@ -292,7 +390,7 @@ impl RunScopedData {
             .get("recovery_budget")
             .and_then(RecoveryBudget::from_dict)
         {
-            self.recovery_budget = Some(restored);
+            self.recovery_budget_slot().restore(None, restored);
         }
         if let Some(Value::Object(budget)) = payload.get("subagent_tree_budget")
             && let Some(capacity) = count_of(budget.get("capacity"))
@@ -345,9 +443,12 @@ impl RunScopedState {
             (
                 data.run_work_ledger.clone(),
                 data.subagent_tree_budget.clone(),
-                data.recovery_budget.as_ref().map(RecoveryBudget::to_dict),
+                data.recovery_budget.clone(),
             )
         });
+        let recovery = recovery
+            .and_then(|slot| slot.values(None))
+            .map(|budget| budget.to_dict());
         let mut out = Map::new();
         out.insert(
             "run_work_ledger".into(),
@@ -388,17 +489,18 @@ impl RunScopedState {
         let recovery = map
             .get("recovery_budget")
             .and_then(RecoveryBudget::from_dict);
-        self.with(|data| {
+        let slot = self.with(|data| {
             if let Some(ledger) = ledger {
                 data.run_work_ledger = Some(ledger);
-            }
-            if let Some(recovery) = recovery {
-                data.recovery_budget = Some(recovery);
             }
             if data.subagent_tree_budget.is_none() {
                 data.subagent_tree_budget = budget;
             }
+            recovery.is_some().then(|| data.recovery_budget_slot())
         });
+        if let (Some(slot), Some(recovery)) = (slot, recovery) {
+            slot.restore(None, recovery);
+        }
     }
 
     /// The same state (`is`), not an equal one.

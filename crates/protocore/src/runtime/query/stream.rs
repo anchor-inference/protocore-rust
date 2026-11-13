@@ -115,7 +115,6 @@ pub async fn drive_one_stream(
     let rc = engine.rc();
     let history = &context.history;
     let estimate = &context.estimate;
-    let model = engine.effective_model_name();
     // The request: system sections, then the history as it is; sized on
     // the round's one estimate.
     let budgets = derive_budgets(&rc);
@@ -211,6 +210,10 @@ pub async fn drive_one_stream(
     if let Some((digest, audience)) = described {
         crate::runtime::tool_surface::note_surface_described(&digest, &audience);
     }
+    // The model is read once the advertisement was handed over
+    // (`request_model = engine.effective_model_name`, `query.py:5226`): a
+    // live switch its consumer made meanwhile is the request's model.
+    let model = engine.effective_model_name();
     // The calibration is bound to the model it was measured on
     // (`query.py:5226-5231`).
     let calibration_model = engine.with_state(cx, |s| s.token_estimate_calibration_model.clone());
@@ -640,7 +643,7 @@ fn wait_delay(
 pub struct IdleWatchdog {
     idle_timeout: f64,
     stall_threshold: f64,
-    reasoning_idle_timeout: f64,
+    reasoning_idle_timeout: Option<f64>,
     first_delta_timeout: Option<f64>,
     last_delta_at: Option<std::time::Duration>,
     in_reasoning_window: bool,
@@ -654,10 +657,28 @@ impl IdleWatchdog {
         rc: &crate::contracts::runtime_constants::LoopConstants,
         first_delta_timeout: Option<f64>,
     ) -> Self {
+        Self::with_budgets(
+            rc.llm_stream_idle_timeout_seconds,
+            rc.llm_stream_stall_threshold_seconds,
+            Some(rc.llm_stream_reasoning_idle_timeout_seconds),
+            first_delta_timeout,
+        )
+    }
+
+    /// `_iter_with_idle_watchdog(source, idle_timeout=, stall_threshold=,
+    /// reasoning_idle_timeout=, first_delta_timeout=)` as its caller gives
+    /// the budgets: without a reasoning budget a thinking delta opens no
+    /// window of its own.
+    pub fn with_budgets(
+        idle_timeout: f64,
+        stall_threshold: f64,
+        reasoning_idle_timeout: Option<f64>,
+        first_delta_timeout: Option<f64>,
+    ) -> Self {
         Self {
-            idle_timeout: rc.llm_stream_idle_timeout_seconds,
-            stall_threshold: rc.llm_stream_stall_threshold_seconds,
-            reasoning_idle_timeout: rc.llm_stream_reasoning_idle_timeout_seconds,
+            idle_timeout,
+            stall_threshold,
+            reasoning_idle_timeout,
             first_delta_timeout,
             last_delta_at: None,
             in_reasoning_window: false,
@@ -671,13 +692,22 @@ impl IdleWatchdog {
             Some(first) if self.awaiting_first_token => {
                 (first.max(self.idle_timeout), "first_token")
             }
-            _ if self.in_reasoning_window => (self.reasoning_idle_timeout, "reasoning"),
+            _ if self.in_reasoning_window && self.reasoning_idle_timeout.is_some() => (
+                self.reasoning_idle_timeout.unwrap_or(self.idle_timeout),
+                "reasoning",
+            ),
             _ => (self.idle_timeout, "baseline"),
         }
     }
 
     /// A delta came at `now`: the stall warning, then the windows.
     pub fn observe(&mut self, item: &StreamItem, now: std::time::Duration) {
+        self.observe_kind(delta_kind(item), now);
+    }
+
+    /// [`IdleWatchdog::observe`] of a delta of `kind` (`None` for a kind
+    /// that is neither thinking nor a heartbeat).
+    pub fn observe_kind(&mut self, kind: Option<ProviderDeltaKind>, now: std::time::Duration) {
         let (active, window) = self.budget();
         if let Some(last) = self.last_delta_at {
             let gap = now.saturating_sub(last).as_secs_f64();
@@ -690,7 +720,6 @@ impl IdleWatchdog {
                 );
             }
         }
-        let kind = delta_kind(item);
         if kind == Some(ProviderDeltaKind::Thinking) {
             if !self.in_reasoning_window {
                 tracing::warn!(
@@ -698,7 +727,8 @@ impl IdleWatchdog {
                     "DIAG llm_stream.reasoning_window_open idle_timeout_s={:.1} \
                      reasoning_idle_timeout_s={}",
                     self.idle_timeout,
-                    crate::contracts::config::python_float_repr(self.reasoning_idle_timeout)
+                    self.reasoning_idle_timeout
+                        .map_or_else(|| "None".to_string(), crate::contracts::config::python_float_repr)
                 );
             }
             self.in_reasoning_window = true;
@@ -717,13 +747,9 @@ impl IdleWatchdog {
         self.last_delta_at = Some(now);
     }
 
-    /// `LLMStreamIdleError`, classified as a timeout the next provider may
-    /// answer (`query.py:6237-6256`).
-    pub fn idle_error(&self, active: f64, window: &str) -> crate::ports::PortError {
-        use crate::contracts::llm::{
-            LlmError, LlmErrorKind, ProviderFailure, ProviderFailureReason,
-        };
-        let message = format!(
+    /// The text of the idle error of a wait of `active` seconds in `window`.
+    pub fn idle_message(&self, active: f64, window: &str) -> String {
+        format!(
             "LLM stream idle for >{active:.1}s (window={window}, last_delta_seen=thinking={}) \
              \u{2014} terminating",
             if self.in_reasoning_window {
@@ -731,7 +757,16 @@ impl IdleWatchdog {
             } else {
                 "False"
             }
-        );
+        )
+    }
+
+    /// `LLMStreamIdleError`, classified as a timeout the next provider may
+    /// answer (`query.py:6237-6256`).
+    pub fn idle_error(&self, active: f64, window: &str) -> crate::ports::PortError {
+        use crate::contracts::llm::{
+            LlmError, LlmErrorKind, ProviderFailure, ProviderFailureReason,
+        };
+        let message = self.idle_message(active, window);
         let error = LlmError::new(
             LlmErrorKind::StreamIdle,
             message.clone(),
@@ -899,7 +934,7 @@ fn add_usage(
     });
     ledger.charge_tokens(i, o);
     if i > 0 {
-        calibrate_token_estimate(engine, request, i);
+        calibrate_token_estimate(engine, request, i, false);
     }
     // `observer.record_run_cache_hit_rate(...)` (`query.py:5515-5525`),
     // outside every lock; the count is that of the placement hints on the
@@ -1005,9 +1040,29 @@ fn parse_int_literal(text: &str) -> Option<i64> {
     Some(if negative { -out } else { out })
 }
 
-/// `_calibrate_token_estimate(engine, request, observed)` (`query.py:5771`)
-/// for a usage report (`exact=False`).
-fn calibrate_token_estimate(engine: &QueryEngine, request: &LLMRequest, observed: i64) {
+/// The factor a provider's count of a request moves the estimate to
+/// (`query.py:5815-5820`): `observed` over the raw estimate `raw`, clamped
+/// to `[1, 4]`; set outright for an `exact` count, half-way from `current`
+/// for a usage report, rounded to three places. `None` when the move is too
+/// small to write (under 0.02).
+pub fn calibration_step(current: f64, observed: i64, raw: i64, exact: bool) -> Option<f64> {
+    let measured = (observed as f64 / raw as f64).clamp(1.0, 4.0);
+    let smoothed = if exact {
+        py_round3(measured)
+    } else {
+        py_round3(current + (measured - current) * 0.5)
+    };
+    ((smoothed - current).abs() >= 0.02).then_some(smoothed)
+}
+
+/// `_calibrate_token_estimate(engine, request, observed, exact=)`
+/// (`query.py:5772`).
+pub fn calibrate_token_estimate(
+    engine: &QueryEngine,
+    request: &LLMRequest,
+    observed: i64,
+    exact: bool,
+) {
     if request.model != engine.effective_model_name() {
         return;
     }
@@ -1029,13 +1084,12 @@ fn calibrate_token_estimate(engine: &QueryEngine, request: &LLMRequest, observed
     if raw <= 0 {
         return;
     }
-    let measured = (observed as f64 / raw as f64).clamp(1.0, 4.0);
-    let current = rc.token_estimate_calibration;
-    let smoothed = py_round3(current + (measured - current) * 0.5);
-    if (smoothed - current).abs() < 0.02 {
-        return;
+    if exact {
+        engine.with_state_host(|s| s.exact_count_model = Some(request.model.clone()));
     }
-    engine.set_token_estimate_calibration(smoothed, &request.model);
+    if let Some(smoothed) = calibration_step(rc.token_estimate_calibration, observed, raw, exact) {
+        engine.set_token_estimate_calibration(smoothed, &request.model);
+    }
 }
 
 /// `round(x, 3)`: to the nearest thousandth, ties to even.

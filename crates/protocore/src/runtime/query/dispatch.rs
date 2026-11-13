@@ -673,43 +673,26 @@ pub async fn settle_interrupted_tool_intents(
     serial::settle_interrupted_tool_intents(engine, cx).await
 }
 
-/// `TruncatedToolCallRecoveryPolicy(...)` of `_CORE_TURN_POLICIES`
-/// (`query.py:13880`): a call whose arguments were cut short is answered
-/// with the chunking lesson instead of being dispatched, and the finished
-/// siblings of its message run through the round's own `_dispatch_tool`.
-pub fn truncated_tool_call_policy(
-    engine: &QueryEngine,
-) -> crate::runtime::turn_policies::truncated_tool_call::TruncatedToolCallRecoveryPolicy {
-    use crate::runtime::turn_policies::RunCounter;
+/// The round's own primitives a recovery policy dispatches the finished
+/// siblings of a cut message with: `_dispatch_tool`, `_park_pause_interrupt`,
+/// `_interrupt_parked_event`, `_history_tool_result_is_terminal` and
+/// `_policy_pair_orphan_tool_calls` (`query.py:13813-13895`, the same
+/// callables `OutputCapRecoveryPolicy` and `TruncatedToolCallRecoveryPolicy`
+/// are built with).
+pub struct SiblingPrimitives {
+    pub dispatch: crate::runtime::turn_policies::sibling_walk::ToolDispatcher,
+    pub park: crate::runtime::turn_policies::sibling_walk::CallParker,
+    pub parked_event: crate::runtime::turn_policies::truncated_tool_call::ParkedAnnouncer,
+    pub result_is_terminal: crate::runtime::turn_policies::truncated_tool_call::ResultIsTerminal,
+    pub pair_orphans: crate::runtime::turn_policies::HistoryAppender,
+}
+
+/// [`SiblingPrimitives`] over `engine`.
+pub fn sibling_primitives(engine: &QueryEngine) -> SiblingPrimitives {
     use crate::runtime::turn_policies::sibling_walk::tool_dispatcher;
-    use crate::runtime::turn_policies::truncated_tool_call::{
-        TruncatedToolCallArgs, TruncatedToolCallRecoveryPolicy,
-    };
     let e = || engine.clone();
-    let (r1, r2, r3, t, d, p, pe, rt, po, us, re) =
-        (e(), e(), e(), e(), e(), e(), e(), e(), e(), e(), e());
-    TruncatedToolCallRecoveryPolicy::new(TruncatedToolCallArgs {
-        // `_truncation_recoveries_spent` / `_charge_truncation_recovery` /
-        // `_reset_truncation_recoveries` (`query.py:753-763`).
-        recoveries: RunCounter {
-            read: Arc::new(move |_, _| {
-                Ok(r1.with_state_host(|s| s.per_turn.tool_call_truncated_recovery_count))
-            }),
-            charge: Arc::new(move |_, _| {
-                Ok(r2.with_state_host(|s| {
-                    s.per_turn.tool_call_truncated_recovery_count += 1;
-                    s.per_turn.tool_call_truncated_recovery_count
-                }))
-            }),
-            reset: Arc::new(move |_, _| {
-                r3.with_state_host(|s| s.per_turn.tool_call_truncated_recovery_count = 0);
-                Ok(())
-            }),
-        },
-        llm_terminal: Arc::new(move |_, _, exc, kind, out| {
-            let engine = t.clone();
-            Box::pin(async move { super::emit_llm_terminal(&engine, exc, kind, out).await })
-        }),
+    let (d, p, pe, rt, po) = (e(), e(), e(), e(), e());
+    SiblingPrimitives {
         dispatch: tool_dispatcher(move |cx, _, call, out| {
             let engine = d.clone();
             Box::pin(async move {
@@ -733,6 +716,50 @@ pub fn truncated_tool_call_policy(
             super::helpers::synthesize_missing_tool_results(&po)
                 .map_err(crate::ports::PortError::from)
         }),
+    }
+}
+
+/// `TruncatedToolCallRecoveryPolicy(...)` of `_CORE_TURN_POLICIES`
+/// (`query.py:13880`): a call whose arguments were cut short is answered
+/// with the chunking lesson instead of being dispatched, and the finished
+/// siblings of its message run through the round's own `_dispatch_tool`.
+pub fn truncated_tool_call_policy(
+    engine: &QueryEngine,
+) -> crate::runtime::turn_policies::truncated_tool_call::TruncatedToolCallRecoveryPolicy {
+    use crate::runtime::turn_policies::RunCounter;
+    use crate::runtime::turn_policies::truncated_tool_call::{
+        TruncatedToolCallArgs, TruncatedToolCallRecoveryPolicy,
+    };
+    let e = || engine.clone();
+    let (r1, r2, r3, t, us, re) = (e(), e(), e(), e(), e(), e());
+    let siblings = sibling_primitives(engine);
+    TruncatedToolCallRecoveryPolicy::new(TruncatedToolCallArgs {
+        // `_truncation_recoveries_spent` / `_charge_truncation_recovery` /
+        // `_reset_truncation_recoveries` (`query.py:753-763`).
+        recoveries: RunCounter {
+            read: Arc::new(move |_, _| {
+                Ok(r1.with_state_host(|s| s.per_turn.tool_call_truncated_recovery_count))
+            }),
+            charge: Arc::new(move |_, _| {
+                Ok(r2.with_state_host(|s| {
+                    s.per_turn.tool_call_truncated_recovery_count += 1;
+                    s.per_turn.tool_call_truncated_recovery_count
+                }))
+            }),
+            reset: Arc::new(move |_, _| {
+                r3.with_state_host(|s| s.per_turn.tool_call_truncated_recovery_count = 0);
+                Ok(())
+            }),
+        },
+        llm_terminal: Arc::new(move |_, _, exc, kind, out| {
+            let engine = t.clone();
+            Box::pin(async move { super::emit_llm_terminal(&engine, exc, kind, out).await })
+        }),
+        dispatch: siblings.dispatch,
+        park: siblings.park,
+        parked_event: siblings.parked_event,
+        result_is_terminal: siblings.result_is_terminal,
+        pair_orphans: siblings.pair_orphans,
         // `_policy_tool_use_message_stop` (`query.py:790`).
         tool_use_stop: Arc::new(move |_, _| {
             let usage = us.total_usage();
