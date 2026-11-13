@@ -127,6 +127,10 @@ impl QueryEngineCore {
             py,
             protocore::runtime::query_engine::rearm::REARM_PRESERVED_ATTRS,
         )?;
+        slf.get().forget_all_but(
+            py,
+            protocore::runtime::query_engine::rearm::REARM_PRESERVED_ATTRS,
+        )?;
         // `self.total_usage = TokenUsage()`: the object handed out so far
         // keeps its counts and is the engine's no more.
         super::live_surface::detach_usage(slf.get(), py)?;

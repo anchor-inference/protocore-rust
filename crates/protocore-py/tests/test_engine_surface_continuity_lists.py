@@ -78,11 +78,18 @@ def test_a_continuity_list_is_the_engines_and_outlives_a_rearm(name: str) -> Non
 
 
 @pytest.mark.parametrize("name", sorted(_ITEMS))
-def test_an_item_the_state_cannot_hold_is_refused_loudly(name: str) -> None:
+def test_an_item_the_state_cannot_hold_is_held_and_the_snapshot_refused(name: str) -> None:
+    # The pin's list takes any item; the state's cannot, so the list is held
+    # as the host made it, and the snapshot, which would drop it, refuses.
     engine = _engine()
+    item = object()
+    getattr(engine, name).append(item)
+    assert getattr(engine, name)[-1] is item
     with pytest.raises(rs.UnbuiltError, match=name):
-        getattr(engine, name).append(object())
+        engine.snapshot()
+    delattr(engine, name)
     assert getattr(engine, name) == []
+    assert isinstance(engine.snapshot(), dict)
 
 
 def test_an_engine_init_did_not_build_keeps_the_list_as_its_own() -> None:

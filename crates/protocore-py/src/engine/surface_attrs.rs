@@ -168,14 +168,42 @@ impl QueryEngineCore {
     /// The live sequence of the list `field`, one object per engine, kept
     /// in `objects` under `name`.
     fn state_list(&self, py: Python<'_>, name: &str, field: ListField) -> PyResult<Py<PyAny>> {
-        let engine = self.engine(name)?;
-        let objects = self.objects.bind(py);
-        if let Some(held) = objects.get_item(name)? {
-            return Ok(held.unbind());
+        // A list the state could not hold is the attribute's value.
+        if let Some(held) = self.held_value(py, name)? {
+            return Ok(held);
         }
-        let made = Py::new(py, EngineStateList::new(engine.clone(), field))?.into_any();
+        let engine = self.engine_unheld(name)?;
+        let objects = self.objects.bind(py);
+        if let Some(made) = objects.get_item(name)? {
+            return Ok(made.unbind());
+        }
+        let made = Py::new(
+            py,
+            EngineStateList::new(engine.clone(), field, self.held.clone(), self.cell.clone()),
+        )?
+        .into_any();
         objects.set_item(name, &made)?;
         Ok(made)
+    }
+
+    /// `engine.<list> = value`: the state's list, or `value` held when an
+    /// item of it is one the state cannot hold.
+    fn assign_list(
+        &self,
+        py: Python<'_>,
+        field: ListField,
+        value: &Bound<'_, PyAny>,
+    ) -> PyResult<()> {
+        let name = field.name();
+        let engine = self.engine_unheld(name)?;
+        self.unhold(py, name)?;
+        if state_list::assign(engine, field, value)? {
+            self.cell
+                .note_record_state(name, state_list::has_items(engine, field));
+            Ok(())
+        } else {
+            self.hold(py, name, value)
+        }
     }
 }
 
@@ -205,11 +233,7 @@ macro_rules! list_attribute {
                         .getattr("__dict__")?
                         .set_item(stringify!($name), value);
                 }
-                state_list::assign(
-                    slf.get().engine(stringify!($name))?,
-                    ListField::$field,
-                    &value,
-                )
+                slf.get().assign_list(slf.py(), ListField::$field, &value)
             }
         }
     };
@@ -262,6 +286,18 @@ list_attribute!(
     "`usage_rows` (`:1615`): the usage ledger's rows."
 );
 list_attribute!(lanes, set_lanes, Lanes, "`lanes` (`:1616`).");
+list_attribute!(
+    _steer_queue,
+    set_steer_queue,
+    SteerQueue,
+    "`_steer_queue`: the steering messages queued for the agent, the engine state's live queue."
+);
+list_attribute!(
+    _follow_up_queue,
+    set_follow_up_queue,
+    FollowUpQueue,
+    "`_follow_up_queue`: the follow-ups queued for the agent, the engine state's live queue."
+);
 list_attribute!(
     spans,
     set_spans,

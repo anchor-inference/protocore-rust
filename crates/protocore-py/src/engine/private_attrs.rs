@@ -335,6 +335,14 @@ fn fresh(engine: &QueryEngine, py: Python<'_>, name: &str) -> PyResult<Py<PyAny>
         }
         "_holding_reader_message" => false.into_py_any(py)?,
         "_candidate_delivery_gate" => delivery_gate(engine, py)?,
+        "_exact_token_counts" => facade_attr(
+            py,
+            "protocore.runtime.request_budget",
+            "ExactTokenCountCache",
+        )?
+        .call0()?
+        .unbind(),
+        "last_heartbeat_ms" => 0i64.into_py_any(py)?,
         _ => unreachable!("a fixed attribute of this module"),
     })
 }
@@ -412,9 +420,186 @@ fixed!(
     "_pending_rules_activated"
 );
 fixed!(get_gate, set_gate, "_candidate_delivery_gate");
+fixed!(get_exact_counts, set_exact_counts, "_exact_token_counts");
+fixed!(get_heartbeat, set_heartbeat, "last_heartbeat_ms");
+
+// --- preserved state of the engine ---------------------------------------------
+
+fn get_live_model(engine: &QueryEngine, py: Python<'_>) -> PyResult<Py<PyAny>> {
+    engine
+        .with_state_host(|s| s.live_model_name.clone())
+        .into_py_any(py)
+}
+
+fn set_live_model(engine: &QueryEngine, value: &Bound<'_, PyAny>) -> PyResult<()> {
+    let model = if value.is_none() {
+        None
+    } else {
+        Some(text(value)?)
+    };
+    engine.with_state_host(|s| s.live_model_name = model);
+    Ok(())
+}
+
+fn get_overhead(engine: &QueryEngine, py: Python<'_>) -> PyResult<Py<PyAny>> {
+    engine
+        .with_state_host(|s| s.request_overhead_tokens_raw)
+        .into_py_any(py)
+}
+
+fn set_overhead(engine: &QueryEngine, value: &Bound<'_, PyAny>) -> PyResult<()> {
+    let tokens = int(value)?;
+    engine.with_state_host(|s| s.request_overhead_tokens_raw = tokens);
+    Ok(())
+}
+
+/// `_restored_model_change`: `(seated_on, persisted_rung)` or `None`.
+fn get_model_change(engine: &QueryEngine, py: Python<'_>) -> PyResult<Py<PyAny>> {
+    match engine.with_state_host(|s| s.restored_model_change.clone()) {
+        None => Ok(py.None()),
+        Some((seated, persisted)) => Ok(PyTuple::new(py, [seated, persisted])?.into_any().unbind()),
+    }
+}
+
+fn set_model_change(engine: &QueryEngine, value: &Bound<'_, PyAny>) -> PyResult<()> {
+    let change = if value.is_none() {
+        None
+    } else {
+        let pair = value.cast::<PyTuple>()?;
+        if pair.len() != 2 {
+            return Err(PyValueError::new_err("not a pair"));
+        }
+        Some((text(&pair.get_item(0)?)?, text(&pair.get_item(1)?)?))
+    };
+    engine.with_state_host(|s| s.restored_model_change = change);
+    Ok(())
+}
+
+/// `_last_request_manifest`: the reference of the last request, a dict or
+/// `None`.
+fn get_manifest(engine: &QueryEngine, py: Python<'_>) -> PyResult<Py<PyAny>> {
+    match engine.with_state_host(|s| s.last_request_manifest.clone()) {
+        None => Ok(py.None()),
+        Some(manifest) => Ok(pythonize::pythonize(py, &manifest)?.unbind()),
+    }
+}
+
+fn set_manifest(engine: &QueryEngine, value: &Bound<'_, PyAny>) -> PyResult<()> {
+    let manifest = if value.is_none() {
+        None
+    } else {
+        if !value.is_instance_of::<PyDict>() {
+            return Err(PyTypeError::new_err("not a dict"));
+        }
+        Some(
+            pythonize::depythonize::<Map<String, Value>>(value)
+                .map_err(|e| PyTypeError::new_err(e.to_string()))?,
+        )
+    };
+    engine.with_state_host(|s| s.last_request_manifest = manifest);
+    Ok(())
+}
+
+const STEP_SETTINGS: &str = "protocore.contracts.step_settings.StepSettings";
+
+/// `_last_step_settings`: the settings the newest request was built with.
+fn get_step_settings(engine: &QueryEngine, py: Python<'_>) -> PyResult<Py<PyAny>> {
+    match engine.with_state_host(|s| s.last_step_settings.clone()) {
+        None => Ok(py.None()),
+        Some(settings) => model_to_host(py, STEP_SETTINGS, &settings),
+    }
+}
+
+fn set_step_settings(engine: &QueryEngine, value: &Bound<'_, PyAny>) -> PyResult<()> {
+    let settings = if value.is_none() {
+        None
+    } else {
+        if !value.is_instance(&facade_attr(
+            value.py(),
+            "protocore.contracts.step_settings",
+            "StepSettings",
+        )?)? {
+            return Err(PyTypeError::new_err("not a StepSettings"));
+        }
+        Some(model_from_host(value, STEP_SETTINGS)?)
+    };
+    engine.with_state_host(|s| s.last_step_settings = settings);
+    Ok(())
+}
+
+/// A field of weak references to the history's messages (`_dispatched_history`,
+/// `_persisted_history`, `_prompt_anchor`): the crate keeps the messages
+/// themselves. `None` reads as `None`; what the native engine recorded is
+/// not handed out, loudly.
+fn history_reference(name: &str) -> PyErr {
+    crate::surface::unbuilt::UnbuiltError::new_err(format!(
+        "protocore.runtime.query_engine.QueryEngine.{name} of a history the native engine \
+         recorded is not built yet: the crate keeps the messages, not weak references to them"
+    ))
+}
+
+macro_rules! history_reference_slot {
+    ($get:ident, $set:ident, $field:ident, $name:literal) => {
+        fn $get(engine: &QueryEngine, py: Python<'_>) -> PyResult<Py<PyAny>> {
+            if engine.with_state_host(|s| s.$field.is_none()) {
+                Ok(py.None())
+            } else {
+                Err(history_reference($name))
+            }
+        }
+        /// Only `None` is the state's: the reference's code writes nothing
+        /// else from the host's side.
+        fn $set(engine: &QueryEngine, value: &Bound<'_, PyAny>) -> PyResult<()> {
+            if !value.is_none() {
+                return Err(PyTypeError::new_err(
+                    "a history the native engine did not record",
+                ));
+            }
+            engine.with_state_host(|s| s.$field = None);
+            Ok(())
+        }
+    };
+}
+
+history_reference_slot!(
+    get_dispatched_history,
+    set_dispatched_history,
+    dispatched_history,
+    "_dispatched_history"
+);
+history_reference_slot!(
+    get_persisted_history,
+    set_persisted_history,
+    persisted_history,
+    "_persisted_history"
+);
+history_reference_slot!(
+    get_prompt_anchor,
+    set_prompt_anchor,
+    prompt_anchor,
+    "_prompt_anchor"
+);
 
 pub(crate) fn register_all(py: Python<'_>) -> PyResult<()> {
-    let slots: [(&'static str, SlotGet, SlotSet); 16] = [
+    let slots: [(&'static str, SlotGet, SlotSet); 26] = [
+        ("_exact_token_counts", get_exact_counts, set_exact_counts),
+        ("last_heartbeat_ms", get_heartbeat, set_heartbeat),
+        ("_live_model_name", get_live_model, set_live_model),
+        ("_request_overhead_tokens_raw", get_overhead, set_overhead),
+        ("_restored_model_change", get_model_change, set_model_change),
+        ("_last_request_manifest", get_manifest, set_manifest),
+        ("_last_step_settings", get_step_settings, set_step_settings),
+        (
+            "_dispatched_history",
+            get_dispatched_history,
+            set_dispatched_history,
+        ),
+        (
+            "_persisted_history",
+            get_persisted_history,
+            set_persisted_history,
+        ),
+        ("_prompt_anchor", get_prompt_anchor, set_prompt_anchor),
         ("_identical_tool_counts", get_identical, set_identical),
         ("_loop_guard_nudge_count", get_nudges, set_nudges),
         ("_last_dispatched_prompt", get_dispatched, set_dispatched),

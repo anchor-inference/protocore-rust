@@ -31,11 +31,15 @@ use pyo3::prelude::*;
 use pyo3::pyclass::CompareOp;
 use pyo3::types::{PyDict, PyList, PyString};
 
+use std::sync::Arc;
+
 use protocore::exec::lock::{Level, LevelLock};
 use protocore::runtime::intent::IntentRecord;
 use protocore::runtime::query_engine::QueryEngine;
 use pyo3::IntoPyObjectExt;
 
+use super::core::EngineCell;
+use super::held::Held;
 use crate::bind::leaves::facade_attr;
 use crate::surface::unbuilt::UnbuiltError;
 
@@ -69,6 +73,40 @@ pub(crate) enum ListField {
     UsageRows,
     Lanes,
     Spans,
+    SteerQueue,
+    FollowUpQueue,
+}
+
+impl ListField {
+    /// The continuity record (`held::SNAPSHOT_ONLY`) named `name`.
+    pub(crate) fn of_record(name: &str) -> Option<Self> {
+        Some(match name {
+            "active_rule_paths" => ListField::ActiveRulePaths,
+            "discovered_rules" => ListField::DiscoveredRules,
+            "session_grants" => ListField::SessionGrants,
+            "profile_audit" => ListField::ProfileAudit,
+            "usage_rows" => ListField::UsageRows,
+            "lanes" => ListField::Lanes,
+            "spans" => ListField::Spans,
+            _ => return None,
+        })
+    }
+
+    /// The engine attribute the list is.
+    pub(crate) fn name(self) -> &'static str {
+        match self {
+            ListField::OpenIntents => "open_intents",
+            ListField::ActiveRulePaths => "active_rule_paths",
+            ListField::DiscoveredRules => "discovered_rules",
+            ListField::SessionGrants => "session_grants",
+            ListField::ProfileAudit => "profile_audit",
+            ListField::UsageRows => "usage_rows",
+            ListField::Lanes => "lanes",
+            ListField::Spans => "spans",
+            ListField::SteerQueue => "_steer_queue",
+            ListField::FollowUpQueue => "_follow_up_queue",
+        }
+    }
 }
 
 /// `$body` with `$spec` the [`ListSpec`] of `$field`.
@@ -105,6 +143,14 @@ macro_rules! with_spec {
             }
             ListField::Spans => {
                 type $spec = Spans;
+                $body
+            }
+            ListField::SteerQueue => {
+                type $spec = SteerQueue;
+                $body
+            }
+            ListField::FollowUpQueue => {
+                type $spec = FollowUpQueue;
                 $body
             }
         }
@@ -147,38 +193,67 @@ fn items_of<'py, S: ListSpec>(
     Ok((objects, items))
 }
 
+/// What a write to the list came to.
+enum Written<'py, R> {
+    /// The state is the list now.
+    Stored(R),
+    /// The list holds an item the state cannot hold: the list as the host
+    /// made it, to be held as the attribute's value.
+    Foreign(R, Bound<'py, PyList>),
+}
+
+/// Whether `error` says the state cannot hold an item (as opposed to an
+/// error of the operation itself, which is the host's).
+fn cannot_hold_item(py: Python<'_>, error: &PyErr) -> bool {
+    error.is_instance_of::<UnbuiltError>(py)
+}
+
 /// Apply `op` to the list as a Python `list` and put the result back, again
 /// on what the turn left when the turn changed the list meanwhile.
 fn mutate<'py, S: ListSpec, R>(
     engine: &QueryEngine,
     py: Python<'py>,
     op: &dyn Fn(&Bound<'py, PyList>) -> PyResult<R>,
-) -> PyResult<R> {
+) -> PyResult<Written<'py, R>> {
     loop {
         let seen = S::load(engine);
         let list = host_list_of::<S>(py, engine, &seen)?;
         let out = op(&list)?;
-        let (objects, new) = items_of::<S>(list.as_any())?;
+        let (objects, new) = match items_of::<S>(list.as_any()) {
+            Ok(read) => read,
+            Err(error) if cannot_hold_item(py, &error) => return Ok(Written::Foreign(out, list)),
+            Err(error) => return Err(error),
+        };
         if S::store_if(engine, &seen, new.clone()) {
             S::stored(engine, &objects, &new);
-            return Ok(out);
+            return Ok(Written::Stored(out));
         }
     }
 }
 
 /// `engine.<list> = value`: the items of `value`, converted, become the
-/// list.
+/// list; `Ok(false)` when an item is one the state cannot hold (the caller
+/// holds `value` itself).
 pub(crate) fn assign(
     engine: &QueryEngine,
     field: ListField,
     value: &Bound<'_, PyAny>,
-) -> PyResult<()> {
+) -> PyResult<bool> {
     with_spec!(field, S => {
-        let (objects, items) = items_of::<S>(value)?;
+        let (objects, items) = match items_of::<S>(value) {
+            Ok(read) => read,
+            Err(error) if cannot_hold_item(value.py(), &error) => return Ok(false),
+            Err(error) => return Err(error),
+        };
         S::store(engine, items.clone());
         S::stored(engine, &objects, &items);
-        Ok(())
+        Ok(true)
     })
+}
+
+/// Whether the state's list `field` holds anything.
+pub(crate) fn has_items(engine: &QueryEngine, field: ListField) -> bool {
+    with_spec!(field, S => !S::load(engine).is_empty())
 }
 
 /// A list of the engine's state, read and written in place.
@@ -191,29 +266,73 @@ pub(crate) fn assign(
 pub(crate) struct EngineStateList {
     engine: QueryEngine,
     field: ListField,
+    /// The engine object's held values and its record of the continuity
+    /// lists the snapshot cannot carry yet.
+    held: Arc<Held>,
+    cell: Arc<EngineCell>,
 }
 
 impl EngineStateList {
-    pub(crate) fn new(engine: QueryEngine, field: ListField) -> Self {
-        Self { engine, field }
+    pub(crate) fn new(
+        engine: QueryEngine,
+        field: ListField,
+        held: Arc<Held>,
+        cell: Arc<EngineCell>,
+    ) -> Self {
+        Self {
+            engine,
+            field,
+            held,
+            cell,
+        }
     }
 
     fn list<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyList>> {
+        if let Some(held) = self.held.value(py, self.field.name())? {
+            return held
+                .into_bound(py)
+                .cast_into::<PyList>()
+                .map_err(|_| self.held.refusal(py, self.field.name()));
+        }
         with_spec!(self.field, S => host_list::<S>(&self.engine, py))
     }
 
+    /// Apply `op`: to the held list when the attribute holds one, else to
+    /// the state's list; a result the state cannot hold is held.
     fn apply<'py, R>(
         &self,
         py: Python<'py>,
         op: &dyn Fn(&Bound<'py, PyList>) -> PyResult<R>,
     ) -> PyResult<R> {
-        with_spec!(self.field, S => mutate::<S, R>(&self.engine, py, op))
+        let name = self.field.name();
+        if let Some(held) = self.held.value(py, name)? {
+            return match held.bind(py).cast::<PyList>() {
+                Ok(list) => op(list),
+                Err(_) => Err(self.held.refusal(py, name)),
+            };
+        }
+        let written = with_spec!(self.field, S => mutate::<S, R>(&self.engine, py, op))?;
+        match written {
+            Written::Stored(out) => {
+                self.cell
+                    .note_record_state(name, has_items(&self.engine, self.field));
+                Ok(out)
+            }
+            Written::Foreign(out, list) => {
+                self.held.hold(py, name, list.as_any())?;
+                self.cell.note_record_state(name, true);
+                Ok(out)
+            }
+        }
     }
 }
 
 #[pymethods]
 impl EngineStateList {
-    fn __len__(&self) -> PyResult<usize> {
+    fn __len__(&self, py: Python<'_>) -> PyResult<usize> {
+        if self.held.holds(py, self.field.name())? {
+            return Ok(self.list(py)?.len());
+        }
         Ok(with_spec!(self.field, S => S::load(&self.engine).len()))
     }
 
@@ -1071,3 +1190,62 @@ state_list_spec!(
         })
     }
 );
+
+/// A spec over the queue `live_queues.$field`.
+macro_rules! state_field_queue {
+    ($spec:ident, $field:ident, $name:literal) => {
+        pub(crate) struct $spec;
+
+        impl ListSpec for $spec {
+            type Item = QueueEntry;
+
+            fn load(engine: &QueryEngine) -> Vec<QueueEntry> {
+                engine.with_state_host(|s| s.live_queues.$field.clone())
+            }
+            fn store_if(engine: &QueryEngine, seen: &[QueueEntry], new: Vec<QueueEntry>) -> bool {
+                engine.with_state_host(|s| {
+                    if s.live_queues.$field.as_slice() == seen {
+                        s.live_queues.$field = new;
+                        true
+                    } else {
+                        false
+                    }
+                })
+            }
+            fn store(engine: &QueryEngine, new: Vec<QueueEntry>) {
+                engine.with_state_host(|s| s.live_queues.$field = new);
+            }
+            fn to_host<'py>(
+                py: Python<'py>,
+                _engine: &QueryEngine,
+                entry: &QueueEntry,
+            ) -> PyResult<Bound<'py, PyAny>> {
+                crate::bind::resume::queue_entry_to_py(py, entry)
+            }
+            fn from_host(item: &Bound<'_, PyAny>) -> PyResult<QueueEntry> {
+                queue_entry(item, $name)
+            }
+            fn stored(_: &QueryEngine, _: &[Bound<'_, PyAny>], _: &[QueueEntry]) {}
+        }
+    };
+}
+
+// --- the live-control queues --------------------------------------------------
+//
+// `_steer_queue` and `_follow_up_queue` (`query_engine.py`, preserved): the
+// engine state's `live_queues`, entries as the resume area reads and writes
+// them (`bind::resume::live_control`). An entry the native queue cannot
+// hold (an object that is neither a dict nor a `QueuedPrompt`) makes the
+// list a held value, which the turn - a reader of the queues - refuses.
+
+use protocore::runtime::live_control::QueueEntry;
+
+fn queue_entry(item: &Bound<'_, PyAny>, list: &str) -> PyResult<QueueEntry> {
+    match crate::bind::resume::queue_entry_of(item)? {
+        QueueEntry::Other { .. } => Err(cannot_hold(list, item, "not a dict or a QueuedPrompt")),
+        entry => Ok(entry),
+    }
+}
+
+state_field_queue!(SteerQueue, steer, "_steer_queue");
+state_field_queue!(FollowUpQueue, follow_up, "_follow_up_queue");
