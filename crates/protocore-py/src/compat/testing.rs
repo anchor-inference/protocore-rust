@@ -714,8 +714,21 @@ fn _classify(protocol: &str, obj: Bound<'_, PyAny>) -> PyResult<&'static str> {
         .ok_or_else(|| PyValueError::new_err(format!("{protocol} is not a port")))
 }
 
+/// The crate's `ToolPermissionDecision` read off `decision` and handed back
+/// as the facade's class (what a host policy's answer goes through).
+#[pyfunction]
+fn _permission_decision_roundtrip(
+    py: Python<'_>,
+    decision: Bound<'_, PyAny>,
+) -> PyResult<Py<PyAny>> {
+    use super::convert::FromHost;
+    let read = protocore::ports::contract::ToolPermissionDecision::from_host(&decision)?;
+    read.to_host(py)
+}
+
 pub(crate) fn register(ns: &Bound<'_, PyModule>) -> PyResult<()> {
     ns.add_function(wrap_pyfunction!(_classify, ns)?)?;
+    ns.add_function(wrap_pyfunction!(_permission_decision_roundtrip, ns)?)?;
     ns.add_class::<TestEngine>()?;
     ns.add_class::<TestNativeTransport>()?;
     detect::register_native(&TRANSPORT_CLASS);
