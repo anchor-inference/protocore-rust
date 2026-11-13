@@ -445,7 +445,7 @@ _lift_proactive_suspension = _Unbuilt("protocore.runtime.query._lift_proactive_s
 _current_prompt_tokens = _Unbuilt("protocore.runtime.query._current_prompt_tokens")
 _proactive_llm_tiers_allowed = _Unbuilt("protocore.runtime.query._proactive_llm_tiers_allowed")
 _proactive_pass_is_idle = _Unbuilt("protocore.runtime.query._proactive_pass_is_idle")
-_run_compaction = _Unbuilt("protocore.runtime.query._run_compaction")
+from protocore._rs.runtime.query import _run_compaction as _run_compaction
 _classify_reasoning_effort = _Unbuilt("protocore.runtime.query._classify_reasoning_effort")
 _emit_state_change = _Unbuilt("protocore.runtime.query._emit_state_change")
 _emit_dispatch_cancel_teardown = _Unbuilt("protocore.runtime.query._emit_dispatch_cancel_teardown")
@@ -501,8 +501,8 @@ from protocore._rs.runtime.query import _result_block_from_outcome as _result_bl
 _apply_deferred_tool_history = _Unbuilt("protocore.runtime.query._apply_deferred_tool_history")
 _ingest_tool_evidence = _Unbuilt("protocore.runtime.query._ingest_tool_evidence")
 _dispatch_outcome_is_terminal = _Unbuilt("protocore.runtime.query._dispatch_outcome_is_terminal")
-_this_round_messages = _Unbuilt("protocore.runtime.query._this_round_messages")
-_run_produced_output = _Unbuilt("protocore.runtime.query._run_produced_output")
+from protocore._rs.runtime.query import _this_round_messages as _this_round_messages
+from protocore._rs.runtime.query import _run_produced_output as _run_produced_output
 from protocore._rs.runtime.query import _this_run_messages as _this_run_messages
 from protocore._rs.runtime.query import _resolved_terminal_tool_name as _resolved_terminal_tool_name
 _tool_name_for_call_id = _Unbuilt("protocore.runtime.query._tool_name_for_call_id")
