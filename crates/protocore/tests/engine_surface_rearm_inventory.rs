@@ -438,69 +438,26 @@ fn field(state: &EngineState, name: &str) -> String {
     }
 }
 
-/// `QueryEngine._REARM_PRESERVED_ATTRS` of the pin (`query_engine.py:940`).
-const PIN_PRESERVED: &[&str] = &[
-    "_catalogue_takes_loaded_rules",
-    "_dispatched_history",
-    "_exact_token_counts",
-    "_follow_up_queue",
-    "_last_request_manifest",
-    "_last_step_settings",
-    "_live_model_name",
-    "_live_reasoning_effort",
-    "_live_thinking_enabled",
-    "_pending_seed_tool_groups",
-    "_persisted_history",
-    "_persisted_history_epoch",
-    "_pinned_tool_result_ids",
-    "_prompt_anchor",
-    "_queue_sync",
-    "_request_overhead_tokens_raw",
-    "_restored_deferred_groups",
-    "_restored_model_change",
-    "_resumed_background_task_ids",
-    "_resumed_skill_catalog_sha256",
-    "_seeded_tool_names",
-    "_skill_catalog_block",
-    "_steer_queue",
-    "_token_estimate_calibration_baseline",
-    "_token_estimate_calibration_model",
-    "_tool_deferral",
-    "_tool_deferral_key",
-    "_tool_group_rules_given",
-    "_tool_rules_mark",
-    "_tool_shared_state_lock",
-    "_trimmed_tool_result_ids",
-    "active_rule_paths",
-    "background_pool",
-    "blobs",
-    "compact_checkpoint",
-    "compaction_llm",
-    "compaction_state",
-    "config",
-    "context_manager",
-    "discovered_rules",
-    "events",
-    "history",
-    "hooks",
-    "lanes",
-    "last_heartbeat_ms",
-    "last_observed_prompt_tokens",
-    "lifecycle_hooks",
-    "llm",
-    "open_intents",
-    "profile_audit",
-    "provider_chain",
-    "run_state",
-    "session_grants",
-    "skills",
-    "spans",
-    "tool_outcome_store",
-    "tool_safety_policies",
-    "tools",
-    "turn_policies",
-    "usage_rows",
-];
+/// A list of the pin's engine inventory, recorded from the pinned checkout
+/// (`export/gate/golden/engine_inventory.json`, `golden_cases/
+/// engine_inventory.py --check` in the gate).
+fn pin_list(key: &str) -> Vec<String> {
+    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let text = std::fs::read_to_string(root.join("export/gate/golden/engine_inventory.json"))
+        .expect("the engine inventory golden file");
+    let inventory: serde_json::Value = serde_json::from_str(&text).expect("JSON");
+    inventory[key]
+        .as_array()
+        .unwrap_or_else(|| panic!("{key} is not in the inventory"))
+        .iter()
+        .map(|v| v.as_str().expect("a name").to_owned())
+        .collect()
+}
+
+/// `QueryEngine._REARM_PRESERVED_ATTRS` of the pin.
+fn pin_preserved() -> Vec<String> {
+    pin_list("preserved")
+}
 
 /// Every field of the engine's state, each in one of two lists: kept by a
 /// re-arm (with the pin attribute it translates, which must be one the pin
@@ -587,10 +544,12 @@ fn classified() -> Inventory {
 /// attribute, is the pin's list.
 #[test]
 fn the_engine_publishes_the_pins_preserved_attributes() {
-    assert_eq!(
-        protocore::runtime::query_engine::rearm::REARM_PRESERVED_ATTRS,
-        PIN_PRESERVED
-    );
+    let mut native: Vec<String> = protocore::runtime::query_engine::rearm::REARM_PRESERVED_ATTRS
+        .iter()
+        .map(|name| (*name).to_owned())
+        .collect();
+    native.sort();
+    assert_eq!(native, pin_preserved());
 }
 
 #[test]
@@ -599,7 +558,7 @@ fn every_state_field_is_classified_for_a_rearm() {
     for (field, pin) in &preserved {
         if let Some(pin) = pin {
             assert!(
-                PIN_PRESERVED.contains(pin),
+                pin_preserved().iter().any(|p| p == pin),
                 "{field} is kept by a re-arm, but the pin does not preserve {pin}"
             );
         }
@@ -678,4 +637,89 @@ fn what_other_modules_attach_is_dropped_by_a_rearm() {
     assert!(!engine.stop_requested());
     assert_eq!(engine.state(), LoopState::Pending);
     assert_eq!(engine.history().len(), 2);
+}
+
+/// Every attribute the pin's package attaches to an engine outside the
+/// constructor is one its re-arm classifies (kept by the host, or dropped),
+/// and every attribute the constructor assigns is preserved or started over
+/// by the pin's lists: a new attribute of the pin that its own lists leave
+/// out, or a list that names one no longer there, fails here before the
+/// native classification is read.
+#[test]
+fn the_pins_attributes_are_each_in_one_of_its_lists() {
+    use std::collections::BTreeSet;
+    let set = |key: &str| pin_list(key).into_iter().collect::<BTreeSet<String>>();
+    let attached = set("attached");
+    let kept_or_dropped: BTreeSet<String> = set("attached_kept")
+        .union(&set("attached_dropped"))
+        .cloned()
+        .collect();
+    assert_eq!(
+        attached, kept_or_dropped,
+        "attached outside the constructor"
+    );
+    let constructor = set("constructor");
+    let preserved = set("preserved");
+    let reset = set("reset_on_rearm");
+    assert!(preserved.is_disjoint(&reset));
+    let classified: BTreeSet<String> = preserved.union(&reset).cloned().collect();
+    assert_eq!(
+        constructor.difference(&classified).collect::<Vec<_>>(),
+        Vec::<&String>::new(),
+        "assigned by the constructor and classified nowhere"
+    );
+}
+
+/// What the pin's re-arm drops of the attached attributes, the native re-arm
+/// drops with the slots other modules attach (the test above), and every
+/// preserved attribute of the pin is one a native field keeps or one the
+/// engine holds outside its state (its ports, config and run state).
+#[test]
+fn every_preserved_attribute_of_the_pin_has_a_native_home() {
+    let (preserved, _) = classified();
+    let kept: Vec<&str> = preserved.iter().filter_map(|(_, pin)| *pin).collect();
+    // Held by the engine outside `EngineState`: the ports and the objects the
+    // engine was built with, the run state, and the parts of one native field
+    // that the pin keeps as separate attributes.
+    const ELSEWHERE: &[&str] = &[
+        "_catalogue_takes_loaded_rules",
+        "_follow_up_queue",
+        "_pending_seed_tool_groups",
+        "_queue_sync",
+        "_restored_deferred_groups",
+        "_seeded_tool_names",
+        "_tool_deferral_key",
+        "_tool_group_rules_given",
+        "_tool_rules_mark",
+        "_tool_shared_state_lock",
+        "background_pool",
+        "blobs",
+        "compaction_llm",
+        "config",
+        "context_manager",
+        "events",
+        "hooks",
+        "last_heartbeat_ms",
+        "lifecycle_hooks",
+        "llm",
+        "provider_chain",
+        "run_state",
+        "skills",
+        "tool_outcome_store",
+        "tool_safety_policies",
+        "tools",
+        "turn_policies",
+    ];
+    for pin in pin_preserved() {
+        assert!(
+            kept.contains(&pin.as_str()) || ELSEWHERE.contains(&pin.as_str()),
+            "{pin} is preserved by the pin and has no native home"
+        );
+    }
+    for name in ELSEWHERE {
+        assert!(
+            pin_preserved().iter().any(|p| p == name),
+            "{name} is named as held elsewhere but the pin does not preserve it"
+        );
+    }
 }
