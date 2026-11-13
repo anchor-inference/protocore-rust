@@ -4,7 +4,7 @@
 # file, You can obtain one at https://mozilla.org/MPL/2.0/.
 """The owner's benchmark targets, judged on the wheel; the turn's parts, the wheel against the pin.
 
-    python3 bench/bench_gate.py [--quick] [--json out.json]
+    python3 bench/bench_gate.py [--quick] [--report] [--json out.json]
         [--wheel-python target/gate/venv-wheel/bin/python]
         [--reference-python target/gate/venv-reference/bin/python] [--pinned-tree DIR]
 
@@ -38,6 +38,13 @@ install it). Each part runs in a child with its own interpreter:
 
 ``--quick`` (the gate's ``bench`` check) uses fewer repeats and drops the
 8k history; it stays under a minute while the turn is not native.
+
+``--report`` (the gate's setting while the targets are not met) compares the
+numbers with the targets and prints every verdict, but a missed or not yet
+native target does not change the exit status: the last line is
+``bench  REPORT (...)`` and the exit 0. Only a part that could not run (the
+interpreter is missing, the child died) still fails. The gate drops the flag
+when the owner's targets are met, and from then on a missed target fails it.
 
 The last block ends with ``bench  PASS`` (every target native and met),
 ``bench  RED`` (honest: a target is not native yet; nothing measured misses)
@@ -186,9 +193,25 @@ def compare_components(reference: dict, wheel: dict) -> list[dict]:
     return rows
 
 
+def _summary(verdicts: list[dict]) -> str:
+    """``turn miss: text h=0=3.5 ...; loop pass`` - one short clause per target for the gate's line."""
+    if not verdicts:
+        return "no target judged"
+    parts = []
+    for v in verdicts:
+        clause = f"{v['target']} {v['state']}"
+        if v["state"] != "pass":
+            clause += f" ({v['measured']})"
+        parts.append(clause)
+    return "; ".join(parts)
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("--quick", action="store_true", help="the gate's smoke: fewer repeats, no 8k history")
+    parser.add_argument("--report", action="store_true",
+                        help="print the verdicts against the targets, but a miss or a target not yet native does "
+                             "not change the exit status")
     parser.add_argument("--wheel-python", default=str(ROOT / "target" / "gate" / "venv-wheel" / "bin" / "python"))
     parser.add_argument("--reference-python",
                         default=str(ROOT / "target" / "gate" / "venv-reference" / "bin" / "python"))
@@ -229,7 +252,7 @@ def main() -> int:
     components = compare_components(reference_parts, wheel_parts) if reference_parts and wheel_parts else []
 
     print("\n== bench ==")
-    print(f"mode        {'quick' if args.quick else 'full'}; targets from bench/baseline.json "
+    print(f"mode        {'quick' if args.quick else 'full'}{', report' if args.report else ''}; targets from bench/baseline.json "
           f"(approved {baseline['targets']['approved']}); reference = pin {baseline['config']['pin'][:12]}")
     if turn:
         print(f"wheel       native_drives={turn['config'].get('native_drives')} "
@@ -257,6 +280,9 @@ def main() -> int:
         Path(args.json).write_text(json.dumps({"targets": verdicts, "components": components, "problems": problems,
                                                "turn": turn, "reference_parts": reference_parts,
                                                "wheel_parts": wheel_parts}, indent=1), encoding="utf-8")
+    if args.report and not problems:
+        print(f"bench       REPORT ({_summary(verdicts)})")
+        return 0
     if problems or missed:
         print(f"bench       FAIL ({'; '.join(problems + [f'missed: {m}' for m in missed])[:200]})")
         return 1

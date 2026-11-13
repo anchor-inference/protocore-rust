@@ -54,4 +54,5 @@ names = [
     "protocore.runtime.query._count_terminal_answer_cited_refs",
     "protocore.runtime.query._pre_dispatch_terminal_verify_applies",
     "protocore.runtime.query._apply_terminal_synthesis_output_reserve",
+    "protocore.runtime.query._step_reasoning_after_cut",
 ]

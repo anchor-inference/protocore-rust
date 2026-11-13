@@ -97,7 +97,12 @@ async def test_the_engine_class_own_snapshot_writer_is_not_a_host_override() -> 
         e for e in engine.events.stream_for("t", "r") if e.name == "state_snapshot"
     ]
     assert snapshots
-    assert snapshots[-1].payload["snapshot"] == engine.snapshot()
+    written = dict(snapshots[-1].payload["snapshot"])
+    now = engine.snapshot()
+    # The run clock moved between the two.
+    written.pop("run_deadline_elapsed_seconds")
+    now.pop("run_deadline_elapsed_seconds")
+    assert written == now
 
 
 async def test_a_ledger_the_host_drops_is_minted_again() -> None:
@@ -160,3 +165,68 @@ async def test_the_prompt_anchor_follows_what_was_dispatched() -> None:
     engine.note_observed_prompt(engine.effective_model_name, 1234)
     assert engine.effective_model_name == "m"
     assert isinstance(engine.request_overhead_tokens(), int)
+
+
+async def test_total_usage_is_the_engines_own_counters() -> None:
+    engine, llm, _ = _engine()
+    usage = engine.total_usage
+    assert usage is engine.total_usage
+    usage.add(input_tokens=100, output_tokens=20)
+    # No read of the attribute in between: the snapshot reads the engine.
+    assert engine.snapshot()["usage"]["input_tokens"] == 100
+    await _turn(engine, llm)
+    assert usage.input_tokens == engine.snapshot()["usage"]["input_tokens"] >= 100
+
+
+async def test_an_assigned_usage_becomes_the_engines_and_the_old_one_keeps_its_counts() -> None:
+    from protocore.runtime.usage import TokenUsage
+
+    engine, llm, _ = _engine()
+    old = engine.total_usage
+    old.add(input_tokens=5)
+    mine = TokenUsage(input_tokens=42, output_tokens=7)
+    engine.total_usage = mine
+    assert engine.total_usage is mine
+    assert engine.snapshot()["usage"]["input_tokens"] == 42
+    mine.add(input_tokens=1)
+    assert engine.snapshot()["usage"]["input_tokens"] == 43
+    assert old.input_tokens == 5
+    await _turn(engine, llm)
+    engine.rearm()
+    # A re-arm starts the counters over; the object handed out keeps its own.
+    kept = mine.input_tokens
+    assert kept >= 43
+    assert engine.total_usage is not mine
+    assert engine.total_usage.input_tokens == 0
+    assert mine.input_tokens == kept
+
+
+async def test_an_engine_counter_holds_only_integers() -> None:
+    engine, _, _ = _engine()
+    with pytest.raises(rs.UnbuiltError, match="input_tokens"):
+        engine.total_usage.input_tokens = "many"
+
+
+async def test_the_verification_lifecycle_is_the_engines() -> None:
+    engine, _, _ = _engine()
+    assert engine.verification_lifecycle.state.value == "not_requested"
+    with pytest.raises(ValueError, match="must not be empty or padded"):
+        engine.begin_evidence_collection(ledger_id=" x")
+    engine.begin_evidence_collection(ledger_id="ledger-1")
+    lifecycle = engine.verification_lifecycle
+    assert lifecycle.state.value == "executing"
+    assert lifecycle.ledger.ledger_id == "ledger-1"
+    assert engine.snapshot()["verification"]["state"] == "executing"
+    with pytest.raises(ValueError, match="new execution attempt"):
+        engine.begin_evidence_collection(ledger_id="ledger-2")
+
+
+async def test_rearm_hands_the_run_the_hosts_recovery_budget_itself() -> None:
+    from protocore.contracts.recovery import RecoveryBudget
+
+    engine, llm, _ = _engine()
+    await _turn(engine, llm)
+    budget = RecoveryBudget(max_attempts=3)
+    engine.rearm(recovery_budget=budget)
+    assert engine.run_state.recovery_budget is budget
+    assert engine.recovery_budget is budget

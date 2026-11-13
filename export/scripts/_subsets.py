@@ -7,9 +7,12 @@
 ``export/gate/subsets.d/<area>.toml`` names the upstream test files whose
 results answer for an area, and optionally in ``waits_on`` the other areas
 whose stand-ins its nodes may still run into (an area that declares it is
-DONE only when every stub node of its subset waits for one of them); ``native_exceptions.d/<area>.toml`` and
-``log_messages.d/<area>.toml`` carry the area's native exceptions and the
-log records its tests assert on. Each area edits its own fragments only.
+DONE only when every stub node of its subset waits for one of them); ``native_exceptions.d/<area>.toml`` and ``log_messages.d/<area>.toml`` carry
+the area's native exceptions and the log records its tests assert on. An
+exception entry has ``tests``, ``reason``, ``native_substitute`` and
+``expect``: the text of the assertion its nodes fail with on the wheel, which
+the run looks for in the failure; a node that fails with other text is not
+excused. Each area edits its own fragments only.
 
 Merging refuses: a fragment whose ``area`` is not its file name, a test file
 in two fragments, a test file of the pin in none, a listed file the pin does
@@ -33,7 +36,7 @@ GATE = REPO_ROOT / "export" / "gate"
 class Subsets:
     owner: dict[str, str]  # test file (relative to the upstream root) -> area
     areas: list[str]
-    exceptions: dict[str, tuple[str, str, str]]  # node id -> (area, reason, substitute)
+    exceptions: dict[str, tuple[str, str, str, str]]  # node id -> (area, reason, substitute, expect)
     log_messages: list[dict]
     waits_on: dict[str, list[str] | None]  # area -> the areas its subset may wait for (None: not declared)
 
@@ -64,7 +67,7 @@ def load(upstream: Path | None = None) -> Subsets:
             if rel in owner:
                 problems.append(f"{rel} is in both {owner[rel]} and {area}")
             owner[rel] = area
-    exceptions: dict[str, tuple[str, str, str]] = {}
+    exceptions: dict[str, tuple[str, str, str, str]] = {}
     for area, data in _fragments("native_exceptions.d"):
         for entry in data.get("exceptions", []):
             tests = entry.get("tests") or []
@@ -73,10 +76,14 @@ def load(upstream: Path | None = None) -> Subsets:
             reason, substitute = entry.get("reason", ""), entry.get("native_substitute", "")
             if not reason or not substitute:
                 problems.append(f"native_exceptions.d/{area}.toml: {tests} needs reason and native_substitute")
+            expect = entry.get("expect", "")
+            if not isinstance(expect, str) or not expect.strip():
+                problems.append(f"native_exceptions.d/{area}.toml: {tests} needs expect, the text of the assertion "
+                                "that fails on the wheel (a node that fails for another reason is not excused)")
             for node in tests:
                 if node in exceptions:
                     problems.append(f"{node} is excepted by both {exceptions[node][0]} and {area}")
-                exceptions[node] = (area, reason, substitute)
+                exceptions[node] = (area, reason, substitute, expect)
     messages: list[dict] = []
     for area, data in _fragments("log_messages.d"):
         messages.extend({**entry, "area": area} for entry in data.get("messages", []))

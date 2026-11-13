@@ -8,6 +8,8 @@
 //!
 //! The classes are the pin's mutable dataclasses made native
 //! (`mutable_dataclass!`): every field is the Python object it was given.
+//! `TokenUsage` is written out by hand: the one an engine hands out as its
+//! `total_usage` holds no fields of its own but the crate engine's counters.
 //! The functions work on those objects the way the reference does (a lane is
 //! changed in place and the same list or objects come back, a sum is a
 //! Python sum), and ask the crate for what it decides: the refusals and
@@ -29,18 +31,6 @@ const USAGE: &str = "protocore.runtime.usage";
 const LEDGER: &str = "protocore.runtime.usage_ledger";
 const LANES: &str = "protocore.runtime.lanes";
 const TELEMETRY: &str = "protocore.runtime.telemetry";
-
-mutable_dataclass!(
-    PyTokenUsage, "TokenUsage", "protocore.runtime.usage", (slots);
-    (0, input_tokens, set_input_tokens),
-    (1, output_tokens, set_output_tokens),
-    (2, cache_read_tokens, set_cache_read_tokens),
-    (3, cache_creation_tokens, set_cache_creation_tokens),
-    (4, this_turn_input, set_this_turn_input),
-    (5, this_turn_output, set_this_turn_output),
-    (6, this_turn_cache_read, set_this_turn_cache_read),
-    (7, this_turn_cache_creation, set_this_turn_cache_creation),
-);
 
 mutable_dataclass!(
     PyUsageRow, "UsageRow", "protocore.runtime.usage_ledger", (slots);
@@ -75,8 +65,267 @@ fn keyword(dict: &Bound<'_, PyDict>, key: &str, value: Py<PyAny>) -> PyResult<()
 
 // --- TokenUsage ---------------------------------------------------------------
 
+/// The eight counters of `TokenUsage`, in the dataclass's field order.
+const USAGE_FIELDS: usize = 8;
+
+/// Where a `TokenUsage`'s counters are.
+enum UsageStore {
+    /// The object's own: each field the Python object it was given.
+    Free(Vec<Py<PyAny>>),
+    /// An engine's `total_usage`: the crate engine's own counters, read and
+    /// written in place, so `engine.total_usage.add(...)` is what the next
+    /// snapshot and the next turn see. One store, no copy.
+    Engine(protocore::runtime::query_engine::QueryEngine),
+}
+
+/// `TokenUsage` (`runtime/usage.py`): the pin's slotted, mutable dataclass.
+///
+/// A free instance holds its fields as the Python objects it was given. The
+/// one an engine hands out as `engine.total_usage` is bound to that engine
+/// ([`PyTokenUsage::bound`]): its counters are the crate engine's, so a
+/// change through either is the other's. When the engine stops being its
+/// owner (a re-arm, another object assigned) it is detached and keeps the
+/// counts it had, as the reference's object would.
+#[pyclass(name = "TokenUsage", module = "protocore.runtime.usage", subclass)]
+pub(crate) struct PyTokenUsage {
+    store: UsageStore,
+}
+
+fn usage_counts(usage: &protocore::runtime::usage::TokenUsage) -> [i64; USAGE_FIELDS] {
+    [
+        usage.input_tokens,
+        usage.output_tokens,
+        usage.cache_read_tokens,
+        usage.cache_creation_tokens,
+        usage.this_turn_input,
+        usage.this_turn_output,
+        usage.this_turn_cache_read,
+        usage.this_turn_cache_creation,
+    ]
+}
+
+fn usage_field(usage: &mut protocore::runtime::usage::TokenUsage, slot: usize) -> &mut i64 {
+    match slot {
+        0 => &mut usage.input_tokens,
+        1 => &mut usage.output_tokens,
+        2 => &mut usage.cache_read_tokens,
+        3 => &mut usage.cache_creation_tokens,
+        4 => &mut usage.this_turn_input,
+        5 => &mut usage.this_turn_output,
+        6 => &mut usage.this_turn_cache_read,
+        _ => &mut usage.this_turn_cache_creation,
+    }
+}
+
+/// A value an engine's counter cannot hold, said as the gap it is.
+fn not_a_count(name: &str, value: &Bound<'_, PyAny>) -> PyErr {
+    crate::surface::unbuilt::UnbuiltError::new_err(format!(
+        "{USAGE}.TokenUsage.{name} = {} on an engine's total_usage is not built yet: the native \
+         engine keeps its counters as integers",
+        value
+            .get_type()
+            .name()
+            .map(|n| n.to_string())
+            .unwrap_or_default()
+    ))
+}
+
+impl PyTokenUsage {
+    pub(crate) fn spec() -> &'static crate::types::dataclass::DataclassSpec {
+        crate::types::dataclass::spec(USAGE, "TokenUsage")
+            .expect("the catalog declares protocore.runtime.usage.TokenUsage")
+    }
+
+    /// The object an engine hands out as its `total_usage`.
+    pub(crate) fn bound(engine: protocore::runtime::query_engine::QueryEngine) -> Self {
+        Self {
+            store: UsageStore::Engine(engine),
+        }
+    }
+
+    /// The engine this object is the `total_usage` of, if any.
+    pub(crate) fn engine(&self) -> Option<&protocore::runtime::query_engine::QueryEngine> {
+        match &self.store {
+            UsageStore::Engine(engine) => Some(engine),
+            UsageStore::Free(_) => None,
+        }
+    }
+
+    /// Stop being an engine's `total_usage`, keeping the counts it has now.
+    pub(crate) fn detach(&mut self, py: Python<'_>) -> PyResult<()> {
+        let values = self.values(py)?;
+        self.store = UsageStore::Free(values);
+        Ok(())
+    }
+
+    /// Become `engine`'s `total_usage`: its counters (integers) are written
+    /// into the engine's, and the engine's are this object's from now on.
+    pub(crate) fn attach(
+        &mut self,
+        py: Python<'_>,
+        engine: protocore::runtime::query_engine::QueryEngine,
+    ) -> PyResult<()> {
+        let names = Self::spec().fields;
+        let mut usage = protocore::runtime::usage::TokenUsage::default();
+        for (slot, value) in self.values(py)?.iter().enumerate() {
+            let value = value.bind(py);
+            *usage_field(&mut usage, slot) = value
+                .extract()
+                .map_err(|_| not_a_count(names[slot].name, value))?;
+        }
+        engine.with_state_host(|s| s.total_usage = usage);
+        self.store = UsageStore::Engine(engine);
+        Ok(())
+    }
+
+    /// The eight fields as Python objects.
+    fn values(&self, py: Python<'_>) -> PyResult<Vec<Py<PyAny>>> {
+        match &self.store {
+            UsageStore::Free(values) => Ok(values.iter().map(|v| v.clone_ref(py)).collect()),
+            UsageStore::Engine(engine) => usage_counts(&engine.total_usage())
+                .into_iter()
+                .map(|count| Ok(count.into_pyobject(py)?.into_any().unbind()))
+                .collect(),
+        }
+    }
+
+    fn get(&self, py: Python<'_>, slot: usize) -> PyResult<Py<PyAny>> {
+        match &self.store {
+            UsageStore::Free(values) => Ok(values[slot].clone_ref(py)),
+            UsageStore::Engine(engine) => {
+                let count = engine.with_state_host(|s| *usage_field(&mut s.total_usage, slot));
+                Ok(count.into_pyobject(py)?.into_any().unbind())
+            }
+        }
+    }
+
+    fn set(&mut self, slot: usize, value: Bound<'_, PyAny>) -> PyResult<()> {
+        match &mut self.store {
+            UsageStore::Free(values) => {
+                values[slot] = value.unbind();
+                Ok(())
+            }
+            UsageStore::Engine(engine) => {
+                let count: i64 = value
+                    .extract()
+                    .map_err(|_| not_a_count(Self::spec().fields[slot].name, &value))?;
+                engine.with_state_host(|s| *usage_field(&mut s.total_usage, slot) = count);
+                Ok(())
+            }
+        }
+    }
+}
+
+macro_rules! usage_fields {
+    ($(($slot:expr, $getter:ident, $setter:ident)),* $(,)?) => {
+        #[pymethods]
+        impl PyTokenUsage {
+            $(
+                #[getter]
+                fn $getter(&self, py: Python<'_>) -> PyResult<Py<PyAny>> {
+                    self.get(py, $slot)
+                }
+
+                #[setter]
+                fn $setter(&mut self, value: Bound<'_, PyAny>) -> PyResult<()> {
+                    self.set($slot, value)
+                }
+            )*
+        }
+    };
+}
+
+usage_fields!(
+    (0, input_tokens, set_input_tokens),
+    (1, output_tokens, set_output_tokens),
+    (2, cache_read_tokens, set_cache_read_tokens),
+    (3, cache_creation_tokens, set_cache_creation_tokens),
+    (4, this_turn_input, set_this_turn_input),
+    (5, this_turn_output, set_this_turn_output),
+    (6, this_turn_cache_read, set_this_turn_cache_read),
+    (7, this_turn_cache_creation, set_this_turn_cache_creation),
+);
+
 #[pymethods]
 impl PyTokenUsage {
+    #[new]
+    #[pyo3(signature = (*args, **kwargs))]
+    fn __new__(
+        py: Python<'_>,
+        args: &Bound<'_, PyTuple>,
+        kwargs: Option<&Bound<'_, PyDict>>,
+    ) -> PyResult<Self> {
+        Ok(Self {
+            store: UsageStore::Free(crate::types::dataclass::bind_init(
+                py,
+                Self::spec(),
+                args,
+                kwargs,
+            )?),
+        })
+    }
+
+    #[classattr]
+    fn __match_args__(py: Python<'_>) -> PyResult<Py<PyTuple>> {
+        let names: Vec<&str> = Self::spec()
+            .fields
+            .iter()
+            .filter(|f| f.init && !f.kw_only)
+            .map(|f| f.name)
+            .collect();
+        Ok(PyTuple::new(py, names)?.unbind())
+    }
+
+    fn __repr__(&self, py: Python<'_>) -> PyResult<String> {
+        crate::types::dataclass::repr_of(py, Self::spec(), &self.values(py)?)
+    }
+
+    fn __richcmp__(
+        slf: &Bound<'_, Self>,
+        other: &Bound<'_, PyAny>,
+        op: pyo3::pyclass::CompareOp,
+    ) -> PyResult<Py<PyAny>> {
+        let py = slf.py();
+        if !matches!(
+            op,
+            pyo3::pyclass::CompareOp::Eq | pyo3::pyclass::CompareOp::Ne
+        ) || !other.get_type().is(slf.get_type())
+        {
+            return Ok(py.NotImplemented());
+        }
+        let Ok(other) = other.cast::<Self>() else {
+            return Ok(py.NotImplemented());
+        };
+        let spec = Self::spec();
+        let mine = crate::types::dataclass::compared(py, spec, &slf.borrow().values(py)?)?;
+        let theirs = crate::types::dataclass::compared(py, spec, &other.borrow().values(py)?)?;
+        let equal = mine.eq(theirs)?;
+        let answer = if matches!(op, pyo3::pyclass::CompareOp::Eq) {
+            equal
+        } else {
+            !equal
+        };
+        Ok(pyo3::types::PyBool::new(py, answer)
+            .to_owned()
+            .into_any()
+            .unbind())
+    }
+
+    // Unhashable, as a dataclass with `eq` and without `frozen`.
+    #[classattr]
+    fn __hash__(py: Python<'_>) -> Py<PyAny> {
+        py.None()
+    }
+
+    /// Pickled and copied by field: a copy is a free object.
+    fn __reduce__<'py>(
+        slf: &Bound<'py, Self>,
+    ) -> PyResult<(Bound<'py, PyAny>, Bound<'py, PyTuple>)> {
+        let py = slf.py();
+        let args = PyTuple::new(py, slf.borrow().values(py)?)?;
+        Ok((slf.get_type().into_any(), args))
+    }
+
     /// Fold counts into the cumulative and the this-turn counters.
     ///
     /// The four counts are keyword-only and default to 0; an explicit `None`
@@ -110,37 +359,40 @@ impl PyTokenUsage {
         // `self.x += n` for the four cumulative counters, then the four of
         // this turn, in the reference's order; a failing add leaves the ones
         // before it added, as the statements do.
-        for (slot, count) in (0..8).zip(counts.iter().cycle()) {
-            let sum = self.values[slot].bind(py).add(count)?;
-            self.values[slot] = sum.unbind();
+        for (slot, count) in (0..USAGE_FIELDS).zip(counts.iter().cycle()) {
+            let sum = self.get(py, slot)?.bind(py).add(count)?;
+            self.set(slot, sum)?;
         }
         Ok(())
     }
 
     /// Zero the four this-turn counters; the cumulative ones stay.
-    fn reset_turn(&mut self, py: Python<'_>) {
-        for slot in 4..8 {
-            self.values[slot] = 0i64.into_pyobject(py).expect("an int").into_any().unbind();
+    fn reset_turn(&mut self, py: Python<'_>) -> PyResult<()> {
+        for slot in 4..USAGE_FIELDS {
+            self.set(slot, 0i64.into_pyobject(py)?.into_any())?;
         }
+        Ok(())
     }
 
     fn this_turn_total<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyAny>> {
-        self.values[4].bind(py).add(self.values[5].bind(py))
+        self.get(py, 4)?.bind(py).add(self.get(py, 5)?.bind(py))
     }
 
     /// Cache hit rate in [0, 1] for this turn.
     fn this_turn_cache_hit_rate<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyAny>> {
-        let total_input = self.values[4].bind(py).add(self.values[6].bind(py))?;
+        let read = self.get(py, 6)?.into_bound(py);
+        let total_input = self.get(py, 4)?.bind(py).add(&read)?;
         if total_input.le(0)? {
             return Ok(pyo3::types::PyFloat::new(py, 0.0).into_any());
         }
-        self.values[6].bind(py).div(total_input)
+        read.div(total_input)
     }
 
     fn to_dict<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyDict>> {
         let out = PyDict::new(py);
+        let values = self.values(py)?;
         for (slot, field) in Self::spec().fields.iter().enumerate() {
-            keyword(&out, field.name, self.values[slot].clone_ref(py))?;
+            keyword(&out, field.name, values[slot].clone_ref(py))?;
         }
         Ok(out)
     }

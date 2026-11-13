@@ -57,6 +57,7 @@ files = [
     "crates/protocore/src/runtime/query_engine/mod.rs",
     "crates/protocore/src/runtime/query_engine/rearm.rs",
     "crates/protocore/src/runtime/query_engine/state.rs",
+    "crates/protocore/src/runtime/query_engine/verification.rs",
     "python/protocore/__init__.py",
     "python/protocore/contracts/__init__.py",
     "python/protocore/runtime/__init__.py",
