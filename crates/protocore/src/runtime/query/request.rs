@@ -34,7 +34,7 @@ use crate::ports::history::HistorySnapshot;
 use crate::runtime::compact_checkpoint::apply_checkpoint;
 use crate::runtime::query_engine::QueryEngine;
 use crate::runtime::result_eviction::{
-    CloneWithout, CloneWithoutContent, EvictionPlan, Render, evict_history_for_llm,
+    CloneWithout, CloneWithoutContent, EvictionPlan, Render, evicted_history,
 };
 use crate::runtime::stale_result_trim::trim_stale_results;
 use crate::runtime::tool_image_retention::{ImageRetentionPlan, retain_recent_tool_images};
@@ -390,9 +390,8 @@ pub fn llm_history(
     // `:1163-1169`.
     let mut evict_render = render;
     let (evicted_view, evicted) =
-        evict_history_for_llm(history, rc, &mut evict_render, &pinned, &config.tool_roles)?;
+        evicted_history(history, rc, &mut evict_render, &pinned, &config.tool_roles)?;
     // `:1170`: `apply_checkpoint(view, getattr(engine, "compact_checkpoint", None))`.
-    let evicted_view: HistorySnapshot = evicted_view.into_iter().collect();
     let mut view = apply_checkpoint(&evicted_view, checkpoint.as_ref());
     // `:1171-1186`: after the checkpoint, before the split; the decision is
     // sticky and the engine keeps it.
@@ -581,6 +580,6 @@ pub fn repair_outbound_tool_pairing(
 /// The history as a list of its shared messages: one pointer copy each.
 pub fn shared_messages(history: &HistorySnapshot) -> Vec<Arc<Message>> {
     let mut out = Vec::with_capacity(history.len());
-    out.extend((0..history.len()).filter_map(|i| history.get_shared(i).cloned()));
+    out.extend(history.iter_shared().cloned());
     out
 }

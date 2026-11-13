@@ -196,6 +196,72 @@ fn one_walk_matches_the_passes_one_after_another() {
 }
 
 #[test]
+fn the_evicted_history_is_the_evicted_view_and_the_list_itself_when_nothing_goes() {
+    let roles = roles();
+    let pinned = HashSet::new();
+    let history = transcript(300);
+    // With results to evict: the same messages as the view, rewritten ones
+    // equal, the others the history's own.
+    let rc = rc();
+    let mut render_a = render;
+    let (view, ids) = evict_history_for_llm(&history, &rc, &mut render_a, &pinned, &roles).unwrap();
+    let mut render_b = render;
+    let (as_history, same_ids) = protocore::runtime::result_eviction::evicted_history(
+        &history,
+        &rc,
+        &mut render_b,
+        &pinned,
+        &roles,
+    )
+    .unwrap();
+    assert!(!ids.is_empty());
+    assert_eq!(same_ids, ids);
+    assert_eq!(as_history.len(), view.len());
+    for (index, wanted) in view.iter().enumerate() {
+        let got = as_history.get_shared(index).unwrap();
+        assert_eq!(got.as_ref(), wanted.as_ref(), "message {index}");
+        assert_eq!(
+            Arc::ptr_eq(got, history.get_shared(index).unwrap()),
+            Arc::ptr_eq(wanted, history.get_shared(index).unwrap()),
+            "message {index} is shared in one and copied in the other"
+        );
+    }
+    // With nothing to evict (eviction off, or no result that qualifies):
+    // the list itself, not a copy of it.
+    for quiet in [
+        LoopConstants::default(),
+        LoopConstants {
+            result_eviction_enabled: true,
+            ..LoopConstants::default()
+        },
+    ] {
+        let plain: HistorySnapshot = (0..200)
+            .map(|i| Message::text_message(MessageRole::User, format!("m{i}")))
+            .collect();
+        let mut render_c = render;
+        let (view, ids) =
+            evict_history_for_llm(&plain, &quiet, &mut render_c, &pinned, &roles).unwrap();
+        let mut render_d = render;
+        let (as_history, same_ids) = protocore::runtime::result_eviction::evicted_history(
+            &plain,
+            &quiet,
+            &mut render_d,
+            &pinned,
+            &roles,
+        )
+        .unwrap();
+        assert!(ids.is_empty() && same_ids.is_empty());
+        assert!(as_history.ptr_eq(&plain));
+        assert_eq!(view.len(), plain.len());
+        assert!(
+            view.iter()
+                .zip(plain.iter_shared())
+                .all(|(a, b)| Arc::ptr_eq(a, b))
+        );
+    }
+}
+
+#[test]
 fn the_request_holds_the_view_without_copies() {
     let rc = rc();
     let history = transcript(200);
