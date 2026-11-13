@@ -17,11 +17,24 @@
 //! one path of at most 32 pointers per level, at most six levels for any
 //! history a run can hold. Reading message `i` walks that path. A walk over
 //! the whole list visits each leaf once.
+//!
+//! A fact about the list that is a fold over its messages - which tool each
+//! call id named, where the run last did work - is kept with the list
+//! ([`HistoryFact`], [`HistorySnapshot::fact`]). Every clone of a history
+//! and every list made by appending to one share the kept facts, and a fact
+//! asked of a list that extends the one it was folded over takes only the
+//! messages appended since. Whether one list extends another is read from
+//! the trie: two versions hold the same nodes for the messages they share,
+//! so the comparison walks one path of the trie and the two tails, not the
+//! lists.
 
+use std::any::{Any, TypeId};
 use std::fmt;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
 
 use super::contract::Message;
+use crate::exec::lock::{Level, LevelLock};
 
 const BITS: u32 = 5;
 const WIDTH: usize = 1 << BITS;
@@ -41,6 +54,9 @@ pub struct HistorySnapshot {
     shift: u32,
     root: Arc<Node>,
     tail: Arc<Vec<Arc<Message>>>,
+    /// The facts folded over versions of this list ([`HistoryFact`]):
+    /// shared by every clone and by every list appended to one.
+    facts: Arc<Facts>,
 }
 
 impl Default for HistorySnapshot {
@@ -57,6 +73,7 @@ impl HistorySnapshot {
             shift: BITS,
             root: Arc::new(Node::Branch(Vec::new())),
             tail: Arc::new(Vec::new()),
+            facts: Arc::new(Facts::default()),
         }
     }
 
@@ -175,6 +192,274 @@ impl HistorySnapshot {
         self.len == other.len
             && Arc::ptr_eq(&self.root, &other.root)
             && Arc::ptr_eq(&self.tail, &other.tail)
+    }
+
+    /// How many leading messages of `self` and `other` are the same shared
+    /// messages: the longest prefix both hold as the very same `Arc`s.
+    ///
+    /// Two versions of one list (a clone and what was appended to it) share
+    /// the nodes of the messages they have in common, and a shared node is
+    /// taken whole, so this walks one path of the trie and the tails. Two
+    /// lists built apart are compared message by message.
+    pub fn shared_prefix_len(&self, other: &Self) -> usize {
+        self.version().shared_prefix_len(&other.version())
+    }
+
+    fn version(&self) -> Version {
+        Version {
+            len: self.len,
+            shift: self.shift,
+            root: self.root.clone(),
+            tail: self.tail.clone(),
+        }
+    }
+
+    /// The fact `F` of this history, read by `read`.
+    ///
+    /// The fold kept for the list is brought up to date first: when it was
+    /// folded over a version this history extends, only the messages
+    /// appended since are taken; otherwise (the list was rebuilt, cut, or
+    /// the kept fold is of a longer or a diverged version) it is folded
+    /// again from the first message. Either way `read` sees exactly what a
+    /// fold over the whole list gives.
+    ///
+    /// `read` runs with no lock held and may ask for other facts.
+    pub fn fact<F: HistoryFact, R>(&self, read: impl FnOnce(&F) -> R) -> R {
+        let kind = TypeId::of::<F>();
+        // Taken out of the table while it is brought up to date and read:
+        // a thread that asks meanwhile folds its own and the later one put
+        // back stays.
+        let taken = self.facts.kept.with(|kept| {
+            kept.iter()
+                .position(|k| k.kind == kind)
+                .map(|at| kept.swap_remove(at))
+        });
+        let mine = self.version();
+        let (mut state, from) = match taken {
+            Some(Kept { of, state, .. }) => match state.downcast::<F>() {
+                Ok(state) if of.len <= mine.len && of.shared_prefix_len(&mine) == of.len => {
+                    (state, of.len)
+                }
+                _ => (Box::new(F::default()), 0),
+            },
+            None => (Box::new(F::default()), 0),
+        };
+        if from < self.len {
+            FACT_MESSAGES_TAKEN.fetch_add(
+                u64::try_from(self.len - from).unwrap_or(u64::MAX),
+                Ordering::Relaxed,
+            );
+            let mut index = from;
+            let mut rest = self.iter_shared_from(from);
+            while let Some(message) = rest.next_shared() {
+                state.take(index, message);
+                index += 1;
+            }
+        }
+        let out = read(&state);
+        self.facts.kept.with(|kept| {
+            kept.retain(|k| k.kind != kind);
+            kept.push(Kept {
+                kind,
+                of: mine,
+                state,
+            });
+        });
+        out
+    }
+
+    /// The messages from `index` on, as the shared `Arc`s.
+    fn iter_shared_from(&self, index: usize) -> SharedIter<'_> {
+        SharedIter {
+            history: self,
+            index,
+            leaf: &[],
+        }
+    }
+}
+
+/// How many messages every [`HistorySnapshot::fact`] of this process has
+/// taken so far: what shows that a fact asked again after an append took
+/// the appended messages only.
+pub fn fact_messages_taken() -> u64 {
+    FACT_MESSAGES_TAKEN.load(Ordering::Relaxed)
+}
+
+static FACT_MESSAGES_TAKEN: AtomicU64 = AtomicU64::new(0);
+
+/// A fact about a history that is a fold over its messages in order, kept
+/// with the list and brought up to date by what was appended since
+/// ([`HistorySnapshot::fact`]).
+///
+/// The fold starts from `Default` and takes every message once, with its
+/// index. It may depend on nothing but the messages it took, in the order
+/// it took them: for a history that extends the one the fact was folded
+/// over, the kept state takes only the new messages, and that must be what
+/// a fold over the whole list gives. What a caller asks with parameters of
+/// its own (a tool's name, a floor) it reads from the state, which
+/// therefore keeps an index, not an answer.
+pub trait HistoryFact: Default + Send + Sync + 'static {
+    /// Take the next message, the one at `index`.
+    fn take(&mut self, index: usize, message: &Arc<Message>);
+}
+
+/// One version of a list, without the facts kept beside it.
+#[derive(Clone)]
+struct Version {
+    len: usize,
+    shift: u32,
+    root: Arc<Node>,
+    tail: Arc<Vec<Arc<Message>>>,
+}
+
+impl Version {
+    /// The index of the first message of the tail: how many messages the
+    /// trie holds.
+    fn tail_offset(&self) -> usize {
+        if self.len < WIDTH {
+            0
+        } else {
+            ((self.len - 1) >> BITS) << BITS
+        }
+    }
+
+    /// The shared message at `index`, which is below `len`.
+    fn get_shared(&self, index: usize) -> Option<&Arc<Message>> {
+        let offset = self.tail_offset();
+        if index >= offset {
+            return self.tail.get(index - offset);
+        }
+        let mut node = &*self.root;
+        let mut level = self.shift;
+        loop {
+            match node {
+                Node::Branch(children) => {
+                    node = children.get((index >> level) & MASK)?;
+                    level = level.saturating_sub(BITS);
+                }
+                Node::Leaf(items) => return items.get(index & MASK),
+            }
+        }
+    }
+
+    /// See [`HistorySnapshot::shared_prefix_len`].
+    fn shared_prefix_len(&self, other: &Version) -> usize {
+        let limit = self.len.min(other.len);
+        // The tries first: a node both hold is skipped whole.
+        let (deep, flat) = if self.shift >= other.shift {
+            (self, other)
+        } else {
+            (other, self)
+        };
+        // The deeper trie's first children down to the other's depth cover
+        // the same indexes as the other's root.
+        let mut node = &deep.root;
+        let mut level = deep.shift;
+        let mut same_depth = true;
+        while level > flat.shift {
+            match &**node {
+                Node::Branch(children) if !children.is_empty() => {
+                    node = &children[0];
+                    level -= BITS;
+                }
+                _ => {
+                    same_depth = false;
+                    break;
+                }
+            }
+        }
+        let in_tries = deep.tail_offset().min(flat.tail_offset());
+        let mut common = if same_depth {
+            shared_in(node, &flat.root, level, 0).min(in_tries)
+        } else {
+            0
+        };
+        // Then message by message: the rest of a trie against a tail, and
+        // the tails.
+        while common < limit {
+            match (self.get_shared(common), other.get_shared(common)) {
+                (Some(a), Some(b)) if Arc::ptr_eq(a, b) => common += 1,
+                _ => break,
+            }
+        }
+        common
+    }
+}
+
+/// The index after the last leading message the tries under `a` and `b`
+/// share, both nodes holding the messages from `base` on with children at
+/// `level` (a leaf's messages at level 0). A node both hold is not entered:
+/// what is under it is the same. The answer may run past what a trie holds
+/// when a shared node is its last; the caller caps it.
+fn shared_in(a: &Arc<Node>, b: &Arc<Node>, level: u32, base: usize) -> usize {
+    if Arc::ptr_eq(a, b) {
+        return base.saturating_add(WIDTH << level);
+    }
+    match (&**a, &**b) {
+        (Node::Branch(xs), Node::Branch(ys)) => {
+            for (i, (x, y)) in xs.iter().zip(ys).enumerate() {
+                let child_base = base + (i << level);
+                if !Arc::ptr_eq(x, y) {
+                    return shared_in(x, y, level.saturating_sub(BITS), child_base);
+                }
+            }
+            base + (xs.len().min(ys.len()) << level)
+        }
+        (Node::Leaf(xs), Node::Leaf(ys)) => {
+            base + xs
+                .iter()
+                .zip(ys)
+                .take_while(|(x, y)| Arc::ptr_eq(x, y))
+                .count()
+        }
+        _ => base,
+    }
+}
+
+struct Kept {
+    kind: TypeId,
+    /// The version `state` is the fold of.
+    of: Version,
+    state: Box<dyn Any + Send + Sync>,
+}
+
+/// The facts kept for the versions of one list.
+struct Facts {
+    kept: LevelLock<Vec<Kept>>,
+}
+
+impl Default for Facts {
+    fn default() -> Self {
+        Self {
+            kept: LevelLock::new(Level::Cell, Vec::new()),
+        }
+    }
+}
+
+/// The shared messages of a [`HistorySnapshot`] from an index on.
+struct SharedIter<'a> {
+    history: &'a HistorySnapshot,
+    index: usize,
+    leaf: &'a [Arc<Message>],
+}
+
+impl<'a> SharedIter<'a> {
+    fn next_shared(&mut self) -> Option<&'a Arc<Message>> {
+        if self.leaf.is_empty() {
+            if self.index >= self.history.len {
+                return None;
+            }
+            let offset = self.history.tail_offset();
+            self.leaf = if self.index >= offset {
+                &self.history.tail[self.index - offset..]
+            } else {
+                &self.history.leaf(self.index)[self.index & MASK..]
+            };
+        }
+        let (first, rest) = self.leaf.split_first()?;
+        self.leaf = rest;
+        self.index += 1;
+        Some(first)
     }
 }
 
