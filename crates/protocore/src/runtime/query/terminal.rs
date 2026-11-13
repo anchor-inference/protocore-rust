@@ -2252,7 +2252,13 @@ impl crate::ports::history::HistoryFact for RunActivity {
                     }
                 }
                 ContentBlock::Text(text) if prose_counts => {
-                    let chars = py_strip(&text.text).chars().count();
+                    let stripped = py_strip(&text.text);
+                    // The characters of plain ASCII are its bytes.
+                    let chars = if stripped.is_ascii() {
+                        stripped.len()
+                    } else {
+                        stripped.chars().count()
+                    };
                     if chars > 0 {
                         while self.prose.last().is_some_and(|(_, c)| *c <= chars) {
                             self.prose.pop();

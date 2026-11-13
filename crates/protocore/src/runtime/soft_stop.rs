@@ -210,8 +210,11 @@ pub fn notice_message(rc: &LoopConstants, cause_name: &str) -> Option<Message> {
 }
 
 fn is_notice(message: &Message) -> bool {
-    message.metadata.get(SYNTHETIC_RECOVERY_METADATA_KEY)
-        == Some(&Value::from(SYNTHETIC_RECOVERY_SOFT_STOP))
+    message
+        .metadata
+        .get(SYNTHETIC_RECOVERY_METADATA_KEY)
+        .and_then(Value::as_str)
+        == Some(SYNTHETIC_RECOVERY_SOFT_STOP)
 }
 
 /// How many notices a history carries, kept with it and brought up to
