@@ -550,6 +550,8 @@ struct Read {
     blobs: Option<Arc<dyn protocore::ports::stores::BlobStore>>,
     lifecycle: Option<Arc<dyn protocore::ports::hooks::LifecycleRegistry>>,
     on_start: Option<Arc<Py<PyAny>>>,
+    /// The caller gave `admit_evidence`.
+    admit_given: bool,
     policy_object: HostValue,
     gate: Arc<Py<PyAny>>,
     hooks_object: Arc<Py<PyAny>>,
@@ -649,6 +651,7 @@ impl TurnBody for DispatchCall {
             blobs: some(&me.blob_store).map(|b| detect::blob_store(&b)),
             lifecycle: opt(args, "lifecycle")?.map(|l| detect::lifecycle_registry(&l)),
             on_start: opt(args, "on_dispatch_start")?.map(|f| Arc::new(f.unbind())),
+            admit_given: opt(args, "admit_evidence")?.is_some(),
             policy_object: host_value(&policy_obj),
             gate: Arc::new(me.gate.clone_ref(py)),
             hooks_object: Arc::new(me.hooks.clone_ref(py)),
@@ -711,6 +714,18 @@ impl TurnBody for DispatchCall {
                 Box::pin(async move { started.await.map_err(TurnError::from) })
                     as BoxFuture<'_, Result<(), TurnError>>
             });
+            // The host's `admit_evidence` is a synchronous Python callable;
+            // the dispatch runs off the loop's thread and takes no GIL for
+            // it, so a call that must admit through it is refused loudly.
+            let host_admit = |_records: &[protocore::contracts::evidence::EvidenceRecord],
+                              _producer: &protocore::contracts::evidence::EvidenceProducerBinding| {
+                Err(protocore::runtime::tool_dispatch::EvidenceRefusal::Turn(
+                    TurnError::unbuilt(
+                        "dispatch",
+                        "admit_evidence of a host's ToolDispatcher.dispatch",
+                    ),
+                ))
+            };
             let args = DispatchArgs {
                 visibility_policy: &read.policy,
                 timeout_seconds: read.timeout_seconds,
@@ -721,6 +736,9 @@ impl TurnBody for DispatchCall {
                 constants: Some(read.constants),
                 argument_refusal: read.refusal.clone(),
                 visibility_policy_object: Some(read.policy_object.clone()),
+                admit_evidence: read
+                    .admit_given
+                    .then_some(&host_admit as &protocore::runtime::tool_dispatch::EvidenceAdmitter<'_>),
             };
             let mut events = Vec::new();
             let result = native

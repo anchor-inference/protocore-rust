@@ -23,6 +23,7 @@ use serde_json::{Map, Value, json};
 
 use super::near_names::get_close_matches;
 use super::outcome::{DispatchErrorKind, DispatchOutcome};
+use crate::contracts::evidence::{EvidenceProducerBinding, EvidenceRecord};
 use crate::contracts::hooks::HookAction;
 use crate::contracts::resilience::TRANSPORT_DOWN_ERROR_CLASSES;
 use crate::contracts::run_state::{
@@ -566,6 +567,34 @@ pub struct DispatchArgs<'a> {
     /// The caller's own object of `visibility_policy`, which the context
     /// carries to the tool as it was given.
     pub visibility_policy_object: Option<crate::ports::HostValue>,
+    /// `admit_evidence(records, producer)`: the private channel into the
+    /// run's evidence ledger. `None`: the caller gave none, and a call that
+    /// must admit its records now is refused.
+    pub admit_evidence: Option<&'a EvidenceAdmitter<'a>>,
+}
+
+/// The ledger admission a caller hands the dispatcher.
+pub type EvidenceAdmitter<'f> = dyn Fn(&[EvidenceRecord], &EvidenceProducerBinding) -> Result<(), EvidenceRefusal>
+    + Send
+    + Sync
+    + 'f;
+
+/// Why an admission did not take the records.
+#[derive(Debug)]
+pub enum EvidenceRefusal {
+    /// `ValueError(message)`: the ledger refused the batch; the call fails
+    /// with the message.
+    Rejected(String),
+    /// Anything else stops the dispatch.
+    Turn(TurnError),
+}
+
+/// `_admission_deferred(ctx)` (`tool_dispatch.py:131`): a parallel replay,
+/// not this dispatch, admits the call's evidence.
+fn admission_deferred(ctx: &ToolContext) -> bool {
+    ctx.evidence
+        .as_ref()
+        .is_some_and(|evidence| evidence.admission_deferred)
 }
 
 /// Why a call's arguments never reached the crate.
@@ -1052,12 +1081,14 @@ impl ToolDispatcher {
                 .await;
         };
 
-        if tool.evidence_producer(cx)?.is_some() {
-            return Err(TurnError::unbuilt(
-                AREA,
-                "a tool with an evidence producer binding through the native dispatcher",
-            ));
-        }
+        // The binding is runtime execution metadata: taken from the
+        // registered tool after lookup, frozen in the context, never read
+        // from a model-visible result payload.
+        let binding = tool.evidence_producer(cx)?;
+        let ctx = ToolContext {
+            evidence: Some(ctx.evidence.clone().unwrap_or_default().with_producer_binding(binding)),
+            ..ctx
+        };
 
         let unseen_signature = self.unseen_tool_signature(
             cx,
@@ -1456,16 +1487,74 @@ impl ToolDispatcher {
         let mut canonical_ref = tool_result.canonical_ref.clone();
         let result_path = tool_result.path.clone();
         let result_metadata = tool_result.metadata.clone();
-        if success && !tool_result.evidence_records.is_empty() {
-            // A tool with a producer binding is refused above, so the
-            // records have no producer to be admitted under.
-            success = false;
-            content = "tool evidence rejected: registered tool has no evidence producer binding"
-                .to_owned();
-            canonical_content = content.clone();
-            ui_payload = None;
-            images = Vec::new();
-            canonical_ref = None;
+        let mut evidence_records = tool_result.evidence_records.clone();
+        let mut evidence_producer: Option<EvidenceProducerBinding> = None;
+        if success && !evidence_records.is_empty() {
+            let mut refusal: Option<String> = None;
+            match ctx.evidence.as_ref().and_then(|e| e.producer_binding.clone()) {
+                None => {
+                    refusal = Some(
+                        "tool evidence rejected: registered tool has no evidence producer binding"
+                            .to_owned(),
+                    );
+                }
+                Some(producer) => match ctx.evidence.as_ref().and_then(|e| e.origin.clone()) {
+                    None => {
+                        refusal = Some(
+                            "tool evidence rejected: dispatch context has no evidence origin"
+                                .to_owned(),
+                        );
+                    }
+                    Some(origin) => {
+                        evidence_records = evidence_records
+                            .into_iter()
+                            .map(|mut record| {
+                                record.origin = origin.clone();
+                                record.producer_id = producer.producer_id.clone();
+                                record.producer_revision = producer.producer_revision.clone();
+                                record
+                            })
+                            .collect();
+                        if admission_deferred(&ctx) {
+                            evidence_producer = Some(producer);
+                        } else {
+                            match args.admit_evidence {
+                                None => {
+                                    refusal = Some(
+                                        "tool evidence rejected: dispatcher has no private ledger \
+                                         admission channel"
+                                            .to_owned(),
+                                    );
+                                }
+                                Some(admit) => match admit(&evidence_records, &producer) {
+                                    Ok(()) => evidence_producer = Some(producer),
+                                    Err(EvidenceRefusal::Rejected(message)) => {
+                                        tracing::warn!(
+                                            target: LOGGER,
+                                            "tool evidence rejected run={} call_id={} error={}",
+                                            ctx.run_id,
+                                            tool_call.id,
+                                            "ValueError"
+                                        );
+                                        refusal = Some(format!("tool evidence rejected: {message}"));
+                                    }
+                                    Err(EvidenceRefusal::Turn(error)) => return Err(error),
+                                },
+                            }
+                        }
+                    }
+                },
+            }
+            if let Some(message) = refusal {
+                success = false;
+                content = message;
+                canonical_content = content.clone();
+                ui_payload = None;
+                images = Vec::new();
+                canonical_ref = None;
+                evidence_records = Vec::new();
+                evidence_producer = None;
+            }
         }
         let soft_error_kind = if !success {
             let count_as_error = metadata_flag(
@@ -1500,6 +1589,11 @@ impl ToolDispatcher {
             } else {
                 Some(DispatchErrorKind::Execution)
             }
+        } else if admission_deferred(&ctx) {
+            // A gathered call is replayed in transcript order, where its
+            // deferred evidence is admitted first; its success writes wait
+            // for that replay.
+            None
         } else {
             Self::reset_consecutive_error_streak(ctx.run_state.as_ref());
             // `_record_precondition_satisfaction`.
@@ -1624,6 +1718,8 @@ impl ToolDispatcher {
         outcome.path = result_path;
         outcome.images = images;
         outcome.replay_message = outcome_replay_message;
+        outcome.evidence_records = evidence_records;
+        outcome.evidence_producer = evidence_producer;
         Ok(outcome)
     }
 

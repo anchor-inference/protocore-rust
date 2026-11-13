@@ -1300,6 +1300,14 @@ async fn dispatch_tool_in_step(
 
     let policy = engine.effective_tool_policy();
     let allowlist = engine.effective_subagent_tool_allowlist();
+    // `admit_evidence=lambda records, producer:
+    // engine.append_tool_evidence(records, producer=producer)`.
+    let admit = |records: &[crate::contracts::evidence::EvidenceRecord],
+                 producer: &crate::contracts::evidence::EvidenceProducerBinding| {
+        engine
+            .append_tool_evidence(records, Some(producer))
+            .map_err(crate::runtime::tool_dispatch::EvidenceRefusal::Rejected)
+    };
     let dispatch_once = |preapproved: bool| {
         let on_start = (!intent_record.repeat_is_safe()).then(|| {
             Box::pin(durable_dispatch_start(
@@ -1319,6 +1327,7 @@ async fn dispatch_tool_in_step(
             constants: None,
             argument_refusal: None,
             visibility_policy_object: None,
+            admit_evidence: Some(&admit),
         };
         let ctx = ctx.clone();
         let dispatcher = &dispatcher;
