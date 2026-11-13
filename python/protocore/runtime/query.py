@@ -611,14 +611,14 @@ _settle_interrupted_tool_intents = _Unbuilt("protocore.runtime.query._settle_int
 _invocation_record = _Unbuilt("protocore.runtime.query._invocation_record")
 _record_outcome_started = _Unbuilt("protocore.runtime.query._record_outcome_started")
 _record_outcome_finished = _Unbuilt("protocore.runtime.query._record_outcome_finished")
-_replay_recorded_tool_outcomes = _Unbuilt("protocore.runtime.query._replay_recorded_tool_outcomes")
+from protocore._rs.runtime.query import _replay_recorded_tool_outcomes as _replay_recorded_tool_outcomes
 _discard_answered_tool_outcomes = _Unbuilt("protocore.runtime.query._discard_answered_tool_outcomes")
 _insert_tool_result_after_use = _Unbuilt("protocore.runtime.query._insert_tool_result_after_use")
 _unload_tools_over_cap = _Unbuilt("protocore.runtime.query._unload_tools_over_cap")
 _calls_over_cap = _Unbuilt("protocore.runtime.query._calls_over_cap")
 _refuse_call_over_cap = _Unbuilt("protocore.runtime.query._refuse_call_over_cap")
 _answer_with_group_rules = _Unbuilt("protocore.runtime.query._answer_with_group_rules")
-_dispatch_tool = _Unbuilt("protocore.runtime.query._dispatch_tool")
+from protocore._rs.runtime.query import _dispatch_tool as _dispatch_tool
 resume_interrupts = _Unbuilt("protocore.runtime.query.resume_interrupts")
 answer_pending = _Unbuilt("protocore.runtime.query.answer_pending")
 resume_approved_tool = _Unbuilt("protocore.runtime.query.resume_approved_tool")
