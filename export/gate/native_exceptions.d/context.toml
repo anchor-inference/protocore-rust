@@ -8,21 +8,3 @@
 #   native_substitute = "the crate or binding test that asserts the same property"
 
 area = "context"
-
-[[exceptions]]
-tests = ["tests/unit/runtime/test_tool_name_lookup_cost.py::test_eviction_walks_the_transcript_for_names_once_per_pass"]
-reason = "patches result_eviction.tool_names_by_call_id to count walks; native eviction calls the Rust function directly"
-native_substitute = "crates/protocore/tests/ctx_tool_name_walks.rs::eviction_walks_the_transcript_for_names_once_per_pass"
-expect = "assert 0 == 1"
-
-[[exceptions]]
-tests = ["tests/unit/runtime/test_tool_name_lookup_cost.py::test_tier1_walks_the_transcript_for_names_once_per_pass"]
-reason = "patches compaction.tool_names_by_call_id to count walks; native tier 1 calls the Rust function directly"
-native_substitute = "crates/protocore/tests/ctx_tier1_name_walks.rs::tier1_walks_the_transcript_for_names_once_per_pass"
-expect = "assert 0 == 1"
-
-[[exceptions]]
-tests = ["tests/unit/runtime/test_request_budget.py::test_request_fitting_wires_default_margin_into_the_hard_ceiling"]
-reason = "patches request_budget.estimate_request_prompt_tokens to fix the estimate; native fitting calls the Rust estimate directly"
-native_substitute = "crates/protocore/tests/ctx_request_fit.rs::request_fitting_wires_default_margin_into_the_hard_ceiling"
-expect = "assert 8192 == 7680"

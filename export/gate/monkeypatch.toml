@@ -9,99 +9,11 @@
 # other (c) - nothing of the turn.
 
 total_nodes = 4915
-native_nodes = 18
-host_nodes = 7
-refused_nodes = 6
+native_nodes = 1
+host_nodes = 4
+refused_nodes = 0
 exception_ceiling = 49
-sites = { port = 13, host = 12, refused = 9, native = 18, other = 4 }
-
-[[site]]
-class = "native"
-at = "tests/unit/runtime/test_compaction_retry_budget.py:173"
-how = "monkeypatch.setattr"
-target = "protocore.runtime.context.manager.run_tier1_truncation"
-why = "protocore.runtime.context.manager (native, area context-manager) calls protocore.runtime.context.compaction.run_tier1_truncation directly; native code does not look run_tier1_truncation up in the module"
-scope = "test:test_a_reactive_pass_at_its_floor_that_keeps_failing_still_exhausts_after_the_bound"
-nodes = [
-    "tests/unit/runtime/test_compaction_retry_budget.py::test_a_reactive_pass_at_its_floor_that_keeps_failing_still_exhausts_after_the_bound",
-]
-
-[[site]]
-class = "native"
-at = "tests/unit/runtime/test_compaction_retry_budget.py:194"
-how = "monkeypatch.setattr"
-target = "protocore.runtime.context.manager.run_tier1_truncation"
-why = "protocore.runtime.context.manager (native, area context-manager) calls protocore.runtime.context.compaction.run_tier1_truncation directly; native code does not look run_tier1_truncation up in the module"
-scope = "test:test_proactive_failures_do_not_spend_the_reactive_budget"
-nodes = [
-    "tests/unit/runtime/test_compaction_retry_budget.py::test_proactive_failures_do_not_spend_the_reactive_budget",
-]
-
-[[site]]
-class = "native"
-at = "tests/unit/runtime/test_compaction_retry_budget.py:225"
-how = "monkeypatch.setattr"
-target = "protocore.runtime.context.manager.run_tier1_truncation"
-why = "protocore.runtime.context.manager (native, area context-manager) calls protocore.runtime.context.compaction.run_tier1_truncation directly; native code does not look run_tier1_truncation up in the module"
-scope = "test:test_a_pass_whose_tiers_all_fail_is_charged_once"
-nodes = [
-    "tests/unit/runtime/test_compaction_retry_budget.py::test_a_pass_whose_tiers_all_fail_is_charged_once",
-]
-
-[[site]]
-class = "native"
-at = "tests/unit/runtime/test_compaction_retry_budget.py:226"
-how = "monkeypatch.setattr"
-target = "protocore.runtime.context.manager.run_floor"
-why = "protocore.runtime.context.manager (native, area context-manager) calls protocore.runtime.context.compaction.run_floor directly; native code does not look run_floor up in the module"
-scope = "test:test_a_pass_whose_tiers_all_fail_is_charged_once"
-nodes = [
-    "tests/unit/runtime/test_compaction_retry_budget.py::test_a_pass_whose_tiers_all_fail_is_charged_once",
-]
-
-[[site]]
-class = "native"
-at = "tests/unit/runtime/test_compaction_retry_budget.py:245"
-how = "monkeypatch.setattr"
-target = "protocore.runtime.context.manager.run_tier2_summarisation"
-why = "protocore.runtime.context.manager (native, area context-manager) calls protocore.runtime.context.compaction.run_tier2_summarisation directly; native code does not look run_tier2_summarisation up in the module"
-scope = "test:test_a_routine_pass_whose_summariser_raises_is_charged_once"
-nodes = [
-    "tests/unit/runtime/test_compaction_retry_budget.py::test_a_routine_pass_whose_summariser_raises_is_charged_once",
-]
-
-[[site]]
-class = "native"
-at = "tests/unit/runtime/test_compaction_retry_budget.py:246"
-how = "monkeypatch.setattr"
-target = "protocore.runtime.context.manager.run_floor"
-why = "protocore.runtime.context.manager (native, area context-manager) calls protocore.runtime.context.compaction.run_floor directly; native code does not look run_floor up in the module"
-scope = "test:test_a_routine_pass_whose_summariser_raises_is_charged_once"
-nodes = [
-    "tests/unit/runtime/test_compaction_retry_budget.py::test_a_routine_pass_whose_summariser_raises_is_charged_once",
-]
-
-[[site]]
-class = "native"
-at = "tests/unit/runtime/test_context_manager.py:514"
-how = "monkeypatch.setattr"
-target = "protocore.runtime.context.manager.run_tier3_fold"
-why = "protocore.runtime.context.manager (native, area context-manager) calls protocore.runtime.context.compaction.run_tier3_fold directly; native code does not look run_tier3_fold up in the module"
-scope = "test:test_a_fold_that_raises_does_not_abort_the_pass"
-nodes = [
-    "tests/unit/runtime/test_context_manager.py::test_a_fold_that_raises_does_not_abort_the_pass",
-]
-
-[[site]]
-class = "native"
-at = "tests/unit/runtime/test_exact_token_count.py:357"
-how = "monkeypatch.setattr"
-target = "protocore.runtime.request_budget.estimate_request_prompt_tokens"
-why = "a function of protocore.runtime.request_budget (native, area context) the native code calls directly"
-scope = "test:test_a_local_refusal_is_not_read_as_provider_evidence"
-nodes = [
-    "tests/unit/runtime/test_exact_token_count.py::test_a_local_refusal_is_not_read_as_provider_evidence",
-]
+sites = { port = 38, host = 6, refused = 0, native = 1, other = 4 }
 
 [[site]]
 class = "native"
@@ -112,173 +24,6 @@ why = "protocore.runtime.query_engine (native, area engine-surface) calls asynci
 scope = "test:test_persist_snapshot_offloads_serialization_to_thread"
 nodes = [
     "tests/unit/runtime/test_query_engine_snapshot_offload.py::test_persist_snapshot_offloads_serialization_to_thread",
-]
-
-[[site]]
-class = "native"
-at = "tests/unit/runtime/test_query_hardening.py:369"
-how = "monkeypatch.setattr"
-target = "protocore.runtime.request_budget.estimate_request_prompt_tokens"
-why = "a function of protocore.runtime.request_budget (native, area context) the native code calls directly"
-scope = "test:test_context_window_retry_ceiling_uses_the_fitted_wire_cap"
-nodes = [
-    "tests/unit/runtime/test_query_hardening.py::test_context_window_retry_ceiling_uses_the_fitted_wire_cap",
-]
-
-[[site]]
-class = "native"
-at = "tests/unit/runtime/test_query_hardening.py:856"
-how = "monkeypatch.setattr"
-target = "protocore.runtime.context.manager.run_floor"
-why = "protocore.runtime.context.manager (native, area context-manager) calls protocore.runtime.context.compaction.run_floor directly; native code does not look run_floor up in the module"
-scope = "helper:_floor_unavailable"
-nodes = [
-    "tests/unit/runtime/test_query_hardening.py::test_an_exhausted_compaction_budget_hands_the_turn_back_to_the_cap_ladder",
-    "tests/unit/runtime/test_query_hardening.py::test_force_compaction_exhaustion_raises",
-    "tests/unit/runtime/test_query_hardening.py::test_proactive_exhaustion_suspends_proactive_compaction_instead_of_failing",
-]
-
-[[site]]
-class = "native"
-at = "tests/unit/runtime/test_query_hardening.py:3939"
-how = "monkeypatch.setattr"
-target = "protocore.runtime.correctness_bind.fire_lifecycle"
-why = "a function of protocore.runtime.correctness_bind (native, area policies) the native code calls directly"
-scope = "test:test_a_proactive_pass_with_nothing_eligible_is_never_opened"
-nodes = [
-    "tests/unit/runtime/test_query_hardening.py::test_a_proactive_pass_with_nothing_eligible_is_never_opened",
-]
-
-[[site]]
-class = "native"
-at = "tests/unit/runtime/test_query_hardening.py:4275"
-how = "monkeypatch.setattr"
-target = "protocore.runtime.correctness_bind.fire_lifecycle"
-why = "a function of protocore.runtime.correctness_bind (native, area policies) the native code calls directly"
-scope = "test:test_a_compaction_the_pre_compact_hook_refuses_leaves_the_run_running"
-nodes = [
-    "tests/unit/runtime/test_query_hardening.py::test_a_compaction_the_pre_compact_hook_refuses_leaves_the_run_running",
-]
-
-[[site]]
-class = "native"
-at = "tests/unit/runtime/test_request_budget.py:98"
-how = "monkeypatch.setattr"
-target = "protocore.runtime.request_budget.estimate_request_prompt_tokens"
-why = "a function of protocore.runtime.request_budget (native, area context) the native code calls directly"
-scope = "test:test_request_fitting_wires_default_margin_into_the_hard_ceiling"
-nodes = [
-    "tests/unit/runtime/test_request_budget.py::test_request_fitting_wires_default_margin_into_the_hard_ceiling",
-]
-
-[[site]]
-class = "native"
-at = "tests/unit/runtime/test_request_budget.py:241"
-how = "monkeypatch.setattr"
-target = "protocore.runtime.request_budget.estimate_request_prompt_tokens"
-why = "a function of protocore.runtime.request_budget (native, area context) the native code calls directly"
-scope = "test:test_local_overflow_compacts_once_without_calling_provider"
-nodes = [
-    "tests/unit/runtime/test_request_budget.py::test_local_overflow_compacts_once_without_calling_provider",
-]
-
-[[site]]
-class = "native"
-at = "tests/unit/runtime/test_request_manifest_replay.py:230"
-how = "monkeypatch.setattr"
-target = "protocore.runtime.request_budget.estimate_request_prompt_tokens"
-why = "a function of protocore.runtime.request_budget (native, area context) the native code calls directly"
-scope = "test:test_manifest_records_the_hard_fitted_output_cap"
-nodes = [
-    "tests/unit/runtime/test_request_manifest_replay.py::test_manifest_records_the_hard_fitted_output_cap",
-]
-
-[[site]]
-class = "native"
-at = "tests/unit/runtime/test_tool_name_lookup_cost.py:96"
-how = "monkeypatch.setattr"
-target = "protocore.runtime.context.compaction.tool_names_by_call_id"
-why = "protocore.runtime.context.compaction (hybrid, area context) calls protocore.runtime.result_eviction.tool_names_by_call_id directly; native code does not look tool_names_by_call_id up in the module"
-scope = "test:test_tier1_walks_the_transcript_for_names_once_per_pass"
-nodes = [
-    "tests/unit/runtime/test_tool_name_lookup_cost.py::test_tier1_walks_the_transcript_for_names_once_per_pass",
-]
-
-[[site]]
-class = "native"
-at = "tests/unit/runtime/test_tool_name_lookup_cost.py:129"
-how = "monkeypatch.setattr"
-target = "protocore.runtime.result_eviction.tool_names_by_call_id"
-why = "a function of protocore.runtime.result_eviction (native, area context) the native code calls directly"
-scope = "test:test_eviction_walks_the_transcript_for_names_once_per_pass"
-nodes = [
-    "tests/unit/runtime/test_tool_name_lookup_cost.py::test_eviction_walks_the_transcript_for_names_once_per_pass",
-]
-
-[[site]]
-class = "host"
-at = "tests/unit/runtime/test_query_hardening.py:807"
-how = "monkeypatch.setattr"
-target = "engine.needs_emergency_compaction"
-why = "the seam needs_emergency_compaction: the native turn decides compaction itself and never reads the engine's attribute; the binding does not watch the patch"
-scope = "test:test_a_proactive_pass_is_followed_by_exactly_one_reactive_pass_after_overflow"
-nodes = [
-    "tests/unit/runtime/test_query_hardening.py::test_a_proactive_pass_is_followed_by_exactly_one_reactive_pass_after_overflow",
-]
-
-[[site]]
-class = "host"
-at = "tests/unit/runtime/test_query_hardening.py:3920"
-how = "monkeypatch.setattr"
-target = "engine.needs_emergency_compaction"
-why = "the seam needs_emergency_compaction: the native turn decides compaction itself and never reads the engine's attribute; the binding does not watch the patch"
-scope = "test:test_a_proactive_pass_with_nothing_eligible_is_never_opened"
-nodes = [
-    "tests/unit/runtime/test_query_hardening.py::test_a_proactive_pass_with_nothing_eligible_is_never_opened",
-]
-
-[[site]]
-class = "host"
-at = "tests/unit/runtime/test_query_hardening.py:4018"
-how = "monkeypatch.setattr"
-target = "engine.needs_emergency_compaction"
-why = "the seam needs_emergency_compaction: the native turn decides compaction itself and never reads the engine's attribute; the binding does not watch the patch"
-scope = "test:test_proactive_exhaustion_suspends_proactive_compaction_instead_of_failing"
-nodes = [
-    "tests/unit/runtime/test_query_hardening.py::test_proactive_exhaustion_suspends_proactive_compaction_instead_of_failing",
-]
-
-[[site]]
-class = "host"
-at = "tests/unit/runtime/test_query_hardening.py:4224"
-how = "monkeypatch.setattr"
-target = "engine.needs_compaction"
-why = "the seam needs_compaction: the native turn decides compaction itself and never reads the engine's attribute; the binding does not watch the patch"
-scope = "test:test_the_no_gain_backoff_skips_iterations_in_a_real_run"
-nodes = [
-    "tests/unit/runtime/test_query_hardening.py::test_the_no_gain_backoff_skips_iterations_in_a_real_run",
-]
-
-[[site]]
-class = "host"
-at = "tests/unit/runtime/test_query_hardening.py:4225"
-how = "monkeypatch.setattr"
-target = "engine.needs_emergency_compaction"
-why = "the seam needs_emergency_compaction: the native turn decides compaction itself and never reads the engine's attribute; the binding does not watch the patch"
-scope = "test:test_the_no_gain_backoff_skips_iterations_in_a_real_run"
-nodes = [
-    "tests/unit/runtime/test_query_hardening.py::test_the_no_gain_backoff_skips_iterations_in_a_real_run",
-]
-
-[[site]]
-class = "host"
-at = "tests/unit/runtime/test_query_tool_pairing_repair.py:1315"
-how = "assignment"
-target = "engine.needs_compaction"
-why = "the seam needs_compaction: the native turn decides compaction itself and never reads the engine's attribute; the binding does not watch the patch"
-scope = "test:test_routine_compaction_exhaustion_leaves_a_pairing_valid_history"
-nodes = [
-    "tests/unit/runtime/test_query_tool_pairing_repair.py::test_routine_compaction_exhaustion_leaves_a_pairing_valid_history",
 ]
 
 [[site]]
@@ -352,105 +97,6 @@ nodes = [
 ]
 
 [[site]]
-class = "refused"
-at = "tests/unit/runtime/test_exact_token_count.py:452"
-how = "monkeypatch.setattr"
-target = "engine.context_manager.force_compaction"
-why = "a method of the instance's context_manager: the crate's manager runs its own pass, so an engine's manager refuses the replacement with UnbuiltError (the binding's __setattr__)"
-scope = "test:test_a_count_that_proves_overflow_calibrates_before_the_refusal"
-nodes = [
-    "tests/unit/runtime/test_exact_token_count.py::test_a_count_that_proves_overflow_calibrates_before_the_refusal",
-]
-
-[[site]]
-class = "refused"
-at = "tests/unit/runtime/test_llm_request_builder.py:587"
-how = "assignment"
-target = "engine.context_manager.run_compaction"
-why = "a method of the instance's context_manager: the crate's manager runs its own pass, so an engine's manager refuses the replacement with UnbuiltError (the binding's __setattr__)"
-scope = "test:test_live_model_override_reaches_the_compaction_summariser"
-nodes = [
-    "tests/unit/runtime/test_llm_request_builder.py::test_live_model_override_reaches_the_compaction_summariser",
-]
-
-[[site]]
-class = "refused"
-at = "tests/unit/runtime/test_llm_request_builder.py:590"
-how = "assignment"
-target = "engine.context_manager.has_proactive_work"
-why = "a method of the instance's context_manager: the crate's manager runs its own pass, so an engine's manager refuses the replacement with UnbuiltError (the binding's __setattr__)"
-scope = "test:test_live_model_override_reaches_the_compaction_summariser"
-nodes = [
-    "tests/unit/runtime/test_llm_request_builder.py::test_live_model_override_reaches_the_compaction_summariser",
-]
-
-[[site]]
-class = "refused"
-at = "tests/unit/runtime/test_query_hardening.py:3973"
-how = "monkeypatch.setattr"
-target = "engine.context_manager.has_proactive_work"
-why = "a method of the instance's context_manager: the crate's manager runs its own pass, so an engine's manager refuses the replacement with UnbuiltError (the binding's __setattr__)"
-scope = "test:test_an_idle_probe_is_not_repeated_until_the_history_changes"
-nodes = [
-    "tests/unit/runtime/test_query_hardening.py::test_an_idle_probe_is_not_repeated_until_the_history_changes",
-]
-
-[[site]]
-class = "refused"
-at = "tests/unit/runtime/test_query_hardening.py:4226"
-how = "assignment"
-target = "engine.context_manager.has_proactive_work"
-why = "a method of the instance's context_manager: the crate's manager runs its own pass, so an engine's manager refuses the replacement with UnbuiltError (the binding's __setattr__)"
-scope = "test:test_the_no_gain_backoff_skips_iterations_in_a_real_run"
-nodes = [
-    "tests/unit/runtime/test_query_hardening.py::test_the_no_gain_backoff_skips_iterations_in_a_real_run",
-]
-
-[[site]]
-class = "refused"
-at = "tests/unit/runtime/test_query_hardening.py:4233"
-how = "assignment"
-target = "engine.context_manager.run_compaction"
-why = "a method of the instance's context_manager: the crate's manager runs its own pass, so an engine's manager refuses the replacement with UnbuiltError (the binding's __setattr__)"
-scope = "test:test_the_no_gain_backoff_skips_iterations_in_a_real_run"
-nodes = [
-    "tests/unit/runtime/test_query_hardening.py::test_the_no_gain_backoff_skips_iterations_in_a_real_run",
-]
-
-[[site]]
-class = "refused"
-at = "tests/unit/runtime/test_query_tool_pairing_repair.py:1311"
-how = "assignment"
-target = "engine.context_manager.run_compaction"
-why = "a method of the instance's context_manager: the crate's manager runs its own pass, so an engine's manager refuses the replacement with UnbuiltError (the binding's __setattr__)"
-scope = "test:test_routine_compaction_exhaustion_leaves_a_pairing_valid_history"
-nodes = [
-    "tests/unit/runtime/test_query_tool_pairing_repair.py::test_routine_compaction_exhaustion_leaves_a_pairing_valid_history",
-]
-
-[[site]]
-class = "refused"
-at = "tests/unit/runtime/test_query_tool_pairing_repair.py:1312"
-how = "assignment"
-target = "engine.context_manager.has_proactive_work"
-why = "a method of the instance's context_manager: the crate's manager runs its own pass, so an engine's manager refuses the replacement with UnbuiltError (the binding's __setattr__)"
-scope = "test:test_routine_compaction_exhaustion_leaves_a_pairing_valid_history"
-nodes = [
-    "tests/unit/runtime/test_query_tool_pairing_repair.py::test_routine_compaction_exhaustion_leaves_a_pairing_valid_history",
-]
-
-[[site]]
-class = "refused"
-at = "tests/unit/runtime/test_request_budget.py:236"
-how = "monkeypatch.setattr"
-target = "engine.context_manager.force_compaction"
-why = "a method of the instance's context_manager: the crate's manager runs its own pass, so an engine's manager refuses the replacement with UnbuiltError (the binding's __setattr__)"
-scope = "test:test_local_overflow_compacts_once_without_calling_provider"
-nodes = [
-    "tests/unit/runtime/test_request_budget.py::test_local_overflow_compacts_once_without_calling_provider",
-]
-
-[[site]]
 class = "port"
 at = "tests/scenarios/test_tool_deferral.py:448"
 how = "builtins.setattr"
@@ -486,6 +132,83 @@ nodes = [
 
 [[site]]
 class = "port"
+at = "tests/unit/runtime/test_compaction_retry_budget.py:173"
+how = "monkeypatch.setattr"
+target = "protocore.runtime.context.manager.run_tier1_truncation"
+why = "protocore.runtime.context.manager (native, area context-manager): the manager's pass reads the tier off its module at every call (Replaced::read) and calls what it finds; a turn's pass goes through the engine's manager while a tier is replaced"
+scope = "test:test_a_reactive_pass_at_its_floor_that_keeps_failing_still_exhausts_after_the_bound"
+nodes = [
+    "tests/unit/runtime/test_compaction_retry_budget.py::test_a_reactive_pass_at_its_floor_that_keeps_failing_still_exhausts_after_the_bound",
+]
+
+[[site]]
+class = "port"
+at = "tests/unit/runtime/test_compaction_retry_budget.py:194"
+how = "monkeypatch.setattr"
+target = "protocore.runtime.context.manager.run_tier1_truncation"
+why = "protocore.runtime.context.manager (native, area context-manager): the manager's pass reads the tier off its module at every call (Replaced::read) and calls what it finds; a turn's pass goes through the engine's manager while a tier is replaced"
+scope = "test:test_proactive_failures_do_not_spend_the_reactive_budget"
+nodes = [
+    "tests/unit/runtime/test_compaction_retry_budget.py::test_proactive_failures_do_not_spend_the_reactive_budget",
+]
+
+[[site]]
+class = "port"
+at = "tests/unit/runtime/test_compaction_retry_budget.py:225"
+how = "monkeypatch.setattr"
+target = "protocore.runtime.context.manager.run_tier1_truncation"
+why = "protocore.runtime.context.manager (native, area context-manager): the manager's pass reads the tier off its module at every call (Replaced::read) and calls what it finds; a turn's pass goes through the engine's manager while a tier is replaced"
+scope = "test:test_a_pass_whose_tiers_all_fail_is_charged_once"
+nodes = [
+    "tests/unit/runtime/test_compaction_retry_budget.py::test_a_pass_whose_tiers_all_fail_is_charged_once",
+]
+
+[[site]]
+class = "port"
+at = "tests/unit/runtime/test_compaction_retry_budget.py:226"
+how = "monkeypatch.setattr"
+target = "protocore.runtime.context.manager.run_floor"
+why = "protocore.runtime.context.manager (native, area context-manager): the manager's pass reads the tier off its module at every call (Replaced::read) and calls what it finds; a turn's pass goes through the engine's manager while a tier is replaced"
+scope = "test:test_a_pass_whose_tiers_all_fail_is_charged_once"
+nodes = [
+    "tests/unit/runtime/test_compaction_retry_budget.py::test_a_pass_whose_tiers_all_fail_is_charged_once",
+]
+
+[[site]]
+class = "port"
+at = "tests/unit/runtime/test_compaction_retry_budget.py:245"
+how = "monkeypatch.setattr"
+target = "protocore.runtime.context.manager.run_tier2_summarisation"
+why = "protocore.runtime.context.manager (native, area context-manager): the manager's pass reads the tier off its module at every call (Replaced::read) and calls what it finds; a turn's pass goes through the engine's manager while a tier is replaced"
+scope = "test:test_a_routine_pass_whose_summariser_raises_is_charged_once"
+nodes = [
+    "tests/unit/runtime/test_compaction_retry_budget.py::test_a_routine_pass_whose_summariser_raises_is_charged_once",
+]
+
+[[site]]
+class = "port"
+at = "tests/unit/runtime/test_compaction_retry_budget.py:246"
+how = "monkeypatch.setattr"
+target = "protocore.runtime.context.manager.run_floor"
+why = "protocore.runtime.context.manager (native, area context-manager): the manager's pass reads the tier off its module at every call (Replaced::read) and calls what it finds; a turn's pass goes through the engine's manager while a tier is replaced"
+scope = "test:test_a_routine_pass_whose_summariser_raises_is_charged_once"
+nodes = [
+    "tests/unit/runtime/test_compaction_retry_budget.py::test_a_routine_pass_whose_summariser_raises_is_charged_once",
+]
+
+[[site]]
+class = "port"
+at = "tests/unit/runtime/test_context_manager.py:514"
+how = "monkeypatch.setattr"
+target = "protocore.runtime.context.manager.run_tier3_fold"
+why = "protocore.runtime.context.manager (native, area context-manager): the manager's pass reads the tier off its module at every call (Replaced::read) and calls what it finds; a turn's pass goes through the engine's manager while a tier is replaced"
+scope = "test:test_a_fold_that_raises_does_not_abort_the_pass"
+nodes = [
+    "tests/unit/runtime/test_context_manager.py::test_a_fold_that_raises_does_not_abort_the_pass",
+]
+
+[[site]]
+class = "port"
 at = "tests/unit/runtime/test_deep_strategy.py:962"
 how = "builtins.setattr"
 target = "engine.<_DEEP_PLAN_REASONING_ATTR>"
@@ -508,6 +231,28 @@ nodes = [
 
 [[site]]
 class = "port"
+at = "tests/unit/runtime/test_exact_token_count.py:357"
+how = "monkeypatch.setattr"
+target = "protocore.runtime.request_budget.estimate_request_prompt_tokens"
+why = "protocore.runtime.request_budget (native, area context): the turn asks the module's estimate_request_prompt_tokens when the host replaced it (settled when the turn opens) and sizes the request on its answer; the module's own fit reads it at every call"
+scope = "test:test_a_local_refusal_is_not_read_as_provider_evidence"
+nodes = [
+    "tests/unit/runtime/test_exact_token_count.py::test_a_local_refusal_is_not_read_as_provider_evidence",
+]
+
+[[site]]
+class = "port"
+at = "tests/unit/runtime/test_exact_token_count.py:452"
+how = "monkeypatch.setattr"
+target = "engine.context_manager.force_compaction"
+why = "an attribute of an object the test holds: a port, a seam or a host attribute the turn reaches through Python"
+scope = "test:test_a_count_that_proves_overflow_calibrates_before_the_refusal"
+nodes = [
+    "tests/unit/runtime/test_exact_token_count.py::test_a_count_that_proves_overflow_calibrates_before_the_refusal",
+]
+
+[[site]]
+class = "port"
 at = "tests/unit/runtime/test_longfile_convergence.py:847"
 how = "builtins.setattr"
 target = "engine.<lfc.FORCE_NEXT_TOOL_ATTR>"
@@ -515,6 +260,52 @@ why = "an attribute of an object the test holds: a port, a seam or a host attrib
 scope = "test:test_peek_force_next_tool_ignores_non_string"
 nodes = [
     "tests/unit/runtime/test_longfile_convergence.py::test_peek_force_next_tool_ignores_non_string",
+]
+
+[[site]]
+class = "port"
+at = "tests/unit/runtime/test_query_hardening.py:369"
+how = "monkeypatch.setattr"
+target = "protocore.runtime.request_budget.estimate_request_prompt_tokens"
+why = "protocore.runtime.request_budget (native, area context): the turn asks the module's estimate_request_prompt_tokens when the host replaced it (settled when the turn opens) and sizes the request on its answer; the module's own fit reads it at every call"
+scope = "test:test_context_window_retry_ceiling_uses_the_fitted_wire_cap"
+nodes = [
+    "tests/unit/runtime/test_query_hardening.py::test_context_window_retry_ceiling_uses_the_fitted_wire_cap",
+]
+
+[[site]]
+class = "port"
+at = "tests/unit/runtime/test_query_hardening.py:807"
+how = "monkeypatch.setattr"
+target = "engine.needs_emergency_compaction"
+why = "an attribute of an object the test holds: a port, a seam or a host attribute the turn reaches through Python"
+scope = "test:test_a_proactive_pass_is_followed_by_exactly_one_reactive_pass_after_overflow"
+nodes = [
+    "tests/unit/runtime/test_query_hardening.py::test_a_proactive_pass_is_followed_by_exactly_one_reactive_pass_after_overflow",
+]
+
+[[site]]
+class = "port"
+at = "tests/unit/runtime/test_query_hardening.py:856"
+how = "monkeypatch.setattr"
+target = "protocore.runtime.context.manager.run_floor"
+why = "protocore.runtime.context.manager (native, area context-manager): the manager's pass reads the tier off its module at every call (Replaced::read) and calls what it finds; a turn's pass goes through the engine's manager while a tier is replaced"
+scope = "helper:_floor_unavailable"
+nodes = [
+    "tests/unit/runtime/test_query_hardening.py::test_an_exhausted_compaction_budget_hands_the_turn_back_to_the_cap_ladder",
+    "tests/unit/runtime/test_query_hardening.py::test_force_compaction_exhaustion_raises",
+    "tests/unit/runtime/test_query_hardening.py::test_proactive_exhaustion_suspends_proactive_compaction_instead_of_failing",
+]
+
+[[site]]
+class = "port"
+at = "tests/unit/runtime/test_query_hardening.py:3920"
+how = "monkeypatch.setattr"
+target = "engine.needs_emergency_compaction"
+why = "an attribute of an object the test holds: a port, a seam or a host attribute the turn reaches through Python"
+scope = "test:test_a_proactive_pass_with_nothing_eligible_is_never_opened"
+nodes = [
+    "tests/unit/runtime/test_query_hardening.py::test_a_proactive_pass_with_nothing_eligible_is_never_opened",
 ]
 
 [[site]]
@@ -530,6 +321,72 @@ nodes = [
 
 [[site]]
 class = "port"
+at = "tests/unit/runtime/test_query_hardening.py:3939"
+how = "monkeypatch.setattr"
+target = "protocore.runtime.correctness_bind.fire_lifecycle"
+why = "protocore.runtime.correctness_bind (native, area policies): the turn fires its lifecycle coordinates through the module's fire_lifecycle when the host replaced it (settled when the turn opens)"
+scope = "test:test_a_proactive_pass_with_nothing_eligible_is_never_opened"
+nodes = [
+    "tests/unit/runtime/test_query_hardening.py::test_a_proactive_pass_with_nothing_eligible_is_never_opened",
+]
+
+[[site]]
+class = "port"
+at = "tests/unit/runtime/test_query_hardening.py:3973"
+how = "monkeypatch.setattr"
+target = "engine.context_manager.has_proactive_work"
+why = "an attribute of an object the test holds: a port, a seam or a host attribute the turn reaches through Python"
+scope = "test:test_an_idle_probe_is_not_repeated_until_the_history_changes"
+nodes = [
+    "tests/unit/runtime/test_query_hardening.py::test_an_idle_probe_is_not_repeated_until_the_history_changes",
+]
+
+[[site]]
+class = "port"
+at = "tests/unit/runtime/test_query_hardening.py:4018"
+how = "monkeypatch.setattr"
+target = "engine.needs_emergency_compaction"
+why = "an attribute of an object the test holds: a port, a seam or a host attribute the turn reaches through Python"
+scope = "test:test_proactive_exhaustion_suspends_proactive_compaction_instead_of_failing"
+nodes = [
+    "tests/unit/runtime/test_query_hardening.py::test_proactive_exhaustion_suspends_proactive_compaction_instead_of_failing",
+]
+
+[[site]]
+class = "port"
+at = "tests/unit/runtime/test_query_hardening.py:4224"
+how = "monkeypatch.setattr"
+target = "engine.needs_compaction"
+why = "an attribute of an object the test holds: a port, a seam or a host attribute the turn reaches through Python"
+scope = "test:test_the_no_gain_backoff_skips_iterations_in_a_real_run"
+nodes = [
+    "tests/unit/runtime/test_query_hardening.py::test_the_no_gain_backoff_skips_iterations_in_a_real_run",
+]
+
+[[site]]
+class = "port"
+at = "tests/unit/runtime/test_query_hardening.py:4225"
+how = "monkeypatch.setattr"
+target = "engine.needs_emergency_compaction"
+why = "an attribute of an object the test holds: a port, a seam or a host attribute the turn reaches through Python"
+scope = "test:test_the_no_gain_backoff_skips_iterations_in_a_real_run"
+nodes = [
+    "tests/unit/runtime/test_query_hardening.py::test_the_no_gain_backoff_skips_iterations_in_a_real_run",
+]
+
+[[site]]
+class = "port"
+at = "tests/unit/runtime/test_query_hardening.py:4275"
+how = "monkeypatch.setattr"
+target = "protocore.runtime.correctness_bind.fire_lifecycle"
+why = "protocore.runtime.correctness_bind (native, area policies): the turn fires its lifecycle coordinates through the module's fire_lifecycle when the host replaced it (settled when the turn opens)"
+scope = "test:test_a_compaction_the_pre_compact_hook_refuses_leaves_the_run_running"
+nodes = [
+    "tests/unit/runtime/test_query_hardening.py::test_a_compaction_the_pre_compact_hook_refuses_leaves_the_run_running",
+]
+
+[[site]]
+class = "port"
 at = "tests/unit/runtime/test_rearm_state_inventory.py:312"
 how = "builtins.setattr"
 target = "engine.<name>"
@@ -537,6 +394,50 @@ why = "an attribute of an object the test holds: a port, a seam or a host attrib
 scope = "test:test_rearm_rebuilds_every_attribute_it_does_not_preserve"
 nodes = [
     "tests/unit/runtime/test_rearm_state_inventory.py::test_rearm_rebuilds_every_attribute_it_does_not_preserve",
+]
+
+[[site]]
+class = "port"
+at = "tests/unit/runtime/test_request_budget.py:98"
+how = "monkeypatch.setattr"
+target = "protocore.runtime.request_budget.estimate_request_prompt_tokens"
+why = "protocore.runtime.request_budget (native, area context): the turn asks the module's estimate_request_prompt_tokens when the host replaced it (settled when the turn opens) and sizes the request on its answer; the module's own fit reads it at every call"
+scope = "test:test_request_fitting_wires_default_margin_into_the_hard_ceiling"
+nodes = [
+    "tests/unit/runtime/test_request_budget.py::test_request_fitting_wires_default_margin_into_the_hard_ceiling",
+]
+
+[[site]]
+class = "port"
+at = "tests/unit/runtime/test_request_budget.py:236"
+how = "monkeypatch.setattr"
+target = "engine.context_manager.force_compaction"
+why = "an attribute of an object the test holds: a port, a seam or a host attribute the turn reaches through Python"
+scope = "test:test_local_overflow_compacts_once_without_calling_provider"
+nodes = [
+    "tests/unit/runtime/test_request_budget.py::test_local_overflow_compacts_once_without_calling_provider",
+]
+
+[[site]]
+class = "port"
+at = "tests/unit/runtime/test_request_budget.py:241"
+how = "monkeypatch.setattr"
+target = "protocore.runtime.request_budget.estimate_request_prompt_tokens"
+why = "protocore.runtime.request_budget (native, area context): the turn asks the module's estimate_request_prompt_tokens when the host replaced it (settled when the turn opens) and sizes the request on its answer; the module's own fit reads it at every call"
+scope = "test:test_local_overflow_compacts_once_without_calling_provider"
+nodes = [
+    "tests/unit/runtime/test_request_budget.py::test_local_overflow_compacts_once_without_calling_provider",
+]
+
+[[site]]
+class = "port"
+at = "tests/unit/runtime/test_request_manifest_replay.py:230"
+how = "monkeypatch.setattr"
+target = "protocore.runtime.request_budget.estimate_request_prompt_tokens"
+why = "protocore.runtime.request_budget (native, area context): the turn asks the module's estimate_request_prompt_tokens when the host replaced it (settled when the turn opens) and sizes the request on its answer; the module's own fit reads it at every call"
+scope = "test:test_manifest_records_the_hard_fitted_output_cap"
+nodes = [
+    "tests/unit/runtime/test_request_manifest_replay.py::test_manifest_records_the_hard_fitted_output_cap",
 ]
 
 [[site]]
@@ -553,6 +454,28 @@ nodes = [
     "tests/unit/runtime/test_terminal_finalize.py::test_deadline_reached_within_slack",
     "tests/unit/runtime/test_terminal_finalize.py::test_deadline_slack_ge_budget_finalises_promptly",
     "tests/unit/runtime/test_terminal_finalize.py::test_output_reserve_fires_on_deadline_backstop_turn",
+]
+
+[[site]]
+class = "port"
+at = "tests/unit/runtime/test_tool_name_lookup_cost.py:96"
+how = "monkeypatch.setattr"
+target = "protocore.runtime.context.compaction.tool_names_by_call_id"
+why = "protocore.runtime.context.compaction (hybrid, area context): the pass reads tool_names_by_call_id off its module and asks what it finds once, with the history"
+scope = "test:test_tier1_walks_the_transcript_for_names_once_per_pass"
+nodes = [
+    "tests/unit/runtime/test_tool_name_lookup_cost.py::test_tier1_walks_the_transcript_for_names_once_per_pass",
+]
+
+[[site]]
+class = "port"
+at = "tests/unit/runtime/test_tool_name_lookup_cost.py:129"
+how = "monkeypatch.setattr"
+target = "protocore.runtime.result_eviction.tool_names_by_call_id"
+why = "protocore.runtime.result_eviction (native, area context): the pass reads tool_names_by_call_id off its module and asks what it finds once, with the history"
+scope = "test:test_eviction_walks_the_transcript_for_names_once_per_pass"
+nodes = [
+    "tests/unit/runtime/test_tool_name_lookup_cost.py::test_eviction_walks_the_transcript_for_names_once_per_pass",
 ]
 
 [[site]]
