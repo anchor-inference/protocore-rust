@@ -22,10 +22,11 @@ use protocore::runtime::query_engine::{Admitted, QueryEngine, TurnError};
 
 use crate::bind::leaves::events::turn_event_to_py;
 use crate::compat::convert::FromHost;
-use crate::rt::drive::{Drive, DriveResult, EventToPy, TurnBody, TurnFailure};
+use crate::rt::drive::{AfterHost, Drive, DriveResult, EventToPy, TurnBody, TurnFailure};
 use crate::surface::unbuilt::UnbuiltError;
 
 use super::convert::engine_config;
+use super::core::QueryEngineCore;
 
 pub(crate) struct EngineTurn {
     engine: QueryEngine,
@@ -44,6 +45,12 @@ pub(crate) struct EngineTurn {
 }
 
 impl EngineTurn {
+    /// The Python engine the turn runs for, while it is alive.
+    fn core<'py>(&self, py: Python<'py>) -> Option<Bound<'py, QueryEngineCore>> {
+        let engine = self.weak.bind(py).call0().ok()?;
+        engine.cast_into::<QueryEngineCore>().ok()
+    }
+
     pub(crate) fn new(
         engine: QueryEngine,
         config: Py<PyAny>,
@@ -193,6 +200,11 @@ impl TurnBody for EngineTurn {
         // The run starts here, as the reference's generator body does: an
         // admission that refuses is still a run of the native engine.
         crate::rt::counters::note_native_turn();
+        // What the host changed in place in a message of the history is
+        // what the run starts from.
+        if let Some(core) = self.core(py) {
+            core.get().sync_history(py)?;
+        }
         self.engine
             .set_config(engine_config(self.config.bind(py), &self.weak)?);
         if self.prepared {
@@ -214,6 +226,34 @@ impl TurnBody for EngineTurn {
 
     fn events(&self) -> EventToPy {
         event_to_py
+    }
+
+    /// After code of the host: a message of `engine.history` it changed in
+    /// place is put into the crate's history as it stands now, so the
+    /// turn's next read is what the reference's would be. Nothing is
+    /// looked at while no message of the history has handed Python
+    /// anything that can change.
+    fn after_host(&self, py: Python<'_>) -> Option<AfterHost> {
+        let watch = self.core(py)?.get().history_watch()?;
+        let weak = self.weak.clone_ref(py);
+        Some(Box::new(move |py| {
+            if !watch.may_have_changed() {
+                return std::time::Duration::ZERO;
+            }
+            let started = std::time::Instant::now();
+            let Ok(engine) = weak.bind(py).call0() else {
+                return started.elapsed();
+            };
+            let Ok(core) = engine.cast::<QueryEngineCore>() else {
+                return started.elapsed();
+            };
+            // No caller to raise to here: the next call from Python that
+            // reaches the engine meets the same message and raises.
+            if let Err(err) = core.get().sync_history(py) {
+                err.write_unraisable(py, Some(&engine));
+            }
+            started.elapsed()
+        }))
     }
 
     fn history_len(&self) -> usize {

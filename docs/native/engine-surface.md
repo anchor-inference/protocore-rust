@@ -301,9 +301,80 @@ message allocation it holds and forgets those no longer in the history
 (amortised). A message the turn appended gets one Python object on its
 first read. Differences from the pin's `list`: the sequence is bound to the
 engine, so `h = engine.history; engine.history = []` leaves `h` reading the
-new history; `isinstance(engine.history, list)` is false; a message changed
-in place after it was put in reaches the turn only when the history is
-written again.
+new history; `isinstance(engine.history, list)` is false.
+
+### A message changed in place
+
+On the pin the history is a list of the Python objects, so
+`engine.history[-1].metadata.pop(k)`, or a change through an alias kept
+earlier (`d = m.metadata`), is what the turn, a predicate or a snapshot
+reads next. The native turn reads the crate's messages, and Python changes
+a dictionary without a call the extension sees. So:
+
+- **Which messages are looked at.** A message can change in place only once
+  it has handed Python something that can change: its `metadata`, a block
+  that carries a dictionary (`ToolResultBlock`), its `reasoning_items`. The
+  types area tells every hand-out (`types::model::on_handed_out`) and
+  `engine/history.rs` logs the message's allocation; each history reads the
+  log from where it stopped and watches the messages of its own among them.
+  A message put into a history after it handed something out is watched
+  from then (`append`, `extend`, `__setitem__`, assignment). The log is one
+  for the process, so a message held by two engines is watched by both. A
+  message whose role, text blocks or `created_at` were read is not watched:
+  none of that changes.
+- **The look.** `EngineHistory::sync` asks each watched message how it
+  stands against the value the history holds for it
+  (`types::message_standing`: the metadata compared in place, the blocks
+  and reasoning items by whether one can have changed). A message that
+  stands for another value now gets a new allocation, which takes the old
+  one's place in the crate's history as one write under the engine's lock
+  (and is sized, as every write of the history is). The Python object stays
+  the object of that place. Everything keyed by a message's allocation
+  follows by itself: the facts kept with the history are folded again from
+  the changed message's place (`ports::history::HistoryFact`), the token
+  estimate and the kept dump of the snapshot are made again for it.
+- **When.** Wherever code of the host may have run before native code reads
+  the engine: every call from Python that reaches the engine
+  (`QueryEngineCore::engine`), admission, and inside a turn every step of
+  the consuming task, every answer of a call into the host and every call
+  made right in the turn's poll (`rt::drive`: `after_host`). There is no
+  window in which the turn reads a message as it was.
+- **What it costs.** Nothing while no message of the process has handed out
+  anything that can change (one atomic read where a look would be), two
+  atomic reads for a history that watches none. Otherwise each look costs
+  about 0.3 us for every watched message, changed or not, and a turn makes
+  one look per event it emits and per call into the host: about 230 for a
+  text turn of 200 deltas. A host that reads the metadata of a few messages
+  pays microseconds a turn. A host that has read the metadata of **every**
+  message of a 3 000-message history pays about 1 ms a look: `bench/
+  turn_bench.py --only held` measures that turn at about 230 ms where the
+  turn on an untouched history takes 2.6 ms (the pin: 443 ms either way).
+  A changed message costs the fold of the history's facts once more.
+  The time a look takes is not counted against the step's budget of the
+  consuming task (`docs/native/bridge.md`), so the loop is held for the
+  look and the budget.
+- **What is not seen.** A block object the host kept and changed before the
+  message that was built from it handed anything out
+  (`b = ToolResultBlock(...); m = Message(content_blocks=[b]);
+  b.metadata[k] = v` with `m` never read): `types::current_message` reads
+  such a message as its Rust value. A field written past the model
+  (`object.__setattr__(m, "metadata", {...})`, a write into `m.__dict__`)
+  on a message nothing was read from. An object that is not the native
+  `Message` class. `tests/test_engine_surface_inplace.py` holds what is
+  seen: a key popped, a value changed under the same keys, a change through
+  an alias, a block's own dictionary, a message opened before it was put
+  in, one message in two engines, a history far behind the log, a change
+  made between two events of a turn.
+- **Two ways to make the expensive case cheap, not taken.** Looking only
+  when the turn next reads its history (a hook in the crate's
+  `QueryEngine::history()`) would make a handful of looks a turn instead of
+  one per event, at the price of every native read of the history having to
+  go through that one accessor. Letting a watched message rest while Python
+  holds no reference to it or to what it handed out would make the cost
+  follow what the host touches; it needs the model to say how many
+  references it keeps itself to what it handed out (a non-empty `metadata`
+  shows one or two beyond the instance dictionary's), which the reference
+  counts alone do not tell.
 
 ### Why the config's frozen `__setattr__` is Python
 

@@ -20,13 +20,38 @@
 //! turn appended natively gets one Python object the first time it is read,
 //! and keeps it.
 //!
+//! **A message changed in place.** On the pin the history holds the Python
+//! objects, so `engine.history[-1].metadata.pop(k)` is what the turn reads
+//! next. Here the turn reads the crate's messages, and Python changes a
+//! container the message handed out without a call the extension sees. So
+//! the sequence keeps the messages that have handed out something that can
+//! change ([`Watch`]), and [`EngineHistory::sync`] looks at each of them
+//! (`types::message_standing`: a few dictionary reads when nothing changed)
+//! and puts the value a changed one stands for now into the engine's
+//! history, in its place, as one write under the engine's lock. The Python
+//! object stays the object of that place. `sync` runs wherever code of the
+//! host may have run before native code reads the engine: on every call
+//! from Python that reaches the engine (`QueryEngineCore::engine`) and,
+//! inside a turn, when the consumer steps it and when a call into the host
+//! returns (`rt::drive`: `after_host`).
+//!
+//! A message is found by the allocation it was made over: the types area
+//! tells every hand-out (`types::model::on_handed_out`) and the address
+//! goes into one log of the process, which each history reads from where it
+//! stopped; so a message held by two histories is looked at by both. A
+//! history that fell further behind than the log keeps looks at all of its
+//! objects once. Nothing is paid while no message of the process has handed
+//! anything out, and a history with no such message pays two atomic reads.
+//!
 //! What differs from the pin's list: `h = engine.history; engine.history = []`
 //! leaves `h` reading the engine's new history (the sequence is bound to the
-//! engine, not to one list), and a message changed in place after it was put
-//! in is seen by the turn only once the history is written again.
+//! engine, not to one list).
 
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 
+use protocore::exec::lock::{Level, LevelLock};
 use pyo3::exceptions::{PyIndexError, PyTypeError};
 use pyo3::prelude::*;
 use pyo3::types::{PyDict, PyList, PySlice};
@@ -36,7 +61,9 @@ use protocore::ports::history::HistorySnapshot;
 use protocore::runtime::query_engine::QueryEngine;
 
 use crate::compat::convert::{model_from_host, model_to_host};
-use crate::types::contracts::types::shared_message;
+use crate::types::contracts::types::{
+    Standing, message_allocation, message_standing, shared_message,
+};
 
 const MESSAGE: &str = "protocore.contracts.types.Message";
 
@@ -49,6 +76,84 @@ pub(crate) struct EngineHistory {
     engine: QueryEngine,
     /// Allocation address -> the Python object of that message.
     objects: Py<PyDict>,
+    /// The messages that can change in place.
+    watch: Arc<Watch>,
+    /// The watched messages: the Python object and the allocation the
+    /// history holds for it.
+    open: LevelLock<Vec<Open>>,
+    /// A sync is running (a finaliser it sets off does not start another).
+    syncing: AtomicBool,
+}
+
+/// A message of a history that has handed out something that can change.
+struct Open {
+    object: Py<PyAny>,
+    held: Arc<Message>,
+}
+
+/// What a history shares with whoever has to know, without the GIL,
+/// whether a sync has anything to look at.
+#[derive(Default)]
+pub(crate) struct Watch {
+    /// How many messages the history watches.
+    open: AtomicUsize,
+    /// How far into the log of hand-outs the history has read.
+    seen: AtomicU64,
+}
+
+impl Watch {
+    /// A watch that has read the log up to now: a history made now holds
+    /// no object yet.
+    pub(crate) fn new() -> Arc<Self> {
+        Arc::new(Self {
+            open: AtomicUsize::new(0),
+            seen: AtomicU64::new(HANDED_OUT.load(Ordering::Acquire)),
+        })
+    }
+
+    /// Whether a sync could find a message that changed: one is watched,
+    /// or a message of the process has handed something out since.
+    pub(crate) fn may_have_changed(&self) -> bool {
+        self.open.load(Ordering::Acquire) > 0
+            || self.seen.load(Ordering::Acquire) != HANDED_OUT.load(Ordering::Acquire)
+    }
+}
+
+/// How many hand-outs the log keeps: a history further behind looks at all
+/// of its objects instead.
+const LOG_KEPT: usize = 8192;
+
+/// How many hand-outs of messages the process has seen.
+static HANDED_OUT: AtomicU64 = AtomicU64::new(0);
+
+/// The allocations of the messages that handed something out, the last
+/// [`LOG_KEPT`] of them; `first` is the number of the oldest one kept.
+struct Log {
+    first: u64,
+    allocations: VecDeque<usize>,
+}
+
+static LOG: LevelLock<Log> = LevelLock::new(
+    Level::Cell,
+    Log {
+        first: 0,
+        allocations: VecDeque::new(),
+    },
+);
+
+/// The types area's hook: `object` wrote fields into its dictionary.
+pub(crate) fn note_handed_out(object: &Bound<'_, PyAny>) {
+    let Some(allocation) = message_allocation(object) else {
+        return;
+    };
+    LOG.with(|log| {
+        log.allocations.push_back(key(&allocation));
+        if log.allocations.len() > LOG_KEPT {
+            log.allocations.pop_front();
+            log.first += 1;
+        }
+        HANDED_OUT.fetch_add(1, Ordering::Release);
+    });
 }
 
 /// The shared messages of `history`, in order.
@@ -61,11 +166,198 @@ fn key(message: &Arc<Message>) -> usize {
 }
 
 impl EngineHistory {
-    pub(crate) fn new(py: Python<'_>, engine: QueryEngine) -> Self {
+    pub(crate) fn new(py: Python<'_>, engine: QueryEngine, watch: Arc<Watch>) -> Self {
         Self {
             engine,
             objects: PyDict::new(py).unbind(),
+            watch,
+            open: LevelLock::new(Level::Cell, Vec::new()),
+            syncing: AtomicBool::new(false),
         }
+    }
+
+    /// Watch `object`, the object of `held` in this history, unless it is
+    /// watched already.
+    fn watch(&self, object: &Bound<'_, PyAny>, held: &Arc<Message>) {
+        let entry = Open {
+            object: object.clone().unbind(),
+            held: held.clone(),
+        };
+        let at = object.as_ptr() as usize;
+        // Not added twice; the entry not added is released after the lock.
+        let spare = self.open.with(|open| {
+            if open.iter().any(|o| o.object.as_ptr() as usize == at) {
+                Some(entry)
+            } else {
+                open.push(entry);
+                self.watch.open.store(open.len(), Ordering::Release);
+                None
+            }
+        });
+        drop(spare);
+    }
+
+    /// Put the messages Python changed in place into the engine's history
+    /// as they stand now. See the module's notes.
+    pub(crate) fn sync(&self, py: Python<'_>) -> PyResult<()> {
+        if !self.watch.may_have_changed() || self.syncing.swap(true, Ordering::AcqRel) {
+            return Ok(());
+        }
+        struct Done<'a>(&'a AtomicBool);
+        impl Drop for Done<'_> {
+            fn drop(&mut self) {
+                self.0.store(false, Ordering::Release);
+            }
+        }
+        let _done = Done(&self.syncing);
+        self.read_log(py)?;
+        // Taken out of the lock while Python is read.
+        let mut open = self.open.with(std::mem::take);
+        let mut swaps: HashMap<usize, Arc<Message>> = HashMap::new();
+        let mut kept = Vec::with_capacity(open.len());
+        let mut failed = None;
+        for mut entry in open.drain(..) {
+            if failed.is_some() {
+                kept.push(entry);
+                continue;
+            }
+            match message_standing(entry.object.bind(py), &entry.held) {
+                Ok(Standing::Fixed) => drop(entry),
+                Ok(Standing::Same) => kept.push(entry),
+                Ok(Standing::Changed(now)) => {
+                    swaps.insert(key(&entry.held), now.clone());
+                    entry.held = now;
+                    kept.push(entry);
+                }
+                Err(err) => {
+                    // What Python put there is not a message any more: it
+                    // stays watched and the caller is told.
+                    kept.push(entry);
+                    failed = Some(err);
+                }
+            }
+        }
+        if !swaps.is_empty() {
+            let found = self.swap(&swaps);
+            let objects = self.objects.bind(py);
+            // A message the history no longer holds is not watched.
+            let mut gone = Vec::new();
+            let old_of: HashMap<usize, usize> =
+                swaps.iter().map(|(old, new)| (key(new), *old)).collect();
+            kept.retain(|entry| {
+                let now = key(&entry.held);
+                let Some(old) = old_of.get(&now) else {
+                    return true;
+                };
+                let _ = objects.del_item(*old);
+                if found.contains(old) {
+                    let _ = objects.set_item(now, entry.object.bind(py));
+                    true
+                } else {
+                    gone.push(entry.object.clone_ref(py));
+                    false
+                }
+            });
+            drop(gone);
+        }
+        // Back under the lock, with what was watched meanwhile.
+        let displaced = self.open.with(|open| {
+            let added = std::mem::replace(open, kept);
+            let mut twice = Vec::new();
+            for entry in added {
+                let at = entry.object.as_ptr();
+                if open.iter().any(|o| o.object.as_ptr() == at) {
+                    twice.push(entry);
+                } else {
+                    open.push(entry);
+                }
+            }
+            self.watch.open.store(open.len(), Ordering::Release);
+            twice
+        });
+        // Released after the lock, as every Python object is.
+        drop(displaced);
+        match failed {
+            Some(err) => Err(err),
+            None => Ok(()),
+        }
+    }
+
+    /// Watch the objects of this history that handed something out since
+    /// the log was last read.
+    fn read_log(&self, py: Python<'_>) -> PyResult<()> {
+        let seen = self.watch.seen.load(Ordering::Acquire);
+        let (upto, fresh) = LOG.with(|log| {
+            let upto = log.first + log.allocations.len() as u64;
+            let fresh: Option<Vec<usize>> = (seen >= log.first).then(|| {
+                let skip = usize::try_from(seen - log.first).unwrap_or(usize::MAX);
+                log.allocations.iter().skip(skip).copied().collect()
+            });
+            (upto, fresh)
+        });
+        if upto == seen {
+            return Ok(());
+        }
+        self.watch.seen.store(upto, Ordering::Release);
+        let objects = self.objects.bind(py);
+        let candidates: Vec<Bound<'_, PyAny>> = match fresh {
+            Some(allocations) => {
+                let mut found = Vec::new();
+                let mut looked: HashSet<usize> = HashSet::new();
+                for allocation in allocations {
+                    if looked.insert(allocation)
+                        && let Some(object) = objects.get_item(allocation)?
+                    {
+                        found.push(object);
+                    }
+                }
+                found
+            }
+            // Further behind than the log keeps: every object, once.
+            None => objects.values().iter().collect(),
+        };
+        for object in candidates {
+            // The allocation the history holds for the object, when the
+            // object still stands for the one it was made over.
+            if let Some(held) = message_allocation(&object)
+                && objects
+                    .get_item(key(&held))?
+                    .is_some_and(|found| found.is(&object))
+            {
+                self.watch(&object, &held);
+            }
+        }
+        Ok(())
+    }
+
+    /// Put each new message of `swaps` where its old one (by allocation)
+    /// stands in the engine's history, as one write; the old allocations
+    /// that were there.
+    fn swap(&self, swaps: &HashMap<usize, Arc<Message>>) -> HashSet<usize> {
+        let mut found = HashSet::new();
+        let rebuilt = self.engine.with_state_host(|s| {
+            let rebuilt: HistorySnapshot = s
+                .history
+                .iter_shared()
+                .map(|message| match swaps.get(&key(message)) {
+                    Some(new) => {
+                        found.insert(key(message));
+                        new.clone()
+                    }
+                    None => message.clone(),
+                })
+                .collect();
+            if found.is_empty() {
+                return None;
+            }
+            s.history = rebuilt.clone();
+            Some(rebuilt)
+        });
+        // Sized as it is set, as every write of the history is.
+        if let Some(rebuilt) = rebuilt {
+            self.engine.estimate_history(&rebuilt);
+        }
+        found
     }
 
     /// The Python object of a message of the history.
@@ -86,6 +378,11 @@ impl EngineHistory {
             None => Arc::new(model_from_host::<Message>(obj, MESSAGE)?),
         };
         self.objects.bind(obj.py()).set_item(key(&message), obj)?;
+        // A message that has handed something out already is watched from
+        // the moment it is put in.
+        if !matches!(message_standing(obj, &message)?, Standing::Fixed) {
+            self.watch(obj, &message);
+        }
         Ok(message)
     }
 
@@ -113,6 +410,26 @@ impl EngineHistory {
             }
             objects.clear();
             objects.update(kept.as_mapping())?;
+            // And the watch lets go of what the history let go of.
+            let mut alive: HashMap<usize, usize> = HashMap::with_capacity(kept.len());
+            for (allocation, object) in kept.iter() {
+                alive.insert(allocation.extract::<usize>()?, object.as_ptr() as usize);
+            }
+            let mut gone = Vec::new();
+            self.open.with(|open| {
+                let mut at = 0;
+                while at < open.len() {
+                    let still = alive.get(&key(&open[at].held)).copied()
+                        == Some(open[at].object.as_ptr() as usize);
+                    if still {
+                        at += 1;
+                    } else {
+                        gone.push(open.swap_remove(at));
+                    }
+                }
+                self.watch.open.store(open.len(), Ordering::Release);
+            });
+            drop(gone);
         }
         Ok(())
     }
@@ -321,5 +638,14 @@ impl EngineHistory {
 
     fn copy(&self, py: Python<'_>) -> PyResult<Py<PyList>> {
         Ok(self.to_list(py)?.unbind())
+    }
+}
+
+/// How many messages the sequence watches, for the binding's tests.
+#[cfg(feature = "rt-testing")]
+#[pymethods]
+impl EngineHistory {
+    fn _watched(&self) -> usize {
+        self.watch.open.load(Ordering::Acquire)
     }
 }
