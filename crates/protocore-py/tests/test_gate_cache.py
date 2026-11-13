@@ -10,6 +10,7 @@ import importlib.util
 import json
 import subprocess
 import sys
+import tomllib
 from pathlib import Path
 
 import pytest
@@ -490,9 +491,13 @@ def test_the_scan_requires_the_nodes_of_its_native_and_host_sites(runner, monkey
         '[[site]]\nclass = "port"\nnodes = ["a::3"]\n[[site]]\nclass = "refused"\nnodes = ["a::4"]\n')
     monkeypatch.setattr(runner, "MONKEYPATCH_SCAN", scan)
     assert runner._scan_requires() == {"a::1", "a::2"}
-    # The committed scan: every node it requires has an exception, so the two ledgers agree on what it names.
+    # The committed scan: every node it requires has an exception, so the two ledgers agree on what it names
+    # (none, once every native and host site is reached).
     monkeypatch.setattr(runner, "MONKEYPATCH_SCAN", ROOT / "export" / "gate" / "monkeypatch.toml")
-    assert runner._scan_requires()
+    excepted = {node for path in (ROOT / "export" / "gate" / "native_exceptions.d").glob("*.toml")
+                for entry in tomllib.loads(path.read_text(encoding="utf-8")).get("exceptions", [])
+                for node in entry["tests"]}
+    assert runner._scan_requires() <= excepted
 
 
 def test_the_stale_exception_makes_the_unit_verdict_fail(runner, monkeypatch, tmp_path):
