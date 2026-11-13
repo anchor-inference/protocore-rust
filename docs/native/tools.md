@@ -72,7 +72,7 @@ the pin's. `crates/protocore/tests/tools_golden_retrieval.rs` replays
 `export/gate/golden_cases/tool_retrieval.py`: ~10k stems, ~1.5k texts, tool lines,
 the lexicon and 4k expansions, 4k rank cases over six catalogues and three settings,
 30 surfaces, 600 registry search/clip cases); `tools_caches.rs` holds the native
-substitute of the surface's monkeypatch node (`native_exceptions.d/tools.toml`) and
+substitute of the surface's costing property and
 the registry's cache properties on the crate's counters and builders;
 `test_tools_registry_builders.py` holds the same through the module's names;
 `crates/protocore-py/tests/test_tools_retrieval.py` asks the golden questions
@@ -129,6 +129,11 @@ build 6–16×, a query 1.2–5×.
   order (the registry does not keep registration order), and a subclass counts or
   wraps a construction: its `__init__` runs after the native `__new__` made the state,
   so arguments it changes before `super().__init__(...)` are not what is built.
+- `tool_surface_tokens` reads `estimate_tokens` off `protocore.runtime.tool_surface` when
+  a digest has to be costed (the cache missed) and, if the name is no longer the native
+  `token_counting.estimate_tokens`, calls what it finds with `(text, constants)` for
+  every definition, as the reference's module does; a cached digest reads nothing.
+  The crate's `tool_surface_tokens_with` is the seam.
 - `Lexicon.from_translations` is a real `classmethod` on the native class (it has a
   `__func__`, and a host can wrap it). The shared bundled lexicon (`Lexicon.bundled()`,
   `_bundled_lexicon()`, and what every registry takes) is built when missing: by the
