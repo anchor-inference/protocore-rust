@@ -55,6 +55,7 @@ pub(crate) mod query_names;
 pub(crate) mod self_verify;
 pub(crate) mod slot_attrs;
 pub(crate) mod stop;
+pub(crate) mod surface_attrs;
 pub(crate) mod turn;
 pub(crate) mod view;
 pub(crate) mod watched;
@@ -80,6 +81,7 @@ pub(crate) fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
     core::adapter_originals(py)?;
     methods::register_slots(py)?;
     live_surface::register(py)?;
+    surface_attrs::register(py)?;
     query_names::register(m)?;
     #[cfg(feature = "rt-testing")]
     {
