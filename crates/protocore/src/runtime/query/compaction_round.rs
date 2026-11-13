@@ -846,8 +846,6 @@ pub async fn handle_context_window_exceeded(
 /// The reason of the reactive pass.
 const REACTIVE_REASON: &str = "reactive_413";
 
-/// What a pass wrote stays on the engine, whatever it ended with: the
-/// history when it changed, and the state.
 /// The engine's host when the turn reaches compaction through the host's
 /// manager (settled when the turn opened, `EngineHost::host_manager`).
 fn host_manager(
@@ -892,6 +890,8 @@ async fn host_pass(
     })
 }
 
+/// What a pass wrote stays on the engine, whatever it ended with: the
+/// history when it changed, and the state.
 fn write_back(
     engine: &QueryEngine,
     before: &HistorySnapshot,

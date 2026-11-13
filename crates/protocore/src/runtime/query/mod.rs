@@ -3076,26 +3076,7 @@ pub mod policies {
     fn this_round_of<'m>(
         history: &[&'m crate::contracts::types::Message],
     ) -> Vec<&'m crate::contracts::types::Message> {
-        use crate::contracts::types::{
-            MessageOrigin, MessageRole, SYNTHETIC_RECOVERY_METADATA_KEY,
-        };
-        let mut start = 0;
-        for (index, message) in history.iter().enumerate() {
-            let synthetic = message
-                .metadata
-                .get(SYNTHETIC_RECOVERY_METADATA_KEY)
-                .is_some_and(|v| {
-                    !matches!(v, serde_json::Value::Null | serde_json::Value::Bool(false))
-                        && v != ""
-                });
-            if message.role == MessageRole::User
-                && !synthetic
-                && message.origin() != MessageOrigin::Compaction
-            {
-                start = index + 1;
-            }
-        }
-        history[start..].to_vec()
+        history[super::this_round_start(history.iter().copied())..].to_vec()
     }
 
     /// `_run_produced_output` (`query.py:7662`).
