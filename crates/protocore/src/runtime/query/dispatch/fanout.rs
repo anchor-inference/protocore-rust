@@ -58,15 +58,6 @@ use super::{AREA, LOGGER, delegation};
 /// What one branch of a batch hands back: its events, held, and its outcome.
 pub type Drained = (Vec<TurnEvent>, DispatchOutcome);
 
-/// `await engine._persist_snapshot()` from inside a batch. The snapshot
-/// reads the host's object of the run state first, so what the batch wrote
-/// into the crate's handle (the replayed streaks, the satisfied
-/// preconditions) goes there before it.
-async fn persist(engine: &QueryEngine, cx: &CallCx) -> Result<(), TurnError> {
-    engine.run_state().push_to_host(cx);
-    persist_snapshot(engine, cx).await
-}
-
 /// `_record_batch_tool_intents(engine, tool_calls)` (`query.py:6775`): the
 /// whole batch made durable in one snapshot before any of it runs,
 /// recorded and not yet marked in flight.
@@ -99,7 +90,7 @@ pub async fn record_batch_tool_intents(
         recorded
     });
     if recorded {
-        persist(engine, cx).await?;
+        persist_snapshot(engine, cx).await?;
     }
     Ok(())
 }
@@ -459,7 +450,7 @@ async fn park_deferred_hold(
         if event.kind == EventType::ToolCallPending && !pending_seen {
             let wait = serial::park_pause_interrupt(engine, call_id, Some(&event), "")?;
             sink.parked.push(wait);
-            persist(engine, cx).await?;
+            persist_snapshot(engine, cx).await?;
             pending_seen = true;
         }
         yield_event(engine, cx, event).await?;
@@ -467,7 +458,7 @@ async fn park_deferred_hold(
     if !pending_seen {
         let wait = serial::park_pause_interrupt(engine, call_id, None, "")?;
         sink.parked.push(wait);
-        persist(engine, cx).await?;
+        persist_snapshot(engine, cx).await?;
     }
     Ok(())
 }
@@ -557,7 +548,7 @@ async fn place_results(
             batch_drained = true;
         }
     }
-    persist(engine, cx).await?;
+    persist_snapshot(engine, cx).await?;
     Ok(end)
 }
 

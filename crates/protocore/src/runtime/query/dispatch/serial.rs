@@ -45,7 +45,7 @@ use crate::runtime::events::types::EventType;
 use crate::runtime::intent::{self, IntentRecord};
 use crate::runtime::query::stream::{forget_tool_name, tool_name_for};
 use crate::runtime::query::terminal::resolved_terminal_tool_name;
-use crate::runtime::query::{turn_event, yield_event};
+use crate::runtime::query::{persist_snapshot, turn_event, yield_event};
 use crate::runtime::query_engine::history::this_run_messages;
 use crate::runtime::query_engine::{QueryEngine, TurnError};
 use crate::runtime::tool_deferral::{SurfaceEngine, hold_call_for_rules, tools_loaded_this_step};
@@ -192,7 +192,7 @@ impl<'s> RoundSink<'s> {
         if self.parks && event.kind == EventType::ToolCallPending {
             let wait = park_pause_interrupt(engine, &self.call_id, Some(&event), "")?;
             self.parked.push(wait);
-            persist(engine, cx).await?;
+            persist_snapshot(engine, cx).await?;
             yield_event(engine, cx, event).await?;
             self.held = true;
             return Ok(());
@@ -369,7 +369,7 @@ async fn refuse_call_over_cap(
     push_history(engine, tool_message(block));
     forget_tool_name(engine, &tool_call.id);
     if left == 0 {
-        persist(engine, cx).await?;
+        persist_snapshot(engine, cx).await?;
     }
     Ok(())
 }
@@ -408,7 +408,7 @@ async fn answer_with_group_rules(
         tool_message(ToolResultBlock::new(tool_call.id.clone(), content)),
     );
     forget_tool_name(engine, &tool_call.id);
-    persist(engine, cx).await
+    persist_snapshot(engine, cx).await
 }
 
 /// `_terminal_only_error_message(engine, tool_name)`.
@@ -667,15 +667,6 @@ pub(super) fn tool_metadata(
     Ok(metadata)
 }
 
-/// `await engine._persist_snapshot()` from inside a dispatch. The snapshot
-/// reads the host's object of the run state first, so what the dispatch
-/// wrote into the crate's handle (the streaks, the satisfied
-/// preconditions) goes there before it.
-async fn persist(engine: &QueryEngine, cx: &CallCx) -> Result<(), TurnError> {
-    engine.run_state().push_to_host(cx);
-    crate::runtime::query::persist_snapshot(engine, cx).await
-}
-
 /// The dispatcher `_ensure_tool_dispatcher(engine)` builds (`:13564`).
 pub(super) fn tool_dispatcher(engine: &QueryEngine, cx: &CallCx) -> ToolDispatcher {
     let config = engine.config();
@@ -808,7 +799,7 @@ async fn durable_dispatch_start(
             .record_started(cx, invocation_record(&engine, &tool_call, &record, None))
             .await?;
     }
-    persist(&engine, cx).await
+    persist_snapshot(&engine, cx).await
 }
 
 /// `_admit_fresh_result(engine, outcome)` (`query.py:7014`).
@@ -1069,7 +1060,7 @@ async fn dispatch_tool_in_step(
         block.is_error = true;
         push_history(engine, tool_message(block));
         forget_tool_name(engine, &tool_call.id);
-        return persist(engine, cx).await;
+        return persist_snapshot(engine, cx).await;
     }
     // The cumulative total-work guard, the serial twin of the deferred
     // path's: a delegation the tree cannot afford is refused before anything
@@ -1103,7 +1094,7 @@ async fn dispatch_tool_in_step(
         );
         push_history(engine, turn);
         forget_tool_name(engine, &tool_call.id);
-        persist(engine, cx).await?;
+        persist_snapshot(engine, cx).await?;
         crate::runtime::query::terminal::log_terminal_veto(engine, tool_call, &veto);
         return Ok(());
     }
@@ -1432,7 +1423,7 @@ async fn dispatch_tool_in_step(
             .retain(|i| i.operation_id != intent_record.operation_id);
     });
     forget_tool_name(engine, &tool_call.id);
-    persist(engine, cx).await
+    persist_snapshot(engine, cx).await
 }
 
 /// A delegation the run-work ledger refused (`query.py:11695-11722` and
@@ -1469,7 +1460,7 @@ async fn refuse_delegation(
     if let Some(permit) = tree_permit {
         delegation::reacquire_permit(cx, permit).await?;
     }
-    persist(engine, cx).await
+    persist_snapshot(engine, cx).await
 }
 
 fn mark_intent(engine: &QueryEngine, tool_call_id: &str, f: fn(&mut IntentRecord)) {
@@ -1591,7 +1582,7 @@ pub async fn settle_interrupted_tool_intents(
     });
     if stale.is_empty() {
         if dropped {
-            persist(engine, cx).await?;
+            persist_snapshot(engine, cx).await?;
         }
         return Ok(());
     }
@@ -1640,7 +1631,7 @@ pub async fn settle_interrupted_tool_intents(
         )
         .await?;
     }
-    persist(engine, cx).await
+    persist_snapshot(engine, cx).await
 }
 
 /// `_insert_tool_result_after_use(history, tool_call_id=, content=,
