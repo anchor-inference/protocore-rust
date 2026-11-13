@@ -128,6 +128,63 @@ static CONTRACT_HALLUCINATION_RE: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"^[a-z_]+_contract$").expect("contract pattern"));
 
 /// The wheel's `UnbuiltError`: never isolated as a failure of the host.
+/// `asyncio.wait_for(tool.invoke(ctx, final_args), timeout=...)`, timed
+/// once. A host's tool is timed by the host's loop
+/// ([`Tool::invoke_within`]): its `wait_for` cancels the call once at the
+/// deadline and waits for it to wind down, and a second, native timer on
+/// the same deadline would deliver a second cancellation into that wind-down.
+/// Any other tool is timed natively.
+fn timed_invocation<'a>(
+    timer: &dyn Timer,
+    tool: &'a dyn Tool,
+    cx: &CallCx,
+    ctx: &ToolContext,
+    final_args: &Map<String, Value>,
+    effective_timeout: f64,
+) -> TimedInvocation<'a> {
+    match tool.invoke_within(cx, ctx.clone(), final_args.clone(), effective_timeout) {
+        Some(host_timed) => TimedInvocation::Host(host_timed),
+        None => TimedInvocation::Native(timeout_task(
+            timer,
+            Duration::from_secs_f64(effective_timeout),
+            tool.invoke(cx, ctx.clone(), final_args.clone()),
+        )),
+    }
+}
+
+/// The invocation [`timed_invocation`] made.
+enum TimedInvocation<'a> {
+    Host(crate::ports::PortFuture<'a, crate::contracts::types::ToolResult>),
+    Native(
+        crate::exec::timeout::TimeoutTask<
+            crate::ports::PortFuture<'a, crate::contracts::types::ToolResult>,
+        >,
+    ),
+}
+
+impl std::future::Future for TimedInvocation<'_> {
+    type Output = Timed<Result<crate::contracts::types::ToolResult, PortError>>;
+
+    fn poll(
+        self: std::pin::Pin<&mut Self>,
+        task: &mut std::task::Context<'_>,
+    ) -> std::task::Poll<Self::Output> {
+        match self.get_mut() {
+            TimedInvocation::Host(call) => call.as_mut().poll(task).map(Timed::Done),
+            TimedInvocation::Native(timed) => std::pin::Pin::new(timed).poll(task),
+        }
+    }
+}
+
+impl crate::exec::cancel::Interruptible for TimedInvocation<'_> {
+    fn interrupt(self: std::pin::Pin<&mut Self>) {
+        match self.get_mut() {
+            TimedInvocation::Host(call) => call.as_mut().interrupt(),
+            TimedInvocation::Native(timed) => std::pin::Pin::new(timed).interrupt(),
+        }
+    }
+}
+
 fn is_unbuilt(error: &PortError) -> bool {
     error.is_instance("protocore._rs.UnbuiltError")
 }
@@ -1582,13 +1639,13 @@ impl ToolDispatcher {
         if effective_timeout <= 0.0 {
             return Timed::Elapsed;
         }
-        let invoke = tool
-            .invoke_within(cx, ctx.clone(), final_args.clone(), effective_timeout)
-            .unwrap_or_else(|| tool.invoke(cx, ctx.clone(), final_args.clone()));
-        timeout_task(
+        timed_invocation(
             self.timer.as_ref().as_ref(),
-            Duration::from_secs_f64(effective_timeout),
-            invoke,
+            tool,
+            cx,
+            ctx,
+            final_args,
+            effective_timeout,
         )
         .await
     }
@@ -1629,15 +1686,14 @@ impl ToolDispatcher {
         }
         // `tool_task = asyncio.ensure_future(...)`: the tool runs as a task
         // of its own, so the race below sees the cancel event while it runs.
-        let invoke = crate::exec::join::Branch::task(
-            tool.invoke_within(cx, ctx.clone(), final_args.clone(), effective_timeout)
-                .unwrap_or_else(|| tool.invoke(cx, ctx.clone(), final_args.clone())),
-        );
-        let mut timed = std::pin::pin!(timeout_task(
+        let mut timed = std::pin::pin!(crate::exec::join::Branch::task(timed_invocation(
             self.timer.as_ref().as_ref(),
-            Duration::from_secs_f64(effective_timeout),
-            invoke,
-        ));
+            tool,
+            cx,
+            ctx,
+            final_args,
+            effective_timeout,
+        )));
         let mut waiter = cancel.wait(cx);
         // `asyncio.wait({tool_task, cancel_task}, FIRST_COMPLETED)`: the
         // tool's result wins a tie.

@@ -692,15 +692,22 @@ pub(crate) struct PySubagentTreePermit {
 
 /// The host's object over a permit the crate holds (one it minted for a
 /// child it dispatches): a fresh `SubagentTreePermit` over the same shared
-/// permit and budget.
+/// permit. Its `_budget` is the object the run state holds over the same
+/// budget (`permit._budget is run_state.subagent_tree_budget`, as
+/// `budget.acquire()` makes it), a fresh one only when no run state holds it.
 pub(crate) fn permit_object<'py>(
     py: Python<'py>,
     permit: &Arc<SharedSubagentTreePermit>,
 ) -> PyResult<Bound<'py, PyAny>> {
-    let budget = Py::new(
-        py,
-        PySubagentTreeBudget::from_shared(py, Arc::clone(permit.budget()))?,
-    )?;
+    let held = crate::bind::contracts_core::run_state::held_tree_budget(py, permit.budget())
+        .and_then(|held| held.cast_into::<PySubagentTreeBudget>().ok());
+    let budget = match held {
+        Some(held) => held.unbind(),
+        None => Py::new(
+            py,
+            PySubagentTreeBudget::from_shared(py, Arc::clone(permit.budget()))?,
+        )?,
+    };
     Ok(Py::new(
         py,
         PySubagentTreePermit {

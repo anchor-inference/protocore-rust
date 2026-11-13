@@ -324,6 +324,22 @@ fn live<'py>(py: Python<'py>) -> Vec<Bound<'py, PyRunScopedState>> {
         .collect()
 }
 
+/// The `subagent_tree_budget` object a live run state holds over `budget`,
+/// if one does: the object `run_state.subagent_tree_budget` reads, the one
+/// a permit over the same budget must name.
+pub(crate) fn held_tree_budget<'py>(
+    py: Python<'py>,
+    budget: &Arc<protocore::runtime::subagent_budget::SubagentTreeBudget>,
+) -> Option<Bound<'py, PyAny>> {
+    use crate::bind::leaves::PySubagentTreeBudget;
+    live(py).into_iter().find_map(|state| {
+        let held = field(&state.borrow().values, py, SUBAGENT_TREE_BUDGET);
+        held.cast::<PySubagentTreeBudget>()
+            .is_ok_and(|object| same_object(&object.get().shared(), budget))
+            .then_some(held)
+    })
+}
+
 /// Put `state` in the registry, once; drop the dead entries.
 fn remember(state: &Bound<'_, PyRunScopedState>) -> PyResult<()> {
     let py = state.py();
