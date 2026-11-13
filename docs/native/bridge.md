@@ -183,6 +183,51 @@ message changed in place"): a look is one callback on the loop's thread on
 either path, and costs about 0.3-0.8 us for every message whose handed-out
 containers the host still holds.
 
+**Work a turn leaves running.** Where the reference leaves a task of the
+loop behind - the branches of `asyncio.gather(*calls)` once one of them
+raised, the task inside `asyncio.shield(ensure_future(...))` when its await
+is cancelled - native code hands the future to its drive
+(`DriveScope::detach`, through `CallCx::keeper()`). The binding's drive
+keeps it with the turn's future (`rt/drive.rs`, `Whole`): whoever polls the
+turn polls the work, the turn first, never both at once. So what the turn
+and the work change is interleaved at their awaits only, as the tasks of
+one loop are, and a run can be repeated; nothing is spawned for it. The
+future ends when the turn and all such work have.
+
+* The work is a task of its own (`Branch::task`): a call it awaits is a
+  task of the host in its own context, a copy of the consumer's.
+* The consumer's cancellation is not for it (`exec::cancel::OnItsOwn`): a
+  cancellable await inside it never takes a request of the drive's signal,
+  whichever signal it was given, so the request stays the turn's.
+* The turn's end is handed to the consumer as soon as the turn has it; the
+  work is not waited for.
+* Once the consumer took the end (`DriveShared::release`), nobody steps the
+  drive. A request made from then on - a sync method of a port, a call
+  made outside a branch, a host task - is answered by the loop itself, as
+  a job of its queue: the call is made in the context of the branch that
+  asks (a fresh copy of the consumer's when it is no branch's) and what it
+  returns to be awaited becomes a task of the host there. An event has
+  nobody to go to and is refused (`Closed`).
+* The loop cancels those tasks when it shuts down, as it cancels the tasks
+  of the reference; the work gets the `CancelledError` as the outcome of
+  its call. A call made after the loop went away fails with
+  `HostLoopClosed` within the watchdog.
+* A panic in such work ends that work alone, with an ERROR record.
+
+Before the end is taken, a sync call of such work goes the way every sync
+call of a branch goes: through the consumer's step, in the consumer's
+context.
+
+`test_rt_left_running.py`: the three kinds of call after the turn's end,
+the turn's `finally` part beside a branch, the consumer's cancellation
+left to the turn, a shielded call that survives it, contexts, a refused
+event, a host error, the loop's shutdown and a loop that went away - and a
+batch of two reads of the engine's own turn, one of which fails the turn
+while the other goes on to its `post_tool_use` hook; and a child run
+retiring its own background work under the shield (`stop_session` is a
+task of its own, the run waits for it, and a cancelled run leaves it
+running to its end).
+
 **After code of the host.** A body may give the drive a hook
 (`TurnBody::after_host`) that the drive runs, with the GIL, on the thread
 that just ran code of the host, before native code of the turn goes on: at
@@ -239,6 +284,11 @@ Before it takes a request, a step runs what the turn queued for the loop
 consumer's task is still in the step that started it or answered an event,
 and that step would otherwise take the request before the wake-up that
 runs the jobs (records after the event, `_current_turn_task` set late).
+A record written under a native lock is kept by its thread until the lock
+is let go and the poll returns; a poll that asks the consumer for something
+puts those records on the queue first (`DriveShared::push`), since the poll
+may go on - the wait for the answer spins - after the consumer took the
+request.
 
 ## Shutdown
 

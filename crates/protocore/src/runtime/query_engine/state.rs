@@ -312,6 +312,22 @@ pub struct EngineState {
     pub identical_tool_counts: Vec<(String, i64)>,
     /// `_loop_guard_nudge_count` (`:1545`); snapshot-persisted.
     pub loop_guard_nudge_count: i64,
+    /// `active_rule_paths` (`:1607`): the rule files this run activated.
+    pub active_rule_paths: Vec<String>,
+    /// `discovered_rules` (`:1608`): the directory-scoped rule files found.
+    pub discovered_rules: Vec<crate::runtime::rules_activation::RuleFile>,
+    /// `session_grants` (`:1612`): the permissions the session widened, as
+    /// the engine's record (the gate reads the run state's).
+    pub session_grants: Vec<crate::runtime::permission_widen::CommandGrant>,
+    /// `profile_audit` (`:1613`): the execution-profile changes and who made
+    /// them, the host's rows.
+    pub profile_audit: Vec<serde_json::Map<String, serde_json::Value>>,
+    /// `usage_rows` (`:1615`): the usage ledger's rows.
+    pub usage_rows: Vec<crate::runtime::usage_ledger::UsageRow>,
+    /// `lanes` (`:1616`).
+    pub lanes: Vec<crate::runtime::lanes::Lane>,
+    /// `spans` (`:1617`): the run's telemetry spans.
+    pub spans: Vec<crate::runtime::telemetry::Span>,
 }
 
 /// `_idle_compaction_probe` (`query_engine.py:1314`).
@@ -422,6 +438,13 @@ impl Default for EngineState {
             pointer_answer_repair_released: false,
             identical_tool_counts: Vec::new(),
             loop_guard_nudge_count: 0,
+            active_rule_paths: Vec::new(),
+            discovered_rules: Vec::new(),
+            session_grants: Vec::new(),
+            profile_audit: Vec::new(),
+            usage_rows: Vec::new(),
+            lanes: Vec::new(),
+            spans: Vec::new(),
         }
     }
 }

@@ -221,6 +221,42 @@ fn spent() -> EngineState {
         pointer_answer_repair_released: true,
         identical_tool_counts: vec![("Read:{}".to_string(), 2)],
         loop_guard_nudge_count: 1,
+        active_rule_paths: vec!["docs/AGENTS.md".into()],
+        discovered_rules: vec![protocore::runtime::rules_activation::RuleFile {
+            path: "docs/AGENTS.md".into(),
+            body: "be brief".into(),
+            origin: "project_mount".into(),
+        }],
+        session_grants: vec![protocore::runtime::permission_widen::CommandGrant::new(
+            "program", "git",
+        )],
+        profile_audit: vec![
+            serde_json::json!({"actor": "user", "profile": "careful"})
+                .as_object()
+                .cloned()
+                .unwrap(),
+        ],
+        usage_rows: vec![protocore::runtime::usage_ledger::UsageRow {
+            seq: 1,
+            kind: "inference".into(),
+            run_id: "r".into(),
+            operation_id: None,
+            input_tokens: 3,
+            output_tokens: 4,
+            success: true,
+        }],
+        lanes: vec![protocore::runtime::lanes::Lane {
+            lane_id: "main".into(),
+            cursor: 0,
+            model: "m".into(),
+            toolset: Vec::new(),
+            locked_by: None,
+            diverged: false,
+        }],
+        spans: vec![protocore::runtime::telemetry::Span {
+            name: "tool".into(),
+            attributes: serde_json::Map::new(),
+        }],
         compaction_attempted_for_current_turn: true,
         reactive_compaction_attempted_for_current_turn: true,
         proactive_compaction_attempted_for_next_message: true,
@@ -361,6 +397,13 @@ fn field(state: &EngineState, name: &str) -> String {
         "pointer_answer_repair_released" => s.pointer_answer_repair_released.to_string(),
         "identical_tool_counts" => format!("{:?}", s.identical_tool_counts),
         "loop_guard_nudge_count" => s.loop_guard_nudge_count.to_string(),
+        "active_rule_paths" => format!("{:?}", s.active_rule_paths),
+        "discovered_rules" => format!("{:?}", s.discovered_rules),
+        "session_grants" => format!("{:?}", s.session_grants),
+        "profile_audit" => format!("{:?}", s.profile_audit),
+        "usage_rows" => format!("{:?}", s.usage_rows),
+        "lanes" => format!("{:?}", s.lanes),
+        "spans" => format!("{:?}", s.spans),
         "pinned_tool_result_ids" => format!("{:?}", s.pinned_tool_result_ids),
         "trimmed_tool_result_ids" => format!("{:?}", s.trimmed_tool_result_ids),
         "compaction_attempted_for_current_turn" => {
@@ -511,6 +554,13 @@ fn classified() -> Inventory {
         last_request_manifest => Some("_last_request_manifest"),
         pinned_tool_result_ids => Some("_pinned_tool_result_ids"),
         trimmed_tool_result_ids => Some("_trimmed_tool_result_ids"),
+        active_rule_paths => Some("active_rule_paths"),
+        discovered_rules => Some("discovered_rules"),
+        session_grants => Some("session_grants"),
+        profile_audit => Some("profile_audit"),
+        usage_rows => Some("usage_rows"),
+        lanes => Some("lanes"),
+        spans => Some("spans"),
     ],
     started_over: [
         state, turn_count, block_idx, wire_round_seq, run_started_monotonic,

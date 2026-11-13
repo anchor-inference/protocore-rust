@@ -38,14 +38,19 @@
 //! | `("loop_job", i)` | call `hosts[i]()` as a job of the loop's queue (`on_loop`) |
 //! | `("log_exc", logger, msg, exc)` | a WARNING record for `logger` with the exception `exc` as its `exc_info` |
 //! | `("return", value)` | end the body with `value` (the value of an awaited coroutine) |
+//! | `("fail_fast", [steps, ...])` | each list of steps a branch of a fail-fast `gather`; the first branch to fail fails the turn the same way, the others are left running on the drive |
+//! | `("shield", steps)` | the steps under `shield`: a cancellation leaves them running on the drive |
+//! | `("detach", steps)` | hand the steps to the drive to run beside the turn; nothing waits for them |
+//!
+//! Work left running records how it ended in `outcomes` as `"left:..."`.
 
 use std::sync::Arc;
 use std::time::Duration;
 
 use futures::future::BoxFuture;
-use protocore::exec::cancel::{Cancelled, Native, Settled, cancellable, cancellable_task};
+use protocore::exec::cancel::{Cancelled, Native, Settled, cancellable, cancellable_task, shield};
 use protocore::exec::clock::{Clock, Timer, TokioTimer};
-use protocore::exec::join::gather;
+use protocore::exec::join::{GatherError, gather, gather_fail_fast};
 use protocore::exec::lock::{Level, LevelLock};
 use protocore::exec::timeout::{Timed, timeout_task};
 use protocore::ports::{DriveScope, PortError};
@@ -206,6 +211,9 @@ enum Step {
     },
     Monotonic,
     Return(Shared),
+    FailFast(Vec<Arc<Vec<Step>>>),
+    Shield(Arc<Vec<Step>>),
+    Detach(Arc<Vec<Step>>),
 }
 
 fn secs(v: &Bound<'_, PyAny>) -> PyResult<Duration> {
@@ -313,6 +321,14 @@ fn parse(py: Python<'_>, steps: &Bound<'_, PyAny>, hosts: &[Shared]) -> PyResult
                 ),
             },
             "return" => Step::Return(shared(arg(1)?)),
+            "fail_fast" => Step::FailFast(
+                arg(1)?
+                    .try_iter()?
+                    .map(|branch| Ok(Arc::new(parse(py, &branch?, hosts)?)))
+                    .collect::<PyResult<Vec<_>>>()?,
+            ),
+            "shield" => Step::Shield(Arc::new(parse(py, &arg(1)?, hosts)?)),
+            "detach" => Step::Detach(Arc::new(parse(py, &arg(1)?, hosts)?)),
             other => return Err(PyValueError::new_err(format!("unknown step {other:?}"))),
         });
     }
@@ -320,11 +336,62 @@ fn parse(py: Python<'_>, steps: &Bound<'_, PyAny>, hosts: &[Shared]) -> PyResult
 }
 
 struct Script {
-    outcomes: Arc<LevelLock<Vec<String>>>,
     body: Vec<Step>,
     finally: Vec<Step>,
+    shared: ScriptShared,
+}
+
+/// What the steps of a script share, the ones left running included.
+#[derive(Clone)]
+struct ScriptShared {
+    outcomes: Arc<LevelLock<Vec<String>>>,
     state: Arc<LevelLock<Vec<i64>>>,
     state_obj: Shared,
+}
+
+fn said(outcome: &Result<(), TurnFailure>) -> String {
+    match outcome {
+        Ok(()) => "ok".to_string(),
+        Err(TurnFailure::Cancelled) => "cancelled".to_string(),
+        Err(TurnFailure::Closed) => "closed".to_string(),
+        Err(TurnFailure::Port(err)) => format!("port:{}", err.raised().class()),
+        Err(TurnFailure::Raise(_)) => "raise".to_string(),
+        Err(TurnFailure::Panic(_)) => "panic".to_string(),
+    }
+}
+
+/// A list of steps as work of its own: a branch of a gather, the inside of
+/// a shield, work handed to the drive.
+fn run_steps(
+    drive: Drive,
+    script: ScriptShared,
+    steps: Arc<Vec<Step>>,
+) -> BoxFuture<'static, Result<(), TurnFailure>> {
+    Box::pin(async move {
+        for step in steps.iter() {
+            run_step(&drive, &script, step).await?;
+        }
+        Ok(())
+    })
+}
+
+/// [`run_steps`], saying in `outcomes` how it ended when it ends as work
+/// the turn left running (`left`).
+fn run_steps_noted(
+    drive: Drive,
+    script: ScriptShared,
+    steps: Arc<Vec<Step>>,
+    left: Arc<std::sync::atomic::AtomicBool>,
+) -> BoxFuture<'static, Result<(), TurnFailure>> {
+    let outcomes = script.outcomes.clone();
+    let work = run_steps(drive, script, steps);
+    Box::pin(async move {
+        let outcome = work.await;
+        if left.load(std::sync::atomic::Ordering::Acquire) {
+            outcomes.with(|o| o.push(format!("left:{}", said(&outcome))));
+        }
+        outcome
+    })
 }
 
 fn call_make(
@@ -384,7 +451,7 @@ fn log(logger: &str, level: u8, msg: &str) {
 /// One step; `Ok(Some(v))` ends the body with `v`.
 async fn run_step(
     drive: &Drive,
-    script: &Script,
+    script: &ScriptShared,
     step: &Step,
 ) -> Result<Option<Shared>, TurnFailure> {
     let sig = drive.cancel();
@@ -547,13 +614,63 @@ async fn run_step(
             emit(drive, Box::new(Float(now))).await?;
         }
         Step::Return(v) => return Ok(Some(v.clone())),
+        Step::FailFast(branches) => {
+            let left = Arc::new(std::sync::atomic::AtomicBool::new(false));
+            let branches: Vec<_> = branches
+                .iter()
+                .map(|steps| {
+                    Native::new(run_steps_noted(
+                        drive.clone(),
+                        script.clone(),
+                        steps.clone(),
+                        left.clone(),
+                    ))
+                })
+                .collect();
+            let keeper = protocore::ports::DriveKeeper::of(drive.clone());
+            match gather_fail_fast(sig, &keeper, branches).await {
+                Ok(_) => {}
+                Err(GatherError::Cancelled) => return Err(TurnFailure::Cancelled),
+                Err(GatherError::Failed { output, .. }) => {
+                    left.store(true, std::sync::atomic::Ordering::Release);
+                    return match output {
+                        Settled::Done(Err(failure)) => Err(failure),
+                        _ => Err(TurnFailure::Cancelled),
+                    };
+                }
+            }
+        }
+        Step::Shield(steps) => {
+            let left = Arc::new(std::sync::atomic::AtomicBool::new(false));
+            let work = run_steps_noted(drive.clone(), script.clone(), steps.clone(), left.clone());
+            let keeper = protocore::ports::DriveKeeper::of(drive.clone());
+            match shield(sig, &keeper, work).await {
+                Ok(outcome) => outcome?,
+                Err(Cancelled) => {
+                    left.store(true, std::sync::atomic::Ordering::Release);
+                    return Err(TurnFailure::Cancelled);
+                }
+            }
+        }
+        Step::Detach(steps) => {
+            let left = Arc::new(std::sync::atomic::AtomicBool::new(true));
+            let work = run_steps_noted(drive.clone(), script.clone(), steps.clone(), left);
+            drive.detach(Box::pin(async move {
+                let _ = work.await;
+            }));
+        }
     }
     Ok(None)
 }
 
 async fn run_script(drive: Drive, script: Script) -> DriveResult {
+    let Script {
+        body,
+        finally,
+        shared: script,
+    } = script;
     let mut outcome: DriveResult = Ok(None);
-    for step in &script.body {
+    for step in &body {
         match run_step(&drive, &script, step).await {
             Ok(None) => {}
             Ok(Some(v)) => {
@@ -566,21 +683,23 @@ async fn run_script(drive: Drive, script: Script) -> DriveResult {
             }
         }
     }
-    for step in &script.finally {
+    for step in &finally {
         if let Err(err) = run_step(&drive, &script, step).await {
             outcome = Err(err);
             break;
         }
     }
-    let said = match &outcome {
-        Ok(_) => "ok".to_string(),
-        Err(TurnFailure::Cancelled) => "cancelled".to_string(),
-        Err(TurnFailure::Closed) => "closed".to_string(),
-        Err(TurnFailure::Port(err)) => format!("port:{}", err.raised().class()),
-        Err(TurnFailure::Raise(_)) => "raise".to_string(),
-        Err(TurnFailure::Panic(_)) => "panic".to_string(),
+    let ended = match &outcome {
+        Ok(_) => said(&Ok(())),
+        Err(_) => {
+            let failure = std::mem::replace(&mut outcome, Ok(None));
+            let failure = failure.map(|_| ());
+            let ended = said(&failure);
+            outcome = failure.map(|()| None);
+            ended
+        }
     };
-    script.outcomes.with(|o| o.push(said));
+    script.outcomes.with(|o| o.push(ended));
     outcome
 }
 
@@ -636,7 +755,8 @@ impl TestTurn {
     }
 
     /// How each run of the script ended, in order: `"ok"`, `"cancelled"`,
-    /// `"closed"`, `"raise"`, `"port:<exception class>"`.
+    /// `"closed"`, `"raise"`, `"port:<exception class>"`; and, as
+    /// `"left:<the same>"`, how work a run left running ended.
     #[getter]
     fn outcomes(&self) -> Vec<String> {
         self.outcomes.with(|o| o.clone())
@@ -669,11 +789,13 @@ impl TestTurn {
             .collect();
         let state = self.state.bind(py);
         Ok(Script {
-            outcomes: self.outcomes.clone(),
             body: parse(py, self.steps.bind(py), &hosts)?,
             finally: parse(py, self.finally.bind(py), &hosts)?,
-            state: state.get().cell.clone(),
-            state_obj: Shared(Arc::new(state.clone().into_any().unbind())),
+            shared: ScriptShared {
+                outcomes: self.outcomes.clone(),
+                state: state.get().cell.clone(),
+                state_obj: Shared(Arc::new(state.clone().into_any().unbind())),
+            },
         })
     }
 }

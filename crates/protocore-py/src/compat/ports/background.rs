@@ -211,6 +211,19 @@ impl BackgroundTaskPool for PyWorkPool {
         self.0
             .call_sync(cx, &BP_DRAIN, Args::new().pos(session_id.to_owned()))
     }
+    fn stop_session_if_any<'a>(
+        &'a self,
+        cx: &CallCx,
+        scope: &str,
+        grace_seconds: f64,
+    ) -> PortFuture<'a, bool> {
+        // `await stopper(scope, grace)`: positional, the value unread.
+        self.0.call_async_if_present(
+            cx,
+            &WP_STOP_SESSION,
+            Args::new().pos(scope.to_owned()).pos(grace_seconds),
+        )
+    }
 }
 
 fn waits<T>(what: &str) -> Result<T, PortError> {

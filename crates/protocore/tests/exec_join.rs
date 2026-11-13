@@ -106,6 +106,47 @@ fn the_first_failure_in_time_ends_a_fail_fast_gather_and_the_rest_finish_alone()
 }
 
 #[test]
+fn a_branch_left_running_is_not_cancelled_with_the_drive() {
+    let timer = ManualTimer::new();
+    let sig = std::sync::Arc::new(CancelSignal::new());
+    let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+    let kept = Kept(tx);
+    // Branch 0 stands on a cancellable await of the drive's own signal, as
+    // a tool call of a batch does.
+    let standing = {
+        let sig = sig.clone();
+        let sleeping = sleep(&timer, Duration::from_secs(5));
+        Native::new(Box::pin(async move {
+            match protocore::exec::cancel::cancellable(&sig, sleeping).await {
+                Ok(()) => Ok(1),
+                Err(Cancelled) => Err("cancelled"),
+            }
+        }) as BoxFuture<'static, Result<i32, &'static str>>)
+    };
+    let branches = vec![standing, after(&timer, 1, Err("early"))];
+    let mut waiting = Box::pin(gather_fail_fast(&sig, &kept, branches));
+    assert!(poll_once(&mut waiting).is_pending());
+    timer.advance(Duration::from_secs(1));
+    assert!(matches!(
+        poll_once(&mut waiting),
+        Poll::Ready(Err(GatherError::Failed { index: 1, .. }))
+    ));
+    drop(waiting);
+    let mut left = rx.try_recv().expect("branch 0 detached");
+    assert!(poll_once(&mut left).is_pending());
+    // `Task.cancel()` of the drive's task: not for the task gather left.
+    sig.request();
+    assert!(
+        poll_once(&mut left).is_pending(),
+        "the branch took a cancellation meant for the drive"
+    );
+    assert_eq!(sig.pending(), 1, "the request waits for the drive's await");
+    timer.advance(Duration::from_secs(4));
+    assert!(poll_once(&mut left).is_ready());
+    assert_eq!(sig.pending(), 1);
+}
+
+#[test]
 fn a_fail_fast_gather_without_failures_returns_everything() {
     let timer = ManualTimer::new();
     let sig = CancelSignal::new();

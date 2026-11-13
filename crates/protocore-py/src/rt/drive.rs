@@ -38,6 +38,18 @@
 //! itself, which the adapters of host objects downcast to make their calls
 //! through the trampoline.
 //!
+//! A turn may leave work running: the branches of a fail-fast `gather` once
+//! one of them failed, the task `asyncio.shield` wraps
+//! ([`DriveScope::detach`]). In the reference these are tasks of the loop
+//! that go on beside the turn and after it. Here they are kept with the
+//! turn's future ([`Whole`]) and polled by whoever polls it, never at the
+//! same time as the turn, so what they and the turn change is interleaved
+//! at their awaits only, as tasks of one loop are. Once the turn's end was
+//! handed to the consumer nobody steps the drive any more, and what such
+//! work asks of the host is answered by the loop itself
+//! ([`DriveShared::release`]): each call in a task of the host, for as long
+//! as the loop runs.
+//!
 //! A turn waits for the host with a watchdog: a drive whose loop closed or
 //! went away while a request was pending ends that wait with
 //! [`HostError::LoopClosed`] after at most [`WATCHDOG`], instead of hanging.
@@ -54,8 +66,9 @@ use std::time::Duration;
 
 use super::handoff;
 use crossbeam_queue::SegQueue;
-use futures::FutureExt;
 use futures::future::BoxFuture;
+use futures::stream::FuturesUnordered;
+use futures::{FutureExt, StreamExt};
 use protocore::exec::cancel::CancelSignal;
 use protocore::exec::emitter::Closed;
 use protocore::exec::lock::{Level, LevelLock};
@@ -179,11 +192,14 @@ pub(crate) enum Request {
         event: Box<dyn IntoPy>,
         ack: handoff::Sender<bool>,
     },
-    /// A call the consuming task runs itself.
+    /// A call the consuming task runs itself. `branch`: the branch of a
+    /// gather whose code makes it, which matters once nobody consumes the
+    /// drive ([`DriveShared::release`]).
     Inline {
         make: MakeCall,
         finish: FinishCall,
         ctl: Arc<CallCtl>,
+        branch: Option<u64>,
     },
     /// A separate host task, made by the consuming task (so it copies the
     /// consumer's context, as `ensure_future` does).
@@ -222,7 +238,8 @@ pub(crate) struct LoopSlot {
     /// branch number -> `contextvars.Context`.
     pub(crate) branch_contexts: HashMap<u64, Py<PyAny>>,
     /// A copy of the consumer's context for the sync calls made right on a
-    /// worker (`thread_safe` objects), taken once per drive.
+    /// worker (`thread_safe` objects) and for the calls made once nobody
+    /// consumes the drive, taken once per drive.
     pub(crate) consumer_context: Option<Arc<Py<PyAny>>>,
     /// The callable that wakes the consuming task, for `loop.call_soon`.
     pub(crate) waker_callback: Option<Py<PyAny>>,
@@ -267,6 +284,14 @@ pub(crate) struct DriveShared {
     /// The consumer is in a step: it looks at the requests before it
     /// leaves, so a request needs no wake-up of the loop.
     attending: AtomicBool,
+    /// The turn's end was handed to the consumer: nobody steps the drive
+    /// again, and a request is answered by the loop itself.
+    released: AtomicBool,
+    /// Work handed to [`DriveScope::detach`], not yet taken by the turn's
+    /// future.
+    kept: SegQueue<BoxFuture<'static, ()>>,
+    /// The turn's future takes what is put in `kept`.
+    keeping: AtomicBool,
     /// The turn's future and who polls it, once the turn is launched.
     task: OnceLock<Arc<TurnTask>>,
     /// The body's [`AfterHost`], when it has one.
@@ -301,6 +326,9 @@ pub(crate) fn new_drive(queue: Arc<QueueCore>, events: EventToPy) -> Drive {
         ack_spin: Spinner::new(),
         request_spin: Spinner::new(),
         attending: AtomicBool::new(false),
+        released: AtomicBool::new(false),
+        kept: SegQueue::new(),
+        keeping: AtomicBool::new(false),
         task: OnceLock::new(),
         after_host: OnceLock::new(),
         turn_clock: Clock::new(),
@@ -326,6 +354,21 @@ impl DriveScope for DriveShared {
 
     fn host(&self) -> Option<&(dyn Any + Send + Sync)> {
         Some(self)
+    }
+
+    /// The work joins the turn's future ([`Whole`]): polled by whoever
+    /// polls the turn, to its end, whatever becomes of the turn.
+    fn detach(&self, work: BoxFuture<'static, ()>) {
+        self.kept.push(work);
+        // Pairs with the fence of `Whole`'s end: either the turn's future
+        // is still there and takes the work, or this sees it is not.
+        std::sync::atomic::fence(Ordering::SeqCst);
+        if !self.keeping.load(Ordering::SeqCst) {
+            return self.run_kept_alone();
+        }
+        if let Some(task) = self.task.get() {
+            futures::task::ArcWake::wake_by_ref(task);
+        }
     }
 }
 
@@ -440,19 +483,122 @@ impl DriveShared {
 
     fn push(&self, req: Request) {
         self.turn_clock.lap_work(|| req.label());
+        // The records this thread wrote under a lock since its poll began
+        // go ahead of the request: the consumer runs the loop's jobs before
+        // it takes a request, and the poll may go on (the wait for an
+        // answer spins) long after the consumer took this one.
+        crate::log_bridge::flush_pending();
         self.requests.push(req);
         if self.orphaned.load(Ordering::Acquire) {
             self.drain();
             return;
         }
-        // Pairs with the fence of `leave_step`: either the consumer is
-        // still in its step and finds the request, or this sees it left and
-        // wakes the loop.
+        // Pairs with the fences of `leave_step` and `release`: either the
+        // consumer is still in its step and finds the request, or this sees
+        // it left and wakes the loop - for the consumer, or once the drive
+        // has none, to answer the request itself.
         std::sync::atomic::fence(Ordering::SeqCst);
+        if self.released.load(Ordering::SeqCst) {
+            let me = self.me();
+            self.queue
+                .push(LoopJob::Run(Box::new(move |py| me.serve_released(py))));
+            return;
+        }
         if self.attending.load(Ordering::SeqCst) {
             return;
         }
         self.queue.push(LoopJob::Wake(self.me()));
+    }
+
+    /// The consumer took the turn's end, on the loop's thread: nobody steps
+    /// this drive again. What the turn left running
+    /// ([`DriveScope::detach`]) calls the host through the loop from now
+    /// on, the requests it made behind the turn's end included.
+    pub(crate) fn release(&self, py: Python<'_>) {
+        self.released.store(true, Ordering::SeqCst);
+        std::sync::atomic::fence(Ordering::SeqCst);
+        self.serve_released(py);
+    }
+
+    /// Answer the requests of a drive nobody steps, on the loop's thread:
+    /// a call is made in a copy of the consumer's context, and what it
+    /// returns to be awaited is a task of the host in that copy, as the
+    /// work that asks is a task of its own in the reference; an event has
+    /// nobody to go to.
+    fn serve_released(&self, py: Python<'_>) {
+        while let Some(req) = self.requests.pop() {
+            match req {
+                Request::Event { ack, .. } => {
+                    let _ = ack.send(false);
+                }
+                Request::Inline {
+                    make,
+                    finish,
+                    ctl,
+                    branch,
+                } => self.start_released(py, branch, make, finish, &ctl),
+                Request::Spawn { make, finish, ctl } => {
+                    self.start_released(py, None, make, finish, &ctl);
+                }
+                Request::Done(_) => {}
+            }
+        }
+    }
+
+    /// One call of a drive nobody steps: in the context of the branch that
+    /// makes it, or in a fresh copy of the consumer's.
+    fn start_released(
+        &self,
+        py: Python<'_>,
+        branch: Option<u64>,
+        make: MakeCall,
+        finish: FinishCall,
+        ctl: &Arc<CallCtl>,
+    ) {
+        if ctl.cancel_requested.load(Ordering::Acquire) {
+            return finish(py, Err(new_cancelled(py)));
+        }
+        let task = self.slot.with(|s| s.task.as_ref().map(|t| t.clone_ref(py)));
+        let context = match (branch, task) {
+            (Some(branch), Some(task)) => self.branch_context(py, branch, task.bind(py)),
+            _ => self.context_after_consumer(py),
+        };
+        match context {
+            Ok(context) => self.start_in_context(py, context.bind(py), make, finish, ctl),
+            Err(err) => finish(py, Err(err)),
+        }
+    }
+
+    /// A fresh copy of the consumer's context as the drive last saw it, on
+    /// the loop's thread.
+    fn context_after_consumer(&self, py: Python<'_>) -> PyResult<Py<PyAny>> {
+        let kept = self.slot.with(|s| s.consumer_context.clone());
+        let kept = match kept {
+            Some(kept) => kept,
+            None => {
+                let task = self.slot.with(|s| s.task.as_ref().map(|t| t.clone_ref(py)));
+                let made = match task {
+                    Some(task) => task.bind(py).call_method0("get_context")?,
+                    None => py.import("contextvars")?.call_method0("copy_context")?,
+                };
+                let made = Arc::new(made.call_method0("copy")?.unbind());
+                self.slot
+                    .with(|s| s.consumer_context.get_or_insert(made).clone())
+            }
+        };
+        Ok(kept.bind(py).call_method0("copy")?.unbind())
+    }
+
+    /// Run on the runtime, each as a task of its own, the work no turn's
+    /// future is there to take.
+    fn run_kept_alone(&self) {
+        while let Some(work) = self.kept.pop() {
+            let alone =
+                crate::log_bridge::scoped(self.queue.clone(), CURRENT.scope(self.me(), kept(work)));
+            // No runtime: the work is dropped, as the default keeper drops
+            // it.
+            let _ = runtime::spawn(alone);
+        }
     }
 
     /// The consumer enters a step: the turn is its to poll, and a request
@@ -689,6 +835,7 @@ impl DriveShared {
                     make,
                     finish,
                     ctl: call_ctl,
+                    branch: None,
                 });
                 CallKind::Inline
             }
@@ -803,17 +950,30 @@ impl DriveShared {
             self.push(Request::Spawn { make, finish, ctl });
             return;
         };
+        let context = match self.branch_context(py, branch, task.bind(py)) {
+            Ok(c) => c,
+            Err(err) => return finish(py, Err(err)),
+        };
+        self.start_in_context(py, context.bind(py), make, finish, &ctl);
+    }
+
+    /// Make a call in `context` and, when it returns something to await,
+    /// make that a task of the host in the same context, reported through
+    /// `finish`.
+    fn start_in_context(
+        &self,
+        py: Python<'_>,
+        context: &Bound<'_, PyAny>,
+        make: MakeCall,
+        finish: FinishCall,
+        ctl: &Arc<CallCtl>,
+    ) {
         let Some(event_loop) = upgrade(py, &self.queue.event_loop_ref()) else {
             return finish(
                 py,
                 Err(PyRuntimeError::new_err("the drive's event loop is closed")),
             );
         };
-        let context = match self.branch_context(py, branch, task.bind(py)) {
-            Ok(c) => c,
-            Err(err) => return finish(py, Err(err)),
-        };
-        let context = context.bind(py);
         let made = match run_in_context(py, context, make) {
             Ok(made) => made.into_bound(py),
             Err(err) => return finish(py, Err(err)),
@@ -835,7 +995,7 @@ impl DriveShared {
             Ok(None)
         })();
         match started {
-            Ok(Some(task)) => attach_task(py, &task, finish, &ctl),
+            Ok(Some(task)) => attach_task(py, &task, finish, ctl),
             Ok(None) => finish(py, Ok(made.unbind())),
             Err(err) => finish(py, Err(err)),
         }
@@ -957,6 +1117,7 @@ impl DriveShared {
             make: Box::new(make),
             finish,
             ctl,
+            branch: protocore::exec::join::current_branch(),
         });
         let out = tokio::task::block_in_place(|| {
             loop {
@@ -1122,11 +1283,7 @@ pub(crate) fn launch(py: Python<'_>, body: Box<dyn TurnBody>, drive: Drive) -> P
     let holder = drive.clone();
     let turn = Box::pin(async move {
         drive.turn_clock.restart();
-        let scoped = TurnScope::run(
-            id,
-            CURRENT.scope(current, AssertUnwindSafe(fut).catch_unwind()),
-        );
-        let out = crate::log_bridge::scoped(queue, scoped).await;
+        let out = TurnScope::run(id, AssertUnwindSafe(fut).catch_unwind()).await;
         let result = match out {
             Ok(result) => result,
             Err(payload) => Err(TurnFailure::Panic(panic_message(payload))),
@@ -1134,7 +1291,14 @@ pub(crate) fn launch(py: Python<'_>, body: Box<dyn TurnBody>, drive: Drive) -> P
         TURNS_FINISHED.fetch_add(1, Ordering::Relaxed);
         drive.finish(result);
     });
-    let task = TurnTask::new(turn, runtime, remote_only);
+    holder.keeping.store(true, Ordering::SeqCst);
+    let whole = Whole {
+        drive: holder.clone(),
+        turn: Some(turn),
+        kept: None,
+    };
+    let whole = crate::log_bridge::scoped(queue, CURRENT.scope(current, whole));
+    let task = TurnTask::new(Box::pin(whole), runtime, remote_only);
     if holder.task.set(task.clone()).is_err() {
         return Err(PyRuntimeError::new_err("the drive already runs a turn"));
     }
@@ -1142,6 +1306,86 @@ pub(crate) fn launch(py: Python<'_>, body: Box<dyn TurnBody>, drive: Drive) -> P
     // unless the turn is the runtime's alone.
     task.start();
     Ok(())
+}
+
+/// Work a turn left running, as the turn's future or the runtime keeps it:
+/// a panic in it ends that work alone.
+fn kept(work: BoxFuture<'static, ()>) -> BoxFuture<'static, ()> {
+    // A task of its own: what it awaits of the host is a task of the host,
+    // never a step of the consumer's.
+    let work = protocore::exec::join::Branch::task(work);
+    Box::pin(AssertUnwindSafe(work).catch_unwind().map(|out| {
+        if let Err(payload) = out {
+            tracing::error!(
+                target: "protocore.native",
+                "work a turn left running panicked: {}",
+                panic_message(payload)
+            );
+        }
+    }))
+}
+
+/// A turn and the work it left running ([`DriveScope::detach`]), as the one
+/// future somebody polls: the turn first, then what was woken of the work.
+/// It ends when both have. The work is code of the drive (its log records
+/// and its calls into the host go where the turn's go) and not code of the
+/// turn ([`TurnScope`]), as a task `asyncio.gather` left behind is not the
+/// task of the drive.
+struct Whole {
+    drive: Drive,
+    turn: Option<BoxFuture<'static, ()>>,
+    kept: Option<FuturesUnordered<BoxFuture<'static, ()>>>,
+}
+
+impl Whole {
+    /// Take what was handed over since the last look; `true` when there
+    /// was something.
+    fn adopt(&mut self) -> bool {
+        let mut any = false;
+        while let Some(work) = self.drive.kept.pop() {
+            self.kept
+                .get_or_insert_with(FuturesUnordered::new)
+                .push(kept(work));
+            any = true;
+        }
+        any
+    }
+}
+
+impl Future for Whole {
+    type Output = ();
+
+    fn poll(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<()> {
+        let this = &mut *self;
+        if let Some(turn) = this.turn.as_mut()
+            && turn.as_mut().poll(cx).is_ready()
+        {
+            this.turn = None;
+        }
+        // What this poll handed over is polled in it, once, as a task made
+        // in a step of the loop starts in the loop's next round; what that
+        // hands over in turn, the same.
+        let mut first = true;
+        while this.adopt() || first {
+            first = false;
+            let Some(work) = this.kept.as_mut() else {
+                break;
+            };
+            while let Poll::Ready(Some(())) = work.poll_next_unpin(cx) {}
+            if work.is_empty() {
+                this.kept = None;
+            }
+        }
+        if this.turn.is_some() || this.kept.is_some() {
+            return Poll::Pending;
+        }
+        // Pairs with the fence of `detach`: work handed over from now on,
+        // or missed by the look above, runs on the runtime alone.
+        this.drive.keeping.store(false, Ordering::SeqCst);
+        std::sync::atomic::fence(Ordering::SeqCst);
+        this.drive.run_kept_alone();
+        Poll::Ready(())
+    }
 }
 
 /// The turn's wait for the consumer's answer to an event. Polled on a
