@@ -136,3 +136,22 @@ def test_proactive_memory_reads_off_the_engine() -> None:
     engine._idle_compaction_probe = None
     with pytest.raises(UnbuiltError):
         engine._idle_compaction_probe = ((True, None, True), None, ())
+
+
+def test_a_read_is_the_same_object_across_a_rearm() -> None:
+    from protocore.runtime.compact_checkpoint import CompactCheckpoint
+
+    engine = _engine()
+    state = engine.compaction_state
+    assert engine.compaction_state is state
+    mine = CompactionState(retry_count=1)
+    engine.compaction_state = mine
+    assert engine.compaction_state is mine
+    checkpoint = CompactCheckpoint(entry_id="c", summary="s", retained_from_index=1)
+    engine.compact_checkpoint = checkpoint
+    assert engine.compact_checkpoint is checkpoint
+    engine.transition_to(LoopState.RUNNING)
+    engine.transition_to(LoopState.COMPLETED)
+    engine.rearm()
+    assert engine.compaction_state is mine
+    assert engine.compact_checkpoint is checkpoint

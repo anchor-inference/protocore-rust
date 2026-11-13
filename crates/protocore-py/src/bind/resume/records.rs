@@ -331,6 +331,17 @@ class _EngineRecords(_abc.MutableSequence):
 _views = _weakref.WeakKeyDictionary()
 
 
+_memos = _weakref.WeakKeyDictionary()
+
+
+def memo_get(engine, name):
+    return _memos.get(engine, {}).get(name)
+
+
+def memo_put(engine, name, value):
+    _memos.setdefault(engine, {})[name] = value
+
+
 def view(engine, field):
     held = _views.setdefault(engine, {})
     found = held.get(field)
@@ -351,6 +362,37 @@ fn views(py: Python<'_>) -> PyResult<&Bound<'_, PyModule>> {
         Ok(module.unbind())
     })?;
     Ok(module.bind(py))
+}
+
+/// The object `engine.<name>` last answered for the engine, kept so a read
+/// returns the same object while the engine's value is the one it stands
+/// for (`engine.compaction_state is engine.compaction_state`, across a
+/// re-arm too). `None` without a Python engine object.
+pub(crate) fn memo_get<'py>(
+    py: Python<'py>,
+    engine: &QueryEngine,
+    name: &str,
+) -> PyResult<Option<Bound<'py, PyAny>>> {
+    let Some(object) = crate::engine::host::python_engine(py, engine)? else {
+        return Ok(None);
+    };
+    let held = views(py)?.getattr("memo_get")?.call1((object, name))?;
+    Ok((!held.is_none()).then_some(held))
+}
+
+/// Keep `value` as what `engine.<name>` answers (see [`memo_get`]).
+pub(crate) fn memo_put(
+    py: Python<'_>,
+    engine: &QueryEngine,
+    name: &str,
+    value: &Bound<'_, PyAny>,
+) -> PyResult<()> {
+    if let Some(object) = crate::engine::host::python_engine(py, engine)? {
+        views(py)?
+            .getattr("memo_put")?
+            .call1((object, name, value))?;
+    }
+    Ok(())
 }
 
 fn native_of(engine: &Bound<'_, PyAny>) -> PyResult<QueryEngine> {

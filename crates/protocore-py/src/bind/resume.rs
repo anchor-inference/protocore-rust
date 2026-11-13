@@ -35,7 +35,7 @@ mod entry;
 mod history_marker;
 mod interrupts;
 mod live_control;
-mod records;
+pub(crate) mod records;
 mod round;
 mod rules_activation;
 mod skill_index;
