@@ -179,7 +179,7 @@ pub struct CountAnchor {
 #[derive(Debug, Default)]
 pub struct ExactTokenCountCache {
     entries: indexmap::IndexMap<String, i64>,
-    pub anchor: Option<CountAnchor>,
+    pub anchor: Option<Arc<CountAnchor>>,
     /// Before this instant counting is not attempted again.
     pub backoff_until: Option<Instant>,
 }
@@ -374,7 +374,7 @@ pub async fn count_request_tokens_exactly(
     request: &LLMRequest,
     counter: Option<CountCall<'_>>,
     rc: &LoopConstants,
-    mut cache: Option<&mut ExactTokenCountCache>,
+    cache: Option<&LevelLock<ExactTokenCountCache>>,
     estimate: Option<i64>,
     digests: Option<&RequestDigests>,
 ) -> Result<Option<i64>, PortError> {
@@ -384,10 +384,8 @@ pub async fn count_request_tokens_exactly(
     let Some(counter) = counter else {
         return Ok(None);
     };
-    if let Some(cache) = cache.as_deref()
-        && cache
-            .backoff_until
-            .is_some_and(|until| Instant::now() < until)
+    if let Some(cache) = cache
+        && cache.with(|c| c.backoff_until.is_some_and(|until| Instant::now() < until))
     {
         return Ok(None);
     }
@@ -395,8 +393,8 @@ pub async fn count_request_tokens_exactly(
         Some(d) => d.key(),
         None => request_digests(request).key(),
     };
-    if let Some(cache) = cache.as_deref_mut()
-        && let Some(cached) = cache.get(&key)
+    if let Some(cache) = cache
+        && let Some(cached) = cache.with(|c| c.get(&key))
     {
         return Ok(Some(cached));
     }
@@ -404,13 +402,12 @@ pub async fn count_request_tokens_exactly(
         Ok(measured) => measured,
         Err(CountFailure::Raised(error)) => return Err(error),
         Err(CountFailure::Failed(error)) => {
-            if let Some(cache) = cache.as_deref_mut() {
-                cache.backoff_until = Some(
-                    Instant::now()
-                        + Duration::from_secs_f64(
-                            rc.exact_token_count_failure_backoff_seconds.max(0.0),
-                        ),
-                );
+            if let Some(cache) = cache {
+                let until = Instant::now()
+                    + Duration::from_secs_f64(
+                        rc.exact_token_count_failure_backoff_seconds.max(0.0),
+                    );
+                cache.with(|c| c.backoff_until = Some(until));
             }
             tracing::warn!(
                 "exact request token count failed for model={}; using the estimate, and not \
@@ -433,7 +430,7 @@ pub async fn count_request_tokens_exactly(
     }
     if let Some(cache) = cache {
         let max = usize::try_from(rc.exact_token_count_cache_max_entries).unwrap_or(0);
-        cache.put(&key, measured, max);
+        cache.with(|c| c.put(&key, measured, max));
     }
     if let Some(estimate) = estimate {
         tracing::warn!(
@@ -490,9 +487,9 @@ fn count_warranted(
     digests: &RequestDigests,
     limit: i64,
     rc: &LoopConstants,
-    cache: Option<&ExactTokenCountCache>,
+    anchor: Option<&CountAnchor>,
 ) -> bool {
-    let Some(anchor) = cache.and_then(|c| c.anchor.as_ref()) else {
+    let Some(anchor) = anchor else {
         return true;
     };
     if anchor.model != request.model {
@@ -520,7 +517,7 @@ pub async fn fit_request_to_context_measured(
     request: LLMRequest,
     rc: &LoopConstants,
     counter: Option<CountCall<'_>>,
-    cache: Option<&mut ExactTokenCountCache>,
+    cache: Option<&LevelLock<ExactTokenCountCache>>,
     on_measured: Option<&mut (dyn FnMut(i64) + Send)>,
 ) -> Result<FittedRequest, BudgetError> {
     let estimate = estimate_request_prompt_tokens(&request, rc);
@@ -535,7 +532,7 @@ pub async fn fit_request_to_context_measured_from(
     rc: &LoopConstants,
     estimate: i64,
     counter: Option<CountCall<'_>>,
-    mut cache: Option<&mut ExactTokenCountCache>,
+    cache: Option<&LevelLock<ExactTokenCountCache>>,
     on_measured: Option<&mut (dyn FnMut(i64) + Send)>,
 ) -> Result<FittedRequest, BudgetError> {
     let raw = py_round(estimate as f64 / rc.token_estimate_calibration);
@@ -544,23 +541,27 @@ pub async fn fit_request_to_context_measured_from(
         rc.model_context_window - rc.request_context_safety_tokens - request.max_tokens;
     if near_limit(estimate, clip_limit, rc) {
         let digests = request_digests(&request);
-        if count_warranted(&request, &digests, clip_limit, rc, cache.as_deref()) {
+        // The anchor is read out of the cache and the cache let go: what the
+        // count awaits next is the host's, and the host may look at the cache.
+        let anchor = cache.and_then(|c| c.with(|c| c.anchor.clone()));
+        if count_warranted(&request, &digests, clip_limit, rc, anchor.as_deref()) {
             measured = count_request_tokens_exactly(
                 &request,
                 counter,
                 rc,
-                cache.as_deref_mut(),
+                cache,
                 Some(estimate),
                 Some(&digests),
             )
             .await?;
-            if let (Some(count), Some(cache)) = (measured, cache.as_mut()) {
-                cache.anchor = Some(CountAnchor {
+            if let (Some(count), Some(cache)) = (measured, cache) {
+                let anchor = CountAnchor {
                     model: request.model.clone(),
                     measured: count,
                     message_digests: digests.messages.iter().cloned().collect(),
                     frame_digest: digests.frame.clone(),
-                });
+                };
+                cache.with(|c| c.anchor = Some(Arc::new(anchor)));
             }
         }
     }
