@@ -34,6 +34,12 @@ macro_rules! mutable_dataclass {
                 }
             }
 
+            /// Bring into the fields what only the native handle holds, as the
+            /// fields' getters read it, before the fields are read by value.
+            fn refresh_fields(slf: &pyo3::Bound<'_, Self>) -> pyo3::PyResult<()> {
+                <Self as $crate::bind::contracts_core::dataclass::HeldFields>::refresh(slf)
+            }
+
             /// The native handle the class keeps beside its fields.
             pub(crate) fn native<T: std::any::Any + Send + Sync>(
                 &self,
@@ -57,6 +63,10 @@ macro_rules! mutable_dataclass {
             fn with_values(values: Vec<pyo3::Py<pyo3::PyAny>>) -> Self {
                 Self { values }
             }
+
+            fn refresh_fields(_: &pyo3::Bound<'_, Self>) -> pyo3::PyResult<()> {
+                Ok(())
+            }
         }
     };
     (@class $pystruct:ident, $pyname:literal, $module:literal, (slots)) => {
@@ -68,6 +78,10 @@ macro_rules! mutable_dataclass {
         impl $pystruct {
             fn with_values(values: Vec<pyo3::Py<pyo3::PyAny>>) -> Self {
                 Self { values }
+            }
+
+            fn refresh_fields(_: &pyo3::Bound<'_, Self>) -> pyo3::PyResult<()> {
+                Ok(())
             }
         }
     };
@@ -114,8 +128,9 @@ macro_rules! mutable_dataclass {
                 Ok(pyo3::types::PyTuple::new(py, names)?.unbind())
             }
 
-            fn __repr__(&self, py: pyo3::Python<'_>) -> pyo3::PyResult<String> {
-                $crate::types::dataclass::repr_of(py, Self::spec(), &self.values)
+            fn __repr__(slf: &pyo3::Bound<'_, Self>) -> pyo3::PyResult<String> {
+                Self::refresh_fields(slf)?;
+                $crate::types::dataclass::repr_of(slf.py(), Self::spec(), &slf.borrow().values)
             }
 
             fn __richcmp__(
@@ -132,6 +147,8 @@ macro_rules! mutable_dataclass {
                 let Ok(other) = other.cast::<Self>() else {
                     return Ok(py.NotImplemented());
                 };
+                Self::refresh_fields(slf)?;
+                Self::refresh_fields(other)?;
                 let mine = $crate::types::dataclass::compared(py, Self::spec(), &slf.borrow().values)?;
                 let theirs = $crate::types::dataclass::compared(py, Self::spec(), &other.borrow().values)?;
                 let equal = mine.eq(theirs)?;
@@ -149,6 +166,7 @@ macro_rules! mutable_dataclass {
                 slf: &pyo3::Bound<'py, Self>,
             ) -> pyo3::PyResult<(pyo3::Bound<'py, pyo3::PyAny>, pyo3::Bound<'py, pyo3::types::PyTuple>)> {
                 let py = slf.py();
+                Self::refresh_fields(slf)?;
                 let args = pyo3::types::PyTuple::new(
                     py,
                     slf.borrow().values.iter().map(|v| v.bind(py)).collect::<Vec<_>>(),
@@ -173,6 +191,14 @@ macro_rules! mutable_dataclass {
 }
 
 pub(crate) use mutable_dataclass;
+
+/// What a class with a native handle (`(dict, native)`) holds beside its
+/// fields: `refresh` writes it into the fields the way the fields' own
+/// getters do, so `repr`, `==`, pickling and copying read what a getter
+/// reads.
+pub(crate) trait HeldFields: pyo3::PyClass {
+    fn refresh(slf: &pyo3::Bound<'_, Self>) -> pyo3::PyResult<()>;
+}
 
 /// The field at `index` of a mutable dataclass's `values`.
 pub(crate) fn field<'py>(

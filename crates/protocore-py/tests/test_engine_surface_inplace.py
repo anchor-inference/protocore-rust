@@ -285,3 +285,19 @@ def test_only_a_message_that_handed_out_what_can_change_is_watched() -> None:
     _touch(engine)
     assert _watched(engine) == 1
     assert _dumped(engine)[0]["metadata"] == {"k": 0, "late": 1}
+
+
+def test_live_controls_read_the_mode_and_the_thinking_off_the_same_config() -> None:
+    # A host that switches its config in place to a thinking deep run: the
+    # check reads both fields where the host put them, as the reference reads
+    # self.config, and the run mode alone does not refuse.
+    engine = _engine()
+    assert engine.config.thinking_enabled is False
+    object.__setattr__(engine.config, "thinking_enabled", True)
+    object.__setattr__(engine.config, "run_mode", "deep")
+    engine.apply_live_controls(model_name="other")
+    assert engine._live_thinking_enabled is None
+    # Thinking switched back off in place: the deep run refuses again.
+    object.__setattr__(engine.config, "thinking_enabled", False)
+    with pytest.raises(ValueError, match="deep_requires_thinking"):
+        engine.apply_live_controls(model_name="another")

@@ -179,13 +179,13 @@ pub fn advance_provider_chain(engine: &QueryEngine) -> ChainAdvance {
                 return Ok(String::new());
             }
             // Checked before the step and drawn after it.
-            if !engine.recovery_budget_permits(Some(cx)) {
+            if !engine.recovery_budget_permits(Some(cx))? {
                 return Ok(String::new());
             }
             if !chain.advance(cx, &kind).await? {
                 return Ok(String::new());
             }
-            draw(&engine, Some(cx), RecoveryKind::ChainAdvance);
+            draw(&engine, Some(cx), RecoveryKind::ChainAdvance)?;
             engine.with_state_host(|s| s.provider_chain_advances += 1);
             let llm = chain.current(cx)?;
             let name = chain.current_model_name(cx)?;
@@ -413,16 +413,23 @@ pub fn transient_retry_backoff_seconds(
 /// drawn from the run's recovery budget.
 pub fn draw_transient_retry(engine: &QueryEngine) -> RunPredicate {
     let engine = engine.clone();
-    Arc::new(move |cx, _| Ok(draw(&engine, Some(cx), RecoveryKind::TransientRetry)))
+    Arc::new(move |cx, _| draw(&engine, Some(cx), RecoveryKind::TransientRetry))
 }
 
 /// `engine.recovery_budget.draw(kind)`, for the turn's other recoveries.
-pub(super) fn draw_recovery(engine: &QueryEngine, kind: RecoveryKind) -> bool {
-    draw(engine, None, kind)
+/// A budget the host holds is reached through `cx`, on the loop's thread.
+/// What the host's budget raises leaves the turn, as the method's exception
+/// does in the reference.
+pub(super) fn draw_recovery(
+    engine: &QueryEngine,
+    cx: &CallCx,
+    kind: RecoveryKind,
+) -> Result<bool, PortError> {
+    draw(engine, Some(cx), kind)
 }
 
 /// `engine.recovery_budget.draw(kind)`.
-fn draw(engine: &QueryEngine, cx: Option<&CallCx>, kind: RecoveryKind) -> bool {
+fn draw(engine: &QueryEngine, cx: Option<&CallCx>, kind: RecoveryKind) -> Result<bool, PortError> {
     engine.draw_recovery_budget(cx, kind)
 }
 
@@ -435,7 +442,7 @@ pub fn charge_empty_round(engine: &QueryEngine) -> crate::runtime::turn_policies
             s.consecutive_empty_responses += 1;
             s.consecutive_empty_responses
         });
-        if !draw(&engine, Some(cx), RecoveryKind::EmptyResponse) {
+        if !draw(&engine, Some(cx), RecoveryKind::EmptyResponse)? {
             return Ok(spent.max(engine.rc().max_consecutive_empty_responses + 1));
         }
         Ok(spent)

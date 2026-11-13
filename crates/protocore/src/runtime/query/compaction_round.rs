@@ -604,7 +604,8 @@ pub async fn handle_context_window_exceeded(
     };
 
     if (reactive_attempted && (attempts_exhausted || !retry_strictly_shrinks))
-        || !super::recovery::draw_recovery(engine, RecoveryKind::ContextOverflow)
+        || !super::recovery::draw_recovery(engine, cx, RecoveryKind::ContextOverflow)
+            .map_err(PolicyStop::Port)?
     {
         return super::emit_llm_terminal(engine, raised, "llm_context_window_exceeded", out).await;
     }

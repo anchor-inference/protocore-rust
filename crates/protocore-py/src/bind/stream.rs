@@ -17,6 +17,7 @@ mod reasoning;
 mod request_budget;
 mod request_names;
 mod resilience;
+mod safety_band;
 mod watchdog;
 
 use pyo3::prelude::*;
@@ -32,5 +33,6 @@ pub(crate) fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
     watchdog::register(m)?;
     calibration::register(m)?;
     request_names::register(m)?;
+    safety_band::register(m)?;
     Ok(())
 }

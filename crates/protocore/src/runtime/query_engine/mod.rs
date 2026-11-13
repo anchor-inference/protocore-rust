@@ -870,7 +870,7 @@ impl QueryEngine {
             data.recovery_budget.clone()
         });
         if let Some(budget) = budget {
-            budget.clear(None);
+            budget.clear(None)?;
         }
         // Loaded tools over the cap are unloaded at a turn boundary
         // (`:2684`).
@@ -1093,15 +1093,17 @@ impl QueryEngine {
     /// The values are read off where the budget lives
     /// ([`RunScopedData::recovery_budget_slot`]), after the run state's lock
     /// is let go.
+    /// What the host's budget raises is the error.
     pub fn ensure_recovery_budget(
         &self,
         cx: Option<&CallCx>,
-    ) -> crate::contracts::recovery::RecoveryBudget {
+    ) -> Result<crate::contracts::recovery::RecoveryBudget, PortError> {
         let bounds = self.recovery_bounds();
         let slot = self.recovery_budget_slot();
-        slot.ensure(cx, &bounds);
-        slot.values(cx)
-            .unwrap_or_else(|| crate::contracts::recovery::mint_recovery_budget(&bounds))
+        slot.ensure(cx, &bounds)?;
+        Ok(slot
+            .values(cx)?
+            .unwrap_or_else(|| crate::contracts::recovery::mint_recovery_budget(&bounds)))
     }
 
     /// Where the run's recovery budget lives.
@@ -1112,7 +1114,7 @@ impl QueryEngine {
     }
 
     /// `engine.recovery_budget.permits()`.
-    pub fn recovery_budget_permits(&self, cx: Option<&CallCx>) -> bool {
+    pub fn recovery_budget_permits(&self, cx: Option<&CallCx>) -> Result<bool, PortError> {
         let bounds = self.recovery_bounds();
         self.recovery_budget_slot()
             .permits(cx, &bounds, Some(self.clock().time()))
@@ -1123,7 +1125,7 @@ impl QueryEngine {
         &self,
         cx: Option<&CallCx>,
         kind: crate::contracts::recovery::RecoveryKind,
-    ) -> bool {
+    ) -> Result<bool, PortError> {
         let bounds = self.recovery_bounds();
         self.recovery_budget_slot()
             .draw(cx, &bounds, kind.as_str(), Some(self.clock().time()))
@@ -1142,9 +1144,9 @@ impl QueryEngine {
     }
 
     /// `engine.recovery_budget.settle()`.
-    pub fn settle_recovery_budget(&self, cx: Option<&CallCx>) {
+    pub fn settle_recovery_budget(&self, cx: Option<&CallCx>) -> Result<(), PortError> {
         let bounds = self.recovery_bounds();
-        self.recovery_budget_slot().settle(cx, &bounds);
+        self.recovery_budget_slot().settle(cx, &bounds)
     }
 
     /// `set_token_estimate_calibration(factor, *, model_name)` (`:4451`):

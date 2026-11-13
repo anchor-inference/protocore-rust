@@ -181,20 +181,13 @@ async fn run(
 
 #[tokio::test]
 async fn without_a_stop_the_cut_write_is_salvaged() {
-    let (_engine, first, write, _calls, ended) = run(false).await;
+    let (engine, first, write, _calls, ended) = run(false).await;
+    ended.unwrap();
     assert_eq!(first.calls.load(Ordering::SeqCst), 1);
-    // The synthetic write lands the partial body; while its dispatch is not
-    // built the turn says so, naming the salvage - either way the run
-    // reached the salvage write the stop below must keep it from.
-    match ended {
-        Ok(()) => assert_eq!(write.calls.load(Ordering::SeqCst), 1),
-        Err(error) => assert!(
-            error
-                .to_string()
-                .contains("_salvage_truncated_write_to_disk"),
-            "{error}"
-        ),
-    }
+    // The synthetic write lands the partial body, once, and the turn goes
+    // on: the stop below is what must keep this write from happening.
+    assert_eq!(write.calls.load(Ordering::SeqCst), 1);
+    assert_eq!(engine.state(), LoopState::Completed);
 }
 
 #[tokio::test]

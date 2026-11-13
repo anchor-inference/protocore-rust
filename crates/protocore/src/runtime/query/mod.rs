@@ -114,7 +114,7 @@ pub fn project_public_turn_event(
         ));
     }
     let event = if event.kind == EventType::MessageStop {
-        stamp_run_outcome(engine, cx, event)
+        stamp_run_outcome(engine, cx, event)?
     } else {
         event
     };
@@ -129,11 +129,11 @@ pub fn stamp_run_outcome(
     engine: &QueryEngine,
     cx: Option<&CallCx>,
     mut event: TurnEvent,
-) -> TurnEvent {
+) -> Result<TurnEvent, crate::ports::PortError> {
     use crate::contracts::outcome::{RunCause, RunOutcome};
     let stop_reason = event.payload.get("stop_reason").cloned();
     if stop_reason.as_ref().and_then(Value::as_str) == Some(StopReason::ToolUse.as_str()) {
-        return event;
+        return Ok(event);
     }
     let state = engine.state();
     let reason = stop_reason.as_ref().and_then(Value::as_str);
@@ -165,7 +165,7 @@ pub fn stamp_run_outcome(
         };
     // `recoverable_after(outcome, cause, self.recovery_budget, rc)`: the
     // budget is minted here if nothing minted it yet.
-    let budget = engine.ensure_recovery_budget(cx);
+    let budget = engine.ensure_recovery_budget(cx)?;
     let recoverable = crate::contracts::recovery::recoverable_after(
         outcome,
         cause.as_ref(),
@@ -198,7 +198,7 @@ pub fn stamp_run_outcome(
         "recoverable_after".into(),
         recoverable.map_or(Value::Null, Value::from),
     );
-    event
+    Ok(event)
 }
 
 /// The native `_persist_snapshot` (`query_engine.py:4274-4318`), or the
@@ -1283,7 +1283,7 @@ pub async fn stream_one_assistant_message(
                 || !pending_tool_calls.is_empty()
             {
                 // Something to act on ends the recovery stretch.
-                engine.settle_recovery_budget(Some(cx));
+                engine.settle_recovery_budget(Some(cx))?;
             }
             break result;
         };
@@ -2045,7 +2045,7 @@ pub mod policies {
             // `_empty_completion_redrives_spent` (`query.py:835`).
             redrives_spent: Arc::new(move |cx, _| {
                 let spent = e3.with_state_host(|s| s.per_turn.empty_completion_redrive_count);
-                if !e3.recovery_budget_permits(Some(cx)) {
+                if !e3.recovery_budget_permits(Some(cx))? {
                     return Ok(spent.max(e3.rc().empty_completion_guard_max_redrives));
                 }
                 Ok(spent)
@@ -2056,7 +2056,7 @@ pub mod policies {
                 e4.draw_recovery_budget(
                     Some(cx),
                     crate::contracts::recovery::RecoveryKind::EmptyResponse,
-                );
+                )?;
                 Ok(())
             }),
             append_redrive_nudge: {
@@ -2150,27 +2150,90 @@ pub mod policies {
                         })
                     })
                 },
-                long_file_drive(move |_, _, _| {
+                // `_maybe_drive_longfile_convergence` (`query.py:10310-10395`).
+                long_file_drive(move |cx, _, out| {
                     let engine = engine.clone();
                     Box::pin(async move {
-                        register_completed_turn(&engine);
-                        // `decide_next_forced_tool`: a forced tool of the
-                        // driver is not built natively, so one decided is
-                        // refused loudly.
-                        let forced = crate::runtime::longfile_convergence::with_state(
-                            &engine,
-                            |state, clock, lcx| state.decide_next_forced_tool(lcx.rc, clock),
-                        );
-                        if forced.is_some() {
-                            return Err(PolicyStop::Port(
-                                crate::runtime::query_engine::unbuilt_port_error(
-                                    "stream",
-                                    "the forced-tool slot of a request with tools, claimed by \
-                                     the convergence driver's forced tool",
-                                ),
-                            ));
+                        use crate::contracts::types::{
+                            ContentBlock, Message, MessageRole,
+                            SYNTHETIC_RECOVERY_LONGFILE_CONTINUE, SYNTHETIC_RECOVERY_METADATA_KEY,
+                            TextBlock,
+                        };
+                        use crate::runtime::longfile_convergence::{self as longfile, ForcedRole};
+                        // A forced append or finalize is not the terminal
+                        // tool, so under the terminal-only latch or an armed
+                        // forced terminal call it is not issued: the stall
+                        // clock still advances, nothing is charged.
+                        if super::terminal::terminal_only_enforced(&engine)
+                            || crate::runtime::forced_terminal::is_armed(&engine)
+                        {
+                            register_completed_turn(&engine);
+                            let config = engine.config();
+                            tracing::warn!(
+                                target: "protocore.runtime.query",
+                                "DIAG query.longfile_convergence.skipped_terminal_only run={} tenant={}",
+                                config.run_id,
+                                config.tenant_id
+                            );
+                            return Ok(false);
                         }
-                        Ok(false)
+                        register_completed_turn(&engine);
+                        let Some(forced) = longfile::with_state(&engine, |state, clock, lcx| {
+                            state.decide_next_forced_tool(lcx.rc, clock)
+                        }) else {
+                            return Ok(false);
+                        };
+                        // The decision stands but no single tool carries it
+                        // (the host named none for the role, or two):
+                        // nothing is charged and nothing injected.
+                        let Some(forced_name) = longfile::with_state(&engine, |_, _, lcx| {
+                            longfile::forced_tool_name(lcx, forced)
+                        }) else {
+                            return Ok(false);
+                        };
+                        // The INCOMPLETE continue message; the forcing rides
+                        // on the next request's tool choice (the forced-tool
+                        // slot takes the hint set here).
+                        let history = engine.history();
+                        let text = longfile::with_state(&engine, |state, _, lcx| {
+                            state.build_continue_message(lcx, &history)
+                        })
+                        .map_err(|error| {
+                            PortError::exception(
+                                [
+                                    "builtins.ValueError",
+                                    "builtins.Exception",
+                                    "builtins.BaseException",
+                                ],
+                                error.to_string(),
+                            )
+                        })?;
+                        let mut message = Message::new(
+                            MessageRole::User,
+                            vec![ContentBlock::Text(TextBlock::new(text))],
+                        );
+                        message.metadata.insert(
+                            SYNTHETIC_RECOVERY_METADATA_KEY.into(),
+                            serde_json::Value::from(SYNTHETIC_RECOVERY_LONGFILE_CONTINUE),
+                        );
+                        engine.with_state_host(|s| s.history.push(message));
+                        longfile::with_state(&engine, |state, clock, _| {
+                            state.set_force_next_tool(&forced_name);
+                            match forced {
+                                ForcedRole::AppendsPath => state.commit_forced_append(clock),
+                                ForcedRole::FinalizesPath => state.commit_forced_finalize(),
+                            }
+                        });
+                        super::persist_snapshot(&engine, cx).await?;
+                        out.emit(policy_state_change(
+                            &engine,
+                            match forced {
+                                ForcedRole::AppendsPath => "longfile_forced_append",
+                                ForcedRole::FinalizesPath => "longfile_forced_finalize",
+                            },
+                        ))
+                        .await?;
+                        Ok(true)
                     })
                 }),
             )

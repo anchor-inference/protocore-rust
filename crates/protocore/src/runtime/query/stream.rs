@@ -51,6 +51,27 @@ pub struct StreamAttemptResult {
     pub narration_prefix_chars: usize,
 }
 
+/// Where one attempt's result is gathered as the deltas arrive: the turn's
+/// own value, or one the host holds and reads between the attempt's events
+/// (`_drive_one_stream` mutates its `result` in place on every delta, so
+/// whoever iterates it sees the result so far). One object either way; the
+/// shared one is locked for each change only, never across an await.
+pub trait AttemptAccumulator: Send {
+    fn with<R>(&mut self, f: impl FnOnce(&mut StreamAttemptResult) -> R) -> R;
+}
+
+impl AttemptAccumulator for StreamAttemptResult {
+    fn with<R>(&mut self, f: impl FnOnce(&mut StreamAttemptResult) -> R) -> R {
+        f(self)
+    }
+}
+
+impl AttemptAccumulator for Arc<crate::exec::lock::LevelLock<StreamAttemptResult>> {
+    fn with<R>(&mut self, f: impl FnOnce(&mut StreamAttemptResult) -> R) -> R {
+        crate::exec::lock::LevelLock::with(self, f)
+    }
+}
+
 /// How an attempt ended.
 #[derive(Debug)]
 pub enum AttemptEnd {
@@ -104,18 +125,68 @@ pub fn strip_stream_repeat(
     Ok(Some((hit.kind.as_str().to_owned(), hit.stripped_chars)))
 }
 
-/// `_drive_one_stream` (`query.py:4952-5770`) for a provider stream of text
-/// blocks ending in `end_turn`, without tools.
+/// `_resolve_safety_band_value(engine)` (`query.py:13680`): the run's band
+/// now, 0 with the kill-switch off, without a band, or when the band raises
+/// (logged; the telemetry plane never blocks the call). A cancellation and
+/// the other `BaseException`s pass, as they pass `except Exception`.
+pub fn resolve_safety_band_value(
+    engine: &QueryEngine,
+    cx: &CallCx,
+) -> Result<i64, crate::ports::PortError> {
+    if !engine.rc().adaptive_safety_band_enabled {
+        return Ok(0);
+    }
+    let Some(band) = engine
+        .run_state()
+        .with(|data| data.adaptive_safety_band.clone())
+    else {
+        return Ok(0);
+    };
+    match band.current(cx) {
+        Ok(current) => Ok(current.max(0)),
+        Err(error) => {
+            let error = error.swallow_unless_unbuilt()?;
+            tracing::warn!(
+                target: "protocore.runtime.query",
+                "adaptive_safety_band.current() raised — assuming band=0: {error}"
+            );
+            Ok(0)
+        }
+    }
+}
+
+/// Whether `fit_request_to_context_measured` would ask the provider for an
+/// exact count of `request` (`request_budget.py:416-427`): counting is on,
+/// the provider counts requests, and the calibrated estimate is within the
+/// margin of the prompt size at which the output cap starts being clipped.
+fn exact_count_would_be_asked(
+    rc: &crate::contracts::runtime_constants::LoopConstants,
+    request: &LLMRequest,
+    estimate: i64,
+    cx: &CallCx,
+) -> bool {
+    if !rc.exact_token_count_enabled {
+        return false;
+    }
+    let clip_limit =
+        rc.model_context_window - rc.request_context_safety_tokens - request.max_tokens;
+    crate::runtime::request_budget::near_limit(estimate, clip_limit, rc)
+        && cx.ports().llm.request_token_counter().is_some()
+}
+
+/// `_drive_one_stream` (`query.py:4952-5770`): one provider stream, its
+/// deltas turned into the turn's events and gathered into `result`.
 ///
-/// It advertises the (empty) tool surface, places the cache breakpoints,
-/// carries the observability context and reads the stream under the idle
-/// watchdog. A thinking block, a tool call, a finish other than `stop` and
-/// the loop guard are refused as not built.
+/// The output budget is sized as the reference sizes it (the global cap,
+/// the adaptive safety band, the final-turn reserve, the overflow retry's
+/// cap); the request advertises the tool surface, places the cache
+/// breakpoints, carries the observability context and is read under the
+/// idle watchdog.
 pub async fn drive_one_stream(
     engine: &QueryEngine,
     cx: &mut CallCx,
     context: &RoundContext,
-    result: &mut StreamAttemptResult,
+    result: &mut impl AttemptAccumulator,
     _previous_tool_results_ready_at: Option<f64>,
 ) -> Result<AttemptEnd, TurnError> {
     let config = engine.config();
@@ -127,6 +198,26 @@ pub async fn drive_one_stream(
     let budgets = derive_budgets(&rc);
     let max_output_tokens =
         1.max((budgets.max_context as f64 * rc.llm_output_max_tokens_ratio) as i64);
+    // The global per-message output cap (`query.py:4980-4985`), which the
+    // final-turn floor below never exceeds.
+    let output_cap_before_band = max_output_tokens;
+    // The adaptive safety band (`query.py:4986-4993`): the calibrated drift
+    // margin comes off the output budget so prompt + max_tokens stay under
+    // the window.
+    let safety_band = resolve_safety_band_value(engine, cx)?;
+    let max_output_tokens = if safety_band > 0 {
+        1.max(max_output_tokens.saturating_sub(safety_band))
+    } else {
+        max_output_tokens
+    };
+    // `_apply_terminal_synthesis_output_reserve` (`query.py:4994-4999`): on
+    // the forced-final turn the band's tokens are reclaimed up to the
+    // reserve, never above the global cap.
+    let max_output_tokens = super::terminal::apply_terminal_synthesis_output_reserve(
+        engine,
+        max_output_tokens,
+        output_cap_before_band,
+    );
     // `_apply_context_overflow_retry_output_cap` (`query.py:7920`): a
     // bounded context-overflow recovery asks for less output.
     let max_output_tokens = match engine.with_state(cx, |s| s.context_overflow_retry_max_tokens) {
@@ -275,6 +366,19 @@ pub async fn drive_one_stream(
     // request locally raises what a provider does, and the rejection's
     // handler must not read a size the provider never saw as evidence.
     engine.with_state(cx, |s| s.last_dispatched_prompt = None);
+    // `fit_request_to_context_measured` (`query.py:5264-5273`): near the
+    // edge a provider that counts requests is asked, and its count sizes the
+    // request in place of the estimate. The count's cache cannot be held
+    // across the await under the engine's lock yet, so the native turn
+    // refuses here rather than size by the estimate where the reference
+    // sizes by the count.
+    if exact_count_would_be_asked(&rc, &request, prompt_tokens, cx) {
+        return Err(TurnError::unbuilt(
+            "stream",
+            "fit_request_to_context_measured: the exact token count of a request near the \
+             edge of the window, from a provider that counts requests",
+        ));
+    }
     let request = match fit_request_to_prompt_tokens(request, &rc, prompt_tokens) {
         Ok(request) => request,
         Err(crate::runtime::request_budget::BudgetError::ContextWindowExceeded(error)) => {
@@ -395,14 +499,16 @@ pub async fn drive_one_stream(
         // `result.reasoning_items.extend(...)` (`query.py:5439`), before the
         // delta's kind is looked at.
         if let Some(items) = delta.reasoning_items.as_ref() {
-            result.reasoning_items.extend(items.iter().cloned());
+            result.with(|r| r.reasoning_items.extend(items.iter().cloned()));
         }
         match delta.kind {
             // `query.py:5442-5468`: the open block closes on its settled
             // visibility, and the finish ends the iteration.
             ProviderDeltaKind::Finish => {
                 blocks.close_open(engine, cx, result).await?;
-                result.finish_reason = delta.finish_reason.map(|f| f.as_str().to_string());
+                result.with(|r| {
+                    r.finish_reason = delta.finish_reason.map(|f| f.as_str().to_string());
+                });
                 break;
             }
             // `if delta.kind is usage and delta.usage` (`query.py:5470`): an
@@ -447,13 +553,14 @@ pub async fn drive_one_stream(
                 if delta.kind == ProviderDeltaKind::ToolUseStop
                     && let Some(id) = delta.tool_call_id.as_deref().filter(|id| !id.is_empty())
                 {
-                    result.tool_calls.push(ToolCall {
+                    let call = ToolCall {
                         id: id.to_string(),
                         name: tool_name_for(engine, id),
                         arguments: delta.tool_input_final.clone().unwrap_or_default(),
                         truncated_by_output_cap: false,
                         args_partial_truncated: false,
-                    });
+                    };
+                    result.with(|r| r.tool_calls.push(call));
                 }
             }
             ProviderDeltaKind::ToolUseStart => {
@@ -478,8 +585,8 @@ pub async fn drive_one_stream(
     // The loop answers `stop`, `tool_use` and `length` (the output-cap
     // policy); a round a provider's filter stopped is the refusal policy's,
     // which the native turn does not drive yet.
-    if let Some(finish) = result.finish_reason.as_deref()
-        && !matches!(finish, "stop" | "tool_use" | "length")
+    if let Some(finish) = result.with(|r| r.finish_reason.clone())
+        && !matches!(finish.as_str(), "stop" | "tool_use" | "length")
     {
         return Err(TurnError::unbuilt(
             "stream",
@@ -1514,7 +1621,7 @@ impl Blocks {
         &mut self,
         engine: &QueryEngine,
         cx: &mut CallCx,
-        result: &mut StreamAttemptResult,
+        result: &mut impl AttemptAccumulator,
         complete: bool,
     ) -> Result<(), TurnError> {
         let Some(head) = self.head.as_deref() else {
@@ -1550,7 +1657,7 @@ impl Blocks {
                 }),
             )
             .await?;
-            result.narration_prefix_chars = narration.chars().count();
+            result.with(|r| r.narration_prefix_chars = narration.chars().count());
         }
         if !answer.is_empty() {
             self.text(engine, cx, &answer).await?;
@@ -1564,7 +1671,7 @@ impl Blocks {
         &mut self,
         engine: &QueryEngine,
         cx: &mut CallCx,
-        result: &mut StreamAttemptResult,
+        result: &mut impl AttemptAccumulator,
     ) -> Result<(), TurnError> {
         let Some(kind) = self.open else {
             return Ok(());
@@ -1590,7 +1697,7 @@ impl Blocks {
         &mut self,
         engine: &QueryEngine,
         cx: &mut CallCx,
-        result: &mut StreamAttemptResult,
+        result: &mut impl AttemptAccumulator,
         delta: &crate::contracts::llm::ProviderDelta,
     ) -> Result<(), TurnError> {
         if self.open.is_some_and(|open| open != delta.kind) {
@@ -1621,13 +1728,13 @@ impl Blocks {
         }
         let content = delta.content.as_deref().unwrap_or("");
         if delta.kind == ProviderDeltaKind::Text {
-            result.text_buffer.push_str(content);
+            result.with(|r| r.text_buffer.push_str(content));
             if let Some(head) = self.head.as_mut() {
                 head.push_str(content);
                 return self.pending_head(engine, cx, result, false).await;
             }
         } else {
-            result.reasoning_buffer.push_str(content);
+            result.with(|r| r.reasoning_buffer.push_str(content));
         }
         self.emit(engine, cx, delta).await
     }
@@ -1637,7 +1744,7 @@ impl Blocks {
         &mut self,
         engine: &QueryEngine,
         cx: &mut CallCx,
-        result: &mut StreamAttemptResult,
+        result: &mut impl AttemptAccumulator,
         delta: &crate::contracts::llm::ProviderDelta,
     ) -> Result<(), TurnError> {
         self.tool_interleaved =
@@ -1660,18 +1767,19 @@ impl Blocks {
         &mut self,
         engine: &QueryEngine,
         cx: &mut CallCx,
-        result: &mut StreamAttemptResult,
+        result: &mut impl AttemptAccumulator,
         delta: &crate::contracts::llm::ProviderDelta,
     ) -> Result<(), TurnError> {
         self.emit(engine, cx, delta).await?;
         if let Some(id) = delta.tool_call_id.as_deref().filter(|id| !id.is_empty()) {
-            result.tool_calls.push(ToolCall {
+            let call = ToolCall {
                 id: id.to_string(),
                 name: tool_name_for(engine, id),
                 arguments: delta.tool_input_final.clone().unwrap_or_default(),
                 truncated_by_output_cap: delta.truncated_by_output_cap,
                 args_partial_truncated: delta.args_partial_truncated,
-            });
+            };
+            result.with(|r| r.tool_calls.push(call));
         }
         self.last_block_was_tool = false;
         self.block_idx = Self::next_idx(engine, cx);
