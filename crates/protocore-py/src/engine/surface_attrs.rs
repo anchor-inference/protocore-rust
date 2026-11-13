@@ -22,9 +22,12 @@ use protocore::runtime::query_engine::QueryEngine;
 
 use super::core::QueryEngineCore;
 use super::slot_attrs::{self, SlotAttr};
+use super::state_list::{self, EngineStateList, ListField};
 use crate::bind::leaves::facade_attr;
 
 const AREA: &str = "engine-surface";
+/// The key of `objects` the `open_intents` sequence is kept under.
+const OPEN_INTENTS: &str = "open_intents";
 
 #[pymethods]
 impl QueryEngineCore {
@@ -120,6 +123,31 @@ impl QueryEngineCore {
         Ok(())
     }
 
+    /// `open_intents` (`:1614`): the durable tool intent records, a live
+    /// sequence over the engine state's list (`state_list`), one object per
+    /// engine.
+    #[getter]
+    fn open_intents(&self, py: Python<'_>) -> PyResult<Py<PyAny>> {
+        let engine = self.engine("open_intents")?;
+        let objects = self.objects.bind(py);
+        if let Some(held) = objects.get_item(OPEN_INTENTS)? {
+            return Ok(held.unbind());
+        }
+        let made = Py::new(
+            py,
+            EngineStateList::new(engine.clone(), ListField::OpenIntents),
+        )?
+        .into_any();
+        objects.set_item(OPEN_INTENTS, &made)?;
+        Ok(made)
+    }
+
+    /// `engine.open_intents = records`: the records become the engine's.
+    #[setter]
+    fn set_open_intents(&self, value: Bound<'_, PyAny>) -> PyResult<()> {
+        state_list::assign(self.engine("open_intents")?, ListField::OpenIntents, &value)
+    }
+
     /// `forget_tool_name(tool_call_id)`.
     fn forget_tool_name(&self, tool_call_id: &str) -> PyResult<()> {
         protocore::runtime::query::stream::forget_tool_name(
@@ -149,6 +177,8 @@ fn set_fitted(engine: &QueryEngine, value: &Bound<'_, PyAny>) -> PyResult<()> {
 }
 
 pub(crate) fn register(py: Python<'_>) -> PyResult<()> {
+    // A record `open_intents` holds is the engine's record (`state_list`).
+    crate::bind::dispatch::install_record_hooks(state_list::INTENT_HOOKS);
     slot_attrs::register(
         py,
         SlotAttr {
