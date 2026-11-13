@@ -422,3 +422,21 @@ def test_the_plugin_leaves_nothing_behind_when_the_interpreter_exits(tmp_path):
         cwd=tmp_path, env=env, capture_output=True, text=True, timeout=120)
     assert proc.returncode == 0, proc.stdout
     assert "Exception ignored" not in proc.stderr + proc.stdout, proc.stderr
+
+
+def test_the_gate_summary_line_carries_the_failed_split(tmp_path):
+    """``scripts/gate.sh`` reads the runner's ``failed N = excepted X + open Y`` into its "upstream tests" line."""
+    text = (ROOT / "scripts" / "gate.sh").read_text(encoding="utf-8")
+    start = text.index("failed_split=$(")
+    snippet = text[start:text.index("\n", start)]
+    log = tmp_path / "upstream.log"
+    log.write_text("noise\nfailed      38 = excepted 13 + open 25  (excepted: a native exception's expect)\n"
+                   "outcomes    x\n", encoding="utf-8")
+    out = subprocess.run(["bash", "-c", f'LOG_DIR={tmp_path}; cp {log} $LOG_DIR/upstream.log; {snippet}; '
+                          'echo "[$failed_split]"'], capture_output=True, text=True, check=True).stdout
+    assert out.strip() == "[failed 38 (excepted 13, open 25)]"
+    log.write_text("no split here\n", encoding="utf-8")
+    out = subprocess.run(["bash", "-c", f'LOG_DIR={tmp_path}; {snippet}; echo "[${{failed_split:+; $failed_split}}]"'],
+                         capture_output=True, text=True, check=True).stdout
+    assert out.strip() == "[]"
+    assert 'note "upstream tests" "RED, honest (the wheel does not pass the reference yet${failed_split:+; $failed_split})"' in text

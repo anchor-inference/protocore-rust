@@ -13,15 +13,19 @@ generated facade `python/protocore` over the extension `protocore._rs`.
 
 ## Where the port stands
 
-Measured by `scripts/gate.sh` on `main` `e68ccca` (wave 3), against the pin
-`5e0f073` (2.0.0a26): of the 4 915 nodes of the upstream suite the wheel
-runs, **3 735 pass**, 23 fail (17 of them excused by a native exception with a
-substitute test; since wave 4 the gate says which, see
-[`native/gate.md`](native/gate.md)), 1 128 are `stub` (they reach a part that
-is not built and stop on a loud `UnbuiltError`), and 29 are `source_shape`
-(they read the pin's source text, each named in
-`export/source_shape_exceptions.toml`). The 139 must-run nodes pass. A wave
-moves nodes from `stub` to `passed`; a node that passed does not go back.
+Measured by the upstream step of `scripts/gate.sh` on `main` `f3ead28` (wave 4,
+partway) with the gate's own change, against the pin `5e0f073` (2.0.0a26): of
+the 4 915 nodes of the upstream suite the wheel runs, **4 055 pass**, 793 are
+`stub` (they reach a part that is not built and stop on a loud
+`UnbuiltError`), 29 are `source_shape` (they read the pin's source text, each
+named in `export/source_shape_exceptions.toml`) and 38 fail:
+**13 excepted** (a native exception with a substitute test, whose `expect` is
+in the failure) and **25 open** (nothing excuses them). At wave 3's end
+(`e68ccca`) the figures were 3 735 / 1 128 / 29 / 23; the gate then forgave any
+failure of a node that had touched a stand-in, so the open ones were hidden in
+`stub` or in the 17 "excepted": since wave 4 it looks at what the failure says
+([`native/gate.md`](native/gate.md)). The 139 must-run nodes pass. A wave moves
+nodes from `stub` to `passed`; a node that passed does not go back.
 
 | | native today | not native yet (stands behind a loud `UnbuiltError`) |
 |---|---|---|
@@ -29,12 +33,12 @@ moves nodes from `stub` to `passed`; a node that passed does not go back.
 | context | window, compaction and request building, the context manager and session compaction, wire format | the parts of `runtime/context` the turn's recovery calls (112 stand-ins) |
 | tools and hooks | registry, retrieval, surface, deferral, the built-in and memory tools, hooks, safety, ingress, the in-memory adapters | `tool_dispatch` remainder (48) |
 | providers | pure providers, the provider chain, the native OpenAI-compatible provider, adapters of host objects to the ports | - |
-| the turn | the loop's skeleton (`runtime/query`): text turns and turns with tools, the stream with every kind of delta, dispatch, terminal handling, recovery after failures, compaction rounds; resume from a snapshot (`from_snapshot`, background, skills, live control) | what the turn still reaches in `runtime/query` (304 stand-ins: mostly stream, dispatch, terminal and resume branches), `turn_policies` (24), `query_engine` (10), `loop_strategies`, `result_eviction`, `tool_image_retention`, `execution_profile`, `correctness_bind` |
+| the turn | the loop's skeleton (`runtime/query`): text turns and turns with tools, the stream with every kind of delta, dispatch, terminal handling, recovery after failures, compaction rounds; resume from a snapshot (`from_snapshot`, background, skills, live control) | what the turn still reaches in `runtime/query` (about 300 stand-ins at wave 3's end: mostly stream, dispatch, terminal and resume branches), `turn_policies` (24), `query_engine` (10), `loop_strategies`, `result_eviction`, `tool_image_retention`, `execution_profile`, `correctness_bind` |
 | around the turn | `bench/` (turn, loop lag, snapshot, memory), the gate and its scanners, CI | the owner's benchmark targets are measured and reported, not met yet ([`native/gate.md`](native/gate.md#benchmarks-bench)) |
 
-Per area, passed of the nodes its files hold at `e68ccca`: dispatch 362 of
-764, stream 389 of 571, terminal 177 of 351, resume 123 of 295, policies
-155 of 255, integration 167 of 237, engine-surface 77 of 132; every other
+Per area, passed of the nodes its files hold at that run: dispatch 445 of
+764, stream 450 of 571, terminal 203 of 351, resume 175 of 295, policies
+220 of 255, integration 182 of 237, engine-surface 95 of 132; every other
 area has no `stub` node (types 637, rc 427, tools 364, context-manager 213,
 providers 153, hooks 123, window 58, snapshot 48, ...). A wave-4 area page
 says what it moved.

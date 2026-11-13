@@ -47,7 +47,9 @@ Written by this area only (`export/owners.d/gate.toml`); the shared index is
     exception whose `expect` is not in the failure (the node fails for another
     reason than the one the exception was written for, or no longer fails the
     way it did). `failed_open`. This is a defect of the wheel or of the test.
-  The run prints `failed      N = excepted X + open Y` and lists the open nodes
+  The run prints `failed      N = excepted X + open Y` (and `scripts/gate.sh`
+  copies it into its own "upstream tests" line: `RED, honest (...; failed 38
+  (excepted 13, open 25))`) and lists the open nodes
   with their reasons; every `failed=` / `error=` count in a row is written
   `failed=23(excepted=17 open=6)`. The command, its exit codes and the block
   are otherwise unchanged. The unit gate fails an area for every `open` node.
