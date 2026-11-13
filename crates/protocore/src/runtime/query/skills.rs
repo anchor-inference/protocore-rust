@@ -209,6 +209,45 @@ static COMMAND_NAME_PATTERN: std::sync::LazyLock<regex::Regex> = std::sync::Lazy
         .expect("the command-name pattern compiles")
 });
 
+/// The opening tag every match of [`COMMAND_NAME_PATTERN`] starts with.
+const COMMAND_NAME_OPEN: &[u8] = b"<command-name>";
+
+/// Whether `user_text` can hold a match of [`COMMAND_NAME_PATTERN`]: it
+/// carries the opening tag, in any case. The pattern's case folding maps no
+/// character outside ASCII onto a letter of the tag (Unicode's only such
+/// folds land on `k`, `s` and `å`), so an ASCII case-insensitive search for
+/// it misses no match. Most turns carry no tag, and on them the pattern is
+/// never compiled.
+fn may_name_a_command(user_text: &str) -> bool {
+    user_text
+        .as_bytes()
+        .windows(COMMAND_NAME_OPEN.len())
+        .any(|window| window.eq_ignore_ascii_case(COMMAND_NAME_OPEN))
+}
+
+/// Every `<command-name>NAME</command-name>` of `user_text`, stripped, first
+/// occurrence of each, in order (`query.py:13465-13475`).
+fn command_names(user_text: &str) -> Vec<String> {
+    if !may_name_a_command(user_text) {
+        return Vec::new();
+    }
+    names_matched(user_text)
+}
+
+/// [`command_names`] without the tag check: the pattern over the whole text.
+fn names_matched(user_text: &str) -> Vec<String> {
+    let mut unique: Vec<String> = Vec::new();
+    for found in COMMAND_NAME_PATTERN.captures_iter(user_text) {
+        // `name.strip()`: Python's whitespace.
+        let normalised = found[1].trim_matches(char::is_whitespace).to_owned();
+        if normalised.is_empty() || unique.contains(&normalised) {
+            continue;
+        }
+        unique.push(normalised);
+    }
+    unique
+}
+
 /// `engine._skill_loaded_bundles = await _load_triggered_skill_bodies(engine,
 /// engine.skills, engine.latest_user_message.text)` (`query.py:2619-2627`):
 /// rebuilt every turn from this turn's user message.
@@ -242,17 +281,9 @@ async fn triggered_skill_bodies(
     cx: &mut CallCx,
     user_text: &str,
 ) -> Result<Vec<crate::contracts::skills::SkillBundle>, TurnError> {
-    if user_text.is_empty() {
+    let unique = command_names(user_text);
+    if unique.is_empty() {
         return Ok(Vec::new());
-    }
-    let mut unique: Vec<String> = Vec::new();
-    for found in COMMAND_NAME_PATTERN.captures_iter(user_text) {
-        // `name.strip()`: Python's whitespace.
-        let normalised = found[1].trim_matches(char::is_whitespace).to_owned();
-        if normalised.is_empty() || unique.contains(&normalised) {
-            continue;
-        }
-        unique.push(normalised);
     }
     let cap = usize::try_from(engine.rc().max_skills_per_run.max(0)).unwrap_or(usize::MAX);
     let mut out = Vec::new();
@@ -338,5 +369,113 @@ async fn resolve_skill_bundle(
             Ok(None)
         }
         Err(other) => Err(other.into()),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{COMMAND_NAME_PATTERN, command_names, may_name_a_command, names_matched};
+
+    /// The user messages of the pin's tests of the trigger loader.
+    const PIN_MESSAGES: &[&str] = &[
+        "run <command-name>release-prep</command-name>",
+        "run <command-name>frontend-design</command-name> and \
+         <command-name>scope-decoy</command-name>",
+        "run <command-name>trigger-skill</command-name>",
+    ];
+
+    #[test]
+    fn the_tag_check_changes_no_result_on_the_pin_messages() {
+        for text in PIN_MESSAGES {
+            assert!(!names_matched(text).is_empty(), "{text}");
+            assert_eq!(command_names(text), names_matched(text), "{text}");
+        }
+    }
+
+    #[test]
+    fn the_tag_check_changes_no_result_on_random_messages() {
+        // Pieces of the tag, its case and characters Unicode folds onto
+        // ASCII letters, joined at random; each character's case flipped at
+        // random.
+        const PIECES: &[&str] = &[
+            "<command-name>",
+            "</command-name>",
+            "<command-name",
+            "command-name>",
+            "</command",
+            "<command",
+            "-name>",
+            "<",
+            ">",
+            "/",
+            "-",
+            " ",
+            "\t",
+            "\n",
+            "\u{a0}",
+            "a",
+            "skill",
+            "K",
+            "\u{212a}",
+            "\u{17f}",
+            "\u{130}",
+            "\u{131}",
+            "\u{e9}",
+            "<commandname>",
+            "<command_name>",
+        ];
+        let mut state: u64 = 0x9e37_79b9_7f4a_7c15;
+        let mut next = move |bound: usize| {
+            state ^= state << 13;
+            state ^= state >> 7;
+            state ^= state << 17;
+            usize::try_from(state % u64::try_from(bound).expect("small")).expect("small")
+        };
+        let mut matched = 0;
+        for _ in 0..50_000 {
+            let mut text = String::new();
+            for _ in 0..next(14) {
+                for c in PIECES[next(PIECES.len())].chars() {
+                    if next(3) == 0 {
+                        text.extend(c.to_uppercase());
+                    } else {
+                        text.push(c);
+                    }
+                }
+            }
+            let names = names_matched(&text);
+            matched += usize::from(!names.is_empty());
+            assert_eq!(command_names(&text), names, "{text:?}");
+        }
+        // The draw reaches the pattern's matches, not only its misses.
+        assert!(matched > 200, "{matched} matching messages");
+    }
+
+    #[test]
+    fn the_tag_check_misses_no_match_of_the_pattern() {
+        for text in [
+            "<command-name>deploy</command-name>",
+            "run <COMMAND-NAME>a b </Command-Name> now",
+            "<CoMmAnD-nAmE>x</command-name>",
+            "<command-name><command-name>x</command-name>",
+        ] {
+            assert!(COMMAND_NAME_PATTERN.is_match(text), "{text}");
+            assert!(may_name_a_command(text), "{text}");
+        }
+        for text in ["", "go", "<command-name", "command-name>x</command-name>"] {
+            assert!(!may_name_a_command(text), "{text}");
+            assert!(!COMMAND_NAME_PATTERN.is_match(text), "{text}");
+        }
+    }
+
+    #[test]
+    fn no_character_outside_ascii_folds_onto_the_tag() {
+        // The pattern's `(?i)` matches a letter of the tag by its Unicode
+        // case folds; were one outside ASCII, the ASCII tag check would miss
+        // a match.
+        let letters = regex::Regex::new(r"(?i)^[<>/\-acdemno]$").expect("compiles");
+        for c in (0x80..=0x10_FFFF_u32).filter_map(char::from_u32) {
+            assert!(!letters.is_match(c.encode_utf8(&mut [0; 4])), "{c:?}");
+        }
     }
 }

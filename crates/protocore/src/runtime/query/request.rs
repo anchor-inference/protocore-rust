@@ -480,7 +480,24 @@ pub fn repair_outbound_tool_pairing(
     messages: Vec<Arc<Message>>,
     placeholder: &str,
 ) -> Vec<Arc<Message>> {
+    match repair_outbound_tool_pairing_with(messages, || {
+        Ok::<_, std::convert::Infallible>(placeholder.to_owned())
+    }) {
+        Ok(repaired) => repaired,
+        Err(never) => match never {},
+    }
+}
+
+/// [`repair_outbound_tool_pairing`] with the placeholder asked for only when
+/// a call has no result to pair with, at most once. For a placeholder that
+/// is a pure function of nothing (the bundled template): most requests pair
+/// every call, and they never render it.
+pub fn repair_outbound_tool_pairing_with<E>(
+    messages: Vec<Arc<Message>>,
+    mut placeholder: impl FnMut() -> Result<String, E>,
+) -> Result<Vec<Arc<Message>>, E> {
     use crate::contracts::types::MessageRole;
+    let mut rendered: Option<String> = None;
     // Pass 1 (`:13077-13085`): the first real result per id.
     let mut result_block_by_id: HashMap<&str, &ToolResultBlock> = HashMap::new();
     for message in &messages {
@@ -540,7 +557,11 @@ pub fn repair_outbound_tool_pairing(
                 let block = match result_block_by_id.get(call_id) {
                     Some(real) => (*real).clone(),
                     None => {
-                        let mut synthetic = ToolResultBlock::new(call_id, placeholder);
+                        if rendered.is_none() {
+                            rendered = Some(placeholder()?);
+                        }
+                        let text = rendered.as_deref().unwrap_or_default();
+                        let mut synthetic = ToolResultBlock::new(call_id, text);
                         synthetic.is_error = true;
                         synthetic
                     }
@@ -574,7 +595,7 @@ pub fn repair_outbound_tool_pairing(
         copy.content_blocks = blocks;
         out.push(Arc::new(copy));
     }
-    out
+    Ok(out)
 }
 
 /// The history as a list of its shared messages: one pointer copy each.
