@@ -377,8 +377,20 @@ pub fn has_visible_assistant_prose_after_work(engine: &QueryEngine) -> Result<bo
     ))
 }
 
-/// The body of `_has_visible_assistant_prose_after_work` over a history.
+/// The body of `_has_visible_assistant_prose_after_work` over a history,
+/// read from the run's activity kept with the history ([`RunActivity`]).
 pub fn prose_after_work(
+    history: &crate::ports::history::HistorySnapshot,
+    terminal_tool: &str,
+    min_chars: i64,
+) -> bool {
+    history.fact(|run: &RunActivity| run.prose_after_work(terminal_tool, min_chars))
+}
+
+/// [`prose_after_work`] by a pass over the whole history, as the reference
+/// makes it: what the kept activity is checked against.
+#[doc(hidden)]
+pub fn prose_after_work_by_pass(
     history: &crate::ports::history::HistorySnapshot,
     terminal_tool: &str,
     min_chars: i64,
@@ -1683,6 +1695,16 @@ pub fn history_has_terminal_tool_result(
     history: &crate::ports::history::HistorySnapshot,
     expected: Option<&str>,
 ) -> bool {
+    history.fact(|run: &RunActivity| run.has_terminal_tool_result(expected))
+}
+
+/// [`history_has_terminal_tool_result`] by a pass over the whole history,
+/// as the reference makes it: what the kept activity is checked against.
+#[doc(hidden)]
+pub fn history_has_terminal_tool_result_by_pass(
+    history: &crate::ports::history::HistorySnapshot,
+    expected: Option<&str>,
+) -> bool {
     let run_messages: Vec<&Message> = this_run_messages(history).collect();
     for message in run_messages.iter().rev() {
         for block in message.content_blocks.iter().rev() {
@@ -1751,6 +1773,16 @@ pub fn terminal_tool_carries_answer_field(
 
 /// `_run_did_non_terminal_work(engine, terminal_tool)` (`query.py:9037`).
 pub fn run_did_non_terminal_work(
+    history: &crate::ports::history::HistorySnapshot,
+    terminal_tool: &str,
+) -> bool {
+    history.fact(|run: &RunActivity| run.did_non_terminal_work(terminal_tool))
+}
+
+/// [`run_did_non_terminal_work`] by a pass over the whole history, as the
+/// reference makes it: what the kept activity is checked against.
+#[doc(hidden)]
+pub fn run_did_non_terminal_work_by_pass(
     history: &crate::ports::history::HistorySnapshot,
     terminal_tool: &str,
 ) -> bool {
@@ -2082,5 +2114,207 @@ mod tests {
     fn terminal_names_are_exact_after_the_prefix() {
         assert!(is_terminal_tool_name("tool:Finalize", "Finalize"));
         assert!(!is_terminal_tool_name("FinalizeFile", "Finalize"));
+    }
+}
+
+// ------------------------------------------------- the run's activity, kept
+
+/// What the predicates of a run's end read off its history, kept with the
+/// history and brought up to date by the messages appended since
+/// ([`crate::ports::history::HistoryFact`]): which tools the run used and
+/// where last, where it last refused an answer, where the assistant last
+/// wrote prose of each length, and which successful terminal results it
+/// holds. The predicates take a terminal tool's name and a floor of their
+/// own, so this is an index they are read from, not their answers.
+///
+/// A position is the index of a content block among the blocks of this
+/// run's messages, as the reference counts them
+/// (`_has_visible_assistant_prose_after_work`).
+#[derive(Default)]
+pub struct RunActivity {
+    /// The blocks of this run's messages taken so far.
+    blocks: i64,
+    /// The position of the first block of the last message that refuses
+    /// an answer (`_refuses_answer`).
+    last_refusal: Option<i64>,
+    /// A tool's name, as a call or a result carries it, to the position of
+    /// its last block: a `ToolUseBlock`, or a result named by its own
+    /// metadata or by the call it answers.
+    last_by_name: std::collections::HashMap<String, i64>,
+    /// The results without a name of their own whose call this run had not
+    /// made when they were taken, by call id: a call made later names them.
+    unnamed: std::collections::HashMap<String, Unnamed>,
+    /// `tool_names_by_call_id` over this run's messages: the first call of
+    /// an id wins.
+    run_calls: std::collections::HashMap<String, String>,
+    /// The same over the whole history (`tool_name_for_result`).
+    all_calls: std::collections::HashMap<String, String>,
+    /// The assistant's prose blocks, each `(position, characters)`, without
+    /// those a later block is at least as long as: characters fall and
+    /// positions rise along the list, so the last block of at least a given
+    /// length is the last entry that long.
+    prose: Vec<(i64, usize)>,
+    /// A successful result carrying the terminal mark is in this run.
+    terminal_result: bool,
+    /// The names of the tools such results answered, as far as the call
+    /// was in the history when the result was taken.
+    terminal_result_names: std::collections::HashSet<String>,
+    /// The call ids of such results whose call was not there yet.
+    terminal_result_pending: Vec<String>,
+}
+
+/// Where the results of one call id that no call named yet were last seen.
+#[derive(Clone, Copy)]
+struct Unnamed {
+    last: i64,
+    /// The last of them without the terminal mark: activity when no call
+    /// ever names the id.
+    last_unmarked: Option<i64>,
+}
+
+impl crate::ports::history::HistoryFact for RunActivity {
+    fn take(&mut self, _index: usize, message: &Arc<Message>) {
+        // `tool_name_for_result` reads the whole history, seeded turns
+        // included.
+        for block in &message.content_blocks {
+            if let ContentBlock::ToolUse(call) = block
+                && !self.all_calls.contains_key(&call.tool_call_id)
+            {
+                self.all_calls
+                    .insert(call.tool_call_id.clone(), call.name.clone());
+            }
+        }
+        // `_this_run_messages`: everything else is of this run only.
+        if message
+            .metadata
+            .get(crate::contracts::types::SESSION_HISTORY_SEED_METADATA_KEY)
+            == Some(&Value::Bool(true))
+        {
+            return;
+        }
+        // `tool_names_by_call_id` is built before the walk: a call names
+        // the results of its own message too, whatever their order.
+        for block in &message.content_blocks {
+            if let ContentBlock::ToolUse(call) = block
+                && !self.run_calls.contains_key(&call.tool_call_id)
+            {
+                self.run_calls
+                    .insert(call.tool_call_id.clone(), call.name.clone());
+            }
+        }
+        if refuses_answer(message) {
+            self.last_refusal = Some(self.blocks);
+        }
+        let prose_counts = message.role == MessageRole::Assistant
+            && message.metadata.get(PARTIAL_ASSISTANT_ATTEMPT_METADATA_KEY)
+                != Some(&Value::Bool(true));
+        for block in &message.content_blocks {
+            let at = self.blocks;
+            match block {
+                ContentBlock::ToolUse(call) => {
+                    self.last_by_name.insert(call.name.clone(), at);
+                }
+                ContentBlock::ToolResult(result) => {
+                    let named = result
+                        .metadata
+                        .get("tool_name")
+                        .and_then(Value::as_str)
+                        .or_else(|| self.run_calls.get(&result.tool_call_id).map(String::as_str));
+                    let marked =
+                        result.metadata.get(TERMINAL_TOOL_METADATA_KEY) == Some(&Value::Bool(true));
+                    match named {
+                        Some(name) => {
+                            self.last_by_name.insert(name.to_string(), at);
+                        }
+                        None => {
+                            let seen = self.unnamed.entry(result.tool_call_id.clone()).or_insert(
+                                Unnamed {
+                                    last: at,
+                                    last_unmarked: None,
+                                },
+                            );
+                            seen.last = at;
+                            if !marked {
+                                seen.last_unmarked = Some(at);
+                            }
+                        }
+                    }
+                    if marked && !result.is_error {
+                        self.terminal_result = true;
+                        match self.all_calls.get(&result.tool_call_id) {
+                            Some(name) => {
+                                self.terminal_result_names.insert(name.clone());
+                            }
+                            None => self
+                                .terminal_result_pending
+                                .push(result.tool_call_id.clone()),
+                        }
+                    }
+                }
+                ContentBlock::Text(text) if prose_counts => {
+                    let chars = py_strip(&text.text).chars().count();
+                    if chars > 0 {
+                        while self.prose.last().is_some_and(|(_, c)| *c <= chars) {
+                            self.prose.pop();
+                        }
+                        self.prose.push((at, chars));
+                    }
+                }
+                _ => {}
+            }
+            self.blocks += 1;
+        }
+    }
+}
+
+impl RunActivity {
+    /// The position of the run's last non-terminal tool activity or
+    /// refusal of an answer, with `terminal_tool` the terminal tool.
+    fn last_work(&self, terminal_tool: &str) -> Option<i64> {
+        let by_name = self
+            .last_by_name
+            .iter()
+            .filter(|(name, _)| !is_terminal_tool_name(name, terminal_tool))
+            .map(|(_, at)| *at);
+        // A call made after the result names it, as the map built over the
+        // whole run does; one that never came leaves the result's own mark.
+        let unnamed =
+            self.unnamed
+                .iter()
+                .filter_map(|(call_id, seen)| match self.run_calls.get(call_id) {
+                    Some(name) => {
+                        (!is_terminal_tool_name(name, terminal_tool)).then_some(seen.last)
+                    }
+                    None => seen.last_unmarked,
+                });
+        by_name.chain(unnamed).chain(self.last_refusal).max()
+    }
+
+    /// `_run_did_non_terminal_work`.
+    pub fn did_non_terminal_work(&self, terminal_tool: &str) -> bool {
+        self.last_work(terminal_tool).is_some()
+    }
+
+    /// `_has_visible_assistant_prose_after_work`.
+    pub fn prose_after_work(&self, terminal_tool: &str, min_chars: i64) -> bool {
+        let floor = usize::try_from(min_chars.max(1)).unwrap_or(usize::MAX);
+        let long_enough = self.prose.partition_point(|(_, chars)| *chars >= floor);
+        let latest_prose = long_enough
+            .checked_sub(1)
+            .and_then(|at| self.prose.get(at))
+            .map_or(-1, |(at, _)| *at);
+        latest_prose > self.last_work(terminal_tool).unwrap_or(-1)
+    }
+
+    /// `_history_has_terminal_tool_result`.
+    pub fn has_terminal_tool_result(&self, expected: Option<&str>) -> bool {
+        let Some(expected) = expected else {
+            return self.terminal_result;
+        };
+        self.terminal_result_names.contains(expected)
+            || self
+                .terminal_result_pending
+                .iter()
+                .any(|call_id| self.all_calls.get(call_id).map(String::as_str) == Some(expected))
     }
 }
