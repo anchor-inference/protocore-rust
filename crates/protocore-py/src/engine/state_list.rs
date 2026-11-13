@@ -251,11 +251,6 @@ pub(crate) fn assign(
     })
 }
 
-/// Whether the state's list `field` holds anything.
-pub(crate) fn has_items(engine: &QueryEngine, field: ListField) -> bool {
-    with_spec!(field, S => !S::load(engine).is_empty())
-}
-
 /// A list of the engine's state, read and written in place.
 #[pyclass(
     frozen,
@@ -314,8 +309,9 @@ impl EngineStateList {
         let written = with_spec!(self.field, S => mutate::<S, R>(&self.engine, py, op))?;
         match written {
             Written::Stored(out) => {
-                self.cell
-                    .note_record_state(name, has_items(&self.engine, self.field));
+                // The snapshot carries the state's list: only a held value
+                // is what it cannot carry.
+                self.cell.note_record_state(name, false);
                 Ok(out)
             }
             Written::Foreign(out, list) => {

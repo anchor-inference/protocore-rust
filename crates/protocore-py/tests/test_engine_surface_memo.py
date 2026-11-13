@@ -120,10 +120,9 @@ def test_a_record_item_the_state_cannot_hold_refuses_only_the_snapshot() -> None
     assert isinstance(engine.snapshot(), dict)
 
 
-def test_a_record_the_snapshot_cannot_carry_refuses_it_until_it_is_empty() -> None:
+def test_a_record_the_state_holds_travels_in_the_snapshot() -> None:
     engine = _engine()
     engine.session_grants.append(CommandGrant("program", "git"))
-    with pytest.raises(rs.UnbuiltError, match="session_grants"):
-        engine.snapshot()
+    assert engine.snapshot()["session_grants"] == [{"kind": "program", "value": "git"}]
     engine.session_grants.clear()
-    assert isinstance(engine.snapshot(), dict)
+    assert engine.snapshot()["session_grants"] == []

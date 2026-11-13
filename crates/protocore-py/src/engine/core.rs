@@ -675,13 +675,10 @@ impl QueryEngineCore {
     /// Let go of the value held for `name`; whether one was.
     pub(crate) fn unhold(&self, py: Python<'_>, name: &str) -> PyResult<bool> {
         let was = self.held.unhold(py, name)?;
-        if was && let Some(field) = super::state_list::ListField::of_record(name) {
-            // The record is the state's list again.
-            let has = self
-                .built
-                .get()
-                .is_some_and(|b| super::state_list::has_items(&b.engine, field));
-            self.cell.note_record_state(name, has);
+        if was && super::state_list::ListField::of_record(name).is_some() {
+            // The record is the state's list again, which the snapshot
+            // carries.
+            self.cell.note_record_state(name, false);
         }
         Ok(was)
     }
