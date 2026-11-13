@@ -39,6 +39,7 @@ use crate::runtime::tool_outcomes::{result_position, unanswered_tool_uses};
 use crate::runtime::turn_policies::TurnPolicyRegistry;
 
 pub mod delegation;
+mod fanout;
 mod serial;
 
 pub use serial::{
@@ -128,6 +129,18 @@ pub async fn dispatch_tool_calls(
         }
     }
 
+    // `max(1, rc.max_concurrent_subagents)`: a cap below two keeps every
+    // delegation call on the serial path.
+    let subagent_concurrency_cap = rc.max_concurrent_subagents.max(1);
+    let mut delegation_eligible = vec![false; pending_tool_calls.len()];
+    if subagent_concurrency_cap >= 2 {
+        for (i, tc) in pending_tool_calls.iter().enumerate() {
+            delegation_eligible[i] = !over_cap.contains(&tc.id)
+                && !held.contains_key(&tc.id)
+                && is_delegation_parallel_safe(engine, cx, tc, hook_predicate.as_ref())?;
+        }
+    }
+
     if !engine.with_state_host(|s| s.run_delegated) {
         let mut delegates = false;
         for tc in pending_tool_calls {
@@ -173,12 +186,48 @@ pub async fn dispatch_tool_calls(
                 idx += 1;
             }
             if idx - start > 1 {
-                return Err(TurnError::unbuilt(
-                    AREA,
-                    "a fanned-out batch of concurrent-safe tool calls",
-                ));
+                let end = fanout::dispatch_read_batch(
+                    engine,
+                    cx,
+                    flags,
+                    &pending_tool_calls[start..idx],
+                    &mut sink,
+                    max_messages,
+                )
+                .await?;
+                if end.self_verify_injected {
+                    round.self_verify_injected = true;
+                }
+                let f = flags.snapshot();
+                if f.approval_pending || f.terminal_tool_completed || end.self_verify_injected {
+                    break;
+                }
+                continue;
             }
             true
+        } else if delegation_eligible[idx] && idx + 1 < n && delegation_eligible[idx + 1] {
+            let start = idx;
+            while idx < n && delegation_eligible[idx] {
+                idx += 1;
+            }
+            let end = fanout::dispatch_delegation_batch(
+                engine,
+                cx,
+                flags,
+                &pending_tool_calls[start..idx],
+                subagent_concurrency_cap,
+                &mut sink,
+                max_messages,
+            )
+            .await?;
+            if end.self_verify_injected {
+                round.self_verify_injected = true;
+            }
+            let f = flags.snapshot();
+            if f.approval_pending || f.terminal_tool_completed || end.self_verify_injected {
+                break;
+            }
+            continue;
         } else {
             idx += 1;
             false
@@ -221,6 +270,23 @@ fn prose_gate_just_injected(engine: &QueryEngine) -> bool {
             && last.metadata.get(SYNTHETIC_RECOVERY_METADATA_KEY)
                 == Some(&Value::from(SYNTHETIC_RECOVERY_PROSE_GATE_REPAIR))
     })
+}
+
+/// `_is_delegation_parallel_safe(engine, tool_call, hook_match_predicate)`
+/// (`query.py:6517`).
+pub fn is_delegation_parallel_safe(
+    engine: &QueryEngine,
+    cx: &CallCx,
+    tool_call: &ToolCall,
+    hook_predicate: Option<&HookMatch>,
+) -> Result<bool, TurnError> {
+    if !engine.rc().parallel_subagents_enabled {
+        return Ok(false);
+    }
+    if !serial::tool_is_delegation(engine, cx, tool_call)? {
+        return Ok(false);
+    }
+    Ok(!hook_predicate.is_some_and(|p| p.could_match(&tool_call.name)))
 }
 
 /// A predicate over tool names: "could an enabled `pre_tool_use` hook match
@@ -355,7 +421,9 @@ fn serial_truthy(value: &Value) -> bool {
 
 /// `_is_parallel_safe_tool(engine, tool_call, hook_match_predicate)`
 /// (`query.py:6455`).
-fn is_parallel_safe_tool(
+/// `_is_parallel_safe_tool(engine, tool_call, hook_match_predicate)`
+/// (`query.py:6446`).
+pub fn is_parallel_safe_tool(
     cx: &CallCx,
     tool_call: &ToolCall,
     hooks: Option<&HookMatch>,
