@@ -33,6 +33,8 @@ files = [
     "export/owners.d/resume.toml",
     "export/gate/golden_cases/resume_snapshot.py",
     "export/gate/golden/resume_snapshot.jsonl",
+    "export/gate/golden_cases/engine_inventory.py",
+    "export/gate/golden/engine_inventory.json",
     "crates/protocore/tests/resume_*.rs",
     "crates/protocore/tests/resume/**",
     "crates/protocore-py/tests/test_resume_*.py",
