@@ -64,6 +64,10 @@ def main() -> int:
         turn_medians[row["name"]] = round(value, 3) if value is not None else f"unavailable: {why}"
     part_medians = {row["name"]: round(row["median"], 3) if "median" in row else f"unavailable: {row['unavailable']}"
                     for row in parts["results"]}
+    # What the memory target judges and why is written by hand, with the numbers that justify it: keep it.
+    out_path = Path(args.out)
+    kept = json.loads(out_path.read_text(encoding="utf-8")).get("config", {}).get("memory_metric") \
+        if out_path.exists() else None
     baseline = {
         "config": {
             "pin": upstream["commit"].strip(),
@@ -76,6 +80,7 @@ def main() -> int:
             "memory_turns": turn_bench.MEMORY_TURNS,
             "affinity": sorted(os.sched_getaffinity(0)),
             "unit": "milliseconds unless the name says otherwise (rss: MiB; snapshot json: bytes; async for: events/s)",
+            **({"memory_metric": kept} if kept else {}),
         },
         "targets": TARGETS,
         "reference": {"turn_bench": turn_medians, "components": part_medians},

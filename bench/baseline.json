@@ -43,7 +43,38 @@
    4,
    5
   ],
-  "unit": "milliseconds unless the name says otherwise (rss: MiB; snapshot json: bytes; async for: events/s)"
+  "unit": "milliseconds unless the name says otherwise (rss: MiB; snapshot json: bytes; async for: events/s)",
+  "memory_metric": {
+   "judged": "anonymous resident memory: RssAnon of /proc/self/status, after the 3000-message history and after 20 more runs, fresh interpreter per sample",
+   "target": "RssAnon after 20 runs within +-10% of RssAnon after the history (memory_growth_max)",
+   "reported_only": [
+    "RssFile (pages of _rs.so and other mapped files)",
+    "total resident set (statm), the figure judged until 2026-11-13"
+   ],
+   "changed": "2026-11-13",
+   "why": "The total resident set moves with the layout of the code in _rs.so: 170 KB of code that is never called (a probe module linked in) raised the growth from 8.7 % to 9.4 % on the old figure, all of it file pages; RssAnon, what a turn allocates, was the same to the KiB. A target that moves when unused code is added judges the linker, not the turn.",
+   "null_experiment": {
+    "runs": 5,
+    "without_probe": {
+     "total_growth_pct": 8.74,
+     "anon_growth_pct": 5.22,
+     "anon_after_history_mib": 46.828,
+     "anon_after_turns_mib": 49.273
+    },
+    "with_170kb_unused_code": {
+     "total_growth_pct": 9.4,
+     "anon_growth_pct": 5.23,
+     "anon_after_history_mib": 46.824,
+     "anon_after_turns_mib": 49.277
+    }
+   },
+   "at_7b0c172": {
+    "runs": 5,
+    "total_growth_pct": 8.52,
+    "anon_growth_pct": 5.23
+   },
+   "refusal": "no RssAnon line in /proc/self/status (not Linux, or a kernel before 4.5): the memory row is unavailable and the target is never passed"
+  }
  },
  "targets": {
   "approved": "2026-11-03",
@@ -70,7 +101,11 @@
    "snapshot repeated h=3000": 21.346,
    "snapshot json h=3000": 1883804.0,
    "rss after history h=3000": 54.715,
-   "rss after 20 turns h=3000": 250.406
+   "rss after 20 turns h=3000": 250.406,
+   "rss anon after history h=3000": 40.277,
+   "rss anon after 20 turns h=3000": 235.297,
+   "rss file after history h=3000": 14.609,
+   "rss file after 20 turns h=3000": 15.184
   },
   "components": {
    "request build h=0": 0.007,

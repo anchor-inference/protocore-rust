@@ -31,9 +31,15 @@ Scenarios (the in-memory adapters of the pin; the provider takes no time):
    the loop's thread off the CPU (``LoopHold``; Linux);
 5. ``snapshot``: the first and a repeated ``engine.snapshot()`` on 3 000
    messages, and the size of its JSON;
-6. ``memory``: resident set after the 3 000-message history is built and
-   after 20 more turns, one run each (``engine.rearm()`` between them, as a
-   host starts the next run of a conversation), in a fresh interpreter;
+6. ``memory``: the anonymous resident memory (``RssAnon`` of
+   ``/proc/self/status``: heap, stacks, what the process allocated) after the
+   3 000-message history is built and after 20 more turns, one run each
+   (``engine.rearm()`` between them, as a host starts the next run of a
+   conversation), in a fresh interpreter. That is the figure the target judges.
+   The total resident set (``rss``) and its file part (``RssFile``: pages of
+   ``_rs.so`` and the other mapped files, which move with the layout of the
+   code in the library, not with what the turn allocates) are printed beside it
+   and judge nothing;
 7. ``held``: the text turn and the turn with a tool call on 3 000 and
    10 000 messages whose host has read ``.metadata`` of every one of them
    and let it go, or keeps all of them, and the longest time one callback
@@ -96,7 +102,7 @@ TARGETS = {
     "parallel_tools": "8 x native sleep 50 ms <= 70 ms; 8 x Python async sleep 50 ms <= 70 ms; 8 x native CPU 20 ms on 4 workers <= 60 ms",
     "python_tool_cost": "no-op Python tool on C <= 100 us p50 per call",
     "repeated_snapshot": "repeated snapshot at 3k <= 5 ms",
-    "memory": "RSS after 20 runs within +-10% of RSS after the history (no growth from run to run)",
+    "memory": "anonymous memory (RssAnon) after 20 runs within +-10% of RssAnon after the history (no growth from run to run)",
 }
 
 
@@ -454,21 +460,51 @@ def _rss_bytes() -> int:
         return int(f.read().split()[1]) * os.sysconf("SC_PAGE_SIZE")
 
 
+class MemoryUnavailable(RuntimeError):
+    """The process cannot say how much anonymous memory it holds (not Linux, or no ``RssAnon``)."""
+
+
+def _status_kib(field_name: str, text: str) -> int:
+    for line in text.splitlines():
+        if line.startswith(field_name + ":"):
+            parts = line.split()
+            if len(parts) != 3 or parts[2] != "kB" or not parts[1].isdigit():
+                raise MemoryUnavailable(f"/proc/self/status: {field_name} is not '<n> kB': {line!r}")
+            return int(parts[1])
+    raise MemoryUnavailable(f"/proc/self/status has no {field_name} line (needs Linux 4.5 or later)")
+
+
+def memory_fields(status_path: str = "/proc/self/status") -> dict[str, int]:
+    """What the process holds, in bytes: ``anon`` (``RssAnon``, the figure the memory target judges),
+    ``file`` (``RssFile``) and ``rss`` (the total of ``/proc/self/statm``), the last two for the report.
+
+    Refuses loudly - ``MemoryUnavailable`` - where the figure is not there; a
+    zero would be a target passed on nothing.
+    """
+    try:
+        with open(status_path, encoding="ascii") as f:
+            text = f.read()
+    except OSError as exc:
+        raise MemoryUnavailable(f"cannot read {status_path}: {exc}") from exc
+    return {"anon": _status_kib("RssAnon", text) * 1024, "file": _status_kib("RssFile", text) * 1024,
+            "rss": _rss_bytes()}
+
+
 def memory_child() -> None:
-    """One fresh interpreter: RSS after the history, after the turns (JSON on stdout)."""
+    """One fresh interpreter: memory after the history, after the turns (JSON on stdout)."""
     logging.disable(logging.WARNING)
     api = _api()
     out: dict[str, Any] = {"turns": MEMORY_TURNS}
     before = _drives()
     try:
         engine, llm = _engine(api, HISTORY_SIZES[-1])
-        out["after_history"] = _rss_bytes()
+        out["after_history"] = memory_fields()
         for turn in range(MEMORY_TURNS):
             if turn:
                 engine.rearm()  # the next run of the same conversation, as a host starts it
             llm.queue_scripted_stream(_text_stream(api, TEXT_DELTAS))
             asyncio.run(_drain(engine, _user(api)))
-        out["after_turns"] = _rss_bytes()
+        out["after_turns"] = memory_fields()
     except BaseException as exc:  # noqa: BLE001
         out["unavailable"] = _why(exc)
     after = _drives()
@@ -478,8 +514,11 @@ def memory_child() -> None:
 
 
 def scenario_memory(api: dict, repeat: int) -> list[Result]:
-    a = Result("rss after history h=3000", "MiB")
-    b = Result(f"rss after {MEMORY_TURNS} turns h=3000", "MiB")
+    """Anonymous memory (judged), the file part and the total (reported), after the history and after the turns."""
+    rows = {(kind, when): Result(f"rss {kind + ' ' if kind != 'total' else ''}after "
+                                 f"{'history' if when == 'history' else f'{MEMORY_TURNS} turns'} h=3000", "MiB")
+            for kind in ("anon", "file", "total") for when in ("history", "turns")}
+    a, b = rows[("anon", "history")], rows[("anon", "turns")]
     counted: list[list[int] | None] = []
     for _ in range(max(1, min(repeat, 3))):
         proc = subprocess.run([sys.executable, __file__, "--memory-child"], capture_output=True, text=True)
@@ -488,18 +527,22 @@ def scenario_memory(api: dict, repeat: int) -> list[Result]:
         except (ValueError, IndexError):
             data = {"unavailable": f"the child exited {proc.returncode}: {proc.stderr.strip()[-160:]}"}
         if "unavailable" in data:
-            a.unavailable = b.unavailable = data["unavailable"]
+            for row in rows.values():
+                row.unavailable = data["unavailable"]
             break
-        a.samples.append(data["after_history"] / 2**20)
-        b.samples.append(data["after_turns"] / 2**20)
+        for (kind, when), row in rows.items():
+            field_name = {"total": "rss"}.get(kind, kind)
+            row.samples.append(data["after_" + when][field_name] / 2**20)
         a.turns += data["turns"]
         counted.append(data.get("drives"))
     # Each child counts its own turns; the parent's counters do not see them.
     if counted and all(drives is not None for drives in counted):
         a.drives_native = sum(drives[0] for drives in counted)
         a.drives_total = sum(drives[1] for drives in counted)
-    b.count_drives_of(a)
-    return [a, b]
+    for row in rows.values():
+        if row is not a:
+            row.count_drives_of(a)
+    return list(rows.values())
 
 
 def scenario_held(api: dict, repeat: int) -> list[Result]:
@@ -649,7 +692,11 @@ def main() -> int:
         "parallel_tools": f"8 x python async sleep: {m('8 x python async sleep 50 ms')}; native tools: not in this lane yet",
         "python_tool_cost": f"no-op python tool {m('8 x no-op python tool')}",
         "repeated_snapshot": f"repeated snapshot {m('snapshot repeated h=3000')} (first {m('snapshot first h=3000')})",
-        "memory": f"rss {m('rss after history h=3000')} after history, {m(f'rss after {MEMORY_TURNS} turns h=3000')} after turns",
+        "memory": f"anon {m('rss anon after history h=3000')} after history, "
+                  f"{m(f'rss anon after {MEMORY_TURNS} turns h=3000')} after turns; "
+                  f"(reported only: file {m('rss file after history h=3000')} -> "
+                  f"{m(f'rss file after {MEMORY_TURNS} turns h=3000')}, total {m('rss after history h=3000')} -> "
+                  f"{m(f'rss after {MEMORY_TURNS} turns h=3000')})",
     }
     print(f"\n== criteria {label} (measured; bench/bench_gate.py judges the approved ones) ==")
     for key in TARGETS:

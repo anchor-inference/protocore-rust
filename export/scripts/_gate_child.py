@@ -134,7 +134,7 @@ class _SwappingLoader:
                 swap_stand_ins(self._mode)
 
 
-SWAPPED = {"mode": None, "replaced": 0}
+SWAPPED = {"mode": None, "replaced": 0, "names": []}
 _RUNNING: list[str] = []  # protocore modules whose code is running now
 _TAKEN: list[tuple[dict, str, object]] = []  # (module namespace, name, stand-in) swapped out
 
@@ -214,6 +214,8 @@ def swap_stand_ins(mode: str) -> int:
                 replaced += 1
     SWAPPED["mode"] = mode
     SWAPPED["replaced"] = len(_TAKEN)
+    # By name, so the runs of several processes can be counted as one run.
+    SWAPPED["names"] = sorted(f"{ns.get('__name__', '?')}.{key}" for ns, key, _ in _TAKEN)
     return len(_TAKEN)
 
 
