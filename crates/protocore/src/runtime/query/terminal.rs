@@ -2413,6 +2413,35 @@ pub async fn maybe_drive_longfile_convergence_yielding(
     Ok(forced)
 }
 
+// ---- a consultation the host makes ------------------------------------------------
+
+/// `async for evt in policy.apply(turn)` of one policy on `turn`, its
+/// events yielded by the drive the call runs on.
+pub async fn apply_policy_yielding(
+    engine: &QueryEngine,
+    cx: &CallCx,
+    policy: &dyn crate::runtime::turn_policies::NativeTurnPolicy,
+    turn: &crate::contracts::turn_policy::TurnContext,
+) -> Result<(), TurnError> {
+    let mut sink = super::policies::TurnSink::new(engine, cx);
+    let ran = policy.apply(cx, turn, &mut sink).await;
+    sink.finish(ran)
+}
+
+/// `async for evt in _CORE_TURN_POLICIES.apply(turn)` (`query.py:13740`):
+/// the core's policies at `turn.coordinate`, in order, until one takes the
+/// turn; `turn.outcome` is what the consultation granted.
+pub async fn apply_core_policies_yielding(
+    engine: &QueryEngine,
+    cx: &CallCx,
+    turn: &mut crate::contracts::turn_policy::TurnContext,
+) -> Result<(), TurnError> {
+    let registry = super::policies::skeleton_core_policies(engine);
+    let mut sink = super::policies::TurnSink::new(engine, cx);
+    let ran = registry.apply(cx, turn, &mut sink).await;
+    sink.finish(ran)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

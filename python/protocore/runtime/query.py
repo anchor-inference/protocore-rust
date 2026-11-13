@@ -386,7 +386,7 @@ _policy_message_stop = _Unbuilt("protocore.runtime.query._policy_message_stop")
 _policy_pair_orphan_tool_calls = _Unbuilt("protocore.runtime.query._policy_pair_orphan_tool_calls")
 _record_nothing = _Unbuilt("protocore.runtime.query._record_nothing")
 _policy_state_change = _Unbuilt("protocore.runtime.query._policy_state_change")
-_turn_at = _Unbuilt("protocore.runtime.query._turn_at")
+from protocore._rs.runtime.query import _turn_at as _turn_at
 _turn_budget_after = _Unbuilt("protocore.runtime.query._turn_budget_after")
 _effective_policies = _Unbuilt("protocore.runtime.query._effective_policies")
 _finish_taken_over = _Unbuilt("protocore.runtime.query._finish_taken_over")
@@ -643,4 +643,4 @@ _safe_hook_invoke = _Unbuilt("protocore.runtime.query._safe_hook_invoke")
 _as_provider_deltas = _Unbuilt("protocore.runtime.query._as_provider_deltas")
 from protocore._rs.runtime.query import _resolve_safety_band_value as _resolve_safety_band_value
 __all__ = ["answer_pending", "resume", "resume_approved_tool", "resume_interrupts"]
-_CORE_TURN_POLICIES = _Unbuilt("protocore.runtime.query._CORE_TURN_POLICIES")
+from protocore._rs.runtime.query import _CORE_TURN_POLICIES as _CORE_TURN_POLICIES
