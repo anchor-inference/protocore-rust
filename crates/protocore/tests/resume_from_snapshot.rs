@@ -457,3 +457,44 @@ async fn the_preserved_terminal_candidate_and_its_latches_travel_through_a_snaps
         .with_unwitnessed(|s: &mut protocore::runtime::query::terminal::SelfVerifyState| s.clone());
     assert_eq!(restored.candidate, None);
 }
+
+#[tokio::test]
+async fn a_verification_lifecycle_comes_back_and_a_foreign_one_resumes_failed() {
+    let source = a_finished_run().await;
+    source.engine.begin_evidence_collection("ledger-1").unwrap();
+    let taken = snapshot_of(&source.engine);
+    assert!(taken.contains_key("verification"));
+    let picked_up = rig();
+    seamed(&picked_up.engine);
+    resume(&picked_up.engine, &taken).await.unwrap();
+    assert_eq!(
+        picked_up.engine.verification_lifecycle(),
+        source.engine.verification_lifecycle()
+    );
+
+    // A ledger whose open attempt belongs to another engine of the tree: a
+    // well-formed lifecycle that is not this engine's.
+    let mut foreign = taken.clone();
+    foreign["verification"]["ledger"]["attempt_owner"] = json!({"run_id": "a-child", "root_run_id": "r", "depth": 1, "parent_run_id": "r", "subagent_id": "sa-1"});
+    let other = rig();
+    seamed(&other.engine);
+    resume(&other.engine, &foreign).await.unwrap();
+    let lifecycle = other.engine.verification_lifecycle();
+    assert_eq!(
+        lifecycle.state,
+        protocore::contracts::evidence::VerificationState::Failed
+    );
+    assert_eq!(
+        lifecycle.restore_error.as_deref(),
+        Some("verification snapshot run binding failed")
+    );
+
+    // A snapshot without the key resets the lifecycle.
+    let mut plain = taken;
+    plain.remove("verification");
+    resume(&picked_up.engine, &plain).await.unwrap();
+    assert_eq!(
+        picked_up.engine.verification_lifecycle(),
+        protocore::contracts::evidence::VerificationLifecycle::default()
+    );
+}

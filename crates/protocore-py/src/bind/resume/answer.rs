@@ -26,7 +26,7 @@ fn no_events(
 }
 
 /// How the crate's refusal reaches the awaiting host.
-fn failure(error: TurnError) -> TurnFailure {
+pub(super) fn failure(error: TurnError) -> TurnFailure {
     match error {
         TurnError::Cancelled => TurnFailure::Cancelled,
         TurnError::Closed => TurnFailure::Closed,

@@ -750,9 +750,6 @@ fn first_unheld(snapshot: &Map<String, Value>) -> Option<String> {
             return Some(key.to_string());
         }
     }
-    if snapshot.contains_key("verification") {
-        return Some("verification".into());
-    }
     None
 }
 
@@ -1060,6 +1057,9 @@ async fn resume_pulled(
         });
         s.request_overhead_tokens_raw = restored_overhead;
         s.compaction_state = restored_compaction;
+        if !snapshot.contains_key("verification") {
+            s.verification_lifecycle = Default::default();
+        }
         s.terminal_only_active = truthy(snapshot, "terminal_only_active");
         s.per_turn.terminal_call_forced = truthy(snapshot, "terminal_call_forced");
         s.per_turn.terminal_call_forced_attempts = restored_forced_attempts;
@@ -1120,6 +1120,22 @@ async fn resume_pulled(
         s.deferral.seeded_tool_names = Vec::new();
         s.deferral.pending_seed_tool_groups = Vec::new();
     });
+    // The verification lifecycle (`:3838-3850`): the run identity was
+    // checked above (a snapshot of another run is refused before anything
+    // changes), so what is left is whether the lifecycle is bound to this
+    // engine; one that is not resumes failed, with the reason.
+    if let Some(stored) = snapshot.get("verification") {
+        let lifecycle = crate::contracts::evidence::VerificationLifecycle::from_snapshot(stored);
+        if engine.replace_verification_lifecycle(lifecycle).is_err() {
+            engine.with_state_host(|s| {
+                s.verification_lifecycle = crate::contracts::evidence::VerificationLifecycle {
+                    state: crate::contracts::evidence::VerificationState::Failed,
+                    restore_error: Some("verification snapshot run binding failed".into()),
+                    ..Default::default()
+                };
+            });
+        }
+    }
     engine.forget_persisted_history();
     // The wind-down (`:4168-4182`): its state, then the notice put back in
     // front of a run that is still wound down.
