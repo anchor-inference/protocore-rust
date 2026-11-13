@@ -33,7 +33,14 @@ Scenarios (the in-memory adapters of the pin; the provider takes no time):
    messages, and the size of its JSON;
 6. ``memory``: resident set after the 3 000-message history is built and
    after 20 more turns, one run each (``engine.rearm()`` between them, as a
-   host starts the next run of a conversation), in a fresh interpreter.
+   host starts the next run of a conversation), in a fresh interpreter;
+7. ``held``: the text turn and the turn with a tool call on 3 000 messages
+   whose host has read ``.metadata`` of every one of them. A dict a message
+   handed out can be changed in place, so the wheel looks at each such
+   message again whenever code of the host ran before the turn reads on
+   (``docs/native/engine-surface.md``, "A message changed in place"): the
+   most a host can make that cost. On the reference the read changes
+   nothing.
 
 Pin the run to fixed cores (``taskset -c 2-5 …``) and use the
 ``performance`` governor where there is one; the configuration block prints
@@ -490,8 +497,34 @@ def scenario_memory(api: dict, repeat: int) -> list[Result]:
     return [a, b]
 
 
+def scenario_held(api: dict, repeat: int) -> list[Result]:
+    size = HISTORY_SIZES[-1]
+
+    def hold(engine) -> None:
+        for message in engine.history:
+            message.metadata  # noqa: B018 - the read hands the dict to Python
+
+    def text_turn() -> float:
+        engine, llm = _engine(api, size)
+        hold(engine)
+        llm.queue_scripted_stream(_text_stream(api, TEXT_DELTAS))
+        seconds, _ = asyncio.run(_drain(engine, _user(api)))
+        return seconds * 1e3
+
+    def tool_turn() -> float:
+        engine, llm = _engine(api, size, [_tool_class(api, 0.0)("Noop")])
+        hold(engine)
+        llm.queue_tool_call_response(tool_call_id="toolu_bench", tool_name="Noop", tool_input={})
+        llm.queue_scripted_stream(_text_stream(api, TEXT_DELTAS))
+        seconds, _ = asyncio.run(_drain(engine, _user(api)))
+        return seconds * 1e3
+
+    return [_measure(f"turn text h={size}, every metadata held", "ms", repeat, text_turn),
+            _measure(f"turn one tool call h={size}, every metadata held", "ms", repeat, tool_turn)]
+
+
 SCENARIOS = {"turn": scenario_turn, "deltas": scenario_deltas, "parallel": scenario_parallel, "lag": scenario_lag,
-             "snapshot": scenario_snapshot, "memory": scenario_memory}
+             "snapshot": scenario_snapshot, "memory": scenario_memory, "held": scenario_held}
 
 
 def _config(impl: str, lane: str) -> dict:
