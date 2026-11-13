@@ -42,6 +42,7 @@ use protocore::ports::PortError;
 use pyo3::prelude::*;
 
 use super::drive::{CallCtl, Drive, WATCHDOG};
+use super::runtime::on_runtime_thread;
 
 /// Which kind of call.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -61,7 +62,9 @@ pub(crate) struct HostCall<T> {
     rx: handoff::Receiver<Result<T, PortError>>,
     kind: CallKind,
     start: Option<Start>,
-    watchdog: Pin<Box<tokio::time::Sleep>>,
+    /// Made at the first poll on a worker: a call polled by the consumer
+    /// itself needs no look at whether the consumer is still there.
+    watchdog: Option<Pin<Box<tokio::time::Sleep>>>,
     done: bool,
 }
 
@@ -78,7 +81,7 @@ impl<T> HostCall<T> {
             rx,
             kind: CallKind::Inline,
             start: Some(start),
-            watchdog: Box::pin(tokio::time::sleep(WATCHDOG)),
+            watchdog: None,
             done: false,
         }
     }
@@ -126,15 +129,22 @@ impl<T> Future for HostCall<T> {
         }
         if let Poll::Ready(answer) = Pin::new(&mut this.rx).poll(cx) {
             this.done = true;
+            this.drive.turn_clock.lap(super::profile::Span::InlineWait);
             return Poll::Ready(answer.unwrap_or_else(|_| Err(this.drive.gone().into_port())));
         }
-        while this.watchdog.as_mut().poll(cx).is_ready() {
+        if !on_runtime_thread() {
+            return Poll::Pending;
+        }
+        let watchdog = this
+            .watchdog
+            .get_or_insert_with(|| Box::pin(tokio::time::sleep(WATCHDOG)));
+        while watchdog.as_mut().poll(cx).is_ready() {
             if let Some(err) = this.drive.abandoned() {
                 this.done = true;
                 return Poll::Ready(Err(err.into_port()));
             }
             let next = tokio::time::Instant::now() + WATCHDOG;
-            this.watchdog.as_mut().reset(next);
+            watchdog.as_mut().reset(next);
         }
         Poll::Pending
     }

@@ -240,6 +240,7 @@ async def test_a_branch_runs_in_a_copy_of_the_consumer_s_context(scripted):
     assert events == [["consumer"]]
 
 
+@pytest.mark.turn_paths("runtime")
 async def test_the_loop_s_thread_makes_no_wake_of_the_runtime_itself(scripted):
     """Waking a turn from the loop's thread waits on the runtime's scheduler
     mutexes; under load a preempted worker holding one keeps the loop asleep
@@ -270,3 +271,25 @@ async def test_the_loop_s_thread_makes_no_wake_of_the_runtime_itself(scripted):
     finally:
         hold(False)
     assert await asyncio.wait_for(task, 5) == ["answered", 0, 1, 2]
+
+
+@pytest.mark.turn_paths("consumer")
+async def test_a_turn_its_consumer_polls_needs_no_wake_of_the_runtime(scripted):
+    """The consumer polls the turn in its own step: a host call and the
+    events after it wake nothing on the runtime, so the turn ends even while
+    the wake relay is held."""
+    from protocore._rs import native as ext
+
+    hold = getattr(ext, "_hold_wake_relay", None)
+    if hold is None:
+        pytest.skip("needs a wheel built with rt-testing")
+
+    async def host():
+        return "answered"
+
+    hold(True)
+    try:
+        turn = scripted([("host", 0, (), True), ("emit_range", 3)], hosts=[host])
+        assert await asyncio.wait_for(collect(turn), 5) == ["answered", 0, 1, 2]
+    finally:
+        hold(False)

@@ -114,6 +114,12 @@ fn current() -> PyResult<Arc<Built>> {
 }
 
 /// Spawn `fut` on the runtime, building it first when needed.
+/// The runtime's handle: what a thread that is not a worker enters to poll
+/// a turn, and what spawns a turn's runner.
+pub(crate) fn handle() -> PyResult<tokio::runtime::Handle> {
+    Ok(current()?.runtime.handle().clone())
+}
+
 pub(crate) fn spawn<F>(fut: F) -> PyResult<()>
 where
     F: std::future::Future<Output = ()> + Send + 'static,
