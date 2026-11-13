@@ -28,10 +28,10 @@
 //! `tokio_util::CancellationToken` is not used: once cancelled it stays
 //! cancelled, which is not how asyncio delivers a cancellation.
 
-use std::cell::Cell;
+use std::cell::RefCell;
 use std::future::{Future, poll_fn};
 use std::pin::{Pin, pin};
-use std::sync::atomic::{AtomicU32, Ordering};
+use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
 use std::task::{Context, Poll};
 
 use tokio::sync::Notify;
@@ -49,10 +49,25 @@ pub struct Cancelled;
 /// [`request`](Self::request) is `Task.cancel()`: it adds one undelivered
 /// request and wakes the await the drive stands on. The await consumes it
 /// ([`cancellable`], [`cancellable_task`]).
-#[derive(Debug, Default)]
+#[derive(Debug)]
 pub struct CancelSignal {
+    /// Who this signal is, for work on its own ([`OnItsOwn`]) to tell the
+    /// signal it does not take from any other: never handed out twice in a
+    /// process, so a signal made where a dropped one lived is another one.
+    id: u64,
     requested: AtomicU32,
     notify: Notify,
+}
+
+impl Default for CancelSignal {
+    fn default() -> Self {
+        static NEXT: AtomicU64 = AtomicU64::new(1);
+        Self {
+            id: NEXT.fetch_add(1, Ordering::Relaxed),
+            requested: AtomicU32::new(0),
+            notify: Notify::new(),
+        }
+    }
 }
 
 impl CancelSignal {
@@ -68,19 +83,20 @@ impl CancelSignal {
     }
 
     /// How many requests have not been delivered yet. None of them is for
-    /// work on its own ([`OnItsOwn`]), which sees 0.
+    /// work on its own ([`OnItsOwn`]) this signal's drive left, which sees 0.
     pub fn pending(&self) -> u32 {
-        if on_its_own() {
+        if on_its_own(self.id) {
             return 0;
         }
         self.requested.load(Ordering::Acquire)
     }
 
     /// Deliver one request: `true` and one fewer pending when there was one.
-    /// Work on its own ([`OnItsOwn`]) takes none: a request is for the task
-    /// of the drive.
+    /// Work on its own ([`OnItsOwn`]) takes none of the drive that left it:
+    /// such a request is for the task of the drive. A signal of its own (the
+    /// one a timeout inside the work delivers through) it takes.
     pub fn try_take(&self) -> bool {
-        if on_its_own() {
+        if on_its_own(self.id) {
             return false;
         }
         self.requested
@@ -107,27 +123,34 @@ impl CancelSignal {
 }
 
 thread_local! {
-    /// The code running on this thread is work on its own ([`OnItsOwn`]).
-    static ON_ITS_OWN: Cell<bool> = const { Cell::new(false) };
+    /// The signals whose requests the code running on this thread does not
+    /// take: one per [`OnItsOwn`] being polled, the innermost last.
+    static ON_ITS_OWN: RefCell<Vec<u64>> = const { RefCell::new(Vec::new()) };
 }
 
-/// Whether the running code is work on its own ([`OnItsOwn`]).
-fn on_its_own() -> bool {
-    ON_ITS_OWN.with(Cell::get)
+/// Whether the running code is work on its own ([`OnItsOwn`]) left by the
+/// drive of the signal `id`.
+fn on_its_own(id: u64) -> bool {
+    ON_ITS_OWN.with(|ids| ids.borrow().contains(&id))
 }
 
 /// Work that is a task of its own in the reference and that nobody cancels
 /// with the drive: the inner task of `asyncio.shield`, a branch a fail-fast
 /// `asyncio.gather` left running. `Task.cancel()` of the drive's task does
 /// not reach such a task, so a cancellable await inside it never consumes a
-/// request of the drive's [`CancelSignal`], whichever signal it was given.
+/// request of the drive's [`CancelSignal`]. Every other signal works inside
+/// it as anywhere: `asyncio.wait_for` in such a task cancels what it times.
 pub struct OnItsOwn<F> {
+    drive: u64,
     inner: Pin<Box<F>>,
 }
 
 impl<F> OnItsOwn<F> {
-    pub fn new(work: F) -> Self {
+    /// `work`, which takes no request of `drive`, the signal of the drive
+    /// that leaves it.
+    pub fn new(drive: &CancelSignal, work: F) -> Self {
         Self {
+            drive: drive.id,
             inner: Box::pin(work),
         }
     }
@@ -137,13 +160,15 @@ impl<F: Future> Future for OnItsOwn<F> {
     type Output = F::Output;
 
     fn poll(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<F::Output> {
-        struct Back(bool);
+        struct Back;
         impl Drop for Back {
             fn drop(&mut self) {
-                ON_ITS_OWN.with(|c| c.set(self.0));
+                ON_ITS_OWN.with(|ids| ids.borrow_mut().pop());
             }
         }
-        let _back = Back(ON_ITS_OWN.with(|c| c.replace(true)));
+        let drive = self.drive;
+        ON_ITS_OWN.with(|ids| ids.borrow_mut().push(drive));
+        let _back = Back;
         self.inner.as_mut().poll(cx)
     }
 }
@@ -370,7 +395,7 @@ where
     F: Future + Send + 'static,
     F::Output: Send + 'static,
 {
-    let mut work = Box::pin(OnItsOwn::new(super::join::Branch::task(work)));
+    let mut work = Box::pin(OnItsOwn::new(sig, super::join::Branch::task(work)));
     if sig.try_take() {
         detach.detach(Box::pin(async move {
             work.await;

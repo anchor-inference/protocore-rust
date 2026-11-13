@@ -382,9 +382,15 @@ impl DriveScope for DriveShared {
     }
 
     /// The work joins the turn's future ([`Whole`]): polled by whoever
-    /// polls the turn, to its end, whatever becomes of the turn.
+    /// polls the turn, to its end, whatever becomes of the turn. It is work
+    /// on its own: the drive's cancellation is not for it, whoever hands it
+    /// over.
     fn detach(&self, work: BoxFuture<'static, ()>) {
-        self.kept.push(work);
+        self.kept
+            .push(Box::pin(protocore::exec::cancel::OnItsOwn::new(
+                &self.cancel,
+                work,
+            )));
         // Pairs with the fence of `Whole`'s end: either the turn's future
         // is still there and takes the work, or this sees it is not.
         std::sync::atomic::fence(Ordering::SeqCst);
