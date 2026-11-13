@@ -129,11 +129,25 @@ pub type SelfVerifyTrigger =
 /// `query_engine.py:1477-1478`), the engine's slot of this module. The
 /// counter is shared with the pre-dispatch terminal verify, which debits it
 /// too.
+///
+/// The pre-dispatch verify's own latch and the preserved terminal candidate
+/// live here too (`_pre_dispatch_terminal_verify_used`,
+/// `_terminal_candidate`, `_terminal_candidate_reveto_used`,
+/// `query_engine.py:1488-1499`): none of them is in
+/// `_REARM_PRESERVED_ATTRS`.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct SelfVerifyState {
     pub used: bool,
     pub extra_turns_used: i64,
+    /// `_pre_dispatch_terminal_verify_used`.
+    pub pre_dispatch_used: bool,
+    /// `_terminal_candidate`: the first substantive draft a veto withheld.
+    pub candidate: Option<Map<String, Value>>,
+    /// `_terminal_candidate_reveto_used`.
+    pub candidate_reveto_used: bool,
 }
+
+pub use crate::runtime::query_engine::config::PreDispatchVerifyTrigger;
 
 /// `_maybe_inject_pre_terminal_self_verify(engine)` (`query.py:8038`):
 /// `true` when the one corrective turn went in (and the snapshot was
@@ -328,7 +342,7 @@ fn refuses_answer(message: &Message) -> bool {
 
 /// `_is_non_terminal_tool_activity(block, terminal_tool, call_names)`
 /// (`query.py:8363`).
-fn is_non_terminal_tool_activity(
+pub fn is_non_terminal_tool_activity(
     block: &ContentBlock,
     terminal_tool: &str,
     call_names: &std::collections::HashMap<&str, &str>,
@@ -416,6 +430,37 @@ pub struct ForcedToolSlot {
 /// wind-down's withdrawal and by nothing else.
 pub fn terminal_only_enforced(engine: &QueryEngine) -> bool {
     soft_stop::tools_withdrawn(engine)
+}
+
+/// `_terminal_only_blocks(engine, tool_call)` (`query.py:10421`): a
+/// non-terminal call is refused while the wind-down has withdrawn the tools,
+/// the latch is on and the run has not answered through its terminal tool.
+pub fn terminal_only_blocks(engine: &QueryEngine, tool_call: &ToolCall) -> bool {
+    if !terminal_only_enforced(engine) {
+        return false;
+    }
+    if !engine.with_state_host(|s| s.terminal_only_active) {
+        return false;
+    }
+    let config = engine.config();
+    if history_has_terminal_tool_result(&engine.history(), config.expected_terminal_tool.as_deref())
+    {
+        return false;
+    }
+    match resolved_terminal_tool_name(engine) {
+        None => false,
+        Some(name) => tool_call.name != name,
+    }
+}
+
+/// `_terminal_only_error_message(engine, blocked_tool_name)` (`query.py:10457`).
+pub fn terminal_only_error_message(engine: &QueryEngine, blocked_tool_name: &str) -> String {
+    let terminal = resolved_terminal_tool_name(engine)
+        .unwrap_or_else(|| "the configured terminal tool".to_owned());
+    format!(
+        "tool '{blocked_tool_name}' execution blocked: [terminal-only mode: deadline reached — \
+         call {terminal} now with your best-evidence answer]"
+    )
 }
 
 /// The forced-tool slot of a request (`query.py:5057-5205`): a run-level
@@ -534,6 +579,484 @@ pub fn request_thinking_enabled(engine: &QueryEngine, slot: &ForcedToolSlot) -> 
         return false;
     }
     engine.effective_thinking_enabled()
+}
+
+/// `_apply_terminal_synthesis_output_reserve(engine, max_output_tokens,
+/// output_cap)` (`query.py:7879`): on the forced-final turn (the
+/// terminal-only latch, or the deadline reached) the output budget is at
+/// least the rc's reserve, never above the global cap.
+pub fn apply_terminal_synthesis_output_reserve(
+    engine: &QueryEngine,
+    max_output_tokens: i64,
+    output_cap: i64,
+) -> i64 {
+    let reserve = engine.rc().terminal_synthesis_output_reserve_tokens;
+    if reserve <= 0 {
+        return max_output_tokens;
+    }
+    if !(engine.with_state_host(|s| s.terminal_only_active)
+        || super::recovery::terminal_deadline_reached(engine))
+    {
+        return max_output_tokens;
+    }
+    max_output_tokens.max(reserve.min(output_cap))
+}
+
+// ------------------------------------------- the gates of a terminal dispatch
+
+/// `_TERMINAL_ANSWER_REFS_KEY` / `_TERMINAL_ANSWER_REFS_LEGACY_ALIAS`
+/// (`query.py:1671-1672`).
+pub const TERMINAL_ANSWER_REFS_KEYS: [&str; 2] = ["refs", "sources"];
+
+/// `_TERMINAL_CANDIDATE_REVETO_FALLBACK` (`query.py:8125`).
+pub const TERMINAL_CANDIDATE_REVETO_FALLBACK: &str = "Your previous answer was withheld and this \
+replacement is empty or much shorter than the answer you had already drafted. Do not shorten or \
+drop your answer — re-send your full answer.";
+
+fn self_verify_state(engine: &QueryEngine) -> SelfVerifyState {
+    engine
+        .slots()
+        .with_unwitnessed(|s: &mut SelfVerifyState| s.clone())
+}
+
+fn update_self_verify<R>(engine: &QueryEngine, f: impl FnOnce(&mut SelfVerifyState) -> R) -> R {
+    engine.slots().with_unwitnessed(f)
+}
+
+/// The prose gate's latches as the engine state holds them.
+pub fn prose_gate_latches(engine: &QueryEngine) -> ProseGateLatches {
+    engine.with_state_host(|s| ProseGateLatches {
+        used: s.finalize_prose_gate_used,
+        pointer_attempts: s.pointer_answer_repair_attempts,
+    })
+}
+
+/// `_finalize_prose_gate_applies(engine, tool_call)` (`query.py:8861`).
+pub fn finalize_prose_gate_applies(
+    engine: &QueryEngine,
+    cx: &CallCx,
+    tool_call: &ToolCall,
+) -> Result<bool, TurnError> {
+    let config = engine.config();
+    let rc = &config.rc;
+    if !rc.finalize_prose_gate_enabled {
+        return Ok(false);
+    }
+    let Some(terminal_tool) = resolved_terminal_tool_name(engine) else {
+        return Ok(false);
+    };
+    if tool_call.name != terminal_tool {
+        return Ok(false);
+    }
+    if terminal_tool_carries_answer_field(engine, cx, &terminal_tool)? {
+        return Ok(false);
+    }
+    let history = engine.history();
+    let latches = prose_gate_latches(engine);
+    if prose_after_work(&history, &terminal_tool, rc.finalize_prose_gate_min_chars) {
+        if pointer_answer_repair_budget_spent(rc, latches) {
+            return Ok(false);
+        }
+        return Ok(pointer_answer_evidence(&history, &config).is_some());
+    }
+    Ok(!latches.used)
+}
+
+/// `_release_pointer_answer_repair(engine)` (`query.py:9374`): say, once,
+/// that the run finishes on an answer the pointer refusal rejected.
+pub fn release_pointer_answer_repair(engine: &QueryEngine) {
+    let latches = prose_gate_latches(engine);
+    let config = engine.config();
+    if latches.pointer_attempts == 0
+        || engine.with_state_host(|s| s.pointer_answer_repair_released)
+        || !pointer_answer_repair_budget_spent(&config.rc, latches)
+    {
+        return;
+    }
+    let Some((path, answer_chars, written_chars)) =
+        pointer_answer_evidence(&engine.history(), &config)
+    else {
+        return;
+    };
+    engine.with_state_host(|s| s.pointer_answer_repair_released = true);
+    tracing::warn!(
+        target: LOGGER,
+        "DIAG query.finalize_prose_gate.pointer_answer_budget_spent run={} tenant={} turn={} \
+         attempts={}/{} answer_chars={} written_chars={} path={}",
+        config.run_id,
+        config.tenant_id,
+        engine.turn_id(),
+        latches.pointer_attempts,
+        config.rc.finalize_prose_gate_pointer_max_repair_attempts,
+        answer_chars,
+        written_chars,
+        path
+    );
+}
+
+/// `_terminal_candidate_message(tool_call)` (`query.py:8130`).
+pub fn terminal_candidate_message(tool_call: &ToolCall) -> String {
+    match tool_call.arguments.get("message") {
+        Some(Value::String(message)) => py_strip(message).to_string(),
+        _ => String::new(),
+    }
+}
+
+/// `_terminal_candidate_snapshot_args(tool_call)` (`query.py:8148`).
+pub fn terminal_candidate_snapshot_args(tool_call: &ToolCall) -> Map<String, Value> {
+    tool_call.arguments.clone()
+}
+
+/// `_terminal_candidate_hash(message)` (`query.py:8163`).
+pub fn terminal_candidate_hash(message: &str) -> String {
+    use sha2::Digest;
+    let digest = sha2::Sha256::digest(message.as_bytes());
+    digest.iter().map(|b| format!("{b:02x}")).collect()
+}
+
+fn candidate_is_substantive(candidate: Option<&Map<String, Value>>) -> bool {
+    candidate
+        .and_then(|c| c.get("substantive"))
+        .is_some_and(json_truthy)
+}
+
+/// `_resolve_terminal_candidate_corrective(engine, tool_call, corrective)`
+/// (`query.py:8168`): keep the first substantive draft a veto withheld, and
+/// re-veto once a repair that regresses from it.
+pub fn resolve_terminal_candidate_corrective(
+    engine: &QueryEngine,
+    tool_call: &ToolCall,
+    corrective: Option<String>,
+) -> Option<String> {
+    let config = engine.config();
+    let rc = &config.rc;
+    if !rc.terminal_candidate_preserve_enabled {
+        return corrective;
+    }
+    let message = terminal_candidate_message(tool_call);
+    let chars = message.chars().count();
+    let min_chars = rc.terminal_answer_min_message_chars.max(0);
+    let substantive_floor = min_chars.max(1);
+    let is_substantive = i64::try_from(chars).unwrap_or(i64::MAX) >= substantive_floor;
+    let state = self_verify_state(engine);
+    let vetoes = corrective.as_deref().is_some_and(|text| !text.is_empty());
+    if candidate_is_substantive(state.candidate.as_ref()) {
+        let saved_chars = state
+            .candidate
+            .as_ref()
+            .and_then(|c| c.get("message_chars"))
+            .map_or_else(|| "None".to_string(), py_value_str);
+        let regressed = message.is_empty()
+            || (min_chars > 0 && i64::try_from(chars).unwrap_or(i64::MAX) < min_chars);
+        if !regressed {
+            return corrective;
+        }
+        if !state.candidate_reveto_used {
+            update_self_verify(engine, |s| s.candidate_reveto_used = true);
+            tracing::warn!(
+                target: LOGGER,
+                "DIAG terminal_candidate.regressed run={} tenant={} action=reveto saved_chars={} \
+                 new_chars={}",
+                config.run_id,
+                config.tenant_id,
+                saved_chars,
+                chars,
+            );
+            return Some(
+                corrective
+                    .filter(|text| !text.is_empty())
+                    .unwrap_or_else(|| TERMINAL_CANDIDATE_REVETO_FALLBACK.to_string()),
+            );
+        }
+        tracing::warn!(
+            target: LOGGER,
+            "DIAG terminal_candidate.regressed run={} tenant={} action=allow saved_chars={} \
+             new_chars={}",
+            config.run_id,
+            config.tenant_id,
+            saved_chars,
+            chars,
+        );
+        return None;
+    }
+    if vetoes && is_substantive {
+        let hash = terminal_candidate_hash(&message);
+        let mut candidate = Map::new();
+        candidate.insert("tool".into(), Value::from(tool_call.name.clone()));
+        candidate.insert(
+            "args".into(),
+            Value::Object(terminal_candidate_snapshot_args(tool_call)),
+        );
+        candidate.insert(
+            "veto_reason".into(),
+            Value::from("pre_dispatch_terminal_verify"),
+        );
+        candidate.insert("candidate_hash".into(), Value::from(hash.clone()));
+        candidate.insert("message_chars".into(), Value::from(chars));
+        candidate.insert("substantive".into(), Value::Bool(true));
+        update_self_verify(engine, |s| s.candidate = Some(candidate));
+        tracing::warn!(
+            target: LOGGER,
+            "DIAG terminal_candidate.preserved run={} tenant={} chars={} hash={}",
+            config.run_id,
+            config.tenant_id,
+            chars,
+            hash,
+        );
+    }
+    corrective
+}
+
+/// `str(value)` of a JSON value, for a log line.
+fn py_value_str(value: &Value) -> String {
+    match value {
+        Value::Null => "None".into(),
+        Value::Bool(true) => "True".into(),
+        Value::Bool(false) => "False".into(),
+        Value::String(s) => s.clone(),
+        other => other.to_string(),
+    }
+}
+
+/// `_terminal_candidate_repair_applies(engine, tool_call)` (`query.py:8282`).
+pub fn terminal_candidate_repair_applies(engine: &QueryEngine, tool_call: &ToolCall) -> bool {
+    let config = engine.config();
+    if !config.rc.terminal_candidate_preserve_enabled {
+        return false;
+    }
+    if config.expected_terminal_tool.as_deref() != Some(tool_call.name.as_str()) {
+        return false;
+    }
+    candidate_is_substantive(self_verify_state(engine).candidate.as_ref())
+}
+
+/// `_count_terminal_answer_cited_refs(tool_call)` (`query.py:9452`).
+pub fn count_terminal_answer_cited_refs(tool_call: &ToolCall) -> usize {
+    for key in TERMINAL_ANSWER_REFS_KEYS {
+        if let Some(Value::Array(items)) = tool_call.arguments.get(key) {
+            let count = items
+                .iter()
+                .filter(|item| item.as_str().is_some_and(|s| !py_strip(s).is_empty()))
+                .count();
+            if count > 0 {
+                return count;
+            }
+        }
+    }
+    0
+}
+
+/// `_pre_dispatch_terminal_verify_applies(engine, tool_call)` (`query.py:9476`).
+pub fn pre_dispatch_terminal_verify_applies(engine: &QueryEngine, tool_call: &ToolCall) -> bool {
+    let config = engine.config();
+    let rc = &config.rc;
+    if !rc.pre_dispatch_terminal_verify_enabled {
+        return false;
+    }
+    if config.expected_terminal_tool.as_deref() != Some(tool_call.name.as_str()) {
+        return false;
+    }
+    let state = self_verify_state(engine);
+    if state.pre_dispatch_used {
+        return false;
+    }
+    if state.extra_turns_used >= rc.pre_terminal_self_verify_max_extra_turns {
+        return false;
+    }
+    config.pre_dispatch_terminal_verify_trigger.is_some()
+}
+
+/// `_resolve_pre_dispatch_terminal_veto(engine, tool_call)` (`query.py:9518`):
+/// the host's corrective message when it vetoes, `None` otherwise. A trigger
+/// that raises is no veto (`except Exception`), a part not built is loud.
+pub fn resolve_pre_dispatch_terminal_veto(
+    engine: &QueryEngine,
+    cx: &CallCx,
+    tool_call: &ToolCall,
+) -> Result<Option<String>, TurnError> {
+    let config = engine.config();
+    if config.pre_dispatch_terminal_verify_trigger.is_none() {
+        return Ok(None);
+    }
+    let Some(trigger) = config.pre_dispatch_terminal_verify_call.clone() else {
+        return Err(TurnError::unbuilt(
+            AREA,
+            "pre_dispatch_terminal_verify_trigger of a host whose binding made no call of it",
+        ));
+    };
+    match trigger(cx, tool_call) {
+        Ok(corrective) => Ok(corrective.filter(|text| !text.is_empty())),
+        Err(error) => {
+            let error = error.swallow_unless_unbuilt()?;
+            tracing::warn!(
+                target: LOGGER,
+                "DIAG query.pre_dispatch_terminal_verify.trigger_failed run={} error={}",
+                config.run_id,
+                error.raised().message(),
+            );
+            Ok(None)
+        }
+    }
+}
+
+/// Which gate withheld a terminal call, and what its log line carries.
+#[derive(Clone, Debug, PartialEq)]
+pub enum TerminalVetoKind {
+    /// The prose gate over a payload-only terminal.
+    ProseGate,
+    /// The prose gate over an answer that only points at a file:
+    /// `(attempt, path, answer chars, written chars)`.
+    PointerAnswer(i64, String, usize, usize),
+    /// The candidate re-veto of a regressed repair.
+    CandidateReveto,
+    /// The host's pre-dispatch verify.
+    PreDispatch,
+}
+
+/// A terminal call withheld before it was dispatched: the error result it
+/// is answered with and the corrective user turn after it.
+#[derive(Clone, Debug, PartialEq)]
+pub struct TerminalVeto {
+    pub kind: TerminalVetoKind,
+    /// `error.kind` of the `tool_result` event.
+    pub error_kind: &'static str,
+    /// The error text of the result.
+    pub veto_error: String,
+    /// The corrective user turn.
+    pub turn: String,
+    /// Its `SYNTHETIC_RECOVERY_METADATA_KEY`.
+    pub recovery: &'static str,
+}
+
+fn submission_withheld(tool_name: &str) -> String {
+    format!(
+        "tool '{tool_name}' submission withheld: pre-submission verification found a problem \
+         with this answer. It was NOT submitted. Review the correction below, fix your answer, \
+         then call {tool_name} again."
+    )
+}
+
+/// The gates `_dispatch_tool` runs on a call before dispatching it
+/// (`query.py:11751-12035`): the prose gate, the candidate re-veto of a
+/// repair turn, the pre-dispatch verify. The latches and counters a veto
+/// spends are spent here; the caller answers the call with the veto's error
+/// result and corrective turn, persists, then logs with
+/// [`log_terminal_veto`]. `None`: dispatch the call.
+pub fn terminal_call_gate(
+    engine: &QueryEngine,
+    cx: &CallCx,
+    tool_call: &ToolCall,
+) -> Result<Option<TerminalVeto>, TurnError> {
+    use crate::contracts::types::SYNTHETIC_RECOVERY_TERMINAL_REPAIR;
+    if finalize_prose_gate_applies(engine, cx, tool_call)? {
+        let repair_text = engine.prompt_text(cx, "finalize_prose_gate_repair", Map::new())?;
+        if !repair_text.is_empty() {
+            let config = engine.config();
+            let pointer = pointer_answer_evidence(&engine.history(), &config);
+            let kind = match pointer {
+                None => {
+                    engine.with_state_host(|s| s.finalize_prose_gate_used = true);
+                    TerminalVetoKind::ProseGate
+                }
+                Some((path, answer_chars, written_chars)) => {
+                    let attempt = engine.with_state_host(|s| {
+                        s.pointer_answer_repair_attempts += 1;
+                        s.pointer_answer_repair_attempts
+                    });
+                    TerminalVetoKind::PointerAnswer(attempt, path, answer_chars, written_chars)
+                }
+            };
+            let name = &tool_call.name;
+            return Ok(Some(TerminalVeto {
+                kind,
+                error_kind: "finalize_prose_gate",
+                veto_error: format!(
+                    "tool '{name}' submission withheld: write your final answer to the user as \
+                     a normal assistant message FIRST, then call {name} to end the run. It was \
+                     NOT submitted."
+                ),
+                turn: repair_text,
+                recovery: SYNTHETIC_RECOVERY_PROSE_GATE_REPAIR,
+            }));
+        }
+    }
+    release_pointer_answer_repair(engine);
+    if terminal_candidate_repair_applies(engine, tool_call)
+        && let Some(corrective) = resolve_terminal_candidate_corrective(engine, tool_call, None)
+            .filter(|text| !text.is_empty())
+    {
+        return Ok(Some(TerminalVeto {
+            kind: TerminalVetoKind::CandidateReveto,
+            error_kind: "terminal_candidate_repair_reveto",
+            veto_error: submission_withheld(&tool_call.name),
+            turn: corrective,
+            recovery: SYNTHETIC_RECOVERY_TERMINAL_REPAIR,
+        }));
+    }
+    if pre_dispatch_terminal_verify_applies(engine, tool_call) {
+        let corrective = resolve_pre_dispatch_terminal_veto(engine, cx, tool_call)?;
+        let corrective = resolve_terminal_candidate_corrective(engine, tool_call, corrective)
+            .filter(|text| !text.is_empty());
+        tracing::warn!(
+            target: LOGGER,
+            "DIAG query.pre_dispatch_terminal_verify.applied run={} verdict={} cited={}",
+            engine.config().run_id,
+            if corrective.is_some() { "veto" } else { "no_veto" },
+            count_terminal_answer_cited_refs(tool_call),
+        );
+        if let Some(corrective) = corrective {
+            update_self_verify(engine, |s| {
+                s.pre_dispatch_used = true;
+                s.extra_turns_used += 1;
+            });
+            return Ok(Some(TerminalVeto {
+                kind: TerminalVetoKind::PreDispatch,
+                error_kind: "pre_dispatch_terminal_verify",
+                veto_error: submission_withheld(&tool_call.name),
+                turn: corrective,
+                recovery: SYNTHETIC_RECOVERY_PRE_DISPATCH_TERMINAL_VERIFY,
+            }));
+        }
+    }
+    Ok(None)
+}
+
+/// The log line of a veto, written after its snapshot was persisted
+/// (`query.py:11818-11850`, `:11920`, `:12028`).
+pub fn log_terminal_veto(engine: &QueryEngine, tool_call: &ToolCall, veto: &TerminalVeto) {
+    let config = engine.config();
+    let (run, tenant, turn, tool) = (
+        &config.run_id,
+        &config.tenant_id,
+        engine.turn_id(),
+        &tool_call.name,
+    );
+    match &veto.kind {
+        TerminalVetoKind::ProseGate => tracing::warn!(
+            target: LOGGER,
+            "DIAG query.finalize_prose_gate.vetoed run={run} tenant={tenant} turn={turn} tool={tool}",
+        ),
+        TerminalVetoKind::PointerAnswer(attempt, path, answer_chars, written_chars) => {
+            tracing::warn!(
+                target: LOGGER,
+                "DIAG query.finalize_prose_gate.pointer_answer_vetoed run={run} tenant={tenant} \
+                 turn={turn} tool={tool} attempt={attempt}/{} answer_chars={answer_chars} \
+                 written_chars={written_chars} max_fraction={:.3} path={path}",
+                config.rc.finalize_prose_gate_pointer_max_repair_attempts,
+                config.rc.finalize_prose_gate_pointer_max_answer_fraction,
+            )
+        }
+        TerminalVetoKind::CandidateReveto => tracing::warn!(
+            target: LOGGER,
+            "DIAG query.terminal_candidate_repair.revetoed run={run} tenant={tenant} turn={turn} \
+             tool={tool}",
+        ),
+        TerminalVetoKind::PreDispatch => tracing::warn!(
+            target: LOGGER,
+            "DIAG query.pre_dispatch_terminal_verify.vetoed run={run} tenant={tenant} turn={turn} \
+             tool={tool}",
+        ),
+    }
 }
 
 // ------------------------------------------------------ the terminal nudge

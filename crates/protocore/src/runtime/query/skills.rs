@@ -50,17 +50,11 @@ pub async fn run_catalogue_blocks(
 
 /// `_ensure_run_skill_catalog(engine)` (`query.py:13287`): the skill catalogue,
 /// built at most once per run.
-async fn ensure_run_skill_catalog(
+pub async fn ensure_run_skill_catalog(
     engine: &QueryEngine,
     cx: &mut CallCx,
 ) -> Result<String, TurnError> {
     let config = engine.config();
-    if !config.pinned_skill_names.is_empty() {
-        return Err(TurnError::unbuilt(
-            AREA,
-            "_run_catalogue_blocks with pinned skills",
-        ));
-    }
     let rc = engine.rc();
     let built = engine.with_state(cx, |s| s.skill_catalog_block.clone());
     if let Some(block) = built
@@ -81,6 +75,8 @@ async fn ensure_run_skill_catalog(
         }
         Err(other) => return Err(other.into()),
     };
+    // Force-include project pins even if the enabled-list dropped them.
+    let entries = merge_pinned_skills(engine, cx, entries).await?;
     // `derive_skill_index_budget_tokens(...)` (`query.py:13337-13340`), outside
     // the render's `try`: a non-finite ratio raises out of the turn.
     let budget =
@@ -104,6 +100,61 @@ async fn ensure_run_skill_catalog(
     engine.with_state(cx, |s| s.skill_catalog_block = Some(block.clone()));
     report_skill_catalog_drift(engine, cx, &block);
     Ok(block)
+}
+
+/// `_merge_pinned_skills(engine, store, entries)` (`query.py:13396-13448`):
+/// each pin missing from the enabled list is fetched with
+/// `list_enabled_subset` (a disabled skill stays off however it is pinned)
+/// and appended once; a store that fails the fetch leaves the list as it
+/// was.
+async fn merge_pinned_skills(
+    engine: &QueryEngine,
+    cx: &mut CallCx,
+    entries: Vec<crate::contracts::skills::SkillIndexEntry>,
+) -> Result<Vec<crate::contracts::skills::SkillIndexEntry>, TurnError> {
+    let config = engine.config();
+    let pinned = &config.pinned_skill_names;
+    if pinned.is_empty() {
+        return Ok(entries);
+    }
+    let present: std::collections::HashSet<&str> =
+        entries.iter().map(|e| e.name.as_str()).collect();
+    let missing: Vec<String> = pinned
+        .iter()
+        .filter(|name| !present.contains(name.as_str()))
+        .cloned()
+        .collect();
+    if missing.is_empty() {
+        return Ok(entries);
+    }
+    let store = cx.ports().skills.clone();
+    let fetched = match cancellable_task(
+        cx.cancel(),
+        store.list_enabled_subset(cx, &config.account_id, missing),
+    )
+    .await?
+    {
+        Ok(fetched) => fetched,
+        Err(e @ crate::ports::PortError::Exception(_)) if !is_unbuilt(&e) => {
+            tracing::warn!(
+                target: "protocore.runtime.query",
+                "DIAG skill_catalog.pinned_subset_failed run_id={}",
+                config.run_id
+            );
+            return Ok(entries);
+        }
+        Err(other) => return Err(other.into()),
+    };
+    let mut seen: std::collections::HashSet<String> = std::collections::HashSet::new();
+    let mut out = entries;
+    for entry in fetched {
+        if !pinned.contains(&entry.name) || seen.contains(&entry.name) {
+            continue;
+        }
+        seen.insert(entry.name.clone());
+        out.push(entry);
+    }
+    Ok(out)
 }
 
 /// `_report_skill_catalog_drift(engine, block)` (`query.py:13367-13392`):
@@ -146,17 +197,146 @@ pub fn rule_bodies_for_prompt(engine: &QueryEngine) -> Result<Vec<String>, TurnE
     ))
 }
 
+/// `_skill_loaded_bundles` (`query_engine.py:1824`): the skill bodies this
+/// turn's user message triggered, rebuilt every turn. An engine slot (a
+/// re-arm empties it, as the reference's `__init__` does).
+#[derive(Debug, Default, Clone)]
+pub struct SkillLoadedBundles(pub Vec<crate::contracts::skills::SkillBundle>);
+
+/// `_COMMAND_NAME_PATTERN` (`query.py:13271`).
+static COMMAND_NAME_PATTERN: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
+    regex::Regex::new(r"(?i)<command-name>([^<\s][^<]*?)</command-name>")
+        .expect("the command-name pattern compiles")
+});
+
 /// `engine._skill_loaded_bundles = await _load_triggered_skill_bodies(engine,
-/// engine.skills, engine.latest_user_message.text)` (`query.py:2622-2627`):
-/// none for a message that triggers no skill.
+/// engine.skills, engine.latest_user_message.text)` (`query.py:2619-2627`):
+/// rebuilt every turn from this turn's user message.
 pub async fn load_triggered_skill_bodies(
     engine: &QueryEngine,
-    _cx: &mut CallCx,
+    cx: &mut CallCx,
 ) -> Result<(), TurnError> {
-    if let Some(latest) = engine.latest_user_message()
-        && latest.text().contains("<command-name>")
-    {
-        return Err(TurnError::unbuilt(AREA, "_load_triggered_skill_bodies"));
-    }
+    let bundles = match engine.latest_user_message() {
+        Some(latest) => triggered_skill_bodies(engine, cx, &latest.text()).await?,
+        None => Vec::new(),
+    };
+    engine
+        .slots()
+        .with(cx, |loaded: &mut SkillLoadedBundles| loaded.0 = bundles);
     Ok(())
+}
+
+/// The bodies of this turn, as the context build reads them.
+pub fn skill_loaded_bundles(engine: &QueryEngine) -> Vec<crate::contracts::skills::SkillBundle> {
+    engine
+        .slots()
+        .with_unwitnessed(|loaded: &mut SkillLoadedBundles| loaded.0.clone())
+}
+
+/// `_load_triggered_skill_bodies(engine, store, user_text)`
+/// (`query.py:13451-13492`): every `<command-name>NAME</command-name>`,
+/// first occurrence of each, up to `max_skills_per_run`, resolved to its
+/// bundle; a skill that cannot be resolved is skipped.
+async fn triggered_skill_bodies(
+    engine: &QueryEngine,
+    cx: &mut CallCx,
+    user_text: &str,
+) -> Result<Vec<crate::contracts::skills::SkillBundle>, TurnError> {
+    if user_text.is_empty() {
+        return Ok(Vec::new());
+    }
+    let mut unique: Vec<String> = Vec::new();
+    for found in COMMAND_NAME_PATTERN.captures_iter(user_text) {
+        // `name.strip()`: Python's whitespace.
+        let normalised = found[1].trim_matches(char::is_whitespace).to_owned();
+        if normalised.is_empty() || unique.contains(&normalised) {
+            continue;
+        }
+        unique.push(normalised);
+    }
+    let cap = usize::try_from(engine.rc().max_skills_per_run.max(0)).unwrap_or(usize::MAX);
+    let mut out = Vec::new();
+    for name in unique.into_iter().take(cap) {
+        if let Some(bundle) = resolve_skill_bundle(engine, cx, &name).await? {
+            out.push(bundle);
+        }
+    }
+    Ok(out)
+}
+
+/// Whether a host error is the store's miss on a direct load
+/// (`SkillNotFoundError`, or `KeyError` of the in-memory store).
+fn is_load_miss(error: &crate::ports::PortError) -> bool {
+    error.raised().classes().iter().any(|class| {
+        let name = class.rsplit('.').next().unwrap_or(class);
+        name == "SkillNotFoundError" || name == "KeyError"
+    })
+}
+
+/// `_resolve_skill_bundle(engine, store, skill_name)`
+/// (`query.py:13495-13561`): a direct load, else `list_subset` and a load
+/// by id; every failure is a warning and no bundle.
+async fn resolve_skill_bundle(
+    engine: &QueryEngine,
+    cx: &mut CallCx,
+    skill_name: &str,
+) -> Result<Option<crate::contracts::skills::SkillBundle>, TurnError> {
+    use crate::ports::PortError;
+    const LOG: &str = "protocore.runtime.query";
+    let account_id = engine.config().account_id.clone();
+    let store = cx.ports().skills.clone();
+    match cancellable_task(cx.cancel(), store.load(cx, &account_id, skill_name)).await? {
+        Ok(bundle) => return Ok(Some(bundle)),
+        Err(e @ PortError::Exception(_)) if !is_unbuilt(&e) && is_load_miss(&e) => {}
+        Err(e @ PortError::Exception(_)) if !is_unbuilt(&e) => {
+            tracing::warn!(
+                target: LOG,
+                "DIAG skill_index.trigger_load_failed name={} account_id={}",
+                skill_name,
+                account_id
+            );
+            return Ok(None);
+        }
+        Err(other) => return Err(other.into()),
+    }
+    let entries = match cancellable_task(
+        cx.cancel(),
+        store.list_subset(cx, &account_id, vec![skill_name.to_owned()]),
+    )
+    .await?
+    {
+        Ok(entries) => entries,
+        Err(e @ PortError::Exception(_)) if !is_unbuilt(&e) => {
+            tracing::warn!(
+                target: LOG,
+                "DIAG skill_index.trigger_subset_failed name={} account_id={}",
+                skill_name,
+                account_id
+            );
+            return Ok(None);
+        }
+        Err(other) => return Err(other.into()),
+    };
+    let Some(first) = entries.first() else {
+        tracing::warn!(
+            target: LOG,
+            "DIAG skill_index.trigger_not_found name={} account_id={}",
+            skill_name,
+            account_id
+        );
+        return Ok(None);
+    };
+    match cancellable_task(cx.cancel(), store.load(cx, &account_id, &first.id)).await? {
+        Ok(bundle) => Ok(Some(bundle)),
+        Err(e @ PortError::Exception(_)) if !is_unbuilt(&e) => {
+            tracing::warn!(
+                target: LOG,
+                "DIAG skill_index.trigger_load_by_id_failed name={} account_id={}",
+                skill_name,
+                account_id
+            );
+            Ok(None)
+        }
+        Err(other) => Err(other.into()),
+    }
 }

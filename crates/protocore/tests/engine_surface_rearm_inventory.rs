@@ -203,6 +203,7 @@ fn spent() -> EngineState {
         },
         exact_count_model: Some("m".into()),
         live_reasoning_effort: Some("xhigh".into()),
+        live_thinking_enabled: Some(true),
         classified_reasoning_effort: Some("high".into()),
         reasoning_effort_classified: true,
         run_settled_emitted: true,
@@ -242,6 +243,10 @@ fn spent() -> EngineState {
         },
         pinned_tool_result_ids: ["c1".to_string()].into_iter().collect(),
         trimmed_tool_result_ids: ["c2".to_string()].into_iter().collect(),
+        verification_lifecycle: protocore::contracts::evidence::VerificationLifecycle {
+            repair_cycles: 1,
+            ..Default::default()
+        },
     }
 }
 
@@ -342,6 +347,7 @@ fn field(state: &EngineState, name: &str) -> String {
         }),
         "exact_count_model" => format!("{:?}", s.exact_count_model),
         "live_reasoning_effort" => format!("{:?}", s.live_reasoning_effort),
+        "live_thinking_enabled" => format!("{:?}", s.live_thinking_enabled),
         "last_request_manifest" => format!("{:?}", s.last_request_manifest),
         "classified_reasoning_effort" => format!("{:?}", s.classified_reasoning_effort),
         "reasoning_effort_classified" => s.reasoning_effort_classified.to_string(),
@@ -377,6 +383,7 @@ fn field(state: &EngineState, name: &str) -> String {
         "consecutive_empty_responses" => s.consecutive_empty_responses.to_string(),
         "reasoning_length_cut_count" => s.reasoning_length_cut_count.to_string(),
         "skip_terminal_hooks" => s.skip_terminal_hooks.to_string(),
+        "verification_lifecycle" => format!("{:?}", s.verification_lifecycle),
         "run_cause" => format!("{:?}", s.run_cause),
         "stored_stream_error" => format!(
             "{:?}",
@@ -500,6 +507,7 @@ fn classified() -> Inventory {
         resumed_background_task_ids => Some("_resumed_background_task_ids"),
         exact_token_counts => Some("_exact_token_counts"),
         live_reasoning_effort => Some("_live_reasoning_effort"),
+        live_thinking_enabled => Some("_live_thinking_enabled"),
         last_request_manifest => Some("_last_request_manifest"),
         pinned_tool_result_ids => Some("_pinned_tool_result_ids"),
         trimmed_tool_result_ids => Some("_trimmed_tool_result_ids"),
@@ -520,6 +528,7 @@ fn classified() -> Inventory {
         context_overflow_corrective_retry_count, max_output_recovery_count,
         terminal_backstop_turn_active, finalize_prose_gate_used, pointer_answer_repair_attempts,
         pointer_answer_repair_released, identical_tool_counts, loop_guard_nudge_count,
+        verification_lifecycle,
     ],
     }
 }

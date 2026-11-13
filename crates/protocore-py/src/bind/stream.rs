@@ -7,12 +7,17 @@
 //! Every decision is the crate's; this side converts the Python objects it
 //! is handed and registers the names the facade imports from the extension.
 
+mod attempt;
+mod calibration;
 mod delta_bridge;
 mod driven;
+mod engine_methods;
 mod manifest;
 mod reasoning;
 mod request_budget;
+mod request_names;
 mod resilience;
+mod watchdog;
 
 use pyo3::prelude::*;
 
@@ -22,5 +27,10 @@ pub(crate) fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
     request_budget::register(m)?;
     reasoning::register(m)?;
     manifest::register(m)?;
+    engine_methods::register(m)?;
+    attempt::register(m)?;
+    watchdog::register(m)?;
+    calibration::register(m)?;
+    request_names::register(m)?;
     Ok(())
 }

@@ -120,6 +120,9 @@ impl QueryEngineCore {
                 .call1((engine.state().to_host(py)?, LoopState::Pending.to_host(py)?))?;
             return Err(PyErr::from_value(error));
         }
+        // `self.total_usage = TokenUsage()`: the object handed out so far
+        // keeps its counts and is the engine's no more.
+        super::live_surface::detach_usage(slf.get(), py)?;
         engine
             .rearm()
             .map_err(|e| PyRuntimeError::new_err(e.to_string()))?;
@@ -189,7 +192,7 @@ impl QueryEngineCore {
     fn _stamp_run_outcome(slf: &Bound<'_, Self>, event: Bound<'_, PyAny>) -> PyResult<Py<PyAny>> {
         let engine = slf.get().engine("_stamp_run_outcome")?;
         let event = crate::rt::callable::turn_event_from_py(&event)?;
-        let stamped = protocore::runtime::query::stamp_run_outcome(engine, event);
+        let stamped = protocore::runtime::query::stamp_run_outcome(engine, None, event);
         crate::bind::leaves::events::turn_event_to_py(slf.py(), stamped)
     }
 
@@ -254,6 +257,107 @@ impl QueryEngineCore {
             }
         });
         Ok(())
+    }
+}
+
+const EVIDENCE: &str = "protocore.contracts.evidence";
+
+fn evidence_class(name: &str) -> String {
+    format!("{EVIDENCE}.{name}")
+}
+
+/// The verification lifecycle (`query_engine.py:2935-3120`); the two
+/// coroutines, `seal_candidate_and_persist` and
+/// `persist_verification_lifecycle`, are the Python class's (`wrapper.py`).
+#[pymethods]
+impl QueryEngineCore {
+    /// `verification_lifecycle`: the immutable verification state.
+    #[getter]
+    fn verification_lifecycle(slf: &Bound<'_, Self>) -> PyResult<Py<PyAny>> {
+        let engine = slf.get().engine("verification_lifecycle")?;
+        crate::compat::convert::model_to_host(
+            slf.py(),
+            &evidence_class("VerificationLifecycle"),
+            &engine.verification_lifecycle(),
+        )
+    }
+
+    /// `replace_verification_lifecycle(value)`: install a restored
+    /// lifecycle once it is bound to this engine's run tree.
+    fn replace_verification_lifecycle(
+        slf: &Bound<'_, Self>,
+        value: Bound<'_, PyAny>,
+    ) -> PyResult<()> {
+        let engine = slf.get().engine("replace_verification_lifecycle")?;
+        let value = crate::compat::convert::model_from_host(
+            &value,
+            &evidence_class("VerificationLifecycle"),
+        )?;
+        engine
+            .replace_verification_lifecycle(value)
+            .map_err(PyValueError::new_err)
+    }
+
+    /// `begin_evidence_collection(*, ledger_id)`.
+    #[pyo3(signature = (*, ledger_id))]
+    fn begin_evidence_collection(slf: &Bound<'_, Self>, ledger_id: &str) -> PyResult<()> {
+        let engine = slf.get().engine("begin_evidence_collection")?;
+        engine
+            .begin_evidence_collection(ledger_id)
+            .map_err(PyValueError::new_err)
+    }
+
+    /// `append_tool_evidence(records, *, producer=None)`.
+    #[pyo3(signature = (records, *, producer = None))]
+    fn append_tool_evidence(
+        slf: &Bound<'_, Self>,
+        records: Bound<'_, PyAny>,
+        producer: Option<Bound<'_, PyAny>>,
+    ) -> PyResult<()> {
+        let engine = slf.get().engine("append_tool_evidence")?;
+        let mut read = Vec::new();
+        for record in records.try_iter()? {
+            read.push(crate::compat::convert::model_from_host(
+                &record?,
+                &evidence_class("EvidenceRecord"),
+            )?);
+        }
+        let producer: Option<protocore::contracts::evidence::EvidenceProducerBinding> =
+            match producer.filter(|p| !p.is_none()) {
+                Some(producer) => Some(crate::compat::convert::model_from_host(
+                    &producer,
+                    &evidence_class("EvidenceProducerBinding"),
+                )?),
+                None => None,
+            };
+        engine
+            .append_tool_evidence(&read, producer.as_ref())
+            .map_err(PyValueError::new_err)
+    }
+
+    /// `seal_candidate(candidate)`.
+    fn seal_candidate(slf: &Bound<'_, Self>, candidate: Bound<'_, PyAny>) -> PyResult<()> {
+        let engine = slf.get().engine("seal_candidate")?;
+        let candidate = crate::compat::convert::model_from_host(
+            &candidate,
+            &evidence_class("CandidateBundle"),
+        )?;
+        engine
+            .seal_candidate(candidate)
+            .map_err(PyValueError::new_err)
+    }
+
+    /// `candidate_released_projection()`.
+    fn candidate_released_projection(slf: &Bound<'_, Self>) -> PyResult<Py<PyAny>> {
+        let engine = slf.get().engine("candidate_released_projection")?;
+        let projection = engine
+            .candidate_released_projection()
+            .map_err(PyValueError::new_err)?;
+        crate::compat::convert::model_to_host(
+            slf.py(),
+            &evidence_class("CandidateReleasedProjection"),
+            &projection,
+        )
     }
 }
 

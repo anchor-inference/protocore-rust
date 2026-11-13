@@ -115,13 +115,13 @@ async fn a_refused_snapshot_changes_nothing() {
 async fn a_field_the_native_engine_does_not_hold_is_refused_loudly_and_changes_nothing() {
     let source = a_finished_run().await;
     let mut taken = snapshot_of(&source.engine);
-    taken.insert("terminal_candidate_reveto_used".into(), json!(true));
+    taken.insert("spans".into(), json!([{"name": "kept elsewhere"}]));
     let picked_up = rig();
     seamed(&picked_up.engine);
     let before = timeless(snapshot_of(&picked_up.engine));
     match resume(&picked_up.engine, &taken).await {
         Err(ResumeError::Turn(TurnError::Unbuilt { what, .. })) => {
-            assert!(what.contains("terminal_candidate_reveto_used"), "{what}")
+            assert!(what.contains("spans"), "{what}")
         }
         other => panic!("not refused as unbuilt: {other:?}"),
     }
@@ -301,10 +301,13 @@ async fn a_resumed_run_keeps_its_breaker_and_does_not_verify_again() {
     let slots = picked_up.engine.slots();
     // The one corrective turn is spent: a second self-verify does not fire.
     assert_eq!(
-        slots.with_unwitnessed(|s: &mut SelfVerifyState| s.clone()),
+        slots.with_unwitnessed(
+            |s: &mut protocore::runtime::query::terminal::SelfVerifyState| s.clone()
+        ),
         SelfVerifyState {
             used: true,
-            extra_turns_used: 1
+            extra_turns_used: 1,
+            ..SelfVerifyState::default()
         }
     );
     let (notified, streak) = slots.with_unwitnessed(|s: &mut RoundState| {
@@ -380,5 +383,118 @@ async fn a_stored_wait_for_nothing_is_refused_as_unwitnessed_after_the_assignmen
     assert_eq!(
         picked_up.engine.with_state_host(|s| s.state),
         protocore::runtime::loop_state::LoopState::Awaiting
+    );
+}
+
+#[tokio::test]
+async fn the_live_thinking_choice_travels_through_a_snapshot() {
+    let source = a_finished_run().await;
+    source
+        .engine
+        .with_state_host(|s| s.live_thinking_enabled = Some(true));
+    let taken = snapshot_of(&source.engine);
+    assert_eq!(taken["live_thinking_enabled"], json!(true));
+    let picked_up = rig();
+    seamed(&picked_up.engine);
+    resume(&picked_up.engine, &taken).await.unwrap();
+    assert_eq!(
+        picked_up
+            .engine
+            .with_state_host(|s| s.live_thinking_enabled),
+        Some(true)
+    );
+    assert!(picked_up.engine.effective_thinking_enabled());
+    // `None` and an absent key restore as no choice.
+    let mut cleared = taken.clone();
+    cleared.insert("live_thinking_enabled".into(), Value::Null);
+    resume(&picked_up.engine, &cleared).await.unwrap();
+    assert_eq!(
+        picked_up
+            .engine
+            .with_state_host(|s| s.live_thinking_enabled),
+        None
+    );
+}
+
+#[tokio::test]
+async fn the_preserved_terminal_candidate_and_its_latches_travel_through_a_snapshot() {
+    let source = a_finished_run().await;
+    source.engine.slots().with_unwitnessed(
+        |s: &mut protocore::runtime::query::terminal::SelfVerifyState| {
+            s.pre_dispatch_used = true;
+            s.candidate_reveto_used = true;
+            s.candidate = json!({"tool": "Finalize", "substantive": true})
+                .as_object()
+                .cloned();
+        },
+    );
+    let taken = snapshot_of(&source.engine);
+    assert_eq!(taken["pre_dispatch_terminal_verify_used"], json!(true));
+    assert_eq!(taken["terminal_candidate_reveto_used"], json!(true));
+    assert_eq!(
+        taken["terminal_candidate"],
+        json!({"tool": "Finalize", "substantive": true})
+    );
+    let picked_up = rig();
+    seamed(&picked_up.engine);
+    resume(&picked_up.engine, &taken).await.unwrap();
+    let restored = picked_up
+        .engine
+        .slots()
+        .with_unwitnessed(|s: &mut protocore::runtime::query::terminal::SelfVerifyState| s.clone());
+    assert!(restored.pre_dispatch_used && restored.candidate_reveto_used);
+    assert_eq!(
+        restored.candidate.map(serde_json::Value::Object),
+        Some(json!({"tool": "Finalize", "substantive": true}))
+    );
+    // A candidate that is not a dict resumes as none.
+    let mut odd = taken.clone();
+    odd.insert("terminal_candidate".into(), json!("draft"));
+    resume(&picked_up.engine, &odd).await.unwrap();
+    let restored = picked_up
+        .engine
+        .slots()
+        .with_unwitnessed(|s: &mut protocore::runtime::query::terminal::SelfVerifyState| s.clone());
+    assert_eq!(restored.candidate, None);
+}
+
+#[tokio::test]
+async fn a_verification_lifecycle_comes_back_and_a_foreign_one_resumes_failed() {
+    let source = a_finished_run().await;
+    source.engine.begin_evidence_collection("ledger-1").unwrap();
+    let taken = snapshot_of(&source.engine);
+    assert!(taken.contains_key("verification"));
+    let picked_up = rig();
+    seamed(&picked_up.engine);
+    resume(&picked_up.engine, &taken).await.unwrap();
+    assert_eq!(
+        picked_up.engine.verification_lifecycle(),
+        source.engine.verification_lifecycle()
+    );
+
+    // A ledger whose open attempt belongs to another engine of the tree: a
+    // well-formed lifecycle that is not this engine's.
+    let mut foreign = taken.clone();
+    foreign["verification"]["ledger"]["attempt_owner"] = json!({"run_id": "a-child", "root_run_id": "r", "depth": 1, "parent_run_id": "r", "subagent_id": "sa-1"});
+    let other = rig();
+    seamed(&other.engine);
+    resume(&other.engine, &foreign).await.unwrap();
+    let lifecycle = other.engine.verification_lifecycle();
+    assert_eq!(
+        lifecycle.state,
+        protocore::contracts::evidence::VerificationState::Failed
+    );
+    assert_eq!(
+        lifecycle.restore_error.as_deref(),
+        Some("verification snapshot run binding failed")
+    );
+
+    // A snapshot without the key resets the lifecycle.
+    let mut plain = taken;
+    plain.remove("verification");
+    resume(&picked_up.engine, &plain).await.unwrap();
+    assert_eq!(
+        picked_up.engine.verification_lifecycle(),
+        protocore::contracts::evidence::VerificationLifecycle::default()
     );
 }

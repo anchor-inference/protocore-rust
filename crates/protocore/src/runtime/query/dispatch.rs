@@ -39,6 +39,7 @@ use crate::runtime::tool_outcomes::{result_position, unanswered_tool_uses};
 use crate::runtime::turn_policies::TurnPolicyRegistry;
 
 pub mod delegation;
+mod fanout;
 mod serial;
 
 pub use serial::{
@@ -128,6 +129,18 @@ pub async fn dispatch_tool_calls(
         }
     }
 
+    // `max(1, rc.max_concurrent_subagents)`: a cap below two keeps every
+    // delegation call on the serial path.
+    let subagent_concurrency_cap = rc.max_concurrent_subagents.max(1);
+    let mut delegation_eligible = vec![false; pending_tool_calls.len()];
+    if subagent_concurrency_cap >= 2 {
+        for (i, tc) in pending_tool_calls.iter().enumerate() {
+            delegation_eligible[i] = !over_cap.contains(&tc.id)
+                && !held.contains_key(&tc.id)
+                && is_delegation_parallel_safe(engine, cx, tc, hook_predicate.as_ref())?;
+        }
+    }
+
     if !engine.with_state_host(|s| s.run_delegated) {
         let mut delegates = false;
         for tc in pending_tool_calls {
@@ -173,12 +186,48 @@ pub async fn dispatch_tool_calls(
                 idx += 1;
             }
             if idx - start > 1 {
-                return Err(TurnError::unbuilt(
-                    AREA,
-                    "a fanned-out batch of concurrent-safe tool calls",
-                ));
+                let end = fanout::dispatch_read_batch(
+                    engine,
+                    cx,
+                    flags,
+                    &pending_tool_calls[start..idx],
+                    &mut sink,
+                    max_messages,
+                )
+                .await?;
+                if end.self_verify_injected {
+                    round.self_verify_injected = true;
+                }
+                let f = flags.snapshot();
+                if f.approval_pending || f.terminal_tool_completed || end.self_verify_injected {
+                    break;
+                }
+                continue;
             }
             true
+        } else if delegation_eligible[idx] && idx + 1 < n && delegation_eligible[idx + 1] {
+            let start = idx;
+            while idx < n && delegation_eligible[idx] {
+                idx += 1;
+            }
+            let end = fanout::dispatch_delegation_batch(
+                engine,
+                cx,
+                flags,
+                &pending_tool_calls[start..idx],
+                subagent_concurrency_cap,
+                &mut sink,
+                max_messages,
+            )
+            .await?;
+            if end.self_verify_injected {
+                round.self_verify_injected = true;
+            }
+            let f = flags.snapshot();
+            if f.approval_pending || f.terminal_tool_completed || end.self_verify_injected {
+                break;
+            }
+            continue;
         } else {
             idx += 1;
             false
@@ -221,6 +270,23 @@ fn prose_gate_just_injected(engine: &QueryEngine) -> bool {
             && last.metadata.get(SYNTHETIC_RECOVERY_METADATA_KEY)
                 == Some(&Value::from(SYNTHETIC_RECOVERY_PROSE_GATE_REPAIR))
     })
+}
+
+/// `_is_delegation_parallel_safe(engine, tool_call, hook_match_predicate)`
+/// (`query.py:6517`).
+pub fn is_delegation_parallel_safe(
+    engine: &QueryEngine,
+    cx: &CallCx,
+    tool_call: &ToolCall,
+    hook_predicate: Option<&HookMatch>,
+) -> Result<bool, TurnError> {
+    if !engine.rc().parallel_subagents_enabled {
+        return Ok(false);
+    }
+    if !serial::tool_is_delegation(engine, cx, tool_call)? {
+        return Ok(false);
+    }
+    Ok(!hook_predicate.is_some_and(|p| p.could_match(&tool_call.name)))
 }
 
 /// A predicate over tool names: "could an enabled `pre_tool_use` hook match
@@ -355,7 +421,9 @@ fn serial_truthy(value: &Value) -> bool {
 
 /// `_is_parallel_safe_tool(engine, tool_call, hook_match_predicate)`
 /// (`query.py:6455`).
-fn is_parallel_safe_tool(
+/// `_is_parallel_safe_tool(engine, tool_call, hook_match_predicate)`
+/// (`query.py:6446`).
+pub fn is_parallel_safe_tool(
     cx: &CallCx,
     tool_call: &ToolCall,
     hooks: Option<&HookMatch>,
@@ -605,43 +673,26 @@ pub async fn settle_interrupted_tool_intents(
     serial::settle_interrupted_tool_intents(engine, cx).await
 }
 
-/// `TruncatedToolCallRecoveryPolicy(...)` of `_CORE_TURN_POLICIES`
-/// (`query.py:13880`): a call whose arguments were cut short is answered
-/// with the chunking lesson instead of being dispatched, and the finished
-/// siblings of its message run through the round's own `_dispatch_tool`.
-pub fn truncated_tool_call_policy(
-    engine: &QueryEngine,
-) -> crate::runtime::turn_policies::truncated_tool_call::TruncatedToolCallRecoveryPolicy {
-    use crate::runtime::turn_policies::RunCounter;
+/// The round's own primitives a recovery policy dispatches the finished
+/// siblings of a cut message with: `_dispatch_tool`, `_park_pause_interrupt`,
+/// `_interrupt_parked_event`, `_history_tool_result_is_terminal` and
+/// `_policy_pair_orphan_tool_calls` (`query.py:13813-13895`, the same
+/// callables `OutputCapRecoveryPolicy` and `TruncatedToolCallRecoveryPolicy`
+/// are built with).
+pub struct SiblingPrimitives {
+    pub dispatch: crate::runtime::turn_policies::sibling_walk::ToolDispatcher,
+    pub park: crate::runtime::turn_policies::sibling_walk::CallParker,
+    pub parked_event: crate::runtime::turn_policies::truncated_tool_call::ParkedAnnouncer,
+    pub result_is_terminal: crate::runtime::turn_policies::truncated_tool_call::ResultIsTerminal,
+    pub pair_orphans: crate::runtime::turn_policies::HistoryAppender,
+}
+
+/// [`SiblingPrimitives`] over `engine`.
+pub fn sibling_primitives(engine: &QueryEngine) -> SiblingPrimitives {
     use crate::runtime::turn_policies::sibling_walk::tool_dispatcher;
-    use crate::runtime::turn_policies::truncated_tool_call::{
-        TruncatedToolCallArgs, TruncatedToolCallRecoveryPolicy,
-    };
     let e = || engine.clone();
-    let (r1, r2, r3, t, d, p, pe, rt, po, us, re) =
-        (e(), e(), e(), e(), e(), e(), e(), e(), e(), e(), e());
-    TruncatedToolCallRecoveryPolicy::new(TruncatedToolCallArgs {
-        // `_truncation_recoveries_spent` / `_charge_truncation_recovery` /
-        // `_reset_truncation_recoveries` (`query.py:753-763`).
-        recoveries: RunCounter {
-            read: Arc::new(move |_, _| {
-                Ok(r1.with_state_host(|s| s.per_turn.tool_call_truncated_recovery_count))
-            }),
-            charge: Arc::new(move |_, _| {
-                Ok(r2.with_state_host(|s| {
-                    s.per_turn.tool_call_truncated_recovery_count += 1;
-                    s.per_turn.tool_call_truncated_recovery_count
-                }))
-            }),
-            reset: Arc::new(move |_, _| {
-                r3.with_state_host(|s| s.per_turn.tool_call_truncated_recovery_count = 0);
-                Ok(())
-            }),
-        },
-        llm_terminal: Arc::new(move |_, _, exc, kind, out| {
-            let engine = t.clone();
-            Box::pin(async move { super::emit_llm_terminal(&engine, exc, kind, out).await })
-        }),
+    let (d, p, pe, rt, po) = (e(), e(), e(), e(), e());
+    SiblingPrimitives {
         dispatch: tool_dispatcher(move |cx, _, call, out| {
             let engine = d.clone();
             Box::pin(async move {
@@ -665,6 +716,50 @@ pub fn truncated_tool_call_policy(
             super::helpers::synthesize_missing_tool_results(&po)
                 .map_err(crate::ports::PortError::from)
         }),
+    }
+}
+
+/// `TruncatedToolCallRecoveryPolicy(...)` of `_CORE_TURN_POLICIES`
+/// (`query.py:13880`): a call whose arguments were cut short is answered
+/// with the chunking lesson instead of being dispatched, and the finished
+/// siblings of its message run through the round's own `_dispatch_tool`.
+pub fn truncated_tool_call_policy(
+    engine: &QueryEngine,
+) -> crate::runtime::turn_policies::truncated_tool_call::TruncatedToolCallRecoveryPolicy {
+    use crate::runtime::turn_policies::RunCounter;
+    use crate::runtime::turn_policies::truncated_tool_call::{
+        TruncatedToolCallArgs, TruncatedToolCallRecoveryPolicy,
+    };
+    let e = || engine.clone();
+    let (r1, r2, r3, t, us, re) = (e(), e(), e(), e(), e(), e());
+    let siblings = sibling_primitives(engine);
+    TruncatedToolCallRecoveryPolicy::new(TruncatedToolCallArgs {
+        // `_truncation_recoveries_spent` / `_charge_truncation_recovery` /
+        // `_reset_truncation_recoveries` (`query.py:753-763`).
+        recoveries: RunCounter {
+            read: Arc::new(move |_, _| {
+                Ok(r1.with_state_host(|s| s.per_turn.tool_call_truncated_recovery_count))
+            }),
+            charge: Arc::new(move |_, _| {
+                Ok(r2.with_state_host(|s| {
+                    s.per_turn.tool_call_truncated_recovery_count += 1;
+                    s.per_turn.tool_call_truncated_recovery_count
+                }))
+            }),
+            reset: Arc::new(move |_, _| {
+                r3.with_state_host(|s| s.per_turn.tool_call_truncated_recovery_count = 0);
+                Ok(())
+            }),
+        },
+        llm_terminal: Arc::new(move |_, _, exc, kind, out| {
+            let engine = t.clone();
+            Box::pin(async move { super::emit_llm_terminal(&engine, exc, kind, out).await })
+        }),
+        dispatch: siblings.dispatch,
+        park: siblings.park,
+        parked_event: siblings.parked_event,
+        result_is_terminal: siblings.result_is_terminal,
+        pair_orphans: siblings.pair_orphans,
         // `_policy_tool_use_message_stop` (`query.py:790`).
         tool_use_stop: Arc::new(move |_, _| {
             let usage = us.total_usage();

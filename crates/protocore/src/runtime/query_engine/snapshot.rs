@@ -423,6 +423,18 @@ fn build(
                         "self_verify_extra_turns_used",
                         Value::from(s.extra_turns_used),
                     ),
+                    (
+                        "pre_dispatch_terminal_verify_used",
+                        Value::Bool(s.pre_dispatch_used),
+                    ),
+                    (
+                        "terminal_candidate",
+                        s.candidate.clone().map_or(Value::Null, Value::Object),
+                    ),
+                    (
+                        "terminal_candidate_reveto_used",
+                        Value::Bool(s.candidate_reveto_used),
+                    ),
                 ]
             },
         ));
@@ -474,6 +486,11 @@ fn build(
                     .last_step_settings
                     .as_ref()
                     .map(|settings| serde_json::to_value(settings).map_err(|e| e.to_string())),
+                // `if self._verification_lifecycle != VerificationLifecycle():
+                // snapshot["verification"] = ....snapshot()` (`:3519`).
+                verification: (s.verification_lifecycle
+                    != crate::contracts::evidence::VerificationLifecycle::default())
+                .then(|| s.verification_lifecycle.snapshot()),
                 reasoning_length_cut_count: s.reasoning_length_cut_count,
                 run_cause: s
                     .run_cause
@@ -487,6 +504,7 @@ fn build(
                 steer_queue: LiveQueues::snapshot_list(&s.live_queues.steer),
                 follow_up_queue: LiveQueues::snapshot_list(&s.live_queues.follow_up),
                 live_reasoning_effort: s.live_reasoning_effort.clone(),
+                live_thinking_enabled: s.live_thinking_enabled,
                 classified_reasoning_effort: s.classified_reasoning_effort.clone(),
                 reasoning_effort_classified: s.reasoning_effort_classified,
                 run_settled_emitted: s.run_settled_emitted,
@@ -605,9 +623,15 @@ fn build(
         "self_verify_extra_turns_used",
         slot_field("self_verify_extra_turns_used"),
     );
-    put("pre_dispatch_terminal_verify_used", Value::Bool(false));
-    put("terminal_candidate", Value::Null);
-    put("terminal_candidate_reveto_used", Value::Bool(false));
+    put(
+        "pre_dispatch_terminal_verify_used",
+        slot_field("pre_dispatch_terminal_verify_used"),
+    );
+    put("terminal_candidate", slot_field("terminal_candidate"));
+    put(
+        "terminal_candidate_reveto_used",
+        slot_field("terminal_candidate_reveto_used"),
+    );
     // `:3277-3282`.
     put(
         "finalize_prose_gate_used",
@@ -763,7 +787,12 @@ fn build(
         Value::Array(state_fields.follow_up_queue.clone().map_err(queue_error)?),
     );
     put("live_model_name", opt_str(&state_fields.live_model_name));
-    put("live_thinking_enabled", Value::Null);
+    put(
+        "live_thinking_enabled",
+        state_fields
+            .live_thinking_enabled
+            .map_or(Value::Null, Value::Bool),
+    );
     put(
         "live_reasoning_effort",
         opt_str(&state_fields.live_reasoning_effort),
@@ -832,7 +861,7 @@ fn build(
     );
     put(
         RUN_SCOPED_STATE_SNAPSHOT_KEY,
-        Value::Object(run_scoped_snapshot(&run_state)),
+        Value::Object(run_scoped_snapshot(&run_state, cx)),
     );
     put(
         "compact_checkpoint",
@@ -911,8 +940,10 @@ fn build(
             Some(Err(error)) => return Err(TurnError::Internal(error)),
         },
     );
-    // `verification` only when the lifecycle is not the default one; no
-    // native path moves it.
+    // `verification` only when the lifecycle is not the default one.
+    if let Some(verification) = state_fields.verification {
+        put("verification", Value::Object(verification));
+    }
     // `[item.to_dict() for item in self.open_intents]` (`:3521`).
     put(
         "open_intents",
@@ -956,6 +987,7 @@ struct StateFields {
     compact_checkpoint: Option<Map<String, Value>>,
     skill_catalog_block_sha256: Option<String>,
     last_step_settings: Option<Result<Value, String>>,
+    verification: Option<Map<String, Value>>,
     reasoning_length_cut_count: i64,
     run_cause: Option<Result<Value, String>>,
     provider_chain_advances: i64,
@@ -963,6 +995,7 @@ struct StateFields {
     steer_queue: Result<Vec<Value>, QueueRefusal>,
     follow_up_queue: Result<Vec<Value>, QueueRefusal>,
     live_reasoning_effort: Option<String>,
+    live_thinking_enabled: Option<bool>,
     classified_reasoning_effort: Option<String>,
     reasoning_effort_classified: bool,
     run_settled_emitted: bool,
@@ -1082,14 +1115,18 @@ fn compaction_state(state: &crate::runtime::context::compaction::CompactionState
 /// shared ledger and tree budget read after the run state's lock is let go:
 /// both may take a lock of their own at the same level, which must not be
 /// taken under it.
-fn run_scoped_snapshot(run_state: &RunScopedState) -> Map<String, Value> {
+fn run_scoped_snapshot(run_state: &RunScopedState, cx: Option<&CallCx>) -> Map<String, Value> {
     let (ledger, budget, recovery) = run_state.with(|data| {
         (
             data.run_work_ledger.clone(),
             data.subagent_tree_budget.clone(),
-            data.recovery_budget.as_ref().map(|budget| budget.to_dict()),
+            data.recovery_budget.clone(),
         )
     });
+    // Read where the budget lives, after the run state's lock is let go.
+    let recovery = recovery
+        .and_then(|slot| slot.values(cx))
+        .map(|budget| budget.to_dict());
     let mut out = Map::new();
     out.insert(
         "run_work_ledger".into(),

@@ -116,9 +116,11 @@ jobs:
           esac
 
       - name: Bench
-        # scripts/gate.sh runs bench/bench_gate.py --quick as its `bench`
-        # check (its verdict is in the gate's); this puts the block in the
-        # summary of its own. Only gate.sh's interpreter runs it.
+        # scripts/gate.sh runs bench/bench_gate.py --quick --report as its
+        # `bench` check: the verdicts against the owner's targets are in the
+        # gate's line, a missed target does not fail the job while it is a
+        # report. This puts the block in the summary of its own. Only
+        # gate.sh's interpreter runs it.
         if: always()
         working-directory: protocore-rust
         run: |

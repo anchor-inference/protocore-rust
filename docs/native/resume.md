@@ -30,7 +30,9 @@ The reference's order (`query_engine.py:3622-4263`): delivery binding, run ident
 
 The run state is read in from the host's object before the restore (`pull_from_host`) and written back after it (`push_to_host`): the restored ledger and tree budget are what `run_state.run_work_ledger` / `subagent_tree_budget` read, and a live tree budget the host holds is kept.
 
-A field the native engine does not hold (`unheld_fields()`: longfile, pending reads, preconditions, soft stop, verification, intents, lanes, rules, grants, spans, discovered tools, last request manifest, …) is restored only when it carries the value a fresh engine writes; any other value is `TurnError::Unbuilt("resume", "resume_from_snapshot of a snapshot carrying <field>")`, raised before the first change.
+A field the native engine does not hold (`unheld_fields()`: longfile, pending reads, preconditions, soft stop, intents, lanes, rules, grants, spans, discovered tools, last request manifest, …) is restored only when it carries the value a fresh engine writes; any other value is `TurnError::Unbuilt("resume", "resume_from_snapshot of a snapshot carrying <field>")`, raised before the first change.
+
+The verification lifecycle (`:3838-3850`) is restored through `QueryEngine::replace_verification_lifecycle`; one not bound to this engine resumes `failed` with `restore_error = "verification snapshot run binding failed"`, and a snapshot without the key resets it.
 
 The circuit breaker's notice latch and pre-trip streak (`circuit_breaker_notified_tools`, `circuit_breaker_streak`) and the self-verify latch and counter (`pre_terminal_self_verify_used`, `self_verify_extra_turns_used`) are live: the snapshot writes them from their slots (`RoundState::snapshot_fields()`, `SelfVerifyState`), and a resume reads them back as the pin does (`query_engine.py:3883-3888`, `:3930-3958`: only string entries, only a well-shaped streak with an integer count ≥ 0, else none).
 
