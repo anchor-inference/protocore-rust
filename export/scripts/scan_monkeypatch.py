@@ -140,6 +140,13 @@ HONOURED: dict[str, tuple[Path, str, Path, str, str]] = {
         "test_a_replaced_estimator_is_called_once_per_definition_of_a_new_digest",
         "tool_surface_tokens reads the name off the module when a digest has to be costed and calls what "
         "it finds for every definition"),
+    "protocore.runtime.query_engine.asyncio.to_thread": (
+        REPO_ROOT / "crates" / "protocore-py" / "src" / "engine" / "wrapper.py",
+        "await asyncio.to_thread(self.snapshot)",
+        BIND_TESTS / "test_engine_surface_snapshot_offload.py",
+        "test_a_replaced_to_thread_serialises_the_persisted_snapshot",
+        "_persist_snapshot is Python in the facade module and calls asyncio.to_thread through the "
+        "module's asyncio when it runs"),
 }
 
 

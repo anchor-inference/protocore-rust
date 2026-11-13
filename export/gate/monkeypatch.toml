@@ -9,11 +9,11 @@
 # other (c) - nothing of the turn.
 
 total_nodes = 4915
-native_nodes = 18
+native_nodes = 17
 host_nodes = 7
 refused_nodes = 6
 exception_ceiling = 49
-sites = { port = 13, host = 12, refused = 9, native = 18, other = 4 }
+sites = { port = 14, host = 12, refused = 9, native = 17, other = 4 }
 
 [[site]]
 class = "native"
@@ -101,17 +101,6 @@ why = "a function of protocore.runtime.request_budget (native, area context) the
 scope = "test:test_a_local_refusal_is_not_read_as_provider_evidence"
 nodes = [
     "tests/unit/runtime/test_exact_token_count.py::test_a_local_refusal_is_not_read_as_provider_evidence",
-]
-
-[[site]]
-class = "native"
-at = "tests/unit/runtime/test_query_engine_snapshot_offload.py:58"
-how = "monkeypatch.setattr"
-target = "protocore.runtime.query_engine.asyncio.to_thread"
-why = "protocore.runtime.query_engine (native, area engine-surface) calls asyncio directly; native code does not look asyncio up in the module"
-scope = "test:test_persist_snapshot_offloads_serialization_to_thread"
-nodes = [
-    "tests/unit/runtime/test_query_engine_snapshot_offload.py::test_persist_snapshot_offloads_serialization_to_thread",
 ]
 
 [[site]]
@@ -515,6 +504,17 @@ why = "an attribute of an object the test holds: a port, a seam or a host attrib
 scope = "test:test_peek_force_next_tool_ignores_non_string"
 nodes = [
     "tests/unit/runtime/test_longfile_convergence.py::test_peek_force_next_tool_ignores_non_string",
+]
+
+[[site]]
+class = "port"
+at = "tests/unit/runtime/test_query_engine_snapshot_offload.py:58"
+how = "monkeypatch.setattr"
+target = "protocore.runtime.query_engine.asyncio.to_thread"
+why = "protocore.runtime.query_engine (native, area engine-surface): _persist_snapshot is Python in the facade module and calls asyncio.to_thread through the module's asyncio when it runs"
+scope = "test:test_persist_snapshot_offloads_serialization_to_thread"
+nodes = [
+    "tests/unit/runtime/test_query_engine_snapshot_offload.py::test_persist_snapshot_offloads_serialization_to_thread",
 ]
 
 [[site]]
