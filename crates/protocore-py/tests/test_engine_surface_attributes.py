@@ -107,3 +107,14 @@ def test_the_fitted_request_cap_is_the_engines_state() -> None:
     assert engine._last_fitted_request_max_tokens is None
     with pytest.raises(rs.UnbuiltError):
         engine._last_fitted_request_max_tokens = "many"
+
+
+def test_a_rearm_lets_go_of_the_task_that_drove_the_last_turn() -> None:
+    from protocore.runtime.loop_state import LoopState
+
+    engine = _engine()
+    engine.transition_to(LoopState.RUNNING)
+    engine.transition_to(LoopState.COMPLETED)
+    engine._current_turn_task = object()
+    engine.rearm()
+    assert engine._current_turn_task is None

@@ -134,6 +134,9 @@ impl QueryEngineCore {
                 this.delattr(*name)?;
             }
         }
+        // `_current_turn_task` is constructor state outside the preserved
+        // set: the fresh engine's `None` (`:1788`).
+        slf.get().cell.set_current_task(None);
         // The run state object stays; its per-run cells and the recovery
         // budget start over (`:2680-2681`). The crate cleared its own handle;
         // the host's object is told as the pin tells it, which is the same
