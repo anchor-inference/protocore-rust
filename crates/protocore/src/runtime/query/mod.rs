@@ -301,7 +301,7 @@ pub(crate) async fn retire_own_background_work(
 /// `fire_lifecycle(engine, point, payload)` (`runtime/correctness_bind.py:69`):
 /// the registry's dispatch with the run's identity, and the `HOOK_FIRED`
 /// event to yield. No live registration: the payload back, no event.
-async fn fire_lifecycle(
+pub(crate) async fn fire_lifecycle(
     engine: &QueryEngine,
     cx: &CallCx,
     point: HookEvent,
