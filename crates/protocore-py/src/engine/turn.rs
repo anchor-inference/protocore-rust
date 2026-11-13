@@ -12,6 +12,9 @@
 //! the drive runs on a worker of the binding's runtime and hands its events
 //! to the consumer one at a time.
 
+use std::sync::Arc;
+use std::sync::atomic::Ordering;
+
 use futures::future::BoxFuture;
 use pyo3::exceptions::{PyRuntimeError, PyValueError};
 use pyo3::prelude::*;
@@ -27,6 +30,7 @@ use crate::surface::unbuilt::UnbuiltError;
 
 use super::convert::engine_config;
 use super::core::QueryEngineCore;
+use super::history::{Watch, look_failure};
 
 pub(crate) struct EngineTurn {
     engine: QueryEngine,
@@ -42,6 +46,9 @@ pub(crate) struct EngineTurn {
     /// `_query(engine)`: a turn its caller prepared, driven without
     /// admission, snapshots or `_current_turn_task`.
     prepared: bool,
+    /// What `engine.history` watches, taken at admission: a look of the
+    /// turn that cannot read a message ends the turn ([`until_look_fails`]).
+    watch: Option<Arc<Watch>>,
 }
 
 impl EngineTurn {
@@ -65,6 +72,7 @@ impl EngineTurn {
             admitted: None,
             virtual_loop: false,
             prepared: false,
+            watch: None,
         }
     }
 
@@ -180,6 +188,42 @@ fn failure(error: TurnError) -> TurnFailure {
     }
 }
 
+/// Drive `turn` and end it the moment a look of its own could not read a
+/// message of the history (`history::look_failure`): the read that look
+/// came before went on with the message as it was, which is not what the
+/// reference reads. The turn is cancelled at its next await, as a
+/// cancellation of the consumer's task would cancel it, its events are
+/// refused from then on, and it ends with the error, whatever it ended
+/// with otherwise.
+async fn until_look_fails(
+    watch: Option<Arc<Watch>>,
+    drive: &Drive,
+    turn: impl std::future::Future<Output = Result<(), TurnError>>,
+) -> DriveResult {
+    let mut turn = std::pin::pin!(turn);
+    let mut stopped: Option<String> = None;
+    let ended = std::future::poll_fn(|cx| {
+        let polled = turn.as_mut().poll(cx);
+        if stopped.is_none()
+            && polled.is_pending()
+            && let Some(what) = watch.as_ref().and_then(|w| w.failure())
+        {
+            stopped = Some(what);
+            drive.refuse_events.store(true, Ordering::Release);
+            drive.cancel().request();
+        }
+        polled
+    })
+    .await;
+    if let Some(what) = stopped.or_else(|| watch.as_ref().and_then(|w| w.failure())) {
+        return Err(TurnFailure::Raise(Box::new(move |_py| look_failure(&what))));
+    }
+    match ended {
+        Ok(()) => Ok(None),
+        Err(error) => Err(failure(error)),
+    }
+}
+
 impl EngineTurn {
     /// The loop's own clock when it keeps virtual time, tokio's otherwise.
     fn set_timer(&self, drive: &Drive) {
@@ -200,14 +244,16 @@ impl TurnBody for EngineTurn {
         // The run starts here, as the reference's generator body does: an
         // admission that refuses is still a run of the native engine.
         crate::rt::counters::note_native_turn();
-        // What the host changed in place in a message of the history is
-        // what the run starts from: admission looks before it reads.
-        if let Some(watch) = self.core(py).and_then(|core| core.get().history_watch()) {
-            watch.mark();
-        }
+        let core = self.core(py);
+        self.watch = core.as_ref().and_then(|core| core.get().history_watch());
         self.engine
             .set_config(engine_config(self.config.bind(py), &self.weak)?);
+        // What the host changed in place in a message of the history is
+        // what the run starts from: admission looks before it reads, and
+        // a message that does not read as one refuses the run.
+        let look = || core.as_ref().map_or(Ok(()), |core| core.get().look_now());
         if self.prepared {
+            look()?;
             self.virtual_loop = keeps_virtual_time(py)?;
             return Ok(());
         }
@@ -215,6 +261,7 @@ impl TurnBody for EngineTurn {
             Some(m) => Some(Message::from_host(m.bind(py))?),
             None => None,
         };
+        look()?;
         let admitted = self
             .engine
             .admit(message)
@@ -237,7 +284,8 @@ impl TurnBody for EngineTurn {
     }
 
     fn history_len(&self) -> usize {
-        self.engine.history().len()
+        // The length only: no look at the messages for it.
+        self.engine.history_len()
     }
 
     fn run(self: Box<Self>, drive: Drive) -> BoxFuture<'static, DriveResult> {
@@ -248,12 +296,8 @@ impl TurnBody for EngineTurn {
                 let scope: std::sync::Arc<dyn DriveScope> = drive.clone();
                 let cx = this.engine.call_cx(scope, drive.id());
                 let _in_flight = crate::bind::policies::turn_engine::enter(drive.id(), this.weak);
-                return match protocore::runtime::query::drive_prepared(this.engine.clone(), cx)
-                    .await
-                {
-                    Ok(()) => Ok(None),
-                    Err(error) => Err(failure(error)),
-                };
+                let turn = protocore::runtime::query::drive_prepared(this.engine.clone(), cx);
+                return until_look_fails(this.watch.take(), &drive, turn).await;
             }
             let Some(admitted) = this.admitted.take() else {
                 return Err(TurnFailure::Raise(Box::new(|_py| {
@@ -264,10 +308,8 @@ impl TurnBody for EngineTurn {
             let scope: std::sync::Arc<dyn DriveScope> = drive.clone();
             let cx = this.engine.call_cx(scope, drive.id());
             let _in_flight = crate::bind::policies::turn_engine::enter(drive.id(), this.weak);
-            match this.engine.drive(cx, admitted).await {
-                Ok(()) => Ok(None),
-                Err(error) => Err(failure(error)),
-            }
+            let turn = this.engine.drive(cx, admitted);
+            until_look_fails(this.watch.take(), &drive, turn).await
         })
     }
 }

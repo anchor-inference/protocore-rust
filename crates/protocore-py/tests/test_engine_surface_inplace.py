@@ -12,7 +12,9 @@ takes its place. The Python object stays the object of that place.
 """
 from __future__ import annotations
 
+import copy
 import gc
+import random
 
 import pytest
 
@@ -39,12 +41,17 @@ from protocore.tests_support.adapters import (
 
 from conftest import collect
 
+# The turn's own reads happen on the thread that polls it: the consumer's
+# step on the loop's thread, or a worker of the runtime, whose look asks the
+# loop to make it. Every test here holds on both.
+pytestmark = pytest.mark.turn_paths("consumer", "runtime")
 
-def _engine(llm: InMemoryLLMProvider | None = None, **config: object) -> QueryEngine:
+
+def _engine(llm: InMemoryLLMProvider | None = None, rc: LoopConstants | None = None) -> QueryEngine:
     return QueryEngine(
         config=QueryEngineConfig(
             run_id="run-1", tenant_id="t", session_id="s", model_name="m",
-            rc=LoopConstants(model_context_window=1_000_000), **config,
+            rc=rc or LoopConstants(model_context_window=1_000_000),
         ),
         llm_provider=llm or InMemoryLLMProvider(),
         tool_registry=InMemoryToolRegistry(),
@@ -209,8 +216,8 @@ def test_a_history_far_behind_the_log_of_hand_outs_still_finds_its_messages() ->
     assert _dumped(engine)[1]["metadata"] == {"k": 2}
 
 
-async def test_a_turn_reads_what_a_hook_changed_in_place() -> None:
-    """The turn's own reads: a message changed between two of its steps."""
+async def test_after_the_turn_the_engine_holds_what_the_consumer_changed_during_it() -> None:
+    """A message changed between two events of the turn, read after it."""
     from protocore.tests_support.adapters import InMemoryLLMProvider as Llm
 
     llm = Llm()
@@ -232,6 +239,143 @@ async def test_a_turn_reads_what_a_hook_changed_in_place() -> None:
     assert run_has_final_answer(engine) is True
 
 
+async def test_the_request_the_turn_sends_reads_a_change_made_during_the_turn() -> None:
+    """What the turn itself reads while it works, not what is read after it:
+    a change the consumer makes between two events is in the next request."""
+    llm = InMemoryLLMProvider()
+    engine = _engine(llm)
+    first = _user("one", k="before")
+    engine.history.append(first)
+    llm.queue_tool_call_response(tool_call_id="t1", tool_name="Missing", tool_input={})
+    llm.queue_response(text="the answer")
+    sent = 0
+    async for event in engine.run(_user("go")):
+        if len(llm.calls) == 1 and sent == 0:
+            # The first request is out; the turn has not sent the second.
+            sent = 1
+            first.metadata["k"] = "after"
+    assert sent == 1 and len(llm.calls) == 2
+    assert llm.calls[0].messages[0].metadata == {"k": "before"}
+    assert llm.calls[1].messages[0].metadata == {"k": "after"}
+
+
+async def test_a_change_made_in_answer_to_an_eviction_is_in_the_request() -> None:
+    """The request's history holds the history's own messages: what the
+    consumer changes in answer to ``TOOL_RESULT_EVICTED``, which comes after
+    the request's history is made, is what the request sends."""
+    from protocore.runtime.events.types import EventType
+
+    llm = InMemoryLLMProvider()
+    engine = _engine(llm, LoopConstants(model_context_window=1_000_000, result_eviction_enabled=True))
+    first = _user("read it", k=1)
+    engine.history.extend([
+        first,
+        Message(role=MessageRole.assistant,
+                content_blocks=[ToolUseBlock(tool_call_id="old", name="Read", arguments_json="{}")]),
+        Message(role=MessageRole.tool,
+                content_blocks=[ToolResultBlock(tool_call_id="old", content="file body " * 20)]),
+    ])
+    llm.queue_response(text="done")
+    kinds = []
+    async for event in engine.run(_user("go")):
+        kinds.append(event.type)
+        if event.type is EventType.TOOL_RESULT_EVICTED:
+            engine.history[0].metadata["k"] = 2
+    assert EventType.TOOL_RESULT_EVICTED in kinds
+    sent = llm.calls[-1].messages
+    assert sent[0].metadata == {"k": 2}
+    # The evicted result is the view's own copy, as on the pin.
+    assert any(isinstance(b, ToolResultBlock) and b.metadata.get("evicted") for m in sent for b in m.content_blocks)
+
+
+# --- a message that no longer reads as one ---------------------------------
+
+def _unbuilt() -> type[BaseException]:
+    from protocore._rs import UnbuiltError
+
+    return UnbuiltError
+
+
+async def _drain(engine: QueryEngine, message: Message) -> list:
+    return [event async for event in engine.run(message)]
+
+
+# A message's metadata and a block's take any object, as on construction:
+# the crate's value gets what of it is data. Its reasoning items do not, so
+# a value that is not data there leaves the whole message unreadable.
+
+
+def _reasoned() -> list[Message]:
+    """`_finished()`, the call's message carrying reasoning items."""
+    call, result = _finished()
+    call = Message(
+        role=call.role, content_blocks=call.content_blocks, metadata=dict(call.metadata),
+        reasoning_items=[{"type": "reasoning", "id": "r1"}],
+    )
+    return [call, result]
+
+
+async def test_a_message_that_stops_reading_as_one_refuses_the_run() -> None:
+    """A correct change and a value that is not data in the same message:
+    the history cannot hold the message as it stands, and the run says so
+    rather than reading the message as it was."""
+    llm = InMemoryLLMProvider()
+    engine = _engine(llm)
+    engine.history.extend(_reasoned())
+    llm.queue_response(text="the answer")
+    call = engine.history[0]
+    for message in engine.history:
+        message.metadata.pop(SESSION_HISTORY_SEED_METADATA_KEY)
+    call.reasoning_items[0]["handle"] = object()
+    with pytest.raises(_unbuilt(), match="no longer reads as a message"):
+        await _drain(engine, _user("go"))
+    # And so does every later call that reads the history, until the value
+    # is taken out again: then the change made beside it is what is read.
+    with pytest.raises(_unbuilt()):
+        _history_has_terminal_tool_result(engine)
+    del call.reasoning_items[0]["handle"]
+    assert SESSION_HISTORY_SEED_METADATA_KEY not in _dumped(engine)[0]["metadata"]
+    await _drain(engine, _user("go"))
+    assert run_has_final_answer(engine) is True
+
+
+def test_a_read_after_the_look_that_failed_raises() -> None:
+    engine = _engine()
+    engine.history.extend(_reasoned())
+    message = engine.history[0]
+    message.metadata.pop(SESSION_HISTORY_SEED_METADATA_KEY)
+    message.reasoning_items[0]["when"] = object()
+    # The read that meets it first cannot raise from inside the native
+    # read; the next call into the engine does, and every one after it.
+    _history_has_terminal_tool_result(engine)
+    with pytest.raises(_unbuilt()):
+        _dumped(engine)
+    with pytest.raises(_unbuilt()):
+        _dumped(engine)
+    message.reasoning_items[0]["when"] = [1, 2]
+    dumped = _dumped(engine)[0]
+    assert SESSION_HISTORY_SEED_METADATA_KEY not in dumped["metadata"]
+    assert dumped["reasoning_items"][0]["when"] == [1, 2]
+
+
+async def test_a_message_that_stops_reading_as_one_during_the_turn_ends_it() -> None:
+    llm = InMemoryLLMProvider()
+    engine = _engine(llm)
+    engine.history.extend(_reasoned())
+    items = engine.history[0].reasoning_items  # handed out before the turn
+    llm.queue_tool_call_response(tool_call_id="t1", tool_name="Missing", tool_input={})
+    llm.queue_response(text="the answer")
+    seen = []
+    with pytest.raises(_unbuilt(), match="no longer reads as a message"):
+        async for event in engine.run(_user("go")):
+            seen.append(event)
+            if len(seen) == 1:
+                items[0]["handle"] = object()
+    # The turn did not read on past the message it could not read: the
+    # second request never went out.
+    assert len(llm.calls) <= 1
+
+
 # --- which messages are looked at -----------------------------------------
 
 def _watched(engine: QueryEngine) -> int:
@@ -249,13 +393,13 @@ def _touch(engine: QueryEngine) -> None:
 def test_a_call_that_reads_no_history_looks_at_no_message() -> None:
     engine = _engine()
     engine.history = [_user(f"m{i}", k=i) for i in range(5)]
-    for message in engine.history:
-        message.metadata  # noqa: B018
+    kept = [message.metadata for message in engine.history]
     # Reads of the engine that are not reads of its history.
     assert engine.state is not None and engine.turn_count == 0 and engine.is_terminal is False
     assert _watched(engine) == 0  # nothing looked yet: the hand-outs are still in the log
     _touch(engine)
     assert _watched(engine) == 5
+    del kept
 
 
 def test_only_a_message_that_handed_out_what_can_change_is_watched() -> None:
@@ -272,19 +416,202 @@ def test_only_a_message_that_handed_out_what_can_change_is_watched() -> None:
         assert message.created_at is not None
     _touch(engine)
     assert _watched(engine) == 0
-    # A dictionary does, and so does a block that carries one.
-    engine.history[3].metadata  # noqa: B018
-    engine.history[31].content_blocks  # noqa: B018
+    # A dictionary does, and so does a block that carries one, while
+    # something holds them.
+    kept = [engine.history[3].metadata, engine.history[31].content_blocks]
     _touch(engine)
     assert _watched(engine) == 2
     # Let go of by the history: not watched any more.
     del engine.history[1:]
     _touch(engine)
     assert _watched(engine) == 0
-    engine.history[0].metadata["late"] = 1
+    late = engine.history[0].metadata
+    late["late"] = 1
     _touch(engine)
     assert _watched(engine) == 1
     assert _dumped(engine)[0]["metadata"] == {"k": 0, "late": 1}
+    del kept, late
+
+
+# --- a message nothing but itself holds rests -------------------------------
+#
+# A message whose handed-out containers nobody else holds takes them back
+# (``types::rest_message``) and is not looked at again until it hands them
+# out once more. A message held through any alias stays watched.
+
+_GLOBAL_ALIAS: list = []
+
+
+def _opened(engine: QueryEngine, count: int) -> list[Message]:
+    engine.history = [_user(f"m{i}", k=i, n={"a": [1, 2]}) for i in range(count)]
+    return list(engine.history)
+
+
+def test_metadata_read_and_let_go_rests_and_is_watched_again_once_read() -> None:
+    engine = _engine()
+    messages = _opened(engine, 5)
+    for message in messages:
+        message.metadata  # noqa: B018 - read, not kept
+    _touch(engine)
+    assert _watched(engine) == 0
+    # Read again: handed out again, watched again, and a change is seen.
+    messages[3].metadata["late"] = 1
+    assert _dumped(engine)[3]["metadata"]["late"] == 1
+    assert _watched(engine) == 1
+
+
+@pytest.mark.parametrize("keep", ["dict", "nested list", "nested dict", "closure", "global", "blocks", "block"])
+def test_a_message_held_through_an_alias_stays_watched(keep: str) -> None:
+    engine = _engine()
+    engine.history.extend(_finished())
+    engine.history.append(_user("u", k=0, n={"a": [1, 2], "d": {"x": 1}}))
+    message = engine.history[2]
+    alias: object
+    if keep == "dict":
+        alias = message.metadata
+        change = lambda: alias.__setitem__("k", 1)  # noqa: E731
+    elif keep == "nested list":
+        alias = message.metadata["n"]["a"]
+        change = lambda: alias.append(3)  # noqa: E731
+    elif keep == "nested dict":
+        alias = message.metadata["n"]["d"]
+        change = lambda: alias.__setitem__("x", 2)  # noqa: E731
+    elif keep == "closure":
+        def closed(held=message.metadata["n"]):  # noqa: B008 - the alias is the point
+            def change() -> None:
+                held["closed"] = True
+            return change
+        change = closed()
+    elif keep == "global":
+        _GLOBAL_ALIAS[:] = [message.metadata]
+        change = lambda: _GLOBAL_ALIAS[0].__setitem__("global", True)  # noqa: E731
+    elif keep == "blocks":
+        message = engine.history[1]
+        blocks = message.content_blocks
+        change = lambda: blocks[0].metadata.__setitem__(TERMINAL_TOOL_METADATA_KEY, False)  # noqa: E731
+    else:
+        message = engine.history[1]
+        block = message.content_blocks[0]
+        change = lambda: block.metadata.__setitem__(TERMINAL_TOOL_METADATA_KEY, False)  # noqa: E731
+    gc.collect()
+    for _ in range(3):
+        _touch(engine)
+    assert _watched(engine) >= 1
+    change()
+    dumped = _dumped(engine)
+    if keep in ("blocks", "block"):
+        assert dumped[1]["content_blocks"][0]["metadata"][TERMINAL_TOOL_METADATA_KEY] is False
+    else:
+        metadata = dumped[2]["metadata"]
+        assert {"dict": metadata["k"] == 1,
+                "nested list": metadata["n"]["a"] == [1, 2, 3],
+                "nested dict": metadata["n"]["d"] == {"x": 2},
+                "closure": metadata["n"].get("closed") is True,
+                "global": metadata.get("global") is True}[keep]
+    _GLOBAL_ALIAS.clear()
+
+
+def test_a_copy_of_a_container_is_not_the_message_and_lets_it_rest() -> None:
+    engine = _engine()
+    messages = _opened(engine, 3)
+    deep = copy.deepcopy(messages[0].metadata)
+    deep["k"] = "copy"
+    deep["n"]["a"].append(9)
+    flat = _user("flat", k=1)
+    engine.history.append(flat)
+    shallow = copy.copy(flat.metadata)
+    shallow["k"] = "copy"
+    _touch(engine)
+    assert _watched(engine) == 0
+    dumped = _dumped(engine)
+    assert dumped[0]["metadata"] == {"k": 0, "n": {"a": [1, 2]}}
+    assert dumped[3]["metadata"] == {"k": 1}
+    # A shallow copy shares the nested containers: those keep it watched.
+    nested = copy.copy(messages[2].metadata)
+    _touch(engine)
+    assert _watched(engine) == 1
+    nested["n"]["a"].append(3)
+    assert _dumped(engine)[2]["metadata"]["n"]["a"] == [1, 2, 3]
+
+
+def test_a_copy_of_the_message_shares_what_it_handed_out_and_keeps_it_watched() -> None:
+    engine = _engine()
+    messages = _opened(engine, 1)
+    messages[0].metadata  # noqa: B018
+    twin = copy.copy(messages[0])
+    _touch(engine)
+    assert _watched(engine) == 1
+    twin.metadata["through"] = "the copy"
+    assert _dumped(engine)[0]["metadata"]["through"] == "the copy"
+
+
+def test_a_field_written_into_the_dictionary_by_a_comparison_is_watched() -> None:
+    """``==`` fills the instance dictionary with every field; what it filled
+    is handed out like a read."""
+    engine = _engine()
+    messages = _opened(engine, 2)
+    assert messages[0] != messages[1]
+    kept = vars(messages[0])["metadata"]
+    kept["k"] = "after the comparison"
+    assert _dumped(engine)[0]["metadata"]["k"] == "after the comparison"
+
+
+@pytest.mark.parametrize("seed", range(12))
+async def test_random_reads_aliases_and_changes_are_what_the_turn_sends(seed: int) -> None:
+    """Random reads, kept and dropped aliases (at any depth, in a closure),
+    copies and changes: after every few, a turn's request carries what the
+    pin's list of objects would, and the engine dumps it."""
+    rng = random.Random(seed)
+    llm = InMemoryLLMProvider()
+    engine = _engine(llm)
+    count = 6
+    messages = _opened(engine, count)
+    expected = [{"k": i, "n": {"a": [1, 2]}} for i in range(count)]
+    aliases: list[tuple[int, list, object]] = []  # (message, path, alias)
+
+    def at(container: object, path: list) -> object:
+        for step in path:
+            container = container[step]  # type: ignore[index]
+        return container
+
+    for step in range(30):
+        i = rng.randrange(count)
+        op = rng.choice(["read", "keep", "keep nested", "change kept", "change fresh", "drop", "copy", "closure"])
+        if op == "read":
+            messages[i].metadata  # noqa: B018
+        elif op == "keep":
+            aliases.append((i, [], messages[i].metadata))
+        elif op == "keep nested":
+            aliases.append((i, ["n", "a"], messages[i].metadata["n"]["a"]))
+        elif op == "closure":
+            held = messages[i].metadata["n"]
+            aliases.append((i, ["n"], (lambda h=held: h)()))
+        elif op == "change kept" and aliases:
+            j, path, alias = rng.choice(aliases)
+            if isinstance(alias, list):
+                alias.append(step)
+                at(expected[j], path).append(step)  # type: ignore[union-attr]
+            else:
+                alias[f"s{step}"] = step  # type: ignore[index]
+                at(expected[j], path)[f"s{step}"] = step  # type: ignore[index]
+        elif op == "change fresh":
+            messages[i].metadata["n"]["a"].append(-step)
+            expected[i]["n"]["a"].append(-step)
+        elif op == "drop" and aliases:
+            aliases.pop(rng.randrange(len(aliases)))
+        elif op == "copy":
+            copy.deepcopy(messages[i].metadata)["k"] = "not the message"
+        gc.collect()
+        if step % 5 == 4:
+            llm.queue_response(text=f"answer {step}")
+            await _drain(engine, _user(f"go {step}"))
+            engine.rearm()
+            sent = [m.metadata for m in llm.calls[-1].messages[:count]]
+            assert sent == expected, (seed, step)
+            assert [m["metadata"] for m in _dumped(engine)[:count]] == expected
+            # The history grows by the turn's two messages; the opened ones
+            # stay in their places.
+            assert list(engine.history)[:count] == messages
 
 
 def test_live_controls_read_the_mode_and_the_thinking_off_the_same_config() -> None:

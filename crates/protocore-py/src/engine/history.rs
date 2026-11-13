@@ -29,11 +29,15 @@
 //! (`types::message_standing`: a few dictionary reads when nothing changed)
 //! and puts the value a changed one stands for now into the engine's
 //! history, in its place, as one write under the engine's lock. The Python
-//! object stays the object of that place. `sync` runs wherever code of the
-//! host may have run before native code reads the engine: on every call
-//! from Python that reaches the engine (`QueryEngineCore::engine`) and,
-//! inside a turn, when the consumer steps it and when a call into the host
-//! returns (`rt::drive`: `after_host`).
+//! object stays the object of that place. `sync` runs before a native read
+//! of the history ([`look`], the engine's `look_before_history`), and only
+//! when code of the host ran since the last one: a call from Python that
+//! reaches the engine (`QueryEngineCore::engine`), a step of the turn's
+//! consumer and the answer of a call into the host (`rt::drive`:
+//! `after_host`) each leave a note, and the read takes it. A message
+//! nothing but itself holds any more takes back what it handed out and is
+//! not watched until it hands something out again
+//! (`types::rest_message`).
 //!
 //! A message is found by the allocation it was made over: the types area
 //! tells every hand-out (`types::model::on_handed_out`) and the address
@@ -62,7 +66,7 @@ use protocore::runtime::query_engine::QueryEngine;
 
 use crate::compat::convert::{model_from_host, model_to_host};
 use crate::types::contracts::types::{
-    Standing, message_allocation, message_standing, shared_message,
+    Standing, message_allocation, message_standing, rest_message, shared_message,
 };
 
 const MESSAGE: &str = "protocore.contracts.types.Message";
@@ -89,11 +93,20 @@ pub(crate) struct EngineHistory {
 struct Open {
     object: Py<PyAny>,
     held: Arc<Message>,
+    /// Looks left before the next try to let the message rest
+    /// ([`EngineHistory::rests`]), and how many tries failed in a row: a
+    /// message a host keeps an alias of is tried less and less often, so a
+    /// look at it costs what it cost before there was a rest. Leaving a try
+    /// out only keeps a message watched.
+    rest_in: u16,
+    failed_rests: u8,
 }
+
+/// The most looks between two tries to let a message rest.
+const REST_BACKOFF_MAX: u8 = 6;
 
 /// What a history shares with whoever has to know, without the GIL,
 /// whether a sync has anything to look at.
-#[derive(Default)]
 pub(crate) struct Watch {
     /// Code of the host ran since the messages were last looked at.
     host_ran: AtomicBool,
@@ -101,6 +114,12 @@ pub(crate) struct Watch {
     open: AtomicUsize,
     /// How far into the log of hand-outs the history has read.
     seen: AtomicU64,
+    /// The last look met a message that does not read back as a message
+    /// (a value that is not data in its metadata): what was wrong, until a
+    /// look reads every watched message again.
+    failed: LevelLock<Option<String>>,
+    /// `failed` is set: read without the lock.
+    has_failed: AtomicBool,
 }
 
 impl Watch {
@@ -111,13 +130,43 @@ impl Watch {
             host_ran: AtomicBool::new(false),
             open: AtomicUsize::new(0),
             seen: AtomicU64::new(HANDED_OUT.load(Ordering::Acquire)),
+            failed: LevelLock::new(Level::Cell, None),
+            has_failed: AtomicBool::new(false),
         })
+    }
+
+    /// What the last look could not read, when it could not: the history
+    /// then holds the message as it was before, which is not what the
+    /// reference would read. Told to the host at the next place that can
+    /// raise ([`look_failure`]).
+    pub(crate) fn failure(&self) -> Option<String> {
+        if !self.has_failed.load(Ordering::Acquire) {
+            return None;
+        }
+        self.failed.with(|failed| failed.clone())
+    }
+
+    fn fail(&self, what: String) {
+        self.failed.with(|failed| *failed = Some(what));
+        self.has_failed.store(true, Ordering::Release);
+    }
+
+    fn clear_failure(&self) {
+        if self.has_failed.swap(false, Ordering::AcqRel) {
+            self.failed.with(|failed| *failed = None);
+        }
     }
 
     /// Code of the host ran (or may have: a call from Python reached the
     /// engine): the next native read of the history looks first.
     pub(crate) fn mark(&self) {
         self.host_ran.store(true, Ordering::Release);
+    }
+
+    /// A look is made right now: the note that code of the host ran is
+    /// taken by it.
+    pub(crate) fn looked(&self) {
+        self.host_ran.store(false, Ordering::Release);
     }
 
     /// Whether code of the host ran since this was last asked.
@@ -184,11 +233,10 @@ pub(crate) fn look(watch: &Arc<Watch>, weak: &Arc<Py<PyAny>>) {
             let Ok(core) = engine.cast::<super::core::QueryEngineCore>() else {
                 return;
             };
-            // No caller to raise to from inside a read: said to the
-            // interpreter, and the message stays watched.
-            if let Err(err) = core.get().sync_history(py) {
-                err.write_unraisable(py, Some(&engine));
-            }
+            // No caller to raise to from inside a read: the watch keeps
+            // what went wrong, and the next place that can raise does
+            // (`Watch::failure`).
+            let _ = core.get().sync_history(py);
         }
     };
     if crate::rt::runtime::on_runtime_thread() {
@@ -211,6 +259,20 @@ pub(crate) fn look(watch: &Arc<Watch>, weak: &Arc<Py<PyAny>>) {
     } else {
         watch.mark();
     }
+}
+
+/// The error a host meets once a look could not read a message of the
+/// history ([`Watch::failure`]): the reference holds any value in a
+/// message's metadata, the crate's history only data, so the history holds
+/// that message as it was before, and nothing native is read past it
+/// without saying so.
+pub(crate) fn look_failure(what: &str) -> PyErr {
+    crate::surface::unbuilt::note_unbuilt_hit();
+    crate::surface::unbuilt::UnbuiltError::new_err(format!(
+        "a message of engine.history changed in place no longer reads as a message ({what}): \
+         a value that is not data in a message is not built yet: its native translation \
+         (area engine-surface) has not landed in this wheel"
+    ))
 }
 
 /// The types area's hook: `object` wrote fields into its dictionary.
@@ -254,6 +316,8 @@ impl EngineHistory {
         let entry = Open {
             object: object.clone().unbind(),
             held: held.clone(),
+            rest_in: 0,
+            failed_rests: 0,
         };
         let at = object.as_ptr() as usize;
         // Not added twice; the entry not added is released after the lock.
@@ -272,7 +336,16 @@ impl EngineHistory {
     /// Put the messages Python changed in place into the engine's history
     /// as they stand now. See the module's notes.
     pub(crate) fn sync(&self, py: Python<'_>) -> PyResult<()> {
-        if !self.watch.may_have_changed() || self.syncing.swap(true, Ordering::AcqRel) {
+        if !self.watch.may_have_changed() {
+            // Nothing watched: nothing that fails to read either.
+            self.watch.clear_failure();
+            return Ok(());
+        }
+        if self.syncing.swap(true, Ordering::AcqRel) {
+            // A finaliser the running sync set off reads the history: the
+            // running sync took its entries before that code ran, so the
+            // note that code of the host ran stays for the next reader.
+            self.watch.mark();
             return Ok(());
         }
         struct Done<'a>(&'a AtomicBool);
@@ -289,12 +362,12 @@ impl EngineHistory {
         let mut kept = Vec::with_capacity(open.len());
         let mut failed = None;
         for mut entry in open.drain(..) {
-            if failed.is_some() {
-                kept.push(entry);
-                continue;
-            }
             match message_standing(entry.object.bind(py), &entry.held) {
                 Ok(Standing::Fixed) => drop(entry),
+                // Nothing but the message holds what it handed out: taken
+                // back, it stands for its own allocation until it hands
+                // something out again, which the log then tells.
+                Ok(Standing::Same) if self.rests(py, &mut entry)? => drop(entry),
                 Ok(Standing::Same) => kept.push(entry),
                 Ok(Standing::Changed(now)) => {
                     swaps.insert(key(&entry.held), now.clone());
@@ -303,9 +376,12 @@ impl EngineHistory {
                 }
                 Err(err) => {
                     // What Python put there is not a message any more: it
-                    // stays watched and the caller is told.
+                    // stays watched, the others are still looked at, and
+                    // the first such error is what the host is told.
                     kept.push(entry);
-                    failed = Some(err);
+                    if failed.is_none() {
+                        failed = Some(err);
+                    }
                 }
             }
         }
@@ -350,9 +426,35 @@ impl EngineHistory {
         // Released after the lock, as every Python object is.
         drop(displaced);
         match failed {
-            Some(err) => Err(err),
-            None => Ok(()),
+            Some(err) => {
+                self.watch.fail(err.to_string());
+                Err(err)
+            }
+            None => {
+                self.watch.clear_failure();
+                Ok(())
+            }
         }
+    }
+
+    /// Whether `entry`'s message, which stands for what the history holds
+    /// for it, took back what it handed out (`types::rest_message`). Only
+    /// a message that stands for its own allocation: one changed in place
+    /// before stands for a value its allocation does not hold.
+    fn rests(&self, py: Python<'_>, entry: &mut Open) -> PyResult<bool> {
+        if entry.rest_in > 0 {
+            entry.rest_in -= 1;
+            return Ok(false);
+        }
+        let object = entry.object.bind(py);
+        let rested = message_allocation(object).is_some_and(|own| Arc::ptr_eq(&own, &entry.held))
+            && rest_message(object)?;
+        if !rested {
+            // 1, 2, 4, ... 64 looks until the next try.
+            entry.rest_in = 1u16 << entry.failed_rests;
+            entry.failed_rests = (entry.failed_rests + 1).min(REST_BACKOFF_MAX);
+        }
+        Ok(rested)
     }
 
     /// Watch the objects of this history that handed something out since
@@ -410,7 +512,7 @@ impl EngineHistory {
         let rebuilt = self.engine.with_state_host(|s| {
             let rebuilt: HistorySnapshot = s
                 .history
-                .as_held()
+                .held_for_look()
                 .iter_shared()
                 .map(|message| match swaps.get(&key(message)) {
                     Some(new) => {
@@ -423,7 +525,7 @@ impl EngineHistory {
             if found.is_empty() {
                 return None;
             }
-            s.history.set(rebuilt.clone());
+            s.history.set_in_place(rebuilt.clone());
             Some(rebuilt)
         });
         // Sized as it is set, as every write of the history is.

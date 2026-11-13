@@ -590,6 +590,215 @@ fn current_message(native: &Bound<'_, PyMessage>) -> PyResult<std::sync::Arc<cor
     Ok(PyMessage::current(native)?.inner)
 }
 
+/// Whether `object` is a value nothing changes in place: `None`, or exactly
+/// a `str`, an `int`, a `bool` or a `float`.
+///
+/// # Safety
+/// `object` is a live object and the GIL is held.
+unsafe fn is_leaf(object: *mut pyo3::ffi::PyObject) -> bool {
+    use pyo3::ffi;
+    // SAFETY: the caller's; the type objects are the interpreter's statics.
+    unsafe {
+        let kind = ffi::Py_TYPE(object);
+        object == ffi::Py_None()
+            || kind == std::ptr::addr_of_mut!(ffi::PyUnicode_Type)
+            || kind == std::ptr::addr_of_mut!(ffi::PyLong_Type)
+            || kind == std::ptr::addr_of_mut!(ffi::PyBool_Type)
+            || kind == std::ptr::addr_of_mut!(ffi::PyFloat_Type)
+    }
+}
+
+/// Whether every container under `object` (exactly a `dict` with `str`
+/// keys, a `list` or a `tuple`, down to values nothing changes in place) is
+/// held by the container it sits in and by nothing else, so that nothing
+/// but `object` reaches it. Anything else under it is a `false`: a type it
+/// does not know, a container held twice, one deeper than it looks.
+///
+/// # Safety
+/// `object` is a live object and the GIL is held; the references read are
+/// borrowed and no Python code runs while they are read.
+unsafe fn reached_through_alone(object: *mut pyo3::ffi::PyObject, depth: usize) -> bool {
+    use pyo3::ffi;
+    const DEEPEST: usize = 32;
+    // SAFETY: the caller's; every item read is a borrowed reference of a
+    // live container, read under the GIL with no Python code in between.
+    unsafe {
+        if depth > DEEPEST {
+            return false;
+        }
+        let child_alone = |child: *mut ffi::PyObject| {
+            is_leaf(child)
+                || (ffi::Py_REFCNT(child) == 1 && reached_through_alone(child, depth + 1))
+        };
+        let kind = ffi::Py_TYPE(object);
+        if kind == std::ptr::addr_of_mut!(ffi::PyDict_Type) {
+            let mut at: ffi::Py_ssize_t = 0;
+            let mut key = std::ptr::null_mut();
+            let mut value = std::ptr::null_mut();
+            while ffi::PyDict_Next(object, &mut at, &mut key, &mut value) != 0 {
+                if ffi::Py_TYPE(key) != std::ptr::addr_of_mut!(ffi::PyUnicode_Type)
+                    || !child_alone(value)
+                {
+                    return false;
+                }
+            }
+            return true;
+        }
+        if kind == std::ptr::addr_of_mut!(ffi::PyList_Type) {
+            for at in 0..ffi::PyList_Size(object) {
+                if !child_alone(ffi::PyList_GetItem(object, at)) {
+                    return false;
+                }
+            }
+            return true;
+        }
+        if kind == std::ptr::addr_of_mut!(ffi::PyTuple_Type) {
+            for at in 0..ffi::PyTuple_Size(object) {
+                if !child_alone(ffi::PyTuple_GetItem(object, at)) {
+                    return false;
+                }
+            }
+            return true;
+        }
+        false
+    }
+}
+
+/// Whether nothing but the tuple `blocks` reaches its blocks, and no block
+/// holds what changes in place: each block is held by the tuple alone, and
+/// is a block of text (nothing of it changes) or a `ToolResultBlock` that
+/// has handed nothing out. Any other block is a `false`.
+fn blocks_reached_through_alone(blocks: &Bound<'_, PyAny>) -> PyResult<bool> {
+    static OFFSET: pyo3::sync::PyOnceLock<isize> = pyo3::sync::PyOnceLock::new();
+    let Ok(blocks) = blocks.cast_exact::<pyo3::types::PyTuple>() else {
+        return Ok(false);
+    };
+    for at in 0..blocks.len() {
+        // SAFETY: a borrowed item of a live tuple, read under the GIL; its
+        // count is read before any reference to it is taken here.
+        let held = unsafe {
+            pyo3::ffi::Py_REFCNT(pyo3::ffi::PyTuple_GetItem(blocks.as_ptr(), at as isize))
+        };
+        if held != 1 {
+            return Ok(false);
+        }
+        let block = blocks.get_item(at)?;
+        if holds_only_text(&block) {
+            continue;
+        }
+        if !block.is_exact_instance_of::<PyToolResultBlock>() {
+            return Ok(false);
+        }
+        let read =
+            crate::types::model::existing_instance_dict::<PyToolResultBlock>(&block, &OFFSET)?;
+        if read.is_some_and(|dict| !dict.is_empty()) {
+            return Ok(false);
+        }
+    }
+    Ok(true)
+}
+
+/// Take back what a native message handed out, when nothing but the
+/// message itself holds it: then nothing can change it in place, and the
+/// message stands for its Rust value until it hands those fields out again
+/// (a read of `metadata`, `content_blocks` or `reasoning_items` finds them
+/// held back, hands them out, and tells it, as a first read does:
+/// [`crate::types::model::on_handed_out`]). `true` when it did so.
+///
+/// Proved, not estimated, and a doubt keeps what was handed out where it
+/// is. Every reference to the instance dictionary and to each of those
+/// fields is counted: the dictionary is held by the object's slot alone; a
+/// field by the dictionary and by the model's own set of host objects
+/// ([`crate::types::model::HostFields::refs_to`], exact, and only while no
+/// clone shares that set); every container under a field by the container
+/// it sits in alone, down to values nothing changes in place. An object of
+/// a subclass, a key of the dictionary that is not a declared field, a type
+/// under a field it does not know: the message keeps what it handed out.
+///
+/// The caller has just found that the message stands for `known`, its
+/// Rust value ([`message_standing`]); nothing of the host runs in between.
+pub(crate) fn rest_message(message: &Bound<'_, PyAny>) -> PyResult<bool> {
+    static OFFSET: pyo3::sync::PyOnceLock<isize> = pyo3::sync::PyOnceLock::new();
+    if !message.is_exact_instance_of::<PyMessage>() {
+        return Ok(false);
+    }
+    let native = message.cast::<PyMessage>()?;
+    let Some(dict) = crate::types::model::existing_instance_dict::<PyMessage>(message, &OFFSET)?
+    else {
+        return Ok(false);
+    };
+    let py = message.py();
+    // The object's slot and `dict` here.
+    // SAFETY: a live object, read under the GIL.
+    if unsafe { pyo3::ffi::Py_REFCNT(dict.as_ptr()) } != 2 {
+        return Ok(false);
+    }
+    let host = &native.get().host;
+    let mut taken = Vec::new();
+    for name in [
+        pyo3::intern!(py, "metadata"),
+        pyo3::intern!(py, "content_blocks"),
+        pyo3::intern!(py, "reasoning_items"),
+    ] {
+        // SAFETY: a borrowed reference of a live dictionary, read under the
+        // GIL; its count is read before any reference to it is taken here.
+        let (field, held) = unsafe {
+            let field = pyo3::ffi::PyDict_GetItemWithError(dict.as_ptr(), name.as_ptr());
+            if field.is_null() {
+                if let Some(err) = PyErr::take(py) {
+                    return Err(err);
+                }
+                continue;
+            }
+            // A value nothing changes in place (`None` for no reasoning
+            // items, an empty tuple of blocks) needs no taking back; such
+            // objects are often immortal, their counts say nothing.
+            if is_leaf(field)
+                || (pyo3::ffi::Py_TYPE(field) == std::ptr::addr_of_mut!(pyo3::ffi::PyTuple_Type)
+                    && pyo3::ffi::PyTuple_Size(field) == 0)
+            {
+                continue;
+            }
+            (field, pyo3::ffi::Py_REFCNT(field))
+        };
+        let Some(own) = host.refs_to(field) else {
+            return Ok(false);
+        };
+        if usize::try_from(held).ok() != Some(1 + own) {
+            return Ok(false);
+        }
+        let alone = if name.to_str()? == "content_blocks" {
+            // SAFETY: `field` is held by `dict` for the whole call.
+            blocks_reached_through_alone(&unsafe { Bound::from_borrowed_ptr(py, field) })?
+        } else {
+            // SAFETY: as above; nothing runs Python code meanwhile.
+            unsafe { reached_through_alone(field, 0) }
+        };
+        if !alone {
+            return Ok(false);
+        }
+        taken.push(name);
+    }
+    if taken.is_empty() {
+        return Ok(false);
+    }
+    // Last, as the dearest: a key that is not a declared field (a write
+    // past the model) may hold anything.
+    let declared = &crate::types::model_fields::layout(py, "Message").names;
+    for key in dict.keys() {
+        let Ok(key) = key.cast_exact::<pyo3::types::PyString>() else {
+            return Ok(false);
+        };
+        if !declared.contains(&key.to_str()?) {
+            return Ok(false);
+        }
+    }
+    for name in taken {
+        dict.del_item(name)?;
+    }
+    Ok(true)
+}
+
 /// The allocation a native message was made over, whatever Python has done
 /// to what it handed out since; `None` for any other object.
 pub(crate) fn message_allocation(

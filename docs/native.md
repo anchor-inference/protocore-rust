@@ -74,7 +74,16 @@ how the wheel is used:
    place with two readers: Python changes what the message handed out in
    place, and the history takes the change in before native code reads the
    history again ([`native/engine-surface.md`](native/engine-surface.md), "A
-   message changed in place": what is seen, what is not, what it costs). A list read off a native slot is a new list
+   message changed in place": what is seen, what is not, what it costs).
+   The look is accepted at a cost that follows what the host *holds*: a
+   message whose handed-out containers nobody but itself holds is not
+   looked at again, and every one the host keeps an alias of costs about
+   0.3-0.8 us a look, on the loop's thread on either path of the turn. A
+   host that reads every message's metadata and lets it go pays one full
+   look (release wheel, `bench/turn_bench.py --only held`, load about 3:
+   loop hold 0.6-0.9 ms at 3 000 messages, 0.5 ms at 10 000); a host that
+   keeps an alias of every one pays it at each read of the turn (hold
+   1.5-2.5 ms at 3 000, 6.7-6.9 ms at 10 000, over the 2 ms target). A list read off a native slot is a new list
    (`engine._steer_queue.append(x)` does not reach the engine, an assignment
    does); a name the native state cannot hold is refused with `UnbuiltError`
    naming the slot, not stored.

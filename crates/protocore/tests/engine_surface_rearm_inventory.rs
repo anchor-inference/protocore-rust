@@ -261,7 +261,7 @@ fn texts(history: &HistorySnapshot) -> Vec<String> {
 fn field(state: &EngineState, name: &str) -> String {
     let s = state;
     match name {
-        "history" => format!("{:?}", texts(s.history.as_held())),
+        "history" => format!("{:?}", texts(s.history.held_for_look())),
         "state" => format!("{:?}", s.state),
         "turn_count" => s.turn_count.to_string(),
         "block_idx" => s.block_idx.to_string(),

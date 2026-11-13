@@ -172,6 +172,16 @@ workers; `runtime_info()` reports `inline_max_history`, `inline_turns`
 (turns the consumer polled), `remote_turns` (turns of the runtime alone),
 `inline_polls` and `runner_polls`. A body without a history (a hook
 dispatch, a compaction tier, the scripted turn) is always the consumer's.
+The path is chosen once, at launch, by the length after admission: a turn
+whose history grows past the limit in its own tool rounds stays its
+consumer's to the end. A value of the variable that is not a whole number
+(`off`, `-1`) reads as the default.
+
+The limit bounds the native stretch, not the look at the messages the host
+may have changed in place ([`engine-surface.md`](engine-surface.md), "A
+message changed in place"): a look is one callback on the loop's thread on
+either path, and costs about 0.3-0.8 us for every message whose handed-out
+containers the host still holds.
 
 **After code of the host.** A body may give the drive a hook
 (`TurnBody::after_host`) that the drive runs, with the GIL, on the thread

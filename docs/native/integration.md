@@ -32,7 +32,9 @@ changed in place into the list there
 and is called before the engine's lock is taken, never under it.
 `QueryEngine::history()` does both. A new read of `s.history` inside a
 `with_state` closure therefore has to take a `fresh` first, or it does not
-compile; `as_held()` is for the look itself.
+compile, and the proof is not `Send`, so a turn cannot keep one across an
+await. `held_for_look()` (hidden from the documented surface) is for the
+look itself.
 
 ## Files
 

@@ -46,50 +46,80 @@ use super::rearm::PerTurnState;
 /// the crate's messages) brings them up to date in that look. A read of
 /// the history takes this proof, so no read can be written that skips the
 /// look.
-pub struct HistoryFresh(());
+///
+/// The proof is good for the stretch of native code it was made in: it is
+/// not `Send`, so a turn, whose future is `Send`, cannot hold one across an
+/// await (code of the host may run there). Taken right before the read, as
+/// every reader does.
+pub struct HistoryFresh(std::marker::PhantomData<*const ()>);
 
 /// The engine's history as the state holds it: appended to and replaced
 /// freely, read only with a [`HistoryFresh`].
 #[derive(Clone, Default)]
-pub struct LiveHistory(HistorySnapshot);
+pub struct LiveHistory {
+    list: HistorySnapshot,
+    /// How many times the list was replaced by anything but a look: while
+    /// this stands still, the messages of a list read earlier are where
+    /// they were, and the one in each place now is that message as the
+    /// host changed it in place ([`Self::set_in_place`]).
+    replaced: u64,
+}
 
 impl LiveHistory {
     /// The list, for a reader that looked first.
     pub fn read(&self, _fresh: &HistoryFresh) -> &HistorySnapshot {
-        &self.0
+        &self.list
     }
 
     /// How many messages it holds: a look changes none of that.
     pub fn len(&self) -> usize {
-        self.0.len()
+        self.list.len()
     }
 
     /// Whether it holds none.
     pub fn is_empty(&self) -> bool {
-        self.0.is_empty()
+        self.list.is_empty()
     }
 
     /// Append a message.
     pub fn push(&mut self, message: impl Into<Arc<Message>>) {
-        self.0.push(message);
+        self.list.push(message);
     }
 
     /// Replace the list.
     pub fn set(&mut self, history: HistorySnapshot) {
-        self.0 = history;
+        self.list = history;
+        self.replaced += 1;
+    }
+
+    /// Replace the list with the same messages in the same places, some of
+    /// them as the host changed them in place: the look's write.
+    pub fn set_in_place(&mut self, history: HistorySnapshot) {
+        self.list = history;
+    }
+
+    /// See [`Self::replaced`](LiveHistory): a count, compared by a reader
+    /// that keeps a list across code of the host.
+    pub fn replaced(&self) -> u64 {
+        self.replaced
     }
 
     /// The list as it is held, without a look: for the look itself, which
-    /// puts the messages the host changed in their places, and for nothing
-    /// that reads a message.
-    pub fn as_held(&self) -> &HistorySnapshot {
-        &self.0
+    /// puts the messages the host changed in their places (the binding's
+    /// `engine/history.rs`), and for nothing that reads a message. Not
+    /// part of the engine's surface.
+    #[doc(hidden)]
+    pub fn held_for_look(&self) -> &HistorySnapshot {
+        &self.list
     }
 }
 
 impl From<HistorySnapshot> for LiveHistory {
     fn from(history: HistorySnapshot) -> Self {
-        Self(history)
+        Self {
+            list: history,
+            replaced: 0,
+        }
     }
 }
 
@@ -553,7 +583,7 @@ impl StateCell {
             );
             look();
         }
-        HistoryFresh(())
+        HistoryFresh(std::marker::PhantomData)
     }
 
     /// The history as it is now: three reference counts.
@@ -594,6 +624,21 @@ mod tests {
         flag.wait().await;
         flag.clear();
         assert!(!flag.is_set());
+    }
+
+    #[test]
+    fn a_proof_that_the_history_was_looked_at_is_not_send() {
+        // Two impls for every type, one more for a `Send` one: naming the
+        // item with an inferred parameter is ambiguous, and does not
+        // compile, exactly when the type is `Send`.
+        trait AmbiguousIfSend<A> {
+            fn checked() {}
+        }
+        impl<T: ?Sized> AmbiguousIfSend<()> for T {}
+        #[allow(dead_code)]
+        struct IsSend;
+        impl<T: ?Sized + Send> AmbiguousIfSend<IsSend> for T {}
+        <HistoryFresh as AmbiguousIfSend<_>>::checked();
     }
 
     #[test]

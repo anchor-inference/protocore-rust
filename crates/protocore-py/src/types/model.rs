@@ -607,6 +607,26 @@ impl HostFields {
             .collect()
     }
 
+    /// How many of the objects this instance holds are `object`, counted
+    /// exactly: the references a model keeps itself to what it handed out,
+    /// beside its instance dictionary's. `None` when the set may be another
+    /// instance's too (a clone of this one shares it until either changes),
+    /// so the count does not tell who else reaches the object.
+    pub fn refs_to(&self, object: *mut pyo3::ffi::PyObject) -> Option<usize> {
+        let held = self.0.load();
+        match held.as_ref() {
+            None => Some(0),
+            // The swap itself holds one; a guard that took a full
+            // reference makes it two, and the answer is then `None`.
+            Some(pairs) => (std::sync::Arc::strong_count(pairs) == 1).then(|| {
+                pairs
+                    .iter()
+                    .filter(|(_, value)| value.as_ptr() == object)
+                    .count()
+            }),
+        }
+    }
+
     /// The same set without the fields `names`.
     pub fn without(&self, py: Python<'_>, names: &[&str]) -> Self {
         if names.is_empty() {
@@ -1406,7 +1426,13 @@ pub fn materialized<'py>(
             .into_iter()
             .filter(|(name, _)| !dict.contains(*name).unwrap_or(true))
             .collect();
+        let handed = !missing.is_empty();
         crate::types::model_fields::fill(&dict, model, missing)?;
+        // Python reads them from the dictionary from here on, as from every
+        // other place that fills it.
+        if handed {
+            handed_out(obj);
+        }
     }
     Ok(dict)
 }

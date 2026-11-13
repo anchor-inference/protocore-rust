@@ -20,9 +20,7 @@ use serde_json::{Map, Value};
 use crate::contracts::interrupt::{
     InterruptKind, InterruptResolution, find_interrupt_for_call, release_interrupt,
 };
-use crate::contracts::types::{
-    ContentBlock, Message, MessageRole, OPERATOR_WORDS_METADATA_KEY, ToolCall, ToolResultBlock,
-};
+use crate::contracts::types::{ContentBlock, Message, OPERATOR_WORDS_METADATA_KEY, ToolCall};
 use crate::ports::drive::CallCx;
 use crate::runtime::events::envelope::TurnEvent;
 use crate::runtime::events::types::EventType;
@@ -433,41 +431,6 @@ pub fn history_has_tool_result(engine: &QueryEngine, tool_call_id: &str) -> bool
     })
 }
 
-/// `_insert_tool_result_after_use(engine.history, ...)` (`query.py:11460`):
-/// the result placed directly after the assistant turn that made the call.
-fn insert_tool_result_after_use(
-    engine: &QueryEngine,
-    tool_call_id: &str,
-    content: &str,
-    is_error: bool,
-    metadata: Map<String, Value>,
-) -> bool {
-    let history = engine.history();
-    let Some(index) = history.iter().position(|m| {
-        m.role == MessageRole::Assistant
-            && m.content_blocks
-                .iter()
-                .any(|b| matches!(b, ContentBlock::ToolUse(u) if u.tool_call_id == tool_call_id))
-    }) else {
-        return false;
-    };
-    let mut block = ToolResultBlock::new(tool_call_id.to_owned(), content.to_owned());
-    block.is_error = is_error;
-    block.metadata = metadata;
-    let result = Message::new(MessageRole::Tool, vec![ContentBlock::ToolResult(block)]);
-    let mut rebuilt = crate::ports::engine_view::HistorySnapshot::new();
-    for i in 0..history.len() {
-        if let Some(shared) = history.get_shared(i) {
-            rebuilt.push(shared.clone());
-        }
-        if i == index {
-            rebuilt.push(std::sync::Arc::new(result.clone()));
-        }
-    }
-    engine.set_history(rebuilt);
-    true
-}
-
 /// `_settle_parked_call(engine, *, tool_call_id, content, is_error,
 /// operator_reply)` (`query.py:11104`): the result written where the
 /// tool's would have gone, the durable record settled and dropped, the
@@ -483,7 +446,13 @@ pub fn settle_parked_call(
     if operator_reply {
         metadata.insert(OPERATOR_WORDS_METADATA_KEY.into(), Value::Bool(true));
     }
-    insert_tool_result_after_use(engine, tool_call_id, content, is_error, metadata);
+    crate::runtime::query::helpers::insert_tool_result_after_use(
+        engine,
+        tool_call_id,
+        content,
+        is_error,
+        metadata,
+    );
     engine.with_state_host(|s| {
         if let Some(at) = intent::find_intent(&s.open_intents, tool_call_id) {
             intent::settle_intent(&mut s.open_intents[at], content);
