@@ -579,3 +579,73 @@ async fn a_read_batch_failing_with_calls_left_running_on_a_host_drive_is_unbuilt
         "{err}"
     );
 }
+
+/// A tool whose concurrency flag cannot be read.
+struct Unreadable;
+
+impl Tool for Unreadable {
+    fn name(&self, _: &CallCx) -> Result<String, PortError> {
+        Ok("Unreadable".to_owned())
+    }
+    fn definition(&self, _: &CallCx) -> Result<ToolDefinition, PortError> {
+        Ok(serde_json::from_value(json!({
+            "name": "Unreadable",
+            "description": "a tool",
+            "parameters": {"type": "object", "properties": {}, "required": []},
+        }))
+        .unwrap())
+    }
+    fn is_concurrent_safe(&self, _: &CallCx) -> Result<bool, PortError> {
+        Err(PortError::exception(
+            ["builtins.RuntimeError", "builtins.Exception"],
+            "the concurrency flag is unreadable",
+        ))
+    }
+    fn invoke<'a>(
+        &'a self,
+        _: &CallCx,
+        _: ToolContext,
+        _: Map<String, Value>,
+    ) -> PortFuture<'a, ToolResult> {
+        ready(Ok(ToolResult::new("", "ran")))
+    }
+}
+
+/// `_is_parallel_safe_tool` is asked of every call of the message, the ones
+/// past the per-message cap included, and only then masked: a tool whose
+/// flag cannot be read fails the turn though its call would not have run.
+#[tokio::test]
+async fn the_parallel_check_is_asked_of_a_call_past_the_cap_too() {
+    let llm = InMemoryLLMProvider::new();
+    llm.queue_multi_tool_call_response(
+        &[
+            ("a".to_owned(), "Lookup".to_owned(), args("1")),
+            ("b".to_owned(), "Unreadable".to_owned(), Map::new()),
+        ],
+        "",
+    );
+    llm.queue_response("done", StopReason::EndTurn, 1, 1);
+    let rc = LoopConstants {
+        max_tool_calls_per_turn: 1,
+        parallel_read_tools_enabled: true,
+        ..plain_rc()
+    };
+    let (engine, calls) = engine_with(&llm, rc, true);
+    let (drive, _pull) = NativeDrive::open();
+    let cx = engine.call_cx(drive, DriveId::next());
+    engine
+        .ports()
+        .tools
+        .register(&cx, Arc::new(Unreadable))
+        .unwrap();
+    drop(cx);
+    let admitted = engine.admit(Some(hello())).unwrap();
+    let (mut pull, task) = start(&engine, admitted);
+    let _ = collect(&mut pull).await;
+    let err = task
+        .await
+        .unwrap()
+        .expect_err("the flag's error is the turn's");
+    assert!(err.to_string().contains("unreadable"), "{err}");
+    assert!(calls.with(|c| c.is_empty()));
+}
