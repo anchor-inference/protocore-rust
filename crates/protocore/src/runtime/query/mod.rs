@@ -543,9 +543,19 @@ pub async fn drive_turn(engine: &QueryEngine, cx: &mut CallCx) -> Result<(), Tur
     let estimate = engine.estimate_history(&snapshot);
     compaction_round::calibrate_near_compaction_trigger(engine, cx, &estimate).await?;
     let budgets = derive_budgets(&rc);
+    // `engine.needs_emergency_compaction()` / `engine.needs_compaction()`:
+    // a seam the host put on the engine is the one the pin's turn calls.
     let emergency = rc.compaction_emergency_proactive_enabled
-        && estimate.calibrated > budgets.compaction_emergency_tokens;
-    if emergency || estimate.calibrated > budgets.compaction_trigger_tokens {
+        && match engine.host_seam_truthy(cx, "needs_emergency_compaction") {
+            Some(answer) => answer?,
+            None => estimate.calibrated > budgets.compaction_emergency_tokens,
+        };
+    let routine = !emergency
+        && match engine.host_seam_truthy(cx, "needs_compaction") {
+            Some(answer) => answer?,
+            None => estimate.calibrated > budgets.compaction_trigger_tokens,
+        };
+    if emergency || routine {
         let reason = if emergency {
             "proactive_emergency"
         } else {

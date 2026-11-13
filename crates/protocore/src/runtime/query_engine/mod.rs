@@ -262,6 +262,17 @@ pub trait EngineHost: Send + Sync {
         )))
     }
 
+    /// `bool(engine.<name>())` of a sync method [`has_attr`] reported: a seam
+    /// the pin's turn calls on the instance (`engine.needs_compaction()`,
+    /// `query.py:2531-2533`).
+    fn call_attr_truthy(&self, cx: &CallCx, name: &str) -> Result<bool, PortError> {
+        let _ = cx;
+        Err(PortError::exception(
+            ["builtins.AttributeError", "builtins.Exception"],
+            format!("'QueryEngine' object has no attribute '{name}'"),
+        ))
+    }
+
     /// `await self._persist_snapshot()` when the host replaced the method on
     /// the instance or the class (a test double that intercepts it); `None`
     /// runs the native one.
@@ -971,6 +982,15 @@ impl QueryEngine {
         )
     }
 
+    /// `engine.<name>()` of a sync seam the host put on the instance or its
+    /// class (`needs_compaction`, `needs_emergency_compaction`): the pin's
+    /// turn calls the method it finds there. `None` when the host left the
+    /// engine's own.
+    pub fn host_seam_truthy(&self, cx: &CallCx, name: &str) -> Option<Result<bool, PortError>> {
+        let host = self.host()?;
+        host.has_attr(name).then(|| host.call_attr_truthy(cx, name))
+    }
+
     /// The engine as a turn policy sees it (`ITurnState`).
     pub fn turn_state(&self) -> Arc<dyn crate::ports::policy::TurnState> {
         Arc::new(EngineTurnState(self.clone()))
@@ -1078,11 +1098,17 @@ impl crate::ports::policy::TurnState for EngineTurnState {
     ) -> Result<PendingInterrupt, PortError> {
         Err(unbuilt_port_error("dispatch", "mark_pending_approval"))
     }
-    fn needs_compaction(&self, _cx: &CallCx) -> Result<bool, PortError> {
-        Ok(self.0.needs_compaction_estimate().0)
+    fn needs_compaction(&self, cx: &CallCx) -> Result<bool, PortError> {
+        match self.0.host_seam_truthy(cx, "needs_compaction") {
+            Some(answer) => answer,
+            None => Ok(self.0.needs_compaction_estimate().0),
+        }
     }
-    fn needs_emergency_compaction(&self, _cx: &CallCx) -> Result<bool, PortError> {
-        Ok(self.0.needs_compaction_estimate().1)
+    fn needs_emergency_compaction(&self, cx: &CallCx) -> Result<bool, PortError> {
+        match self.0.host_seam_truthy(cx, "needs_emergency_compaction") {
+            Some(answer) => answer,
+            None => Ok(self.0.needs_compaction_estimate().1),
+        }
     }
     fn forget_tool_name(&self, _cx: &CallCx, tool_call_id: &str) -> Result<(), PortError> {
         crate::runtime::query::stream::forget_tool_name(&self.0, tool_call_id);
