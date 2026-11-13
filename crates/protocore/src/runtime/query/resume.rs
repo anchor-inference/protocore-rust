@@ -383,11 +383,18 @@ pub fn restored_model_change_event(
     engine: &QueryEngine,
     cx: &mut CallCx,
 ) -> Result<Option<TurnEvent>, TurnError> {
-    if engine.with_state(cx, |s| s.restored_model_change.is_none()) {
+    let Some((from, to)) = engine.with_state(cx, |s| s.restored_model_change.take()) else {
         return Ok(None);
-    }
-    Err(TurnError::unbuilt(
-        AREA,
-        "_model_changed_event after a restore",
-    ))
+    };
+    let mut payload = Map::new();
+    payload.insert("from".into(), Value::from(from));
+    payload.insert("to".into(), Value::from(to));
+    payload.insert("reason".into(), Value::from("snapshot_restore"));
+    payload.insert("error_class".into(), Value::Null);
+    payload.insert("failure".into(), Value::Null);
+    Ok(Some(TurnEvent::new(
+        EventType::ModelChanged,
+        engine.config().run_id.clone(),
+        payload,
+    )))
 }
