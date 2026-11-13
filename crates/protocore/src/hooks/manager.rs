@@ -628,6 +628,9 @@ impl HookManager {
                 let raw = match self.call(entry, current.clone()).await {
                     Ok(raw) => raw,
                     Err(err @ PortError::Cancelled(_)) => return Err(err),
+                    // A part of the wheel not built yet is not a handler
+                    // that failed: no handler of the reference raises it.
+                    Err(err) if err.is_unbuilt() => return Err(err),
                     Err(err) => {
                         let failure = failure(registration, &err);
                         failures.push(failure.clone());
@@ -803,6 +806,8 @@ impl AroundRun {
             let raw = match self.manager.call_around(&entry, ctx.clone(), next).await {
                 Ok(raw) => raw,
                 Err(err @ PortError::Cancelled(_)) => return Err(err),
+                // As in `dispatch`: an `UnbuiltError` is never a verdict.
+                Err(err) if err.is_unbuilt() => return Err(err),
                 Err(err) => {
                     let failure = failure(registration, &err);
                     self.failures.with(|f| f.push(failure.clone()));

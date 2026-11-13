@@ -3,10 +3,13 @@
 # file, You can obtain one at https://mozilla.org/MPL/2.0/.
 """A host's around handler at ``tool_execute`` on a turn the bridge drives.
 
-The bridge runs the handler as a call of the turn and takes no other call of
-the turn until it returns, so a ``next_`` that waited for the turn to run the
-tool would never be answered. The dispatch refuses loudly instead of hanging;
-a handler that never reaches ``next_`` is answered as before.
+The bridge runs the handler as a call of the turn, and the handler's
+``await next_(ctx)`` waits for the turn to run the tool. The tool's call is
+made while the handler's is still being stepped, nested in its await, as the
+reference's one task makes it (``tool_dispatch.py:1498``). A handler that
+never reaches ``next_`` refuses the call; one that awaits ``next_`` from
+another task is refused loudly, since the turn's consumer makes the call
+only in its own task.
 """
 from __future__ import annotations
 
@@ -106,17 +109,65 @@ async def _drive(engine: QueryEngine) -> None:
         pass
 
 
-async def test_a_host_handler_that_reaches_next_is_refused_not_left_hanging() -> None:
+async def test_a_host_handler_wraps_the_tool_invocation() -> None:
     registry = HookManager()
+    trail: list[Any] = []
+    tool = _Note()
 
     async def _wrap(ctx: LifecycleContext, next_: Any) -> LifecycleDecision:
+        trail.append(("before", ctx.payload["tool_name"], tool.calls, asyncio.current_task()))
         await next_(ctx)
+        trail.append(("after", tool.calls, asyncio.current_task()))
         return LifecycleDecision()
 
     registry.register(HookEvent.tool_execute, RegistrationKind.around, _wrap, owner="timer")
+    engine = _engine(tool, registry)
+    consumer = asyncio.create_task(_drive(engine))
+    await asyncio.wait_for(consumer, timeout=30)
+    # Entered before the tool ran, resumed after it returned, all of it in
+    # the task that consumes the turn.
+    assert trail == [("before", "Note", 0, consumer), ("after", 1, consumer)]
+    assert tool.calls == 1
+    results = [
+        block.content
+        for message in engine.history
+        for block in message.content_blocks
+        if getattr(block, "tool_call_id", None) == "c1" and hasattr(block, "content")
+    ]
+    assert results == ["written"]
+
+
+async def test_a_handler_that_asks_twice_runs_the_tool_twice() -> None:
+    registry = HookManager()
     tool = _Note()
-    with pytest.raises(UnbuiltError, match="tool_execute around handler"):
+
+    async def _twice(ctx: LifecycleContext, next_: Any) -> LifecycleDecision:
+        await next_(ctx)
+        await next_(ctx)
+        return LifecycleDecision()
+
+    registry.register(HookEvent.tool_execute, RegistrationKind.around, _twice, owner="retry")
+    await asyncio.wait_for(_drive(_engine(tool, registry)), timeout=30)
+    assert tool.calls == 2
+
+
+async def test_a_next_awaited_from_another_task_is_refused_not_left_hanging() -> None:
+    registry = HookManager()
+    tool = _Note()
+    raised: list[BaseException] = []
+
+    async def _elsewhere(ctx: LifecycleContext, next_: Any) -> LifecycleDecision:
+        try:
+            await asyncio.create_task(next_(ctx))
+        except BaseException as exc:
+            raised.append(exc)
+            raise
+        return LifecycleDecision()
+
+    registry.register(HookEvent.tool_execute, RegistrationKind.around, _elsewhere, owner="elsewhere")
+    with pytest.raises(UnbuiltError, match="from a task other than the one the handler runs in"):
         await asyncio.wait_for(_drive(_engine(tool, registry)), timeout=30)
+    assert [type(exc) for exc in raised] == [UnbuiltError]
     assert tool.calls == 0
 
 

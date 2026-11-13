@@ -209,17 +209,26 @@ pub fn retain_recent_tool_images(
     rc: &LoopConstants,
     render: &mut Render<'_>,
 ) -> Result<Vec<Arc<Message>>, PortError> {
-    let Some(plan) = ImageRetentionPlan::new(history.iter().map(|m| m.as_ref()), rc) else {
-        return Ok(history.to_vec());
+    retain_recent_tool_images_in(history.to_vec(), rc, render)
+}
+
+/// [`retain_recent_tool_images`] over a view the caller hands over: the
+/// messages rewritten are replaced where they stand, and a view with
+/// nothing to take out comes back as it was given, not copied.
+pub fn retain_recent_tool_images_in(
+    mut view: Vec<Arc<Message>>,
+    rc: &LoopConstants,
+    render: &mut Render<'_>,
+) -> Result<Vec<Arc<Message>>, PortError> {
+    let Some(plan) = ImageRetentionPlan::new(view.iter().map(|m| m.as_ref()), rc) else {
+        return Ok(view);
     };
-    let mut out = Vec::with_capacity(history.len());
-    for (index, message) in history.iter().enumerate() {
-        match plan.apply(index, message, render)? {
-            Some(rewritten) => out.push(Arc::new(rewritten)),
-            None => out.push(message.clone()),
+    for (index, message) in view.iter_mut().enumerate() {
+        if let Some(rewritten) = plan.apply(index, message, render)? {
+            *message = Arc::new(rewritten);
         }
     }
-    Ok(out)
+    Ok(view)
 }
 
 #[cfg(test)]

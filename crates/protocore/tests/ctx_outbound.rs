@@ -261,6 +261,44 @@ fn the_evicted_history_is_the_evicted_view_and_the_list_itself_when_nothing_goes
     }
 }
 
+/// The image pass over a view its caller hands over: a view it leaves
+/// alone is that list, and one it changes holds what the copying pass
+/// writes, the messages left alone still the list's own.
+#[test]
+fn the_image_pass_copies_no_view_it_leaves_alone() {
+    use protocore::runtime::tool_image_retention::retain_recent_tool_images_in;
+    let mut keep_all = rc();
+    keep_all.tool_result_image_keep = Some(10_000);
+    let mut keep_few = rc();
+    keep_few.tool_result_image_keep = Some(1);
+    keep_few.tool_result_image_evict_batch = 1;
+    let view = shared_messages(&transcript(200));
+    let mut render_fn = render;
+
+    let owned = view.clone();
+    let owned_buffer = owned.as_ptr();
+    let left = retain_recent_tool_images_in(owned, &keep_all, &mut render_fn).unwrap();
+    assert_eq!(
+        left.as_ptr(),
+        owned_buffer,
+        "nothing to take out: the list itself"
+    );
+    assert!(left.iter().zip(&view).all(|(a, b)| Arc::ptr_eq(a, b)));
+
+    let copied = retain_recent_tool_images(&view, &keep_few, &mut render_fn).unwrap();
+    let in_place = retain_recent_tool_images_in(view.clone(), &keep_few, &mut render_fn).unwrap();
+    assert_eq!(in_place, copied);
+    let rewritten = in_place
+        .iter()
+        .zip(&view)
+        .filter(|(a, b)| !Arc::ptr_eq(a, b))
+        .count();
+    assert!(rewritten > 0, "the transcript's screenshots leave the view");
+    for ((a, b), source) in in_place.iter().zip(&copied).zip(&view) {
+        assert_eq!(Arc::ptr_eq(a, source), Arc::ptr_eq(b, source));
+    }
+}
+
 #[test]
 fn the_request_holds_the_view_without_copies() {
     let rc = rc();

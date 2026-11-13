@@ -50,6 +50,15 @@
 //! ([`DriveShared::release`]): each call in a task of the host, for as long
 //! as the loop runs.
 //!
+//! The consumer steps one call of the host at a time, and takes the drive's
+//! next request once that call returned. A call that waits for the turn
+//! itself - an around-handler awaiting its `next_`, which the turn answers
+//! by calling the tool - would wait for ever. `next_` is a native awaitable
+//! with a drive of its own, awaited by the very task that consumes the
+//! outer drive; while that task is inside it, the outer drive's calls go to
+//! it ([`DriveShared::lend`]) and are made in that same task, nested in the
+//! handler's await, where the reference makes them.
+//!
 //! A turn waits for the host with a watchdog: a drive whose loop closed or
 //! went away while a request was pending ends that wait with
 //! [`HostError::LoopClosed`] after at most [`WATCHDOG`], instead of hanging.
@@ -170,6 +179,9 @@ pub(crate) struct CallCtl {
     pub(crate) cancel_requested: AtomicBool,
     /// The host task of a separate call, once made.
     pub(crate) task: LevelLock<Option<Py<PyAny>>>,
+    /// The drive whose step makes the call, when it is not the drive that
+    /// asked for it ([`DriveShared::lend`]).
+    pub(crate) server: LevelLock<Option<Drive>>,
 }
 
 static CALL_IDS: AtomicU64 = AtomicU64::new(1);
@@ -180,6 +192,7 @@ impl CallCtl {
             id: CALL_IDS.fetch_add(1, Ordering::Relaxed),
             cancel_requested: AtomicBool::new(false),
             task: LevelLock::new(Level::Cell, None),
+            server: LevelLock::new(Level::Cell, None),
         })
     }
 }
@@ -287,6 +300,15 @@ pub(crate) struct DriveShared {
     /// The turn's end was handed to the consumer: nobody steps the drive
     /// again, and a request is answered by the loop itself.
     released: AtomicBool,
+    /// The drive of the native awaitable this drive's consumer is inside
+    /// of, while it steps a call of the host for this drive: that drive's
+    /// steps make this drive's calls.
+    lent_to: LevelLock<Option<Weak<DriveShared>>>,
+    /// The drive whose consumer is inside this one's awaitable.
+    lender: LevelLock<Option<Drive>>,
+    /// Calls of the lender (and of what lent to it), made by this drive's
+    /// steps and given back when the consumer leaves.
+    borrowed: SegQueue<Request>,
     /// Work handed to [`DriveScope::detach`], not yet taken by the turn's
     /// future.
     kept: SegQueue<BoxFuture<'static, ()>>,
@@ -327,6 +349,9 @@ pub(crate) fn new_drive(queue: Arc<QueueCore>, events: EventToPy) -> Drive {
         request_spin: Spinner::new(),
         attending: AtomicBool::new(false),
         released: AtomicBool::new(false),
+        lent_to: LevelLock::new(Level::Cell, None),
+        lender: LevelLock::new(Level::Cell, None),
+        borrowed: SegQueue::new(),
         kept: SegQueue::new(),
         keeping: AtomicBool::new(false),
         task: OnceLock::new(),
@@ -419,7 +444,87 @@ impl DriveShared {
     }
 
     pub(crate) fn pop(&self) -> Option<Request> {
-        self.requests.pop()
+        self.requests.pop().or_else(|| self.borrowed.pop())
+    }
+
+    /// The consumer of `self`, stepping a call of the host for it, has
+    /// begun to await the native awaitable of `inner` inside that call (on
+    /// the loop's thread, in its own task): until it leaves, the calls
+    /// `self` asks of its consumer are made by `inner`'s steps.
+    pub(crate) fn lend(&self, inner: &Drive) {
+        inner.lender.with(|l| *l = Some(self.me()));
+        self.lent_to.with(|l| *l = Some(Arc::downgrade(inner)));
+    }
+
+    /// The drive whose steps make this drive's calls now: the innermost of
+    /// the awaitables its consumer is inside of, if it is inside one that
+    /// still has a consumer.
+    fn borrower(&self) -> Option<Drive> {
+        let mut found: Option<Drive> = None;
+        loop {
+            let next = match &found {
+                Some(drive) => drive.lent_to.with(|l| l.clone()),
+                None => self.lent_to.with(|l| l.clone()),
+            };
+            let Some(next) = next.and_then(|weak| weak.upgrade()) else {
+                return found;
+            };
+            if next.released.load(Ordering::SeqCst)
+                || next.orphaned.load(Ordering::Acquire)
+                || next.closed.load(Ordering::Acquire)
+            {
+                return found;
+            }
+            found = Some(next);
+        }
+    }
+
+    /// The consumer is no longer inside the awaitable `self` lent to (the
+    /// call it stepped returned): `self`'s calls are its own again, the
+    /// ones not made yet included.
+    pub(crate) fn take_back(&self) {
+        let inner = self.lent_to.with(Option::take);
+        std::sync::atomic::fence(Ordering::SeqCst);
+        if let Some(inner) = inner.and_then(|weak| weak.upgrade()) {
+            inner.lender.with(|l| *l = None);
+            inner.give_back_to(self);
+        }
+    }
+
+    /// The consumer left this drive's awaitable (it ended, or was closed or
+    /// dropped): the lender's calls go back to it.
+    fn end_borrowing(&self) {
+        let Some(lender) = self.lender.with(Option::take) else {
+            return;
+        };
+        let mine = lender.lent_to.with(|l| {
+            let mine = l
+                .as_ref()
+                .is_some_and(|weak| std::ptr::eq(weak.as_ptr(), std::ptr::from_ref(self)));
+            if mine {
+                *l = None;
+            }
+            mine
+        });
+        std::sync::atomic::fence(Ordering::SeqCst);
+        if mine {
+            self.give_back_to(&lender);
+        }
+    }
+
+    fn give_back_to(&self, lender: &DriveShared) {
+        while let Some(req) = self.borrowed.pop() {
+            lender.push(req);
+        }
+    }
+
+    /// Tell the consumer a request is there, unless it is in a step and
+    /// will look itself.
+    fn nudge(&self) {
+        if self.attending.load(Ordering::SeqCst) {
+            return;
+        }
+        self.queue.push(LoopJob::Wake(self.me()));
     }
 
     /// Wake the consuming task: resolve the future it waits on.
@@ -467,6 +572,20 @@ impl DriveShared {
     }
 
     /// Remember the consumer's task, on the loop's thread at the first step.
+    /// Whether `task` is the task that consumes this drive.
+    pub(crate) fn consumed_by(&self, task: &Bound<'_, PyAny>) -> bool {
+        self.slot.with(|s| {
+            s.task
+                .as_ref()
+                .is_some_and(|own| own.as_ptr() == task.as_ptr())
+        })
+    }
+
+    /// Whether the consumer is stepping a call of the host for this drive.
+    pub(crate) fn steps_a_call(&self) -> bool {
+        self.slot.with(|s| s.inline.is_some())
+    }
+
     pub(crate) fn set_consumer_task(&self, task: Option<Py<PyAny>>) {
         let previous = self.slot.with(|s| std::mem::replace(&mut s.task, task));
         drop(previous);
@@ -488,6 +607,22 @@ impl DriveShared {
         // it takes a request, and the poll may go on (the wait for an
         // answer spins) long after the consumer took this one.
         crate::log_bridge::flush_pending();
+        // A call asked of a consumer that is inside a native awaitable is
+        // made by that awaitable's steps, in the same task.
+        if matches!(req, Request::Inline { .. } | Request::Spawn { .. })
+            && let Some(inner) = self.borrower()
+        {
+            inner.borrowed.push(req);
+            // Pairs with the fences of `take_back` and `end_borrowing`:
+            // either the consumer is still inside and finds the call, or
+            // this sees it left and takes the call back.
+            std::sync::atomic::fence(Ordering::SeqCst);
+            match self.borrower() {
+                Some(still) if Arc::ptr_eq(&still, &inner) => inner.nudge(),
+                _ => inner.give_back_to(self),
+            }
+            return;
+        }
         self.requests.push(req);
         if self.orphaned.load(Ordering::Acquire) {
             self.drain();
@@ -504,10 +639,7 @@ impl DriveShared {
                 .push(LoopJob::Run(Box::new(move |py| me.serve_released(py))));
             return;
         }
-        if self.attending.load(Ordering::SeqCst) {
-            return;
-        }
-        self.queue.push(LoopJob::Wake(self.me()));
+        self.nudge();
     }
 
     /// The consumer took the turn's end, on the loop's thread: nobody steps
@@ -517,6 +649,7 @@ impl DriveShared {
     pub(crate) fn release(&self, py: Python<'_>) {
         self.released.store(true, Ordering::SeqCst);
         std::sync::atomic::fence(Ordering::SeqCst);
+        self.end_borrowing();
         self.serve_released(py);
     }
 
@@ -674,6 +807,8 @@ impl DriveShared {
         self.closed.store(true, Ordering::Release);
         self.orphaned.store(true, Ordering::Release);
         self.attending.store(false, Ordering::SeqCst);
+        self.end_borrowing();
+        self.take_back();
         self.drain();
         if let Some(task) = self.task.get() {
             task.orphan();
@@ -705,13 +840,13 @@ impl DriveShared {
     /// run, as the wake-up would have run it first.
     pub(crate) fn spin_for_request(&self) -> bool {
         self.request_spin
-            .spin(|| (!self.requests.is_empty()).then_some(()))
+            .spin(|| self.has_request().then_some(()))
             .is_some()
     }
 
     /// Whether a request waits for the consumer.
     pub(crate) fn has_request(&self) -> bool {
-        !self.requests.is_empty()
+        !self.requests.is_empty() || !self.borrowed.is_empty()
     }
 
     /// Why a wait for the host found nobody to answer.
@@ -1236,6 +1371,17 @@ pub(crate) trait TurnBody: Send + 'static {
     }
 
     fn run(self: Box<Self>, drive: Drive) -> BoxFuture<'static, DriveResult>;
+
+    /// Whether the body waits for the turn whose call into the host made
+    /// its awaitable to do something for it (the `next_` of an around
+    /// chain: the turn makes the wrapped call). Such an awaitable is served
+    /// only in the task that turn's consumer runs the call in
+    /// ([`DriveShared::lend`]); awaited from another task while that call
+    /// is still being stepped, it is refused rather than left to wait for
+    /// a consumer that cannot come.
+    fn asks_its_maker(&self) -> bool {
+        false
+    }
 
     /// Whether this body is a turn. A native coroutine that only runs a
     /// step of the runtime for the host (a hook dispatch, a compaction

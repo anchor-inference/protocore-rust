@@ -110,6 +110,55 @@ frozen_py_model!(
 crate::model_class_meta!(PyLLMRequest, "LLMRequest");
 crate::model_pydantic_schema!(PyLLMRequest);
 
+/// The `LLMRequest` the constructor would make of `kwargs` - the keywords
+/// `LLMRequest(...)` is called with, holding the caller's own messages and
+/// tools - over `request`, the value native code built from the same
+/// objects. Nothing is read again or copied: the request's messages are the
+/// allocations the caller's messages hold, and its record of what was
+/// supplied holds the records those messages keep, written out only when a
+/// reader asks for it.
+///
+/// Every message of `kwargs` is an instance of `Message`, which Pydantic
+/// takes for the field as it is, unvalidated; the tools are checked as the
+/// model checks them.
+pub(crate) fn llm_request_from_native(
+    py: Python<'_>,
+    request: LLMRequest,
+    kwargs: &Bound<'_, pyo3::types::PyDict>,
+) -> PyResult<Py<PyAny>> {
+    use crate::types::pydantic::{GivenFields, LaterField};
+    request
+        .tools
+        .iter()
+        .try_for_each(protocore::contracts::types::ContractModel::validate)
+        .map_err(|e| crate::types::pydantic::pydantic_validation_error(py, "LLMRequest", &e))?;
+    let mut fields = Vec::with_capacity(kwargs.len());
+    for (key, value) in kwargs.iter() {
+        let name = key.str()?.to_string_lossy().into_owned();
+        let models = match name.as_str() {
+            "messages" => value
+                .try_iter()?
+                .map(|message| Ok(crate::types::contracts::types::message_given(&message?)))
+                .collect::<PyResult<Option<Vec<GivenFields>>>>()?,
+            _ => None,
+        };
+        fields.push((
+            name,
+            match models {
+                Some(models) => LaterField::Models(models),
+                // A message that does not answer with a record of its own
+                // (a subclass, one that holds an object): read at once.
+                None => LaterField::Shaped(GivenFields::shape_of(&value)?),
+            },
+        ));
+    }
+    let given = GivenFields::of_keywords_later(fields);
+    Ok(
+        PyLLMRequest::from_native(py, std::sync::Arc::new(request), kwargs, given, false)?
+            .into_any(),
+    )
+}
+
 frozen_py_model!(
     PyLLMResponse,
     "LLMResponse",

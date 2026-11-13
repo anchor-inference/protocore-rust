@@ -924,9 +924,10 @@ impl RoundContext {
         } = request::llm_history(engine, cx, &snapshot)?;
         // `build_context(..., skills_loaded=engine._skill_loaded_bundles)`.
         let loaded = skills::skill_loaded_bundles(engine);
-        let bundle = engine.context_manager().build_context(
-            &history,
-            &tools,
+        // The bundle's `messages` and `tools` are the lists handed in,
+        // which the round keeps itself: only the rest is worked out.
+        let frame = engine.context_manager().context_frame(
+            history.last().map(|m| m.as_ref()),
             &loaded,
             &engine.config().system_prompt_sections,
             skill_index_block,
@@ -935,8 +936,8 @@ impl RoundContext {
             history,
             estimate,
             tools: Arc::from(tools),
-            system_sections: bundle.system_prompt_sections,
-            active_language: bundle.active_language,
+            system_sections: frame.system_prompt_sections,
+            active_language: frame.active_language,
             evicted,
         })
     }
