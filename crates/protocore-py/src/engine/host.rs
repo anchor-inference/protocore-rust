@@ -207,6 +207,22 @@ impl EngineHost for BindingHost {
         Some(self)
     }
 
+    fn call_with_engine_sync(&self, cx: &CallCx, name: &str) -> Result<(), PortError> {
+        let Some(drive) = drive_of(cx) else {
+            return Err(no_drive(name));
+        };
+        let weak = self.engine.clone();
+        let name = name.to_string();
+        drive.inline_blocking(
+            move |py| {
+                let engine = engine_object(py, &weak)?;
+                engine.getattr(name.as_str())?.call1((engine.clone(),))?;
+                Ok(py.None())
+            },
+            |_py, _value| Ok(()),
+        )
+    }
+
     fn persist_history(&self, cx: &CallCx) -> Option<Result<(), PortError>> {
         let Some(drive) = drive_of(cx) else {
             return Some(Err(no_drive("persist_history")));

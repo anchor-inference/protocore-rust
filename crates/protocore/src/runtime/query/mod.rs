@@ -304,7 +304,7 @@ pub(crate) async fn retire_own_background_work(
 /// `fire_lifecycle(engine, point, payload)` (`runtime/correctness_bind.py:69`):
 /// the registry's dispatch with the run's identity, and the `HOOK_FIRED`
 /// event to yield. No live registration: the payload back, no event.
-async fn fire_lifecycle(
+pub(crate) async fn fire_lifecycle(
     engine: &QueryEngine,
     cx: &CallCx,
     point: HookEvent,
@@ -415,16 +415,87 @@ pub fn has_terminal_tool_result(engine: &QueryEngine) -> bool {
     )
 }
 
-/// `commit_usage(engine, kind=…)` (`correctness_bind.py:22`) while the usage
-/// ledger is off: no row, no event.
-fn commit_usage(engine: &QueryEngine) -> Result<Option<TurnEvent>, TurnError> {
-    if engine.rc().usage_ledger_enabled {
-        return Err(TurnError::unbuilt(
-            "policies",
-            "commit_usage with usage_ledger_enabled",
-        ));
+/// The engine as `correctness_bind` sees it, inside one drive.
+pub struct EngineCorrectness<'a> {
+    pub engine: &'a QueryEngine,
+    pub cx: &'a CallCx,
+}
+
+impl crate::runtime::correctness_bind::CorrectnessHost for EngineCorrectness<'_> {
+    fn rc(&self) -> Arc<crate::contracts::runtime_constants::LoopConstants> {
+        self.engine.rc()
     }
-    Ok(None)
+    fn run_id(&self) -> String {
+        self.engine.config().run_id.clone()
+    }
+    fn session_id(&self) -> String {
+        self.engine.config().session_id.clone()
+    }
+    fn tenant_id(&self) -> String {
+        self.engine.config().tenant_id.clone()
+    }
+    fn usage_rows(&self) -> Vec<crate::runtime::usage_ledger::UsageRow> {
+        self.engine.with_state_host(|s| s.usage_rows.clone())
+    }
+    fn set_usage_rows(&self, rows: Vec<crate::runtime::usage_ledger::UsageRow>) {
+        self.engine.with_state_host(|s| s.usage_rows = rows);
+    }
+    /// `writer = getattr(engine, "persist_correctness", None); if
+    /// callable(writer): writer(engine)`.
+    fn persist_correctness(&self) -> Result<(), crate::ports::PortError> {
+        match self.engine.host() {
+            Some(host) if host.has_attr("persist_correctness") => {
+                host.call_with_engine_sync(self.cx, "persist_correctness")
+            }
+            _ => Ok(()),
+        }
+    }
+    fn lifecycle_hooks(&self) -> Option<Arc<dyn crate::ports::hooks::LifecycleRegistry>> {
+        self.cx.ports().lifecycle_hooks.clone()
+    }
+    fn push_span(&self, span: crate::runtime::telemetry::Span) {
+        self.engine.with_state_host(|s| s.spans.push(span));
+    }
+}
+
+/// `persist_correctness(engine)` (`correctness_bind.py:16`).
+pub fn persist_correctness(engine: &QueryEngine, cx: &CallCx) -> Result<(), TurnError> {
+    use crate::runtime::correctness_bind::CorrectnessHost;
+    Ok(EngineCorrectness { engine, cx }.persist_correctness()?)
+}
+
+/// `commit_usage(engine, kind=..., input_tokens=..., output_tokens=...,
+/// success=..., operation_id=...)` (`correctness_bind.py:22`): a row on the
+/// engine's usage ledger and its `usage_committed` event, nothing while the
+/// ledger is off.
+pub(crate) fn commit_usage(
+    engine: &QueryEngine,
+    cx: &CallCx,
+    usage: crate::runtime::correctness_bind::CommitUsage,
+) -> Result<Option<TurnEvent>, TurnError> {
+    if !engine.rc().usage_ledger_enabled {
+        return Ok(None);
+    }
+    Ok(crate::runtime::correctness_bind::commit_usage(
+        &EngineCorrectness { engine, cx },
+        usage,
+    )?)
+}
+
+/// A [`commit_usage`] row with no operation id.
+pub(crate) fn usage(
+    kind: &str,
+    input_tokens: i64,
+    output_tokens: i64,
+    success: bool,
+) -> crate::runtime::correctness_bind::CommitUsage {
+    crate::runtime::correctness_bind::CommitUsage {
+        kind: kind.to_owned(),
+        input_tokens,
+        output_tokens,
+        success,
+        operation_id: None,
+    }
 }
 
 /// Where `_this_round_messages` (`query.py:7631`) starts: after the last
@@ -529,7 +600,7 @@ async fn cancel_terminal(
     helpers::synthesize_missing_tool_results(engine)?;
     let restored = resume::restore_queued_items(engine)?;
     resume::persist_live_control(engine, cx).await?;
-    if before_start && let Some(evt) = commit_usage(engine)? {
+    if before_start && let Some(evt) = commit_usage(engine, cx, usage("abort", 0, 0, false))? {
         yield_event(engine, cx, evt).await?;
     }
     let from = engine.state();
@@ -1228,7 +1299,19 @@ pub async fn stream_one_assistant_message(
             .await?;
             let failure = match end {
                 stream::AttemptEnd::Finished => {
-                    if let Some(evt) = commit_usage(engine)? {
+                    let (retrying, spent) = engine.with_state_host(|s| {
+                        (
+                            s.per_turn.transient_stream_retry_count > 0,
+                            (
+                                s.total_usage.this_turn_input,
+                                s.total_usage.this_turn_output,
+                            ),
+                        )
+                    });
+                    let kind = if retrying { "retry" } else { "inference" };
+                    if let Some(evt) =
+                        commit_usage(engine, cx, usage(kind, spent.0, spent.1, true))?
+                    {
                         yield_event(engine, cx, evt).await?;
                     }
                     let (_received, evt) = fire_lifecycle(
@@ -2142,10 +2225,6 @@ pub mod policies {
         }
     }
 
-    fn not_built(what: &str) -> PortError {
-        crate::runtime::query_engine::unbuilt_port_error("policies", what)
-    }
-
     /// `_policy_state_change` (`query.py:928`).
     fn policy_state_change(engine: &QueryEngine, reason: &str) -> TurnEvent {
         let state = engine.state().as_str();
@@ -3053,11 +3132,9 @@ pub mod policies {
             // ledger is off; the native engine keeps no usage rows yet.
             commit_usage: {
                 let engine = engine.clone();
-                Arc::new(move |_, _, _, _, _, _| {
-                    if !engine.rc().usage_ledger_enabled {
-                        return Ok(None);
-                    }
-                    Err(not_built("_policy_commit_usage with the usage ledger on"))
+                Arc::new(move |cx, _, kind, input, output, success| {
+                    super::commit_usage(&engine, cx, super::usage(kind, input, output, success))
+                        .map_err(crate::ports::PortError::from)
                 })
             },
             backoff: Arc::new(super::recovery::transient_retry_backoff_seconds),

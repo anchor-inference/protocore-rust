@@ -469,7 +469,13 @@ pub async fn run_compaction_into(
         out.emit(evt).await?;
     }
     // `commit_usage(engine, kind="compaction", ...)`.
-    if let Some(evt) = super::commit_usage(engine).map_err(PolicyStop::from)? {
+    let spent = super::usage(
+        "compaction",
+        attempt.tokens_before,
+        attempt.tokens_after,
+        true,
+    );
+    if let Some(evt) = super::commit_usage(engine, cx, spent).map_err(PolicyStop::from)? {
         out.emit(evt).await?;
     }
     // The diagnostic scalar describes the request before the rewrite.

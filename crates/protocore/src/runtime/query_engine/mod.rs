@@ -279,6 +279,16 @@ pub trait EngineHost: Send + Sync {
         ))
     }
 
+    /// `engine.<name>(engine)` of a sync method [`has_attr`] reported, its
+    /// return value dropped (`persist_correctness`, `correctness_bind.py:16`).
+    fn call_with_engine_sync(&self, cx: &CallCx, name: &str) -> Result<(), PortError> {
+        let _ = cx;
+        Err(PortError::exception(
+            ["builtins.AttributeError", "builtins.Exception"],
+            format!("'QueryEngine' object has no attribute '{name}'"),
+        ))
+    }
+
     /// `persist_history(engine)` (`runtime/history_persist.py:309`) when the
     /// host attached a session history store (`persist_history_delta` or
     /// `persist_session_history` on the engine, [`has_attr`]): the host
