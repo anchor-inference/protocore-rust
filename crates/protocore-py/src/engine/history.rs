@@ -326,6 +326,10 @@ impl EngineHistory {
             return Ok(());
         }
         if self.syncing.swap(true, Ordering::AcqRel) {
+            // A finaliser the running sync set off reads the history: the
+            // running sync took its entries before that code ran, so the
+            // note that code of the host ran stays for the next reader.
+            self.watch.mark();
             return Ok(());
         }
         struct Done<'a>(&'a AtomicBool);
