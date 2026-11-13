@@ -17,17 +17,36 @@ use crate::ports::drive::CallCx;
 use crate::runtime::query_engine::{QueryEngine, TurnError};
 use crate::runtime::skill_index::{CatalogRender, derive_skill_index_budget_tokens};
 
-const AREA: &str = "resume";
-
 /// `await _populate_discovered_rules(engine)` (`query.py:1387`).
+///
+/// Once per run: nothing when discovery is off or the engine already holds
+/// discovered rules. The rule files are the host's (`engine.rule_files`,
+/// else `engine.list_rule_files()`, awaited when it is a coroutine), with
+/// `engine.rule_project_roots`; with none, nothing is discovered.
 pub async fn populate_discovered_rules(
     engine: &QueryEngine,
-    _cx: &mut CallCx,
+    cx: &mut CallCx,
 ) -> Result<(), TurnError> {
-    if !engine.rc().rules_discovery_enabled {
+    let rc = engine.rc();
+    if !rc.rules_discovery_enabled {
         return Ok(());
     }
-    Err(TurnError::unbuilt(AREA, "_populate_discovered_rules"))
+    if engine.with_state_host(|s| !s.discovered_rules.is_empty()) {
+        return Ok(());
+    }
+    let Some(host) = engine
+        .host()
+        .filter(|host| host.has_attr("rule_files") || host.has_attr("list_rule_files"))
+    else {
+        return Ok(());
+    };
+    let (files, roots) = host.host_rule_files(cx).await?;
+    if files.is_empty() {
+        return Ok(());
+    }
+    let discovered = crate::runtime::rules_activation::discover_agents_md(&files, &rc, &roots);
+    engine.with_state_host(|s| s.discovered_rules = discovered);
+    Ok(())
 }
 
 /// `_run_catalogue_blocks` (`query.py:13277`): the skill catalogue, built
@@ -186,15 +205,23 @@ fn report_skill_catalog_drift(engine: &QueryEngine, cx: &mut CallCx, block: &str
 const CHARS_PER_TOKEN_FALLBACK: i64 = 4;
 
 /// The active rule bodies of the prompt (`query.py:2609-2618`): none while
-/// rules discovery is off, and [`populate_discovered_rules`] refuses it on.
+/// rules discovery is off or the run has activated none, else
+/// `bodies_for_prompt(discovered_rules, active_rule_paths, rc)`.
 pub fn rule_bodies_for_prompt(engine: &QueryEngine) -> Result<Vec<String>, TurnError> {
-    if !engine.rc().rules_discovery_enabled {
+    let rc = engine.rc();
+    if !rc.rules_discovery_enabled {
         return Ok(Vec::new());
     }
-    Err(TurnError::unbuilt(
-        AREA,
-        "bodies_for_prompt of the active rules",
-    ))
+    Ok(engine.with_state_host(|s| {
+        if s.active_rule_paths.is_empty() {
+            return Vec::new();
+        }
+        crate::runtime::rules_activation::bodies_for_prompt(
+            &s.discovered_rules,
+            &s.active_rule_paths,
+            &rc,
+        )
+    }))
 }
 
 /// `_skill_loaded_bundles` (`query_engine.py:1824`): the skill bodies this

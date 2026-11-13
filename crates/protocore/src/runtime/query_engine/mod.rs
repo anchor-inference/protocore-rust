@@ -289,6 +289,15 @@ pub trait EngineHost: Send + Sync {
         ))
     }
 
+    /// `_rule_file_tuples(engine)` else `engine.list_rule_files()` (awaited
+    /// when it answers an awaitable), each item `(str(item[0]),
+    /// str(item[1]))`, and `_rule_project_roots(engine)`
+    /// (`query.py:1371-1404`).
+    fn host_rule_files<'a>(&'a self, cx: &CallCx) -> PortFuture<'a, HostRuleFiles> {
+        let _ = cx;
+        crate::ports::ready(Ok((Vec::new(), Vec::new())))
+    }
+
     /// Whether `protocore.runtime.request_budget.estimate_request_prompt_tokens`
     /// was replaced (the reference's fit looks it up in its module at every
     /// request): settled once, when the turn opens.
@@ -1113,6 +1122,9 @@ impl QueryEngine {
         Arc::new(EngineTurnState(self.clone()))
     }
 }
+
+/// The rule files a host lists (`(path, body)`) and its project roots.
+pub type HostRuleFiles = (Vec<(String, String)>, Vec<String>);
 
 /// The keywords of a compaction pass the host's manager runs.
 #[derive(Clone, Debug)]
