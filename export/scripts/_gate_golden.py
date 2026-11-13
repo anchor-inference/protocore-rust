@@ -22,6 +22,7 @@ same question asks the same answer. ``GATE_FRESH=1`` asks every time.
 """
 from __future__ import annotations
 
+import fcntl
 import hashlib
 import os
 import subprocess
@@ -56,10 +57,16 @@ def python_for(version: str | None) -> str:
     wanted = hashlib.sha256(LOCK.read_bytes() + version.encode()).hexdigest()
     if py.exists() and stamp.exists() and stamp.read_text().strip() == wanted:
         return str(py)
-    uv = _uv()
-    subprocess.check_call([uv, "venv", "-q", "--clear", "--no-python-downloads", "--python", version, str(venv)])
-    subprocess.check_call([uv, "pip", "install", "-q", "--python", str(py), "--require-hashes", "-r", str(LOCK)])
-    stamp.write_text(wanted + "\n")
+    VENVS.mkdir(parents=True, exist_ok=True)
+    # Checks run side by side (_gate_checks.py): one makes the venv, the others wait for it.
+    with (VENVS / f"venv-golden-{version}.lock").open("a+") as handle:
+        fcntl.flock(handle, fcntl.LOCK_EX)
+        if py.exists() and stamp.exists() and stamp.read_text().strip() == wanted:
+            return str(py)
+        uv = _uv()
+        subprocess.check_call([uv, "venv", "-q", "--clear", "--no-python-downloads", "--python", version, str(venv)])
+        subprocess.check_call([uv, "pip", "install", "-q", "--python", str(py), "--require-hashes", "-r", str(LOCK)])
+        stamp.write_text(wanted + "\n")
     return str(py)
 
 

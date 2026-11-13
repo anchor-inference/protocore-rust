@@ -28,10 +28,18 @@ or both of ``run`` and ``deferred``.
 Prints one summary line per check in the form ``scripts/gate.sh`` prints its
 own, and exits 0 when every check passes, 3 when the only thing short of a
 pass is a deferred check, 1 otherwise.
+
+The checks are independent (each reads the tree and the pinned checkout and
+writes its own log), so they run several at a time: ``GATE_CHECK_JOBS``
+processes (default 4, 1 = one after the other). The lines come out in the
+order of the fragments whatever the order the checks end in, and each check's
+log is its own, so the result is the one a serial run gives.
 """
 from __future__ import annotations
 
 import argparse
+import concurrent.futures
+import os
 import subprocess
 import sys
 import tomllib
@@ -74,34 +82,74 @@ def load() -> list[dict]:
     return checks
 
 
+#: Checks run at once unless ``GATE_CHECK_JOBS`` says another number.
+DEFAULT_JOBS = 4
+
+
+def _jobs() -> int:
+    raw = os.environ.get("GATE_CHECK_JOBS", "")
+    if not raw:
+        return DEFAULT_JOBS
+    if not raw.isdigit() or int(raw) < 1:
+        raise SystemExit(f"GATE_CHECK_JOBS={raw!r} is not a number of processes (1 or more)")
+    return int(raw)
+
+
+def _run(check: dict, log_dir: Path) -> str:
+    """One check: its summary line (``<name> PASS (...)``) and its exit code in ``check['rc']``."""
+    name = check["name"]
+    log = log_dir / f"{name}.log"
+    with log.open("w", encoding="utf-8") as out:
+        rc = subprocess.run(check["run"], cwd=REPO_ROOT, stdout=out, stderr=subprocess.STDOUT).returncode
+    check["rc"] = rc
+    lines = [line for line in log.read_text(encoding="utf-8", errors="replace").splitlines() if line.strip()]
+    last = (lines[-1] if lines else "(no output)")[:110]
+    if rc == 0:
+        return f"{name:<16} PASS ({last})"
+    if rc == 3:
+        # Honest, not broken: what the check waits for is a port that has
+        # not landed (the check's last line says what).
+        return f"{name:<16} RED ({last}; area {check['area']})"
+    return f"{name:<16} FAIL (exit {rc}: {last}; area {check['area']})"
+
+
+def _warm_interpreters() -> None:
+    """Make the interpreter most checks read the pin with, once, before they ask for it together."""
+    sys.path.insert(0, str(REPO_ROOT / "export" / "scripts"))
+    try:
+        from gen_model_meta import reader_python  # noqa: PLC0415
+
+        reader_python()
+    except BaseException:  # noqa: BLE001 - a check that needs it reports the failure itself
+        pass
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
     parser.add_argument("--log-dir", type=Path, required=True)
     args = parser.parse_args()
     args.log_dir.mkdir(parents=True, exist_ok=True)
     failed = deferred = False
-    for check in load():
-        name = check["name"]
-        if "deferred" in check:
-            print(f"{name:<16} DEFERRED ({' '.join(check['deferred'].split())}; area {check['area']})")
-            deferred = True
-            continue
-        log = args.log_dir / f"{name}.log"
-        with log.open("w", encoding="utf-8") as out:
-            rc = subprocess.run(check["run"], cwd=REPO_ROOT, stdout=out, stderr=subprocess.STDOUT).returncode
-        lines = [line for line in log.read_text(encoding="utf-8", errors="replace").splitlines() if line.strip()]
-        last = (lines[-1] if lines else "(no output)")[:110]
-        if rc == 0:
-            print(f"{name:<16} PASS ({last})")
-        elif rc == 3:
-            # Honest, not broken: what the check waits for is a port that has
-            # not landed (the check's last line says what).
-            print(f"{name:<16} RED ({last}; area {check['area']})")
-            deferred = True
-        else:
-            print(f"{name:<16} FAIL (exit {rc}: {last}; area {check['area']})")
-            failed = True
-        sys.stdout.flush()
+    checks = load()
+    runnable = [c for c in checks if "deferred" not in c]
+    jobs = min(_jobs(), len(runnable)) or 1
+    if jobs > 1:
+        _warm_interpreters()
+    with concurrent.futures.ThreadPoolExecutor(max_workers=jobs) as pool:
+        futures = {c["name"]: pool.submit(_run, c, args.log_dir) for c in runnable}
+        for check in checks:
+            name = check["name"]
+            if "deferred" in check:
+                print(f"{name:<16} DEFERRED ({' '.join(check['deferred'].split())}; area {check['area']})")
+                deferred = True
+                continue
+            print(futures[name].result())
+            rc = check["rc"]
+            if rc == 3:
+                deferred = True
+            elif rc != 0:
+                failed = True
+            sys.stdout.flush()
     return 1 if failed else (3 if deferred else 0)
 
 
