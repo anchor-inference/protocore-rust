@@ -485,6 +485,12 @@ pub(crate) struct QueryEngineCore {
 /// not read it, and the pin's would.
 const HELD: &str = "\0held";
 
+/// The engine's properties whose getter answers a held value first, so a
+/// value their setter refuses is held (`HELD`) rather than refused.
+/// (`context_manager` is not one: its setter refuses a manager whose
+/// methods the native turn would not call, which is a seam, not a type.)
+const HELD_PROPERTIES: &[&str] = &["_stop_requested", "total_usage", "turn_count"];
+
 /// The engine `__init__` built.
 struct Built {
     /// The crate's engine: ports, config, state, the stop flag, the turn.
@@ -565,7 +571,7 @@ impl QueryEngineCore {
     }
 
     /// The value held for `name`, if one is.
-    fn held_value(&self, py: Python<'_>, name: &str) -> PyResult<Option<Py<PyAny>>> {
+    pub(crate) fn held_value(&self, py: Python<'_>, name: &str) -> PyResult<Option<Py<PyAny>>> {
         if self.held.load(Ordering::Acquire) == 0 {
             return Ok(None);
         }
@@ -621,6 +627,14 @@ impl QueryEngineCore {
         }
         self.held.store(held.len(), Ordering::Release);
         Ok(())
+    }
+
+    /// The engine's own stop flag.
+    fn own_stop_event(&self, py: Python<'_>) -> PyResult<Py<StopEvent>> {
+        self.built
+            .get()
+            .map(|b| b.stop_event.clone_ref(py))
+            .ok_or_else(|| not_built("_stop_requested"))
     }
 
     /// Whether `__init__` built the engine.
@@ -1270,11 +1284,11 @@ impl QueryEngineCore {
     }
 
     #[getter]
-    fn _stop_requested(&self, py: Python<'_>) -> PyResult<Py<StopEvent>> {
-        self.built
-            .get()
-            .map(|b| b.stop_event.clone_ref(py))
-            .ok_or_else(|| not_built("_stop_requested"))
+    fn _stop_requested(&self, py: Python<'_>) -> PyResult<Py<PyAny>> {
+        if let Some(held) = self.held_value(py, "_stop_requested")? {
+            return Ok(held);
+        }
+        Ok(self.own_stop_event(py)?.into_any())
     }
 
     /// `engine._stop_requested = event`: the engine's own flag assigned
@@ -1282,7 +1296,7 @@ impl QueryEngineCore {
     /// reads, so it is refused loudly rather than silently ignored.
     #[setter(_stop_requested)]
     fn set_stop_flag(&self, py: Python<'_>, value: Bound<'_, PyAny>) -> PyResult<()> {
-        let own = self._stop_requested(py)?;
+        let own = self.own_stop_event(py)?;
         if value.is(own.bind(py)) {
             return Ok(());
         }
@@ -1374,8 +1388,12 @@ impl QueryEngineCore {
 
     /// `engine.turn_count`.
     #[getter]
-    fn turn_count(&self) -> PyResult<i64> {
-        Ok(self.engine("turn_count")?.turn_count())
+    fn turn_count(&self, py: Python<'_>) -> PyResult<Py<PyAny>> {
+        if let Some(held) = self.held_value(py, "turn_count")? {
+            return Ok(held);
+        }
+        use pyo3::IntoPyObjectExt;
+        self.engine("turn_count")?.turn_count().into_py_any(py)
     }
 
     #[setter]
@@ -1440,7 +1458,7 @@ impl QueryEngineCore {
     /// blocking await is interrupted now. From within the driving task (the
     /// turn's own code, or the body of the `async for`) only the flag.
     fn stop(&self, py: Python<'_>) -> PyResult<()> {
-        self._stop_requested(py)?.get().set_now(py)?;
+        self.own_stop_event(py)?.get().set_now(py)?;
         let task = self
             .cell
             .current_task
@@ -1555,7 +1573,16 @@ impl QueryEngineCore {
                     .unwrap_or_default()
             )));
         }
+        let overlaid = this.is_built() && HELD_PROPERTIES.contains(&name.to_str()?);
+        if overlaid {
+            this.unhold(py, name.to_str()?)?;
+        }
         if let Err(err) = generic_setattr(slf.as_any(), &name, Some(&value)) {
+            // A property whose getter answers what is held: the value is
+            // held as a slot's would be.
+            if overlaid {
+                return this.hold(py, name.to_str()?, &value);
+            }
             // A typed property of the engine (`turn_count`, …) given a value
             // the pin's attribute takes and the state cannot: a gap of the
             // translation, said as one. (A property is not held: its getter

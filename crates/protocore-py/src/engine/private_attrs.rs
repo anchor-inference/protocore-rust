@@ -1,0 +1,468 @@
+// This Source Code Form is subject to the terms of the Mozilla Public
+// License, v. 2.0. If a copy of the MPL was not distributed with this
+// file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
+//! Private attributes of the pin's engine (`query_engine.py:__init__`) the
+//! turn keeps, as slots over the crate's state (`slot_attrs`):
+//!
+//! * over `EngineState`: `_identical_tool_counts`, `_loop_guard_nudge_count`,
+//!   `_last_dispatched_prompt`, `_idle_compaction_probe`, `_tool_call_ledger`,
+//!   `_verification_lifecycle`;
+//! * over the round slot (`query::dispatch::RoundState`):
+//!   `_over_cap_tool_call_ids`, `_rules_first_tool_call_ids`,
+//!   `_truncation_recovery_prompt_counts`;
+//! * over their own slots: `_pending_tool_call_names`
+//!   (`query::stream::PendingToolCallNames`), `_skill_loaded_bundles`
+//!   (`query::skills::SkillLoadedBundles`).
+//!
+//! None is in `_REARM_PRESERVED_ATTRS`; a re-arm starts each over with the
+//! state it lives in. A container reads as a new `dict` / `list` / `set` of
+//! the state, and a write is an assignment.
+//!
+//! Five more are what the pin's turn keeps for paths the native turn does
+//! not take, so they never move from the value the pin's `__init__` gives
+//! them: the reader-envelope hold of a gated candidate delivery
+//! (`_pending_public_message_start`, `_pending_public_reader_turn_events`,
+//! `_holding_reader_message`; the native turn refuses a gated delivery,
+//! `query::project_public_turn_event`), the rules a filesystem touch newly
+//! activated (`_pending_rules_activated`; rules discovery is refused on) and
+//! the delivery gate itself (`_candidate_delivery_gate`, a value of the
+//! config, which the native turn reads instead). Each reads as that value;
+//! assigning the same value is a no-op, and anything else is held by the
+//! engine object as a value the state cannot hold (`core::HELD`), so the
+//! engine refuses to be used until `del` or a re-arm lets go of it.
+
+use std::collections::{BTreeMap, BTreeSet, HashMap};
+
+use pyo3::IntoPyObjectExt;
+use pyo3::exceptions::{PyTypeError, PyValueError};
+use pyo3::prelude::*;
+use pyo3::types::{PyBool, PyDict, PyList, PySet, PyString, PyTuple};
+use serde_json::{Map, Value};
+
+use protocore::runtime::query::dispatch::RoundState;
+use protocore::runtime::query::skills::SkillLoadedBundles;
+use protocore::runtime::query::stream::PendingToolCallNames;
+use protocore::runtime::query_engine::QueryEngine;
+
+use super::slot_attrs::{SlotAttr, SlotGet, SlotSet, register};
+use crate::bind::leaves::facade_attr;
+use crate::compat::convert::{FromHost, ToHost, model_from_host, model_to_host};
+
+const AREA: &str = "engine-surface";
+
+fn round<R>(engine: &QueryEngine, f: impl FnOnce(&mut RoundState) -> R) -> R {
+    engine.slots().with_unwitnessed(f)
+}
+
+fn text(value: &Bound<'_, PyAny>) -> PyResult<String> {
+    match value.cast::<PyString>() {
+        Ok(text) => Ok(text.to_str()?.to_owned()),
+        Err(_) => Err(PyTypeError::new_err("not a str")),
+    }
+}
+
+/// An `int` that is not a `bool`.
+fn int(value: &Bound<'_, PyAny>) -> PyResult<i64> {
+    if value.is_instance_of::<PyBool>() {
+        return Err(PyTypeError::new_err("a bool, not an int"));
+    }
+    value.extract()
+}
+
+/// A `dict` of `str` to `int`, in its order.
+fn str_int_pairs(value: &Bound<'_, PyAny>) -> PyResult<Vec<(String, i64)>> {
+    let dict = value.cast::<PyDict>()?;
+    dict.iter()
+        .map(|(k, v)| Ok((text(&k)?, int(&v)?)))
+        .collect()
+}
+
+fn str_set(value: &Bound<'_, PyAny>) -> PyResult<BTreeSet<String>> {
+    if !value.is_instance_of::<PySet>() {
+        return Err(PyTypeError::new_err("not a set"));
+    }
+    value.try_iter()?.map(|item| text(&item?)).collect()
+}
+
+// --- over EngineState ----------------------------------------------------------
+
+fn get_identical(engine: &QueryEngine, py: Python<'_>) -> PyResult<Py<PyAny>> {
+    let counts = engine.with_state_host(|s| s.identical_tool_counts.clone());
+    let dict = PyDict::new(py);
+    for (key, count) in counts {
+        dict.set_item(key, count)?;
+    }
+    Ok(dict.into_any().unbind())
+}
+
+fn set_identical(engine: &QueryEngine, value: &Bound<'_, PyAny>) -> PyResult<()> {
+    let counts = str_int_pairs(value)?;
+    engine.with_state_host(|s| s.identical_tool_counts = counts);
+    Ok(())
+}
+
+fn get_nudges(engine: &QueryEngine, py: Python<'_>) -> PyResult<Py<PyAny>> {
+    engine
+        .with_state_host(|s| s.loop_guard_nudge_count)
+        .into_py_any(py)
+}
+
+fn set_nudges(engine: &QueryEngine, value: &Bound<'_, PyAny>) -> PyResult<()> {
+    let count = int(value)?;
+    engine.with_state_host(|s| s.loop_guard_nudge_count = count);
+    Ok(())
+}
+
+/// `_last_dispatched_prompt`: `(model, raw_tokens)` or `None`.
+fn get_dispatched(engine: &QueryEngine, py: Python<'_>) -> PyResult<Py<PyAny>> {
+    match engine.with_state_host(|s| s.last_dispatched_prompt.clone()) {
+        None => Ok(py.None()),
+        Some((model, tokens)) => Ok(PyTuple::new(
+            py,
+            [
+                PyString::new(py, &model).into_any(),
+                tokens.into_bound_py_any(py)?,
+            ],
+        )?
+        .into_any()
+        .unbind()),
+    }
+}
+
+fn set_dispatched(engine: &QueryEngine, value: &Bound<'_, PyAny>) -> PyResult<()> {
+    let prompt = if value.is_none() {
+        None
+    } else {
+        let pair = value.cast::<PyTuple>()?;
+        if pair.len() != 2 {
+            return Err(PyValueError::new_err("not a pair"));
+        }
+        Some((text(&pair.get_item(0)?)?, int(&pair.get_item(1)?)?))
+    };
+    engine.with_state_host(|s| s.last_dispatched_prompt = prompt);
+    Ok(())
+}
+
+/// `_idle_compaction_probe`: `None`, or the key, the constants and the
+/// history of the last probe that found nothing to do. The probe holds the
+/// crate's constants and messages; a host reads only that there is one.
+fn get_probe(engine: &QueryEngine, py: Python<'_>) -> PyResult<Py<PyAny>> {
+    if engine.with_state_host(|s| s.idle_compaction_probe.is_none()) {
+        return Ok(py.None());
+    }
+    Err(crate::surface::unbuilt::UnbuiltError::new_err(
+        "protocore.runtime.query_engine.QueryEngine._idle_compaction_probe of a probe the \
+         native engine made is not built yet: it holds the crate's constants and history",
+    ))
+}
+
+/// Only `None` is the state's (the pin's turn writes nothing else from the
+/// host's side: `query.py:2770`, `:2776`, `:2798`).
+fn set_probe(engine: &QueryEngine, value: &Bound<'_, PyAny>) -> PyResult<()> {
+    if !value.is_none() {
+        return Err(PyTypeError::new_err(
+            "a probe the native engine did not make",
+        ));
+    }
+    engine.with_state_host(|s| s.idle_compaction_probe = None);
+    Ok(())
+}
+
+/// `_tool_call_ledger`: the run's tool-call rows, as dicts.
+fn get_ledger(engine: &QueryEngine, py: Python<'_>) -> PyResult<Py<PyAny>> {
+    let rows = engine.with_state_host(|s| s.tool_call_ledger.clone());
+    let rows = rows
+        .iter()
+        .map(|row| pythonize::pythonize(py, row))
+        .collect::<Result<Vec<_>, _>>()?;
+    Ok(PyList::new(py, rows)?.into_any().unbind())
+}
+
+fn set_ledger(engine: &QueryEngine, value: &Bound<'_, PyAny>) -> PyResult<()> {
+    if !value.is_instance_of::<PyList>() {
+        return Err(PyTypeError::new_err("not a list"));
+    }
+    let rows = value
+        .try_iter()?
+        .map(|row| {
+            let row = row?;
+            if !row.is_instance_of::<PyDict>() {
+                return Err(PyTypeError::new_err("a row that is not a dict"));
+            }
+            pythonize::depythonize::<Map<String, Value>>(&row)
+                .map_err(|e| PyTypeError::new_err(e.to_string()))
+        })
+        .collect::<PyResult<Vec<_>>>()?;
+    engine.with_state_host(|s| s.tool_call_ledger = rows);
+    Ok(())
+}
+
+const LIFECYCLE: &str = "protocore.contracts.evidence.VerificationLifecycle";
+
+/// `_verification_lifecycle`: the engine's verification state, the same
+/// value `verification_lifecycle` reads.
+fn get_lifecycle(engine: &QueryEngine, py: Python<'_>) -> PyResult<Py<PyAny>> {
+    model_to_host(py, LIFECYCLE, &engine.verification_lifecycle())
+}
+
+/// `self._verification_lifecycle = value`: the pin's plain assignment.
+fn set_lifecycle(engine: &QueryEngine, value: &Bound<'_, PyAny>) -> PyResult<()> {
+    if !value.is_instance(&facade_attr(
+        value.py(),
+        "protocore.contracts.evidence",
+        "VerificationLifecycle",
+    )?)? {
+        return Err(PyTypeError::new_err("not a VerificationLifecycle"));
+    }
+    let lifecycle = model_from_host(value, LIFECYCLE)?;
+    engine.with_state_host(|s| s.verification_lifecycle = lifecycle);
+    Ok(())
+}
+
+// --- over the round slot ------------------------------------------------------
+
+fn get_over_cap(engine: &QueryEngine, py: Python<'_>) -> PyResult<Py<PyAny>> {
+    let ids = round(engine, |r| r.over_cap_tool_call_ids.clone());
+    Ok(PySet::new(py, ids)?.into_any().unbind())
+}
+
+fn set_over_cap(engine: &QueryEngine, value: &Bound<'_, PyAny>) -> PyResult<()> {
+    let ids = str_set(value)?;
+    round(engine, |r| r.over_cap_tool_call_ids = ids);
+    Ok(())
+}
+
+fn get_rules_first(engine: &QueryEngine, py: Python<'_>) -> PyResult<Py<PyAny>> {
+    let ids = round(engine, |r| r.rules_first_tool_call_ids.clone());
+    let dict = PyDict::new(py);
+    for (id, group) in ids {
+        dict.set_item(id, group)?;
+    }
+    Ok(dict.into_any().unbind())
+}
+
+fn set_rules_first(engine: &QueryEngine, value: &Bound<'_, PyAny>) -> PyResult<()> {
+    let ids = value
+        .cast::<PyDict>()?
+        .iter()
+        .map(|(k, v)| Ok((text(&k)?, text(&v)?)))
+        .collect::<PyResult<BTreeMap<_, _>>>()?;
+    round(engine, |r| r.rules_first_tool_call_ids = ids);
+    Ok(())
+}
+
+fn get_truncation_counts(engine: &QueryEngine, py: Python<'_>) -> PyResult<Py<PyAny>> {
+    let counts = round(engine, |r| r.truncation_recovery_prompt_counts.clone());
+    let dict = PyDict::new(py);
+    for (key, count) in counts {
+        dict.set_item(key, count)?;
+    }
+    Ok(dict.into_any().unbind())
+}
+
+fn set_truncation_counts(engine: &QueryEngine, value: &Bound<'_, PyAny>) -> PyResult<()> {
+    let counts = str_int_pairs(value)?
+        .into_iter()
+        .collect::<BTreeMap<_, _>>();
+    round(engine, |r| r.truncation_recovery_prompt_counts = counts);
+    Ok(())
+}
+
+// --- their own slots ----------------------------------------------------------
+
+fn get_names(engine: &QueryEngine, py: Python<'_>) -> PyResult<Py<PyAny>> {
+    let names = engine
+        .slots()
+        .with_unwitnessed(|n: &mut PendingToolCallNames| n.0.clone());
+    let dict = PyDict::new(py);
+    for (id, name) in names {
+        dict.set_item(id, name)?;
+    }
+    Ok(dict.into_any().unbind())
+}
+
+fn set_names(engine: &QueryEngine, value: &Bound<'_, PyAny>) -> PyResult<()> {
+    let names = value
+        .cast::<PyDict>()?
+        .iter()
+        .map(|(k, v)| Ok((text(&k)?, text(&v)?)))
+        .collect::<PyResult<HashMap<_, _>>>()?;
+    engine
+        .slots()
+        .with_unwitnessed(|n: &mut PendingToolCallNames| n.0 = names);
+    Ok(())
+}
+
+fn get_bundles(engine: &QueryEngine, py: Python<'_>) -> PyResult<Py<PyAny>> {
+    let bundles = protocore::runtime::query::skills::skill_loaded_bundles(engine);
+    let objects = bundles
+        .into_iter()
+        .map(|b| b.to_host(py))
+        .collect::<PyResult<Vec<_>>>()?;
+    Ok(PyList::new(py, objects)?.into_any().unbind())
+}
+
+fn set_bundles(engine: &QueryEngine, value: &Bound<'_, PyAny>) -> PyResult<()> {
+    if !value.is_instance_of::<PyList>() {
+        return Err(PyTypeError::new_err("not a list"));
+    }
+    let class = facade_attr(value.py(), "protocore.contracts.skills", "SkillBundle")?;
+    let bundles = value
+        .try_iter()?
+        .map(|item| {
+            let item = item?;
+            if !item.is_instance(&class)? {
+                return Err(PyTypeError::new_err("not a SkillBundle"));
+            }
+            FromHost::from_host(&item)
+        })
+        .collect::<PyResult<Vec<_>>>()?;
+    engine
+        .slots()
+        .with_unwitnessed(|loaded: &mut SkillLoadedBundles| loaded.0 = bundles);
+    Ok(())
+}
+
+// --- what the native turn never moves -------------------------------------------
+
+/// The pin's `__init__` value of each, as the engine reads it now.
+fn fresh(engine: &QueryEngine, py: Python<'_>, name: &str) -> PyResult<Py<PyAny>> {
+    Ok(match name {
+        "_pending_public_message_start" => py.None(),
+        "_pending_public_reader_turn_events" | "_pending_rules_activated" => {
+            PyList::empty(py).into_any().unbind()
+        }
+        "_holding_reader_message" => false.into_py_any(py)?,
+        "_candidate_delivery_gate" => delivery_gate(engine, py)?,
+        _ => unreachable!("a fixed attribute of this module"),
+    })
+}
+
+/// `CandidateDeliveryGate(config.verification_delivery, expected_run_id=…,
+/// expected_root_run_id=…)` (`query_engine.py:1240-1246`).
+fn delivery_gate(engine: &QueryEngine, py: Python<'_>) -> PyResult<Py<PyAny>> {
+    use protocore::contracts::evidence::VerificationDelivery;
+    let config = engine.config();
+    let delivery = match config.verification_delivery {
+        None => py.None(),
+        Some(delivery) => {
+            let value: String = pythonize::depythonize(&pythonize::pythonize(py, &delivery)?)?;
+            facade_attr(py, "protocore.contracts.evidence", "VerificationDelivery")?
+                .call1((value,))?
+                .unbind()
+        }
+    };
+    let gated = config.verification_delivery == Some(VerificationDelivery::Gated);
+    let kwargs = PyDict::new(py);
+    kwargs.set_item("expected_run_id", gated.then(|| config.run_id.clone()))?;
+    kwargs.set_item(
+        "expected_root_run_id",
+        gated.then(|| config.root_run_id.clone()),
+    )?;
+    Ok(facade_attr(
+        py,
+        "protocore.runtime.candidate_delivery",
+        "CandidateDeliveryGate",
+    )?
+    .call((delivery,), Some(&kwargs))?
+    .unbind())
+}
+
+/// A write of the value the attribute has is no change; any other value is
+/// one the state cannot hold.
+fn same_as_fresh(engine: &QueryEngine, value: &Bound<'_, PyAny>, name: &str) -> PyResult<()> {
+    let py = value.py();
+    let now = fresh(engine, py, name)?;
+    let now = now.bind(py);
+    if value.get_type().is(now.get_type()) && value.eq(now)? {
+        Ok(())
+    } else {
+        Err(PyTypeError::new_err(
+            "a value of an attribute the native turn does not move",
+        ))
+    }
+}
+
+macro_rules! fixed {
+    ($get:ident, $set:ident, $name:literal) => {
+        fn $get(engine: &QueryEngine, py: Python<'_>) -> PyResult<Py<PyAny>> {
+            fresh(engine, py, $name)
+        }
+        fn $set(engine: &QueryEngine, value: &Bound<'_, PyAny>) -> PyResult<()> {
+            same_as_fresh(engine, value, $name)
+        }
+    };
+}
+
+fixed!(
+    get_message_start,
+    set_message_start,
+    "_pending_public_message_start"
+);
+fixed!(
+    get_reader_events,
+    set_reader_events,
+    "_pending_public_reader_turn_events"
+);
+fixed!(get_holding, set_holding, "_holding_reader_message");
+fixed!(
+    get_rules_activated,
+    set_rules_activated,
+    "_pending_rules_activated"
+);
+fixed!(get_gate, set_gate, "_candidate_delivery_gate");
+
+pub(crate) fn register_all(py: Python<'_>) -> PyResult<()> {
+    let slots: [(&'static str, SlotGet, SlotSet); 16] = [
+        ("_identical_tool_counts", get_identical, set_identical),
+        ("_loop_guard_nudge_count", get_nudges, set_nudges),
+        ("_last_dispatched_prompt", get_dispatched, set_dispatched),
+        ("_idle_compaction_probe", get_probe, set_probe),
+        ("_tool_call_ledger", get_ledger, set_ledger),
+        ("_verification_lifecycle", get_lifecycle, set_lifecycle),
+        ("_over_cap_tool_call_ids", get_over_cap, set_over_cap),
+        (
+            "_rules_first_tool_call_ids",
+            get_rules_first,
+            set_rules_first,
+        ),
+        (
+            "_truncation_recovery_prompt_counts",
+            get_truncation_counts,
+            set_truncation_counts,
+        ),
+        ("_pending_tool_call_names", get_names, set_names),
+        ("_skill_loaded_bundles", get_bundles, set_bundles),
+        (
+            "_pending_public_message_start",
+            get_message_start,
+            set_message_start,
+        ),
+        (
+            "_pending_public_reader_turn_events",
+            get_reader_events,
+            set_reader_events,
+        ),
+        ("_holding_reader_message", get_holding, set_holding),
+        (
+            "_pending_rules_activated",
+            get_rules_activated,
+            set_rules_activated,
+        ),
+        ("_candidate_delivery_gate", get_gate, set_gate),
+    ];
+    for (name, get, set) in slots {
+        register(
+            py,
+            SlotAttr {
+                name,
+                area: AREA,
+                get,
+                set,
+                del: None,
+            },
+        )?;
+    }
+    Ok(())
+}

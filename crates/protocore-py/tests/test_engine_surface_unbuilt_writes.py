@@ -199,10 +199,24 @@ async def test_a_subclass_defining_an_unread_seam_is_refused_when_the_turn_opens
             pass
 
 
-def test_a_typed_property_given_what_it_cannot_hold_is_unbuilt() -> None:
+def test_a_typed_property_given_what_it_cannot_hold_holds_it() -> None:
     # The pin's `turn_count` takes any value; the native counter cannot hold
-    # this one, which is a gap of the translation and not a TypeError.
+    # this one, so it is held and the engine is refused until it goes.
     engine = _engine()
-    with pytest.raises(UnbuiltError, match=r"QueryEngine\.turn_count = object"):
-        engine.turn_count = object()
+    value = object()
+    engine.turn_count = value
+    assert engine.turn_count is value
+    with pytest.raises(UnbuiltError, match="turn_count"):
+        engine.snapshot()
+    del engine.turn_count
     assert engine.turn_count == 0
+    engine.turn_count = 3
+    assert engine.turn_count == 3
+
+
+def test_a_typed_property_outside_the_held_ones_refuses_as_unbuilt() -> None:
+    # `is_terminal` has no setter: still the AttributeError of a read-only
+    # attribute, and a typed setter that is not held refuses as unbuilt.
+    engine = _engine()
+    with pytest.raises(AttributeError):
+        engine.is_terminal = True

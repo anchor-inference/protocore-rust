@@ -472,6 +472,55 @@ pin), and `object.__setattr__` reaches the field's native setter.
 `copy.deepcopy`/`pickle` fail on the `mappingproxy` of `tool_group_loads`,
 as on the pin.
 
+## Values the state cannot hold
+
+The pin's engine takes any value on any attribute; the native engine keeps
+its attributes as typed state. A value a slot cannot convert, a non-`bool`
+given to a flag slot, a value of a pin attribute the native engine does not
+model, and a value the typed setters of `turn_count`, `total_usage` and
+`_stop_requested` refuse are *held* by the engine object as the host's own
+object (`core::HELD`), never in the instance's `__dict__`:
+
+* reading the attribute gives the held object back;
+* `del` or an assignment of a value the state can hold takes it out;
+* a re-arm lets go of every held value but those of `_REARM_PRESERVED_ATTRS`;
+* while any value is held, every use of the native engine through the engine
+  object (`QueryEngineCore::engine`: a turn, a snapshot, a module function)
+  raises `UnbuiltError` naming the held attributes. The check is one atomic
+  load; an engine with nothing held pays nothing else.
+
+`context_manager` is not held: its setter refuses a manager whose methods the
+native turn would not call, which is a seam rather than a type.
+
+### Attributes the native turn never moves
+
+These hold the pin's `__init__` value for the whole life of a native engine,
+because the native turn never produces what moves them: they belong to
+paths the native turn refuses loudly.
+
+| attribute | why it never moves |
+|---|---|
+| `_pending_public_message_start`, `_pending_public_reader_turn_events`, `_holding_reader_message` | the reader-envelope hold of a gated candidate delivery; the native turn refuses a gated delivery (`query::project_public_turn_event`) |
+| `_pending_rules_activated` | the rules a filesystem touch newly activated; rules discovery is refused on (`query::skills`) |
+| `_candidate_delivery_gate` | a value of the config (`verification_delivery`, `run_id`, `root_run_id`), which the native turn reads instead; read, it is built from the config as it stands |
+
+Each reads as that value; assigning an equal value is no change, and any
+other value is held (above).
+
+### Live lists
+
+`open_intents`, `active_rule_paths`, `discovered_rules`, `session_grants`,
+`profile_audit`, `usage_rows`, `lanes` and `spans` are one sequence per
+engine over the engine state's fields (`engine/state_list.rs`). A list
+operation applies to the facade's objects of the state and puts the result
+back with a compare-and-swap on the state. A record of `open_intents` put in
+or read out stays attached to the engine's record (`mutable::Hooks` on
+`IntentRecord`): field reads take in the state's record, field assignments
+write it back. An item of the other lists reads as a new object of the
+state's value, so a change made inside an item read does not reach the state
+(the pin's code only assigns and appends these). An item of another type is
+refused with `UnbuiltError`.
+
 ## The inventory test that reads source
 
 `test_rearm_state_inventory.py::test_every_attached_attribute_is_classified`

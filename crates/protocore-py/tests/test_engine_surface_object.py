@@ -125,8 +125,8 @@ def test_host_attributes_set_and_clear_their_bit() -> None:
 
 def test_unbuilt_member_names_itself() -> None:
     engine = _engine()
-    with pytest.raises(rs.UnbuiltError, match="QueryEngine._candidate_delivery_gate"):
-        engine._candidate_delivery_gate  # noqa: B018
+    with pytest.raises(rs.UnbuiltError, match="QueryEngine._run_outcome"):
+        engine._run_outcome  # noqa: B018
     with pytest.raises(AttributeError):
         engine.not_a_member_of_the_engine  # noqa: B018
 
@@ -521,9 +521,13 @@ def test_a_host_attribute_the_snapshot_cannot_see_is_refused() -> None:
     engine._identical_tool_counts = {"shell:ls": 2}
     assert "_identical_tool_counts" not in engine.__dict__
     assert engine._identical_tool_counts == {"shell:ls": 2}
+    assert isinstance(engine.snapshot(), dict)
+    engine._identical_tool_counts = ["shell:ls"]
+    assert "_identical_tool_counts" not in engine.__dict__
     with pytest.raises(rs.UnbuiltError, match="_identical_tool_counts"):
         engine.snapshot()
     del engine._identical_tool_counts
+    assert engine._identical_tool_counts == {"shell:ls": 2}
     assert isinstance(engine.snapshot(), dict)
 
 
@@ -554,6 +558,12 @@ def test_the_stop_flag_assigned_back_is_kept_and_another_is_refused_loudly() -> 
     own = engine._stop_requested
     engine._stop_requested = own
     assert engine._stop_requested is own
+    # Another flag is held as it is; the native turn reads only its own, so
+    # the engine is not used until the held one is gone.
+    other = asyncio.Event()
+    engine._stop_requested = other
+    assert engine._stop_requested is other
     with pytest.raises(rs.UnbuiltError, match="_stop_requested"):
-        engine._stop_requested = asyncio.Event()
+        engine.snapshot()
+    del engine._stop_requested
     assert engine._stop_requested is own
