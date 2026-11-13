@@ -87,6 +87,40 @@ pub struct Snapshot<T> {
 /// What `search` and the clip ask of a host ranker: `rank(query, documents, limit)`.
 pub type HostRank<'a, E> = &'a dyn Fn(&str, &[ToolDocument], i64) -> Result<Vec<String>, E>;
 
+/// Builds the analysed catalogue of the documents a generation holds.
+pub type BuildCatalogue<'a, E> = &'a dyn Fn(Vec<ToolDocument>) -> Result<Arc<AnalyzedCatalogue>, E>;
+
+/// Builds the index of a catalogue under settings and a lexicon.
+pub type BuildIndex<'a, E> = &'a dyn Fn(
+    Arc<AnalyzedCatalogue>,
+    RetrievalSettings,
+    Option<Arc<Lexicon>>,
+) -> Result<Arc<ToolIndex>, E>;
+
+/// Hands out the bundled lexicon a registry without a lexicon of its own uses.
+pub type BundledLexicon<'a, E> = &'a dyn Fn() -> Result<Arc<Lexicon>, E>;
+
+/// Where a build is made: the reference's registry constructs
+/// `AnalyzedCatalogue`, `ToolIndex` and the bundled `Lexicon` through names
+/// a host can replace, and a host that does gets its own constructors called
+/// once per build. A hook left out builds natively, as the registry always
+/// did; a hook builds only what the cache missed, and runs outside every lock.
+pub struct Builders<'a, E> {
+    pub catalogue: Option<BuildCatalogue<'a, E>>,
+    pub index: Option<BuildIndex<'a, E>>,
+    pub lexicon: Option<BundledLexicon<'a, E>>,
+}
+
+impl<E> Default for Builders<'_, E> {
+    fn default() -> Self {
+        Self {
+            catalogue: None,
+            index: None,
+            lexicon: None,
+        }
+    }
+}
+
 /// The registry's logic over a tool handle `T` (cloned out of the lock).
 pub struct RegistryCore<T> {
     state: LevelLock<Catalogue<T>>,
@@ -328,6 +362,24 @@ impl<T: Clone> RegistryCore<T> {
         settings: &RetrievalSettings,
         document_of: &dyn Fn(&str, &T) -> Result<ToolDocument, E>,
     ) -> Result<Arc<ToolIndex>, E> {
+        self.index_for_with(
+            generation,
+            tools,
+            settings,
+            document_of,
+            &Builders::default(),
+        )
+    }
+
+    /// [`Self::index_for`] with the builds made through `builders`.
+    pub fn index_for_with<E>(
+        &self,
+        generation: u64,
+        tools: &HashMap<String, T>,
+        settings: &RetrievalSettings,
+        document_of: &dyn Fn(&str, &T) -> Result<ToolDocument, E>,
+        builders: &Builders<'_, E>,
+    ) -> Result<Arc<ToolIndex>, E> {
         let key = SettingsKey::of(settings);
         let (catalogue, lexicon) = self.index.with(|cache| {
             let catalogue = match &cache.catalogue {
@@ -350,7 +402,10 @@ impl<T: Clone> RegistryCore<T> {
             None if matches!(self.lexicon_choice, LexiconChoice::Bundled)
                 && settings.lexicon_weight > 0.0 =>
             {
-                Some(Lexicon::bundled())
+                Some(match builders.lexicon {
+                    Some(bundled) => bundled()?,
+                    None => Lexicon::bundled(),
+                })
             }
             None => None,
         };
@@ -361,16 +416,23 @@ impl<T: Clone> RegistryCore<T> {
                 for (name, tool) in tools {
                     documents.push(document_of(name, tool)?);
                 }
+                let built = match builders.catalogue {
+                    Some(build) => build(documents)?,
+                    None => Arc::new(AnalyzedCatalogue::new(documents)),
+                };
                 self.builds.with(|builds| builds.0 += 1);
-                Arc::new(AnalyzedCatalogue::new(documents))
+                built
             }
         };
+        let index = match builders.index {
+            Some(build) => build(catalogue.clone(), *settings, lexicon.clone())?,
+            None => Arc::new(ToolIndex::new(
+                catalogue.clone(),
+                *settings,
+                lexicon.clone(),
+            )),
+        };
         self.builds.with(|builds| builds.1 += 1);
-        let index = Arc::new(ToolIndex::new(
-            catalogue.clone(),
-            *settings,
-            lexicon.clone(),
-        ));
         self.index.with(|cache| {
             if cache.lexicon.is_none() && lexicon.is_some() {
                 cache.lexicon = lexicon;
@@ -407,8 +469,39 @@ impl<T: Clone> RegistryCore<T> {
         document_of: &dyn Fn(&str, &T) -> Result<ToolDocument, E>,
         retriever: Option<HostRank<'_, E>>,
     ) -> Result<Vec<String>, E> {
+        self.rank_with(
+            query,
+            snapshot,
+            allowed,
+            limit,
+            retrieval,
+            document_of,
+            retriever,
+            &Builders::default(),
+        )
+    }
+
+    /// [`Self::rank`] with the builds made through `builders`.
+    #[allow(clippy::too_many_arguments)]
+    pub fn rank_with<E>(
+        &self,
+        query: &str,
+        snapshot: &Snapshot<T>,
+        allowed: &HashSet<String>,
+        limit: i64,
+        retrieval: Option<&RetrievalSettings>,
+        document_of: &dyn Fn(&str, &T) -> Result<ToolDocument, E>,
+        retriever: Option<HostRank<'_, E>>,
+        builders: &Builders<'_, E>,
+    ) -> Result<Vec<String>, E> {
         let settings = retrieval.unwrap_or(&self.default_settings);
-        let index = self.index_for(snapshot.generation, &snapshot.tools, settings, document_of)?;
+        let index = self.index_for_with(
+            snapshot.generation,
+            &snapshot.tools,
+            settings,
+            document_of,
+            builders,
+        )?;
         let depth = if retriever.is_none() {
             limit
         } else {
@@ -450,6 +543,31 @@ impl<T: Clone> RegistryCore<T> {
         document_of: &dyn Fn(&str, &T) -> Result<ToolDocument, E>,
         retriever: Option<HostRank<'_, E>>,
     ) -> Result<Vec<(String, T)>, E> {
+        self.search_with(
+            query,
+            top_k,
+            whitelist,
+            policy,
+            retrieval,
+            document_of,
+            retriever,
+            &Builders::default(),
+        )
+    }
+
+    /// [`Self::search`] with the builds made through `builders`.
+    #[allow(clippy::too_many_arguments)]
+    pub fn search_with<E>(
+        &self,
+        query: &str,
+        top_k: i64,
+        whitelist: Option<&[String]>,
+        policy: Option<&ToolVisibilityPolicy>,
+        retrieval: Option<&RetrievalSettings>,
+        document_of: &dyn Fn(&str, &T) -> Result<ToolDocument, E>,
+        retriever: Option<HostRank<'_, E>>,
+        builders: &Builders<'_, E>,
+    ) -> Result<Vec<(String, T)>, E> {
         if top_k <= 0 {
             return Ok(Vec::new());
         }
@@ -469,7 +587,7 @@ impl<T: Clone> RegistryCore<T> {
             return Ok(pool);
         }
         let allowed: HashSet<String> = pool.iter().map(|(name, _)| name.clone()).collect();
-        let ranked = self.rank(
+        let ranked = self.rank_with(
             query,
             &snapshot,
             &allowed,
@@ -477,6 +595,7 @@ impl<T: Clone> RegistryCore<T> {
             retrieval,
             document_of,
             retriever,
+            builders,
         )?;
         let mut by_name: HashMap<String, T> = pool.into_iter().collect();
         Ok(ranked
@@ -497,6 +616,31 @@ impl<T: Clone> RegistryCore<T> {
         document_of: &dyn Fn(&str, &T) -> Result<ToolDocument, E>,
         always_load_of: &dyn Fn(&T) -> Result<bool, E>,
         retriever: Option<HostRank<'_, E>>,
+    ) -> Result<Vec<(String, T)>, E> {
+        self.compute_effective_surface_with(
+            policy,
+            query,
+            top_k,
+            retrieval,
+            document_of,
+            always_load_of,
+            retriever,
+            &Builders::default(),
+        )
+    }
+
+    /// [`Self::compute_effective_surface`] with the builds made through `builders`.
+    #[allow(clippy::too_many_arguments)]
+    pub fn compute_effective_surface_with<E>(
+        &self,
+        policy: &ToolVisibilityPolicy,
+        query: &str,
+        top_k: Option<i64>,
+        retrieval: Option<&RetrievalSettings>,
+        document_of: &dyn Fn(&str, &T) -> Result<ToolDocument, E>,
+        always_load_of: &dyn Fn(&T) -> Result<bool, E>,
+        retriever: Option<HostRank<'_, E>>,
+        builders: &Builders<'_, E>,
     ) -> Result<Vec<(String, T)>, E> {
         let visible = self.floored_visible_tools(policy);
         let top_k = match top_k {
@@ -530,7 +674,7 @@ impl<T: Clone> RegistryCore<T> {
             let snapshot = self.snapshot();
             let allowed: HashSet<String> = others.iter().map(|(name, _)| name.clone()).collect();
             let ranked: HashSet<String> = self
-                .rank(
+                .rank_with(
                     query,
                     &snapshot,
                     &allowed,
@@ -538,6 +682,7 @@ impl<T: Clone> RegistryCore<T> {
                     retrieval,
                     document_of,
                     retriever,
+                    builders,
                 )?
                 .into_iter()
                 .collect();

@@ -592,6 +592,17 @@ fn refuse_intent_when_disabled(enabled: &Bound<'_, PyAny>) -> PyResult<()> {
         .map_err(|error| PyValueError::new_err(error.to_string()))
 }
 
+/// Install the hooks of an owner that keeps `IntentRecord`s elsewhere as
+/// well (an engine's `open_intents`, `mutable::Hooks`); the first install
+/// is the one kept.
+#[allow(
+    dead_code,
+    reason = "installed by the engine area, which may land after this"
+)]
+pub(crate) fn install_record_hooks(hooks: crate::bind::contracts_stores::mutable::Hooks) {
+    let _ = PyIntentRecord::hooks().set(hooks);
+}
+
 pub(super) fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
     let ns = crate::surface::namespace::module(m, MODULE)?;
     ns.add_class::<PyIntentRecord>()?;

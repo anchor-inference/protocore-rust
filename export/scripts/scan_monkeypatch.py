@@ -36,6 +36,12 @@ object through Python. Each target falls in one class:
   engine's own ``Clock``, not the ``time`` module). Not accounted for: each node
   needs the binding to watch the patch (and ``UNWATCHED_ENGINE_ATTRS`` below to
   lose the entry) or a native exception with a substitute;
+* ``port`` also covers a name of a translated module that the binding itself
+  looks up through Python at the moment it builds (``HONOURED``): the patch
+  reaches the build. The scan believes this only while the binding's source
+  still carries the lookup AND a binding test that replaces the name and counts
+  the replacement's calls is still defined; ``check_honoured.py`` shows the
+  scan goes red when either is gone;
 * ``native`` (b) - a function, class or module reference of a module the
   extension translates (kind ``native`` or ``hybrid`` in
   ``export/SOURCE_MAP.toml``), which the native turn calls directly: the
@@ -100,6 +106,54 @@ CONTEXT_MANAGER_FILE = ("protocore", "runtime", "context", "manager.py")
 RESUME_ENTRY = "resume_from_snapshot"
 # Where an engine's manager refuses a replaced method (``__setattr__`` over ``engine_held``).
 REFUSAL_SOURCE = REPO_ROOT / "crates" / "protocore-py" / "src" / "bind" / "context_manager" / "manager.rs"
+
+# Names of a translated module the binding reads through Python when it builds, so a
+# patch of the name reaches the build. A target is honoured only when ALL of these hold,
+# each checked here on every run:
+#   1. the binding's source still carries the lookup (``needle``: the call that reads the
+#      attribute off the module at the moment of the build);
+#   2. a binding test that replaces the name and counts the replacement's calls is still
+#      defined (``proof``: file and test function), so the claim is held by a test that
+#      fails when the lookup is not made;
+#   3. ``check_honoured.py`` shows the scan goes red (class ``native``) when either of the
+#      two is taken away.
+# target -> (binding source, needle, proof file, proof test, why)
+BIND_TOOLS = REPO_ROOT / "crates" / "protocore-py" / "src" / "bind" / "tools"
+BIND_TESTS = REPO_ROOT / "crates" / "protocore-py" / "tests"
+_BUILDERS = BIND_TESTS / "test_tools_registry_builders.py"
+_REGISTRY_WHY = "the registry reads the name off the module when its cache misses and builds through the class it finds"
+HONOURED: dict[str, tuple[Path, str, Path, str, str]] = {
+    "protocore.runtime.tool_registry.AnalyzedCatalogue": (
+        BIND_TOOLS / "registry.rs", 'replaced(py, "AnalyzedCatalogue"',
+        _BUILDERS, "test_an_index_is_built_again_only_after_the_catalogue_changes", _REGISTRY_WHY),
+    "protocore.runtime.tool_registry.ToolIndex": (
+        BIND_TOOLS / "registry.rs", 'replaced(py, "ToolIndex"',
+        _BUILDERS, "test_an_index_is_built_again_only_after_the_catalogue_changes", _REGISTRY_WHY),
+    "protocore.runtime.tool_retrieval.Lexicon.from_translations": (
+        BIND_TOOLS / "retrieval.rs", "from_translations_untouched",
+        _BUILDERS, "test_the_bundled_lexicon_is_built_once_for_every_registry",
+        "the bundled lexicon is built as Lexicon.from_translations(<the bundled translations>) through the "
+        "attribute the class holds when it is missing, once for every registry"),
+    "protocore.runtime.tool_surface.estimate_tokens": (
+        BIND_TOOLS / "surface.rs", 'facade_attr(py, MODULE, "estimate_tokens")',
+        BIND_TESTS / "test_tools_surface_estimate.py",
+        "test_a_replaced_estimator_is_called_once_per_definition_of_a_new_digest",
+        "tool_surface_tokens reads the name off the module when a digest has to be costed and calls what "
+        "it finds for every definition"),
+}
+
+
+def _honoured(dotted: str, table: dict[str, tuple[Path, str, Path, str, str]] | None = None) -> str | None:
+    """Why the binding sees a patch of ``dotted``, or None when it does not (or no longer does)."""
+    found = (HONOURED if table is None else table).get(dotted)
+    if found is None:
+        return None
+    source, needle, proof, test, why = found
+    if not source.exists() or needle not in source.read_text(encoding="utf-8"):
+        return None
+    if not proof.exists() or not re.search(rf"^def {re.escape(test)}\(", proof.read_text(encoding="utf-8"), re.M):
+        return None
+    return why
 
 
 @dataclass
@@ -216,6 +270,9 @@ class Classifier:
         module_name = ".".join(parts[:cut])
         rest = parts[cut:]
         kind, area = self.kinds.get(module_name, ("?", "?"))
+        honoured = _honoured(dotted)
+        if honoured is not None:
+            return "port", f"{module_name} ({kind}, area {area}): {honoured}", dotted
         if not rest:
             return "other", f"the module {module_name} itself", dotted
         if kind not in TRANSLATED_KINDS:
@@ -581,7 +638,9 @@ def main() -> int:
             continue
         # The target is built when the extension builds the name it patches
         # (the first name below its module).
-        target_built = any(s.target == name or s.target.startswith(name + ".") for name in built)
+        # A target of HONOURED was built by the binding for this very purpose: when the scan
+        # no longer honours it, the nodes are failing, not waiting for a port.
+        target_built = s.target in HONOURED or any(s.target == name or s.target.startswith(name + ".") for name in built)
         (broken if target_built else pending)[f"{s.file}:{s.line} {s.target}"] += open_nodes
     native_nodes = sorted({n for s in sites if s.klass == "native" for n in s.nodes})
     host_nodes = sorted({n for s in sites if s.klass == "host" for n in s.nodes} - set(refused_nodes))

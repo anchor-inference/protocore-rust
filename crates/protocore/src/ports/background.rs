@@ -29,6 +29,21 @@ pub trait BackgroundTaskPool: Send + Sync {
     fn refresh<'a>(&'a self, cx: &CallCx, task_id: &str) -> PortFuture<'a, HostValue>;
     /// `drain_wakes(session_id) -> Sequence[str]` (`:309`) — sync.
     fn drain_wakes(&self, cx: &CallCx, session_id: &str) -> Result<Vec<String>, PortError>;
+    /// `stopper = getattr(pool, "stop_session", None)` and, when the pool
+    /// has one, `await stopper(scope, grace_seconds)`, as a run retiring
+    /// its own background work asks (`runtime/query_engine.py:2179-2183`).
+    /// The value `stop_session` returns is not read. `false`: the pool has
+    /// no `stop_session` (a pool that is not an `IWorkPool`), and nothing
+    /// was called.
+    fn stop_session_if_any<'a>(
+        &'a self,
+        cx: &CallCx,
+        scope: &str,
+        grace_seconds: f64,
+    ) -> PortFuture<'a, bool> {
+        let _ = (cx, scope, grace_seconds);
+        super::ready(Ok(false))
+    }
 }
 
 /// `TerminalObserver = Callable[[TaskRecord], None]` (`contracts/background.py:229`): called with the record of

@@ -397,3 +397,155 @@ async def test_a_read_of_a_batch_goes_on_after_another_one_failed_the_turn():
     gate.set()
     assert await _until(lambda: ("post_tool_use", "c-slow") in log), log
     assert log.index(("returned", "slow")) < log.index(("post_tool_use", "c-slow"))
+
+
+# ----------------------------------------------------------------------
+# The engine's own turn: a child run retiring its background work
+# ----------------------------------------------------------------------
+
+
+class _Pool:
+    """A pool that holds no records and takes its time to stop a scope."""
+
+    def __init__(self):
+        self.release = asyncio.Event()
+        self.log = []
+
+    def mark_session_attached(self, session_id):
+        pass
+
+    async def ensure_session_attached(self, session_id):
+        return True
+
+    def list(self, session_id):
+        return []
+
+    def get(self, task_id):
+        return None
+
+    async def refresh(self, task_id):
+        return None
+
+    def drain_wakes(self, session_id):
+        return []
+
+    async def stop_session(self, scope, grace_seconds=0.0):
+        self.log.append(("started", scope, grace_seconds, asyncio.current_task().get_name()))
+        try:
+            await self.release.wait()
+        except asyncio.CancelledError:
+            self.log.append(("cancelled", scope))
+            raise
+        self.log.append(("stopped", scope))
+        return []
+
+
+def _child_engine(pool):
+    from protocore.contracts.llm import LLMStreamEvent
+    from protocore.contracts.runtime_constants import LoopConstants
+    from protocore.runtime.query_engine import QueryEngine, QueryEngineConfig
+    from protocore.tests_support.adapters import (
+        InMemoryBlobStore,
+        InMemoryEventStream,
+        InMemoryHookManager,
+        InMemorySkillStore,
+        InMemoryToolRegistry,
+    )
+
+    class LLM:
+        async def stream_with_tools(self, request):
+            yield LLMStreamEvent(name="message_start", payload={})
+            yield LLMStreamEvent(name="content_block_start", payload={"kind": "text"})
+            yield LLMStreamEvent(name="content_block_delta", payload={"text": "child answer"})
+            yield LLMStreamEvent(name="content_block_stop", payload={})
+            yield LLMStreamEvent(name="message_stop", payload={"stop_reason": "end_turn"})
+
+        def count_tokens(self, text, model=None):
+            return max(1, len(text) // 4)
+
+    engine = QueryEngine(
+        config=QueryEngineConfig(
+            run_id="run-child",
+            tenant_id="tenant-test",
+            session_id="sess-test",
+            model_name="m",
+            rc=LoopConstants(model_context_window=8_192, child_run_retire_grace_seconds=0.5),
+            root_run_id="run-parent",
+            parent_run_id="run-parent",
+            subagent_id="researcher",
+            run_depth=1,
+            work_session_id="run-child-work",
+        ),
+        llm_provider=LLM(),
+        tool_registry=InMemoryToolRegistry(),
+        event_stream=InMemoryEventStream(),
+        hook_manager=InMemoryHookManager(),
+        skill_store=InMemorySkillStore(),
+        blob_store=InMemoryBlobStore(),
+    )
+    engine.background_pool = pool
+    return engine
+
+
+def _go():
+    from protocore.contracts.types import Message, MessageRole, TextBlock
+
+    return Message(role=MessageRole.user, content_blocks=[TextBlock(text="go")])
+
+
+async def test_a_child_run_waits_for_its_scope_to_stop():
+    from protocore.runtime.loop_state import LoopState
+
+    pool = _Pool()
+    engine = _child_engine(pool)
+
+    async def consume():
+        async for _ in engine.run(_go()):
+            pass
+
+    consumer = asyncio.create_task(consume(), name="the-consumer")
+    assert await _until(lambda: pool.log != [])
+    # `asyncio.shield(asyncio.ensure_future(...))`: a task of its own.
+    assert pool.log == [("started", "run-child-work", 0.5, pool.log[0][3])]
+    assert pool.log[0][3] != "the-consumer"
+    await asyncio.sleep(0.05)
+    assert not consumer.done(), "the run did not wait for the retirement"
+    pool.release.set()
+    await consumer
+    assert engine.state is LoopState.COMPLETED
+    assert pool.log[1:] == [("stopped", "run-child-work")]
+
+
+async def test_a_cancelled_child_run_still_stops_its_scope():
+    pool = _Pool()
+    engine = _child_engine(pool)
+
+    async def consume():
+        async for _ in engine.run(_go()):
+            pass
+
+    consumer = asyncio.create_task(consume(), name="the-consumer")
+    assert await _until(lambda: pool.log != [])
+    consumer.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await consumer
+    # The shield took the cancellation; the retirement was not cancelled
+    # and goes on after the run is over.
+    assert len(pool.log) == 1, pool.log
+    pool.release.set()
+    assert await _until(lambda: len(pool.log) == 2)
+    assert pool.log[1] == ("stopped", "run-child-work")
+
+
+async def test_a_pool_without_stop_session_is_not_asked():
+    from protocore.runtime.loop_state import LoopState
+
+    class Plain(_Pool):
+        stop_session = None
+
+    pool = Plain()
+    engine = _child_engine(pool)
+    async for _ in engine.run(_go()):
+        pass
+    assert engine.state is LoopState.COMPLETED
+    assert pool.log == []
