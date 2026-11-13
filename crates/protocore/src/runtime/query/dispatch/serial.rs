@@ -19,6 +19,7 @@ use regex::Regex;
 use serde_json::{Map, Value, json};
 
 use crate::contracts::evidence::{RunTreeOrigin, ToolEvidenceContext};
+use crate::contracts::middleware::LifecycleVerdict;
 use crate::contracts::interrupt::{
     InterruptKind, PendingInterrupt, find_interrupt_for_call, new_interrupt_id, park_interrupt,
 };
@@ -764,31 +765,6 @@ pub(super) fn tool_dispatcher(engine: &QueryEngine, cx: &CallCx) -> ToolDispatch
     }
 }
 
-/// `fire_lifecycle(engine, point, payload)` while no registration is live:
-/// nothing to fire. A live one is not built natively.
-fn refuse_live_lifecycle(
-    engine: &QueryEngine,
-    cx: &CallCx,
-    point: HookEvent,
-) -> Result<(), TurnError> {
-    let Some(registry) = cx.ports().lifecycle_hooks.clone() else {
-        return Ok(());
-    };
-    if !engine.rc().typed_hooks_enabled {
-        return Ok(());
-    }
-    if registry.registrations(cx, Some(&point))?.is_empty() {
-        return Ok(());
-    }
-    Err(TurnError::unbuilt(
-        "policies",
-        format!(
-            "fire_lifecycle at {} with live registrations",
-            point.as_str()
-        ),
-    ))
-}
-
 /// `_invocation_record(engine, tool_call, intent, outcome=)` (`:11282`).
 pub(super) fn invocation_record(
     engine: &QueryEngine,
@@ -1279,7 +1255,45 @@ async fn dispatch_tool_in_step(
             made
         }
     };
-    refuse_live_lifecycle(engine, cx, HookEvent::PreToolUse)?;
+    // Whether a call may run is decided at this coordinate and nowhere else.
+    let mut pre_payload = Map::new();
+    pre_payload.insert("tool_name".into(), Value::from(tool_call.name.clone()));
+    pre_payload.insert(
+        "arguments".into(),
+        Value::Object(tool_call.arguments.clone()),
+    );
+    let (pre_tool, pre_tool_evt) =
+        crate::runtime::query::fire_lifecycle(engine, cx, HookEvent::PreToolUse, pre_payload).await?;
+    if let Some(evt) = pre_tool_evt {
+        sink.emit(engine, cx, evt).await?;
+    }
+    match pre_tool.verdict {
+        LifecycleVerdict::Deny | LifecycleVerdict::FailRun => return Ok(()),
+        LifecycleVerdict::RequireApproval => {
+            let mut payload = Map::new();
+            payload.insert(
+                "approval_token".into(),
+                pre_tool.approval_token.clone().map_or(Value::Null, Value::from),
+            );
+            mark_pending_approval(engine, &tool_call.id, &tool_call.name, payload)?;
+            persist_snapshot(engine, cx).await?;
+            let mut pending = Map::new();
+            pending.insert("tool_call_id".into(), Value::from(tool_call.id.clone()));
+            pending.insert("requires_approval".into(), Value::Bool(true));
+            pending.insert(
+                "approval_token".into(),
+                pre_tool.approval_token.map_or(Value::Null, Value::from),
+            );
+            sink.emit(
+                engine,
+                cx,
+                turn_event(engine, EventType::ToolCallPending, pending),
+            )
+            .await?;
+            return Ok(());
+        }
+        _ => {}
+    }
     // The charge stands past every seam that can still stop the call, keyed
     // on the call id: a parked call that comes back is charged once.
     if let Some(grant) = delegation::charge_child_run_start(engine, cx, tool_call)?
@@ -1376,7 +1390,7 @@ async fn dispatch_tool_in_step(
         persist_snapshot(engine, cx).await?;
         return Ok(());
     } else {
-        finish_outcome(engine, cx, tool_call, &intent_record, &outcome).await?;
+        finish_outcome(engine, cx, tool_call, &intent_record, &outcome, sink).await?;
     }
 
     if let Some(permit) = &tree_permit {
@@ -1592,6 +1606,7 @@ async fn finish_outcome(
     tool_call: &ToolCall,
     intent_record: &IntentRecord,
     outcome: &DispatchOutcome,
+    sink: &mut RoundSink<'_>,
 ) -> Result<(), TurnError> {
     record_outcome_finished(engine, cx, tool_call, intent_record, outcome).await?;
     let preview: String = outcome
@@ -1616,7 +1631,15 @@ async fn finish_outcome(
             "persist_correctness(engine) with a writer",
         ));
     }
-    refuse_live_lifecycle(engine, cx, HookEvent::PostToolUse)?;
+    let mut post_payload = Map::new();
+    post_payload.insert("tool_name".into(), Value::from(tool_call.name.clone()));
+    post_payload.insert("ok".into(), Value::Bool(!outcome.is_error));
+    let (_after_tool, after_tool_evt) =
+        crate::runtime::query::fire_lifecycle(engine, cx, HookEvent::PostToolUse, post_payload)
+            .await?;
+    if let Some(evt) = after_tool_evt {
+        sink.emit(engine, cx, evt).await?;
+    }
     if engine.rc().usage_ledger_enabled {
         return Err(TurnError::unbuilt(
             "policies",
