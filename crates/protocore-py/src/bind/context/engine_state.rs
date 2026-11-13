@@ -12,15 +12,12 @@
 //!   written with `None` only, which drops it — a probe the host built would
 //!   be a tuple the native turn cannot compare against, so any other value
 //!   is refused loudly.
-//! * `engine.proactive_compaction_suspended` (`query_engine.py:2810`): a
-//!   read-only property, `_proactive_suspension_gates_left > 0`.
 //! * `engine.compact_checkpoint` (`query_engine.py:1606`): the manual
 //!   checkpoint, `None` or a `CompactCheckpoint` read off the crate's value.
 //!   A `CompactCheckpoint` assigned is taken by value (`to_dict()`); any
 //!   other object is refused loudly, as the native engine keeps the
 //!   checkpoint's fields and nothing else.
 
-use pyo3::exceptions::PyAttributeError;
 use pyo3::prelude::*;
 use pyo3::types::PyTuple;
 
@@ -75,18 +72,6 @@ fn set_probe(engine: &QueryEngine, value: &Bound<'_, PyAny>) -> PyResult<()> {
          would not reach the turn",
         value.get_type().qualname()?
     )))
-}
-
-fn get_suspended(engine: &QueryEngine, py: Python<'_>) -> PyResult<Py<PyAny>> {
-    let suspended = engine.with_state_host(|s| s.proactive_suspension_gates_left > 0);
-    Ok(suspended.into_pyobject(py)?.to_owned().into_any().unbind())
-}
-
-/// A property without a setter, as in the reference.
-fn set_suspended(_: &QueryEngine, _: &Bound<'_, PyAny>) -> PyResult<()> {
-    Err(PyAttributeError::new_err(
-        "property 'proactive_compaction_suspended' of 'QueryEngine' object has no setter",
-    ))
 }
 
 const CHECKPOINT_MODULE: &str = "protocore.runtime.compact_checkpoint";
@@ -150,16 +135,6 @@ pub(super) fn register(py: Python<'_>) -> PyResult<()> {
             area: "context",
             get: get_probe,
             set: set_probe,
-            del: None,
-        },
-    )?;
-    slot_attrs::register(
-        py,
-        SlotAttr {
-            name: "proactive_compaction_suspended",
-            area: "context",
-            get: get_suspended,
-            set: set_suspended,
             del: None,
         },
     )

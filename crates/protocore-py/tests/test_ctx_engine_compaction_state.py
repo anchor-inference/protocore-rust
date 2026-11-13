@@ -133,12 +133,6 @@ def test_the_checkpoint_is_taken_by_value_and_read_back() -> None:
 def test_proactive_memory_reads_off_the_engine() -> None:
     engine = _engine()
     assert engine._idle_compaction_probe is None
-    assert engine.proactive_compaction_suspended is False
-    engine._proactive_suspension_gates_left = 2
-    assert engine.proactive_compaction_suspended is True
-    # A property without a setter: the write is refused.
-    with pytest.raises((AttributeError, UnbuiltError)):
-        engine.proactive_compaction_suspended = False  # type: ignore[misc]
     engine._idle_compaction_probe = None
     with pytest.raises(UnbuiltError):
         engine._idle_compaction_probe = ((True, None, True), None, ())
