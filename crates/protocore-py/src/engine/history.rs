@@ -485,7 +485,7 @@ impl EngineHistory {
             if found.is_empty() {
                 return None;
             }
-            s.history.set(rebuilt.clone());
+            s.history.set_in_place(rebuilt.clone());
             Some(rebuilt)
         });
         // Sized as it is set, as every write of the history is.

@@ -45,11 +45,11 @@ from conftest import collect
 pytestmark = pytest.mark.turn_paths("consumer", "runtime")
 
 
-def _engine(llm: InMemoryLLMProvider | None = None, **config: object) -> QueryEngine:
+def _engine(llm: InMemoryLLMProvider | None = None, rc: LoopConstants | None = None) -> QueryEngine:
     return QueryEngine(
         config=QueryEngineConfig(
             run_id="run-1", tenant_id="t", session_id="s", model_name="m",
-            rc=LoopConstants(model_context_window=1_000_000), **config,
+            rc=rc or LoopConstants(model_context_window=1_000_000),
         ),
         llm_provider=llm or InMemoryLLMProvider(),
         tool_registry=InMemoryToolRegistry(),
@@ -255,6 +255,35 @@ async def test_the_request_the_turn_sends_reads_a_change_made_during_the_turn() 
     assert sent == 1 and len(llm.calls) == 2
     assert llm.calls[0].messages[0].metadata == {"k": "before"}
     assert llm.calls[1].messages[0].metadata == {"k": "after"}
+
+
+async def test_a_change_made_in_answer_to_an_eviction_is_in_the_request() -> None:
+    """The request's history holds the history's own messages: what the
+    consumer changes in answer to ``TOOL_RESULT_EVICTED``, which comes after
+    the request's history is made, is what the request sends."""
+    from protocore.runtime.events.types import EventType
+
+    llm = InMemoryLLMProvider()
+    engine = _engine(llm, LoopConstants(model_context_window=1_000_000, result_eviction_enabled=True))
+    first = _user("read it", k=1)
+    engine.history.extend([
+        first,
+        Message(role=MessageRole.assistant,
+                content_blocks=[ToolUseBlock(tool_call_id="old", name="Read", arguments_json="{}")]),
+        Message(role=MessageRole.tool,
+                content_blocks=[ToolResultBlock(tool_call_id="old", content="file body " * 20)]),
+    ])
+    llm.queue_response(text="done")
+    kinds = []
+    async for event in engine.run(_user("go")):
+        kinds.append(event.type)
+        if event.type is EventType.TOOL_RESULT_EVICTED:
+            engine.history[0].metadata["k"] = 2
+    assert EventType.TOOL_RESULT_EVICTED in kinds
+    sent = llm.calls[-1].messages
+    assert sent[0].metadata == {"k": 2}
+    # The evicted result is the view's own copy, as on the pin.
+    assert any(isinstance(b, ToolResultBlock) and b.metadata.get("evicted") for m in sent for b in m.content_blocks)
 
 
 # --- a message that no longer reads as one ---------------------------------
