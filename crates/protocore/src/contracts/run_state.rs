@@ -168,66 +168,140 @@ pub trait RecoveryBudgetState: Send + Sync + fmt::Debug {
     fn held_by_host(&self) -> bool {
         false
     }
+    /// Make `to` where the budget lives from now on: in one step under the
+    /// budget's lock, read the values held and send every later call to
+    /// `to`, so a call made concurrently lands either before the read (and
+    /// is in the values) or on `to`. With `minted_only` nothing is handed
+    /// over while no budget was minted. A budget that cannot hand itself
+    /// over answers [`HandOver::Kept`].
+    fn hand_over(&self, to: Arc<dyn RecoveryBudgetState>, minted_only: bool) -> HandOver {
+        let _ = (to, minted_only);
+        HandOver::Kept
+    }
 }
 
-/// [`RecoveryBudgetState`] holding its value.
-pub struct NativeRecoveryBudget(LevelLock<Option<RecoveryBudget>>);
+/// What [`RecoveryBudgetState::hand_over`] did.
+#[derive(Debug)]
+pub enum HandOver {
+    /// Handed over; the values held at that moment.
+    Handed(Option<RecoveryBudget>),
+    /// Nothing changed.
+    Kept,
+}
+
+/// [`RecoveryBudgetState`] holding its value, until it is handed over
+/// ([`RecoveryBudgetState::hand_over`]): from then on every call goes to
+/// where the budget lives now.
+pub struct NativeRecoveryBudget(LevelLock<NativeHeld>);
+
+struct NativeHeld {
+    budget: Option<RecoveryBudget>,
+    handed_to: Option<Arc<dyn RecoveryBudgetState>>,
+}
 
 impl fmt::Debug for NativeRecoveryBudget {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_tuple("NativeRecoveryBudget")
-            .field(&self.0.with(|held| held.clone()))
+            .field(&self.0.with(|held| held.budget.clone()))
             .finish()
     }
 }
 
 impl NativeRecoveryBudget {
     pub fn new(budget: Option<RecoveryBudget>) -> Arc<Self> {
-        Arc::new(Self(LevelLock::new(Level::Cell, budget)))
+        Arc::new(Self(LevelLock::new(
+            Level::Cell,
+            NativeHeld {
+                budget,
+                handed_to: None,
+            },
+        )))
     }
 
-    fn minted<R>(&self, bounds: &RecoveryBounds, f: impl FnOnce(&mut RecoveryBudget) -> R) -> R {
-        self.0
-            .with(|held| f(held.get_or_insert_with(|| mint_recovery_budget(bounds))))
+    /// `f` on the held value, or where the budget was handed over to. The
+    /// handed-over budget is called after the lock is let go.
+    fn held<R>(
+        &self,
+        f: impl FnOnce(&mut Option<RecoveryBudget>) -> R,
+    ) -> Result<R, Arc<dyn RecoveryBudgetState>> {
+        self.0.with(|held| match &held.handed_to {
+            Some(to) => Err(to.clone()),
+            None => Ok(f(&mut held.budget)),
+        })
+    }
+
+    fn minted<R>(
+        &self,
+        bounds: &RecoveryBounds,
+        f: impl FnOnce(&mut RecoveryBudget) -> R,
+    ) -> Result<R, Arc<dyn RecoveryBudgetState>> {
+        self.held(|held| f(held.get_or_insert_with(|| mint_recovery_budget(bounds))))
     }
 }
 
 impl RecoveryBudgetState for NativeRecoveryBudget {
-    fn values(&self, _: Option<&CallCx>) -> Result<Option<RecoveryBudget>, PortError> {
-        Ok(self.0.with(|held| held.clone()))
+    fn values(&self, cx: Option<&CallCx>) -> Result<Option<RecoveryBudget>, PortError> {
+        match self.held(|held| held.clone()) {
+            Ok(values) => Ok(values),
+            Err(to) => to.values(cx),
+        }
     }
-    fn ensure(&self, _: Option<&CallCx>, bounds: &RecoveryBounds) -> Result<(), PortError> {
-        self.minted(bounds, |_| ());
-        Ok(())
+    fn ensure(&self, cx: Option<&CallCx>, bounds: &RecoveryBounds) -> Result<(), PortError> {
+        match self.minted(bounds, |_| ()) {
+            Ok(()) => Ok(()),
+            Err(to) => to.ensure(cx, bounds),
+        }
     }
     fn permits(
         &self,
-        _: Option<&CallCx>,
+        cx: Option<&CallCx>,
         bounds: &RecoveryBounds,
         now: Option<f64>,
     ) -> Result<bool, PortError> {
-        Ok(self.minted(bounds, |budget| budget.permits(now, 0.0)))
+        match self.minted(bounds, |budget| budget.permits(now, 0.0)) {
+            Ok(permits) => Ok(permits),
+            Err(to) => to.permits(cx, bounds, now),
+        }
     }
     fn draw(
         &self,
-        _: Option<&CallCx>,
+        cx: Option<&CallCx>,
         bounds: &RecoveryBounds,
         kind: &str,
         now: Option<f64>,
     ) -> Result<bool, PortError> {
-        Ok(self.minted(bounds, |budget| budget.draw(kind, now)))
+        match self.minted(bounds, |budget| budget.draw(kind, now)) {
+            Ok(drawn) => Ok(drawn),
+            Err(to) => to.draw(cx, bounds, kind, now),
+        }
     }
-    fn settle(&self, _: Option<&CallCx>, bounds: &RecoveryBounds) -> Result<(), PortError> {
-        self.minted(bounds, RecoveryBudget::settle);
-        Ok(())
+    fn settle(&self, cx: Option<&CallCx>, bounds: &RecoveryBounds) -> Result<(), PortError> {
+        match self.minted(bounds, RecoveryBudget::settle) {
+            Ok(()) => Ok(()),
+            Err(to) => to.settle(cx, bounds),
+        }
     }
-    fn restore(&self, _: Option<&CallCx>, budget: RecoveryBudget) -> Result<(), PortError> {
-        self.0.with(|held| *held = Some(budget));
-        Ok(())
+    fn restore(&self, cx: Option<&CallCx>, budget: RecoveryBudget) -> Result<(), PortError> {
+        let mut budget = Some(budget);
+        match self.held(|held| *held = budget.take()) {
+            Ok(()) => Ok(()),
+            Err(to) => to.restore(cx, budget.take().expect("not taken when handed over")),
+        }
     }
-    fn clear(&self, _: Option<&CallCx>) -> Result<(), PortError> {
-        self.0.with(|held| *held = None);
-        Ok(())
+    fn clear(&self, cx: Option<&CallCx>) -> Result<(), PortError> {
+        match self.held(|held| *held = None) {
+            Ok(()) => Ok(()),
+            Err(to) => to.clear(cx),
+        }
+    }
+    fn hand_over(&self, to: Arc<dyn RecoveryBudgetState>, minted_only: bool) -> HandOver {
+        self.0.with(|held| {
+            if held.handed_to.is_some() || (minted_only && held.budget.is_none()) {
+                return HandOver::Kept;
+            }
+            held.handed_to = Some(to);
+            HandOver::Handed(held.budget.clone())
+        })
     }
 }
 

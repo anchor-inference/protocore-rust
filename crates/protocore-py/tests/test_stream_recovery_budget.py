@@ -264,3 +264,31 @@ async def test_repr_eq_and_reduce_see_the_budget_the_turn_drew_before_any_read()
         assert held.attempts == 1 and held.by_kind == {"empty_response": 1}
         same = RecoveryBudget(max_attempts=5, attempts=1, by_kind={"empty_response": 1}, started_at=held.started_at)
         assert state == with_budget(state, same)
+
+
+@pytest.mark.turn_paths("consumer", "runtime")
+async def test_a_read_in_the_middle_of_a_turn_loses_no_draw() -> None:
+    def engine() -> Any:
+        llm = _empty_rounds()
+        llm.queue_response(text="")
+        return _engine(llm, max_consecutive_empty_responses=3)
+
+    unread = engine()
+    await _turn(unread, "failed")
+    expected = unread.recovery_budget.by_kind
+    assert expected == {"empty_response": 1}
+
+    # The host takes the budget over at every event while the turn keeps
+    # drawing on it: each draw is made either before the read (and is in
+    # what the read made) or on the host's object.
+    for at in range(1, 8):
+        read = engine()
+        seen = None
+        count = 0
+        async for _ in read.run(_hello()):
+            count += 1
+            if count == at:
+                seen = read.run_state.recovery_budget
+        held = read.run_state.recovery_budget
+        assert seen is None or seen is held
+        assert held.by_kind == expected

@@ -307,3 +307,96 @@ mod charging {
         state.with(|_| ledger.charge_tokens(1, 1));
     }
 }
+
+/// Handing the crate's recovery budget over to where it lives next.
+mod recovery_budget_hand_over {
+    use std::sync::Arc;
+
+    use protocore::contracts::recovery::{RecoveryBounds, RecoveryBudget};
+    use protocore::contracts::run_state::{HandOver, NativeRecoveryBudget, RecoveryBudgetState};
+
+    fn bounds() -> RecoveryBounds {
+        RecoveryBounds {
+            budget_max_attempts: Some(5),
+            budget_max_seconds: None,
+            overflow_redrive_max_attempts: 1,
+            redrive_backoff_base_seconds: 0.0,
+            redrive_backoff_max_seconds: 0.0,
+        }
+    }
+
+    fn drawn_once() -> Arc<NativeRecoveryBudget> {
+        let budget = NativeRecoveryBudget::new(None);
+        assert!(
+            budget
+                .draw(None, &bounds(), "empty_response", Some(1.0))
+                .unwrap()
+        );
+        budget
+    }
+
+    #[test]
+    fn the_values_are_read_and_later_calls_go_to_the_new_place_in_one_step() {
+        let old = drawn_once();
+        let new = NativeRecoveryBudget::new(None);
+        let HandOver::Handed(Some(values)) = old.hand_over(new.clone(), true) else {
+            panic!("not handed over");
+        };
+        assert_eq!(values.attempts, 1);
+        new.restore(None, values).unwrap();
+        // A draw made through the old handle after the hand-over lands on
+        // the new budget, not on a copy nobody reads any more.
+        assert!(
+            old.draw(None, &bounds(), "transient_retry", Some(2.0))
+                .unwrap()
+        );
+        let now = new.values(None).unwrap().unwrap();
+        assert_eq!(now.attempts, 2);
+        assert_eq!(old.values(None).unwrap().unwrap().attempts, 2);
+        old.settle(None, &bounds()).unwrap();
+        assert_eq!(new.values(None).unwrap().unwrap().attempts, 0);
+        // Handed over once only.
+        assert!(matches!(old.hand_over(new.clone(), false), HandOver::Kept));
+    }
+
+    #[test]
+    fn nothing_is_handed_over_before_a_budget_is_minted_when_asked_so() {
+        let empty = NativeRecoveryBudget::new(None);
+        let new = NativeRecoveryBudget::new(Some(RecoveryBudget::new(Some(5), None)));
+        assert!(matches!(empty.hand_over(new.clone(), true), HandOver::Kept));
+        assert!(empty.values(None).unwrap().is_none());
+        assert!(matches!(
+            empty.hand_over(new.clone(), false),
+            HandOver::Handed(None)
+        ));
+        assert_eq!(empty.values(None).unwrap().unwrap().max_attempts, Some(5));
+    }
+
+    #[test]
+    fn a_draw_racing_the_hand_over_is_never_lost() {
+        for _ in 0..200 {
+            let old = NativeRecoveryBudget::new(None);
+            let new = NativeRecoveryBudget::new(None);
+            let drawer = {
+                let old = old.clone();
+                std::thread::spawn(move || {
+                    for _ in 0..4 {
+                        assert!(
+                            old.draw(None, &bounds(), "empty_response", Some(1.0))
+                                .unwrap()
+                        );
+                    }
+                })
+            };
+            let before = match old.hand_over(new.clone(), false) {
+                HandOver::Handed(values) => values.map_or(0, |b| b.attempts),
+                HandOver::Kept => panic!("a fresh budget is handed over"),
+            };
+            drawer.join().unwrap();
+            // Every draw is either in the values handed over or made on the
+            // new budget: none went to a copy nobody reads.
+            let after = new.values(None).unwrap().map_or(0, |b| b.attempts);
+            assert_eq!(before + after, 4);
+        }
+    }
+}

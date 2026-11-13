@@ -254,8 +254,8 @@ pub(crate) fn native_handle(state: &Bound<'_, PyRunScopedState>) -> PyResult<Run
     });
     let budget_held = !field(&state.borrow().values, state.py(), RECOVERY_BUDGET).is_none();
     let budget: Arc<dyn protocore::contracts::run_state::RecoveryBudgetState> =
-        Arc::new(HostRecoveryBudget { state: weak });
-    handle.with(|data| {
+        Arc::new(HostRecoveryBudget::new(weak));
+    let replaced = handle.with(|data| {
         data.rc = rc;
         data.root_run_id = root_run_id;
         data.cancel_event = cancel_event;
@@ -286,9 +286,15 @@ pub(crate) fn native_handle(state: &Bound<'_, PyRunScopedState>) -> PyResult<Run
                 .as_ref()
                 .is_some_and(|slot| slot.held_by_host())
         {
-            data.recovery_budget = Some(budget);
+            data.recovery_budget.replace(budget.clone())
+        } else {
+            None
         }
     });
+    // A call still holding the crate's budget goes where it lives now.
+    if let Some(replaced) = replaced {
+        replaced.hand_over(budget, false);
+    }
     Ok(handle)
 }
 
@@ -423,19 +429,48 @@ pub(crate) fn budget_object<'py>(
         return Ok(held);
     };
     let slot = handle.with(|data| data.recovery_budget.clone());
-    let values = match slot.filter(|slot| !slot.held_by_host()) {
-        Some(slot) => slot
-            .values(None)
-            .map_err(|e| crate::rt::host_error::port_error_into_py(py, &e))?,
-        None => None,
-    };
-    let Some(values) = values else {
+    let Some(slot) = slot.filter(|slot| !slot.held_by_host()) else {
         return Ok(held);
+    };
+    // The values are read and every later call is sent to the host's
+    // object in one step under the budget's own lock: a draw the turn makes
+    // meanwhile is either in the values or made on the host's object.
+    let host = Arc::new(HostRecoveryBudget::new(Arc::new(
+        PyWeakrefReference::new(state)?.into_any().unbind(),
+    )));
+    let protocore::contracts::run_state::HandOver::Handed(Some(values)) =
+        slot.hand_over(host.clone(), true)
+    else {
+        return Ok(held);
+    };
+    // Set before any Python runs, so a call that reaches the host's object
+    // before the field is written makes it from these values.
+    let _ = host.seed.values.set(values);
+    handle.with(|data| {
+        let host: Arc<dyn protocore::contracts::run_state::RecoveryBudgetState> = host.clone();
+        data.recovery_budget = Some(host);
+    });
+    seeded(state, &host.seed)
+}
+
+/// The field, or - while it is still `None` - `RecoveryBudget.from_dict` of
+/// `seed` put there. The field is looked at again after the Python call, so
+/// whoever wrote it first is what both read.
+fn seeded<'py>(state: &Bound<'py, PyRunScopedState>, seed: &Seed) -> PyResult<Bound<'py, PyAny>> {
+    let py = state.py();
+    let Some(values) = seed.pending() else {
+        return Ok(field(&state.borrow().values, py, RECOVERY_BUDGET));
     };
     let raw = pythonize::pythonize(py, &serde_json::Value::Object(values.to_dict()))
         .map_err(|e| pyo3::exceptions::PyValueError::new_err(e.to_string()))?;
     let made = facade_attr(py, RECOVERY, "RecoveryBudget")?.call_method1("from_dict", (raw,))?;
-    put_budget(state, &made)?;
+    let mut this = state.borrow_mut();
+    seed.used.store(true, std::sync::atomic::Ordering::Release);
+    let held = field(&this.values, py, RECOVERY_BUDGET);
+    if !held.is_none() {
+        return Ok(held);
+    }
+    this.values[RECOVERY_BUDGET] = made.clone().unbind();
     Ok(made)
 }
 
@@ -459,11 +494,15 @@ pub(crate) fn put_budget(
         {
             protocore::contracts::run_state::NativeRecoveryBudget::new(None)
         } else {
-            Arc::new(HostRecoveryBudget {
-                state: Arc::new(PyWeakrefReference::new(state)?.into_any().unbind()),
-            })
+            Arc::new(HostRecoveryBudget::new(Arc::new(
+                PyWeakrefReference::new(state)?.into_any().unbind(),
+            )))
         };
-        handle.with(|data| data.recovery_budget = Some(slot));
+        let replaced = handle.with(|data| data.recovery_budget.replace(slot.clone()));
+        // A call still holding the crate's budget goes to the new one.
+        if let Some(replaced) = replaced.filter(|old| !old.held_by_host()) {
+            replaced.hand_over(slot, false);
+        }
     }
     Ok(())
 }
@@ -501,6 +540,27 @@ impl PyRunScopedState {
 struct HostRecoveryBudget {
     /// `weakref.ref(run_state)`: the object holds the handle that holds this.
     state: Arc<Py<PyAny>>,
+    /// The crate's values this object took the budget over with
+    /// ([`budget_object`]).
+    seed: Arc<Seed>,
+}
+
+/// What a field still `None` is made from once, when the host's object took
+/// the budget over from the crate: the first write of the field, by
+/// whichever side, uses it up.
+#[derive(Default)]
+struct Seed {
+    values: std::sync::OnceLock<protocore::contracts::recovery::RecoveryBudget>,
+    used: std::sync::atomic::AtomicBool,
+}
+
+impl Seed {
+    fn pending(&self) -> Option<&protocore::contracts::recovery::RecoveryBudget> {
+        if self.used.load(std::sync::atomic::Ordering::Acquire) {
+            return None;
+        }
+        self.values.get()
+    }
 }
 
 impl std::fmt::Debug for HostRecoveryBudget {
@@ -516,6 +576,13 @@ const RECOVERY: &str = "protocore.contracts.recovery";
 type BudgetResult<T> = Result<T, protocore::ports::PortError>;
 
 impl HostRecoveryBudget {
+    fn new(state: Arc<Py<PyAny>>) -> Self {
+        Self {
+            state,
+            seed: Arc::default(),
+        }
+    }
+
     /// Run `f` on the live state with the GIL: on the drive's own way to the
     /// host when `cx` is a drive's (`inline_blocking`), here otherwise. What
     /// the host's object raises is the error, which the turn lets out as the
@@ -566,11 +633,15 @@ impl HostRecoveryBudget {
 fn ensured<'py>(
     state: &Bound<'py, PyRunScopedState>,
     bounds: &protocore::contracts::recovery::RecoveryBounds,
+    seed: &Seed,
 ) -> PyResult<Bound<'py, PyAny>> {
     let py = state.py();
     let held = field(&state.borrow().values, py, RECOVERY_BUDGET);
     if !held.is_none() {
         return Ok(held);
+    }
+    if seed.pending().is_some() {
+        return seeded(state, seed);
     }
     let minted = protocore::contracts::recovery::mint_recovery_budget(bounds);
     let kwargs = PyDict::new(py);
@@ -591,11 +662,12 @@ impl protocore::contracts::run_state::RecoveryBudgetState for HostRecoveryBudget
         &self,
         cx: Option<&protocore::ports::drive::CallCx>,
     ) -> BudgetResult<Option<protocore::contracts::recovery::RecoveryBudget>> {
-        self.on_state(cx, None, |state| {
+        let seed = self.seed.clone();
+        self.on_state(cx, None, move |state| {
             let py = state.py();
             let held = field(&state.borrow().values, py, RECOVERY_BUDGET);
             if held.is_none() {
-                return Ok(None);
+                return Ok(seed.pending().cloned());
             }
             let raw: serde_json::Value = pythonize::depythonize(&held.call_method0("to_dict")?)
                 .map_err(|e| pyo3::exceptions::PyValueError::new_err(e.to_string()))?;
@@ -611,7 +683,10 @@ impl protocore::contracts::run_state::RecoveryBudgetState for HostRecoveryBudget
         bounds: &protocore::contracts::recovery::RecoveryBounds,
     ) -> BudgetResult<()> {
         let bounds = *bounds;
-        self.on_state(cx, (), move |state| ensured(state, &bounds).map(|_| ()))
+        let seed = self.seed.clone();
+        self.on_state(cx, (), move |state| {
+            ensured(state, &bounds, &seed).map(|_| ())
+        })
     }
 
     fn permits(
@@ -621,8 +696,9 @@ impl protocore::contracts::run_state::RecoveryBudgetState for HostRecoveryBudget
         _: Option<f64>,
     ) -> BudgetResult<bool> {
         let bounds = *bounds;
+        let seed = self.seed.clone();
         self.on_state(cx, false, move |state| {
-            ensured(state, &bounds)?
+            ensured(state, &bounds, &seed)?
                 .call_method0("permits")?
                 .is_truthy()
         })
@@ -636,9 +712,10 @@ impl protocore::contracts::run_state::RecoveryBudgetState for HostRecoveryBudget
         _: Option<f64>,
     ) -> BudgetResult<bool> {
         let (bounds, kind) = (*bounds, kind.to_owned());
+        let seed = self.seed.clone();
         self.on_state(cx, false, move |state| {
             let kind = recovery_kind(state.py(), &kind)?;
-            ensured(state, &bounds)?
+            ensured(state, &bounds, &seed)?
                 .call_method1("draw", (kind,))?
                 .is_truthy()
         })
@@ -650,8 +727,11 @@ impl protocore::contracts::run_state::RecoveryBudgetState for HostRecoveryBudget
         bounds: &protocore::contracts::recovery::RecoveryBounds,
     ) -> BudgetResult<()> {
         let bounds = *bounds;
+        let seed = self.seed.clone();
         self.on_state(cx, (), move |state| {
-            ensured(state, &bounds)?.call_method0("settle").map(|_| ())
+            ensured(state, &bounds, &seed)?
+                .call_method0("settle")
+                .map(|_| ())
         })
     }
 
@@ -660,6 +740,9 @@ impl protocore::contracts::run_state::RecoveryBudgetState for HostRecoveryBudget
         cx: Option<&protocore::ports::drive::CallCx>,
         budget: protocore::contracts::recovery::RecoveryBudget,
     ) -> BudgetResult<()> {
+        self.seed
+            .used
+            .store(true, std::sync::atomic::Ordering::Release);
         self.on_state(cx, (), move |state| {
             let py = state.py();
             let raw = pythonize::pythonize(py, &serde_json::Value::Object(budget.to_dict()))
@@ -671,6 +754,9 @@ impl protocore::contracts::run_state::RecoveryBudgetState for HostRecoveryBudget
     }
 
     fn clear(&self, cx: Option<&protocore::ports::drive::CallCx>) -> BudgetResult<()> {
+        self.seed
+            .used
+            .store(true, std::sync::atomic::Ordering::Release);
         self.on_state(cx, (), |state| {
             put_budget(state, &state.py().None().into_bound(state.py()))
         })
