@@ -98,6 +98,70 @@ macro_rules! mutable_dataclass {
                 ))
             }
 
+            /// The hooks an owner of instances installed, if any
+            /// ([`Hooks`](crate::bind::contracts_stores::mutable::Hooks)):
+            /// with them, a field read (and `==`, `repr`, pickling) first
+            /// takes in what `refresh` answers, and a field assignment is
+            /// told to `written`, and undone when `written` refuses it.
+            #[allow(dead_code, reason = "a class whose owner installs no hooks")]
+            pub(crate) fn hooks(
+            ) -> &'static std::sync::OnceLock<$crate::bind::contracts_stores::mutable::Hooks> {
+                static HOOKS: std::sync::OnceLock<$crate::bind::contracts_stores::mutable::Hooks> =
+                    std::sync::OnceLock::new();
+                &HOOKS
+            }
+
+            /// Take in the values the hooks say the fields hold now.
+            fn refresh_owned(slf: &pyo3::Bound<'_, Self>) -> pyo3::PyResult<()> {
+                let Some(hooks) = Self::hooks().get() else {
+                    return Ok(());
+                };
+                let Some(values) = (hooks.refresh)(slf.as_any())? else {
+                    return Ok(());
+                };
+                let spec = Self::spec();
+                // What the fields held is let go after the borrow ends.
+                let mut replaced = Vec::with_capacity(values.len());
+                {
+                    let mut this = slf.borrow_mut();
+                    for (name, value) in values {
+                        if let Some(index) = spec.fields.iter().position(|f| f.name == name) {
+                            replaced.push(std::mem::replace(&mut this.values[index], value));
+                        }
+                    }
+                }
+                drop(replaced);
+                Ok(())
+            }
+
+            /// Tell the hooks field `index` was assigned `value`; the field
+            /// keeps what it had when they refuse it.
+            fn assign_owned(
+                slf: &pyo3::Bound<'_, Self>,
+                index: usize,
+                value: pyo3::Py<pyo3::PyAny>,
+            ) -> pyo3::PyResult<()> {
+                let old = std::mem::replace(&mut slf.borrow_mut().values[index], value);
+                let Some(hooks) = Self::hooks().get() else {
+                    return Ok(());
+                };
+                let py = slf.py();
+                let values: Vec<(&'static str, Option<pyo3::Py<pyo3::PyAny>>)> = {
+                    let this = slf.borrow();
+                    Self::spec()
+                        .fields
+                        .iter()
+                        .zip(&this.values)
+                        .map(|(f, v)| (f.name, Some(v.clone_ref(py))))
+                        .collect()
+                };
+                if let Err(error) = (hooks.written)(slf.as_any(), &values) {
+                    let new = std::mem::replace(&mut slf.borrow_mut().values[index], old);
+                    drop(new);
+                    return Err(error);
+                }
+                Ok(())
+            }
         }
 
         #[pyo3::pymethods]
@@ -129,6 +193,7 @@ macro_rules! mutable_dataclass {
             }
 
             fn __repr__(slf: &pyo3::Bound<'_, Self>) -> pyo3::PyResult<String> {
+                Self::refresh_owned(slf)?;
                 Self::refresh_fields(slf)?;
                 $crate::types::dataclass::repr_of(slf.py(), Self::spec(), &slf.borrow().values)
             }
@@ -147,6 +212,8 @@ macro_rules! mutable_dataclass {
                 let Ok(other) = other.cast::<Self>() else {
                     return Ok(py.NotImplemented());
                 };
+                Self::refresh_owned(slf)?;
+                Self::refresh_owned(other)?;
                 Self::refresh_fields(slf)?;
                 Self::refresh_fields(other)?;
                 let mine = $crate::types::dataclass::compared(py, Self::spec(), &slf.borrow().values)?;
@@ -166,6 +233,7 @@ macro_rules! mutable_dataclass {
                 slf: &pyo3::Bound<'py, Self>,
             ) -> pyo3::PyResult<(pyo3::Bound<'py, pyo3::PyAny>, pyo3::Bound<'py, pyo3::types::PyTuple>)> {
                 let py = slf.py();
+                Self::refresh_owned(slf)?;
                 Self::refresh_fields(slf)?;
                 let args = pyo3::types::PyTuple::new(
                     py,
@@ -176,13 +244,14 @@ macro_rules! mutable_dataclass {
 
             $(
                 #[getter]
-                fn $getter(&self, py: pyo3::Python<'_>) -> pyo3::Py<pyo3::PyAny> {
-                    self.values[$index].clone_ref(py)
+                fn $getter(slf: &pyo3::Bound<'_, Self>) -> pyo3::PyResult<pyo3::Py<pyo3::PyAny>> {
+                    Self::refresh_owned(slf)?;
+                    Ok(slf.borrow().values[$index].clone_ref(slf.py()))
                 }
 
                 #[setter]
-                fn $setter(&mut self, value: pyo3::Py<pyo3::PyAny>) {
-                    self.values[$index] = value;
+                fn $setter(slf: &pyo3::Bound<'_, Self>, value: pyo3::Py<pyo3::PyAny>) -> pyo3::PyResult<()> {
+                    Self::assign_owned(slf, $index, value)
                 }
             )*
 

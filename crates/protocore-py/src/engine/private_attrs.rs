@@ -454,11 +454,18 @@ fn set_model_change(engine: &QueryEngine, value: &Bound<'_, PyAny>) -> PyResult<
 }
 
 /// `_last_request_manifest`: the reference of the last request, a dict or
-/// `None`.
+/// `None`. The dict is made of the engine's map and read-only
+/// (`frozen`): the turn replaces the map with each request it makes, so a
+/// dict changed in place would change nothing the engine reads, and the
+/// change is refused rather than lost; a changed copy is assigned.
 fn get_manifest(engine: &QueryEngine, py: Python<'_>) -> PyResult<Py<PyAny>> {
     match engine.with_state_host(|s| s.last_request_manifest.clone()) {
         None => Ok(py.None()),
-        Some(manifest) => Ok(pythonize::pythonize(py, &manifest)?.unbind()),
+        Some(manifest) => Ok(super::frozen::freeze(
+            pythonize::pythonize(py, &manifest)?,
+            "protocore.runtime.query_engine.QueryEngine._last_request_manifest",
+        )?
+        .unbind()),
     }
 }
 

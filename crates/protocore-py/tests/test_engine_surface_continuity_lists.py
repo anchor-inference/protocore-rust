@@ -68,7 +68,9 @@ def test_a_continuity_list_is_the_engines_and_outlives_a_rearm(name: str) -> Non
     assert held == []
     held.append(_ITEMS[name])
     assert getattr(engine, name) == [_ITEMS[name]]
+    assert getattr(engine, name) is held
     setattr(engine, name, [_ITEMS[name], _ITEMS[name]])
+    held = getattr(engine, name)
     assert len(held) == 2
     engine.transition_to(LoopState.RUNNING)
     engine.transition_to(LoopState.COMPLETED)
@@ -97,3 +99,70 @@ def test_an_engine_init_did_not_build_keeps_the_list_as_its_own() -> None:
     engine.profile_audit = []
     engine.profile_audit.append({"actor": "user"})
     assert engine.profile_audit[0]["actor"] == "user"
+
+
+@pytest.mark.parametrize("name", sorted(_ITEMS))
+def test_the_list_a_new_one_replaced_is_the_engines_no_more(name: str) -> None:
+    # As the pin's: after ``engine.x = new`` the old list keeps what it held,
+    # and nothing written to it reaches the engine's new list.
+    engine = _engine()
+    old = getattr(engine, name)
+    old.append(_ITEMS[name])
+    setattr(engine, name, [])
+    old.append(_ITEMS[name])
+    assert getattr(engine, name) == []
+    assert len(old) == 2
+    assert engine.snapshot()[name] == []
+    new = getattr(engine, name)
+    assert new is not old
+    new.append(_ITEMS[name])
+    assert len(old) == 2
+    assert getattr(engine, name) is new
+
+
+def test_the_open_intents_a_new_list_replaced_is_the_engines_no_more() -> None:
+    from protocore.runtime.intent import commit_intent
+
+    engine = _engine()
+    old = engine.open_intents
+    record = commit_intent(
+        tool_name="Write", tool_call_id="w1", rc=engine.config.rc, arguments={"p": 1}
+    )
+    engine.open_intents = []
+    old.append(record)
+    assert engine.open_intents == []
+    assert engine.snapshot()["open_intents"] == []
+    assert old == [record]
+
+
+def test_a_list_assigned_back_to_itself_stays_the_attribute() -> None:
+    engine = _engine()
+    held = engine.lanes
+    held.append(_ITEMS["lanes"])
+    engine.lanes = held
+    assert engine.lanes is held
+    assert len(engine.snapshot()["lanes"]) == 1
+
+
+def test_a_resume_assigns_the_lists_afresh() -> None:
+    import asyncio
+
+    source = _engine()
+    source.lanes.append(Lane(lane_id="restored", cursor=1, model="m", toolset=()))
+    snapshot = source.snapshot()
+    engine = _engine()
+    old_lanes = engine.lanes
+    lane = Lane(lane_id="before", cursor=0, model="m", toolset=())
+    old_lanes.append(lane)
+
+    async def resume() -> None:
+        await engine.resume_from_snapshot(snapshot)
+
+    asyncio.run(resume())
+    assert [item.lane_id for item in engine.lanes] == ["restored"]
+    assert engine.lanes is not old_lanes
+    assert old_lanes == [lane]
+    lane.cursor = 9
+    old_lanes.append(Lane(lane_id="late", cursor=0, model="m", toolset=()))
+    assert [item["lane_id"] for item in engine.snapshot()["lanes"]] == ["restored"]
+    assert engine.snapshot()["lanes"][0]["cursor"] == 1

@@ -135,3 +135,42 @@ def test_the_list_survives_a_rearm_as_the_same_object() -> None:
     engine.transition_to(LoopState.COMPLETED)
     engine.rearm()
     assert engine.open_intents is held
+
+
+def test_a_change_inside_the_reserved_ids_is_refused_not_lost() -> None:
+    engine = _engine()
+    record = _record(engine)
+    engine.open_intents.append(record)
+    before = list(record.reserved_result_ids)
+    with pytest.raises(rs.UnbuiltError, match="reserved_result_ids"):
+        record.reserved_result_ids.append("result-1")
+    assert engine.snapshot()["open_intents"][0]["reserved_result_ids"] == before
+    record.reserved_result_ids = [*record.reserved_result_ids, "result-1"]
+    assert engine.snapshot()["open_intents"][0]["reserved_result_ids"] == [*before, "result-1"]
+    # A record the list let go of has a list of its own again.
+    engine.open_intents.remove(record)
+    record.reserved_result_ids.append("result-2")
+    assert record.reserved_result_ids == [*before, "result-1", "result-2"]
+
+
+def test_a_record_of_another_engine_is_refused_loudly() -> None:
+    first, second = _engine(), _engine()
+    record = _record(first)
+    first.open_intents.append(record)
+    with pytest.raises(rs.UnbuiltError, match="another engine"):
+        second.open_intents.append(record)
+    assert second.open_intents == []
+    settle_intent(record, result="written")
+    assert _snapshot_states(first) == [f"w1:{SETTLED}"]
+    # Out of the first engine's list, it may go into the second's.
+    first.open_intents.remove(record)
+    second.open_intents.append(record)
+    assert second.open_intents[0] is record
+
+
+def test_one_record_twice_in_the_list_is_settled_at_both_places() -> None:
+    engine = _engine()
+    record = _record(engine)
+    engine.open_intents.extend([record, record])
+    settle_intent(record, result="written")
+    assert _snapshot_states(engine) == [f"w1:{SETTLED}", f"w1:{SETTLED}"]
