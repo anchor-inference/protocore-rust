@@ -115,17 +115,68 @@ async fn a_refused_snapshot_changes_nothing() {
 async fn a_field_the_native_engine_does_not_hold_is_refused_loudly_and_changes_nothing() {
     let source = a_finished_run().await;
     let mut taken = snapshot_of(&source.engine);
-    taken.insert("spans".into(), json!([{"name": "kept elsewhere"}]));
+    taken.insert("last_heartbeat_ms".into(), json!(1_700_000_000_000_i64));
     let picked_up = rig();
     seamed(&picked_up.engine);
     let before = timeless(snapshot_of(&picked_up.engine));
     match resume(&picked_up.engine, &taken).await {
         Err(ResumeError::Turn(TurnError::Unbuilt { what, .. })) => {
-            assert!(what.contains("spans"), "{what}")
+            assert!(what.contains("last_heartbeat_ms"), "{what}")
         }
         other => panic!("not refused as unbuilt: {other:?}"),
     }
     assert_eq!(timeless(snapshot_of(&picked_up.engine)), before);
+}
+
+#[tokio::test]
+async fn the_runs_records_travel_and_come_back_as_records() {
+    let source = a_finished_run().await;
+    let mut taken = snapshot_of(&source.engine);
+    let records = json!({
+        "active_rule_paths": ["docs/AGENTS.md", 7],
+        "discovered_rules": [{"path": "docs/AGENTS.md", "body": "be brief"}, "skipped"],
+        "session_grants": [{"kind": "program", "value": "git"}, {"kind": "nonsense", "value": "x"}],
+        "profile_audit": [{"actor": "user", "profile": "careful"}],
+        "spans": [{"name": "tool", "attributes": {"recovery": true}}, {"name": "bare"}],
+        "usage_rows": [{"seq": 1, "kind": "inference", "run_id": "r", "input_tokens": "3",
+                        "output_tokens": 2.9, "success": 0}],
+        "lanes": [{"lane_id": "main", "cursor": 2, "model": "m", "toolset": ["Read"],
+                   "locked_by": null, "diverged": 1}],
+    });
+    for (key, value) in records.as_object().unwrap() {
+        taken.insert(key.clone(), value.clone());
+    }
+    let picked_up = rig();
+    seamed(&picked_up.engine);
+    resume(&picked_up.engine, &taken).await.unwrap();
+    let back = snapshot_of(&picked_up.engine);
+    assert_eq!(back["active_rule_paths"], json!(["docs/AGENTS.md"]));
+    assert_eq!(
+        back["discovered_rules"],
+        json!([{"path": "docs/AGENTS.md", "body": "be brief", "origin": "workspace"}])
+    );
+    assert_eq!(
+        back["session_grants"],
+        json!([{"kind": "program", "value": "git"}, {"kind": "exact", "value": "x"}])
+    );
+    assert_eq!(back["profile_audit"], records["profile_audit"]);
+    assert_eq!(
+        back["spans"],
+        json!([
+            {"name": "tool", "attributes": {"recovery": true}},
+            {"name": "bare", "attributes": {}},
+        ])
+    );
+    assert_eq!(
+        back["usage_rows"],
+        json!([{"seq": 1, "kind": "inference", "run_id": "r", "operation_id": null,
+                "input_tokens": 3, "output_tokens": 2, "success": false}])
+    );
+    assert_eq!(
+        back["lanes"],
+        json!([{"lane_id": "main", "cursor": 2, "model": "m", "toolset": ["Read"],
+                "locked_by": null, "diverged": true}])
+    );
 }
 
 /// A clock that stands still.

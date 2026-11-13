@@ -161,6 +161,17 @@ CASES: list[dict[str, Any]] = [
              "terminal_candidate_reveto_used": True,
              "pre_dispatch_terminal_verify_used": True}},
     {"name": "live_thinking_enabled", "actions": ["set"], "set": {"live_thinking_enabled": True}},
+    {"name": "continuity_records", "actions": ["records"], "records": {
+        "active_rule_paths": ["docs/AGENTS.md"],
+        "discovered_rules": [{"path": "docs/AGENTS.md", "body": "be brief", "origin": "workspace"}],
+        "session_grants": [{"kind": "program", "value": "git"}],
+        "profile_audit": [{"actor": "user", "profile": "careful"}],
+        "spans": [{"name": "tool", "attributes": {"tool": "Read", "recovery": True}}],
+        "usage_rows": [{"seq": 1, "kind": "inference", "run_id": "r", "operation_id": None,
+                        "input_tokens": 12, "output_tokens": 3, "success": True}],
+        "lanes": [{"lane_id": "main", "cursor": 2, "model": "m", "toolset": ["Read"],
+                   "locked_by": None, "diverged": False}],
+    }},
 ]
 
 
@@ -292,6 +303,22 @@ async def _case(case: dict[str, Any]) -> dict[str, Any]:
         elif action == "set":
             for key, value in case["set"].items():
                 setattr(engine, f"_{key}", value)
+        elif action == "records":
+            from protocore.runtime.lanes import Lane
+            from protocore.runtime.permission_widen import CommandGrant
+            from protocore.runtime.rules_activation import RuleFile
+            from protocore.runtime.telemetry import Span
+            from protocore.runtime.usage_ledger import UsageRow
+
+            made = {"discovered_rules": RuleFile, "session_grants": CommandGrant,
+                    "spans": Span, "usage_rows": UsageRow, "lanes": Lane}
+            for key, rows in case["records"].items():
+                kind = made.get(key)
+                setattr(engine, key, [
+                    kind(**{k: tuple(v) if k == "toolset" else v for k, v in row.items()})
+                    if kind else row
+                    for row in rows
+                ])
         else:
             raise SystemExit(f"unknown action {action}")
     clock.mono = CLOCK["later"]

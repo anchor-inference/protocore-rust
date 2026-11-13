@@ -520,6 +520,44 @@ fn build(
                 provider_chain_advances: s.provider_chain_advances,
                 run_delegated: s.run_delegated,
                 open_intents: s.open_intents.clone(),
+                active_rule_paths: s.active_rule_paths.clone(),
+                discovered_rules: s
+                    .discovered_rules
+                    .iter()
+                    .map(|rule| {
+                        let mut row = Map::new();
+                        row.insert("path".into(), Value::from(rule.path.clone()));
+                        row.insert("body".into(), Value::from(rule.body.clone()));
+                        row.insert("origin".into(), Value::from(rule.origin.clone()));
+                        Value::Object(row)
+                    })
+                    .collect(),
+                session_grants: s
+                    .session_grants
+                    .iter()
+                    .map(|grant| {
+                        let mut row = Map::new();
+                        row.insert("kind".into(), Value::from(grant.kind.clone()));
+                        row.insert("value".into(), Value::from(grant.value.clone()));
+                        Value::Object(row)
+                    })
+                    .collect(),
+                profile_audit: s.profile_audit.iter().cloned().map(Value::Object).collect(),
+                spans: s
+                    .spans
+                    .iter()
+                    .map(|span| Value::Object(span.to_dict()))
+                    .collect(),
+                usage_rows: s
+                    .usage_rows
+                    .iter()
+                    .map(|row| Value::Object(row.to_dict()))
+                    .collect(),
+                lanes: s
+                    .lanes
+                    .iter()
+                    .map(|lane| Value::Object(lane.to_dict()))
+                    .collect(),
                 pinned_tool_result_ids: sorted_unique(s.pinned_tool_result_ids.iter().cloned()),
                 trimmed_tool_result_ids: sorted_unique(s.trimmed_tool_result_ids.iter().cloned()),
                 steer_queue: LiveQueues::snapshot_list(&s.live_queues.steer),
@@ -890,11 +928,25 @@ fn build(
             .compact_checkpoint
             .map_or(Value::Null, Value::Object),
     );
-    put("active_rule_paths", Value::Array(Vec::new()));
-    put("discovered_rules", Value::Array(Vec::new()));
-    put("session_grants", Value::Array(Vec::new()));
-    put("profile_audit", Value::Array(Vec::new()));
-    put("spans", Value::Array(Vec::new()));
+    // `:3447-3464`: the rule files, the session's grants, the profile audit
+    // and the spans, each as the row its record writes.
+    put(
+        "active_rule_paths",
+        Value::Array(
+            state_fields
+                .active_rule_paths
+                .into_iter()
+                .map(Value::String)
+                .collect(),
+        ),
+    );
+    put(
+        "discovered_rules",
+        Value::Array(state_fields.discovered_rules),
+    );
+    put("session_grants", Value::Array(state_fields.session_grants));
+    put("profile_audit", Value::Array(state_fields.profile_audit));
+    put("spans", Value::Array(state_fields.spans));
     // A config with discovered tools is refused above.
     // `self.context_manager.discovered_tool_state()` (`:3470`): a row per
     // tool in discovery order, `group` only for a tool loaded with its group.
@@ -976,8 +1028,8 @@ fn build(
                 .collect(),
         ),
     );
-    put("usage_rows", Value::Array(Vec::new()));
-    put("lanes", Value::Array(Vec::new()));
+    put("usage_rows", Value::Array(state_fields.usage_rows));
+    put("lanes", Value::Array(state_fields.lanes));
     Ok((out, history))
 }
 
@@ -1032,6 +1084,13 @@ struct StateFields {
     open_intents: Vec<crate::runtime::intent::IntentRecord>,
     pinned_tool_result_ids: Vec<String>,
     trimmed_tool_result_ids: Vec<String>,
+    active_rule_paths: Vec<String>,
+    discovered_rules: Vec<Value>,
+    session_grants: Vec<Value>,
+    profile_audit: Vec<Value>,
+    spans: Vec<Value>,
+    usage_rows: Vec<Value>,
+    lanes: Vec<Value>,
 }
 
 /// `effective_model_name` (`:4327`) on a state already locked.
