@@ -147,7 +147,14 @@ fn _apply_updated_input<'py>(
         facade_attr(py, MODULE, "_intent_fingerprint")?
             .call1((corrected.getattr("name")?, corrected.getattr("arguments")?))
     };
-    if engine.is_instance_of::<QueryEngineCore>() {
+    // The reference reads the module's global `find_intent` (`query.py:11092`):
+    // a host that replaced it is asked, over the engine's live list, which
+    // record to rewrite.
+    let find = facade_attr(py, MODULE, "find_intent")?;
+    let native_find = py
+        .import("protocore._rs.runtime.intent")?
+        .getattr("find_intent")?;
+    if engine.is_instance_of::<QueryEngineCore>() && find.is(&native_find) {
         let native = native_engine(engine)?;
         let call_id: String = id.extract()?;
         let found = native.with_state_host(|s| {
@@ -163,8 +170,7 @@ fn _apply_updated_input<'py>(
             });
         }
     } else {
-        let intent = facade_attr(py, MODULE, "find_intent")?
-            .call1((engine.getattr("open_intents")?, &id))?;
+        let intent = find.call1((engine.getattr("open_intents")?, &id))?;
         if !intent.is_none() {
             intent.setattr("arguments_fingerprint", fingerprint()?)?;
         }
