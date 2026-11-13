@@ -332,6 +332,22 @@ fn pre_dispatch_terminal_verify_applies(
     ))
 }
 
+/// `_apply_terminal_synthesis_output_reserve(engine, max_output_tokens,
+/// output_cap)` (`query.py:7879`).
+#[pyfunction]
+#[pyo3(name = "_apply_terminal_synthesis_output_reserve")]
+fn apply_terminal_synthesis_output_reserve(
+    engine: &Bound<'_, PyAny>,
+    max_output_tokens: i64,
+    output_cap: i64,
+) -> PyResult<i64> {
+    Ok(core::apply_terminal_synthesis_output_reserve(
+        &native_engine(engine)?,
+        max_output_tokens,
+        output_cap,
+    ))
+}
+
 pub(super) fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
     let ns: Bound<'_, PyModule> = namespace::module(m, MODULE)?;
     ns.add_function(wrap_pyfunction!(resolved_terminal_tool_name, &ns)?)?;
@@ -363,5 +379,9 @@ pub(super) fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
     ns.add_function(wrap_pyfunction!(terminal_candidate_repair_applies, &ns)?)?;
     ns.add_function(wrap_pyfunction!(count_terminal_answer_cited_refs, &ns)?)?;
     ns.add_function(wrap_pyfunction!(pre_dispatch_terminal_verify_applies, &ns)?)?;
+    ns.add_function(wrap_pyfunction!(
+        apply_terminal_synthesis_output_reserve,
+        &ns
+    )?)?;
     Ok(())
 }

@@ -581,6 +581,27 @@ pub fn request_thinking_enabled(engine: &QueryEngine, slot: &ForcedToolSlot) -> 
     engine.effective_thinking_enabled()
 }
 
+/// `_apply_terminal_synthesis_output_reserve(engine, max_output_tokens,
+/// output_cap)` (`query.py:7879`): on the forced-final turn (the
+/// terminal-only latch, or the deadline reached) the output budget is at
+/// least the rc's reserve, never above the global cap.
+pub fn apply_terminal_synthesis_output_reserve(
+    engine: &QueryEngine,
+    max_output_tokens: i64,
+    output_cap: i64,
+) -> i64 {
+    let reserve = engine.rc().terminal_synthesis_output_reserve_tokens;
+    if reserve <= 0 {
+        return max_output_tokens;
+    }
+    if !(engine.with_state_host(|s| s.terminal_only_active)
+        || super::recovery::terminal_deadline_reached(engine))
+    {
+        return max_output_tokens;
+    }
+    max_output_tokens.max(reserve.min(output_cap))
+}
+
 // ------------------------------------------- the gates of a terminal dispatch
 
 /// `_TERMINAL_ANSWER_REFS_KEY` / `_TERMINAL_ANSWER_REFS_LEGACY_ALIAS`
