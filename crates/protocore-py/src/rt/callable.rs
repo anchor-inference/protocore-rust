@@ -127,9 +127,18 @@ impl HostFn {
         let make = self.make(args);
         if !on_runtime_thread() {
             SYNC_DIRECT_CALLS.bump();
-            return py_try_enter(|py| match make(py) {
-                Ok(value) => convert(py, value.into_bound(py)),
-                Err(err) => Err(port_error_from_py(py, err)),
+            let drive = cx
+                .and_then(|cx| drive_of(cx).map(DriveShared::me))
+                .or_else(current_drive);
+            return py_try_enter(|py| {
+                let made = make(py);
+                if let Some(drive) = &drive {
+                    drive.after_host(py);
+                }
+                match made {
+                    Ok(value) => convert(py, value.into_bound(py)),
+                    Err(err) => Err(port_error_from_py(py, err)),
+                }
             })
             .map_err(HostError::into_port)?;
         }
@@ -217,7 +226,9 @@ fn call_direct<T: Send + 'static>(
             )?;
             Ok(copy.call_method1("run", (thunk,))?.unbind())
         };
-        match run() {
+        let made = run();
+        drive.after_host(py);
+        match made {
             Ok(value) => convert(py, value.into_bound(py)),
             Err(err) => Err(port_error_from_py(py, err)),
         }
