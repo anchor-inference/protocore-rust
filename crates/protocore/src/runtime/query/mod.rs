@@ -720,12 +720,12 @@ impl RoundContext {
             view: history,
             evicted,
         } = request::llm_history(engine, cx, &snapshot)?;
-        // `build_context(...)`: the skills a message triggered are loaded
-        // through `load_triggered_skill_bodies`, which refuses one.
+        // `build_context(..., skills_loaded=engine._skill_loaded_bundles)`.
+        let loaded = skills::skill_loaded_bundles(engine);
         let bundle = engine.context_manager().build_context(
             &history,
             &tools,
-            &[],
+            &loaded,
             &engine.config().system_prompt_sections,
             skill_index_block,
         );
