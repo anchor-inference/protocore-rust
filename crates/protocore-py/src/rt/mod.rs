@@ -57,6 +57,7 @@ pub(crate) mod loop_queue;
 pub(crate) mod profile;
 pub(crate) mod py_clock;
 pub(crate) mod runtime;
+pub(crate) mod snapshot_py;
 pub(crate) mod spin;
 pub(crate) mod sync_cell;
 #[cfg(feature = "rt-testing")]

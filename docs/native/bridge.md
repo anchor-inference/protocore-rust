@@ -62,6 +62,7 @@ Files (`crates/protocore-py/src/`):
 | `rt/loop_queue.rs` | one queue per asyncio loop (`WeakKeyDictionary`): lock-free jobs, an `eventfd(2)` on Linux (a socket pair elsewhere, or where none can be made) watched by `loop.add_reader`, one `write(2)` per batch; `call_soon_threadsafe` fallback when `add_reader` is missing (forced by `PROTOCORE_RT_WAKEUP=threadsafe` with the feature `rt-wakeup-fallback`); `weakref.finalize` marks a queue gone |
 | `rt/drive.rs` | `DriveShared` — the binding's `ports::DriveScope` (`emit` lockstep, `cancel`, `host()` = the drive itself, for the compat adapters to downcast); requests (`Event`, `Inline`, `Spawn`, `Done`); `inline`, `spawn_host` (both `HostCall`), `inline_blocking` (a sync port method, always run on the loop's thread in the consumer's task: a plain call when the consumer polls the turn, a request the worker waits for in `block_in_place` when a worker does); `TurnBody` (`history_len` decides who polls) and `launch` (under `TurnScope::run`, `catch_unwind`, the log scope) |
 | `rt/turn_task.rs` | `TurnTask`: the turn's future, polled by the consumer in its step (`poll_inline`) and by the runner on the runtime the rest of the time; one waker for both; `PROTOCORE_RT_INLINE_MAX_HISTORY` |
+| `rt/snapshot_py.rs` | `engine.snapshot()` as Python objects: each message's dump is made Python objects once and kept in a slot of the engine beside its message (`MessageViews`, by `Arc` identity, forgotten by `rearm`); a snapshot is a copy with every dict and list new, only strings and numbers shared, so nothing done to one snapshot shows in another or in what is kept |
 | `rt/profile.rs` | feature `rt-profile`: stopwatches on both sides of a drive, `protocore._rs.native._profile()` |
 | `rt/host_call.rs` | `HostCall<T>`: a `Future` + `exec::cancel::Interruptible` with output `Result<T, PortError>`; `interrupt` = `CancelledError` into the inline coroutine (on the future it waits on) or `task.cancel()` on a host task; watchdog |
 | `rt/turn_stream.rs`, `rt/turn_next.rs` | the consumer's side: `TurnStream.next()` / `.close()`, the trampoline step, `TurnNext` with `send`/`throw`/`close` |
@@ -258,7 +259,11 @@ the wait of a foreign verdict (`test_bridge_host_error.py`), the native
 monotonic clock on `time.monotonic()`'s base: the run start a turn stamps
 and a start the host stamped long ago against the deadline
 (`test_bridge_clock.py`; `SystemClock::monotonic` reads
-`clock_gettime(CLOCK_MONOTONIC)`, as CPython does).
+`clock_gettime(CLOCK_MONOTONIC)`, as CPython does), a snapshot as plain
+JSON equal to the one before, no dict or list shared between two snapshots,
+a wrecked snapshot not showing in the next, and the snapshot of a history
+that grew, was cut, rebuilt or changed in the middle
+(`test_bridge_snapshot.py`).
 
 ## Known differences
 
