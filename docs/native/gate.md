@@ -82,7 +82,7 @@ Do not pipe it into `tail`: read the exit status and the block. Steps (logs in
 | `clippy release` | `cargo clippy --workspace --all-targets`: the build the shipped wheel is, where `cfg(not(feature = ...))` code compiles | the same |
 | `cargo test` | `cargo test --workspace`; the area's own test targets (the `crates/*/tests/<x>.rs` and `<x>/main.rs` its fragment owns, golden tests included) are listed with passed/failed | a failure, or an own target that did not run |
 | `owners` | `check_owners.py --diff $UNIT_GATE_BASE --area <area>` (base `main`) | the branch changed a file of another area |
-| `upstream` | `run_upstream_tests.py --area <area> --reuse-reference`: the reference and the wheel on the files of `export/gate/subsets.d/<area>.toml`, the wheel's checks, the binding's tests (all of them); and the release wheel (below) | see below |
+| `upstream` | `run_upstream_tests.py --area <area>`: the reference and the wheel on the files of `export/gate/subsets.d/<area>.toml`, the wheel's checks, the binding's tests (all of them); and the release wheel (below) | see below |
 | `tree` | `git status` | anything uncommitted or untracked: the wheel answers for a commit |
 
 The suite and the binding's tests run on a wheel built with feature `gate`
@@ -143,9 +143,56 @@ every stand-in of that last name; a node that only moved the counter of
 stand-in uses is `(not named)`.
 
 The reference result is cached per set of files (`target/upstream-gate/
-reference-cache-<hash>.json`) and reused when the pin, the lock, the
-interpreter, the plugin and the files are the same. Each worktree has its own
-`target/`; `PROTOCORE_PINNED_DIR` is shared or not as `_upstream.py` says.
+reference-cache.json`, `reference-cache-<hash>.json` for an area) and reused,
+without a flag, when its key is the same: the pin, the lock, the interpreter,
+`export/gate/reference_env.toml`, the plugin, the node ceilings and the test
+paths. A result is kept only when it reproduces what the pin's suite gives.
+`--fresh-reference` or `GATE_FRESH=1` runs the reference again. Each worktree
+has its own `target/` (`PROTOCORE_GATE_CACHE` moves the cache's lock files and
+wheels elsewhere, so worktrees can share them); `PROTOCORE_PINNED_DIR` is
+shared or not as `_upstream.py` says.
+
+## How the gate keeps its time
+
+A whole gate used to take half an hour or more, most of it the same work done
+again. What it keeps and what it runs together, none of it changing a verdict:
+
+- **Kept by key.** The reference result (above); the golden checks of
+  `_gate_golden.py` (key: golden file, generator, every script of
+  `export/scripts/` and case of `export/gate/golden_cases/`, arguments, lock,
+  reference environment, pinned tree); both wheels (`_gate_build.py`).
+  `GATE_FRESH=1` asks for everything again.
+- **Wheels.** The gate's wheel (feature `gate`: the suite, the binding's tests
+  and the benchmark run on it) and the release wheel (no feature) are built
+  once per key and kept in `target/gate/cache/wheels/<kind>/<key>/` (the newest
+  two of each kind). The key is the git object ids of every top-level entry of
+  the tree except `docs`, `export`, `scripts`, `bench`, `.github`, the
+  Markdown of the front and `clippy.toml`, plus the profile: cargo features,
+  interpreter, `rustc -vV`, `maturin --version`, the compiler's environment. A
+  new top-level entry counts as an input until `NOT_INPUTS` says otherwise. A
+  tree with an uncommitted or untracked input has no key: its wheel is built,
+  used and not kept. Each build has a cargo target directory of its own
+  (`target/gate/cargo-gate`, `cargo-release`), so the two go together and
+  `cargo clippy` and `cargo test` do not wait for them.
+- **Beside the Rust steps.** `scripts/gate.sh` and `scripts/unit_gate.sh` start
+  `run_upstream_tests.py --prepare` after the stale-extension step: the
+  reference run and both wheels are made while fmt, clippy, the Rust tests and
+  the checks run (`$LOG_DIR/prepare.log`), and the upstream step waits for it
+  and finds them made. `GATE_NO_PREPARE=1` does without.
+- **Checks.** The checks of `gate.d/` (the generators' `--check`, the goldens,
+  the provider parity) run `GATE_CHECK_JOBS` at a time (default 4, 1 = one
+  after the other); their lines come out in the order of the fragments.
+- **Shards.** The wheel run, and each of the identity reruns, is cut across
+  `shards` pytest processes (`export/gate/shards.toml`, `GATE_SHARDS=1` for
+  one process), each in a venv of its own (`target/gate/venv-wheel-shard<k>`,
+  the child hook's pointer and reports belong to a venv). A test file is not
+  cut; files go longest first onto the lightest shard by the durations the
+  plugin recorded (`durations-wheel.json`, else the reference's). The files
+  that assert a wall-clock budget (`quiet`) run alone afterwards, in one
+  process, so this gate's own processes are not what loads the machine under
+  them. `_gate_shards.merge` joins the summaries; the verdict, the block and
+  `comparison.json` have the form a single process gives. The benchmark is not
+  sharded: it runs alone on the finished wheel, as before.
 
 ## A node that does not end: the per-node timeout
 
@@ -465,5 +512,6 @@ gate's lock (`export/scripts/_gate_golden.py`), and the file must come out byte
 for byte: `contracts_core`, `contracts_stores`, `budgets`, `runtime_constants`,
 `json_utils` (and its 3.13 / 3.14 cases on the matrix interpreters of
 `reference_env.toml`), `prompts` (recorded again from the pin's whole suite,
-about two minutes). With `GATE_REUSE_REFERENCE=1` a check whose golden file,
-generator, lock and pin are those of a check that passed is not run again.
+about two minutes). A check whose golden file, generator and the scripts it may import,
+arguments, lock, reference environment and pin are those of a check that passed
+is not run again (`GATE_FRESH=1` asks again).
