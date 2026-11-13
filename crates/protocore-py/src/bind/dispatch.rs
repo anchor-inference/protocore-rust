@@ -31,6 +31,12 @@ mod query_names;
 mod run_preconditions;
 mod widen;
 
+#[allow(
+    unused_imports,
+    reason = "installed by the engine area, which may land after this"
+)]
+pub(crate) use intent::install_record_hooks;
+
 pub(crate) fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
     widen::register(m)?;
     child::register(m)?;
