@@ -589,6 +589,11 @@ pub enum EvidenceRefusal {
     Turn(TurnError),
 }
 
+/// What a `next` of the `tool_execute` chain refuses on a turn the host's
+/// bridge drives.
+const HOST_AROUND_NEXT: &str =
+    "the next of a tool_execute around handler on a turn the host's bridge drives";
+
 /// What one invocation of a tool came to: its result or its error, or the
 /// time ran out.
 type InvokeAnswer = Timed<Result<crate::contracts::types::ToolResult, PortError>>;
@@ -1753,9 +1758,25 @@ impl ToolDispatcher {
 
         type Reply = oneshot::Sender<Result<Value, LifecycleFailure>>;
         let (requests, mut asked) = mpsc::unbounded::<Reply>();
+        // A turn the host's bridge drives runs a host handler as a call of
+        // the turn itself, and the bridge takes no other call of the turn
+        // until it returns: a `next` that waits for the turn to run the
+        // tool would never be answered. It refuses loudly instead, and the
+        // dispatch stops on the same refusal once the chain unwound.
+        let host_driven = cx.host().is_some();
+        let refused = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let refused_in_next = refused.clone();
         let next: AroundNext = Arc::new(move |_context: LifecycleContext| {
             let requests = requests.clone();
+            let refused = refused_in_next.clone();
             Box::pin(async move {
+                if host_driven {
+                    refused.store(true, std::sync::atomic::Ordering::SeqCst);
+                    return Err(raise_through_next(
+                        HookEvent::ToolExecute,
+                        crate::runtime::query_engine::unbuilt_port_error(AREA, HOST_AROUND_NEXT),
+                    ));
+                }
                 let gone = || LifecycleFailure {
                     owner: String::new(),
                     point: HookEvent::ToolExecute,
@@ -1821,6 +1842,9 @@ impl ToolDispatcher {
                 }
             }
         };
+        if refused.load(std::sync::atomic::Ordering::SeqCst) {
+            return Err(TurnError::unbuilt(AREA, HOST_AROUND_NEXT));
+        }
         if let Some(first) = raised {
             return Ok(first);
         }
