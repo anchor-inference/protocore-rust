@@ -98,9 +98,17 @@ how the wheel is used:
    returns a `Result`) waits for a contracts-core change.
 3. **Replacing a part the native turn calls directly is refused, not ignored.**
    A method replaced on the instance or the class of an engine's
-   `ContextManager`, a seam the turn does not read (`needs_compaction`,
-   `needs_emergency_compaction`), a latch a host assigns after the engine took
+   `ContextManager` other than its compaction (`force_compaction`,
+   `run_compaction`, `has_proactive_work` replaced, a tier of the manager's
+   module replaced, `correctness_bind.fire_lifecycle` or
+   `request_budget.estimate_request_prompt_tokens` replaced: the turn goes
+   through the host's object, settled once when the turn opens, and never
+   leaves the crate otherwise), a latch a host assigns after the engine took
    it: `UnbuiltError` at the assignment, or at the opening of the next turn.
+   The engine's `needs_compaction` / `needs_emergency_compaction` set on the
+   instance are called; `None` there is refused. A compaction pass through
+   the host's manager in a run with a request manifest sink is refused (the
+   summariser's requests would be the manager's to record).
    Tests that patch module functions the crate calls itself are *native
    exceptions* with a substitute test in the crate or the binding
    (`export/gate/native_exceptions.d/`, 30 nodes, ceiling 1 % of the suite);
@@ -136,6 +144,29 @@ how the wheel is used:
    that *raises* is carried in full, as the pin takes a tier's error; one that
    *returns* ends the pass with `UnbuiltError` naming the function
    ([`native/context-manager.md`](native/context-manager.md)).
+
+8. **The pin's inventory tests that read the engine's Python source.**
+   `test_snapshot_state_inventory.py` (four nodes) walks
+   `inspect.getsource(QueryEngine.snapshot)`, of `resume_from_snapshot` and of
+   `_restore_provider_chain_position`; `test_rearm_state_inventory.py`
+   (`test_every_constructor_attribute_is_classified`,
+   `test_every_attached_attribute_is_classified`) walks `__init__` and the
+   package. They check that every attribute a re-arm preserves is carried by
+   the snapshot and assigned back, or named process-local, and that every
+   constructor or attached attribute is classified for a re-arm. The native
+   methods are builtins with no Python source, so `inspect` raises
+   `TypeError`; a Python wrapper whose text lists attributes it does not read
+   would make the nodes pass without checking anything, so it is not
+   written. The same property is held natively against the pin's own lists,
+   recorded from the pinned checkout into
+   `export/gate/golden/engine_inventory.json`
+   (`golden_cases/engine_inventory.py --check` in the gate):
+   `crates/protocore/tests/resume_engine_inventory.rs` (the snapshot side,
+   both ways: a preserved attribute of the pin classified nowhere natively,
+   or a native classification or snapshot key the pin does not have, fails)
+   and `crates/protocore/tests/engine_surface_rearm_inventory.rs` (the
+   re-arm side, an exhaustive pattern over the engine's state). The six
+   nodes are native exceptions held to the `TypeError` they fail with.
 
 Not deviations but still open, so as not to be read as accepted: the owner's
 benchmark targets (turn <= 5 ms at any history length, a callback holds the
