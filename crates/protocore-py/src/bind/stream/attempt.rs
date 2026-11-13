@@ -403,6 +403,7 @@ fn bundle_context(engine: &QueryEngine, bundle: &Bound<'_, PyAny>) -> PyResult<R
         .try_iter()?
         .map(|s| s?.extract::<String>())
         .collect::<PyResult<Vec<_>>>()?;
+    let active_language: String = bundle.getattr("active_language")?.extract()?;
     let snapshot: HistorySnapshot = history.iter().cloned().collect();
     let estimate = engine.estimate_history(&snapshot);
     Ok(RoundContext {
@@ -410,6 +411,7 @@ fn bundle_context(engine: &QueryEngine, bundle: &Bound<'_, PyAny>) -> PyResult<R
         estimate,
         tools: Arc::from(tools),
         system_sections,
+        active_language,
         evicted: Vec::new(),
     })
 }
