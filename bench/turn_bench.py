@@ -35,8 +35,9 @@ Scenarios (the in-memory adapters of the pin; the provider takes no time):
    after 20 more turns, one run each (``engine.rearm()`` between them, as a
    host starts the next run of a conversation), in a fresh interpreter;
 7. ``held``: the text turn and the turn with a tool call on 3 000 and
-   10 000 messages whose host has read ``.metadata`` of every one of them,
-   and the longest time one callback held the loop meanwhile (``LoopHold``).
+   10 000 messages whose host has read ``.metadata`` of every one of them
+   and let it go, or keeps all of them, and the longest time one callback
+   held the loop meanwhile (``LoopHold``).
    A dict a message handed out can be changed in place, so the wheel looks
    at the messages that may have changed whenever code of the host ran
    before the turn reads on (``docs/native/engine-surface.md``, "A message
@@ -504,14 +505,14 @@ def scenario_memory(api: dict, repeat: int) -> list[Result]:
 def scenario_held(api: dict, repeat: int) -> list[Result]:
     out: list[Result] = []
 
-    def hold(engine) -> None:
-        for message in engine.history:
-            message.metadata  # noqa: B018 - the read hands the dict to Python
-
-    def turn(size: int, tool: bool, holds: list[float]) -> float:
+    def turn(size: int, tool: bool, keep: bool, holds: list[float]) -> float:
         tools = [_tool_class(api, 0.0)("Noop")] if tool else None
         engine, llm = _engine(api, size, tools)
-        hold(engine)
+        # Read every message's metadata, and either let it go (a renderer, a
+        # persister) or keep it (a host that holds an alias of each).
+        kept = [message.metadata for message in engine.history]
+        if not keep:
+            kept.clear()
         if tool:
             llm.queue_tool_call_response(tool_call_id="toolu_bench", tool_name="Noop", tool_input={})
         llm.queue_scripted_stream(_text_stream(api, TEXT_DELTAS))
@@ -522,23 +523,26 @@ def scenario_held(api: dict, repeat: int) -> list[Result]:
             holds.append(held.worst_ns / 1e6)
             return seconds * 1e3
 
-        return asyncio.run(main())
+        took = asyncio.run(main())
+        del kept
+        return took
 
     for size in HELD_SIZES:
-        for tool, kind in ((False, "text"), (True, "one tool call")):
-            holds: list[float] = []
-            timed = _measure(f"turn {kind} h={size}, every metadata held", "ms", repeat,
-                             lambda size=size, tool=tool, holds=holds: turn(size, tool, holds))
-            worst = Result(f"loop hold max {kind} h={size}, held", "ms",
-                           note="longest callback, run-queue wait left out")
-            worst.count_drives_of(timed)
-            if timed.unavailable:
-                worst.unavailable = timed.unavailable
-            elif not os.path.exists(LoopHold.PATH):
-                worst.unavailable = "no /proc/thread-self/schedstat"
-            else:
-                worst.samples = holds[1:] or holds  # the warm-up is the first
-            out += [timed, worst]
+        for keep, how in ((False, "every metadata read"), (True, "every metadata kept")):
+            for tool, kind in ((False, "text"), (True, "one tool call")):
+                holds: list[float] = []
+                timed = _measure(f"turn {kind} h={size}, {how}", "ms", repeat,
+                                 lambda size=size, tool=tool, keep=keep, holds=holds: turn(size, tool, keep, holds))
+                worst = Result(f"loop hold max {kind} h={size}, {how}", "ms",
+                               note="longest callback, run-queue wait left out")
+                worst.count_drives_of(timed)
+                if timed.unavailable:
+                    worst.unavailable = timed.unavailable
+                elif not os.path.exists(LoopHold.PATH):
+                    worst.unavailable = "no /proc/thread-self/schedstat"
+                else:
+                    worst.samples = holds[1:] or holds  # the warm-up is the first
+                out += [timed, worst]
     return out
 
 
