@@ -47,6 +47,7 @@ pub use fanout::{
     synthesize_delegation_error_result,
 };
 mod serial;
+pub mod soft_cap;
 
 pub use serial::{
     DispatchToolOptions, RoundSink, RoundState, dispatch_tool_preapproved, dispatch_tool_with,

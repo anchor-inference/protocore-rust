@@ -1378,19 +1378,13 @@ async fn dispatch_tool_in_step(
     }
 
     let byte_result_content = outcome.content.clone();
-    if engine.run_state().with(|d| {
-        crate::runtime::tool_dispatch::coerce_non_negative_int(
-            d.tool_call_soft_caps
-                .get(&tool_call.name)
-                .map(|v| Value::from(*v))
-                .as_ref(),
-        )
-        .is_some_and(|limit| limit > 0)
-    }) {
-        return Err(TurnError::unbuilt(
-            AREA,
-            "the per-tool soft cap warning of a subagent run",
-        ));
+    // Two advisory soft caps; the per-tool one of a subagent run is
+    // counted here and annotates the result the model reads.
+    let mut soft_cap_warnings: Vec<Map<String, Value>> = Vec::new();
+    if let Some(warning) =
+        super::soft_cap::record_tool_call_soft_cap_warning(&engine.run_state(), &tool_call.name)
+    {
+        soft_cap_warnings.push(warning);
     }
     engine.record_tool_call(&tool_call.name, !outcome.is_error);
     let surface_events = crate::runtime::tool_deferral::observe_dispatched_tool(
@@ -1400,6 +1394,29 @@ async fn dispatch_tool_in_step(
         &tool_call.id,
         &outcome,
     )?;
+    if let Some(primary) = soft_cap_warnings.last().cloned() {
+        let mut annotated_content = outcome.content.clone();
+        let mut annotated_metadata = outcome.metadata.clone().unwrap_or_default();
+        for warning in &soft_cap_warnings {
+            annotated_content =
+                super::soft_cap::append_soft_cap_warning_to_content(&annotated_content, warning);
+            annotated_metadata =
+                super::soft_cap::merge_soft_cap_warning_metadata(Some(&annotated_metadata), warning);
+        }
+        outcome.content = annotated_content.clone();
+        outcome.metadata = Some(annotated_metadata.clone());
+        buffered = buffered
+            .into_iter()
+            .map(|evt| {
+                super::soft_cap::annotate_tool_result_event(
+                    evt,
+                    &primary,
+                    &annotated_content,
+                    &annotated_metadata,
+                )
+            })
+            .collect();
+    }
     for evt in rewrite_tool_result_events(buffered, &outcome) {
         sink.emit(engine, cx, evt).await?;
     }
