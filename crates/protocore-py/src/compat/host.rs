@@ -37,12 +37,12 @@
 //! (`rt::host_error`).
 
 use std::sync::Arc;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 
 use protocore::exec::lock::{Level, LevelLock};
 use protocore::ports::drive::CallCx;
 use protocore::ports::{PortError, PortFuture, ready};
-use pyo3::exceptions::PyRuntimeError;
+use pyo3::exceptions::{PyAttributeError, PyRuntimeError};
 use pyo3::prelude::*;
 
 use super::convert::{Args, FromHost};
@@ -181,6 +181,45 @@ impl HostObj {
         Box::pin(drive.inline(
             Self::make(self.obj.clone(), shape, args),
             Self::convert::<T>,
+        ))
+    }
+
+    /// `method = getattr(obj, name, None)` and, when the object has one,
+    /// `await method(...)`, its value unread: `false` when it has none (the
+    /// attribute is missing, or holds `None`), read at the moment of the
+    /// call like every other lookup.
+    pub(crate) fn call_async_if_present(
+        &self,
+        cx: &CallCx,
+        shape: &'static Shape,
+        args: Args,
+    ) -> PortFuture<'static, bool> {
+        debug_assert!(matches!(shape.kind, Kind::Async | Kind::MaybeAsync));
+        let Some(drive) = drive_of(cx) else {
+            return ready(Err(no_drive(shape)));
+        };
+        ASYNC_CALLS.fetch_add(1, Ordering::Relaxed);
+        let obj = self.obj.clone();
+        let absent = Arc::new(AtomicBool::new(false));
+        let found_absent = absent.clone();
+        Box::pin(drive.inline(
+            move |py| {
+                let target = match obj.bind(py).getattr(shape.method) {
+                    Ok(target) if !target.is_none() => target,
+                    Ok(_) => {
+                        found_absent.store(true, Ordering::Release);
+                        return Ok(py.None());
+                    }
+                    Err(err) if err.is_instance_of::<PyAttributeError>(py) => {
+                        found_absent.store(true, Ordering::Release);
+                        return Ok(py.None());
+                    }
+                    Err(err) => return Err(err),
+                };
+                let (pos, kw) = args.build(py)?;
+                Ok(target.call(pos, kw.as_ref())?.unbind())
+            },
+            move |_py, _value| Ok(!absent.load(Ordering::Acquire)),
         ))
     }
 
