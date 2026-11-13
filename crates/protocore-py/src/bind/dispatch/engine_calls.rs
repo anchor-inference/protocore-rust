@@ -265,6 +265,7 @@ enum Job {
         dispatch_group: Option<String>,
     },
     Predicate,
+    Discard,
 }
 
 struct EngineAwait {
@@ -294,11 +295,11 @@ impl TurnBody for EngineAwait {
         let EngineAwait { engine, job } = *self;
         Box::pin(async move {
             use protocore::runtime::query::dispatch::{
-                drain_dispatch_tool_deferred, pre_tool_use_match_predicate,
-                record_batch_tool_intents,
+                discard_answered_tool_outcomes, drain_dispatch_tool_deferred,
+                pre_tool_use_match_predicate, record_batch_tool_intents,
             };
             let scope: Arc<dyn DriveScope> = drive.clone();
-            let cx = engine.call_cx(scope, drive.id());
+            let mut cx = engine.call_cx(scope, drive.id());
             // The run state is read from the host's object first and
             // written back after, as `_dispatch_tool` does.
             let state = engine.run_state();
@@ -329,6 +330,9 @@ impl TurnBody for EngineAwait {
                 Job::Predicate => pre_tool_use_match_predicate(&engine, &cx)
                     .await
                     .map(Answer::Predicate),
+                Job::Discard => discard_answered_tool_outcomes(&engine, &mut cx)
+                    .await
+                    .map(|()| Answer::Nothing),
             };
             state.push_to_host(&cx);
             match answer {
@@ -426,6 +430,17 @@ fn _pre_tool_use_match_predicate(py: Python<'_>, engine: &Bound<'_, PyAny>) -> P
     awaitable(py, native, Job::Predicate)
 }
 
+/// `_discard_answered_tool_outcomes(engine)` (`query.py:11433`): a
+/// coroutine that forgets the stored outcomes history now answers.
+#[pyfunction]
+fn _discard_answered_tool_outcomes(
+    py: Python<'_>,
+    engine: &Bound<'_, PyAny>,
+) -> PyResult<Py<PyAny>> {
+    let native = native_engine(engine)?;
+    awaitable(py, native, Job::Discard)
+}
+
 /// `resume_approved_tool(engine, tool_call)` (`query.py:12815`).
 #[pyfunction]
 fn resume_approved_tool(
@@ -496,6 +511,7 @@ pub(super) fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
         wrap_pyfunction!(_drain_dispatch_tool_deferred, &ns)?,
         wrap_pyfunction!(_synthesize_delegation_error_result, &ns)?,
         wrap_pyfunction!(_pre_tool_use_match_predicate, &ns)?,
+        wrap_pyfunction!(_discard_answered_tool_outcomes, &ns)?,
         wrap_pyfunction!(resume_approved_tool, &ns)?,
         wrap_pyfunction!(resume_interrupts, &ns)?,
     ] {
