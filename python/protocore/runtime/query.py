@@ -340,7 +340,7 @@ _logger = _Unbuilt("protocore.runtime.query._logger")
 _enter_soft_stop = _Unbuilt("protocore.runtime.query._enter_soft_stop")
 _soft_stop_turn_budget = _Unbuilt("protocore.runtime.query._soft_stop_turn_budget")
 _append_thinking_continue_prompt = _Unbuilt("protocore.runtime.query._append_thinking_continue_prompt")
-_step_reasoning_after_cut = _Unbuilt("protocore.runtime.query._step_reasoning_after_cut")
+from protocore._rs.runtime.query import _step_reasoning_after_cut as _step_reasoning_after_cut
 _restore_reasoning_after_cut = _Unbuilt("protocore.runtime.query._restore_reasoning_after_cut")
 _append_reasoning_cut_nudge = _Unbuilt("protocore.runtime.query._append_reasoning_cut_nudge")
 _policy_reasoning_cut_event = _Unbuilt("protocore.runtime.query._policy_reasoning_cut_event")

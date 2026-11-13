@@ -122,6 +122,19 @@ fn run_has_final_answer(engine: &Bound<'_, PyAny>) -> PyResult<bool> {
         .has_final_answer())
 }
 
+/// `_step_reasoning_after_cut(engine, round_)`: the next bounded control
+/// change after a reasoning-only cut, `None` when no step is left.
+#[pyfunction]
+fn _step_reasoning_after_cut(engine: &Bound<'_, PyAny>, round_: i64) -> PyResult<Option<String>> {
+    let core = engine.cast::<QueryEngineCore>().map_err(|_| {
+        PyTypeError::new_err("_step_reasoning_after_cut expects the native QueryEngine")
+    })?;
+    let native = core.get().engine("_step_reasoning_after_cut")?;
+    Ok(protocore::runtime::query::recovery::step_reasoning(
+        native, round_,
+    ))
+}
+
 /// `_transient_retry_backoff_seconds(rc, attempt, exc)`.
 #[pyfunction]
 fn _transient_retry_backoff_seconds(
@@ -140,5 +153,6 @@ pub(super) fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
     ns.add_function(wrap_pyfunction!(build_llm_request, &ns)?)?;
     ns.add_function(wrap_pyfunction!(run_has_final_answer, &ns)?)?;
     ns.add_function(wrap_pyfunction!(_transient_retry_backoff_seconds, &ns)?)?;
+    ns.add_function(wrap_pyfunction!(_step_reasoning_after_cut, &ns)?)?;
     Ok(())
 }
