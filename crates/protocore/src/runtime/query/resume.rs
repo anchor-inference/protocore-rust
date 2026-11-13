@@ -129,7 +129,7 @@ fn insert_tool_result_after_use(
 /// operator_reply)` (`query.py:11104`): the result written where the
 /// tool's would have gone, the durable record settled and dropped, the
 /// call's name forgotten.
-fn settle_parked_call(
+pub fn settle_parked_call(
     engine: &QueryEngine,
     tool_call_id: &str,
     content: &str,
@@ -149,6 +149,31 @@ fn settle_parked_call(
         }
     });
     super::stream::forget_tool_name(engine, tool_call_id);
+}
+
+/// `_abandon_pending_approval(engine, tool_call_id)` (`query.py:2226`): the
+/// parked call closed with the result that says it was never approved and
+/// never ran, and its durable record settled.
+pub fn abandon_pending_approval(engine: &QueryEngine, tool_call_id: &str) {
+    let text = engine
+        .rc()
+        .tool_result_approval_abandoned_placeholder
+        .clone();
+    settle_parked_call(engine, tool_call_id, &text, false, false);
+}
+
+/// `_message_text(message)` (`query.py:10987`): the text blocks of a
+/// message joined by newlines.
+pub fn message_text(message: &Message) -> String {
+    message
+        .content_blocks
+        .iter()
+        .filter_map(|block| match block {
+            ContentBlock::Text(text) => Some(text.text.as_str()),
+            _ => None,
+        })
+        .collect::<Vec<_>>()
+        .join("\n")
 }
 
 /// `answer_pending(engine, tool_call_id, content, *, is_error,
@@ -242,31 +267,29 @@ pub fn restore_queued_items(engine: &QueryEngine) -> Result<RestoredQueue, TurnE
 
 /// `_reload_live_control(engine)` (`query.py:1585`): the host's
 /// `reload_live_control`, when it has one.
-pub async fn reload_live_control(engine: &QueryEngine, _cx: &mut CallCx) -> Result<(), TurnError> {
-    if engine
+pub async fn reload_live_control(engine: &QueryEngine, cx: &mut CallCx) -> Result<(), TurnError> {
+    let Some(host) = engine
         .host()
-        .is_some_and(|host| host.has_attr("reload_live_control"))
-    {
-        return Err(TurnError::unbuilt(
-            AREA,
-            "reload_live_control before an assistant message",
-        ));
-    }
+        .filter(|host| host.has_attr("reload_live_control"))
+    else {
+        return Ok(());
+    };
+    host.call_attr_with_engine(cx, "reload_live_control")
+        .await?;
     Ok(())
 }
 
 /// `_persist_live_control(engine)` (`query.py:1593`): the host's
 /// `persist_live_control`, when it has one.
-pub async fn persist_live_control(engine: &QueryEngine, _cx: &mut CallCx) -> Result<(), TurnError> {
-    if engine
+pub async fn persist_live_control(engine: &QueryEngine, cx: &mut CallCx) -> Result<(), TurnError> {
+    let Some(host) = engine
         .host()
-        .is_some_and(|host| host.has_attr("persist_live_control"))
-    {
-        return Err(TurnError::unbuilt(
-            AREA,
-            "persist_live_control after the queues changed",
-        ));
-    }
+        .filter(|host| host.has_attr("persist_live_control"))
+    else {
+        return Ok(());
+    };
+    host.call_attr_with_engine(cx, "persist_live_control")
+        .await?;
     Ok(())
 }
 
