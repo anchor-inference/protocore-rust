@@ -207,6 +207,39 @@ impl HostObj {
         ))
     }
 
+    /// [`call_async_then`](Self::call_async_then) under
+    /// `asyncio.wait_for(..., timeout_seconds)`: the host's loop times the
+    /// call.
+    pub(crate) fn call_async_within_then<T: FromHost>(
+        &self,
+        cx: &CallCx,
+        shape: &'static Shape,
+        args: Args,
+        timeout_seconds: f64,
+        after: impl FnOnce(Python<'_>) -> PyResult<()> + Send + 'static,
+    ) -> PortFuture<'static, T> {
+        debug_assert!(matches!(shape.kind, Kind::Async | Kind::MaybeAsync));
+        let Some(drive) = drive_of(cx) else {
+            return ready(Err(no_drive(shape)));
+        };
+        ASYNC_CALLS.fetch_add(1, Ordering::Relaxed);
+        let make = Self::make(self.obj.clone(), shape, args);
+        Box::pin(drive.inline(
+            move |py| {
+                let call = make(py)?;
+                Ok(py
+                    .import("asyncio")?
+                    .getattr("wait_for")?
+                    .call1((call, timeout_seconds))?
+                    .unbind())
+            },
+            move |py, value| {
+                after(py).map_err(|err| port_error_from_py(py, err))?;
+                Self::convert::<T>(py, value)
+            },
+        ))
+    }
+
     /// An `async def` of the host run as a separate host task, made in the
     /// consumer's context, where the reference makes one
     /// (`ensure_future(...)`); interrupting it is `task.cancel()`.

@@ -42,6 +42,21 @@ pub trait Tool: Send + Sync {
         context: ToolContext,
         arguments: Map<String, Value>,
     ) -> PortFuture<'a, ToolResult>;
+    /// `await asyncio.wait_for(tool.invoke(context, arguments), timeout)`
+    /// timed by the host's own loop, for a tool of the host: the loop's
+    /// timer cancels the call in the same step it fires, as the reference's
+    /// does, and the call raises `TimeoutError`. `None` (the default): the
+    /// caller times [`invoke`](Self::invoke) itself.
+    fn invoke_within<'a>(
+        &'a self,
+        cx: &CallCx,
+        context: ToolContext,
+        arguments: Map<String, Value>,
+        timeout_seconds: f64,
+    ) -> Option<PortFuture<'a, ToolResult>> {
+        let _ = (cx, context, arguments, timeout_seconds);
+        None
+    }
     /// The host object behind the tool, when there is one (identity across
     /// the boundary: `registry.get(n) is tool`).
     fn host_object(&self) -> Option<HostValue> {

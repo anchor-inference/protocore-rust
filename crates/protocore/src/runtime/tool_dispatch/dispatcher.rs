@@ -1384,6 +1384,12 @@ impl ToolDispatcher {
                 .await;
         };
 
+        if tool_result.evidence_given > 0 {
+            return Err(TurnError::unbuilt(
+                AREA,
+                "typed evidence records a tool returned in its ToolResult",
+            ));
+        }
         let mut success = !tool_result.is_error;
         let mut canonical_content = tool_result.content.clone();
         let mut content = tool_result.model_content().to_owned();
@@ -1576,7 +1582,9 @@ impl ToolDispatcher {
         if effective_timeout <= 0.0 {
             return Timed::Elapsed;
         }
-        let invoke = tool.invoke(cx, ctx.clone(), final_args.clone());
+        let invoke = tool
+            .invoke_within(cx, ctx.clone(), final_args.clone(), effective_timeout)
+            .unwrap_or_else(|| tool.invoke(cx, ctx.clone(), final_args.clone()));
         timeout_task(
             self.timer.as_ref().as_ref(),
             Duration::from_secs_f64(effective_timeout),
@@ -1621,8 +1629,10 @@ impl ToolDispatcher {
         }
         // `tool_task = asyncio.ensure_future(...)`: the tool runs as a task
         // of its own, so the race below sees the cancel event while it runs.
-        let invoke =
-            crate::exec::join::Branch::task(tool.invoke(cx, ctx.clone(), final_args.clone()));
+        let invoke = crate::exec::join::Branch::task(
+            tool.invoke_within(cx, ctx.clone(), final_args.clone(), effective_timeout)
+                .unwrap_or_else(|| tool.invoke(cx, ctx.clone(), final_args.clone())),
+        );
         let mut timed = std::pin::pin!(timeout_task(
             self.timer.as_ref().as_ref(),
             Duration::from_secs_f64(effective_timeout),
