@@ -509,7 +509,7 @@ _tool_name_for_call_id = _Unbuilt("protocore.runtime.query._tool_name_for_call_i
 from protocore._rs.runtime.query import _history_has_terminal_tool_result as _history_has_terminal_tool_result
 from protocore._rs.runtime.query import _terminal_tool_nudge_required as _terminal_tool_nudge_required
 from protocore._rs.runtime.query import _suppress_terminal_only_meta_text as _suppress_terminal_only_meta_text
-_apply_terminal_synthesis_output_reserve = _Unbuilt("protocore.runtime.query._apply_terminal_synthesis_output_reserve")
+from protocore._rs.runtime.query import _apply_terminal_synthesis_output_reserve as _apply_terminal_synthesis_output_reserve
 _apply_context_overflow_retry_output_cap = _Unbuilt("protocore.runtime.query._apply_context_overflow_retry_output_cap")
 from protocore._rs.runtime.query import _history_has_file_write_result as _history_has_file_write_result
 from protocore._rs.runtime.query import _resolved_terminal_tool_nudge_text as _resolved_terminal_tool_nudge_text
