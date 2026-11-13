@@ -398,6 +398,33 @@ pub(crate) fn refuse_unread_class_seams(cls: &Bound<'_, pyo3::types::PyType>) ->
     }
 }
 
+/// Whether `engine.<name> = value` is a value the pin's turn does not read
+/// either, so keeping it where the host put it is what the pin does:
+///
+/// * `_tool_dispatcher`: `_ensure_tool_dispatcher` (`query.py:13582-13583`)
+///   uses the cached object only when it is a `ToolDispatcher`; anything
+///   else is passed over. A `ToolDispatcher` would be the one the pin's turn
+///   dispatches through, and stays refused;
+/// * `_outbound_system_normalized_warned`: the one reader is the
+///   non-leading-system normalisation (`query.py:5028-5040`), which the
+///   native turn refuses loudly whatever the latch says
+///   (`_normalize_outbound_system_messages` in `query/stream.rs`), so the
+///   latch changes nothing the native turn does.
+fn unread_like_the_pin(name: &Bound<'_, PyString>, value: &Bound<'_, PyAny>) -> PyResult<bool> {
+    match name.to_str()? {
+        "_outbound_system_normalized_warned" => Ok(true),
+        "_tool_dispatcher" => {
+            let dispatcher = crate::bind::leaves::facade_attr(
+                value.py(),
+                "protocore.runtime.tool_dispatch",
+                "ToolDispatcher",
+            )?;
+            Ok(!value.is_instance(&dispatcher)?)
+        }
+        _ => Ok(false),
+    }
+}
+
 fn mask_bit(name: &str) -> Option<u32> {
     MASKED.iter().find(|(n, _)| *n == name).map(|(_, bit)| *bit)
 }
@@ -1403,6 +1430,7 @@ impl QueryEngineCore {
         if slf.get().built.get().is_some()
             && NATIVE_UNREAD.contains(&name.to_str()?)
             && (!value.is_none() || CALLED_UNREAD.contains(&name.to_str()?))
+            && !unread_like_the_pin(&name, &value)?
         {
             return Err(UnbuiltError::new_err(format!(
                 "{}.QueryEngine.{} = {} is not built yet: the native turn does not read this \

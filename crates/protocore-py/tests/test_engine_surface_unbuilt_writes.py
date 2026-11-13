@@ -125,8 +125,6 @@ async def test_the_truncated_recovery_counter_is_the_turns_and_run_resets_it() -
 _UNREAD_SEAMS = (
     "needs_compaction",
     "needs_emergency_compaction",
-    "_tool_dispatcher",
-    "_outbound_system_normalized_warned",
     "rule_files",
     "list_rule_files",
     "rule_project_roots",
@@ -149,6 +147,36 @@ def test_a_seam_the_native_turn_does_not_read_is_refused(name: str) -> None:
         return
     # `None` is what the pin reads as absent: nothing to ignore.
     setattr(engine, name, None)
+
+
+def test_a_cache_the_pins_turn_passes_over_is_kept_until_a_rearm() -> None:
+    # `_ensure_tool_dispatcher` (`query.py:13582`) uses only a ToolDispatcher
+    # it finds; the warning latch is read only where the native turn refuses
+    # loudly. Both are where the host put them, as on the pin, and a re-arm
+    # drops both (`_REARM_ATTACHED_DROPPED`).
+    from protocore.runtime.loop_state import LoopState
+    from protocore.runtime.tool_dispatch import ToolDispatcher
+
+    engine = _engine()
+    poison = object()
+    engine._tool_dispatcher = poison
+    engine._outbound_system_normalized_warned = True
+    assert engine._tool_dispatcher is poison
+    assert engine._outbound_system_normalized_warned is True
+
+    class _Dispatcher(ToolDispatcher):
+        def __init__(self) -> None:
+            pass
+
+    with pytest.raises(UnbuiltError, match=r"QueryEngine\._tool_dispatcher = "):
+        engine._tool_dispatcher = _Dispatcher()
+    assert engine._tool_dispatcher is poison
+
+    engine.transition_to(LoopState.RUNNING)
+    engine.transition_to(LoopState.COMPLETED)
+    engine.rearm()
+    assert not hasattr(engine, "_tool_dispatcher")
+    assert not getattr(engine, "_outbound_system_normalized_warned", False)
 
 
 async def test_a_subclass_defining_an_unread_seam_is_refused_when_the_turn_opens() -> None:
