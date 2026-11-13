@@ -622,6 +622,12 @@ impl QueryEngine {
         self.0.cell.history()
     }
 
+    /// How many messages the history holds: a look changes none of that,
+    /// so none is made.
+    pub fn history_len(&self) -> usize {
+        self.with_state_host(|s| s.history.len())
+    }
+
     /// The history as [`Self::history`] reads it, and how many times it
     /// was replaced by anything but a look ([`state::LiveHistory::replaced`]):
     /// what a reader that keeps the list across code of the host compares

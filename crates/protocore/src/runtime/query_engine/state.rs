@@ -46,7 +46,12 @@ use super::rearm::PerTurnState;
 /// the crate's messages) brings them up to date in that look. A read of
 /// the history takes this proof, so no read can be written that skips the
 /// look.
-pub struct HistoryFresh(());
+///
+/// The proof is good for the stretch of native code it was made in: it is
+/// not `Send`, so a turn, whose future is `Send`, cannot hold one across an
+/// await (code of the host may run there). Taken right before the read, as
+/// every reader does.
+pub struct HistoryFresh(std::marker::PhantomData<*const ()>);
 
 /// The engine's history as the state holds it: appended to and replaced
 /// freely, read only with a [`HistoryFresh`].
@@ -103,6 +108,15 @@ impl LiveHistory {
     /// puts the messages the host changed in their places, and for nothing
     /// that reads a message.
     pub fn as_held(&self) -> &HistorySnapshot {
+        &self.list
+    }
+
+    /// The list as it is held, without a look: for the look itself, which
+    /// puts the messages the host changed in their places (the binding's
+    /// `engine/history.rs`), and for nothing that reads a message. Not
+    /// part of the engine's surface.
+    #[doc(hidden)]
+    pub fn held_for_look(&self) -> &HistorySnapshot {
         &self.list
     }
 }
@@ -576,7 +590,7 @@ impl StateCell {
             );
             look();
         }
-        HistoryFresh(())
+        HistoryFresh(std::marker::PhantomData)
     }
 
     /// The history as it is now: three reference counts.
