@@ -82,6 +82,7 @@ enum SetField {
     Abandoned,
     MidChunked,
     CircuitBroken,
+    BreakerNotified,
 }
 
 impl SetField {
@@ -92,6 +93,9 @@ impl SetField {
             SetField::Abandoned => pending(engine, |s| s.abandoned.clone()),
             SetField::MidChunked => round(engine, |s| s.mid_chunked_write_paths.clone()),
             SetField::CircuitBroken => engine.with_state_host(|s| s.circuit_broken_tools.clone()),
+            SetField::BreakerNotified => {
+                round(engine, |s| s.circuit_breaker_notified_tools.clone())
+            }
         }
     }
 
@@ -102,6 +106,9 @@ impl SetField {
             SetField::Abandoned => pending(engine, |s| f(&mut s.abandoned)),
             SetField::MidChunked => round(engine, |s| f(&mut s.mid_chunked_write_paths)),
             SetField::CircuitBroken => engine.with_state_host(|s| f(&mut s.circuit_broken_tools)),
+            SetField::BreakerNotified => {
+                round(engine, |s| f(&mut s.circuit_breaker_notified_tools))
+            }
         }
     }
 }
@@ -662,9 +669,50 @@ fn circuit_broken(py: Python<'_>) -> PyResult<()> {
     Ok(())
 }
 
+/// The repeated-error breaker's per-run state (`query_engine.py:1652-1653`),
+/// the round slot's fields: `_circuit_breaker_notified_tools`, the
+/// at-most-once latch, a live set; `_circuit_breaker_streak`, the in-flight
+/// streak, `None` or a new `dict` of the state (a write is an assignment).
+fn circuit_breaker(py: Python<'_>) -> PyResult<()> {
+    slot!(
+        py,
+        "_circuit_breaker_notified_tools",
+        |e: &QueryEngine, py| live_set(e, py, SetField::BreakerNotified),
+        |e: &QueryEngine, v: &Bound<'_, PyAny>| {
+            let v = strings(v)?.into_iter().collect();
+            round(e, |s| s.circuit_breaker_notified_tools = v);
+            Ok(())
+        }
+    );
+    slot!(
+        py,
+        "_circuit_breaker_streak",
+        |e: &QueryEngine, py: Python<'_>| -> PyResult<Py<PyAny>> {
+            match round(e, |s| s.circuit_breaker_streak.clone()) {
+                None => Ok(py.None()),
+                Some(streak) => Ok(pythonize::pythonize(py, &streak)?.unbind()),
+            }
+        },
+        |e: &QueryEngine, v: &Bound<'_, PyAny>| {
+            let v = if v.is_none() {
+                None
+            } else {
+                v.cast::<PyDict>()?;
+                Some(pythonize::depythonize::<
+                    serde_json::Map<String, serde_json::Value>,
+                >(v)?)
+            };
+            round(e, |s| s.circuit_breaker_streak = v);
+            Ok(())
+        }
+    );
+    Ok(())
+}
+
 pub(super) fn register_all(py: Python<'_>) -> PyResult<()> {
     chunked_writes(py)?;
     circuit_broken(py)?;
+    circuit_breaker(py)?;
     live_thinking(py)?;
     self_verify_slots(py)?;
     forced_terminal(py)?;
