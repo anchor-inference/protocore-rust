@@ -14,10 +14,11 @@ use protocore::ports::drive::CallCx;
 use protocore::ports::hooks::{
     AroundNext, Disposer, Handler, HookManager, LifecycleRegistry, RegisterArgs,
 };
-use protocore::ports::{PortError, PortFuture, ready};
+use protocore::ports::{PortError, PortFuture};
+use pyo3::prelude::*;
 use serde_json::{Map, Value};
 
-use crate::compat::convert::{Args, waits_for_types};
+use crate::compat::convert::{Args, ToHost, waits_for_types};
 use crate::compat::host::{HostObj, Shape, shape};
 use crate::rt::host_error::port_error_from_py;
 
@@ -63,6 +64,24 @@ const LR_DISPATCH: Shape = shape!(
     ["context"],
     []
 );
+
+const LR_AROUND: Shape = shape!(
+    "protocore.contracts.middleware.ILifecycleRegistry",
+    "around",
+    Async,
+    ["context", "next_"],
+    []
+);
+
+/// The `next_` the host's `around` is handed: the rest of the chain as a
+/// callable returning a native coroutine.
+struct NextCallable(AroundNext);
+
+impl ToHost for NextCallable {
+    fn to_host(self, py: Python<'_>) -> PyResult<Py<PyAny>> {
+        crate::bind::hooks::around_next_to_host(py, self.0)
+    }
+}
 
 /// `IHookManager` of the host.
 pub(crate) struct PyHookManager(pub(crate) HostObj);
@@ -157,13 +176,15 @@ impl LifecycleRegistry for PyLifecycleRegistry {
     }
     fn around<'a>(
         &'a self,
-        _cx: &CallCx,
-        _context: LifecycleContext,
-        _next: AroundNext,
+        cx: &CallCx,
+        context: LifecycleContext,
+        next: AroundNext,
     ) -> PortFuture<'a, LifecycleOutcome> {
-        ready(waits(
-            "protocore.contracts.middleware.AroundNext (a native continuation as a Python callable)",
-        ))
+        self.0.call_async(
+            cx,
+            &LR_AROUND,
+            Args::new().pos(context).pos(NextCallable(next)),
+        )
     }
 }
 
@@ -174,4 +195,5 @@ pub(crate) const SHAPES: &[Shape] = &[
     HM_LIST,
     LR_REGISTRATIONS,
     LR_DISPATCH,
+    LR_AROUND,
 ];

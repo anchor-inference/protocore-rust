@@ -1171,16 +1171,6 @@ impl QueryEngineCore {
         Ok(self.engine("stop_requested")?.stop_requested())
     }
 
-    /// `proactive_compaction_suspended` (`query_engine.py:2810`): the
-    /// summariser tiers of proactive compaction stand down while gate
-    /// visits of the suspension are left.
-    #[getter]
-    fn proactive_compaction_suspended(&self) -> PyResult<bool> {
-        Ok(self
-            .engine("proactive_compaction_suspended")?
-            .with_state_host(|s| s.proactive_suspension_gates_left > 0))
-    }
-
     /// `engine.history`: a live sequence over the crate's history (one
     /// object per engine).
     #[getter]

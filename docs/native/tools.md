@@ -72,7 +72,9 @@ the pin's. `crates/protocore/tests/tools_golden_retrieval.rs` replays
 `export/gate/golden_cases/tool_retrieval.py`: ~10k stems, ~1.5k texts, tool lines,
 the lexicon and 4k expansions, 4k rank cases over six catalogues and three settings,
 30 surfaces, 600 registry search/clip cases); `tools_caches.rs` holds the native
-substitutes of the five monkeypatch nodes (`native_exceptions.d/tools.toml`);
+substitute of the surface's costing property and
+the registry's cache properties on the crate's counters and builders;
+`test_tools_registry_builders.py` holds the same through the module's names;
 `crates/protocore-py/tests/test_tools_retrieval.py` asks the golden questions
 through `import protocore`.
 
@@ -117,9 +119,28 @@ build 6–16×, a query 1.2–5×.
   passes with the other 14.
 - A tool is filed and sorted under the name it had when registered; the reference
   reads `tool.name` again on every sort.
-- The native classes cannot be patched through the module (the five native
-  exceptions); a Python subclass of `AnalyzedCatalogue` / `ToolIndex` that does its
-  work in `__init__` is not supported.
+- The registry builds its catalogue and its indexes through the names
+  `AnalyzedCatalogue` and `ToolIndex` of `protocore.runtime.tool_registry`, as the
+  reference does: when the cache misses it reads both off the module and, if one is
+  no longer the native class (a counting subclass a test or a host put there), builds
+  through that class and keeps what it returns. The crate's `Builders` is the seam
+  (`index_for_with`, `rank_with`, `search_with`, `compute_effective_surface_with`);
+  without one the build is the crate's own. The documents are handed over in name
+  order (the registry does not keep registration order), and a subclass counts or
+  wraps a construction: its `__init__` runs after the native `__new__` made the state,
+  so arguments it changes before `super().__init__(...)` are not what is built.
+- `tool_surface_tokens` reads `estimate_tokens` off `protocore.runtime.tool_surface` when
+  a digest has to be costed (the cache missed) and, if the name is no longer the native
+  `token_counting.estimate_tokens`, calls what it finds with `(text, constants)` for
+  every definition, as the reference's module does; a cached digest reads nothing.
+  The crate's `tool_surface_tokens_with` is the seam.
+- `Lexicon.from_translations` is a real `classmethod` on the native class (it has a
+  `__func__`, and a host can wrap it). The shared bundled lexicon (`Lexicon.bundled()`,
+  `_bundled_lexicon()`, and what every registry takes) is built when missing: by the
+  crate while `from_translations` is the one installed at import, otherwise as the
+  reference does, `Lexicon.from_translations(<the bundled translations>)` through
+  the attribute the class holds, once until `_bundled_lexicon.cache_clear()`.
+  The crate's registry core asks the `Builders` hook for it once per registry.
 
 ## Files
 

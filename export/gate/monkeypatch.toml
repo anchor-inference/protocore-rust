@@ -9,11 +9,11 @@
 # other (c) - nothing of the turn.
 
 total_nodes = 4915
-native_nodes = 23
+native_nodes = 18
 host_nodes = 7
 refused_nodes = 6
 exception_ceiling = 49
-sites = { port = 9, host = 12, refused = 9, native = 22, other = 4 }
+sites = { port = 13, host = 12, refused = 9, native = 18, other = 4 }
 
 [[site]]
 class = "native"
@@ -213,54 +213,6 @@ why = "a function of protocore.runtime.result_eviction (native, area context) th
 scope = "test:test_eviction_walks_the_transcript_for_names_once_per_pass"
 nodes = [
     "tests/unit/runtime/test_tool_name_lookup_cost.py::test_eviction_walks_the_transcript_for_names_once_per_pass",
-]
-
-[[site]]
-class = "native"
-at = "tests/unit/runtime/test_tool_retrieval.py:362"
-how = "monkeypatch.setattr"
-target = "protocore.runtime.tool_registry.AnalyzedCatalogue"
-why = "protocore.runtime.tool_registry (native, area tools) calls protocore.runtime.tool_retrieval.AnalyzedCatalogue directly; native code does not look AnalyzedCatalogue up in the module"
-scope = "fixture:counting"
-nodes = [
-    "tests/unit/runtime/test_tool_retrieval.py::test_index_is_rebuilt_only_when_the_catalogue_changes",
-    "tests/unit/runtime/test_tool_retrieval.py::test_other_settings_reuse_the_analysis",
-    "tests/unit/runtime/test_tool_retrieval.py::test_the_index_cache_is_bounded",
-]
-
-[[site]]
-class = "native"
-at = "tests/unit/runtime/test_tool_retrieval.py:363"
-how = "monkeypatch.setattr"
-target = "protocore.runtime.tool_registry.ToolIndex"
-why = "protocore.runtime.tool_registry (native, area tools) calls protocore.runtime.tool_retrieval.ToolIndex directly; native code does not look ToolIndex up in the module"
-scope = "fixture:counting"
-nodes = [
-    "tests/unit/runtime/test_tool_retrieval.py::test_index_is_rebuilt_only_when_the_catalogue_changes",
-    "tests/unit/runtime/test_tool_retrieval.py::test_other_settings_reuse_the_analysis",
-    "tests/unit/runtime/test_tool_retrieval.py::test_the_index_cache_is_bounded",
-]
-
-[[site]]
-class = "native"
-at = "tests/unit/runtime/test_tool_retrieval_caching.py:42"
-how = "monkeypatch.setattr"
-target = "protocore.runtime.tool_retrieval.Lexicon.from_translations"
-why = "a method of protocore.runtime.tool_retrieval.Lexicon (native, area tools): the native class does not dispatch through the Python attribute"
-scope = "test:test_the_bundled_lexicon_is_built_once_for_every_registry"
-nodes = [
-    "tests/unit/runtime/test_tool_retrieval_caching.py::test_the_bundled_lexicon_is_built_once_for_every_registry",
-]
-
-[[site]]
-class = "native"
-at = "tests/unit/runtime/test_tool_surface.py:101"
-how = "monkeypatch.setattr"
-target = "protocore.runtime.tool_surface.estimate_tokens"
-why = "protocore.runtime.tool_surface (native, area tools) calls protocore.runtime.token_counting.estimate_tokens directly; native code does not look estimate_tokens up in the module"
-scope = "test:test_the_definitions_are_costed_once_per_digest"
-nodes = [
-    "tests/unit/runtime/test_tool_surface.py::test_the_definitions_are_costed_once_per_digest",
 ]
 
 [[site]]
@@ -601,6 +553,54 @@ nodes = [
     "tests/unit/runtime/test_terminal_finalize.py::test_deadline_reached_within_slack",
     "tests/unit/runtime/test_terminal_finalize.py::test_deadline_slack_ge_budget_finalises_promptly",
     "tests/unit/runtime/test_terminal_finalize.py::test_output_reserve_fires_on_deadline_backstop_turn",
+]
+
+[[site]]
+class = "port"
+at = "tests/unit/runtime/test_tool_retrieval.py:362"
+how = "monkeypatch.setattr"
+target = "protocore.runtime.tool_registry.AnalyzedCatalogue"
+why = "protocore.runtime.tool_registry (native, area tools): the registry reads the name off the module when its cache misses and builds through the class it finds"
+scope = "fixture:counting"
+nodes = [
+    "tests/unit/runtime/test_tool_retrieval.py::test_index_is_rebuilt_only_when_the_catalogue_changes",
+    "tests/unit/runtime/test_tool_retrieval.py::test_other_settings_reuse_the_analysis",
+    "tests/unit/runtime/test_tool_retrieval.py::test_the_index_cache_is_bounded",
+]
+
+[[site]]
+class = "port"
+at = "tests/unit/runtime/test_tool_retrieval.py:363"
+how = "monkeypatch.setattr"
+target = "protocore.runtime.tool_registry.ToolIndex"
+why = "protocore.runtime.tool_registry (native, area tools): the registry reads the name off the module when its cache misses and builds through the class it finds"
+scope = "fixture:counting"
+nodes = [
+    "tests/unit/runtime/test_tool_retrieval.py::test_index_is_rebuilt_only_when_the_catalogue_changes",
+    "tests/unit/runtime/test_tool_retrieval.py::test_other_settings_reuse_the_analysis",
+    "tests/unit/runtime/test_tool_retrieval.py::test_the_index_cache_is_bounded",
+]
+
+[[site]]
+class = "port"
+at = "tests/unit/runtime/test_tool_retrieval_caching.py:42"
+how = "monkeypatch.setattr"
+target = "protocore.runtime.tool_retrieval.Lexicon.from_translations"
+why = "protocore.runtime.tool_retrieval (native, area tools): the bundled lexicon is built as Lexicon.from_translations(<the bundled translations>) through the attribute the class holds when it is missing, once for every registry"
+scope = "test:test_the_bundled_lexicon_is_built_once_for_every_registry"
+nodes = [
+    "tests/unit/runtime/test_tool_retrieval_caching.py::test_the_bundled_lexicon_is_built_once_for_every_registry",
+]
+
+[[site]]
+class = "port"
+at = "tests/unit/runtime/test_tool_surface.py:101"
+how = "monkeypatch.setattr"
+target = "protocore.runtime.tool_surface.estimate_tokens"
+why = "protocore.runtime.tool_surface (native, area tools): tool_surface_tokens reads the name off the module when a digest has to be costed and calls what it finds for every definition"
+scope = "test:test_the_definitions_are_costed_once_per_digest"
+nodes = [
+    "tests/unit/runtime/test_tool_surface.py::test_the_definitions_are_costed_once_per_digest",
 ]
 
 [[site]]

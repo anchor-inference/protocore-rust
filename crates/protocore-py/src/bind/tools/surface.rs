@@ -14,8 +14,11 @@
 //! are the crate's process-wide ones, published as read-only views
 //! (`len`, `in`, iteration over the keys) under the reference's names.
 //!
-//! Where it stops: the estimate is the crate's, so a test that patches
-//! `tool_surface.estimate_tokens` is a native exception of the area.
+//! The estimate of a definition is the crate's, except when a host replaced
+//! `tool_surface.estimate_tokens`: the reference's module calls that name for
+//! every definition it has to cost, so `tool_surface_tokens` reads the name off
+//! the module when the digest is not cached and calls what it finds with
+//! `(text, constants)`.
 
 use protocore::runtime::tool_surface as core;
 use pyo3::prelude::*;
@@ -69,13 +72,31 @@ fn read_tool_surface<'py>(
 /// The token weight of the definitions, costed once per digest.
 #[pyfunction]
 fn tool_surface_tokens(surface: &Bound<'_, PyAny>, rc: &Bound<'_, PyAny>) -> PyResult<i64> {
+    let py = surface.py();
     let snapshot = snapshot_of(rc)?;
     let read = core::ToolSurface {
         digest: surface.getattr("digest")?.extract()?,
         names: surface.getattr("names")?.extract()?,
         definitions: surface.getattr("definitions")?.extract()?,
     };
-    Ok(core::tool_surface_tokens(&read, &snapshot))
+    // Read only when a definition has to be costed (the cache missed).
+    let replaced = std::cell::OnceCell::new();
+    core::tool_surface_tokens_with(&read, &snapshot, |text| {
+        let found = match replaced.get() {
+            Some(found) => found,
+            None => {
+                let held = facade_attr(py, MODULE, "estimate_tokens")?;
+                let own = facade_attr(py, "protocore.runtime.token_counting", "estimate_tokens")?;
+                replaced.get_or_init(|| (!held.is(&own)).then(|| held.unbind()))
+            }
+        };
+        match found {
+            None => Ok(protocore::runtime::token_counting::estimate_tokens(
+                text, &snapshot,
+            )),
+            Some(estimate) => estimate.bind(py).call1((text, rc))?.extract(),
+        }
+    })
 }
 
 /// Drop every reader's claim on a digest this process can no longer explain.
