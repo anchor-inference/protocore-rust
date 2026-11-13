@@ -275,7 +275,10 @@ async fn drive_run_scoped(engine: &QueryEngine, cx: &mut CallCx) -> Result<(), T
 
 /// `retire_own_background_work` (`query_engine.py:2153-2191`) under
 /// `asyncio.shield`.
-async fn retire_own_background_work(engine: &QueryEngine, cx: &CallCx) -> Result<(), TurnError> {
+pub(crate) async fn retire_own_background_work(
+    engine: &QueryEngine,
+    cx: &CallCx,
+) -> Result<(), TurnError> {
     let config = engine.config();
     let scope = config.work_session_id.as_str();
     let pool = cx.ports().background_pool.clone();
@@ -352,7 +355,12 @@ pub async fn query_raw(engine: &QueryEngine, cx: &mut CallCx) -> Result<(), Turn
 }
 
 /// `_emit_state_change` (`query.py:3165`).
-fn state_change(engine: &QueryEngine, from: LoopState, to: LoopState, reason: &str) -> TurnEvent {
+pub(crate) fn state_change(
+    engine: &QueryEngine,
+    from: LoopState,
+    to: LoopState,
+    reason: &str,
+) -> TurnEvent {
     turn_event(
         engine,
         EventType::StateChanged,
