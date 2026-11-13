@@ -140,6 +140,13 @@ HONOURED: dict[str, tuple[Path, str, Path, str, str]] = {
         "test_a_replaced_estimator_is_called_once_per_definition_of_a_new_digest",
         "tool_surface_tokens reads the name off the module when a digest has to be costed and calls what "
         "it finds for every definition"),
+    "protocore.runtime.request_budget.estimate_request_prompt_tokens": (
+        REPO_ROOT / "crates" / "protocore-py" / "src" / "bind" / "stream" / "request_budget.rs",
+        'facade_attr(py, MODULE, "estimate_request_prompt_tokens")',
+        BIND_TESTS / "test_stream_exact_count.py",
+        "test_a_replaced_estimate_is_called_by_the_turns_fit",
+        "the module's functions call the name through the module, and a turn reads it off the module "
+        "when it opens and hands a replacement to the native fit, which calls it once per request"),
 }
 
 

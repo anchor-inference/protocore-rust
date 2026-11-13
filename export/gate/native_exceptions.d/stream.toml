@@ -8,21 +8,3 @@
 #   native_substitute = "the crate or binding test that asserts the same property"
 
 area = "stream"
-
-[[exceptions]]
-tests = ["tests/unit/runtime/test_request_manifest_replay.py::test_manifest_records_the_hard_fitted_output_cap"]
-reason = "patches request_budget.estimate_request_prompt_tokens to force the fit; the native turn fits the request with the crate's estimate and never looks the name up in the module"
-native_substitute = "crates/protocore/tests/stream_manifest.rs::the_manifest_records_the_fitted_output_cap"
-expect = "assert 2048 == 1"
-
-[[exceptions]]
-tests = ["tests/unit/runtime/test_exact_token_count.py::test_a_local_refusal_is_not_read_as_provider_evidence"]
-reason = "patches request_budget.estimate_request_prompt_tokens so the local fit refuses; the native turn fits the request with the crate's estimate and never looks the name up in the module"
-native_substitute = "crates/protocore/tests/stream_context_overflow.rs::a_request_the_local_fit_refuses_is_compacted_once_and_never_sent"
-expect = "Left contains one more item: LLMRequest("
-
-[[exceptions]]
-tests = ["tests/unit/runtime/test_request_budget.py::test_local_overflow_compacts_once_without_calling_provider"]
-reason = "patches request_budget.estimate_request_prompt_tokens to force a local refusal and engine.context_manager.force_compaction to count the passes; the native turn reads neither name"
-native_substitute = "crates/protocore/tests/stream_context_overflow.rs::a_request_the_local_fit_refuses_is_compacted_once_and_never_sent"
-expect = "replaced on an engine's manager or on its class is not built yet"
