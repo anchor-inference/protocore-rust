@@ -12,12 +12,56 @@
 //! dangling `tool_use` rather than pair it; the area writes the pairing.
 
 use std::collections::HashSet;
+use std::sync::Arc;
+
+use serde_json::{Map, Value};
 
 use crate::contracts::types::{ContentBlock, Message, MessageRole, ToolResultBlock};
 use crate::ports::history::HistorySnapshot;
 use crate::runtime::query_engine::{QueryEngine, TurnError};
 
 const AREA: &str = "dispatch";
+
+/// `_insert_tool_result_after_use(engine.history, tool_call_id=, content=,
+/// is_error=, metadata=)` (`query.py:11460`): the result placed directly
+/// after the assistant message that made the call; `false` when no message
+/// made it. As `list.insert` on the reference, every other message stays
+/// the one it was (the same allocation), so what keys by a message - a
+/// change the host made in place, the facts kept with the history, the
+/// snapshot's kept dump - follows it.
+pub fn insert_tool_result_after_use(
+    engine: &QueryEngine,
+    tool_call_id: &str,
+    content: &str,
+    is_error: bool,
+    metadata: Map<String, Value>,
+) -> bool {
+    let history = engine.history();
+    let Some(index) = history.iter().position(|m| {
+        m.role == MessageRole::Assistant
+            && m.content_blocks
+                .iter()
+                .any(|b| matches!(b, ContentBlock::ToolUse(u) if u.tool_call_id == tool_call_id))
+    }) else {
+        return false;
+    };
+    let mut block = ToolResultBlock::new(tool_call_id.to_owned(), content.to_owned());
+    block.is_error = is_error;
+    block.metadata = metadata;
+    let result = Arc::new(Message::new(
+        MessageRole::Tool,
+        vec![ContentBlock::ToolResult(block)],
+    ));
+    let mut rebuilt = HistorySnapshot::new();
+    for (i, message) in history.iter_shared().enumerate() {
+        rebuilt.push(message.clone());
+        if i == index {
+            rebuilt.push(result.clone());
+        }
+    }
+    engine.set_history(rebuilt);
+    true
+}
 
 /// Whether the history carries a `tool_use` no result answers - the case
 /// `_synthesize_missing_tool_results` writes into.

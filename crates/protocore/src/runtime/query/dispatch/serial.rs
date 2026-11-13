@@ -35,7 +35,7 @@ use crate::contracts::types::{
     ContentBlock, ContractModel, HookEvent, Message, MessageRole,
     SYNTHETIC_RECOVERY_CIRCUIT_BREAKER, SYNTHETIC_RECOVERY_METADATA_KEY,
     TERMINAL_TOOL_METADATA_KEY, TOOL_RESULT_CONSECUTIVE_CAP_ELIGIBLE_METADATA_KEY, TextBlock,
-    ToolCall, ToolResultBlock, ToolUseBlock,
+    ToolCall, ToolResultBlock,
 };
 use crate::ports::PortError;
 use crate::ports::drive::CallCx;
@@ -1586,7 +1586,13 @@ pub async fn settle_interrupted_tool_intents(
     }
     for item in stale {
         let text = intent::unknown_outcome_text(&item, &rc).to_owned();
-        insert_tool_result_after_use(engine, &item.tool_call_id, &text);
+        crate::runtime::query::helpers::insert_tool_result_after_use(
+            engine,
+            &item.tool_call_id,
+            &text,
+            false,
+            Map::new(),
+        );
         engine.with_state_host(|s| {
             if let Some(record) = s
                 .open_intents
@@ -1623,30 +1629,6 @@ pub async fn settle_interrupted_tool_intents(
         .await?;
     }
     persist(engine, cx).await
-}
-
-/// `_insert_tool_result_after_use(history, tool_call_id=, content=,
-/// is_error=False)` (`query.py:11460`).
-fn insert_tool_result_after_use(engine: &QueryEngine, tool_call_id: &str, content: &str) -> bool {
-    let history = engine.history();
-    let mut messages: Vec<Message> = history.to_vec();
-    let Some(index) = messages.iter().position(|m| {
-        m.role == MessageRole::Assistant
-            && m.content_blocks.iter().any(
-                |b| matches!(b, ContentBlock::ToolUse(ToolUseBlock { tool_call_id: id, .. }) if id == tool_call_id),
-            )
-    }) else {
-        return false;
-    };
-    messages.insert(
-        index + 1,
-        tool_message(ToolResultBlock::new(
-            tool_call_id.to_owned(),
-            content.to_owned(),
-        )),
-    );
-    engine.set_history(messages.into_iter().collect());
-    true
 }
 
 #[cfg(test)]
