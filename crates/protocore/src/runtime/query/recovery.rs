@@ -417,8 +417,9 @@ pub fn draw_transient_retry(engine: &QueryEngine) -> RunPredicate {
 }
 
 /// `engine.recovery_budget.draw(kind)`, for the turn's other recoveries.
-pub(super) fn draw_recovery(engine: &QueryEngine, kind: RecoveryKind) -> bool {
-    draw(engine, None, kind)
+/// A budget the host holds is reached through `cx`, on the loop's thread.
+pub(super) fn draw_recovery(engine: &QueryEngine, cx: &CallCx, kind: RecoveryKind) -> bool {
+    draw(engine, Some(cx), kind)
 }
 
 /// `engine.recovery_budget.draw(kind)`.
