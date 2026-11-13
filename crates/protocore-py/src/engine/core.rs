@@ -580,6 +580,18 @@ impl QueryEngineCore {
         self.objects.bind(py).set_item(slot, obj)
     }
 
+    /// `self.context_manager.update_rc(rc)` on the manager object the
+    /// engine handed out, when it did (`_calibrate_token_estimate`,
+    /// `query.py:5772`): the object's `rc` follows the crate's.
+    pub(crate) fn follow_manager_rc(&self, py: Python<'_>, rc: &Bound<'_, PyAny>) -> PyResult<()> {
+        if let Some(found) = self.objects.bind(py).get_item(CONTEXT_MANAGER)?
+            && let Ok(held) = found.cast::<PyContextManager>()
+        {
+            held.borrow_mut().set_rc_object(rc);
+        }
+        Ok(())
+    }
+
     /// The crate engine and `weakref.ref(self)`, for a turn opened on this
     /// object by a module function (`_query`).
     pub(crate) fn native_and_weak(
@@ -1157,6 +1169,16 @@ impl QueryEngineCore {
     #[getter]
     fn stop_requested(&self) -> PyResult<bool> {
         Ok(self.engine("stop_requested")?.stop_requested())
+    }
+
+    /// `proactive_compaction_suspended` (`query_engine.py:2810`): the
+    /// summariser tiers of proactive compaction stand down while gate
+    /// visits of the suspension are left.
+    #[getter]
+    fn proactive_compaction_suspended(&self) -> PyResult<bool> {
+        Ok(self
+            .engine("proactive_compaction_suspended")?
+            .with_state_host(|s| s.proactive_suspension_gates_left > 0))
     }
 
     /// `engine.history`: a live sequence over the crate's history (one

@@ -437,7 +437,17 @@ fixture, helper) and the node ids it reaches (after parametrization, from
 
 - `port` (a): an attribute of an object the test holds (`engine.*`,
   `run.tools.*`) or the clock (`time.time`, `time.monotonic`, `<module>.time`)
-  in a test that only drives a turn: the turn reaches it through Python;
+  in a test that only drives a turn: the turn reaches it through Python; and a
+  name of a translated module the binding looks up through Python when it
+  builds (`HONOURED` in the script: the registry's `AnalyzedCatalogue` and
+  `ToolIndex`, `Lexicon.from_translations`, the surface's `estimate_tokens`),
+  believed only while both hold: the binding's source still carries the lookup
+  that reads the name at the moment of the build, and a binding test that
+  replaces the name and counts the replacement's calls is still defined.
+  `check_honoured.py` (a gate check) takes each of the two away from a copy and
+  requires the target to be `native` again; a `native` target of the table that
+  the scan no longer honours is a `FAIL` (its nodes are failing, not waiting
+  for a port);
 - `host`: the test holds the object but the binding does not see the patch,
   so it is not counted as honoured: a method of `engine.context_manager` that
   the native manager does not have, the seams `engine.needs_compaction` /

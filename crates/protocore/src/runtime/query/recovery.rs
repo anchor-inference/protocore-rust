@@ -323,40 +323,58 @@ pub fn terminal_deadline_reached(engine: &QueryEngine) -> bool {
     engine.clock().monotonic() - started >= threshold
 }
 
-/// `_transient_retry_permitted` (`query.py:8550`) as `may_retry`: no stop
-/// was asked for and the wall-clock budget is not at its threshold.
-pub fn transient_retry_permitted(engine: &QueryEngine) -> RunPredicate {
-    let engine = engine.clone();
-    Arc::new(move |_, _| Ok(!engine.stop_requested() && !terminal_deadline_reached(&engine)))
+/// `_transient_retry_permitted(engine)` (`query.py:8550`): no stop was
+/// asked for and the wall-clock budget is not at its threshold.
+pub fn transient_retry_permitted_now(engine: &QueryEngine) -> bool {
+    !engine.stop_requested() && !terminal_deadline_reached(engine)
 }
 
-/// `_await_transient_retry_backoff(engine, seconds)` (`query.py:8563`): the
-/// pause waits on the stop flag, not on the clock, and is clamped to what is
-/// left of the run's wall-clock budget.
+/// [`transient_retry_permitted_now`] as `may_retry`.
+pub fn transient_retry_permitted(engine: &QueryEngine) -> RunPredicate {
+    let engine = engine.clone();
+    Arc::new(move |_, _| Ok(transient_retry_permitted_now(&engine)))
+}
+
+/// `await _await_transient_retry_backoff(engine, seconds)` (`query.py:8563`):
+/// the pause waits on the stop flag, not on the clock, and is clamped to
+/// what is left of the run's wall-clock budget.
+pub async fn transient_retry_backoff_wait(engine: &QueryEngine, seconds: f64) {
+    let mut seconds = seconds;
+    if seconds.is_nan() || seconds <= 0.0 {
+        return;
+    }
+    let budget = engine.rc().agent_max_seconds;
+    let started = engine.with_state_host(|s| s.run_started_monotonic);
+    if budget > 0.0 && started != 0.0 {
+        let left = budget - (engine.clock().monotonic() - started);
+        seconds = seconds.min(left);
+        if seconds.is_nan() || seconds <= 0.0 {
+            return;
+        }
+    }
+    let stopped = engine.stop_flag().wait();
+    futures::pin_mut!(stopped);
+    // A pause too long for a deadline (`wait_for(timeout=inf)`) ends on the
+    // stop alone.
+    let timer = engine.timer();
+    let deadline = std::time::Duration::try_from_secs_f64(seconds)
+        .ok()
+        .and_then(|pause| timer.now().checked_add(pause));
+    match deadline {
+        Some(deadline) => {
+            futures::future::select(timer.sleep_until(deadline), stopped).await;
+        }
+        None => stopped.await,
+    }
+}
+
+/// [`transient_retry_backoff_wait`] as the policy's `BackoffWait`.
 pub fn await_transient_retry_backoff(engine: &QueryEngine) -> BackoffWait {
     let engine = engine.clone();
     Arc::new(move |_, _, seconds| {
         let engine = engine.clone();
         crate::ports::native(async move {
-            let mut seconds = seconds;
-            if seconds.is_nan() || seconds <= 0.0 {
-                return Ok(());
-            }
-            let budget = engine.rc().agent_max_seconds;
-            let started = engine.with_state_host(|s| s.run_started_monotonic);
-            if budget > 0.0 && started != 0.0 {
-                let left = budget - (engine.clock().monotonic() - started);
-                seconds = seconds.min(left);
-                if seconds.is_nan() || seconds <= 0.0 {
-                    return Ok(());
-                }
-            }
-            let timer = engine.timer();
-            let deadline = timer.now() + std::time::Duration::from_secs_f64(seconds);
-            let elapsed = timer.sleep_until(deadline);
-            let stopped = engine.stop_flag().wait();
-            futures::pin_mut!(stopped);
-            futures::future::select(elapsed, stopped).await;
+            transient_retry_backoff_wait(&engine, seconds).await;
             Ok(())
         })
     })
