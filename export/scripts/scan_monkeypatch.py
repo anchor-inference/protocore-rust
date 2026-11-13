@@ -36,6 +36,10 @@ object through Python. Each target falls in one class:
   engine's own ``Clock``, not the ``time`` module). Not accounted for: each node
   needs the binding to watch the patch (and ``UNWATCHED_ENGINE_ATTRS`` below to
   lose the entry) or a native exception with a substitute;
+* ``port`` also covers a name of a translated module that the binding itself
+  looks up through Python at the moment it builds (``HONOURED``): the patch
+  reaches the build, and a binding test holds it. The scan believes this only
+  while the binding's source still carries the lookup;
 * ``native`` (b) - a function, class or module reference of a module the
   extension translates (kind ``native`` or ``hybrid`` in
   ``export/SOURCE_MAP.toml``), which the native turn calls directly: the
@@ -100,6 +104,30 @@ CONTEXT_MANAGER_FILE = ("protocore", "runtime", "context", "manager.py")
 RESUME_ENTRY = "resume_from_snapshot"
 # Where an engine's manager refuses a replaced method (``__setattr__`` over ``engine_held``).
 REFUSAL_SOURCE = REPO_ROOT / "crates" / "protocore-py" / "src" / "bind" / "context_manager" / "manager.rs"
+
+# Names of a translated module the binding reads through Python when it builds, so a
+# patch of the name reaches the build: target -> (binding source, what it must hold, why).
+# A target leaves this table when the lookup leaves the source, not when a test happens to pass.
+BIND_TOOLS = REPO_ROOT / "crates" / "protocore-py" / "src" / "bind" / "tools"
+HONOURED = {
+    "protocore.runtime.tool_registry.AnalyzedCatalogue": (
+        BIND_TOOLS / "registry.rs", 'replaced(py, "AnalyzedCatalogue"',
+        "the registry reads the name off the module when its cache misses and builds through the class it finds"),
+    "protocore.runtime.tool_registry.ToolIndex": (
+        BIND_TOOLS / "registry.rs", 'replaced(py, "ToolIndex"',
+        "the registry reads the name off the module when its cache misses and builds through the class it finds"),
+}
+
+
+def _honoured(dotted: str) -> str | None:
+    """Why the binding sees a patch of ``dotted``, or None when it does not (or no longer does)."""
+    found = HONOURED.get(dotted)
+    if found is None:
+        return None
+    source, needle, why = found
+    if not source.exists() or needle not in source.read_text(encoding="utf-8"):
+        return None
+    return why
 
 
 @dataclass
@@ -216,6 +244,9 @@ class Classifier:
         module_name = ".".join(parts[:cut])
         rest = parts[cut:]
         kind, area = self.kinds.get(module_name, ("?", "?"))
+        honoured = _honoured(dotted)
+        if honoured is not None:
+            return "port", f"{module_name} ({kind}, area {area}): {honoured}", dotted
         if not rest:
             return "other", f"the module {module_name} itself", dotted
         if kind not in TRANSLATED_KINDS:
