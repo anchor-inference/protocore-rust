@@ -1365,7 +1365,11 @@ impl QueryEngineCore {
         name: Bound<'_, PyString>,
         value: Bound<'_, PyAny>,
     ) -> PyResult<()> {
-        if let Some(slot) = slot_attrs::lookup(name.to_str()?) {
+        if let Some(slot) = slot_attrs::lookup(name.to_str()?)
+            // An object `__init__` did not build (`QueryEngine.__new__`) has
+            // no native state: its attributes are plain ones, as the pin's.
+            && slf.get().built.get().is_some()
+        {
             // The pin's attribute takes any value; a value the native state
             // cannot hold is a gap of the translation, said as one.
             return (slot.set)(slf.get().engine(slot.name)?, &value).map_err(|err| {

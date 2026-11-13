@@ -35,6 +35,7 @@ mod entry;
 mod history_marker;
 mod interrupts;
 mod live_control;
+mod records;
 mod round;
 mod rules_activation;
 mod skill_index;
@@ -48,6 +49,7 @@ pub(crate) fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
     interrupts::register(m)?;
     answer::register(m)?;
     round::register(m)?;
+    records::register(m.py())?;
     background::register(m)?;
     catalog::register(m)?;
     entry::register(m)?;

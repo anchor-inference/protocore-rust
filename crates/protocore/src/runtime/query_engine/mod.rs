@@ -227,6 +227,12 @@ impl From<InvalidStateTransition> for TurnError {
 /// the binding answers from the instance (its mask of host attributes).
 /// Every method has the answer of an engine the host left alone.
 pub trait EngineHost: Send + Sync {
+    /// The host as itself, for the binding that made it to find its own
+    /// object again (`None` for a host that does not say).
+    fn as_any(&self) -> Option<&dyn std::any::Any> {
+        None
+    }
+
     /// Whether the host set (or replaced) the attribute `name` on the
     /// instance — `getattr(engine, name, None) is not None` where the
     /// reference asks (`persist_history_delta`, `persist_session_history`,
