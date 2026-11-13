@@ -211,6 +211,18 @@ pub(crate) fn native_handle(state: &Bound<'_, PyRunScopedState>) -> PyResult<Run
         .map(|found| counts(&found))
         .unwrap_or_default();
     let soft_lock = getattr_opt(&soft, "lock")?.and_then(|found| host_value(&found));
+    let soft_warnings: Vec<serde_json::Map<String, serde_json::Value>> =
+        match getattr_opt(&soft, "warnings")? {
+            Some(found) if !found.is_none() => found
+                .try_iter()?
+                .map(|item| {
+                    item.and_then(|item| {
+                        <serde_json::Map<String, serde_json::Value> as crate::compat::convert::FromHost>::from_host(&item)
+                    })
+                })
+                .collect::<PyResult<_>>()?,
+            _ => Vec::new(),
+        };
     let consecutive = get(CONSECUTIVE_ERROR);
     let consecutive = (!consecutive.is_none()).then(|| ConsecutiveErrorStreak {
         tool_name: text_of(&consecutive, "tool_name"),
@@ -273,6 +285,7 @@ pub(crate) fn native_handle(state: &Bound<'_, PyRunScopedState>) -> PyResult<Run
         data.tool_call_soft_caps = caps;
         data.tool_call_soft_cap_state.counts = soft_counts;
         data.tool_call_soft_cap_state.lock = soft_lock;
+        data.tool_call_soft_cap_state.warnings = soft_warnings;
         data.consecutive_error = consecutive;
         data.transport_down = down;
         data.string_type = string_type;
@@ -1022,7 +1035,7 @@ pub(crate) fn push_native_writes(
     handle: &RunScopedState,
 ) -> PyResult<()> {
     let py = state.py();
-    let (consecutive, down, pending, string_type, satisfied) = handle.with(|data| {
+    let (consecutive, down, pending, string_type, satisfied, soft_cap) = handle.with(|data| {
         let protocore::contracts::run_state::RunScopedData {
             // Held by the host and copied one way (`native_handle`): the
             // constants, the cancel event, the locks, the tree's allowances,
@@ -1038,7 +1051,6 @@ pub(crate) fn push_native_writes(
             subagent_tree_permit: _,
             subagent_tree_permit_native: _,
             tool_call_soft_caps: _,
-            tool_call_soft_cap_state: _,
             session_grants: _,
             tool_error_counter: _,
             adaptive_safety_band: _,
@@ -1054,6 +1066,8 @@ pub(crate) fn push_native_writes(
             transport_down_injection_pending,
             string_type,
             satisfied_preconditions,
+            // Counted by the per-tool soft cap of the dispatch.
+            tool_call_soft_cap_state,
         } = data;
         (
             consecutive_error.clone(),
@@ -1061,6 +1075,7 @@ pub(crate) fn push_native_writes(
             *transport_down_injection_pending,
             string_type.clone(),
             satisfied_preconditions.clone(),
+            tool_call_soft_cap_state.clone(),
         )
     });
     let module = py.import("protocore.contracts.run_state")?;
@@ -1131,6 +1146,52 @@ pub(crate) fn push_native_writes(
             let fresh = PySet::new(py, satisfied.iter())?;
             state.borrow_mut().values[SATISFIED_PRECONDITIONS] = fresh.into_any().unbind();
         }
+    }
+    push_soft_cap_state(state, &soft_cap)
+}
+
+/// The soft cap's counts and warnings, written into the host's
+/// `ToolCallSoftCapState` in place (a holder of its dict or list sees the
+/// change), and the lock the count settled on when the host's was unset.
+fn push_soft_cap_state(
+    state: &Bound<'_, PyRunScopedState>,
+    soft_cap: &protocore::contracts::run_state::ToolCallSoftCapState,
+) -> PyResult<()> {
+    let py = state.py();
+    let held = field(&state.borrow().values, py, TOOL_CALL_SOFT_CAP_STATE);
+    if held.is_none() {
+        return Ok(());
+    }
+    let counts = held.getattr("counts")?;
+    let unchanged = counts.len()? == soft_cap.counts.len()
+        && soft_cap.counts.iter().all(|(name, count)| {
+            counts
+                .get_item(name)
+                .ok()
+                .and_then(|v| v.extract::<i64>().ok())
+                == Some(*count)
+        });
+    if !unchanged {
+        counts.call_method0("clear")?;
+        for (name, count) in &soft_cap.counts {
+            counts.set_item(name, count)?;
+        }
+    }
+    let warnings = held.getattr("warnings")?;
+    let known = warnings.len()?;
+    for warning in soft_cap.warnings.iter().skip(known) {
+        warnings.call_method1(
+            "append",
+            (crate::types::pydantic::json_to_py(py, &serde_json::Value::Object(warning.clone()))?,),
+        )?;
+    }
+    if held.getattr("lock")?.is_none()
+        && let Some(lock) = soft_cap
+            .lock
+            .as_ref()
+            .and_then(|lock| crate::compat::convert::host_object(py, lock))
+    {
+        held.setattr("lock", lock)?;
     }
     Ok(())
 }
