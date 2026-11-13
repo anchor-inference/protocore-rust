@@ -631,8 +631,8 @@ _repair_outbound_tool_pairing = _Unbuilt("protocore.runtime.query._repair_outbou
 _normalize_outbound_system_messages = _Unbuilt("protocore.runtime.query._normalize_outbound_system_messages")
 _synthesize_missing_tool_results = _Unbuilt("protocore.runtime.query._synthesize_missing_tool_results")
 _COMMAND_NAME_PATTERN = _Unbuilt("protocore.runtime.query._COMMAND_NAME_PATTERN")
-_run_catalogue_blocks = _Unbuilt("protocore.runtime.query._run_catalogue_blocks")
-_ensure_run_skill_catalog = _Unbuilt("protocore.runtime.query._ensure_run_skill_catalog")
+from protocore._rs.runtime.query import _run_catalogue_blocks as _run_catalogue_blocks
+from protocore._rs.runtime.query import _ensure_run_skill_catalog as _ensure_run_skill_catalog
 _report_skill_catalog_drift = _Unbuilt("protocore.runtime.query._report_skill_catalog_drift")
 _merge_pinned_skills = _Unbuilt("protocore.runtime.query._merge_pinned_skills")
 _load_triggered_skill_bodies = _Unbuilt("protocore.runtime.query._load_triggered_skill_bodies")
