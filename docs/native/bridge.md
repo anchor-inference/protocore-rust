@@ -223,7 +223,10 @@ the turn's `finally` part beside a branch, the consumer's cancellation
 left to the turn, a shielded call that survives it, contexts, a refused
 event, a host error, the loop's shutdown and a loop that went away - and a
 batch of two reads of the engine's own turn, one of which fails the turn
-while the other goes on to its `post_tool_use` hook.
+while the other goes on to its `post_tool_use` hook; and a child run
+retiring its own background work under the shield (`stop_session` is a
+task of its own, the run waits for it, and a cancelled run leaves it
+running to its end).
 
 **After code of the host.** A body may give the drive a hook
 (`TurnBody::after_host`) that the drive runs, with the GIL, on the thread
