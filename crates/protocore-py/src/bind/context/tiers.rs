@@ -43,6 +43,7 @@ use protocore::runtime::context::compaction::{
     FloorOptions, FoldOptions, RequestRecorder, Tier1Options, Tier2Options,
 };
 use protocore::runtime::context::ledger::Ledger;
+use protocore::runtime::query_engine::QueryEngine;
 
 use super::ledger::PyLedger;
 use super::models::{History, py_model};
@@ -71,37 +72,310 @@ const STATE_FIELDS: &[&str] = &[
 // ---- CompactionState ---------------------------------------------------------
 
 /// Per-engine compaction state: counts retries, tracks summarised ids.
+///
+/// A state built in Python holds the objects assigned to its fields, as the
+/// slotted dataclass does. The state `engine.compaction_state` answers is
+/// the engine's own: it reads and writes the crate engine's state, and its
+/// containers are views that change that state in place
+/// (`engine.compaction_state.summarised_turn_ids.add(...)`), so there is one
+/// state, the engine's, and no copy to keep in step.
 #[pyclass(
     name = "CompactionState",
     module = "protocore.runtime.context.compaction"
 )]
 pub(crate) struct PyCompactionState {
-    values: [Py<PyAny>; 5],
+    cell: StateCell,
 }
+
+/// Where a [`PyCompactionState`]'s fields live.
+enum StateCell {
+    /// The objects assigned to the fields.
+    Values([Py<PyAny>; 5]),
+    /// The crate engine's state.
+    Engine(QueryEngine),
+}
+
+/// The field a view of an engine's state changes.
+#[derive(Clone, Copy)]
+enum ViewField {
+    Ids,
+    Refs,
+    Failed,
+}
+
+impl ViewField {
+    fn of(index: usize) -> Option<Self> {
+        match index {
+            2 => Some(Self::Ids),
+            3 => Some(Self::Refs),
+            4 => Some(Self::Failed),
+            _ => None,
+        }
+    }
+
+    fn class(self) -> &'static str {
+        match self {
+            Self::Ids => "_EngineSummarisedIds",
+            Self::Refs => "_EngineBlobRefs",
+            Self::Failed => "_EngineFailedAnchors",
+        }
+    }
+}
+
+/// The view classes over an engine's compaction state: the abstract
+/// collections of the standard library give them every method of a set, a
+/// list and a dict over the few the state answers (`_view_op`).
+fn view_classes(py: Python<'_>) -> PyResult<&Bound<'_, PyModule>> {
+    static CELL: pyo3::sync::PyOnceLock<Py<PyModule>> = pyo3::sync::PyOnceLock::new();
+    let module = CELL.get_or_try_init(py, || -> PyResult<Py<PyModule>> {
+        let file: String = py.import("protocore._rs")?.getattr("__file__")?.extract()?;
+        let file =
+            std::ffi::CString::new(file).map_err(|e| PyValueError::new_err(e.to_string()))?;
+        Ok(PyModule::from_code(
+            py,
+            ENGINE_STATE_VIEWS,
+            &file,
+            c"protocore._rs._compaction_state_views",
+        )?
+        .unbind())
+    })?;
+    Ok(module.bind(py))
+}
+
+const ENGINE_STATE_VIEWS: &std::ffi::CStr = cr#"
+import collections.abc as _abc
+
+
+class _EngineSummarisedIds(_abc.MutableSet):
+    """``summarised_turn_ids`` of an engine's compaction state, in place."""
+
+    __slots__ = ("_state",)
+    __hash__ = None
+
+    def __init__(self, state):
+        self._state = state
+
+    def __contains__(self, item):
+        return self._state._view_op("ids", "contains", item)
+
+    def __iter__(self):
+        return iter(self._state._view_op("ids", "items"))
+
+    def __len__(self):
+        return len(self._state._view_op("ids", "items"))
+
+    def add(self, item):
+        self._state._view_op("ids", "add", item)
+
+    def discard(self, item):
+        self._state._view_op("ids", "discard", item)
+
+    def __repr__(self):
+        return repr(set(self))
+
+
+class _EngineBlobRefs(_abc.MutableSequence):
+    """``blob_refs_created`` of an engine's compaction state, in place."""
+
+    __slots__ = ("_state",)
+    __hash__ = None
+
+    def __init__(self, state):
+        self._state = state
+
+    def __getitem__(self, index):
+        return self._state._view_op("refs", "items")[index]
+
+    def __setitem__(self, index, value):
+        items = self._state._view_op("refs", "items")
+        items[index] = value
+        self._state._view_op("refs", "replace", items)
+
+    def __delitem__(self, index):
+        items = self._state._view_op("refs", "items")
+        del items[index]
+        self._state._view_op("refs", "replace", items)
+
+    def __len__(self):
+        return len(self._state._view_op("refs", "items"))
+
+    def insert(self, index, value):
+        self._state._view_op("refs", "insert", index, value)
+
+    def __eq__(self, other):
+        if isinstance(other, (list, _EngineBlobRefs)):
+            return list(self) == list(other)
+        return NotImplemented
+
+    def __repr__(self):
+        return repr(list(self))
+
+
+class _EngineFailedAnchors(_abc.MutableMapping):
+    """``failed_anchor_keys`` of an engine's compaction state, in place."""
+
+    __slots__ = ("_state",)
+    __hash__ = None
+
+    def __init__(self, state):
+        self._state = state
+
+    def __getitem__(self, key):
+        return self._state._view_op("failed", "get", key)
+
+    def __setitem__(self, key, value):
+        self._state._view_op("failed", "set", key, value)
+
+    def __delitem__(self, key):
+        self._state._view_op("failed", "del", key)
+
+    def __iter__(self):
+        return iter([key for key, _ in self._state._view_op("failed", "items")])
+
+    def __len__(self):
+        return len(self._state._view_op("failed", "items"))
+
+    def __repr__(self):
+        return repr(dict(self))
+"#;
 
 impl PyCompactionState {
     fn index(name: &str) -> Option<usize> {
         STATE_FIELDS.iter().position(|f| *f == name)
     }
 
-    /// The crate's state read off the Python objects the fields hold.
-    fn to_core(&self, py: Python<'_>) -> PyResult<CompactionState> {
+    /// The state `engine.compaction_state` answers: the engine's own.
+    pub(crate) fn of_engine(engine: QueryEngine) -> Self {
+        Self {
+            cell: StateCell::Engine(engine),
+        }
+    }
+
+    /// The engine whose state this is, when it is one.
+    pub(crate) fn engine(&self) -> Option<&QueryEngine> {
+        match &self.cell {
+            StateCell::Engine(engine) => Some(engine),
+            StateCell::Values(_) => None,
+        }
+    }
+
+    /// Make this object the engine's state: its values become the engine's
+    /// and the object reads and writes them from now on, as the pin's
+    /// engine holds the very object assigned to it.
+    pub(crate) fn adopt_into(&mut self, py: Python<'_>, engine: &QueryEngine) -> PyResult<()> {
+        let core = self.to_core(py)?;
+        engine.with_state_host(|s| s.compaction_state = core);
+        self.cell = StateCell::Engine(engine.clone());
+        Ok(())
+    }
+
+    /// The crate's state read off the Python objects the fields hold, or
+    /// the engine's.
+    pub(crate) fn to_core(&self, py: Python<'_>) -> PyResult<CompactionState> {
+        let values = match &self.cell {
+            StateCell::Engine(engine) => {
+                return Ok(engine.with_state_host(|s| s.compaction_state.clone()));
+            }
+            StateCell::Values(values) => values,
+        };
         let mut state = CompactionState {
-            retry_count: self.values[0].bind(py).extract()?,
-            reactive_retry_count: self.values[1].bind(py).extract()?,
+            retry_count: values[0].bind(py).extract()?,
+            reactive_retry_count: values[1].bind(py).extract()?,
             ..CompactionState::default()
         };
-        for id in self.values[2].bind(py).try_iter()? {
+        for id in values[2].bind(py).try_iter()? {
             state.summarised_turn_ids.insert(id?.extract()?);
         }
-        for r in self.values[3].bind(py).try_iter()? {
+        for r in values[3].bind(py).try_iter()? {
             state.blob_refs_created.push(r?.extract()?);
         }
-        let failed = self.values[4].bind(py).cast::<PyDict>()?.clone();
+        let failed = values[4].bind(py).cast::<PyDict>()?.clone();
         for (k, v) in failed.iter() {
             state.failed_anchor_keys.insert(k.extract()?, v.extract()?);
         }
         Ok(state)
+    }
+
+    /// The field `index` as Python reads it.
+    fn field(slf: &Bound<'_, Self>, index: usize) -> PyResult<Py<PyAny>> {
+        let py = slf.py();
+        let this = slf.borrow();
+        match &this.cell {
+            StateCell::Values(values) => Ok(values[index].clone_ref(py)),
+            StateCell::Engine(engine) => match ViewField::of(index) {
+                None => {
+                    let count = engine.with_state_host(|s| {
+                        if index == 0 {
+                            s.compaction_state.retry_count
+                        } else {
+                            s.compaction_state.reactive_retry_count
+                        }
+                    });
+                    Ok(count.into_pyobject(py)?.into_any().unbind())
+                }
+                Some(view) => Ok(view_classes(py)?
+                    .getattr(view.class())?
+                    .call1((slf,))?
+                    .unbind()),
+            },
+        }
+    }
+
+    /// Assign the field `index`.
+    fn set_field(&mut self, py: Python<'_>, index: usize, value: Py<PyAny>) -> PyResult<()> {
+        match &mut self.cell {
+            StateCell::Values(values) => {
+                values[index] = value;
+                Ok(())
+            }
+            StateCell::Engine(engine) => {
+                let value = value.bind(py);
+                match index {
+                    0 | 1 => {
+                        let count: i64 = value.extract()?;
+                        engine.with_state_host(|s| {
+                            if index == 0 {
+                                s.compaction_state.retry_count = count;
+                            } else {
+                                s.compaction_state.reactive_retry_count = count;
+                            }
+                        });
+                    }
+                    2 => {
+                        let mut ids = std::collections::HashSet::new();
+                        for id in value.try_iter()? {
+                            ids.insert(id?.extract::<String>()?);
+                        }
+                        engine.with_state_host(|s| s.compaction_state.summarised_turn_ids = ids);
+                    }
+                    3 => {
+                        let mut refs = Vec::new();
+                        for r in value.try_iter()? {
+                            refs.push(r?.extract::<String>()?);
+                        }
+                        engine.with_state_host(|s| s.compaction_state.blob_refs_created = refs);
+                    }
+                    _ => {
+                        let mut failed = indexmap::IndexMap::new();
+                        for (k, v) in value.cast::<PyDict>()?.iter() {
+                            failed.insert(k.extract::<String>()?, v.extract::<i64>()?);
+                        }
+                        engine.with_state_host(|s| s.compaction_state.failed_anchor_keys = failed);
+                    }
+                }
+                Ok(())
+            }
+        }
+    }
+
+    /// Add `ids` to the summarised turn ids, in place.
+    fn add_ids(slf: &Bound<'_, Self>, ids: Vec<String>) -> PyResult<()> {
+        let held = Self::field(slf, 2)?;
+        let held = held.bind(slf.py());
+        for id in ids {
+            held.call_method1("add", (id,))?;
+        }
+        Ok(())
     }
 }
 
@@ -119,7 +393,7 @@ impl PyCompactionState {
     ) -> PyResult<Self> {
         let zero = || -> PyResult<Py<PyAny>> { Ok(0i64.into_pyobject(py)?.into_any().unbind()) };
         Ok(Self {
-            values: [
+            cell: StateCell::Values([
                 match retry_count {
                     Some(v) => v,
                     None => zero()?,
@@ -131,7 +405,7 @@ impl PyCompactionState {
                 summarised_turn_ids.unwrap_or(PySet::empty(py)?.into_any().unbind()),
                 blob_refs_created.unwrap_or(PyList::empty(py).into_any().unbind()),
                 failed_anchor_keys.unwrap_or(PyDict::new(py).into_any().unbind()),
-            ],
+            ]),
         })
     }
 
@@ -140,21 +414,18 @@ impl PyCompactionState {
         Ok(PyTuple::new(py, STATE_FIELDS)?.unbind())
     }
 
-    fn __getattr__(&self, py: Python<'_>, name: &str) -> PyResult<Py<PyAny>> {
+    fn __getattr__(slf: &Bound<'_, Self>, name: &str) -> PyResult<Py<PyAny>> {
         match Self::index(name) {
-            Some(i) => Ok(self.values[i].clone_ref(py)),
+            Some(i) => Self::field(slf, i),
             None => Err(PyAttributeError::new_err(format!(
                 "'CompactionState' object has no attribute '{name}'"
             ))),
         }
     }
 
-    fn __setattr__(&mut self, name: &str, value: Py<PyAny>) -> PyResult<()> {
+    fn __setattr__(&mut self, py: Python<'_>, name: &str, value: Py<PyAny>) -> PyResult<()> {
         match Self::index(name) {
-            Some(i) => {
-                self.values[i] = value;
-                Ok(())
-            }
+            Some(i) => self.set_field(py, i, value),
             None => Err(PyAttributeError::new_err(format!(
                 "'CompactionState' object has no attribute '{name}'"
             ))),
@@ -163,9 +434,140 @@ impl PyCompactionState {
 
     /// Clear both retry budgets.
     fn reset_retries(&mut self, py: Python<'_>) -> PyResult<()> {
-        self.values[0] = 0i64.into_pyobject(py)?.into_any().unbind();
-        self.values[1] = 0i64.into_pyobject(py)?.into_any().unbind();
-        Ok(())
+        self.set_field(py, 0, 0i64.into_pyobject(py)?.into_any().unbind())?;
+        self.set_field(py, 1, 0i64.into_pyobject(py)?.into_any().unbind())
+    }
+
+    /// One operation of a view over an engine's state (the view classes
+    /// above): `field` is `ids`, `refs` or `failed`.
+    #[pyo3(signature = (field, op, key=None, value=None))]
+    fn _view_op(
+        &self,
+        py: Python<'_>,
+        field: &str,
+        op: &str,
+        key: Option<&Bound<'_, PyAny>>,
+        value: Option<&Bound<'_, PyAny>>,
+    ) -> PyResult<Py<PyAny>> {
+        let Some(engine) = self.engine() else {
+            return Err(PyRuntimeError::new_err(
+                "a view of a compaction state that is not an engine's",
+            ));
+        };
+        let key =
+            || key.ok_or_else(|| PyValueError::new_err(format!("{field}.{op} takes an argument")));
+        let none = || py.None();
+        match (field, op) {
+            ("ids", "items") => {
+                let ids: Vec<String> = engine.with_state_host(|s| {
+                    s.compaction_state
+                        .summarised_turn_ids
+                        .iter()
+                        .cloned()
+                        .collect()
+                });
+                Ok(PyList::new(py, ids)?.into_any().unbind())
+            }
+            ("ids", "contains") => {
+                // Only a string can be a summarised turn id; anything else
+                // is not in the set, as a set of strings answers.
+                let found = match key()?.extract::<String>() {
+                    Ok(id) => engine
+                        .with_state_host(|s| s.compaction_state.summarised_turn_ids.contains(&id)),
+                    Err(_) => false,
+                };
+                Ok(PyBool::new(py, found).to_owned().into_any().unbind())
+            }
+            ("ids", "add") => {
+                let id: String = key()?.extract()?;
+                engine.with_state_host(|s| s.compaction_state.summarised_turn_ids.insert(id));
+                Ok(none())
+            }
+            ("ids", "discard") => {
+                if let Ok(id) = key()?.extract::<String>() {
+                    engine.with_state_host(|s| s.compaction_state.summarised_turn_ids.remove(&id));
+                }
+                Ok(none())
+            }
+            ("refs", "items") => {
+                let refs = engine.with_state_host(|s| s.compaction_state.blob_refs_created.clone());
+                Ok(PyList::new(py, refs)?.into_any().unbind())
+            }
+            ("refs", "replace") => {
+                let mut refs = Vec::new();
+                for r in key()?.try_iter()? {
+                    refs.push(r?.extract::<String>()?);
+                }
+                engine.with_state_host(|s| s.compaction_state.blob_refs_created = refs);
+                Ok(none())
+            }
+            ("refs", "insert") => {
+                let index: isize = key()?.extract()?;
+                let item: String = value
+                    .ok_or_else(|| PyValueError::new_err("refs.insert takes a value"))?
+                    .extract()?;
+                engine.with_state_host(|s| {
+                    let refs = &mut s.compaction_state.blob_refs_created;
+                    // `list.insert`: a negative index counts from the end,
+                    // and an index past either end is clamped to it.
+                    let len = refs.len() as isize;
+                    let at = if index < 0 {
+                        (len + index).max(0)
+                    } else {
+                        index.min(len)
+                    };
+                    refs.insert(at as usize, item);
+                });
+                Ok(none())
+            }
+            ("failed", "items") => {
+                let items: Vec<(String, i64)> = engine.with_state_host(|s| {
+                    s.compaction_state
+                        .failed_anchor_keys
+                        .iter()
+                        .map(|(k, v)| (k.clone(), *v))
+                        .collect()
+                });
+                Ok(PyList::new(py, items)?.into_any().unbind())
+            }
+            ("failed", "get") => {
+                let key = key()?;
+                let found = match key.extract::<String>() {
+                    Ok(k) => engine.with_state_host(|s| {
+                        s.compaction_state.failed_anchor_keys.get(&k).copied()
+                    }),
+                    Err(_) => None,
+                };
+                match found {
+                    Some(count) => Ok(count.into_pyobject(py)?.into_any().unbind()),
+                    None => Err(pyo3::exceptions::PyKeyError::new_err(key.clone().unbind())),
+                }
+            }
+            ("failed", "set") => {
+                let k: String = key()?.extract()?;
+                let v: i64 = value
+                    .ok_or_else(|| PyValueError::new_err("failed.set takes a value"))?
+                    .extract()?;
+                engine.with_state_host(|s| s.compaction_state.failed_anchor_keys.insert(k, v));
+                Ok(none())
+            }
+            ("failed", "del") => {
+                let key = key()?;
+                let removed = match key.extract::<String>() {
+                    Ok(k) => engine.with_state_host(|s| {
+                        s.compaction_state.failed_anchor_keys.shift_remove(&k)
+                    }),
+                    Err(_) => None,
+                };
+                match removed {
+                    Some(_) => Ok(none()),
+                    None => Err(pyo3::exceptions::PyKeyError::new_err(key.clone().unbind())),
+                }
+            }
+            _ => Err(PyValueError::new_err(format!(
+                "no view operation {field}.{op}"
+            ))),
+        }
     }
 
     fn __richcmp__(
@@ -180,8 +582,13 @@ impl PyCompactionState {
         let Ok(other) = other.cast::<Self>() else {
             return Ok(py.NotImplemented());
         };
-        let mine = PyTuple::new(py, slf.borrow().values.iter().map(|v| v.bind(py)))?;
-        let theirs = PyTuple::new(py, other.borrow().values.iter().map(|v| v.bind(py)))?;
+        let fields = |state: &Bound<'_, Self>| -> PyResult<Vec<Py<PyAny>>> {
+            (0..STATE_FIELDS.len())
+                .map(|i| Self::field(state, i))
+                .collect()
+        };
+        let mine = PyTuple::new(py, fields(slf)?)?;
+        let theirs = PyTuple::new(py, fields(other)?)?;
         let equal = mine.eq(theirs)?;
         let answer = if matches!(op, CompareOp::Eq) {
             equal
@@ -195,11 +602,16 @@ impl PyCompactionState {
     #[allow(non_upper_case_globals)]
     const __hash__: Option<Py<PyAny>> = None;
 
-    fn __repr__(&self, py: Python<'_>) -> PyResult<String> {
+    fn __repr__(slf: &Bound<'_, Self>) -> PyResult<String> {
         let parts = STATE_FIELDS
             .iter()
-            .zip(&self.values)
-            .map(|(name, value)| Ok(format!("{name}={}", value.bind(py).repr()?)))
+            .enumerate()
+            .map(|(i, name)| {
+                Ok(format!(
+                    "{name}={}",
+                    Self::field(slf, i)?.bind(slf.py()).repr()?
+                ))
+            })
             .collect::<PyResult<Vec<_>>>()?;
         Ok(format!("CompactionState({})", parts.join(", ")))
     }
@@ -315,20 +727,17 @@ impl IntoPy for Done {
                 .set_item(slice, PyList::new(py, items)?)?;
         }
         if let Some(state) = &self.state {
-            let mut state = state.bind(py).borrow_mut();
+            let state = state.bind(py);
             match self.write {
                 StateWrite::None => {}
                 StateWrite::Replace(core) => {
                     let ids = PySet::new(py, &core.summarised_turn_ids)?;
-                    state.values[2] = ids.into_any().unbind();
-                    state.values[4] = counts(py, &core.failed_anchor_keys)?.into_any().unbind();
+                    let failed = counts(py, &core.failed_anchor_keys)?;
+                    let mut state = state.borrow_mut();
+                    state.set_field(py, 2, ids.into_any().unbind())?;
+                    state.set_field(py, 4, failed.into_any().unbind())?;
                 }
-                StateWrite::AddIds(ids) => {
-                    let held = state.values[2].bind(py);
-                    for id in ids {
-                        held.call_method1("add", (id,))?;
-                    }
-                }
+                StateWrite::AddIds(ids) => PyCompactionState::add_ids(state, ids)?,
             }
         }
         if let Some((obj, ledger)) = self.ledger {
@@ -1300,8 +1709,49 @@ fn compaction_event_payload(
     )
 }
 
+/// `engine.compaction_state`: the engine's own state (see
+/// [`PyCompactionState`]); a new object is a view of the same state.
+fn get_engine_state(engine: &QueryEngine, py: Python<'_>) -> PyResult<Py<PyAny>> {
+    Ok(Py::new(py, PyCompactionState::of_engine(engine.clone()))?.into_any())
+}
+
+/// `engine.compaction_state = state`: the engine takes the object's values
+/// and the object becomes the engine's state, read and written in place, as
+/// the pin's engine holds the object assigned to it. A state that is
+/// another engine's is copied: two engines never share one native state.
+fn set_engine_state(engine: &QueryEngine, value: &Bound<'_, PyAny>) -> PyResult<()> {
+    let py = value.py();
+    let Ok(state) = value.cast::<PyCompactionState>() else {
+        return Err(crate::surface::unbuilt::UnbuiltError::new_err(format!(
+            "protocore.runtime.query_engine.QueryEngine.compaction_state = {} is not built yet: the native engine \
+             keeps a CompactionState, and another object would not reach the turn",
+            value.get_type().qualname()?
+        )));
+    };
+    let mut state = state.borrow_mut();
+    match state.engine() {
+        Some(own) if own.same(engine) => Ok(()),
+        Some(_) => {
+            let core = state.to_core(py)?;
+            engine.with_state_host(|s| s.compaction_state = core);
+            Ok(())
+        }
+        None => state.adopt_into(py, engine),
+    }
+}
+
 pub(crate) fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
     let ns = namespace::module(m, COMPACTION)?;
+    crate::engine::slot_attrs::register(
+        m.py(),
+        crate::engine::slot_attrs::SlotAttr {
+            name: "compaction_state",
+            area: "context",
+            get: get_engine_state,
+            set: set_engine_state,
+            del: None,
+        },
+    )?;
     ns.add_class::<PyCompactionState>()?;
     ns.add_class::<PySummarisationUnit>()?;
     for f in [
