@@ -472,6 +472,80 @@ pin), and `object.__setattr__` reaches the field's native setter.
 `copy.deepcopy`/`pickle` fail on the `mappingproxy` of `tool_group_loads`,
 as on the pin.
 
+## Values the state cannot hold
+
+The pin's engine takes any value on any attribute; the native engine keeps
+its attributes as typed state. A value a slot cannot convert, a non-`bool`
+given to a flag slot, a value the typed setters of `turn_count`,
+`total_usage` and `_stop_requested` refuse, and a list holding an item the
+state's list cannot hold are *held* by the engine object as the host's own
+object (`engine/held.rs`), never in the instance's `__dict__`:
+
+* reading the attribute gives the held object back;
+* `del` or an assignment of a value the state can hold takes it out;
+* a re-arm lets go of every held value but those of `_REARM_PRESERVED_ATTRS`;
+* while a value of an attribute the turn reads is held, every use of the
+  native engine through the engine object (`QueryEngineCore::engine`: a
+  turn, a snapshot, a module function) raises `UnbuiltError` naming it;
+* a held value of a continuity record (`held::SNAPSHOT_ONLY`: the run's
+  records and `last_heartbeat_ms`, which only the snapshot reads) refuses
+  only the snapshot, and so does a non-empty record list while the snapshot
+  does not carry the records (`EngineCell::records`, answered as the
+  snapshot's `has_attr`).
+
+The checks are atomic loads; an engine with nothing held pays nothing else.
+`context_manager` is not held: its setter refuses a manager whose methods the
+native turn would not call, which is a seam rather than a type.
+
+### One object per attribute
+
+A slot builds a new object of the state on each read; the pin's attribute is
+one object until something assigns it. So the engine object remembers the
+object each slot last read as (`QueryEngineCore::remembered`), made on the
+first read from the host, and reads as it again while the state's value is
+equal to it. An assignment or `del` forgets it; a re-arm forgets those of the
+attributes it starts over. `_exact_token_counts` and
+`_candidate_delivery_gate` are objects the engine makes once: read, each is
+the first object made until it is assigned. The turn never reads or makes
+these objects.
+
+### Attributes the native turn never moves
+
+These hold the pin's `__init__` value for the whole life of a native engine,
+because the native turn never produces what moves them: they belong to
+paths the native turn refuses loudly.
+
+| attribute | why it never moves |
+|---|---|
+| `_pending_public_message_start`, `_pending_public_reader_turn_events`, `_holding_reader_message` | the reader-envelope hold of a gated candidate delivery; the native turn refuses a gated delivery (`query::project_public_turn_event`) |
+| `_pending_rules_activated` | the rules a filesystem touch newly activated; rules discovery is refused on (`query::skills`) |
+| `_candidate_delivery_gate` | a value of the config (`verification_delivery`, `run_id`, `root_run_id`), which the native turn reads instead; read, it is built from the config as it stands |
+| `_exact_token_counts` | the exact-count cache; exact counting is refused natively when it would count |
+| `last_heartbeat_ms` | the host's own beat, carried by the snapshot only; until the snapshot carries it a value other than `0` is held |
+
+Each reads as that value; assigning an equal value is no change, and any
+other value is held (above).
+
+### Live lists
+
+`open_intents`, `active_rule_paths`, `discovered_rules`, `session_grants`,
+`profile_audit`, `usage_rows`, `lanes`, `spans`, `_steer_queue` and
+`_follow_up_queue` are one sequence per engine over the engine state's fields (`engine/state_list.rs`). A list
+operation applies to the facade's objects of the state and puts the result
+back with a compare-and-swap on the state. A record of `open_intents` put in
+or read out stays attached to the engine's record (`mutable::Hooks` on
+`IntentRecord`): field reads take in the state's record, field assignments
+write it back. An item of the other lists reads as a new object of the
+state's value, so a change made inside an item read does not reach the state
+(the pin's code only assigns and appends these). A list operation whose
+result holds an item of another type makes that list the attribute's held
+value (above).
+
+The weak references to the history the pin keeps (`_dispatched_history`,
+`_persisted_history`, `_prompt_anchor`) read as `None` while the crate holds
+none; a reference the native engine recorded is not handed out
+(`UnbuiltError`), and only `None` is assigned to the state.
+
 ## The inventory test that reads source
 
 `test_rearm_state_inventory.py::test_every_attached_attribute_is_classified`

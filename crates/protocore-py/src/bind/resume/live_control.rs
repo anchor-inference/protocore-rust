@@ -390,7 +390,7 @@ impl PyQueueMerge {
 // --- entries ---------------------------------------------------------------
 
 /// One queue entry as the crate reads it.
-fn entry_of(obj: &Bound<'_, PyAny>) -> PyResult<QueueEntry> {
+pub(crate) fn entry_of(obj: &Bound<'_, PyAny>) -> PyResult<QueueEntry> {
     let py = obj.py();
     if let Ok(item) = obj.cast::<PyQueuedPrompt>() {
         return Ok(QueueEntry::Prompt(item.borrow().native(py)?));
@@ -421,7 +421,7 @@ fn entries_of(obj: Option<&Bound<'_, PyAny>>) -> PyResult<Vec<QueueEntry>> {
 }
 
 /// One entry as a Python object; the engine keeps only dicts and items.
-fn entry_to_py<'py>(py: Python<'py>, entry: &QueueEntry) -> PyResult<Bound<'py, PyAny>> {
+pub(crate) fn entry_to_py<'py>(py: Python<'py>, entry: &QueueEntry) -> PyResult<Bound<'py, PyAny>> {
     match entry {
         QueueEntry::Dict(map) => py_of(py, &Value::Object(map.clone())),
         QueueEntry::Prompt(item) => Ok(Bound::new(py, PyQueuedPrompt::of(py, item)?)?.into_any()),
@@ -904,43 +904,6 @@ fn leftover_queued_ids(engine: &Bound<'_, PyAny>) -> PyResult<Vec<String>> {
 
 // --- the engine's slots ----------------------------------------------------
 
-fn get_steer(engine: &QueryEngine, py: Python<'_>) -> PyResult<Py<PyAny>> {
-    let steer = engine.with_state_host(|s| s.live_queues.steer.clone());
-    Ok(entries_to_py(py, &steer)?.into_any().unbind())
-}
-
-fn set_steer(engine: &QueryEngine, value: &Bound<'_, PyAny>) -> PyResult<()> {
-    let entries = native_entries(value)?;
-    engine.with_state_host(|s| s.live_queues.steer = entries);
-    Ok(())
-}
-
-fn get_follow_up(engine: &QueryEngine, py: Python<'_>) -> PyResult<Py<PyAny>> {
-    let follow_up = engine.with_state_host(|s| s.live_queues.follow_up.clone());
-    Ok(entries_to_py(py, &follow_up)?.into_any().unbind())
-}
-
-fn set_follow_up(engine: &QueryEngine, value: &Bound<'_, PyAny>) -> PyResult<()> {
-    let entries = native_entries(value)?;
-    engine.with_state_host(|s| s.live_queues.follow_up = entries);
-    Ok(())
-}
-
-/// What the native engine's queue may hold: dicts and items. Anything else
-/// is refused at the assignment, loudly, rather than lost on the next read.
-fn native_entries(value: &Bound<'_, PyAny>) -> PyResult<Vec<QueueEntry>> {
-    let entries = entries_of(Some(value))?;
-    if entries
-        .iter()
-        .any(|entry| matches!(entry, QueueEntry::Other { .. }))
-    {
-        return Err(PyTypeError::new_err(
-            "the native engine's queues hold dicts and QueuedPrompt items only",
-        ));
-    }
-    Ok(entries)
-}
-
 fn get_sync(engine: &QueryEngine, py: Python<'_>) -> PyResult<Py<PyAny>> {
     let sync = engine.with_state_host(|s| s.live_queues.sync.clone());
     Ok(Py::new(py, PyQueueSync::of(py, &sync)?)?.into_any())
@@ -961,27 +924,18 @@ fn set_sync(engine: &QueryEngine, value: &Bound<'_, PyAny>) -> PyResult<()> {
 }
 
 fn register_slots(py: Python<'_>) -> PyResult<()> {
-    for (name, get, set) in [
-        (
-            "_steer_queue",
-            get_steer as slot_attrs::SlotGet,
-            set_steer as slot_attrs::SlotSet,
-        ),
-        ("_follow_up_queue", get_follow_up, set_follow_up),
-        ("_queue_sync", get_sync, set_sync),
-    ] {
-        slot_attrs::register(
-            py,
-            SlotAttr {
-                name,
-                area: AREA,
-                get,
-                set,
-                del: None,
-            },
-        )?;
-    }
-    Ok(())
+    // `_steer_queue` and `_follow_up_queue` are live lists of the engine
+    // object (`engine::state_list`), over `entry_of` / `entry_to_py`.
+    slot_attrs::register(
+        py,
+        SlotAttr {
+            name: "_queue_sync",
+            area: AREA,
+            get: get_sync,
+            set: set_sync,
+            del: None,
+        },
+    )
 }
 
 pub(super) fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {

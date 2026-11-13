@@ -73,9 +73,15 @@ def test_an_entry_the_native_queue_cannot_hold_is_refused_loudly() -> None:
     # The pin's attribute takes any list; the native queue cannot hold this
     # entry, and says so as a gap of the translation rather than a TypeError
     # the reference never raises.
+    # It is held as it is, and the engine is not used while it is.
     engine = _engine()
-    with pytest.raises(rs.UnbuiltError, match="queues hold dicts"):
-        engine._steer_queue = [object()]
+    entry = [object()]
+    engine._steer_queue = entry
+    assert engine._steer_queue is entry
+    with pytest.raises(rs.UnbuiltError, match="_steer_queue"):
+        engine.snapshot()
+    del engine._steer_queue
+    assert engine._steer_queue == []
 
 
 def test_the_caps_refuse_as_the_reference_does() -> None:
