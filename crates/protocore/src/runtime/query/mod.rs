@@ -2529,10 +2529,12 @@ pub mod policies {
                 .await
             })
         });
-        let protect_index = Arc::new(|history: &crate::ports::history::HistorySnapshot| {
-            let messages: Vec<_> = history_messages(history);
-            crate::runtime::context::compaction::current_tool_batch_protect_index(&messages)
-                .map(|index| index as i64)
+        let protect_index = Arc::new(|cx: &CallCx, engine: &dyn TurnState| {
+            let messages: Vec<_> = history_messages(&engine.history(cx)?);
+            Ok(
+                crate::runtime::context::compaction::current_tool_batch_protect_index(&messages)
+                    .map(|index| index as i64),
+            )
         });
         // `_current_prompt_tokens` (`query.py:2779`).
         let tokens_engine = engine.clone();

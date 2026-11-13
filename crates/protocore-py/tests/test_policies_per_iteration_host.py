@@ -9,7 +9,10 @@ events; an empty pass backs the gate off.
 """
 from __future__ import annotations
 
+import asyncio
+import contextvars
 import inspect
+import threading
 from typing import Any
 
 import pytest
@@ -80,3 +83,47 @@ async def test_a_protect_index_that_raises_is_the_policys_error() -> None:
     turn = type("Turn", (), {"engine": engine})()
     with pytest.raises(LookupError):
         [e async for e in policy.apply(turn)]
+
+
+_CV: contextvars.ContextVar[str] = contextvars.ContextVar("per_iteration_protect", default="unset")
+
+
+@pytest.mark.turn_paths("consumer", "runtime")
+@pytest.mark.asyncio
+async def test_protect_index_runs_in_the_applying_task_on_the_engines_own_history(turn_path: Any) -> None:
+    # The reference evaluates `protect_index(engine.history)` as an argument
+    # of its `_compact` call: in the task that applies the policy, on the
+    # engine's own list, whatever the list holds.
+    engine = _Engine()
+    engine.history = [object()]
+    main = threading.current_thread()
+    applying = asyncio.current_task()
+    seen: dict[str, Any] = {}
+    _CV.set("set by the applying task")
+
+    def protect(history: Any) -> int:
+        seen["history_is_the_engines"] = history is engine.history
+        seen["thread_is_the_loops"] = threading.current_thread() is main
+        seen["task"] = asyncio.current_task() is applying
+        seen["context"] = _CV.get()
+        return 0
+
+    async def compact(eng: Any, **kwargs: Any):  # type: ignore[no-untyped-def]
+        seen["protect_tail_from_index"] = kwargs["protect_tail_from_index"]
+        yield TurnEvent(
+            type=EventType.COMPACTION_COMPLETED,
+            run_id="r",
+            payload={"tokens_before": 10, "tokens_after": 5},
+        )
+
+    policy = PerIterationCompactionPolicy(compact=compact, protect_index=protect, prompt_tokens=lambda e: 0)
+    turn = type("Turn", (), {"engine": engine})()
+    events = [e async for e in policy.apply(turn)]
+    assert [e.type for e in events] == [EventType.COMPACTION_COMPLETED]
+    assert seen == {
+        "history_is_the_engines": True,
+        "thread_is_the_loops": True,
+        "task": True,
+        "context": "set by the applying task",
+        "protect_tail_from_index": 0,
+    }
