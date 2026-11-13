@@ -113,6 +113,9 @@ pub const RESTORED_FIELDS: &[&str] = &[
     "circuit_breaker_streak",
     "pre_terminal_self_verify_used",
     "self_verify_extra_turns_used",
+    "pre_dispatch_terminal_verify_used",
+    "terminal_candidate",
+    "terminal_candidate_reveto_used",
     "finalize_prose_gate_used",
     "pointer_answer_repair_attempts",
     "pointer_answer_repair_released",
@@ -164,15 +167,10 @@ pub const IDENTITY_FIELDS: &[&str] = &[
 /// hold, with the value a fresh engine's snapshot writes for each
 /// (`snapshot.rs`). A snapshot whose field differs is refused loudly.
 pub fn unheld_fields() -> Vec<(&'static str, Value)> {
-    let f = || Value::Bool(false);
     let z = || Value::from(0);
-    let n = || Value::Null;
     let l = || Value::Array(Vec::new());
     vec![
         ("last_heartbeat_ms", z()),
-        ("pre_dispatch_terminal_verify_used", f()),
-        ("terminal_candidate", n()),
-        ("terminal_candidate_reveto_used", f()),
         ("active_rule_paths", l()),
         ("discovered_rules", l()),
         ("session_grants", l()),
@@ -565,6 +563,13 @@ fn parse_self_verify(
     Ok(crate::runtime::query::terminal::SelfVerifyState {
         used: truthy(snapshot, "pre_terminal_self_verify_used"),
         extra_turns_used: int_or(snapshot, "self_verify_extra_turns_used", 0)?,
+        // `:3891-3905`.
+        pre_dispatch_used: truthy(snapshot, "pre_dispatch_terminal_verify_used"),
+        candidate: match snapshot.get("terminal_candidate") {
+            Some(Value::Object(candidate)) => Some(candidate.clone()),
+            _ => None,
+        },
+        candidate_reveto_used: truthy(snapshot, "terminal_candidate_reveto_used"),
     })
 }
 

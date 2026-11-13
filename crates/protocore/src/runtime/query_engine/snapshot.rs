@@ -423,6 +423,18 @@ fn build(
                         "self_verify_extra_turns_used",
                         Value::from(s.extra_turns_used),
                     ),
+                    (
+                        "pre_dispatch_terminal_verify_used",
+                        Value::Bool(s.pre_dispatch_used),
+                    ),
+                    (
+                        "terminal_candidate",
+                        s.candidate.clone().map_or(Value::Null, Value::Object),
+                    ),
+                    (
+                        "terminal_candidate_reveto_used",
+                        Value::Bool(s.candidate_reveto_used),
+                    ),
                 ]
             },
         ));
@@ -606,9 +618,15 @@ fn build(
         "self_verify_extra_turns_used",
         slot_field("self_verify_extra_turns_used"),
     );
-    put("pre_dispatch_terminal_verify_used", Value::Bool(false));
-    put("terminal_candidate", Value::Null);
-    put("terminal_candidate_reveto_used", Value::Bool(false));
+    put(
+        "pre_dispatch_terminal_verify_used",
+        slot_field("pre_dispatch_terminal_verify_used"),
+    );
+    put("terminal_candidate", slot_field("terminal_candidate"));
+    put(
+        "terminal_candidate_reveto_used",
+        slot_field("terminal_candidate_reveto_used"),
+    );
     // `:3277-3282`.
     put(
         "finalize_prose_gate_used",

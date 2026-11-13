@@ -115,13 +115,13 @@ async fn a_refused_snapshot_changes_nothing() {
 async fn a_field_the_native_engine_does_not_hold_is_refused_loudly_and_changes_nothing() {
     let source = a_finished_run().await;
     let mut taken = snapshot_of(&source.engine);
-    taken.insert("terminal_candidate_reveto_used".into(), json!(true));
+    taken.insert("spans".into(), json!([{"name": "kept elsewhere"}]));
     let picked_up = rig();
     seamed(&picked_up.engine);
     let before = timeless(snapshot_of(&picked_up.engine));
     match resume(&picked_up.engine, &taken).await {
         Err(ResumeError::Turn(TurnError::Unbuilt { what, .. })) => {
-            assert!(what.contains("terminal_candidate_reveto_used"), "{what}")
+            assert!(what.contains("spans"), "{what}")
         }
         other => panic!("not refused as unbuilt: {other:?}"),
     }
@@ -301,10 +301,13 @@ async fn a_resumed_run_keeps_its_breaker_and_does_not_verify_again() {
     let slots = picked_up.engine.slots();
     // The one corrective turn is spent: a second self-verify does not fire.
     assert_eq!(
-        slots.with_unwitnessed(|s: &mut SelfVerifyState| s.clone()),
+        slots.with_unwitnessed(
+            |s: &mut protocore::runtime::query::terminal::SelfVerifyState| s.clone()
+        ),
         SelfVerifyState {
             used: true,
-            extra_turns_used: 1
+            extra_turns_used: 1,
+            ..SelfVerifyState::default()
         }
     );
     let (notified, streak) = slots.with_unwitnessed(|s: &mut RoundState| {
@@ -411,4 +414,46 @@ async fn the_live_thinking_choice_travels_through_a_snapshot() {
             .with_state_host(|s| s.live_thinking_enabled),
         None
     );
+}
+
+#[tokio::test]
+async fn the_preserved_terminal_candidate_and_its_latches_travel_through_a_snapshot() {
+    let source = a_finished_run().await;
+    source.engine.slots().with_unwitnessed(
+        |s: &mut protocore::runtime::query::terminal::SelfVerifyState| {
+            s.pre_dispatch_used = true;
+            s.candidate_reveto_used = true;
+            s.candidate = json!({"tool": "Finalize", "substantive": true})
+                .as_object()
+                .cloned();
+        },
+    );
+    let taken = snapshot_of(&source.engine);
+    assert_eq!(taken["pre_dispatch_terminal_verify_used"], json!(true));
+    assert_eq!(taken["terminal_candidate_reveto_used"], json!(true));
+    assert_eq!(
+        taken["terminal_candidate"],
+        json!({"tool": "Finalize", "substantive": true})
+    );
+    let picked_up = rig();
+    seamed(&picked_up.engine);
+    resume(&picked_up.engine, &taken).await.unwrap();
+    let restored = picked_up
+        .engine
+        .slots()
+        .with_unwitnessed(|s: &mut protocore::runtime::query::terminal::SelfVerifyState| s.clone());
+    assert!(restored.pre_dispatch_used && restored.candidate_reveto_used);
+    assert_eq!(
+        restored.candidate.map(serde_json::Value::Object),
+        Some(json!({"tool": "Finalize", "substantive": true}))
+    );
+    // A candidate that is not a dict resumes as none.
+    let mut odd = taken.clone();
+    odd.insert("terminal_candidate".into(), json!("draft"));
+    resume(&picked_up.engine, &odd).await.unwrap();
+    let restored = picked_up
+        .engine
+        .slots()
+        .with_unwitnessed(|s: &mut protocore::runtime::query::terminal::SelfVerifyState| s.clone());
+    assert_eq!(restored.candidate, None);
 }
