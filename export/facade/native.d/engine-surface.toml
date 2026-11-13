@@ -80,4 +80,6 @@ names = [
     "protocore.runtime.query._drain_dispatch_tool_deferred",
     "protocore.runtime.query._synthesize_delegation_error_result",
     "protocore.runtime.query._pre_tool_use_match_predicate",
+    "protocore.runtime.query.resume_approved_tool",
+    "protocore.runtime.query.resume_interrupts",
 ]

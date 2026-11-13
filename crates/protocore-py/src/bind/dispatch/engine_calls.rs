@@ -35,6 +35,14 @@ enum Call {
         options: DispatchToolOptions,
     },
     Replay,
+    ResumeApproved {
+        tool_call: ToolCall,
+    },
+    ResumeInterrupts {
+        resolutions:
+            indexmap::IndexMap<String, protocore::contracts::interrupt::InterruptResolution>,
+        allow_partial: bool,
+    },
 }
 
 struct EngineCall {
@@ -83,6 +91,24 @@ impl TurnBody for EngineCall {
                     dispatch_tool_with(&engine, &cx, &tool_call, &mut sink, options).await
                 }
                 Call::Replay => replay_recorded_tool_outcomes(&engine, &mut cx).await,
+                Call::ResumeApproved { tool_call } => {
+                    protocore::runtime::query::resume::resume_approved_tool(
+                        &engine, &mut cx, &tool_call,
+                    )
+                    .await
+                }
+                Call::ResumeInterrupts {
+                    resolutions,
+                    allow_partial,
+                } => {
+                    protocore::runtime::query::resume::resume_interrupts(
+                        &engine,
+                        &mut cx,
+                        &resolutions,
+                        allow_partial,
+                    )
+                    .await
+                }
             };
             result.map(|()| None).map_err(failure_of)
         })
@@ -95,12 +121,8 @@ fn generator(py: Python<'_>) -> PyResult<&Bound<'_, PyAny>> {
     static CELL: PyOnceLock<Py<PyAny>> = PyOnceLock::new();
     let made = CELL.get_or_try_init(py, || -> PyResult<Py<PyAny>> {
         let code = c"async def _engine_events(open_stream):\n    turn = open_stream()\n    try:\n        while True:\n            try:\n                event = await turn.next()\n            except StopAsyncIteration:\n                return\n            yield event\n    finally:\n        await turn.close()\n";
-        let module = PyModule::from_code(
-            py,
-            code,
-            c"protocore/runtime/query.py",
-            c"protocore._rs._engine_events",
-        )?;
+        let module =
+            super::dispatcher::helper_module(py, code, c"protocore._rs._engine_events")?;
         Ok(module.getattr("_engine_events")?.unbind())
     })?;
     Ok(made.bind(py))
@@ -404,6 +426,63 @@ fn _pre_tool_use_match_predicate(py: Python<'_>, engine: &Bound<'_, PyAny>) -> P
     awaitable(py, native, Job::Predicate)
 }
 
+/// `resume_approved_tool(engine, tool_call)` (`query.py:12815`).
+#[pyfunction]
+fn resume_approved_tool(
+    py: Python<'_>,
+    engine: &Bound<'_, PyAny>,
+    tool_call: &Bound<'_, PyAny>,
+) -> PyResult<Py<PyAny>> {
+    let native = native_engine(engine)?;
+    let tool_call: ToolCall = model_from_host(tool_call, "protocore.contracts.types.ToolCall")?;
+    open(py, native, Call::ResumeApproved { tool_call })
+}
+
+/// `resume_interrupts(engine, resolutions, *, allow_partial=False)`
+/// (`query.py:12616`).
+#[pyfunction]
+#[pyo3(signature = (engine, resolutions, *, allow_partial=false))]
+fn resume_interrupts(
+    py: Python<'_>,
+    engine: &Bound<'_, PyAny>,
+    resolutions: &Bound<'_, PyAny>,
+    allow_partial: bool,
+) -> PyResult<Py<PyAny>> {
+    let native = native_engine(engine)?;
+    let mut map = indexmap::IndexMap::new();
+    for pair in resolutions.call_method0("items")?.try_iter()? {
+        let (key, value): (String, Bound<'_, PyAny>) = pair?.extract()?;
+        match crate::types::contracts::interrupt::read_resolution(&value)? {
+            Some(mut read) => {
+                // The corrected arguments themselves, not only that there are some.
+                let updated = value.getattr("updated_input")?;
+                if !updated.is_none() {
+                    read.updated_input = Some(
+                        <serde_json::Map<String, serde_json::Value> as crate::compat::convert::FromHost>::from_host(
+                            &updated,
+                        )?,
+                    );
+                }
+                map.insert(key, read);
+            }
+            None => {
+                return Err(pyo3::exceptions::PyTypeError::new_err(format!(
+                    "resume_interrupts: {} is not an interrupt resolution",
+                    value.repr()?
+                )));
+            }
+        }
+    }
+    open(
+        py,
+        native,
+        Call::ResumeInterrupts {
+            resolutions: map,
+            allow_partial,
+        },
+    )
+}
+
 pub(super) fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
     let ns = crate::surface::namespace::module(m, MODULE)?;
     add_function(&ns, MODULE, wrap_pyfunction!(_dispatch_tool, &ns)?)?;
@@ -417,6 +496,8 @@ pub(super) fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
         wrap_pyfunction!(_drain_dispatch_tool_deferred, &ns)?,
         wrap_pyfunction!(_synthesize_delegation_error_result, &ns)?,
         wrap_pyfunction!(_pre_tool_use_match_predicate, &ns)?,
+        wrap_pyfunction!(resume_approved_tool, &ns)?,
+        wrap_pyfunction!(resume_interrupts, &ns)?,
     ] {
         add_function(&ns, MODULE, function)?;
     }
