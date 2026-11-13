@@ -502,6 +502,12 @@ impl TurnBody for LifecycleCall {
     }
 }
 
+/// The `next_` of an around chain as the host's callable (the host registry's
+/// `around` is handed the same one an around handler is).
+pub(crate) fn around_next_to_host(py: Python<'_>, next: AroundNext) -> PyResult<Py<PyAny>> {
+    next_to_py(py, next)
+}
+
 /// The `next_` an around handler is handed.
 fn next_to_py(py: Python<'_>, next: AroundNext) -> PyResult<Py<PyAny>> {
     let function = PyCFunction::new_closure(
@@ -790,6 +796,25 @@ fn registration_from_py(obj: &Bound<'_, PyAny>) -> PyResult<LifecycleRegistratio
         priority: 0,
         timeout_s: None,
         seq: 0,
+    })
+}
+
+/// A registration read off a host object's fields (the native dataclass or any
+/// object with the same attributes): the handler is a call of the host's own
+/// callable, run inline in the drive's task like every host handler.
+pub(crate) fn registration_from_host(obj: &Bound<'_, PyAny>) -> PyResult<LifecycleRegistration> {
+    let kind = kind_from_py(&obj.getattr("kind")?)?;
+    let timeout_s: Option<f64> = obj.getattr("timeout_s")?.extract()?;
+    let handler = Arc::new(obj.getattr("handler")?.unbind());
+    Ok(LifecycleRegistration {
+        point: point_from_py(&obj.getattr("point")?)?,
+        kind,
+        owner: str_attr(obj, "owner")?,
+        handler: host_handler(kind, handler, timeout_s),
+        scope: scope_from_py(&obj.getattr("scope")?)?,
+        priority: obj.getattr("priority")?.extract()?,
+        timeout_s,
+        seq: obj.getattr("seq")?.extract()?,
     })
 }
 
