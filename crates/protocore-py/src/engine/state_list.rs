@@ -23,9 +23,13 @@
 //! facade's record, or one whose fields are not of their declared types) is
 //! refused with `UnbuiltError`, and the list stays as it was.
 //!
-//! The sequence is bound to the engine, not to one list: `h =
-//! engine.open_intents; engine.open_intents = []` leaves `h` reading the
-//! engine's new list, and `engine.open_intents is engine.open_intents`.
+//! The sequence is the attribute's list until the attribute is given
+//! another one: `engine.open_intents is engine.open_intents`, and the
+//! sequence outlives a re-arm, which keeps the list. After `h =
+//! engine.open_intents; engine.open_intents = [...]` (or a resume, which
+//! assigns the lists afresh) `h` is the engine's no more: it is a plain list
+//! of the items it held then, as the pin's old list is, and the attribute
+//! reads as a new sequence over the new list.
 
 use pyo3::prelude::*;
 use pyo3::pyclass::CompareOp;
@@ -64,6 +68,20 @@ pub(crate) trait ListSpec {
     /// none is ([`super::items`]); a new object of the item for a list
     /// whose items stand for nothing.
     fn host_object<'py>(
+        py: Python<'py>,
+        engine: &QueryEngine,
+        index: usize,
+        item: &Self::Item,
+    ) -> PyResult<Bound<'py, PyAny>> {
+        let _ = index;
+        Self::to_host(py, engine, item)
+    }
+    /// The list as `before` holds it.
+    fn captured(before: &ListsBefore) -> &[Self::Item];
+    /// The object that stood for `item` at `index` before the list was
+    /// assigned afresh, let go of with the item's values; a new object of
+    /// the item where none stood.
+    fn let_go<'py>(
         py: Python<'py>,
         engine: &QueryEngine,
         index: usize,
@@ -306,6 +324,9 @@ pub(crate) struct EngineStateList {
     /// lists the snapshot cannot carry yet.
     held: Arc<Held>,
     cell: Arc<EngineCell>,
+    /// The list this sequence became when the attribute was given another
+    /// one: from then on the sequence is that plain list.
+    own: pyo3::sync::PyOnceLock<Py<PyList>>,
 }
 
 impl EngineStateList {
@@ -320,10 +341,26 @@ impl EngineStateList {
             field,
             held,
             cell,
+            own: pyo3::sync::PyOnceLock::new(),
         }
     }
 
+    /// The attribute is given another list: this sequence is `items` from
+    /// now on, the engine's no more.
+    pub(crate) fn let_go(&self, py: Python<'_>, items: Bound<'_, PyList>) {
+        let _ = self.own.set(py, items.unbind());
+    }
+
+    /// The items the sequence reads as now.
+    pub(crate) fn content<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyList>> {
+        let list = self.list(py)?;
+        PyList::new(py, list.iter())
+    }
+
     fn list<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyList>> {
+        if let Some(own) = self.own.get(py) {
+            return Ok(own.bind(py).clone());
+        }
         if let Some(held) = self.held.value(py, self.field.name())? {
             return held
                 .into_bound(py)
@@ -341,6 +378,9 @@ impl EngineStateList {
         op: &dyn Fn(&Bound<'py, PyList>) -> PyResult<R>,
     ) -> PyResult<R> {
         let name = self.field.name();
+        if let Some(own) = self.own.get(py) {
+            return op(own.bind(py));
+        }
         if let Some(held) = self.held.value(py, name)? {
             return match held.bind(py).cast::<PyList>() {
                 Ok(list) => op(list),
@@ -367,7 +407,7 @@ impl EngineStateList {
 #[pymethods]
 impl EngineStateList {
     fn __len__(&self, py: Python<'_>) -> PyResult<usize> {
-        if self.held.holds(py, self.field.name())? {
+        if self.own.get(py).is_some() || self.held.holds(py, self.field.name())? {
             return Ok(self.list(py)?.len());
         }
         Ok(with_spec!(self.field, S => S::load(&self.engine).len()))
@@ -852,6 +892,45 @@ const INTENT_FIELDS: [&str; 13] = [
     "_key",
 ];
 
+/// A new facade `IntentRecord` with the record's fields.
+fn made_record<'py>(py: Python<'py>, record: &IntentRecord) -> PyResult<Bound<'py, PyAny>> {
+    let kwargs = PyDict::new(py);
+    kwargs.set_item("operation_id", &record.operation_id)?;
+    kwargs.set_item("tool_name", &record.tool_name)?;
+    kwargs.set_item("tool_call_id", &record.tool_call_id)?;
+    kwargs.set_item(
+        "reserved_result_ids",
+        PyList::new(py, &record.reserved_result_ids)?,
+    )?;
+    kwargs.set_item("replay", &record.replay)?;
+    kwargs.set_item("repeat_safe", record.repeat_safe)?;
+    kwargs.set_item("state", &record.state)?;
+    kwargs.set_item("outcome", &record.outcome)?;
+    kwargs.set_item("result", &record.result)?;
+    kwargs.set_item("arguments_fingerprint", &record.arguments_fingerprint)?;
+    kwargs.set_item("pause_fingerprint", &record.pause_fingerprint)?;
+    kwargs.set_item("reported", record.reported)?;
+    let made = facade_attr(py, INTENT_MODULE, "IntentRecord")?.call((), Some(&kwargs))?;
+    if !record.key.is_empty() {
+        made.setattr("_key", &record.key)?;
+    }
+    Ok(made)
+}
+
+/// The record of a facade `IntentRecord`, field by field.
+fn record_from_host(item: &Bound<'_, PyAny>) -> PyResult<IntentRecord> {
+    let py = item.py();
+    let class = facade_attr(py, INTENT_MODULE, "IntentRecord")?;
+    if !item.is_instance(&class)? {
+        return Err(refused(format!("a {}", item.get_type().name()?)));
+    }
+    let fields = PyDict::new(py);
+    for name in INTENT_FIELDS {
+        fields.set_item(name, item.getattr(name)?)?;
+    }
+    record_of_fields(&fields)
+}
+
 impl ListSpec for OpenIntents {
     type Item = IntentRecord;
 
@@ -885,42 +964,35 @@ impl ListSpec for OpenIntents {
         if let Some(object) = attached_object(py, engine, &key) {
             return Ok(object);
         }
-        let kwargs = PyDict::new(py);
-        kwargs.set_item("operation_id", &record.operation_id)?;
-        kwargs.set_item("tool_name", &record.tool_name)?;
-        kwargs.set_item("tool_call_id", &record.tool_call_id)?;
-        kwargs.set_item(
-            "reserved_result_ids",
-            PyList::new(py, &record.reserved_result_ids)?,
-        )?;
-        kwargs.set_item("replay", &record.replay)?;
-        kwargs.set_item("repeat_safe", record.repeat_safe)?;
-        kwargs.set_item("state", &record.state)?;
-        kwargs.set_item("outcome", &record.outcome)?;
-        kwargs.set_item("result", &record.result)?;
-        kwargs.set_item("arguments_fingerprint", &record.arguments_fingerprint)?;
-        kwargs.set_item("pause_fingerprint", &record.pause_fingerprint)?;
-        kwargs.set_item("reported", record.reported)?;
-        let made = facade_attr(py, INTENT_MODULE, "IntentRecord")?.call((), Some(&kwargs))?;
-        if !record.key.is_empty() {
-            made.setattr("_key", &record.key)?;
-        }
+        let made = made_record(py, record)?;
         attach(py, engine, &made, key);
         Ok(made)
     }
 
+    fn captured(before: &ListsBefore) -> &[IntentRecord] {
+        &before.open_intents
+    }
+
+    fn let_go<'py>(
+        py: Python<'py>,
+        engine: &QueryEngine,
+        _index: usize,
+        record: &IntentRecord,
+    ) -> PyResult<Bound<'py, PyAny>> {
+        let made = made_record(py, record)?;
+        let Some(object) = attached_object(py, engine, &key_of(record)) else {
+            return Ok(made);
+        };
+        detach(&object);
+        for name in INTENT_FIELDS {
+            object.setattr(name, made.getattr(name)?)?;
+        }
+        Ok(object)
+    }
+
     /// The record of a facade `IntentRecord`, field by field.
     fn from_host(item: &Bound<'_, PyAny>) -> PyResult<IntentRecord> {
-        let py = item.py();
-        let class = facade_attr(py, INTENT_MODULE, "IntentRecord")?;
-        if !item.is_instance(&class)? {
-            return Err(refused(format!("a {}", item.get_type().name()?)));
-        }
-        let fields = PyDict::new(py);
-        for name in INTENT_FIELDS {
-            fields.set_item(name, item.getattr(name)?)?;
-        }
-        record_of_fields(&fields)
+        record_from_host(item)
     }
 
     fn stored(engine: &QueryEngine, objects: &[Bound<'_, PyAny>], items: &[IntentRecord]) {
@@ -1071,6 +1143,9 @@ macro_rules! state_field_spec {
             fn store_field(engine: &QueryEngine, new: Vec<$item>) {
                 engine.with_state_host(|s| s.$field = new);
             }
+            fn captured_field(before: &ListsBefore) -> &[$item] {
+                &before.$field
+            }
             #[allow(dead_code, reason = "read by the lists whose items stand for records")]
             fn item_at(engine: &QueryEngine, index: usize) -> Option<$item> {
                 engine.with_state_host(|s| s.$field.get(index).cloned())
@@ -1112,6 +1187,14 @@ macro_rules! state_list_spec {
             ) -> PyResult<()> {
                 settle::<Self>(py, engine, objects)
             }
+            fn let_go<'py>(
+                py: Python<'py>,
+                engine: &QueryEngine,
+                index: usize,
+                item: &$item,
+            ) -> PyResult<Bound<'py, PyAny>> {
+                let_go_record::<Self>(py, engine, index, item)
+            }
         });
     };
     (@impl $spec:ident, $item:ty, $to:expr, $from:expr, { $($extra:tt)* }) => {
@@ -1146,6 +1229,9 @@ macro_rules! state_list_spec {
                 ($from)(item)
             }
             fn stored(_: &QueryEngine, _: &[Bound<'_, PyAny>], _: &[$item]) {}
+            fn captured(before: &ListsBefore) -> &[$item] {
+                Self::captured_field(before)
+            }
             $($extra)*
         }
     };
@@ -1413,6 +1499,27 @@ fn thaw<S: StandsFor>(object: &Bound<'_, PyAny>) -> PyResult<()> {
     Ok(())
 }
 
+/// The object that stood at `index` let go of with `item`'s values, or a
+/// new object of `item`.
+fn let_go_record<'py, S: StandsFor>(
+    py: Python<'py>,
+    engine: &QueryEngine,
+    index: usize,
+    item: &S::Item,
+) -> PyResult<Bound<'py, PyAny>> {
+    let made = S::to_host(py, engine, item)?;
+    let Some(object) = super::items::object_at(py, engine, S::FIELD, index) else {
+        return Ok(made);
+    };
+    super::items::release_at(engine, S::FIELD, index);
+    if super::items::places(&object).is_empty() {
+        for name in S::FIELDS {
+            object.setattr(*name, made.getattr(*name)?)?;
+        }
+    }
+    Ok(object)
+}
+
 /// `Hooks::refresh` of the record class of `S`: the fields of the record the
 /// object stands for, its containers read-only.
 fn refresh_record<S: StandsFor>(
@@ -1590,8 +1697,101 @@ macro_rules! state_field_queue {
                 queue_entry(item, $name)
             }
             fn stored(_: &QueryEngine, _: &[Bound<'_, PyAny>], _: &[QueueEntry]) {}
+            fn captured(before: &ListsBefore) -> &[QueueEntry] {
+                &before.$field
+            }
         }
     };
+}
+
+// --- a resume --------------------------------------------------------------
+
+/// An engine's lists as they were before a resume assigned them afresh.
+pub(crate) struct ListsBefore {
+    open_intents: Vec<IntentRecord>,
+    active_rule_paths: Vec<String>,
+    discovered_rules: Vec<RuleFile>,
+    session_grants: Vec<CommandGrant>,
+    profile_audit: Vec<serde_json::Map<String, serde_json::Value>>,
+    usage_rows: Vec<UsageRow>,
+    lanes: Vec<Lane>,
+    spans: Vec<Span>,
+    steer: Vec<QueueEntry>,
+    follow_up: Vec<QueueEntry>,
+}
+
+impl ListsBefore {
+    /// The lists of `engine` now.
+    pub(crate) fn capture(engine: &QueryEngine) -> Self {
+        engine.with_state_host(|s| Self {
+            open_intents: s.open_intents.clone(),
+            active_rule_paths: s.active_rule_paths.clone(),
+            discovered_rules: s.discovered_rules.clone(),
+            session_grants: s.session_grants.clone(),
+            profile_audit: s.profile_audit.clone(),
+            usage_rows: s.usage_rows.clone(),
+            lanes: s.lanes.clone(),
+            spans: s.spans.clone(),
+            steer: s.live_queues.steer.clone(),
+            follow_up: s.live_queues.follow_up.clone(),
+        })
+    }
+}
+
+/// Every list field.
+const ALL_FIELDS: [ListField; 10] = [
+    ListField::OpenIntents,
+    ListField::ActiveRulePaths,
+    ListField::DiscoveredRules,
+    ListField::SessionGrants,
+    ListField::ProfileAudit,
+    ListField::UsageRows,
+    ListField::Lanes,
+    ListField::Spans,
+    ListField::SteerQueue,
+    ListField::FollowUpQueue,
+];
+
+/// A resume assigned every list afresh (`self.open_intents = [...]`, ...,
+/// `query_engine.py:4088-4230`): the sequence of each list handed out so far
+/// becomes a plain list of the items it held, those items are the engine's
+/// no more and keep what they were, and each attribute reads as a new
+/// sequence over the restored list. `objects` is the engine object's own
+/// table, where the sequences are kept by name.
+pub(crate) fn let_go_after_resume(
+    py: Python<'_>,
+    engine: &QueryEngine,
+    objects: &Bound<'_, PyDict>,
+    before: &ListsBefore,
+) -> PyResult<()> {
+    for field in ALL_FIELDS {
+        let name = field.name();
+        let list = with_spec!(field, S => {
+            let items = S::captured(before);
+            let mut out = Vec::with_capacity(items.len());
+            for (index, item) in items.iter().enumerate() {
+                out.push(S::let_go(py, engine, index, item)?);
+            }
+            PyList::new(py, out)?
+        });
+        if let Some(sequence) = objects.get_item(name)? {
+            if let Ok(sequence) = sequence.cast::<EngineStateList>() {
+                sequence.get().let_go(py, list);
+            }
+            objects.del_item(name)?;
+        }
+    }
+    super::items::release_engine(engine);
+    let gone: Vec<Bound<'_, PyAny>> = ATTACHED.with(|all| {
+        all.iter()
+            .filter(|a| a.engine.same(engine))
+            .map(|a| a.object.bind(py).clone())
+            .collect()
+    });
+    for object in gone {
+        release_record(&object)?;
+    }
+    Ok(())
 }
 
 // --- the live-control queues --------------------------------------------------

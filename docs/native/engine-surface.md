@@ -530,7 +530,11 @@ other value is held (above).
 
 `open_intents`, `active_rule_paths`, `discovered_rules`, `session_grants`,
 `profile_audit`, `usage_rows`, `lanes`, `spans`, `_steer_queue` and
-`_follow_up_queue` are one sequence per engine over the engine state's fields (`engine/state_list.rs`). A list
+`_follow_up_queue` are one sequence per engine over the engine state's fields (`engine/state_list.rs`),
+the attribute's list until the attribute is given another one (an assignment
+or a resume): the sequence handed out so far then becomes a plain list of the
+items it held, the engine's no more, as the pin's old list is, and the
+attribute reads as a new sequence. A list
 operation applies to the facade's objects of the state and puts the result
 back with a compare-and-swap on the state. A record of `open_intents` put in
 or read out stays attached to the engine's record (`mutable::Hooks` on

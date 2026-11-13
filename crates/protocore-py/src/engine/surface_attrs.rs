@@ -199,14 +199,34 @@ impl QueryEngineCore {
     ) -> PyResult<()> {
         let name = field.name();
         let engine = self.engine_unheld(name)?;
+        // The sequence handed out so far: the attribute's list until now.
+        let objects = self.objects.bind(py);
+        let sequence = match objects.get_item(name)? {
+            Some(made) => Some(made.cast_into::<EngineStateList>()?),
+            None => None,
+        };
+        if sequence.as_ref().is_some_and(|s| s.as_any().is(value)) {
+            // The list assigned back to itself: it stays the attribute's.
+            return Ok(());
+        }
+        let before = match &sequence {
+            Some(sequence) => Some(sequence.get().content(py)?),
+            None => None,
+        };
         self.unhold(py, name)?;
         if state_list::assign(engine, field, value)? {
             // The snapshot carries the state's list.
             self.cell.note_record_state(name, false);
-            Ok(())
         } else {
-            self.hold(py, name, value)
+            self.hold(py, name, value)?;
         }
+        // As the pin's old list, the sequence is the engine's no more: it
+        // keeps the items it held, and the attribute reads as a new one.
+        if let (Some(sequence), Some(before)) = (sequence, before) {
+            sequence.get().let_go(py, before);
+            objects.del_item(name)?;
+        }
+        Ok(())
     }
 }
 

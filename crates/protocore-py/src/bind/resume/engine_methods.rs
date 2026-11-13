@@ -143,10 +143,19 @@ struct Resume {
 struct Resumed {
     host: Py<QueryEngineCore>,
     outcome: ResumeOutcome,
+    /// The engine's lists before the resume assigned them afresh.
+    lists: crate::engine::state_list::ListsBefore,
+    engine: QueryEngine,
 }
 
 impl IntoPy for Resumed {
     fn into_py(self: Box<Self>, py: Python<'_>) -> PyResult<Py<PyAny>> {
+        crate::engine::state_list::let_go_after_resume(
+            py,
+            &self.engine,
+            self.host.bind(py).get().objects.bind(py),
+            &self.lists,
+        )?;
         let engine = self.host.bind(py).as_any();
         let config = engine.getattr("config")?;
         let rc = config.getattr("rc")?;
@@ -191,10 +200,13 @@ impl TurnBody for Resume {
                 .set_clock(Box::new(crate::rt::py_clock::PyClock::new(drive.clone())));
             let scope: std::sync::Arc<dyn DriveScope> = drive.clone();
             let cx = this.engine.call_cx(scope, drive.id());
+            let lists = crate::engine::state_list::ListsBefore::capture(&this.engine);
             match resume_from_snapshot(&this.engine, &cx, &this.snapshot).await {
                 Ok(outcome) => Ok(Some(Box::new(Resumed {
                     host: this.host,
                     outcome,
+                    lists,
+                    engine: this.engine.clone(),
                 }) as Box<dyn IntoPy>)),
                 Err(error) => Err(resume_failure(error)),
             }

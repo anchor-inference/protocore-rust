@@ -507,7 +507,7 @@ pub(crate) struct QueryEngineCore {
     /// made without it, as the pin's object then has no attributes.
     built: OnceLock<Built>,
     pub(crate) cell: Arc<EngineCell>,
-    pub(super) objects: Py<PyDict>,
+    pub(crate) objects: Py<PyDict>,
     /// The values the host set that the engine's state cannot hold
     /// (`held`).
     pub(crate) held: Arc<super::held::Held>,

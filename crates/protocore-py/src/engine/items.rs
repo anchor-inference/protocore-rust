@@ -166,3 +166,30 @@ pub(crate) fn place(
     let _ = py;
     drop(gone);
 }
+
+/// The object at `index` of `engine`'s list `field` stands there no more.
+pub(crate) fn release_at(engine: &QueryEngine, field: ListField, index: usize) {
+    let gone = ENTRIES.with(|all| {
+        all.iter()
+            .position(|e| e.engine.same(engine) && e.field == field && e.index == index)
+            .map(|at| all.swap_remove(at))
+    });
+    drop(gone);
+}
+
+/// Every object of `engine`'s lists stands there no more.
+pub(crate) fn release_engine(engine: &QueryEngine) {
+    let gone = ENTRIES.with(|all| {
+        let mut gone = Vec::new();
+        let mut at = 0;
+        while at < all.len() {
+            if all[at].engine.same(engine) {
+                gone.push(all.swap_remove(at));
+            } else {
+                at += 1;
+            }
+        }
+        gone
+    });
+    drop(gone);
+}
