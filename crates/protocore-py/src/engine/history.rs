@@ -29,11 +29,15 @@
 //! (`types::message_standing`: a few dictionary reads when nothing changed)
 //! and puts the value a changed one stands for now into the engine's
 //! history, in its place, as one write under the engine's lock. The Python
-//! object stays the object of that place. `sync` runs wherever code of the
-//! host may have run before native code reads the engine: on every call
-//! from Python that reaches the engine (`QueryEngineCore::engine`) and,
-//! inside a turn, when the consumer steps it and when a call into the host
-//! returns (`rt::drive`: `after_host`).
+//! object stays the object of that place. `sync` runs before a native read
+//! of the history ([`look`], the engine's `look_before_history`), and only
+//! when code of the host ran since the last one: a call from Python that
+//! reaches the engine (`QueryEngineCore::engine`), a step of the turn's
+//! consumer and the answer of a call into the host (`rt::drive`:
+//! `after_host`) each leave a note, and the read takes it. A message
+//! nothing but itself holds any more takes back what it handed out and is
+//! not watched until it hands something out again
+//! (`types::rest_message`).
 //!
 //! A message is found by the allocation it was made over: the types area
 //! tells every hand-out (`types::model::on_handed_out`) and the address
@@ -488,7 +492,7 @@ impl EngineHistory {
         let rebuilt = self.engine.with_state_host(|s| {
             let rebuilt: HistorySnapshot = s
                 .history
-                .as_held()
+                .held_for_look()
                 .iter_shared()
                 .map(|message| match swaps.get(&key(message)) {
                     Some(new) => {

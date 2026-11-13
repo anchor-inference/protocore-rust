@@ -356,7 +356,12 @@ a dictionary without a call the extension sees. So:
   a `LiveHistory`: appended to and replaced freely, read only by
   `s.history.read(&fresh)`, and a `HistoryFresh` is made by nothing but
   `QueryEngine::fresh()`, which runs the look. A read of the history that
-  skips the look does not compile. The reads under the engine's lock
+  skips the look does not compile, and neither does a turn that keeps a
+  `HistoryFresh` across an await (code of the host may run there): the
+  proof is not `Send`. A proof taken and read within one stretch of native
+  code is what the type can tell; every reader takes it right before its
+  read. The look's own access to the list without a proof
+  (`LiveHistory::held_for_look`) is hidden from the documented surface. The reads under the engine's lock
   (admission, the snapshot's fields, the prompt anchor) take their `fresh`
   before the lock.
 - **The look and the locks.** The look needs the GIL and is never made

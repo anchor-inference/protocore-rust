@@ -284,7 +284,8 @@ impl TurnBody for EngineTurn {
     }
 
     fn history_len(&self) -> usize {
-        self.engine.history().len()
+        // The length only: no look at the messages for it.
+        self.engine.history_len()
     }
 
     fn run(self: Box<Self>, drive: Drive) -> BoxFuture<'static, DriveResult> {
