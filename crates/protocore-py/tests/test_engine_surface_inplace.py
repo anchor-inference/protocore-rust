@@ -39,6 +39,11 @@ from protocore.tests_support.adapters import (
 
 from conftest import collect
 
+# The turn's own reads happen on the thread that polls it: the consumer's
+# step on the loop's thread, or a worker of the runtime, whose look asks the
+# loop to make it. Every test here holds on both.
+pytestmark = pytest.mark.turn_paths("consumer", "runtime")
+
 
 def _engine(llm: InMemoryLLMProvider | None = None, **config: object) -> QueryEngine:
     return QueryEngine(
@@ -209,8 +214,8 @@ def test_a_history_far_behind_the_log_of_hand_outs_still_finds_its_messages() ->
     assert _dumped(engine)[1]["metadata"] == {"k": 2}
 
 
-async def test_a_turn_reads_what_a_hook_changed_in_place() -> None:
-    """The turn's own reads: a message changed between two of its steps."""
+async def test_after_the_turn_the_engine_holds_what_the_consumer_changed_during_it() -> None:
+    """A message changed between two events of the turn, read after it."""
     from protocore.tests_support.adapters import InMemoryLLMProvider as Llm
 
     llm = Llm()
@@ -230,6 +235,26 @@ async def test_a_turn_reads_what_a_hook_changed_in_place() -> None:
     assert all(SESSION_HISTORY_SEED_METADATA_KEY not in m["metadata"] for m in dumped[:2])
     assert engine.history[0] is seeded[0] and engine.history[1] is seeded[1]
     assert run_has_final_answer(engine) is True
+
+
+async def test_the_request_the_turn_sends_reads_a_change_made_during_the_turn() -> None:
+    """What the turn itself reads while it works, not what is read after it:
+    a change the consumer makes between two events is in the next request."""
+    llm = InMemoryLLMProvider()
+    engine = _engine(llm)
+    first = _user("one", k="before")
+    engine.history.append(first)
+    llm.queue_tool_call_response(tool_call_id="t1", tool_name="Missing", tool_input={})
+    llm.queue_response(text="the answer")
+    sent = 0
+    async for event in engine.run(_user("go")):
+        if len(llm.calls) == 1 and sent == 0:
+            # The first request is out; the turn has not sent the second.
+            sent = 1
+            first.metadata["k"] = "after"
+    assert sent == 1 and len(llm.calls) == 2
+    assert llm.calls[0].messages[0].metadata == {"k": "before"}
+    assert llm.calls[1].messages[0].metadata == {"k": "after"}
 
 
 # --- a message that no longer reads as one ---------------------------------
