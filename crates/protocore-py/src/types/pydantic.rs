@@ -1732,6 +1732,22 @@ enum Kept {
         Vec<std::borrow::Cow<'static, str>>,
         std::sync::OnceLock<Value>,
     ),
+    /// The keywords of a constructor call, one of them a list of models
+    /// held by the records those models keep themselves: written out the
+    /// first time a reader asks for the record. For a model made of many
+    /// models (a request of a long history), whose record nobody may ever
+    /// read.
+    Later(Vec<(String, LaterField)>, std::sync::OnceLock<Value>),
+}
+
+/// What one keyword of a record written later holds
+/// ([`GivenFields::of_keywords_later`]).
+#[derive(Debug)]
+pub enum LaterField {
+    /// The record of the keyword's value, written out.
+    Shaped(Value),
+    /// A list of models, each by the record it keeps (shared, not copied).
+    Models(Vec<GivenFields>),
 }
 
 /// What an unwritten record reads as (never reached: a record is written
@@ -1752,6 +1768,29 @@ impl Kept {
                             .map(|name| (name.to_string(), Value::Bool(true)))
                             .collect(),
                     ));
+                }
+                written.get().unwrap_or(&NO_RECORD)
+            }
+            Kept::Later(fields, written) => {
+                // As above: no lock, no Python, the same value from any
+                // writer.
+                if written.get().is_none() {
+                    let record = fields
+                        .iter()
+                        .map(|(name, field)| {
+                            let record = match field {
+                                LaterField::Shaped(value) => value.clone(),
+                                LaterField::Models(models) => Value::Array(
+                                    models
+                                        .iter()
+                                        .map(|given| given.record().cloned().unwrap_or(Value::Null))
+                                        .collect(),
+                                ),
+                            };
+                            (name.clone(), record)
+                        })
+                        .collect();
+                    let _ = written.set(Value::Object(record));
                 }
                 written.get().unwrap_or(&NO_RECORD)
             }
@@ -1785,6 +1824,24 @@ impl GivenFields {
             Some(dict) => Ok(Self::of(shape_of_py(dict.as_any())?)),
             None => Ok(Self::flat(Vec::new())),
         }
+    }
+
+    /// The record the keywords of a constructor call make, `fields` in the
+    /// keywords' order, written out when it is first asked for: what
+    /// [`from_kwargs`](Self::from_kwargs) writes at once, for keywords one
+    /// of which holds so many models that copying their records is the cost
+    /// of the call.
+    pub fn of_keywords_later(fields: Vec<(String, LaterField)>) -> Self {
+        Self(Some(std::sync::Arc::new(Kept::Later(
+            fields,
+            std::sync::OnceLock::new(),
+        ))))
+    }
+
+    /// The record of one keyword's value, written out
+    /// ([`LaterField::Shaped`]).
+    pub fn shape_of(obj: &Bound<'_, PyAny>) -> PyResult<Value> {
+        shape_of_py(obj)
     }
 
     /// The record whatever a validator was handed makes.
@@ -1853,6 +1910,17 @@ impl GivenFields {
     pub fn names(&self) -> Vec<String> {
         if let Some(Kept::Flat(names, _)) = self.0.as_deref() {
             return names.iter().map(|name| name.to_string()).collect();
+        }
+        // The names of a record written later are its keywords, in the
+        // order the record lists them; nothing under them is written out.
+        if let Some(Kept::Later(fields, written)) = self.0.as_deref()
+            && written.get().is_none()
+        {
+            let keys: serde_json::Map<String, Value> = fields
+                .iter()
+                .map(|(name, _)| (name.clone(), Value::Null))
+                .collect();
+            return keys.keys().cloned().collect();
         }
         match self.record() {
             Some(Value::Object(fields)) => fields.keys().cloned().collect(),

@@ -282,6 +282,14 @@ impl Assigned {
         self.0.load().as_deref().cloned().unwrap_or_default()
     }
 
+    /// Whether nothing was assigned and nothing deleted (no allocation).
+    pub fn is_untouched(&self) -> bool {
+        self.0
+            .load()
+            .as_deref()
+            .is_none_or(|touched| touched.assigned.is_empty() && touched.deleted.is_empty())
+    }
+
     /// Every field assigned to.
     pub fn names(&self) -> Vec<String> {
         self.0
@@ -588,6 +596,14 @@ impl HostFields {
             .map(|(_, value)| value.bind(py).clone())
     }
 
+    /// Whether every field held is one of `names` (no allocation).
+    pub fn holds_only(&self, names: &[&str]) -> bool {
+        self.0
+            .load()
+            .as_deref()
+            .is_none_or(|all| all.iter().all(|(name, _)| names.contains(&name.as_str())))
+    }
+
     /// Every field held, in the order they were set.
     pub fn names(&self) -> Vec<String> {
         self.0
@@ -761,6 +777,20 @@ pub(crate) fn split_host_mirrored_in<'py>(
     let Some(mapping) = input.and_then(|i| i.cast::<PyDict>().ok()) else {
         return Ok((document, held));
     };
+    Ok((
+        document,
+        held.with(py, mirrored_fields(model, mirror, mapping)?),
+    ))
+}
+
+/// What the mirrored fields `mirror` of `model` hold for the values
+/// `mapping` gives them: the caller's own objects, for the fields given
+/// what is already the declared models.
+pub(crate) fn mirrored_fields<'py>(
+    model: &str,
+    mirror: &[&str],
+    mapping: &Bound<'py, PyDict>,
+) -> PyResult<Vec<(String, Bound<'py, PyAny>)>> {
     let mut kept = Vec::new();
     for name in mirror {
         // Only what is already the declared models: anything else is read
@@ -780,7 +810,7 @@ pub(crate) fn split_host_mirrored_in<'py>(
             kept.push((name.to_string(), held));
         }
     }
-    Ok((document, held.with(py, kept)))
+    Ok(kept)
 }
 
 /// Whether field `name` of `model` is declared a mapping (`dict[...]`): only
@@ -2437,6 +2467,54 @@ macro_rules! frozen_py_model {
                         private: Default::default(),
                     },
                 )
+            }
+
+            /// A Python instance holding `inner`, a value native code built
+            /// out of the objects in `kwargs` - the keywords a constructor
+            /// call would be given - without reading those objects again.
+            /// The mirrored fields read back the caller's objects, as the
+            /// constructor leaves them; `given` is the record of what the
+            /// keywords supplied. The model's own checks run on `inner`
+            /// unless `checked` is false. The caller answers for `inner`
+            /// being what the constructor would read from `kwargs`, and for
+            /// `given` being the keywords' record.
+            #[allow(dead_code)]
+            pub(crate) fn from_native(
+                py: Python<'_>,
+                inner: std::sync::Arc<$ty>,
+                kwargs: &Bound<'_, pyo3::types::PyDict>,
+                given: $crate::types::pydantic::GivenFields,
+                checked: bool,
+            ) -> PyResult<Py<Self>> {
+                if checked && let Some(check) = $crate::frozen_py_model!(@checks $ty, $checks) {
+                    check(&inner).map_err(|e| $crate::types::pydantic::pydantic_validation_error(py, $pyname, &e))?;
+                }
+                let host = $crate::types::model::HostFields::default()
+                    .with(py, $crate::types::model::mirrored_fields($pyname, Self::MIRROR, kwargs)?);
+                Self::instantiate(
+                    py,
+                    Self { inner, given, host, pristine: false, assigned: Default::default(), private: Default::default() },
+                )
+            }
+
+            /// The record an instance of this class itself keeps of what its
+            /// caller supplied - shared, not copied - when that record is
+            /// all a reader of the instance's record gets: nothing was
+            /// assigned to it or deleted from it since, and it holds no
+            /// object beside its mirrored fields'. `None` otherwise, and
+            /// for any other object: the reader then asks the object.
+            #[allow(dead_code)]
+            pub(crate) fn own_given(obj: &Bound<'_, PyAny>) -> Option<$crate::types::pydantic::GivenFields> {
+                static PLAIN: pyo3::sync::PyOnceLock<bool> = pyo3::sync::PyOnceLock::new();
+                let own = obj.cast_exact::<Self>().ok()?;
+                if !*PLAIN.get_or_init(obj.py(), || $crate::types::model_meta::excluded_fields($pyname).is_empty()) {
+                    return None;
+                }
+                let this = own.get();
+                if !this.host.holds_only(Self::MIRROR) || !this.assigned.is_untouched() {
+                    return None;
+                }
+                Some(this.given.clone())
             }
 
             /// This model built from parts, unchecked: for a subclass that
