@@ -95,6 +95,9 @@ impl<T> HostCall<T> {
                 let drive = self.drive.clone();
                 let id = ctl.id;
                 self.drive.on_loop(move |py| {
+                    // The drive whose step makes the call holds the future
+                    // its coroutine waits on.
+                    let drive = ctl.server.with(|s| s.clone()).unwrap_or(drive);
                     let fut = drive.slot.with(|s| match &s.inline {
                         Some((current, Some(fut))) if *current == id => Some(fut.clone_ref(py)),
                         _ => None,

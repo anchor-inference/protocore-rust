@@ -41,6 +41,7 @@
 //! | `("fail_fast", [steps, ...])` | each list of steps a branch of a fail-fast `gather`; the first branch to fail fails the turn the same way, the others are left running on the drive |
 //! | `("shield", steps)` | the steps under `shield`: a cancellation leaves them running on the drive |
 //! | `("detach", steps)` | hand the steps to the drive to run beside the turn; nothing waits for them |
+//! | `("around", i, j, args)` | inline `hosts[i](next_)`, where `next_()` is a native awaitable the turn answers by calling `hosts[j](*args)` inline itself and handing back its value; emits what `hosts[i]` returned |
 //!
 //! Work left running records how it ended in `outcomes` as `"left:..."`.
 
@@ -56,7 +57,7 @@ use protocore::exec::timeout::{Timed, timeout_task};
 use protocore::ports::{DriveScope, PortError};
 use pyo3::exceptions::{PyRuntimeError, PyValueError};
 use pyo3::prelude::*;
-use pyo3::types::{PyList, PyTuple};
+use pyo3::types::{PyCFunction, PyDict, PyList, PyTuple};
 
 use super::drive::{Drive, DriveResult, EventToPy, IntoPy, TurnBody, TurnFailure};
 use super::host_awaitable::host_awaitable;
@@ -212,6 +213,11 @@ enum Step {
     Monotonic,
     Return(Shared),
     FailFast(Vec<Arc<Vec<Step>>>),
+    Around {
+        handler: Shared,
+        inner: Shared,
+        args: Shared,
+    },
     Shield(Arc<Vec<Step>>),
     Detach(Arc<Vec<Step>>),
 }
@@ -327,6 +333,11 @@ fn parse(py: Python<'_>, steps: &Bound<'_, PyAny>, hosts: &[Shared]) -> PyResult
                     .map(|branch| Ok(Arc::new(parse(py, &branch?, hosts)?)))
                     .collect::<PyResult<Vec<_>>>()?,
             ),
+            "around" => Step::Around {
+                handler: host(&arg(1)?)?,
+                inner: host(&arg(2)?)?,
+                args: args_at(3)?,
+            },
             "shield" => Step::Shield(Arc::new(parse(py, &arg(1)?, hosts)?)),
             "detach" => Step::Detach(Arc::new(parse(py, &arg(1)?, hosts)?)),
             other => return Err(PyValueError::new_err(format!("unknown step {other:?}"))),
@@ -357,6 +368,37 @@ fn said(outcome: &Result<(), TurnFailure>) -> String {
         Err(TurnFailure::Port(err)) => format!("port:{}", err.raised().class()),
         Err(TurnFailure::Raise(_)) => "raise".to_string(),
         Err(TurnFailure::Panic(_)) => "panic".to_string(),
+    }
+}
+
+type AskedReply = futures::channel::oneshot::Sender<Result<Shared, PortError>>;
+
+/// The body of a `next_()`: ask the turn that made it for the wrapped
+/// call's value, and wait for it.
+struct AskTheTurn(futures::channel::mpsc::UnboundedSender<AskedReply>);
+
+impl TurnBody for AskTheTurn {
+    fn events(&self) -> EventToPy {
+        |_py, _ev| Err(PyRuntimeError::new_err("next_ emits no events"))
+    }
+
+    fn is_turn(&self) -> bool {
+        false
+    }
+
+    fn run(self: Box<Self>, drive: Drive) -> BoxFuture<'static, DriveResult> {
+        Box::pin(async move {
+            let (reply, answer) = futures::channel::oneshot::channel();
+            self.0
+                .unbounded_send(reply)
+                .map_err(|_| TurnFailure::Closed)?;
+            match cancellable(drive.cancel(), answer).await {
+                Ok(Ok(Ok(value))) => Ok(Some(Box::new(value) as Box<dyn IntoPy>)),
+                Ok(Ok(Err(err))) => Err(TurnFailure::Port(err)),
+                Ok(Err(_)) => Err(TurnFailure::Closed),
+                Err(Cancelled) => Err(TurnFailure::Cancelled),
+            }
+        })
     }
 }
 
@@ -639,6 +681,51 @@ async fn run_step(
                     };
                 }
             }
+        }
+        Step::Around {
+            handler,
+            inner,
+            args,
+        } => {
+            use futures::{FutureExt, StreamExt};
+            // What an around-chain of the engine does: the handler is a call
+            // of the host the turn awaits, and its `next_` asks the turn -
+            // this very future - to make the wrapped call.
+            let (asks, mut asked) = futures::channel::mpsc::unbounded::<AskedReply>();
+            let handler = handler.clone();
+            let call = drive.inline(
+                move |py| {
+                    let next_ = PyCFunction::new_closure(
+                        py,
+                        Some(c"next_"),
+                        None,
+                        move |called: &Bound<'_, PyTuple>,
+                              _kwargs: Option<&Bound<'_, PyDict>>|
+                              -> PyResult<Py<super::turn_next::TurnNext>> {
+                            super::host_awaitable::host_awaitable(
+                                called.py(),
+                                Box::new(AskTheTurn(asks.clone())),
+                            )
+                        },
+                    )?;
+                    Ok(handler.0.bind(py).call1((next_,))?.unbind())
+                },
+                keep,
+            );
+            let around = cancellable_task(sig, call).fuse();
+            let mut around = std::pin::pin!(around);
+            let handled = loop {
+                futures::select! {
+                    handled = around => break handled.map_err(cancelled)??,
+                    reply = asked.next() => {
+                        let Some(reply) = reply else { continue };
+                        let wrapped = drive.inline(call_make(inner.clone(), args.clone()), keep);
+                        let answer = cancellable_task(sig, wrapped).await.map_err(cancelled)?;
+                        let _ = reply.send(answer);
+                    }
+                }
+            };
+            emit(drive, Box::new(handled)).await?;
         }
         Step::Shield(steps) => {
             let left = Arc::new(std::sync::atomic::AtomicBool::new(false));

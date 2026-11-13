@@ -228,6 +228,40 @@ retiring its own background work under the shield (`stop_session` is a
 task of its own, the run waits for it, and a cancelled run leaves it
 running to its end).
 
+**A call of the host that waits for the turn.** The consumer steps one
+call of the host at a time and takes the drive's next request when that
+call returned. An around-handler awaited by the turn awaits its `next_`,
+and the turn answers `next_` by calling the wrapped tool: a call asked of
+a consumer that is still stepping the handler. In the reference this is one
+task, the tool's call nested in the handler's await.
+
+`next_(ctx)` is a native awaitable with a drive of its own. When the first
+step of such an awaitable runs inside the step of a call of the host
+another drive's consumer is making (the same task, by construction:
+`turn_stream.rs`, `STEPPED`), the outer drive lends its consumer
+(`DriveShared::lend`): until that call returns, or the awaitable ends, is
+closed or dropped, the calls the outer drive asks of its consumer
+(`Inline`, `Spawn`) go to the innermost such awaitable and are made by its
+steps - in the same task and context, nested in the handler's await, where
+the reference makes them. Events are never lent: a generator cannot yield
+from inside an await. Calls not made when the consumer leaves go back to
+the drive that asked (`take_back`, `end_borrowing`), in the order they
+were asked. A cancellation of the turn's call finds the future its
+coroutine waits on through the drive that steps it (`CallCtl::server`).
+
+What is not served: a handler that awaits `next_` from another task it
+made (`asyncio.create_task(next_(ctx))`). That awaitable's first step is
+not inside the handler's call, nothing is lent, and the tool's call waits
+for the handler to return, as every request behind a stepped call does;
+the reference runs the tool in that other task.
+
+`test_rt_nested_await.py` (each test bounds its own wait; all of them time
+out without the lending): the wrapped call in the handler's task and
+context, a `next_` called twice, a handler that never asks, the wrapped
+call's error out of `next_`, the consumer's cancellation unwinding tool
+then handler, a handler inside a handler, and the consumer's own calls
+after the handler.
+
 **After code of the host.** A body may give the drive a hook
 (`TurnBody::after_host`) that the drive runs, with the GIL, on the thread
 that just ran code of the host, before native code of the turn goes on: at
