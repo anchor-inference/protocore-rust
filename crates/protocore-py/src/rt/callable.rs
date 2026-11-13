@@ -17,11 +17,14 @@
 //!   [`DriveShared::inline`] for an awaited one). The drive is the one of
 //!   the `CallCx` the primitive gets, or, for a primitive that gets none,
 //!   the drive whose turn is running on this task ([`current_drive`]);
-//! * a callable marked `protocore.native.thread_safe(f)` is called right on
-//!   the worker instead, in a copy of the consumer's context, as the port
-//!   adapters call such an object;
-//! * off the runtime - a thread of the host, the GIL held or free - the call
-//!   is made right there.
+//! * while the consumer polls the turn on the loop's thread, the call is
+//!   made right in that poll, in the consumer's task;
+//! * a callable marked `protocore.native.thread_safe(f)` is called on the
+//!   thread that polls the turn instead (a worker, or the loop's thread),
+//!   in a copy of the consumer's context, as the port adapters call such an
+//!   object;
+//! * a thread of the host calling native code itself (the GIL held or
+//!   free) makes the call right there.
 //!
 //! A sync call takes what the callable returned as its value, awaitable or
 //! not, as `f(x)` does in the reference; [`HostFn::call_async`] awaits it
@@ -64,6 +67,7 @@ use super::gil::py_try_enter;
 use super::host_error::{HostError, port_error_from_py};
 use super::runtime::on_runtime_thread;
 use super::turn_stream::TurnStream;
+use super::turn_task::in_turn_poll;
 use crate::compat::convert::{Args, FromHost, ToHost};
 use crate::compat::host::{drive_of, is_thread_safe};
 use crate::compat::stream::{HostStream, Item};
@@ -125,7 +129,11 @@ impl HostFn {
         convert: Convert<T>,
     ) -> Result<T, PortError> {
         let make = self.make(args);
-        if !on_runtime_thread() {
+        // The turn is polled on a worker, or by its consumer on the loop's
+        // thread: a call of the turn either way, made as a call of the
+        // compat lane's objects is (`compat::host`). Any other thread is a
+        // host thread calling native code itself.
+        if !on_runtime_thread() && !in_turn_poll() {
             SYNC_DIRECT_CALLS.bump();
             let drive = cx
                 .and_then(|cx| drive_of(cx).map(DriveShared::me))
@@ -150,11 +158,15 @@ impl HostFn {
                 &held
             }
         };
+        // On the thread that polls the turn, in a copy of the consumer's
+        // context.
         if self.thread_safe {
             return call_direct(drive, make, convert);
         }
-        // The trampoline awaits an awaitable a call returns; a sync call of
-        // the reference does not, so the value travels in a 1-tuple.
+        // In the consuming task: through its queue from a worker, right in
+        // the poll on the loop's thread. The trampoline awaits an awaitable
+        // a call returns; a sync call of the reference does not, so the
+        // value travels in a 1-tuple.
         drive.inline_blocking(
             move |py| {
                 let value = make(py)?;
@@ -198,8 +210,9 @@ impl HostFn {
     }
 }
 
-/// A sync call of a `thread_safe` callable on this worker, in a copy of the
-/// consumer's context.
+/// A sync call of a `thread_safe` callable on the thread that polls the turn
+/// (a worker, or the loop's thread when the consumer polls), in a copy of
+/// the consumer's context.
 fn call_direct<T: Send + 'static>(
     drive: &DriveShared,
     make: impl FnOnce(Python<'_>) -> PyResult<Py<PyAny>> + Send + 'static,

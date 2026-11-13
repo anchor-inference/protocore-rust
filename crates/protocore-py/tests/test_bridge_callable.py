@@ -56,6 +56,24 @@ async def test_a_run_fn_calls_the_host_in_the_consumers_task_with_the_run():
     assert seen["var"] == "consumer"
 
 
+async def test_a_thread_safe_callable_runs_in_a_copy_of_the_consumers_context():
+    """On whichever thread polls the turn, as a ``thread_safe`` object of the
+    port adapters is called: what it sets in its context stays there."""
+    from protocore.native import thread_safe
+
+    seen = {}
+    VAR.set("consumer")
+
+    def f(_run):
+        seen["var"] = VAR.get()
+        VAR.set("callee")
+        return "answer"
+
+    assert await _native._bridge_call(thread_safe(f), _Run(), "run_fn") == "answer"
+    assert seen["var"] == "consumer"
+    assert VAR.get() == "consumer"
+
+
 async def test_a_sync_call_does_not_await_what_the_callable_returns():
     async def f(_run):
         return "never awaited"
