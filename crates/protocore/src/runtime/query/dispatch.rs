@@ -46,6 +46,7 @@ pub use fanout::{
     record_batch_tool_intents,
     synthesize_delegation_error_result,
 };
+pub mod public_delivery;
 mod serial;
 pub mod soft_cap;
 
