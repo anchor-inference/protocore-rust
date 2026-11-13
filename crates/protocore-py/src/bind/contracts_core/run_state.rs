@@ -196,7 +196,12 @@ pub(crate) fn native_handle(state: &Bound<'_, PyRunScopedState>) -> PyResult<Run
                 as Arc<dyn protocore::contracts::run_state::SubagentTreePermitState>
         });
     let counter = host_value(&get(TOOL_ERROR_COUNTER));
-    let band = host_value(&get(ADAPTIVE_SAFETY_BAND));
+    let band = get(ADAPTIVE_SAFETY_BAND);
+    let band = (!band.is_none()).then(|| {
+        Arc::new(HostSafetyBand {
+            band: Arc::new(band.unbind()),
+        }) as Arc<dyn protocore::contracts::run_state::AdaptiveSafetyBandState>
+    });
     let pending = get(TRANSPORT_DOWN_INJECTION_PENDING)
         .is_truthy()
         .unwrap_or(false);
@@ -605,27 +610,70 @@ impl HostRecoveryBudget {
                 None => Ok(None),
             }
         };
-        let drive = cx.and_then(crate::compat::host::drive_of);
-        let outcome: Result<Option<R>, protocore::ports::PortError> = match drive {
-            Some(drive) => {
-                let (tx, rx) = std::sync::mpsc::channel();
-                drive
-                    .inline_blocking(
-                        move |py| {
-                            let _ = tx.send(run(py)?);
-                            Ok(py.None())
-                        },
-                        |_, _| Ok(()),
-                    )
-                    .map(|()| rx.try_recv().ok().flatten())
-            }
-            None => crate::rt::gil::py_try_enter(|py| {
-                run(py).map_err(|e| crate::rt::host_error::port_error_from_py(py, e))
-            })
-            .map_err(crate::rt::host_error::HostError::into_port)
-            .and_then(|r| r),
-        };
-        Ok(outcome?.unwrap_or(gone))
+        Ok(on_host(cx, run)?.flatten().unwrap_or(gone))
+    }
+}
+
+/// Run `run` with the GIL: on the drive's own way to the host when `cx` is
+/// a drive's (`inline_blocking`, on the loop's thread), here otherwise. What
+/// it raises is the error; `None` when the drive answered without running it.
+fn on_host<R: Send + 'static>(
+    cx: Option<&protocore::ports::drive::CallCx>,
+    run: impl FnOnce(Python<'_>) -> PyResult<R> + Send + 'static,
+) -> Result<Option<R>, protocore::ports::PortError> {
+    match cx.and_then(crate::compat::host::drive_of) {
+        Some(drive) => {
+            let (tx, rx) = std::sync::mpsc::channel();
+            drive
+                .inline_blocking(
+                    move |py| {
+                        let _ = tx.send(run(py)?);
+                        Ok(py.None())
+                    },
+                    |_, _| Ok(()),
+                )
+                .map(|()| rx.try_recv().ok())
+        }
+        None => crate::rt::gil::py_try_enter(|py| {
+            run(py).map_err(|e| crate::rt::host_error::port_error_from_py(py, e))
+        })
+        .map_err(crate::rt::host_error::HostError::into_port)
+        .and_then(|r| r.map(Some)),
+    }
+}
+
+/// The host's adaptive safety band, the object on `run_state.adaptive_safety_band`.
+struct HostSafetyBand {
+    band: Arc<Py<PyAny>>,
+}
+
+impl std::fmt::Debug for HostSafetyBand {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("HostSafetyBand")
+    }
+}
+
+impl protocore::contracts::run_state::AdaptiveSafetyBandState for HostSafetyBand {
+    fn current(
+        &self,
+        cx: &protocore::ports::drive::CallCx,
+    ) -> Result<i64, protocore::ports::PortError> {
+        let band = self.band.clone();
+        Ok(on_host(Some(cx), move |py| band_current(band.bind(py)))?.unwrap_or(0))
+    }
+}
+
+/// `int(band.current())`, an `int` past an `i64` taken as the farthest one
+/// of its sign (the loop clamps it either way).
+pub(crate) fn band_current(band: &Bound<'_, PyAny>) -> PyResult<i64> {
+    let py = band.py();
+    let value = py
+        .get_type::<pyo3::types::PyInt>()
+        .call1((band.call_method0("current")?,))?;
+    match value.extract::<i64>() {
+        Ok(value) => Ok(value),
+        Err(_) if value.gt(0)? => Ok(i64::MAX),
+        Err(_) => Ok(i64::MIN),
     }
 }
 

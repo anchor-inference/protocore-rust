@@ -180,6 +180,17 @@ pub trait RecoveryBudgetState: Send + Sync + fmt::Debug {
     }
 }
 
+/// The run's adaptive safety band (`run_state.adaptive_safety_band`, typed
+/// `Any` by the reference): all the loop asks of it is `current()`, the
+/// tokens a request's output budget gives up for the prompt's estimate
+/// drifting. `cx` is the drive the request is built in; a host's band is
+/// reached on the drive's own way to the host. What the band raises is the
+/// error; the loop decides what to make of it.
+pub trait AdaptiveSafetyBandState: Send + Sync + fmt::Debug {
+    /// `int(band.current())`.
+    fn current(&self, cx: &CallCx) -> Result<i64, PortError>;
+}
+
 /// What [`RecoveryBudgetState::hand_over`] did.
 #[derive(Debug)]
 pub enum HandOver {
@@ -334,7 +345,9 @@ pub struct RunScopedData {
     pub satisfied_preconditions: BTreeSet<String>,
     pub session_grants: Vec<HostValue>,
     pub tool_error_counter: Option<HostValue>,
-    pub adaptive_safety_band: Option<HostValue>,
+    /// The calibrated drift margin the host wired onto the run; `None`
+    /// for a run without one.
+    pub adaptive_safety_band: Option<Arc<dyn AdaptiveSafetyBandState>>,
     pub run_metadata: MetaMap,
     pub host: MetaMap,
     /// The way to the host's own object of this state, when it has one.
