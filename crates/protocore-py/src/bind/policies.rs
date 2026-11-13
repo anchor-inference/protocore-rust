@@ -13,6 +13,7 @@
 
 use pyo3::prelude::*;
 
+pub(crate) mod class_coordinates;
 mod deadline_clock;
 mod engine;
 mod execution_profile;
