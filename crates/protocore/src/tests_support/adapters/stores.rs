@@ -52,8 +52,11 @@ pub fn py_head<T: Clone>(items: &[T], limit: i64) -> Vec<T> {
     items[..end as usize].to_vec()
 }
 
-/// A stored blob: its bytes and its metadata, by `(tenant_id, ref)`.
-type Blobs = IndexMap<(String, String), (Arc<Vec<u8>>, BlobMetadata)>;
+/// A stored blob: its bytes and its metadata.
+pub type StoredBlob = (Arc<Vec<u8>>, BlobMetadata);
+
+/// The stored blobs by `(tenant_id, ref)`.
+type Blobs = IndexMap<(String, String), StoredBlob>;
 
 /// `InMemoryBlobStore` (`:430`).
 #[derive(Clone)]
@@ -146,7 +149,7 @@ impl InMemoryBlobStore {
 
     /// `_store.items()`: every stored blob by `(tenant_id, ref)`, in the
     /// order stored.
-    pub fn entries_now(&self) -> Vec<((String, String), (Arc<Vec<u8>>, BlobMetadata))> {
+    pub fn entries_now(&self) -> Vec<((String, String), StoredBlob)> {
         self.store.with(|store| {
             store
                 .iter()
