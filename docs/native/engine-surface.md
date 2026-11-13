@@ -330,9 +330,15 @@ a dictionary without a call the extension sees. So:
   one's place in the crate's history as one write under the engine's lock
   (and is sized, as every write of the history is). The Python object stays
   the object of that place. Everything keyed by a message's allocation
-  follows by itself: the facts kept with the history are folded again from
-  the changed message's place (`ports::history::HistoryFact`), the token
-  estimate and the kept dump of the snapshot are made again for it.
+  follows by itself: the look's write is a new list (a new table of facts,
+  a new trie), so the facts kept with the history are folded again from
+  its first message (`ports::history::HistoryFact`), and the token
+  estimate and the kept dump of the snapshot are made again for the
+  changed message. A reader that kept the list across code of the host
+  (the request of a round, after `TOOL_RESULT_EVICTED` and after the
+  catalogue's await) takes the changed messages in by their places
+  (`QueryEngine::changed_in_place`), as long as nothing but a look
+  replaced the list meanwhile.
 - **When: before a native read of the history, after code of the host.**
   The reference notices a change in place when it reads the history, so
   the look is made there: `QueryEngine::history()` of the crate runs the
@@ -367,20 +373,19 @@ a dictionary without a call the extension sees. So:
   objects made and released outside it.
 - **What it costs.** Nothing while no message of the process has handed out
   anything that can change: an atomic read at each read of the history.
-  Otherwise a look costs about 0.3 us for every watched message, changed
-  or not. A host that reads the metadata of a few messages pays
-  microseconds a turn. The most a host can make it cost is to read the
-  metadata of **every** message of a long history: on 3 000 messages a
-  look is then about 1 ms and a turn makes about ten (a text turn) to
-  twenty (a turn with a tool call) of them. `bench/turn_bench.py --only
-  held` measures that turn: 11.3 ms and 20.6 ms on the release wheel
-  (14.6 and 27.1 when the runtime polls the turn), where the same turns on
-  an untouched history take 2.6 and 3.7 ms. With a look at every return
-  from the host's code instead of before a read they took 170 and 231 ms.
-  A changed message costs the fold of
-  the history's facts once more. A look made in the turn's poll is part of
-  the consumer's step and is counted against the step's budget like any
-  other work of the poll.
+  Otherwise a look costs about 0.3 us (an idle machine) to 0.8 us (a loaded
+  one) for every watched message, changed or not, and a message nothing
+  else holds is watched only until the first look after its hand-out
+  (below). On the runtime's path the look is one callback of the loop, so
+  it is what holds the loop. A host that keeps an alias of the metadata of
+  **every** message of a long history pays that look about ten times a text
+  turn and twenty times a turn with a tool call; `bench/turn_bench.py
+  --only held` measures that and the host that reads every metadata and
+  lets it go, with the longest hold of the loop (the numbers are in
+  `docs/native.md`, "Deviations from the pin that are accepted"). A
+  changed message costs the fold of the history's facts once more. A look made in the turn's poll is
+  part of the consumer's step and is counted against the step's budget
+  like any other work of the poll.
 - **A message that is no longer a message.** A message's `metadata` and a
   block's dictionary take any object, as on construction: the crate's
   value holds what of it is data (a value that is not data reads as
@@ -404,18 +409,50 @@ a dictionary without a call the extension sees. So:
   such a message as its Rust value. A field written past the model
   (`object.__setattr__(m, "metadata", {...})`, a write into `m.__dict__`)
   on a message nothing was read from. An object that is not the native
-  `Message` class. `tests/test_engine_surface_inplace.py` holds what is
-  seen: a key popped, a value changed under the same keys, a change through
-  an alias, a block's own dictionary, a message opened before it was put
-  in, one message in two engines, a history far behind the log, a change
-  made between two events of a turn.
-- **Not done: letting a watched message rest.** While Python holds no
-  reference to a message or to what it handed out, nothing can change it,
-  and it need not be looked at until the sequence hands it out again. That
-  would make the cost follow what the host holds. It needs the model to
-  say how many references it keeps itself to what it handed out (a
-  non-empty `metadata` shows one or two beyond the instance dictionary's),
-  which the reference counts alone do not tell.
+  `Message` class. A change made by another task of the loop while the
+  turn waits on the runtime for a native timer (a backoff, a retry's
+  delay): no code of the host the turn knows of ran, so nothing notes it,
+  and the turn reads on without a look until the next step of its
+  consumer or the next answer of a call into the host; the pin's
+  generator, resumed after its `asyncio.sleep`, would read the change. It
+  is the class of the turn on a worker against other tasks of the loop
+  that is accepted in `docs/native.md`. `tests/test_engine_surface_inplace.py`
+  holds what is seen: a key popped, a value changed under the same keys, a
+  change through an alias, a block's own dictionary, a message opened
+  before it was put in, one message in two engines, a history far behind
+  the log, a change made between two events of a turn, a change in the
+  turn's own next request, a change made in answer to
+  `TOOL_RESULT_EVICTED`.
+- **A message nothing else holds rests.** While Python holds no reference
+  to what a message handed out, nothing can change it, and it need not be
+  looked at. So a look that finds a watched message standing for its own
+  allocation asks the types area to take its handed-out fields back
+  (`types::rest_message`); one that did is no longer watched, and its next
+  read of `metadata`, `content_blocks` or `reasoning_items` finds them held
+  back, hands them out again and tells it, as a first read does. It is
+  proved, never estimated, and any doubt keeps the message watched: the
+  instance dictionary must be held by the object alone; each field by the
+  dictionary and by the model's own host objects, counted exactly
+  (`HostFields::refs_to`: a non-empty `metadata` and the blocks are held
+  there once, beside the dictionary; reasoning items are not; a clone that
+  shares the set makes the count unknown); every container under a field
+  by the container it sits in alone, down to `str`, `int`, `float`, `bool`
+  and `None`. A subclass, a key that is not a declared field, a type the
+  check does not know, a block that handed something out of its own, a
+  message changed in place before (it stands for a value its allocation
+  does not hold): watched. An alias anywhere keeps it watched: a kept
+  `m.metadata`, a nested list or dict of it, a closure or a global holding
+  one, `copy.copy` of it (which shares the nested containers),
+  `copy.copy(m)` (which shares the dictionary). `copy.deepcopy` does not.
+  The cost then follows what the host holds, not what it read once: a host
+  that reads every message's metadata and lets it go pays one full look,
+  after which the turn looks at nothing. Equality, hashing and copies,
+  which fill the instance dictionary with every field, hand out what they
+  filled like a read (`types::model::materialized`). What differs from the
+  pin: `id()` of the reasoning items read before and after a rest is not
+  the same object's (the metadata and the blocks come back as the same
+  objects), which only a host that kept the number and not the list can
+  see.
 
 ### Why the config's frozen `__setattr__` is Python
 

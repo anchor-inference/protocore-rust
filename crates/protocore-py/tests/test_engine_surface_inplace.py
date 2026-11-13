@@ -12,7 +12,9 @@ takes its place. The Python object stays the object of that place.
 """
 from __future__ import annotations
 
+import copy
 import gc
+import random
 
 import pytest
 
@@ -391,13 +393,13 @@ def _touch(engine: QueryEngine) -> None:
 def test_a_call_that_reads_no_history_looks_at_no_message() -> None:
     engine = _engine()
     engine.history = [_user(f"m{i}", k=i) for i in range(5)]
-    for message in engine.history:
-        message.metadata  # noqa: B018
+    kept = [message.metadata for message in engine.history]
     # Reads of the engine that are not reads of its history.
     assert engine.state is not None and engine.turn_count == 0 and engine.is_terminal is False
     assert _watched(engine) == 0  # nothing looked yet: the hand-outs are still in the log
     _touch(engine)
     assert _watched(engine) == 5
+    del kept
 
 
 def test_only_a_message_that_handed_out_what_can_change_is_watched() -> None:
@@ -414,16 +416,199 @@ def test_only_a_message_that_handed_out_what_can_change_is_watched() -> None:
         assert message.created_at is not None
     _touch(engine)
     assert _watched(engine) == 0
-    # A dictionary does, and so does a block that carries one.
-    engine.history[3].metadata  # noqa: B018
-    engine.history[31].content_blocks  # noqa: B018
+    # A dictionary does, and so does a block that carries one, while
+    # something holds them.
+    kept = [engine.history[3].metadata, engine.history[31].content_blocks]
     _touch(engine)
     assert _watched(engine) == 2
     # Let go of by the history: not watched any more.
     del engine.history[1:]
     _touch(engine)
     assert _watched(engine) == 0
-    engine.history[0].metadata["late"] = 1
+    late = engine.history[0].metadata
+    late["late"] = 1
     _touch(engine)
     assert _watched(engine) == 1
     assert _dumped(engine)[0]["metadata"] == {"k": 0, "late": 1}
+    del kept, late
+
+
+# --- a message nothing but itself holds rests -------------------------------
+#
+# A message whose handed-out containers nobody else holds takes them back
+# (``types::rest_message``) and is not looked at again until it hands them
+# out once more. A message held through any alias stays watched.
+
+_GLOBAL_ALIAS: list = []
+
+
+def _opened(engine: QueryEngine, count: int) -> list[Message]:
+    engine.history = [_user(f"m{i}", k=i, n={"a": [1, 2]}) for i in range(count)]
+    return list(engine.history)
+
+
+def test_metadata_read_and_let_go_rests_and_is_watched_again_once_read() -> None:
+    engine = _engine()
+    messages = _opened(engine, 5)
+    for message in messages:
+        message.metadata  # noqa: B018 - read, not kept
+    _touch(engine)
+    assert _watched(engine) == 0
+    # Read again: handed out again, watched again, and a change is seen.
+    messages[3].metadata["late"] = 1
+    assert _dumped(engine)[3]["metadata"]["late"] == 1
+    assert _watched(engine) == 1
+
+
+@pytest.mark.parametrize("keep", ["dict", "nested list", "nested dict", "closure", "global", "blocks", "block"])
+def test_a_message_held_through_an_alias_stays_watched(keep: str) -> None:
+    engine = _engine()
+    engine.history.extend(_finished())
+    engine.history.append(_user("u", k=0, n={"a": [1, 2], "d": {"x": 1}}))
+    message = engine.history[2]
+    alias: object
+    if keep == "dict":
+        alias = message.metadata
+        change = lambda: alias.__setitem__("k", 1)  # noqa: E731
+    elif keep == "nested list":
+        alias = message.metadata["n"]["a"]
+        change = lambda: alias.append(3)  # noqa: E731
+    elif keep == "nested dict":
+        alias = message.metadata["n"]["d"]
+        change = lambda: alias.__setitem__("x", 2)  # noqa: E731
+    elif keep == "closure":
+        def closed(held=message.metadata["n"]):  # noqa: B008 - the alias is the point
+            def change() -> None:
+                held["closed"] = True
+            return change
+        change = closed()
+    elif keep == "global":
+        _GLOBAL_ALIAS[:] = [message.metadata]
+        change = lambda: _GLOBAL_ALIAS[0].__setitem__("global", True)  # noqa: E731
+    elif keep == "blocks":
+        message = engine.history[1]
+        blocks = message.content_blocks
+        change = lambda: blocks[0].metadata.__setitem__(TERMINAL_TOOL_METADATA_KEY, False)  # noqa: E731
+    else:
+        message = engine.history[1]
+        block = message.content_blocks[0]
+        change = lambda: block.metadata.__setitem__(TERMINAL_TOOL_METADATA_KEY, False)  # noqa: E731
+    gc.collect()
+    for _ in range(3):
+        _touch(engine)
+    assert _watched(engine) >= 1
+    change()
+    dumped = _dumped(engine)
+    if keep in ("blocks", "block"):
+        assert dumped[1]["content_blocks"][0]["metadata"][TERMINAL_TOOL_METADATA_KEY] is False
+    else:
+        metadata = dumped[2]["metadata"]
+        assert {"dict": metadata["k"] == 1,
+                "nested list": metadata["n"]["a"] == [1, 2, 3],
+                "nested dict": metadata["n"]["d"] == {"x": 2},
+                "closure": metadata["n"].get("closed") is True,
+                "global": metadata.get("global") is True}[keep]
+    _GLOBAL_ALIAS.clear()
+
+
+def test_a_copy_of_a_container_is_not_the_message_and_lets_it_rest() -> None:
+    engine = _engine()
+    messages = _opened(engine, 3)
+    deep = copy.deepcopy(messages[0].metadata)
+    deep["k"] = "copy"
+    deep["n"]["a"].append(9)
+    flat = _user("flat", k=1)
+    engine.history.append(flat)
+    shallow = copy.copy(flat.metadata)
+    shallow["k"] = "copy"
+    _touch(engine)
+    assert _watched(engine) == 0
+    dumped = _dumped(engine)
+    assert dumped[0]["metadata"] == {"k": 0, "n": {"a": [1, 2]}}
+    assert dumped[3]["metadata"] == {"k": 1}
+    # A shallow copy shares the nested containers: those keep it watched.
+    nested = copy.copy(messages[2].metadata)
+    _touch(engine)
+    assert _watched(engine) == 1
+    nested["n"]["a"].append(3)
+    assert _dumped(engine)[2]["metadata"]["n"]["a"] == [1, 2, 3]
+
+
+def test_a_copy_of_the_message_shares_what_it_handed_out_and_keeps_it_watched() -> None:
+    engine = _engine()
+    messages = _opened(engine, 1)
+    messages[0].metadata  # noqa: B018
+    twin = copy.copy(messages[0])
+    _touch(engine)
+    assert _watched(engine) == 1
+    twin.metadata["through"] = "the copy"
+    assert _dumped(engine)[0]["metadata"]["through"] == "the copy"
+
+
+def test_a_field_written_into_the_dictionary_by_a_comparison_is_watched() -> None:
+    """``==`` fills the instance dictionary with every field; what it filled
+    is handed out like a read."""
+    engine = _engine()
+    messages = _opened(engine, 2)
+    assert messages[0] != messages[1]
+    kept = vars(messages[0])["metadata"]
+    kept["k"] = "after the comparison"
+    assert _dumped(engine)[0]["metadata"]["k"] == "after the comparison"
+
+
+@pytest.mark.parametrize("seed", range(12))
+async def test_random_reads_aliases_and_changes_are_what_the_turn_sends(seed: int) -> None:
+    """Random reads, kept and dropped aliases (at any depth, in a closure),
+    copies and changes: after every few, a turn's request carries what the
+    pin's list of objects would, and the engine dumps it."""
+    rng = random.Random(seed)
+    llm = InMemoryLLMProvider()
+    engine = _engine(llm)
+    count = 6
+    messages = _opened(engine, count)
+    expected = [{"k": i, "n": {"a": [1, 2]}} for i in range(count)]
+    aliases: list[tuple[int, list, object]] = []  # (message, path, alias)
+
+    def at(container: object, path: list) -> object:
+        for step in path:
+            container = container[step]  # type: ignore[index]
+        return container
+
+    for step in range(30):
+        i = rng.randrange(count)
+        op = rng.choice(["read", "keep", "keep nested", "change kept", "change fresh", "drop", "copy", "closure"])
+        if op == "read":
+            messages[i].metadata  # noqa: B018
+        elif op == "keep":
+            aliases.append((i, [], messages[i].metadata))
+        elif op == "keep nested":
+            aliases.append((i, ["n", "a"], messages[i].metadata["n"]["a"]))
+        elif op == "closure":
+            held = messages[i].metadata["n"]
+            aliases.append((i, ["n"], (lambda h=held: h)()))
+        elif op == "change kept" and aliases:
+            j, path, alias = rng.choice(aliases)
+            if isinstance(alias, list):
+                alias.append(step)
+                at(expected[j], path).append(step)  # type: ignore[union-attr]
+            else:
+                alias[f"s{step}"] = step  # type: ignore[index]
+                at(expected[j], path)[f"s{step}"] = step  # type: ignore[index]
+        elif op == "change fresh":
+            messages[i].metadata["n"]["a"].append(-step)
+            expected[i]["n"]["a"].append(-step)
+        elif op == "drop" and aliases:
+            aliases.pop(rng.randrange(len(aliases)))
+        elif op == "copy":
+            copy.deepcopy(messages[i].metadata)["k"] = "not the message"
+        gc.collect()
+        if step % 5 == 4:
+            llm.queue_response(text=f"answer {step}")
+            await _drain(engine, _user(f"go {step}"))
+            engine.rearm()
+            sent = [m.metadata for m in llm.calls[-1].messages[:count]]
+            assert sent == expected, (seed, step)
+            assert [m["metadata"] for m in _dumped(engine)[:count]] == expected
+            # The history grows by the turn's two messages; the opened ones
+            # stay in their places.
+            assert list(engine.history)[:count] == messages

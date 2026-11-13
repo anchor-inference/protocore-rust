@@ -62,7 +62,7 @@ use protocore::runtime::query_engine::QueryEngine;
 
 use crate::compat::convert::{model_from_host, model_to_host};
 use crate::types::contracts::types::{
-    Standing, message_allocation, message_standing, shared_message,
+    Standing, message_allocation, message_standing, rest_message, shared_message,
 };
 
 const MESSAGE: &str = "protocore.contracts.types.Message";
@@ -348,6 +348,10 @@ impl EngineHistory {
         for mut entry in open.drain(..) {
             match message_standing(entry.object.bind(py), &entry.held) {
                 Ok(Standing::Fixed) => drop(entry),
+                // Nothing but the message holds what it handed out: taken
+                // back, it stands for its own allocation until it hands
+                // something out again, which the log then tells.
+                Ok(Standing::Same) if self.rests(py, &entry)? => drop(entry),
                 Ok(Standing::Same) => kept.push(entry),
                 Ok(Standing::Changed(now)) => {
                     swaps.insert(key(&entry.held), now.clone());
@@ -415,6 +419,18 @@ impl EngineHistory {
                 Ok(())
             }
         }
+    }
+
+    /// Whether `entry`'s message, which stands for what the history holds
+    /// for it, took back what it handed out (`types::rest_message`). Only
+    /// a message that stands for its own allocation: one changed in place
+    /// before stands for a value its allocation does not hold.
+    fn rests(&self, py: Python<'_>, entry: &Open) -> PyResult<bool> {
+        let object = entry.object.bind(py);
+        if !message_allocation(object).is_some_and(|own| Arc::ptr_eq(&own, &entry.held)) {
+            return Ok(false);
+        }
+        rest_message(object)
     }
 
     /// Watch the objects of this history that handed something out since
