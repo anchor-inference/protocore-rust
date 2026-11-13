@@ -64,6 +64,19 @@ def main() -> int:
                     problems.append(f"{target}: not native with no HONOURED entry ({classifier.classify(target)[0]})")
             finally:
                 scan.HONOURED = saved
+        # The resume's clock: believed only with the switch and its test in place.
+        source, needle, proof, test = scan.RESUME_HOST_CLOCK
+        if not scan._resume_reads_host_clock():
+            problems.append("resume clock: the real binding does not hold the switch or its test")
+        lookup = Path(tmp) / "resume.rs"
+        lookup.write_text(source.read_text(encoding="utf-8").replace(needle, "removed_lookup"), encoding="utf-8")
+        if scan._resume_reads_host_clock((lookup, needle, proof, test)):
+            problems.append(f"resume clock: still believed with {needle!r} taken out of {source.name}")
+        tests = Path(tmp) / "test_resume_clock.py"
+        tests.write_text(proof.read_text(encoding="utf-8").replace(f"def {test}(", "def renamed_away("),
+                         encoding="utf-8")
+        if scan._resume_reads_host_clock((source, needle, tests, test)):
+            problems.append(f"resume clock: still believed with {test} taken out of {proof.name}")
     for line in problems:
         print(f"FAIL  {line}")
     print(f"honoured: {len(scan.HONOURED)} targets, {len(problems)} problems")

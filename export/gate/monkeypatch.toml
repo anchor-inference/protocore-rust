@@ -9,11 +9,11 @@
 # other (c) - nothing of the turn.
 
 total_nodes = 4915
-native_nodes = 17
-host_nodes = 7
+native_nodes = 12
+host_nodes = 3
 refused_nodes = 6
 exception_ceiling = 49
-sites = { port = 14, host = 12, refused = 9, native = 17, other = 4 }
+sites = { port = 24, host = 6, refused = 9, native = 12, other = 4 }
 
 [[site]]
 class = "native"
@@ -94,28 +94,6 @@ nodes = [
 
 [[site]]
 class = "native"
-at = "tests/unit/runtime/test_exact_token_count.py:357"
-how = "monkeypatch.setattr"
-target = "protocore.runtime.request_budget.estimate_request_prompt_tokens"
-why = "a function of protocore.runtime.request_budget (native, area context) the native code calls directly"
-scope = "test:test_a_local_refusal_is_not_read_as_provider_evidence"
-nodes = [
-    "tests/unit/runtime/test_exact_token_count.py::test_a_local_refusal_is_not_read_as_provider_evidence",
-]
-
-[[site]]
-class = "native"
-at = "tests/unit/runtime/test_query_hardening.py:369"
-how = "monkeypatch.setattr"
-target = "protocore.runtime.request_budget.estimate_request_prompt_tokens"
-why = "a function of protocore.runtime.request_budget (native, area context) the native code calls directly"
-scope = "test:test_context_window_retry_ceiling_uses_the_fitted_wire_cap"
-nodes = [
-    "tests/unit/runtime/test_query_hardening.py::test_context_window_retry_ceiling_uses_the_fitted_wire_cap",
-]
-
-[[site]]
-class = "native"
 at = "tests/unit/runtime/test_query_hardening.py:856"
 how = "monkeypatch.setattr"
 target = "protocore.runtime.context.manager.run_floor"
@@ -147,39 +125,6 @@ why = "a function of protocore.runtime.correctness_bind (native, area policies) 
 scope = "test:test_a_compaction_the_pre_compact_hook_refuses_leaves_the_run_running"
 nodes = [
     "tests/unit/runtime/test_query_hardening.py::test_a_compaction_the_pre_compact_hook_refuses_leaves_the_run_running",
-]
-
-[[site]]
-class = "native"
-at = "tests/unit/runtime/test_request_budget.py:98"
-how = "monkeypatch.setattr"
-target = "protocore.runtime.request_budget.estimate_request_prompt_tokens"
-why = "a function of protocore.runtime.request_budget (native, area context) the native code calls directly"
-scope = "test:test_request_fitting_wires_default_margin_into_the_hard_ceiling"
-nodes = [
-    "tests/unit/runtime/test_request_budget.py::test_request_fitting_wires_default_margin_into_the_hard_ceiling",
-]
-
-[[site]]
-class = "native"
-at = "tests/unit/runtime/test_request_budget.py:241"
-how = "monkeypatch.setattr"
-target = "protocore.runtime.request_budget.estimate_request_prompt_tokens"
-why = "a function of protocore.runtime.request_budget (native, area context) the native code calls directly"
-scope = "test:test_local_overflow_compacts_once_without_calling_provider"
-nodes = [
-    "tests/unit/runtime/test_request_budget.py::test_local_overflow_compacts_once_without_calling_provider",
-]
-
-[[site]]
-class = "native"
-at = "tests/unit/runtime/test_request_manifest_replay.py:230"
-how = "monkeypatch.setattr"
-target = "protocore.runtime.request_budget.estimate_request_prompt_tokens"
-why = "a function of protocore.runtime.request_budget (native, area context) the native code calls directly"
-scope = "test:test_manifest_records_the_hard_fitted_output_cap"
-nodes = [
-    "tests/unit/runtime/test_request_manifest_replay.py::test_manifest_records_the_hard_fitted_output_cap",
 ]
 
 [[site]]
@@ -268,76 +213,6 @@ why = "the seam needs_compaction: the native turn decides compaction itself and 
 scope = "test:test_routine_compaction_exhaustion_leaves_a_pairing_valid_history"
 nodes = [
     "tests/unit/runtime/test_query_tool_pairing_repair.py::test_routine_compaction_exhaustion_leaves_a_pairing_valid_history",
-]
-
-[[site]]
-class = "host"
-at = "tests/unit/runtime/test_terminal_finalize.py:90"
-how = "monkeypatch.setattr"
-target = "time.monotonic"
-why = "the clock in a test that resumes a snapshot: the native resume reads the engine's own Clock (SystemClock), not the time module; the binding does not watch the patch"
-scope = "helper:_fixed_monotonic"
-nodes = [
-    "tests/unit/runtime/test_terminal_finalize.py::test_future_epoch_repeated_resume_keeps_one_consumed_budget",
-    "tests/unit/runtime/test_terminal_finalize.py::test_run_preserves_negative_resume_reanchor_but_stamps_zero",
-    "tests/unit/runtime/test_terminal_finalize.py::test_snapshot_resume_deadline_survives_lower_monotonic_uptime[150.0-True]",
-    "tests/unit/runtime/test_terminal_finalize.py::test_snapshot_resume_deadline_survives_lower_monotonic_uptime[300.0-False]",
-]
-
-[[site]]
-class = "host"
-at = "tests/unit/runtime/test_terminal_finalize.py:410"
-how = "monkeypatch.setattr"
-target = "time.time"
-why = "the clock in a test that resumes a snapshot: the native resume reads the engine's own Clock (SystemClock), not the time module; the binding does not watch the patch"
-scope = "test:test_snapshot_resume_deadline_survives_lower_monotonic_uptime"
-nodes = [
-    "tests/unit/runtime/test_terminal_finalize.py::test_snapshot_resume_deadline_survives_lower_monotonic_uptime[150.0-True]",
-    "tests/unit/runtime/test_terminal_finalize.py::test_snapshot_resume_deadline_survives_lower_monotonic_uptime[300.0-False]",
-]
-
-[[site]]
-class = "host"
-at = "tests/unit/runtime/test_terminal_finalize.py:434"
-how = "monkeypatch.setattr"
-target = "time.time"
-why = "the clock in a test that resumes a snapshot: the native resume reads the engine's own Clock (SystemClock), not the time module; the binding does not watch the patch"
-scope = "test:test_run_preserves_negative_resume_reanchor_but_stamps_zero"
-nodes = [
-    "tests/unit/runtime/test_terminal_finalize.py::test_run_preserves_negative_resume_reanchor_but_stamps_zero",
-]
-
-[[site]]
-class = "host"
-at = "tests/unit/runtime/test_terminal_finalize.py:481"
-how = "monkeypatch.setattr"
-target = "time.time"
-why = "the clock in a test that resumes a snapshot: the native resume reads the engine's own Clock (SystemClock), not the time module; the binding does not watch the patch"
-scope = "test:test_future_epoch_repeated_resume_keeps_one_consumed_budget"
-nodes = [
-    "tests/unit/runtime/test_terminal_finalize.py::test_future_epoch_repeated_resume_keeps_one_consumed_budget",
-]
-
-[[site]]
-class = "host"
-at = "tests/unit/runtime/test_terminal_finalize.py:489"
-how = "monkeypatch.setattr"
-target = "time.time"
-why = "the clock in a test that resumes a snapshot: the native resume reads the engine's own Clock (SystemClock), not the time module; the binding does not watch the patch"
-scope = "test:test_future_epoch_repeated_resume_keeps_one_consumed_budget"
-nodes = [
-    "tests/unit/runtime/test_terminal_finalize.py::test_future_epoch_repeated_resume_keeps_one_consumed_budget",
-]
-
-[[site]]
-class = "host"
-at = "tests/unit/runtime/test_terminal_finalize.py:503"
-how = "monkeypatch.setattr"
-target = "time.time"
-why = "the clock in a test that resumes a snapshot: the native resume reads the engine's own Clock (SystemClock), not the time module; the binding does not watch the patch"
-scope = "test:test_future_epoch_repeated_resume_keeps_one_consumed_budget"
-nodes = [
-    "tests/unit/runtime/test_terminal_finalize.py::test_future_epoch_repeated_resume_keeps_one_consumed_budget",
 ]
 
 [[site]]
@@ -497,6 +372,17 @@ nodes = [
 
 [[site]]
 class = "port"
+at = "tests/unit/runtime/test_exact_token_count.py:357"
+how = "monkeypatch.setattr"
+target = "protocore.runtime.request_budget.estimate_request_prompt_tokens"
+why = "protocore.runtime.request_budget (native, area context): the module's functions call the name through the module, and a turn reads it off the module when it opens and hands a replacement to the native fit, which calls it once per request"
+scope = "test:test_a_local_refusal_is_not_read_as_provider_evidence"
+nodes = [
+    "tests/unit/runtime/test_exact_token_count.py::test_a_local_refusal_is_not_read_as_provider_evidence",
+]
+
+[[site]]
+class = "port"
 at = "tests/unit/runtime/test_longfile_convergence.py:847"
 how = "builtins.setattr"
 target = "engine.<lfc.FORCE_NEXT_TOOL_ATTR>"
@@ -515,6 +401,17 @@ why = "protocore.runtime.query_engine (native, area engine-surface): _persist_sn
 scope = "test:test_persist_snapshot_offloads_serialization_to_thread"
 nodes = [
     "tests/unit/runtime/test_query_engine_snapshot_offload.py::test_persist_snapshot_offloads_serialization_to_thread",
+]
+
+[[site]]
+class = "port"
+at = "tests/unit/runtime/test_query_hardening.py:369"
+how = "monkeypatch.setattr"
+target = "protocore.runtime.request_budget.estimate_request_prompt_tokens"
+why = "protocore.runtime.request_budget (native, area context): the module's functions call the name through the module, and a turn reads it off the module when it opens and hands a replacement to the native fit, which calls it once per request"
+scope = "test:test_context_window_retry_ceiling_uses_the_fitted_wire_cap"
+nodes = [
+    "tests/unit/runtime/test_query_hardening.py::test_context_window_retry_ceiling_uses_the_fitted_wire_cap",
 ]
 
 [[site]]
@@ -541,6 +438,39 @@ nodes = [
 
 [[site]]
 class = "port"
+at = "tests/unit/runtime/test_request_budget.py:98"
+how = "monkeypatch.setattr"
+target = "protocore.runtime.request_budget.estimate_request_prompt_tokens"
+why = "protocore.runtime.request_budget (native, area context): the module's functions call the name through the module, and a turn reads it off the module when it opens and hands a replacement to the native fit, which calls it once per request"
+scope = "test:test_request_fitting_wires_default_margin_into_the_hard_ceiling"
+nodes = [
+    "tests/unit/runtime/test_request_budget.py::test_request_fitting_wires_default_margin_into_the_hard_ceiling",
+]
+
+[[site]]
+class = "port"
+at = "tests/unit/runtime/test_request_budget.py:241"
+how = "monkeypatch.setattr"
+target = "protocore.runtime.request_budget.estimate_request_prompt_tokens"
+why = "protocore.runtime.request_budget (native, area context): the module's functions call the name through the module, and a turn reads it off the module when it opens and hands a replacement to the native fit, which calls it once per request"
+scope = "test:test_local_overflow_compacts_once_without_calling_provider"
+nodes = [
+    "tests/unit/runtime/test_request_budget.py::test_local_overflow_compacts_once_without_calling_provider",
+]
+
+[[site]]
+class = "port"
+at = "tests/unit/runtime/test_request_manifest_replay.py:230"
+how = "monkeypatch.setattr"
+target = "protocore.runtime.request_budget.estimate_request_prompt_tokens"
+why = "protocore.runtime.request_budget (native, area context): the module's functions call the name through the module, and a turn reads it off the module when it opens and hands a replacement to the native fit, which calls it once per request"
+scope = "test:test_manifest_records_the_hard_fitted_output_cap"
+nodes = [
+    "tests/unit/runtime/test_request_manifest_replay.py::test_manifest_records_the_hard_fitted_output_cap",
+]
+
+[[site]]
+class = "port"
 at = "tests/unit/runtime/test_terminal_finalize.py:90"
 how = "monkeypatch.setattr"
 target = "time.monotonic"
@@ -552,7 +482,67 @@ nodes = [
     "tests/unit/runtime/test_terminal_finalize.py::test_deadline_not_reached_when_fresh",
     "tests/unit/runtime/test_terminal_finalize.py::test_deadline_reached_within_slack",
     "tests/unit/runtime/test_terminal_finalize.py::test_deadline_slack_ge_budget_finalises_promptly",
+    "tests/unit/runtime/test_terminal_finalize.py::test_future_epoch_repeated_resume_keeps_one_consumed_budget",
     "tests/unit/runtime/test_terminal_finalize.py::test_output_reserve_fires_on_deadline_backstop_turn",
+    "tests/unit/runtime/test_terminal_finalize.py::test_run_preserves_negative_resume_reanchor_but_stamps_zero",
+    "tests/unit/runtime/test_terminal_finalize.py::test_snapshot_resume_deadline_survives_lower_monotonic_uptime[150.0-True]",
+    "tests/unit/runtime/test_terminal_finalize.py::test_snapshot_resume_deadline_survives_lower_monotonic_uptime[300.0-False]",
+]
+
+[[site]]
+class = "port"
+at = "tests/unit/runtime/test_terminal_finalize.py:410"
+how = "monkeypatch.setattr"
+target = "time.time"
+why = "the clock: the binding reads it through Python (PyClock)"
+scope = "test:test_snapshot_resume_deadline_survives_lower_monotonic_uptime"
+nodes = [
+    "tests/unit/runtime/test_terminal_finalize.py::test_snapshot_resume_deadline_survives_lower_monotonic_uptime[150.0-True]",
+    "tests/unit/runtime/test_terminal_finalize.py::test_snapshot_resume_deadline_survives_lower_monotonic_uptime[300.0-False]",
+]
+
+[[site]]
+class = "port"
+at = "tests/unit/runtime/test_terminal_finalize.py:434"
+how = "monkeypatch.setattr"
+target = "time.time"
+why = "the clock: the binding reads it through Python (PyClock)"
+scope = "test:test_run_preserves_negative_resume_reanchor_but_stamps_zero"
+nodes = [
+    "tests/unit/runtime/test_terminal_finalize.py::test_run_preserves_negative_resume_reanchor_but_stamps_zero",
+]
+
+[[site]]
+class = "port"
+at = "tests/unit/runtime/test_terminal_finalize.py:481"
+how = "monkeypatch.setattr"
+target = "time.time"
+why = "the clock: the binding reads it through Python (PyClock)"
+scope = "test:test_future_epoch_repeated_resume_keeps_one_consumed_budget"
+nodes = [
+    "tests/unit/runtime/test_terminal_finalize.py::test_future_epoch_repeated_resume_keeps_one_consumed_budget",
+]
+
+[[site]]
+class = "port"
+at = "tests/unit/runtime/test_terminal_finalize.py:489"
+how = "monkeypatch.setattr"
+target = "time.time"
+why = "the clock: the binding reads it through Python (PyClock)"
+scope = "test:test_future_epoch_repeated_resume_keeps_one_consumed_budget"
+nodes = [
+    "tests/unit/runtime/test_terminal_finalize.py::test_future_epoch_repeated_resume_keeps_one_consumed_budget",
+]
+
+[[site]]
+class = "port"
+at = "tests/unit/runtime/test_terminal_finalize.py:503"
+how = "monkeypatch.setattr"
+target = "time.time"
+why = "the clock: the binding reads it through Python (PyClock)"
+scope = "test:test_future_epoch_repeated_resume_keeps_one_consumed_budget"
+nodes = [
+    "tests/unit/runtime/test_terminal_finalize.py::test_future_epoch_repeated_resume_keeps_one_consumed_budget",
 ]
 
 [[site]]

@@ -772,6 +772,56 @@ fn fit_request_to_context_measured(
 
 // --- registration ----------------------------------------------------------------------
 
+/// `engine.config.rc` of the engine object behind a weak reference, read
+/// when the call is made: the constants the turn runs on, its calibration
+/// included.
+struct EngineRc(std::sync::Arc<Py<PyAny>>);
+
+impl crate::compat::convert::ToHost for EngineRc {
+    fn to_host(self, py: Python<'_>) -> PyResult<Py<PyAny>> {
+        let engine = self.0.bind(py).call0()?;
+        if engine.is_none() {
+            return Err(pyo3::exceptions::PyReferenceError::new_err(
+                "the engine of this turn is gone",
+            ));
+        }
+        Ok(engine.getattr("config")?.getattr("rc")?.unbind())
+    }
+}
+
+/// The extension's own `estimate_request_prompt_tokens`, as registered.
+static OWN_ESTIMATE: pyo3::sync::PyOnceLock<Py<PyAny>> = pyo3::sync::PyOnceLock::new();
+
+/// Hand the native turn of `engine` the `estimate_request_prompt_tokens` a
+/// host put in the module's place, called with `(request, rc)` from the
+/// drive as the reference's fit calls the name; or take a former one back
+/// when the module's own is in place. Read when a turn opens.
+pub(crate) fn hand_over_replaced_prompt_estimator(
+    py: Python<'_>,
+    engine: &protocore::runtime::query_engine::QueryEngine,
+    owner: &Py<PyAny>,
+) -> PyResult<()> {
+    use protocore::runtime::query::stream::{PromptEstimator, set_replaced_prompt_estimator};
+    let held = facade_attr(py, MODULE, "estimate_request_prompt_tokens")?;
+    let own = OWN_ESTIMATE.get(py).map(|own| held.is(own.bind(py)));
+    if own != Some(false) {
+        set_replaced_prompt_estimator(engine, None);
+        return Ok(());
+    }
+    let replaced = crate::rt::callable::HostFn::new(&held);
+    let owner = std::sync::Arc::new(owner.clone_ref(py));
+    let estimator: PromptEstimator = std::sync::Arc::new(move |cx, request, _rc| {
+        replaced.call_value::<i64>(
+            Some(cx),
+            crate::compat::convert::Args::new()
+                .pos(request.clone())
+                .pos(EngineRc(owner.clone())),
+        )
+    });
+    set_replaced_prompt_estimator(engine, Some(estimator));
+    Ok(())
+}
+
 pub(super) fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
     let py = m.py();
     let ns = namespace::module(m, MODULE)?;
@@ -817,5 +867,7 @@ pub(super) fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
     ] {
         add_function(&ns, MODULE, function)?;
     }
+    let own = ns.getattr("estimate_request_prompt_tokens")?.unbind();
+    let _ = OWN_ESTIMATE.set(py, own);
     Ok(())
 }

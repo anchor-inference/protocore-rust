@@ -333,8 +333,16 @@ def test_the_scanner_does_not_count_unseen_instance_patches_as_honoured(tmp_path
     assert klass("engine.llm") == ["port"]
     assert "engine.context_manager._compaction_llm" not in by_target  # data the binding does read back
 
-    # The clock is a port for a test that only drives a turn; the test that
-    # resumes reads the engine's own Clock and is a host patch.
+    # The clock is a port for a test that drives a turn, and for one that
+    # resumes while the resume reads the host's clock; without the switch in
+    # the binding the resuming test is a host patch.
+    clock = {site.klass: site.nodes for site in by_target["time.monotonic"]}
+    assert clock == {"port": ["tests/test_scanned.py::test_drives_a_turn_on_a_patched_clock",
+                              "tests/test_scanned.py::test_resumes_on_a_patched_clock"]}
+    monkeypatch.setattr(scanner, "_resume_reads_host_clock", lambda claim=None: False)
+    by_target = {}
+    for site in scanner.scan(tmp_path):
+        by_target.setdefault(site.target, []).append(site)
     clock = {site.klass: site.nodes for site in by_target["time.monotonic"]}
     assert clock == {"port": ["tests/test_scanned.py::test_drives_a_turn_on_a_patched_clock"],
                      "host": ["tests/test_scanned.py::test_resumes_on_a_patched_clock"]}
