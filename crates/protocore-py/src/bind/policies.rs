@@ -19,7 +19,7 @@ mod execution_profile;
 mod loop_guard;
 mod loop_strategies;
 mod pyvalue;
-mod records;
+pub(crate) mod records;
 mod registry;
 pub(crate) mod turn_engine;
 

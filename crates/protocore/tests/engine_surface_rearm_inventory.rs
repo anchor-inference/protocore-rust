@@ -243,6 +243,10 @@ fn spent() -> EngineState {
         },
         pinned_tool_result_ids: ["c1".to_string()].into_iter().collect(),
         trimmed_tool_result_ids: ["c2".to_string()].into_iter().collect(),
+        verification_lifecycle: protocore::contracts::evidence::VerificationLifecycle {
+            repair_cycles: 1,
+            ..Default::default()
+        },
     }
 }
 
@@ -379,6 +383,7 @@ fn field(state: &EngineState, name: &str) -> String {
         "consecutive_empty_responses" => s.consecutive_empty_responses.to_string(),
         "reasoning_length_cut_count" => s.reasoning_length_cut_count.to_string(),
         "skip_terminal_hooks" => s.skip_terminal_hooks.to_string(),
+        "verification_lifecycle" => format!("{:?}", s.verification_lifecycle),
         "run_cause" => format!("{:?}", s.run_cause),
         "stored_stream_error" => format!(
             "{:?}",
@@ -523,6 +528,7 @@ fn classified() -> Inventory {
         context_overflow_corrective_retry_count, max_output_recovery_count,
         terminal_backstop_turn_active, finalize_prose_gate_used, pointer_answer_repair_attempts,
         pointer_answer_repair_released, identical_tool_counts, loop_guard_nudge_count,
+        verification_lifecycle,
     ],
     }
 }

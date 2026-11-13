@@ -7,10 +7,13 @@
 //!
 //! * `apply_live_controls(*, model_name, thinking_enabled, reasoning_effort)`
 //!   (`query_engine.py:4421`), `effective_reasoning_effort` (`:4339`);
-//! * `total_usage` (`:1222`): the object the host holds is kept per engine
-//!   and read from the crate's counters at every access; a count the host
-//!   changed in place (`engine.total_usage.add(...)`) is written back at the
-//!   next access, as long as the turn did not move the counters meanwhile;
+//! * `total_usage` (`:1222`): one `TokenUsage` object per engine, bound to
+//!   the crate engine's counters (`PyTokenUsage::bound`): what the host
+//!   changes in place (`engine.total_usage.add(...)`) is the engine's state,
+//!   and what the turn counts is what the object shows. An object assigned
+//!   (`engine.total_usage = usage`) becomes the bound one; the one it
+//!   replaces, like the one a re-arm replaces, keeps its counts and is the
+//!   engine's no more;
 //! * `last_step_settings` (`:4617`), `history_snapshot()` (`:4647`),
 //!   `effective_tool_policy` (`:2460`);
 //! * `_pinned_tool_result_ids` (`:1535`) and `pin_tool_result` (`:4465`):
@@ -28,28 +31,27 @@ use protocore::ports::drive::{DriveId, NativeDrive};
 use protocore::runtime::live_control::thinking_refusal;
 use protocore::runtime::query_engine::QueryEngine;
 use protocore::runtime::query_engine::config::REASONING_EFFORTS;
-use protocore::runtime::usage::TokenUsage;
 
 use super::core::QueryEngineCore;
 use super::slot_attrs::{self, SlotAttr};
-use crate::compat::convert::{FromHost, ToHost, model_to_host};
+use crate::bind::policies::records::PyTokenUsage;
+use crate::compat::convert::{ToHost, model_to_host};
 
 const AREA: &str = "policies";
 const USAGE_OBJECT: &str = "total_usage";
-const USAGE_SYNCED: &str = "total_usage_synced";
 
-/// The eight counters, in the dataclass's order.
-fn counts(usage: &TokenUsage) -> [i64; 8] {
-    [
-        usage.input_tokens,
-        usage.output_tokens,
-        usage.cache_read_tokens,
-        usage.cache_creation_tokens,
-        usage.this_turn_input,
-        usage.this_turn_output,
-        usage.this_turn_cache_read,
-        usage.this_turn_cache_creation,
-    ]
+/// The engine's `total_usage` object, if one was handed out, stops being
+/// the engine's (a re-arm starts the counters over; the object keeps the
+/// counts it had).
+pub(crate) fn detach_usage(core: &QueryEngineCore, py: Python<'_>) -> PyResult<()> {
+    let objects = core.objects.bind(py);
+    if let Some(held) = objects.get_item(USAGE_OBJECT)? {
+        if let Ok(usage) = held.cast::<PyTokenUsage>() {
+            usage.borrow_mut().detach(py)?;
+        }
+        objects.del_item(USAGE_OBJECT)?;
+    }
+    Ok(())
 }
 
 #[pymethods]
@@ -78,7 +80,12 @@ impl QueryEngineCore {
         if let Some(model) = &model_name {
             if *model != engine.effective_model_name() {
                 let baseline = engine.with_state_host(|s| s.token_estimate_calibration_baseline);
-                engine.set_token_estimate_calibration(baseline, model);
+                // Through the engine's own method, so the Python config and
+                // the context manager take the factor now, not when a drive
+                // next ends.
+                let kwargs = pyo3::types::PyDict::new(slf.py());
+                kwargs.set_item("model_name", model)?;
+                slf.call_method("set_token_estimate_calibration", (baseline,), Some(&kwargs))?;
             }
             engine.with_state_host(|s| s.live_model_name = Some(model.clone()));
         }
@@ -100,45 +107,53 @@ impl QueryEngineCore {
             .effective_reasoning_effort())
     }
 
-    /// `total_usage`.
+    /// `total_usage`: the engine's live counters.
     #[getter]
     fn total_usage(&self, py: Python<'_>) -> PyResult<Py<PyAny>> {
         let engine = self.engine("total_usage")?;
         let objects = self.objects.bind(py);
-        let state = engine.total_usage();
-        let synced = objects
-            .get_item(USAGE_SYNCED)?
-            .map(|t| t.extract::<[i64; 8]>())
-            .transpose()?;
         if let Some(held) = objects.get_item(USAGE_OBJECT)? {
-            let held_counts = TokenUsage::from_host(&held)?;
-            if synced == Some(counts(&state)) && counts(&held_counts) != counts(&state) {
-                // The host changed the counters in place and the turn did
-                // not move them since: the host's are the engine's.
-                engine.with_state_host(|s| s.total_usage = held_counts);
-                objects.set_item(USAGE_SYNCED, counts(&held_counts))?;
-                return Ok(held.unbind());
-            }
-            if counts(&held_counts) == counts(&state) {
-                objects.set_item(USAGE_SYNCED, counts(&state))?;
-                return Ok(held.unbind());
-            }
+            return Ok(held.unbind());
         }
-        let made = state.to_host(py)?;
+        let made = Py::new(py, PyTokenUsage::bound(engine.clone()))?.into_any();
         objects.set_item(USAGE_OBJECT, &made)?;
-        objects.set_item(USAGE_SYNCED, counts(&state))?;
         Ok(made)
     }
 
-    /// `engine.total_usage = usage` (a restore).
+    /// `engine.total_usage = usage` (a restore): `usage` becomes the
+    /// engine's live counters; the object it replaces keeps its counts.
     #[setter]
     fn set_total_usage(&self, py: Python<'_>, value: Bound<'_, PyAny>) -> PyResult<()> {
         let engine = self.engine("total_usage")?;
-        let usage = TokenUsage::from_host(&value)?;
-        engine.with_state_host(|s| s.total_usage = usage);
-        let objects = self.objects.bind(py);
-        objects.set_item(USAGE_OBJECT, &value)?;
-        objects.set_item(USAGE_SYNCED, counts(&usage))?;
+        let Ok(usage) = value.cast::<PyTokenUsage>() else {
+            return Err(crate::surface::unbuilt::UnbuiltError::new_err(format!(
+                "{}.QueryEngine.total_usage = {} is not built yet: the engine's counters are \
+                 a TokenUsage the native engine keeps",
+                super::MODULE,
+                value
+                    .get_type()
+                    .name()
+                    .map(|n| n.to_string())
+                    .unwrap_or_default()
+            )));
+        };
+        // Another engine's live object stays that engine's: a copy of it is
+        // what this engine takes, as the pin's assignment shares nothing
+        // a later turn of the other engine could move.
+        let usage = if usage
+            .borrow()
+            .engine()
+            .is_some_and(|other| !other.same(engine))
+        {
+            let copy = value.call_method0("__reduce__")?;
+            let (cls, args): (Bound<'_, PyAny>, Bound<'_, PyTuple>) = copy.extract()?;
+            cls.call1(args)?.cast_into::<PyTokenUsage>()?
+        } else {
+            usage.clone()
+        };
+        detach_usage(self, py)?;
+        usage.borrow_mut().attach(py, engine.clone())?;
+        self.objects.bind(py).set_item(USAGE_OBJECT, &usage)?;
         Ok(())
     }
 
