@@ -127,7 +127,7 @@ mod tests {
     use serde_json::Map;
 
     fn evt(kind: EventType) -> TurnEvent {
-        TurnEvent::new(kind, "run".into(), Map::new())
+        TurnEvent::new(kind, "run", Map::new())
     }
 
     fn gated() -> CandidateDeliveryGate {

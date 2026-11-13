@@ -43,7 +43,7 @@ fn enclosing_fn(lines: &[&str], at: usize) -> String {
             .trim_start_matches("async ");
         if let Some(after) = rest.strip_prefix("fn ") {
             return after
-                .split(|c: char| c == '(' || c == '<')
+                .split(['(', '<'])
                 .next()
                 .unwrap_or_default()
                 .to_owned();
