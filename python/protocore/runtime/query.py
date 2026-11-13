@@ -627,9 +627,9 @@ _parsed_arguments = _Unbuilt("protocore.runtime.query._parsed_arguments")
 _assert_history_has_matching_pending_tool_use = _Unbuilt("protocore.runtime.query._assert_history_has_matching_pending_tool_use")
 _tokens_used_payload = _Unbuilt("protocore.runtime.query._tokens_used_payload")
 _prepend_system_sections = _Unbuilt("protocore.runtime.query._prepend_system_sections")
-_repair_outbound_tool_pairing = _Unbuilt("protocore.runtime.query._repair_outbound_tool_pairing")
+from protocore._rs.runtime.query import _repair_outbound_tool_pairing as _repair_outbound_tool_pairing
 _normalize_outbound_system_messages = _Unbuilt("protocore.runtime.query._normalize_outbound_system_messages")
-_synthesize_missing_tool_results = _Unbuilt("protocore.runtime.query._synthesize_missing_tool_results")
+from protocore._rs.runtime.query import _synthesize_missing_tool_results as _synthesize_missing_tool_results
 _COMMAND_NAME_PATTERN = _Unbuilt("protocore.runtime.query._COMMAND_NAME_PATTERN")
 _run_catalogue_blocks = _Unbuilt("protocore.runtime.query._run_catalogue_blocks")
 _ensure_run_skill_catalog = _Unbuilt("protocore.runtime.query._ensure_run_skill_catalog")

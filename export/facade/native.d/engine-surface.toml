@@ -20,6 +20,8 @@ names = [
     "protocore.runtime.query._delegation_child_run_count",
     "protocore.runtime.query._delegation_is_background",
     "protocore.runtime.query._hook_matchers_could_match_tool",
+    "protocore.runtime.query._repair_outbound_tool_pairing",
+    "protocore.runtime.query._synthesize_missing_tool_results",
     # Built by the resume area (bind/resume/answer.rs, bind/resume/background.rs).
     "protocore.runtime.query.BACKGROUND_DETACHED_NO_POOL",
     "protocore.runtime.query.BACKGROUND_DETACHED_SESSION_NOT_REATTACHED",
