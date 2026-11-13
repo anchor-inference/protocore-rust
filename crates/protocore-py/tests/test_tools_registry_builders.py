@@ -4,9 +4,10 @@
 """What the registry builds, how often, and through which names.
 
 The reference's registry makes its catalogue and its indexes with the
-``AnalyzedCatalogue`` and ``ToolIndex`` names of ``protocore.runtime.tool_registry``;
-a host that replaces either sees the registry call the replacement once per
-build. These tests hold the binding to that: the counts, the cache bound, the
+``AnalyzedCatalogue`` and ``ToolIndex`` names of ``protocore.runtime.tool_registry``
+and its bundled lexicon with ``Lexicon.from_translations``; a host that
+replaces any of them sees the registry call the replacement once per build.
+These tests hold the binding to that: the counts, the cache bound, the
 arguments a replacement receives, and an error from one coming out of the
 search that needed the build.
 """
@@ -179,3 +180,82 @@ def test_a_subclass_without_an_init_is_built_as_before(monkeypatch: pytest.Monke
 
     monkeypatch.setattr(tool_registry, "AnalyzedCatalogue", Plain)
     assert [tool.name for tool in _registry("Alpha", "Bravo").search("bravo", top_k=1)] == ["Bravo"]
+
+
+# --- the bundled lexicon ----------------------------------------------------
+
+
+@pytest.fixture
+def lexicon_builds(monkeypatch: pytest.MonkeyPatch):
+    builds: list[object] = []
+    original = Lexicon.from_translations.__func__
+
+    def counting(cls: type[Lexicon], translations: object) -> Lexicon:
+        builds.append(translations)
+        return original(cls, translations)
+
+    tool_retrieval._bundled_lexicon.cache_clear()
+    monkeypatch.setattr(Lexicon, "from_translations", classmethod(counting))
+    yield builds
+    monkeypatch.undo()
+    tool_retrieval._bundled_lexicon.cache_clear()
+
+
+def test_the_bundled_lexicon_is_built_once_for_every_registry(lexicon_builds) -> None:
+    for _ in range(3):
+        registry = tool_registry.ToolRegistry(
+            [_tool("LexiconEdit", "Replace an exact string in an existing file."),
+             _tool("LexiconRead", "Read a text file from the workspace.")]
+        )
+        assert [tool.name for tool in registry.search("отредактируй файл", top_k=1)] == ["LexiconEdit"]
+    assert Lexicon.bundled() is Lexicon.bundled()
+    assert len(lexicon_builds) == 1
+
+
+def test_the_lexicon_is_built_from_the_bundled_translations(lexicon_builds) -> None:
+    built = Lexicon.bundled()
+    (translations,) = lexicon_builds
+    assert "edit" in translations
+    assert all(isinstance(phrases, list) for phrases in translations.values())
+    assert built.expand("файл") == Lexicon.from_translations(translations).expand("файл")
+
+
+def test_a_registry_without_the_lexicon_never_builds_it(lexicon_builds) -> None:
+    _registry("Alpha", lexicon=None).search("alpha", top_k=1)
+    assert lexicon_builds == []
+
+
+def test_clearing_the_cache_builds_the_lexicon_again(lexicon_builds) -> None:
+    first = Lexicon.bundled()
+    tool_retrieval._bundled_lexicon.cache_clear()
+    assert Lexicon.bundled() is not first
+    assert len(lexicon_builds) == 2
+
+
+def test_a_lexicon_replacement_that_builds_something_else_is_refused(monkeypatch: pytest.MonkeyPatch) -> None:
+    tool_retrieval._bundled_lexicon.cache_clear()
+    monkeypatch.setattr(Lexicon, "from_translations", classmethod(lambda cls, translations: object()))
+    try:
+        with pytest.raises(TypeError, match="not a Lexicon"):
+            Lexicon.bundled()
+    finally:
+        monkeypatch.undo()
+        tool_retrieval._bundled_lexicon.cache_clear()
+
+
+def test_the_untouched_classmethod_is_a_classmethod_with_a_func() -> None:
+    assert isinstance(Lexicon.__dict__["from_translations"], classmethod)
+    built = Lexicon.from_translations.__func__(Lexicon, {"edit": ["редактировать"]})
+    assert isinstance(built, Lexicon)
+    assert Lexicon.from_translations({"edit": ["редактировать"]}).expand("редактирова") == built.expand("редактирова")
+
+
+def test_a_lexicon_subclass_can_call_its_super_init() -> None:
+    class Wrapped(Lexicon):
+        def __init__(self, expansions: dict[str, tuple[str, ...]]) -> None:
+            self.seen = dict(expansions)
+            super().__init__(expansions)
+
+    own = Wrapped({"файл": ("file",)})
+    assert own.seen == {"файл": ("file",)}
+    assert own.expand("файл") == ("file",)

@@ -97,13 +97,18 @@ pub type BuildIndex<'a, E> = &'a dyn Fn(
     Option<Arc<Lexicon>>,
 ) -> Result<Arc<ToolIndex>, E>;
 
+/// Hands out the bundled lexicon a registry without a lexicon of its own uses.
+pub type BundledLexicon<'a, E> = &'a dyn Fn() -> Result<Arc<Lexicon>, E>;
+
 /// Where a build is made: the reference's registry constructs
-/// `AnalyzedCatalogue` and `ToolIndex` through names a host can replace, and
-/// a host that does gets its own constructors called once per build. A hook left out builds natively, as the registry always
+/// `AnalyzedCatalogue`, `ToolIndex` and the bundled `Lexicon` through names
+/// a host can replace, and a host that does gets its own constructors called
+/// once per build. A hook left out builds natively, as the registry always
 /// did; a hook builds only what the cache missed, and runs outside every lock.
 pub struct Builders<'a, E> {
     pub catalogue: Option<BuildCatalogue<'a, E>>,
     pub index: Option<BuildIndex<'a, E>>,
+    pub lexicon: Option<BundledLexicon<'a, E>>,
 }
 
 impl<E> Default for Builders<'_, E> {
@@ -111,6 +116,7 @@ impl<E> Default for Builders<'_, E> {
         Self {
             catalogue: None,
             index: None,
+            lexicon: None,
         }
     }
 }
@@ -396,7 +402,10 @@ impl<T: Clone> RegistryCore<T> {
             None if matches!(self.lexicon_choice, LexiconChoice::Bundled)
                 && settings.lexicon_weight > 0.0 =>
             {
-                Some(Lexicon::bundled())
+                Some(match builders.lexicon {
+                    Some(bundled) => bundled()?,
+                    None => Lexicon::bundled(),
+                })
             }
             None => None,
         };

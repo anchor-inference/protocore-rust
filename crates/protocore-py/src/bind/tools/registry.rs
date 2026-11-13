@@ -19,7 +19,9 @@
 //! reads both names when the cache misses (and only then) and, when one is no
 //! longer the native class, builds through the class the module holds now;
 //! the object it returns is taken as the cached one, and the crate's own
-//! build is what runs otherwise.
+//! build is what runs otherwise. The bundled lexicon a registry takes is the
+//! shared `Lexicon.bundled()` instance, so a replaced
+//! `Lexicon.from_translations` is called once for every registry.
 
 use std::collections::{BTreeSet, HashMap};
 use std::sync::Arc;
@@ -244,9 +246,13 @@ impl PyToolRegistry {
                 .inner
                 .clone())
         };
+        let lexicon = || -> PyResult<Arc<Lexicon>> {
+            Ok(PyLexicon::bundled_instance(py)?.get().inner.clone())
+        };
         run(&Builders {
             catalogue: Some(&catalogue),
             index: Some(&index),
+            lexicon: Some(&lexicon),
         })
     }
 

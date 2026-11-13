@@ -150,6 +150,7 @@ fn the_definitions_are_costed_once_per_digest() {
 struct Counted {
     catalogues: Cell<u64>,
     indexes: Cell<u64>,
+    lexicons: Cell<u64>,
 }
 
 impl Counted {
@@ -170,6 +171,10 @@ impl Counted {
             self.indexes.set(self.indexes.get() + 1);
             Ok(Arc::new(ToolIndex::new(catalogue, settings, lexicon)))
         };
+        let lexicon = || -> Result<Arc<Lexicon>, ()> {
+            self.lexicons.set(self.lexicons.get() + 1);
+            Ok(Lexicon::bundled())
+        };
         core.search_with(
             query,
             1,
@@ -181,6 +186,7 @@ impl Counted {
             &Builders {
                 catalogue: Some(&catalogue),
                 index: Some(&index),
+                lexicon: Some(&lexicon),
             },
         )
         .unwrap()
@@ -238,6 +244,21 @@ fn builders_see_other_settings_reuse_the_analysis_and_the_cache_stay_bounded() {
 }
 
 #[test]
+fn the_bundled_lexicon_is_asked_for_once_per_registry_and_only_when_used() {
+    let counted = Counted::default();
+    for round in 1..=3 {
+        let core = registry();
+        counted.search(&core, "alpha", None);
+        counted.search(&core, "alpha", None);
+        assert_eq!(counted.lexicons.get(), round);
+    }
+    let off: RegistryCore<&'static str> = RegistryCore::new(LexiconChoice::Off);
+    off.register("Alpha".into(), "alpha tool");
+    counted.search(&off, "alpha", None);
+    assert_eq!(counted.lexicons.get(), 3);
+}
+
+#[test]
 fn a_builder_that_fails_leaves_nothing_cached_and_the_error_comes_out() {
     let core = registry();
     let fails =
@@ -254,6 +275,7 @@ fn a_builder_that_fails_leaves_nothing_cached_and_the_error_comes_out() {
             &Builders {
                 catalogue: Some(&fails),
                 index: None,
+                lexicon: None,
             },
         )
         .unwrap_err();

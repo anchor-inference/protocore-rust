@@ -13,16 +13,11 @@
 //! `functools` caches; `_bundled_lexicon()` is the shared `Lexicon.bundled()`
 //! instance, which `cache_clear()` forgets.
 //!
-//! A Python subclass of `AnalyzedCatalogue` or `ToolIndex` is made by the
-//! native `__new__` from the arguments the call gave; its `__init__` runs
-//! afterwards, and the native `__init__` its `super().__init__(...)` reaches
-//! changes nothing, so a subclass counts or wraps a construction but cannot
-//! change what is built by changing the arguments it passes up. The
-//! registry builds through such a subclass when a host put one on its module
-//! (`bind/tools/registry.rs`).
-//!
-//! Where it stops: `monkeypatch.setattr` on a method of a native class
-//! (`Lexicon.from_translations`) reaches nothing the native registry calls.
+//! A Python subclass of a native class is made by the native `__new__` from
+//! the arguments the call gave; its `__init__` runs afterwards, and the
+//! native `__init__` its `super().__init__(...)` reaches changes nothing, so
+//! a subclass counts or wraps a construction but cannot change what is
+//! built by changing the arguments it passes up.
 
 use std::collections::HashSet;
 use std::sync::Arc;
@@ -209,17 +204,52 @@ enum Cached {
 
 static BUNDLED: LevelLock<Option<Py<PyLexicon>>> = LevelLock::new(Level::Cell, None);
 
+/// The `classmethod` object `Lexicon.from_translations` was installed as.
+static FROM_TRANSLATIONS: PyOnceLock<Py<PyAny>> = PyOnceLock::new();
+
+/// Whether `Lexicon.from_translations` is still the one installed at import.
+fn from_translations_untouched(py: Python<'_>) -> PyResult<bool> {
+    let Some(installed) = FROM_TRANSLATIONS.get(py) else {
+        return Ok(true);
+    };
+    let held = py
+        .get_type::<PyLexicon>()
+        .getattr("__dict__")?
+        .get_item("from_translations")?;
+    Ok(held.is(installed))
+}
+
 /// The shared `Lexicon.bundled()` instance.
+///
+/// The reference builds it as `Lexicon.from_translations(<the bundled
+/// JSON>)`, so a host that replaced that classmethod sees one call, and the
+/// crate's own bundled lexicon stands in while it is untouched.
 fn bundled(py: Python<'_>) -> PyResult<Py<PyLexicon>> {
     if let Some(found) = BUNDLED.with(|slot| slot.as_ref().map(|lexicon| lexicon.clone_ref(py))) {
         return Ok(found);
     }
-    let made = Py::new(
-        py,
-        PyLexicon {
-            inner: core::Lexicon::bundled(),
-        },
-    )?;
+    let made = if from_translations_untouched(py)? {
+        Py::new(
+            py,
+            PyLexicon {
+                inner: core::Lexicon::bundled(),
+            },
+        )?
+    } else {
+        let translations = py
+            .import("json")?
+            .call_method1("loads", (core::BUNDLED_LEXICON_JSON,))?;
+        py.get_type::<PyLexicon>()
+            .call_method1("from_translations", (translations,))?
+            .cast_into::<PyLexicon>()
+            .map_err(|failed| {
+                PyTypeError::new_err(format!(
+                    "Lexicon.from_translations built {}, not a Lexicon",
+                    failed.into_inner().get_type()
+                ))
+            })?
+            .unbind()
+    };
     Ok(BUNDLED.with(|slot| slot.get_or_insert(made).clone_ref(py)))
 }
 
@@ -302,8 +332,56 @@ impl PyLexicon {
     }
 }
 
+/// Build from ``{english word: [russian word or phrase, ...]}``.
+///
+/// Installed as `Lexicon.from_translations` inside a real `classmethod`, so
+/// the attribute has the `__func__` of the reference's and a host can wrap
+/// it as it can wrap the reference's.
+#[pyfunction]
+#[pyo3(name = "from_translations", signature = (_cls, translations))]
+fn lexicon_from_translations(
+    _cls: &Bound<'_, PyType>,
+    translations: &Bound<'_, PyAny>,
+) -> PyResult<PyLexicon> {
+    let mut owned: Vec<(String, Vec<String>)> = Vec::new();
+    for pair in translations.call_method0("items")?.try_iter()? {
+        let (english, phrases): (String, Bound<'_, PyAny>) = pair?.extract()?;
+        let mut items = Vec::new();
+        for phrase in phrases.try_iter()? {
+            items.push(phrase?.extract::<String>()?);
+        }
+        owned.push((english, items));
+    }
+    let lexicon = core::Lexicon::from_translations(
+        owned
+            .iter()
+            .map(|(english, phrases)| (english.as_str(), phrases.iter().map(String::as_str))),
+    );
+    Ok(PyLexicon {
+        inner: Arc::new(lexicon),
+    })
+}
+
+/// Put `Lexicon.from_translations` on the class as a `classmethod`.
+fn install_from_translations(py: Python<'_>, ns: &Bound<'_, PyModule>) -> PyResult<()> {
+    let function = wrap_pyfunction!(lexicon_from_translations, ns)?;
+    let installed = py
+        .import("builtins")?
+        .getattr("classmethod")?
+        .call1((function,))?;
+    py.get_type::<PyLexicon>()
+        .setattr("from_translations", &installed)?;
+    let _ = FROM_TRANSLATIONS.set(py, installed.unbind());
+    Ok(())
+}
+
 #[pymethods]
 impl PyLexicon {
+    /// The state is made by `__new__`; this is what a subclass's
+    /// `super().__init__(...)` reaches, with the arguments its `__init__` got.
+    #[pyo3(signature = (*_args, **_kwargs))]
+    fn __init__(&self, _args: &Bound<'_, PyTuple>, _kwargs: Option<&Bound<'_, PyDict>>) {}
+
     #[new]
     fn new(expansions: &Bound<'_, PyAny>) -> PyResult<Self> {
         let mut pairs: Vec<(String, Vec<String>)> = Vec::new();
@@ -317,31 +395,6 @@ impl PyLexicon {
         }
         Ok(Self {
             inner: Arc::new(core::Lexicon::new(pairs)),
-        })
-    }
-
-    /// Build from ``{english word: [russian word or phrase, ...]}``.
-    #[classmethod]
-    fn from_translations(
-        _cls: &Bound<'_, PyType>,
-        translations: &Bound<'_, PyAny>,
-    ) -> PyResult<Self> {
-        let mut owned: Vec<(String, Vec<String>)> = Vec::new();
-        for pair in translations.call_method0("items")?.try_iter()? {
-            let (english, phrases): (String, Bound<'_, PyAny>) = pair?.extract()?;
-            let mut items = Vec::new();
-            for phrase in phrases.try_iter()? {
-                items.push(phrase?.extract::<String>()?);
-            }
-            owned.push((english, items));
-        }
-        let lexicon = core::Lexicon::from_translations(
-            owned
-                .iter()
-                .map(|(english, phrases)| (english.as_str(), phrases.iter().map(String::as_str))),
-        );
-        Ok(Self {
-            inner: Arc::new(lexicon),
         })
     }
 
@@ -844,6 +897,7 @@ pub(super) fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
     ns.add("_LAST_WORD", compile(py, core::patterns::LAST_WORD)?)?;
     ns.add("_WORD", compile(py, core::patterns::WORD)?)?;
     ns.add_class::<PyLexicon>()?;
+    install_from_translations(py, &ns)?;
     ns.add_class::<PyAnalyzedCatalogue>()?;
     ns.add_class::<PyToolIndex>()?;
     ns.add_class::<PyFallbackMatcher>()?;

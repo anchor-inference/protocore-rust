@@ -127,6 +127,13 @@ build 6–16×, a query 1.2–5×.
   order (the registry does not keep registration order), and a subclass counts or
   wraps a construction: its `__init__` runs after the native `__new__` made the state,
   so arguments it changes before `super().__init__(...)` are not what is built.
+- `Lexicon.from_translations` is a real `classmethod` on the native class (it has a
+  `__func__`, and a host can wrap it). The shared bundled lexicon (`Lexicon.bundled()`,
+  `_bundled_lexicon()`, and what every registry takes) is built when missing: by the
+  crate while `from_translations` is the one installed at import, otherwise as the
+  reference does, `Lexicon.from_translations(<the bundled translations>)` through
+  the attribute the class holds, once until `_bundled_lexicon.cache_clear()`.
+  The crate's registry core asks the `Builders` hook for it once per registry.
 
 ## Files
 
