@@ -51,28 +51,57 @@ pub async fn manual_compact_checkpoint(
 }
 
 /// `await _calibrate_near_compaction_trigger(engine)` (`query.py:5885`):
-/// an exact count of the request near the trigger, by a provider that
-/// counts requests; nothing to calibrate otherwise. `estimate` is the
-/// turn's one estimate of the history.
+/// near the trigger, a provider that counts requests is asked for the
+/// history's real size and the calibration is set from it, so the gate that
+/// runs next reads a number in the provider's tokens. `estimate` is the
+/// turn's one estimate of the history (`current_prompt_tokens`). `true` when
+/// the calibration was asked to move, and so the estimate is to be read
+/// again.
 pub async fn calibrate_near_compaction_trigger(
     engine: &QueryEngine,
     cx: &mut CallCx,
     estimate: &HistoryEstimate,
-) -> Result<(), TurnError> {
+) -> Result<bool, TurnError> {
     let rc = engine.rc();
-    if !rc.exact_token_count_enabled || engine.history().is_empty() {
-        return Ok(());
+    if !rc.exact_token_count_enabled {
+        return Ok(false);
+    }
+    let history = engine.history();
+    if history.is_empty() {
+        return Ok(false);
+    }
+    let model = engine.effective_model_name();
+    if engine.with_state(cx, |s| {
+        s.exact_count_model.as_deref() == Some(model.as_str())
+    }) {
+        // The factor already comes from a count the fit made of this turn's
+        // full request.
+        return Ok(false);
     }
     let budgets = derive_budgets(&rc);
-    if near_limit(estimate.calibrated, budgets.compaction_trigger_tokens, &rc)
-        && cx.ports().llm.request_token_counter().is_some()
-    {
-        return Err(TurnError::unbuilt(
-            AREA,
-            "_calibrate_near_compaction_trigger with a provider that counts requests",
-        ));
+    if !near_limit(
+        estimate.calibrated + engine.request_overhead_tokens(),
+        budgets.compaction_trigger_tokens,
+        &rc,
+    ) {
+        return Ok(false);
     }
-    Ok(())
+    // Nothing leaves the process for a provider that cannot count.
+    if cx.ports().llm.request_token_counter().is_none() {
+        return Ok(false);
+    }
+    let request = LLMRequest::from_shared(
+        model,
+        crate::runtime::query::request::shared_messages(&history),
+    );
+    let measured =
+        super::stream::count_request_exactly(engine, cx, &request, &rc, estimate.calibrated)
+            .await?;
+    let Some(measured) = measured else {
+        return Ok(false);
+    };
+    super::stream::calibrate_token_estimate(engine, &request, measured, true);
+    Ok(true)
 }
 
 /// Where a summariser call of a batch goes when another one raised: on the
@@ -105,7 +134,7 @@ impl Timer for TurnTimer {
 
 /// `_suspend_proactive_compaction(engine)` (`query.py:2757`): stand the
 /// summariser tiers down for a bounded stretch.
-fn suspend_proactive_compaction(engine: &QueryEngine) {
+pub fn suspend_proactive_compaction(engine: &QueryEngine) {
     let manager = engine.context_manager();
     let gates = manager.rc().compaction_proactive_suspension_iterations;
     let prompt = manager.current_prompt_tokens(&history_vec(&engine.history()));
@@ -118,7 +147,7 @@ fn suspend_proactive_compaction(engine: &QueryEngine) {
 
 /// `_proactive_llm_tiers_allowed(engine)` (`query.py:2784`): whether this
 /// gate visit may use the summariser tiers; counts the visit down.
-fn proactive_llm_tiers_allowed(engine: &QueryEngine) -> bool {
+pub fn proactive_llm_tiers_allowed(engine: &QueryEngine) -> bool {
     let gates_left = engine.with_state_host(|s| s.proactive_suspension_gates_left);
     if gates_left <= 0 {
         return true;

@@ -126,6 +126,12 @@ fn row_of(row: &Bound<'_, PyAny>) -> PyResult<RestoreRow> {
 
 #[pymethods]
 impl PyContextManager {
+    /// The `rc` object this manager answers with, the crate's already
+    /// updated.
+    pub(crate) fn set_rc_object(&mut self, rc: &Bound<'_, PyAny>) {
+        self.rc = rc.clone().unbind();
+    }
+
     #[new]
     #[pyo3(signature = (*, rc, blob_store, compaction_llm, prompts=None, tool_roles=None))]
     fn new(

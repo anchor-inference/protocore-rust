@@ -3,34 +3,43 @@
 # file, You can obtain one at https://mozilla.org/MPL/2.0/.
 """The exact token count of a request near the edge of the window.
 
-The reference asks a provider that counts requests for the size of a
-request whose estimate is within the margin of the limit, and sizes the
-request by the count. The native turn does not count yet: where the
-reference would ask, it refuses with ``UnbuiltError`` instead of sizing by
-the estimate; everywhere else it runs as before.
+The native turn asks a provider that counts requests for the size of a
+request whose estimate is within the margin of the limit, sets the
+calibration from the count and sizes the request by it, as the reference
+does; far from the edge, without the capability, or with counting switched
+off, the provider is not asked and the request is the estimate's. The
+compaction gate asks for the history's size near its trigger.
 """
 from __future__ import annotations
 
 from typing import Any
 
-import pytest
-
-from protocore._rs import UnbuiltError
 from protocore.contracts.types import Message, MessageRole, TextBlock
 
+#: What the counting double answers, about 1.14 times the heuristic's
+#: estimate of a NEAR request.
+COUNT = 40_000
 
-def _provider(counts: bool) -> Any:
+
+def _provider(counts: bool, *, fail: BaseException | None = None) -> Any:
     from protocore.tests_support.adapters import InMemoryLLMProvider
 
     class Counting(InMemoryLLMProvider):
-        counted = 0
+        counted: list[Any]
 
         async def count_request_tokens(self, request: Any) -> int:
-            self.counted += 1
-            return 1
+            self.counted.append(request)
+            if fail is not None:
+                raise fail
+            return COUNT
 
-    llm = Counting() if counts else InMemoryLLMProvider()
-    llm.queue_response(text="hi there")
+    if counts:
+        llm = Counting()
+        llm.counted = []
+    else:
+        llm = InMemoryLLMProvider()
+    for _ in range(3):
+        llm.queue_response(text="hi there")
     return llm
 
 
@@ -69,33 +78,84 @@ async def _outcome(engine: Any, words: int) -> str:
 
 
 #: A margin of 0.1 asks the fit for a count from 90% of its clip limit
-#: (49 152 - 1 024 - 12 288 = 35 840 tokens), and the compaction gate from
-#: 90% of its trigger (39 117): a message of 28 000 words is between the two,
-#: so it reaches the fit's count and not the gate's.
+#: (49 152 - 1 024 - 6 144 = 41 984 tokens), and the compaction gate from
+#: 90% of its trigger: a message of 28 000 words is between the two, so it
+#: reaches the fit's count and not the gate's.
 RC = {"exact_token_count_margin_ratio": 0.1}
 NEAR = 28_000
 FAR = 100
 
 
-async def test_near_the_edge_a_provider_that_counts_is_refused_as_not_built() -> None:
+async def test_near_the_edge_the_count_sizes_the_request_and_sets_the_calibration() -> None:
     llm = _provider(counts=True)
     engine = _engine(llm, **RC)
-    with pytest.raises(UnbuiltError, match="fit_request_to_context_measured"):
-        await _outcome(engine, NEAR)
-    assert llm.counted == 0 and not llm.calls
+    assert await _outcome(engine, NEAR) == "completed"
+    assert len(llm.counted) == 1
+    # The built request is what was counted: it carries the run's
+    # observability, which the gate's bare history does not.
+    assert llm.counted[0].observability is not None
+    assert llm.calls, "the request went out"
+    calibration = engine.config.rc.token_estimate_calibration
+    assert 1.05 < calibration < 1.3
+    assert engine._exact_count_model == "m"
 
 
-async def test_far_from_the_edge_the_turn_runs_on_the_estimate() -> None:
+async def test_far_from_the_edge_the_provider_is_not_asked() -> None:
     llm = _provider(counts=True)
-    assert await _outcome(_engine(llm, **RC), FAR) == "completed"
-    assert llm.counted == 0
+    engine = _engine(llm, **RC)
+    assert await _outcome(engine, FAR) == "completed"
+    assert llm.counted == []
+    assert engine.config.rc.token_estimate_calibration == 1.0
 
 
-@pytest.mark.parametrize("words", [FAR, NEAR])
-async def test_a_provider_that_does_not_count_is_sized_by_the_estimate(words: int) -> None:
-    assert await _outcome(_engine(_provider(counts=False), **RC), words) == "completed"
+async def test_a_provider_that_does_not_count_is_sized_by_the_estimate() -> None:
+    engine = _engine(_provider(counts=False), **RC)
+    assert await _outcome(engine, NEAR) == "completed"
+    assert engine.config.rc.token_estimate_calibration == 1.0
 
 
-async def test_with_counting_switched_off_nothing_is_refused() -> None:
+async def test_with_counting_switched_off_nothing_is_asked() -> None:
     llm = _provider(counts=True)
-    assert await _outcome(_engine(llm, exact_token_count_enabled=False, **RC), NEAR) == "completed"
+    engine = _engine(llm, exact_token_count_enabled=False, **RC)
+    assert await _outcome(engine, NEAR) == "completed"
+    assert llm.counted == []
+
+
+async def test_a_count_that_fails_falls_back_to_the_estimate_and_backs_off() -> None:
+    llm = _provider(counts=True, fail=RuntimeError("no route"))
+    engine = _engine(llm, **RC)
+    assert await _outcome(engine, NEAR) == "completed"
+    assert len(llm.counted) == 1
+    assert engine.config.rc.token_estimate_calibration == 1.0
+    # The back-off holds for the rest of the run: the compaction gate, which
+    # would ask near its trigger, does not.
+    from protocore.runtime.query import _calibrate_near_compaction_trigger
+
+    engine.history.append(_message(5_000))
+    await _calibrate_near_compaction_trigger(engine)
+    assert len(llm.counted) == 1
+
+
+async def test_the_gate_counts_the_bare_history_near_the_trigger() -> None:
+    from protocore.runtime.query import _calibrate_near_compaction_trigger
+
+    llm = _provider(counts=True)
+    engine = _engine(llm, exact_token_count_margin_ratio=0.5)
+    engine.history.append(_message(30_000))
+    await _calibrate_near_compaction_trigger(engine)
+    assert len(llm.counted) == 1
+    assert llm.counted[0].tools == [] and llm.counted[0].observability is None
+    assert engine.config.rc.token_estimate_calibration > 1.0
+    # Once the factor comes from a count of this model, the gate asks no more.
+    await _calibrate_near_compaction_trigger(engine)
+    assert len(llm.counted) == 1
+
+
+async def test_the_gate_asks_nothing_far_from_the_trigger() -> None:
+    from protocore.runtime.query import _calibrate_near_compaction_trigger
+
+    llm = _provider(counts=True)
+    engine = _engine(llm, exact_token_count_margin_ratio=0.1)
+    engine.history.append(_message(10))
+    await _calibrate_near_compaction_trigger(engine)
+    assert llm.counted == []

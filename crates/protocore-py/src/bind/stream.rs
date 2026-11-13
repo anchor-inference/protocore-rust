@@ -9,8 +9,9 @@
 
 mod attempt;
 mod calibration;
+mod compaction_names;
 mod delta_bridge;
-mod driven;
+pub(crate) mod driven;
 mod engine_methods;
 mod manifest;
 mod reasoning;
@@ -34,5 +35,6 @@ pub(crate) fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
     calibration::register(m)?;
     request_names::register(m)?;
     safety_band::register(m)?;
+    compaction_names::register(m)?;
     Ok(())
 }
