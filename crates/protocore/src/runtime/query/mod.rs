@@ -2350,7 +2350,7 @@ pub mod policies {
     /// `_block_identical_tools(engine, tool_calls, nudge_index)`
     /// (`query.py:1304`): count every call's fingerprint, and answer the
     /// ones past the identical-call limit with an error result.
-    fn block_identical_tools(
+    pub fn block_identical_tools(
         engine: &QueryEngine,
         calls: &[crate::contracts::types::ToolCall],
         nudge_index: i64,
