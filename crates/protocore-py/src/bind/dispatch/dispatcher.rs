@@ -793,18 +793,26 @@ impl IntoPy for Dispatched {
     }
 }
 
+/// A module of the extension's own Python helpers: its code is filed under
+/// the extension's file, where it lives.
+pub(super) fn helper_module<'py>(
+    py: Python<'py>,
+    code: &std::ffi::CStr,
+    name: &std::ffi::CStr,
+) -> PyResult<Bound<'py, PyModule>> {
+    let file: String = py.import("protocore._rs")?.getattr("__file__")?.extract()?;
+    let file = std::ffi::CString::new(file)
+        .map_err(|e| pyo3::exceptions::PyValueError::new_err(e.to_string()))?;
+    PyModule::from_code(py, code, &file, name)
+}
+
 /// `async for item in dispatcher.dispatch(...)`: the native call, awaited
 /// at the first step, and its items in order.
 fn items_generator(py: Python<'_>) -> PyResult<&Bound<'_, PyAny>> {
     static CELL: PyOnceLock<Py<PyAny>> = PyOnceLock::new();
     let made = CELL.get_or_try_init(py, || -> PyResult<Py<PyAny>> {
         let code = c"async def _dispatch_items(start, kwargs):\n    for item in await start(**kwargs):\n        yield item\n";
-        let module = PyModule::from_code(
-            py,
-            code,
-            c"protocore/runtime/tool_dispatch.py",
-            c"protocore._rs._dispatch_items",
-        )?;
+        let module = helper_module(py, code, c"protocore._rs._dispatch_items")?;
         Ok(module.getattr("_dispatch_items")?.unbind())
     })?;
     Ok(made.bind(py))
