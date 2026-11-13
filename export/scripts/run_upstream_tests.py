@@ -1162,6 +1162,36 @@ def _obtain_reference(root: Path, sha: str, tests: list[str], whole: bool, env_s
         return reference
 
 
+def _prepare(root: Path, sha: str, tests: list[str], whole: bool, env_spec: dict, ref_venv: Path, ref_cache: Path,
+             suffix: str, fresh: bool) -> int:
+    """Make the reference result and both wheels, at once, and keep them for the run that follows.
+
+    The reference is Python on one core and the two wheels are two single-threaded
+    link steps, so they cost the wall time of the longest. A failure here is the run's
+    to report: it makes what is missing again and says what went wrong.
+    """
+    started = time.monotonic()
+    with concurrent.futures.ThreadPoolExecutor(max_workers=2) as pool:
+        ref_future = pool.submit(_obtain_reference, root, sha, tests, whole, env_spec, ref_venv, ref_cache, fresh)
+        wheels_future = pool.submit(_obtain_wheels, env_spec["python"], suffix)
+        problems = []
+        for what, future in (("reference", ref_future), ("wheels", wheels_future)):
+            try:
+                result = future.result()
+            except BaseException as exc:  # noqa: BLE001 - the run that follows reports it
+                problems.append(f"{what}: {type(exc).__name__}: {exc}")
+                continue
+            if what == "reference" and not _reproduced(result, whole):
+                problems.append("reference: does not reproduce what the pin's suite gives (not kept)")
+            if what == "wheels":
+                for kind, (path, how) in result.items():
+                    log(f"wheel {kind}: {path.name} ({how})")
+    for line in problems:
+        log(f"prepare problem: {line}")
+    log(f"prepare     {'OK' if not problems else 'INCOMPLETE'} ({round(time.monotonic() - started, 1)} s)")
+    return 0
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
     parser.add_argument("tests", nargs="*", default=["tests"],
@@ -1170,6 +1200,10 @@ def main() -> int:
                         help="the default, kept so that old command lines work: the reference result of an earlier "
                              "run with the same key (pin, lock, interpreter, environment file, plugin, test paths) "
                              "is reused")
+    parser.add_argument("--prepare", action="store_true",
+                        help="only make what a run waits for - the reference result and both wheels, together - "
+                             "and keep it (scripts/gate.sh starts this beside its own steps and the run that "
+                             "follows finds everything made)")
     parser.add_argument("--fresh-reference", action="store_true",
                         help="run the reference again whatever the cache holds (GATE_FRESH=1 does too)")
     parser.add_argument("--python", help="run on this interpreter of the matrix of export/gate/reference_env.toml "
@@ -1221,8 +1255,10 @@ def main() -> int:
     # whole suite's result.
     ref_cache = GATE_DIR / ("reference-cache.json" if whole else
                             f"reference-cache-{hashlib.sha256(' '.join(tests).encode()).hexdigest()[:12]}.json")
-    reference = _obtain_reference(root, sha, tests, whole, env_spec, ref_venv, ref_cache,
-                                  fresh=args.fresh_reference or bool(os.environ.get("GATE_FRESH")))
+    fresh = args.fresh_reference or bool(os.environ.get("GATE_FRESH"))
+    if args.prepare:
+        return _prepare(root, sha, tests, whole, env_spec, ref_venv, ref_cache, suffix, fresh)
+    reference = _obtain_reference(root, sha, tests, whole, env_spec, ref_venv, ref_cache, fresh=fresh)
     ref_counts = _counts(reference["outcomes"])
     ref_line = (f"nodes={len(reference['collected'])} passed={ref_counts['passed']} skipped={ref_counts['skipped']} "
                 f"failed={ref_counts['failed']} errors={ref_counts['error'] + len(reference['collection_errors'])}")

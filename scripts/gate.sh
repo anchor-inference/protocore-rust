@@ -82,6 +82,22 @@ else
 fi
 grep '^removed stale extension ' "$LOG_DIR/stale_ext.log"
 
+# --- what the upstream step waits for, made beside the steps that follow ----
+# The reference run (Python, one core) and the two release wheels (fat LTO, one
+# thread each for the last ten minutes) need nothing of fmt, clippy or the
+# Rust tests, and those need nothing of them: they run together, and the
+# upstream step finds the reference result and the wheels made (or makes what
+# is missing). They are kept by key (pin, lock, interpreter, plugin; the
+# wheel's input files and profile), so a run that changed only scripts or docs
+# makes neither again. A run with GATE_FRESH=1 asks for everything again and
+# makes it where it is needed.
+prepare_pid=""
+if [ -z "${GATE_FRESH:-}" ] && [ -z "${GATE_NO_PREPARE:-}" ]; then
+    env -u VIRTUAL_ENV python3 export/scripts/run_upstream_tests.py --prepare > "$LOG_DIR/prepare.log" 2>&1 &
+    prepare_pid=$!
+    trap '[ -z "$prepare_pid" ] || kill "$prepare_pid" 2>/dev/null' EXIT
+fi
+
 # --- rustfmt --------------------------------------------------------------
 run fmt cargo fmt --all --check
 fmt_rc=$?
@@ -180,6 +196,10 @@ case "$checks_rc" in
 esac
 
 # --- the upstream suite at the pin ----------------------------------------
+if [ -n "$prepare_pid" ]; then
+    wait "$prepare_pid"
+    prepare_pid=""
+fi
 run upstream env -u VIRTUAL_ENV python3 export/scripts/run_upstream_tests.py
 upstream_rc=$?
 upstream_block=$(sed -n '/^== upstream gate ==$/,$p' "$LOG_DIR/upstream.log")

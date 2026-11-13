@@ -88,6 +88,15 @@ else
 fi
 grep '^removed stale extension ' "$LOG_DIR/stale_ext.log"
 
+# The reference result of the area's files and both wheels are made beside the
+# steps that follow (see scripts/gate.sh); the upstream step finds them made.
+prepare_pid=""
+if [ -z "${GATE_FRESH:-}" ] && [ -z "${GATE_NO_PREPARE:-}" ]; then
+    env -u VIRTUAL_ENV python3 export/scripts/run_upstream_tests.py --area "$area" --prepare > "$LOG_DIR/prepare.log" 2>&1 &
+    prepare_pid=$!
+    trap '[ -z "$prepare_pid" ] || kill "$prepare_pid" 2>/dev/null' EXIT
+fi
+
 # --- rustfmt --------------------------------------------------------------
 run fmt cargo fmt --all --check
 if [ $? -eq 0 ]; then
@@ -184,6 +193,10 @@ else
 fi
 
 # --- the area's upstream subset on the wheel ------------------------------
+if [ -n "$prepare_pid" ]; then
+    wait "$prepare_pid"
+    prepare_pid=""
+fi
 run upstream env -u VIRTUAL_ENV python3 export/scripts/run_upstream_tests.py --area "$area"
 upstream_rc=$?
 unit_block=$(sed -n "/^== unit gate $area ==\$/,\$p" "$LOG_DIR/upstream.log")
