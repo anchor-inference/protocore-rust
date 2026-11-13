@@ -21,9 +21,10 @@ static TURNS: LevelLock<Vec<(DriveId, Py<PyAny>)>> = LevelLock::new(Level::Cell,
 /// The turn of `drive` is in flight until this is dropped.
 pub(crate) struct InFlight(DriveId);
 
-/// Register `weak` (`weakref.ref(engine)`) as the engine of `drive`.
-pub(crate) fn enter(drive: DriveId, weak: &Py<PyAny>) -> InFlight {
-    let weak = crate::rt::gil::py_enter(|py| weak.clone_ref(py));
+/// Register `weak` (`weakref.ref(engine)`) as the engine of `drive`. The
+/// turn hands over its own reference, so nothing here takes the GIL: the
+/// drive runs on a worker of the runtime.
+pub(crate) fn enter(drive: DriveId, weak: Py<PyAny>) -> InFlight {
     TURNS.with(|all| all.push((drive, weak)));
     InFlight(drive)
 }
