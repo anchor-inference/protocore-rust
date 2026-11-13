@@ -327,8 +327,10 @@ deltas through `async for`, 8 parallel Python async tools (50 ms sleep and
 no-op), during the 3k turn a 1 ms ticker's lag and the longest time one
 callback held the loop (the time the kernel kept the loop's thread off the CPU
 left out, from `/proc/thread-self/schedstat`), the first and a repeated
-`snapshot()` at 3k and its JSON size, RSS after the 3k history and after 20
-runs (`rearm()` between them) in a fresh interpreter. A scenario that reaches
+`snapshot()` at 3k and its JSON size, the memory after the 3k history and after
+20 runs (`rearm()` between them) in a fresh interpreter: anonymous (`RssAnon`
+of `/proc/self/status`, judged), file (`RssFile`) and total resident set
+(both reported only; see "The memory target" below). A scenario that reaches
 a stand-in prints `unavailable` with the name. Every row records the turns
 it ran (its warm-up included) and how far the runtime's `drives_native` and
 `drives_total` moved meanwhile; a row that runs no turn (the snapshot) records
@@ -344,8 +346,8 @@ prompt goldens.
 
 `bench/baseline.json` holds the owner's four approved targets (turn <= 5 ms
 at every history size; no callback holds the loop > 2 ms during a turn at
-3k; a repeated snapshot at 3k <= 5 ms; RSS after 20 runs within +-10% of RSS
-after the history) and the reference's numbers at the pin with the
+3k; a repeated snapshot at 3k <= 5 ms; anonymous memory after 20 runs within
++-10% of anonymous memory after the history) and the reference's numbers at the pin with the
 configuration they were taken in; `bench/record_baseline.py` records it
 again (pinned to cores 2-5).
 
@@ -369,6 +371,36 @@ on every gate, shows how far the wheel is from the owner's targets and fails
 nothing until they are reached. When they are, drop `--report` in
 `scripts/gate.sh` and a missed target fails the gate. The metric of the bench
 is `w4-bridge`'s to polish; the gate only judges what it prints.
+
+### The memory target
+
+The target judges the **anonymous** resident memory (`RssAnon` of
+`/proc/self/status`: heap, stacks, what the process allocated), after the 3k
+history and after 20 runs, in a fresh interpreter, within +-10 %. The bench also
+prints the file part (`RssFile`: the pages of `_rs.so` and the other mapped
+files) and the total resident set on a `memory info` line and in the report;
+they judge nothing. Until 2026-11-13 the target judged the total.
+
+Why it changed. The total moves with the layout of the code in the library, not
+with what a turn allocates: a probe module of about 170 KB that nothing calls,
+linked into the extension, raised the growth from 8.74 % to 9.40 % (the margin to
+the 10 % line went from 1.3 to 0.6 points), every byte of it file pages. The
+anonymous figure was the same to the KiB:
+
+| 5 runs (median) | total growth | anonymous growth | anonymous after history -> after 20 runs |
+|---|---|---|---|
+| wheel before the probe | +8.74 % | +5.22 % | 46.828 -> 49.273 MiB |
+| the same with 170 KB of unused code | +9.40 % | +5.23 % | 46.824 -> 49.277 MiB |
+| `7b0c172` | +8.52 % | +5.23 % | 46.922 -> 49.375 MiB |
+
+A target that moves when unused code is added judges the linker. The metric is
+defined, with these numbers, in `bench/baseline.json` (`config.memory_metric`;
+`bench/record_baseline.py` keeps it when it records again, and records the
+reference's anonymous and file figures beside the total). A kernel without
+`RssAnon` (not Linux, or before 4.5) is a loud refusal: `memory_fields` raises
+`MemoryUnavailable`, the memory rows print `unavailable: MemoryUnavailable: ...`
+and the target is never `pass` (not a zero that passes). Tests:
+`crates/protocore-py/tests/test_gate_bench.py`.
 
 ## CI: `.github/workflows/gate.yml`
 
