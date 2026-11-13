@@ -1555,7 +1555,30 @@ impl QueryEngineCore {
                     .unwrap_or_default()
             )));
         }
-        generic_setattr(slf.as_any(), &name, Some(&value))?;
+        if let Err(err) = generic_setattr(slf.as_any(), &name, Some(&value)) {
+            // A typed property of the engine (`turn_count`, …) given a value
+            // the pin's attribute takes and the state cannot: a gap of the
+            // translation, said as one. (A property is not held: its getter
+            // would answer past the held value.)
+            if this.is_built()
+                && PIN_MEMBERS.contains(&name.to_str()?)
+                && (err.is_instance_of::<pyo3::exceptions::PyTypeError>(py)
+                    || err.is_instance_of::<pyo3::exceptions::PyValueError>(py))
+            {
+                return Err(UnbuiltError::new_err(format!(
+                    "{}.QueryEngine.{} = {} is not built yet: the native engine keeps this \
+                     attribute as typed state and cannot hold that value ({err})",
+                    super::MODULE,
+                    name.to_str()?,
+                    value
+                        .get_type()
+                        .name()
+                        .map(|n| n.to_string())
+                        .unwrap_or_default()
+                )));
+            }
+            return Err(err);
+        }
         match mask_bit(name.to_str()?) {
             // `engine.x = None` is what `getattr(engine, "x", None)` reads
             // as absent (`query.py:1587`), whatever the class defines.

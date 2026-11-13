@@ -197,3 +197,12 @@ async def test_a_subclass_defining_an_unread_seam_is_refused_when_the_turn_opens
     with pytest.raises(UnbuiltError, match="needs_compaction"):
         async for _event in engine.run(message):
             pass
+
+
+def test_a_typed_property_given_what_it_cannot_hold_is_unbuilt() -> None:
+    # The pin's `turn_count` takes any value; the native counter cannot hold
+    # this one, which is a gap of the translation and not a TypeError.
+    engine = _engine()
+    with pytest.raises(UnbuiltError, match=r"QueryEngine\.turn_count = object"):
+        engine.turn_count = object()
+    assert engine.turn_count == 0
