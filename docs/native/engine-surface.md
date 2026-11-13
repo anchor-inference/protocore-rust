@@ -569,7 +569,14 @@ class. Their property is asked of the native engine by
 destructured field by field (a new field does not compile until it is
 classified), a re-arm keeps exactly the preserved fields and starts every
 other over, and what other modules attach (`EngineSlots`) is dropped with the
-stop flag. Both nodes fail on the wheel (there is no source to read), so
+stop flag. Every attribute of the pin's `_RESET_ON_REARM` (recorded as
+`reset_on_rearm` in `export/gate/golden/engine_inventory.json`) is mapped by
+name to its native home - a state field the re-arm starts over, a field of
+`per_turn`, a module's slot type, or what the engine's re-arm resets beside
+the state (the stop flag, the binding's current turn task and held values,
+`test_engine_surface_rearm_reset.py`) - and the mapping is held both ways: a
+pin attribute without a home, a home that is kept, or a started-over field
+that is nobody's home (and not named as native) fails by name. Both nodes fail on the wheel (there is no source to read), so
 they are native exceptions of this area
 (`export/gate/native_exceptions.d/engine-surface.toml`) with that file's
 tests as their substitutes; a source-shape exception would answer only a

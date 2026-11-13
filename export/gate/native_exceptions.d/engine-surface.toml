@@ -11,7 +11,7 @@ area = "engine-surface"
 
 [[exceptions]]
 tests = ["tests/unit/runtime/test_rearm_state_inventory.py::test_every_constructor_attribute_is_classified"]
-reason = "walks inspect.getsource(QueryEngine.__init__) for self.X assignments; the native engine has no constructor source (an accepted deviation, docs/native.md) - its state is a Rust type whose fields the substitute classifies exhaustively at compile time, each checked against the pin's _REARM_PRESERVED_ATTRS as recorded from the pin (export/gate/golden/engine_inventory.json) and through a re-arm; the pin's constructor attributes are held to its own lists there too"
+reason = "walks inspect.getsource(QueryEngine.__init__) for self.X assignments; the native engine has no constructor source (an accepted deviation, docs/native.md) - its state is a Rust type whose fields the substitute classifies exhaustively at compile time, each checked against the pin's _REARM_PRESERVED_ATTRS as recorded from the pin (export/gate/golden/engine_inventory.json) and through a re-arm; every attribute of the pin's _RESET_ON_REARM is mapped by name to its native home (a started-over state field, a per_turn field, a module slot, or what the engine's re-arm resets beside the state), both ways (every_reset_attribute_of_the_pin_has_a_native_home); the pin's constructor attributes are held to its own lists there too"
 native_substitute = "crates/protocore/tests/engine_surface_rearm_inventory.rs::every_state_field_is_classified_for_a_rearm"
 expect = "could not get source code"
 
