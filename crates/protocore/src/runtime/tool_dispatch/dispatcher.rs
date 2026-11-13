@@ -1384,6 +1384,12 @@ impl ToolDispatcher {
                 .await;
         };
 
+        if tool_result.evidence_given > 0 {
+            return Err(TurnError::unbuilt(
+                AREA,
+                "typed evidence records a tool returned in its ToolResult",
+            ));
+        }
         let mut success = !tool_result.is_error;
         let mut canonical_content = tool_result.content.clone();
         let mut content = tool_result.model_content().to_owned();
