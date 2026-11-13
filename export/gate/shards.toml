@@ -21,3 +21,8 @@ quiet = [
 # dev extra, and the wheel run is compared node by node with a run in one
 # process); a file that turns out to need one goes here.
 together = []
+
+# Test files of crates/protocore-py/tests (names) that measure how long a thread
+# was on a CPU (test_rt_gil.py reads /proc/thread-self/schedstat): the binding's
+# tests run on workers, these run after them, alone, in one process.
+binding_quiet = ["test_rt_gil.py"]

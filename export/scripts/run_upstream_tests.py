@@ -80,6 +80,7 @@ import concurrent.futures
 import hashlib
 import json
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -604,6 +605,89 @@ def _publish_wheel(wheel: Path, folder: Path) -> Path:
     return Path(shutil.copy2(wheel, folder / wheel.name))
 
 
+#: Worker processes of the binding's tests (pytest-xdist, in the gate's lock) unless ``GATE_BINDING_JOBS`` says
+#: another number; 1 runs them in the one process.
+BINDING_WORKERS = 4
+_COUNT = re.compile(r"(\d+) (passed|failed|skipped|xfailed|xpassed|errors?|deselected|warnings?)")
+
+
+def _binding_workers() -> list[str]:
+    raw = os.environ.get("GATE_BINDING_JOBS", "")
+    if raw and (not raw.isdigit() or int(raw) < 1):
+        raise SystemExit(f"GATE_BINDING_JOBS={raw!r} is not a number of workers (1 or more)")
+    count = int(raw) if raw else BINDING_WORKERS
+    return ["-n", str(count)] if count > 1 else []
+
+
+class QuietTurns:
+    """Lets the runs that go together take turns for what must run alone.
+
+    Each of ``parties`` runs calls ``run(fn)`` once its side-by-side part is
+    done; ``fn`` then runs while no other party is running anything of its
+    own (all of them have arrived, and one runs at a time). A party that fails
+    before it arrives calls ``abort()`` and the others run theirs at once.
+    """
+
+    def __init__(self, parties: int) -> None:
+        self._barrier = threading.Barrier(parties)
+        self._lock = threading.Lock()
+
+    def abort(self) -> None:
+        self._barrier.abort()
+
+    def run(self, fn):
+        try:
+            self._barrier.wait(timeout=3600)
+        except threading.BrokenBarrierError:
+            pass
+        with self._lock:
+            return fn()
+
+
+def _binding_tests(py: Path, env: dict[str, str], root: Path, turns: "QuietTurns | None" = None,
+                   release: bool = False):
+    """The binding's tests on an installed wheel, as one ``CompletedProcess`` (stdout, stderr, exit status).
+
+    The tests run on ``GATE_BINDING_JOBS`` workers; the files of ``binding_quiet``
+    in ``export/gate/shards.toml`` measure how long a thread was on a CPU, so they
+    run afterwards, alone, in one process. The last line is the one pytest prints
+    for the whole run: the counts are added, the seconds are the two runs'. The
+    release wheel's run has no such part (the conftest leaves the bridge's own
+    ``test_rt_*`` out of a wheel without the test aids); it only arrives, so the
+    gate wheel's part is alone.
+    """
+    quiet = [] if release else _gate_shards.load_config()["binding_quiet"]
+    base = [str(py), "-P", "-m", "pytest", "-q", "-p", "no:cacheprovider", "--no-cov"]
+    run_env = {**env, "PROTOCORE_PINNED_TREE": str(root)}
+    workers = _binding_workers()
+    if not workers or not quiet:
+        done = subprocess.run([*base, *workers, str(BINDING_TESTS)], capture_output=True, text=True, env=run_env,
+                              cwd=str(GATE_DIR))
+        if turns is not None:
+            turns.run(lambda: None)
+        return done
+    paths = [BINDING_TESTS / name for name in quiet]
+    ignore = [f"--ignore={path}" for path in paths]
+    first = subprocess.run([*base, *workers, *ignore, str(BINDING_TESTS)], capture_output=True, text=True,
+                           env=run_env, cwd=str(GATE_DIR))
+    alone = (lambda: subprocess.run([*base, *map(str, paths)], capture_output=True, text=True, env=run_env,
+                                    cwd=str(GATE_DIR)))
+    second = turns.run(alone) if turns is not None else alone()
+    counts: Counter = Counter()
+    seconds = 0.0
+    for part in (first, second):
+        last = (part.stdout.strip().splitlines() or [""])[-1]
+        for number, word in _COUNT.findall(last):
+            counts[word] += int(number)
+        took = re.search(r" in ([\d.]+)s", last)
+        seconds += float(took.group(1)) if took else 0.0
+    order = ["failed", "passed", "skipped", "xfailed", "xpassed", "deselected", "error", "errors", "warning", "warnings"]
+    cells = ", ".join(f"{counts[w]} {w}" for w in order if counts[w])
+    line = f"{cells} in {seconds:.2f}s ({time.strftime('%-H:%M:%S', time.gmtime(seconds))})"
+    return subprocess.CompletedProcess(first.args, first.returncode or second.returncode,
+                                       first.stdout + second.stdout + line + "\n", first.stderr + second.stderr)
+
+
 #: What only the gate's wheel may carry: the bridge's test aids and the names
 #: of features a release is built without (``rt-testing``,
 #: ``rt-wakeup-fallback``, ``count-gil``).
@@ -612,7 +696,8 @@ RELEASE_ABSENT = (b"_TestTurn", b"_TestState", b"PROTOCORE_RT_WAKEUP", b"py_ente
 RELEASE_COUNTERS = ["drives_native", "drives_total", "inline_host_calls", "branch_host_tasks", "sync_direct_calls"]
 
 
-def _release_wheel(python: str, root: Path, suffix: str, must_run: list[str], wheel_file: Path) -> dict:
+def _release_wheel(python: str, root: Path, suffix: str, must_run: list[str], wheel_file: Path,
+                   turns: QuietTurns | None = None) -> dict:
     """The wheel a release ships, built without any feature (``wheel_file``), in a venv of its own.
 
     The upstream suite and the binding's tests run on the gate's wheel, which
@@ -643,9 +728,7 @@ def _release_wheel(python: str, root: Path, suffix: str, must_run: list[str], wh
         if seen["counters"] != RELEASE_COUNTERS:
             problems.append(f"runtime_info() has {seen['counters']}, a release has {RELEASE_COUNTERS}")
         problems += [f"the test aid {name} is importable" for name in seen["aids"]]
-    binding = subprocess.run([str(py), "-P", "-m", "pytest", "-q", "-p", "no:cacheprovider", "--no-cov",
-                              str(BINDING_TESTS)], capture_output=True, text=True,
-                             env={**env, "PROTOCORE_PINNED_TREE": str(root)}, cwd=str(GATE_DIR))
+    binding = _binding_tests(py, env, root, turns, release=True)
     binding_line = (binding.stdout.strip().splitlines() or ["(no output)"])[-1]
     if binding.returncode != 0:
         failing = _keep_binding_output(binding, "release")
@@ -1301,15 +1384,22 @@ def main() -> int:
         facts = _check_wheel(wheel_py, wheel_env, wheel_file, site)
         # The binding's tests compare some native objects with the pin's own
         # modules, loaded from the pinned checkout.
-        binding = subprocess.run([str(wheel_py), "-P", "-m", "pytest", "-q", "-p", "no:cacheprovider", "--no-cov",
-                                  str(BINDING_TESTS)], capture_output=True, text=True,
-                                 env={**wheel_env, "PROTOCORE_PINNED_TREE": str(root)}, cwd=str(GATE_DIR))
+        binding = _binding_tests(wheel_py, wheel_env, root, turns)
         return facts, binding
 
+    def guarded(fn, *args):
+        try:
+            return fn(*args)
+        except BaseException:
+            turns.abort()
+            raise
+
     # The two checks use venvs of their own and the machine has the cores.
+    turns = QuietTurns(2)
     with concurrent.futures.ThreadPoolExecutor(max_workers=2) as pool:
-        gate_future = pool.submit(check_gate_wheel)
-        release_future = pool.submit(_release_wheel, env_spec["python"], root, suffix, release_must_run, release_file)
+        gate_future = pool.submit(guarded, check_gate_wheel)
+        release_future = pool.submit(guarded, _release_wheel, env_spec["python"], root, suffix, release_must_run,
+                                     release_file, turns)
         facts, binding = gate_future.result()
         release = release_future.result()
     for problem in facts["problems"]:

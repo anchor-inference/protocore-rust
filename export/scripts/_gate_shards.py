@@ -41,7 +41,8 @@ MIN_FILES_PER_SHARD = 12
 def load_config() -> dict:
     data = tomllib.loads(CONFIG.read_text(encoding="utf-8"))
     return {"shards": int(data.get("shards", 1)), "quiet": list(data.get("quiet", [])),
-            "together": [list(group) for group in data.get("together", [])]}
+            "together": [list(group) for group in data.get("together", [])],
+            "binding_quiet": list(data.get("binding_quiet", []))}
 
 
 def shard_count(config: dict) -> int:
@@ -160,6 +161,8 @@ def main() -> int:
             seen[f] = i
     overlap = sorted(set(config["quiet"]) & set(seen))
     problems += [f"{f} is both quiet and in a group of `together`" for f in overlap]
+    problems += [f"{f} is not a file of crates/protocore-py/tests" for f in config["binding_quiet"]
+                 if not (REPO_ROOT / "crates" / "protocore-py" / "tests" / f).is_file()]
     if config["shards"] < 1:
         problems.append("shards is below 1")
     for line in problems:
@@ -167,7 +170,7 @@ def main() -> int:
     if problems:
         return 1
     print(f"ok    {CONFIG.relative_to(REPO_ROOT)}: {config['shards']} shards, {len(config['quiet'])} quiet files, "
-          f"{len(config['together'])} groups, every file in the pinned suite")
+          f"{len(config['together'])} groups, {len(config['binding_quiet'])} binding files alone, every file exists")
     return 0
 
 

@@ -311,3 +311,96 @@ def test_the_shards_file_is_valid(shards):
     assert config["shards"] >= 1
     for path in config["quiet"]:
         assert path.startswith("tests/") and path.endswith(".py")
+
+
+def test_the_binding_tests_run_on_workers_and_the_quiet_files_alone_with_one_summary_line(runner, monkeypatch, tmp_path):
+    seen: list[list[str]] = []
+
+    def fake_run(cmd, **kwargs):
+        seen.append(cmd)
+        if "-n" in cmd:
+            return subprocess.CompletedProcess(cmd, 0, "....\n2743 passed, 2 skipped in 100.50s (0:01:40)\n", "")
+        return subprocess.CompletedProcess(cmd, 0, "..\n1 passed in 3.00s\n", "")
+
+    monkeypatch.setattr(runner.subprocess, "run", fake_run)
+    monkeypatch.setattr(runner, "GATE_DIR", tmp_path)
+    monkeypatch.delenv("GATE_BINDING_JOBS", raising=False)
+    done = runner._binding_tests(Path("/venv/bin/python"), {}, tmp_path)
+    assert done.returncode == 0
+    assert done.stdout.strip().splitlines()[-1] == "2744 passed, 2 skipped in 103.50s (0:01:43)"
+    workers, alone = seen
+    assert workers[workers.index("-n") + 1] == "4" and any(a.startswith("--ignore=") and a.endswith("test_rt_gil.py")
+                                                            for a in workers)
+    assert "-n" not in alone and alone[-1].endswith("test_rt_gil.py")
+    # One worker is one process over the whole directory, as before.
+    seen.clear()
+    monkeypatch.setenv("GATE_BINDING_JOBS", "1")
+    runner._binding_tests(Path("/venv/bin/python"), {}, tmp_path)
+    assert len(seen) == 1 and "-n" not in seen[0] and not any(a.startswith("--ignore=") for a in seen[0])
+
+
+def test_a_failure_of_the_quiet_run_fails_the_binding_run(runner, monkeypatch, tmp_path):
+    def fake_run(cmd, **kwargs):
+        if "-n" in cmd:
+            return subprocess.CompletedProcess(cmd, 0, "1 passed in 1.00s\n", "")
+        return subprocess.CompletedProcess(cmd, 1, "FAILED t.py::t - boom\n1 failed in 1.00s\n", "")
+
+    monkeypatch.setattr(runner.subprocess, "run", fake_run)
+    monkeypatch.setattr(runner, "GATE_DIR", tmp_path)
+    monkeypatch.delenv("GATE_BINDING_JOBS", raising=False)
+    done = runner._binding_tests(Path("/venv/bin/python"), {}, tmp_path)
+    assert done.returncode == 1
+    assert "FAILED t.py::t - boom" in done.stdout
+    assert done.stdout.strip().splitlines()[-1].startswith("1 failed, 1 passed in 2.00s")
+
+
+def test_runs_that_go_together_take_turns_for_what_must_run_alone(runner):
+    import threading
+    import time
+
+    turns = runner.QuietTurns(2)
+    events: list[str] = []
+
+    def party(name: str, side_by_side: float):
+        time.sleep(side_by_side)
+        events.append(f"{name} side by side done")
+        turns.run(lambda: (events.append(f"{name} alone start"), time.sleep(0.05), events.append(f"{name} alone end")))
+
+    threads = [threading.Thread(target=party, args=("a", 0.0)), threading.Thread(target=party, args=("b", 0.2))]
+    for thread in threads:
+        thread.start()
+    for thread in threads:
+        thread.join()
+    firsts = [e for e in events if "side by side" in e]
+    assert events[:2] == firsts, "nobody starts alone before both have arrived"
+    alone = [e for e in events if "alone" in e]
+    assert [e.split()[2] for e in alone] == ["start", "end", "start", "end"], "one at a time"
+
+
+def test_a_party_that_fails_frees_the_others(runner):
+    turns = runner.QuietTurns(2)
+    turns.abort()
+    assert turns.run(lambda: "ran") == "ran"
+
+
+def test_the_release_wheel_has_no_quiet_part_but_arrives_for_the_turns(runner, monkeypatch, tmp_path):
+    seen: list[list[str]] = []
+
+    def fake_run(cmd, **kwargs):
+        seen.append(cmd)
+        return subprocess.CompletedProcess(cmd, 0, "5 passed in 1.00s\n", "")
+
+    class Turns:
+        arrived = 0
+
+        def run(self, fn):
+            self.arrived += 1
+            return fn()
+
+    turns = Turns()
+    monkeypatch.setattr(runner.subprocess, "run", fake_run)
+    monkeypatch.setattr(runner, "GATE_DIR", tmp_path)
+    monkeypatch.delenv("GATE_BINDING_JOBS", raising=False)
+    runner._binding_tests(Path("/venv/bin/python"), {}, tmp_path, turns, release=True)
+    assert len(seen) == 1 and "-n" in seen[0] and not any(a.startswith("--ignore=") for a in seen[0])
+    assert turns.arrived == 1

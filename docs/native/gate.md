@@ -194,6 +194,12 @@ again. What it keeps and what it runs together, none of it changing a verdict:
   them. `_gate_shards.merge` joins the summaries; the verdict, the block and
   `comparison.json` have the form a single process gives. The benchmark is not
   sharded: it runs alone on the finished wheel, as before.
+- **Binding tests.** The binding's own tests (`crates/protocore-py/tests`), on
+  the gate's wheel and on the release wheel, run on `GATE_BINDING_JOBS` pytest-xdist
+  workers (default 4, in the gate's lock; 1 = one process). The two runs go
+  together; the files of `binding_quiet` in `shards.toml` (`test_rt_gil.py`
+  measures a thread's time on a CPU) run afterwards, alone, one wheel after the
+  other, and the counts of the parts are added in the one summary line.
 
 ## A node that does not end: the per-node timeout
 
