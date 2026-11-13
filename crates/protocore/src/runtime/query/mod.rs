@@ -62,6 +62,7 @@ use crate::ports::drive::{CallCx, TurnScope};
 use crate::ports::history::HistorySnapshot;
 use crate::runtime::context::budgets::derive_budgets;
 use crate::runtime::context::compaction::estimate::estimate_history_tokens_both;
+use crate::runtime::correctness_bind::{LifecycleIdentity, fire_lifecycle_through};
 use crate::runtime::events::envelope::TurnEvent;
 use crate::runtime::events::types::EventType;
 use crate::runtime::loop_state::LoopState;
@@ -300,8 +301,9 @@ pub(crate) async fn retire_own_background_work(
     ))
 }
 
-/// `fire_lifecycle(engine, point, payload)` (`runtime/correctness_bind.py:69`)
-/// while no registration is live: the payload back, no event.
+/// `fire_lifecycle(engine, point, payload)` (`runtime/correctness_bind.py:69`):
+/// the registry's dispatch with the run's identity, and the `HOOK_FIRED`
+/// event to yield. No live registration: the payload back, no event.
 async fn fire_lifecycle(
     engine: &QueryEngine,
     cx: &CallCx,
@@ -310,24 +312,46 @@ async fn fire_lifecycle(
 ) -> Result<(LifecycleOutcome, Option<TurnEvent>), TurnError> {
     let registry = cx.ports().lifecycle_hooks.clone();
     let live = registry.filter(|_| engine.rc().typed_hooks_enabled);
-    if let Some(registry) = live
-        && !registry.registrations(cx, Some(&point))?.is_empty()
-    {
-        return Err(TurnError::unbuilt(
-            "policies",
-            format!(
-                "fire_lifecycle at {} with live registrations",
-                point.as_str()
-            ),
+    let Some(registry) = live else {
+        return Ok((
+            LifecycleOutcome {
+                payload,
+                ..LifecycleOutcome::default()
+            },
+            None,
         ));
+    };
+    let config = engine.config();
+    let identity = LifecycleIdentity {
+        run_id: config.run_id.clone(),
+        session_id: config.session_id.clone(),
+        tenant_id: config.tenant_id.clone(),
+    };
+    Ok(fire_lifecycle_through(cx, registry.as_ref(), &identity, point, &payload).await?)
+}
+
+/// `_apply_context_transform(context, payload)` (`query.py:2310`): the two
+/// fields a `context_transform` chain may rewrite, each only when it came
+/// back as the right shape - a list of strings, a non-empty string. Anything
+/// else leaves the context as it was.
+fn apply_context_transform(context: &mut RoundContext, payload: &Map<String, Value>) {
+    if let Some(Value::Array(items)) = payload.get("system_prompt_sections") {
+        let sections: Option<Vec<String>> = items
+            .iter()
+            .map(|item| item.as_str().map(str::to_owned))
+            .collect();
+        if let Some(sections) = sections
+            && sections != context.system_sections
+        {
+            context.system_sections = sections;
+        }
     }
-    Ok((
-        LifecycleOutcome {
-            payload,
-            ..LifecycleOutcome::default()
-        },
-        None,
-    ))
+    if let Some(Value::String(language)) = payload.get("active_language")
+        && !language.is_empty()
+        && *language != context.active_language
+    {
+        context.active_language = language.clone();
+    }
 }
 
 /// `_query_raw` (`query.py:2336-2365`): `run_finalize` however the turn
@@ -711,6 +735,9 @@ pub struct RoundContext {
     /// run's catalogue block, then the loaded skills' - what the request's
     /// system message is made of.
     pub system_sections: Vec<String>,
+    /// `context.active_language`: the language of the latest message, or the
+    /// one a `context_transform` chain put in its place.
+    pub active_language: String,
     /// The call ids `_llm_history` evicted from this view (`:2629`).
     pub evicted: Vec<String>,
 }
@@ -758,6 +785,7 @@ impl RoundContext {
             estimate,
             tools: Arc::from(tools),
             system_sections: bundle.system_prompt_sections,
+            active_language: bundle.active_language,
             evicted,
         })
     }
@@ -1095,7 +1123,8 @@ pub async fn stream_one_assistant_message(
                 HookEvent::ContextTransform,
                 obj(json!({
                     "history_len": history_len,
-                    "system_prompt_sections": engine.config().system_prompt_sections,
+                    "system_prompt_sections": current_context.system_sections,
+                    "active_language": current_context.active_language,
                 })),
             )
             .await?;
@@ -1106,6 +1135,9 @@ pub async fn stream_one_assistant_message(
                 let stop = hook_denied_stop(engine, HookEvent::ContextTransform, &transform);
                 return yield_event(engine, cx, stop).await;
             }
+            // The rewrite a transform returns is the context this turn is
+            // built from (`:3732`).
+            apply_context_transform(&mut current_context, &transform.payload);
             let (prepare, evt) = fire_lifecycle(
                 engine,
                 cx,
