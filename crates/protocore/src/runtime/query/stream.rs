@@ -104,13 +104,44 @@ pub fn strip_stream_repeat(
     Ok(Some((hit.kind.as_str().to_owned(), hit.stripped_chars)))
 }
 
-/// `_drive_one_stream` (`query.py:4952-5770`) for a provider stream of text
-/// blocks ending in `end_turn`, without tools.
+/// `_resolve_safety_band_value(engine)` (`query.py:13680`): the run's band
+/// now, 0 with the kill-switch off, without a band, or when the band raises
+/// (logged; the telemetry plane never blocks the call). A cancellation and
+/// the other `BaseException`s pass, as they pass `except Exception`.
+pub fn resolve_safety_band_value(
+    engine: &QueryEngine,
+    cx: &CallCx,
+) -> Result<i64, crate::ports::PortError> {
+    if !engine.rc().adaptive_safety_band_enabled {
+        return Ok(0);
+    }
+    let Some(band) = engine
+        .run_state()
+        .with(|data| data.adaptive_safety_band.clone())
+    else {
+        return Ok(0);
+    };
+    match band.current(cx) {
+        Ok(current) => Ok(current.max(0)),
+        Err(error) => {
+            let error = error.swallow_unless_unbuilt()?;
+            tracing::warn!(
+                target: "protocore.runtime.query",
+                "adaptive_safety_band.current() raised — assuming band=0: {error}"
+            );
+            Ok(0)
+        }
+    }
+}
+
+/// `_drive_one_stream` (`query.py:4952-5770`): one provider stream, its
+/// deltas turned into the turn's events and gathered into `result`.
 ///
-/// It advertises the (empty) tool surface, places the cache breakpoints,
-/// carries the observability context and reads the stream under the idle
-/// watchdog. A thinking block, a tool call, a finish other than `stop` and
-/// the loop guard are refused as not built.
+/// The output budget is sized as the reference sizes it (the global cap,
+/// the adaptive safety band, the final-turn reserve, the overflow retry's
+/// cap); the request advertises the tool surface, places the cache
+/// breakpoints, carries the observability context and is read under the
+/// idle watchdog.
 pub async fn drive_one_stream(
     engine: &QueryEngine,
     cx: &mut CallCx,
@@ -127,6 +158,26 @@ pub async fn drive_one_stream(
     let budgets = derive_budgets(&rc);
     let max_output_tokens =
         1.max((budgets.max_context as f64 * rc.llm_output_max_tokens_ratio) as i64);
+    // The global per-message output cap (`query.py:4980-4985`), which the
+    // final-turn floor below never exceeds.
+    let output_cap_before_band = max_output_tokens;
+    // The adaptive safety band (`query.py:4986-4993`): the calibrated drift
+    // margin comes off the output budget so prompt + max_tokens stay under
+    // the window.
+    let safety_band = resolve_safety_band_value(engine, cx)?;
+    let max_output_tokens = if safety_band > 0 {
+        1.max(max_output_tokens.saturating_sub(safety_band))
+    } else {
+        max_output_tokens
+    };
+    // `_apply_terminal_synthesis_output_reserve` (`query.py:4994-4999`): on
+    // the forced-final turn the band's tokens are reclaimed up to the
+    // reserve, never above the global cap.
+    let max_output_tokens = super::terminal::apply_terminal_synthesis_output_reserve(
+        engine,
+        max_output_tokens,
+        output_cap_before_band,
+    );
     // `_apply_context_overflow_retry_output_cap` (`query.py:7920`): a
     // bounded context-overflow recovery asks for less output.
     let max_output_tokens = match engine.with_state(cx, |s| s.context_overflow_retry_max_tokens) {
