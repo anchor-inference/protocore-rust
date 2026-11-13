@@ -15,7 +15,7 @@ pub(crate) mod driven;
 mod engine_methods;
 mod manifest;
 mod reasoning;
-mod request_budget;
+pub(crate) mod request_budget;
 mod request_names;
 mod resilience;
 mod safety_band;
