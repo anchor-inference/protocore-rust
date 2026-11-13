@@ -134,6 +134,25 @@ pub fn resolve_safety_band_value(
     }
 }
 
+/// Whether `fit_request_to_context_measured` would ask the provider for an
+/// exact count of `request` (`request_budget.py:416-427`): counting is on,
+/// the provider counts requests, and the calibrated estimate is within the
+/// margin of the prompt size at which the output cap starts being clipped.
+fn exact_count_would_be_asked(
+    rc: &crate::contracts::runtime_constants::LoopConstants,
+    request: &LLMRequest,
+    estimate: i64,
+    cx: &CallCx,
+) -> bool {
+    if !rc.exact_token_count_enabled {
+        return false;
+    }
+    let clip_limit =
+        rc.model_context_window - rc.request_context_safety_tokens - request.max_tokens;
+    crate::runtime::request_budget::near_limit(estimate, clip_limit, rc)
+        && cx.ports().llm.request_token_counter().is_some()
+}
+
 /// `_drive_one_stream` (`query.py:4952-5770`): one provider stream, its
 /// deltas turned into the turn's events and gathered into `result`.
 ///
@@ -326,6 +345,19 @@ pub async fn drive_one_stream(
     // request locally raises what a provider does, and the rejection's
     // handler must not read a size the provider never saw as evidence.
     engine.with_state(cx, |s| s.last_dispatched_prompt = None);
+    // `fit_request_to_context_measured` (`query.py:5264-5273`): near the
+    // edge a provider that counts requests is asked, and its count sizes the
+    // request in place of the estimate. The count's cache cannot be held
+    // across the await under the engine's lock yet, so the native turn
+    // refuses here rather than size by the estimate where the reference
+    // sizes by the count.
+    if exact_count_would_be_asked(&rc, &request, prompt_tokens, cx) {
+        return Err(TurnError::unbuilt(
+            "stream",
+            "fit_request_to_context_measured: the exact token count of a request near the \
+             edge of the window, from a provider that counts requests",
+        ));
+    }
     let request = match fit_request_to_prompt_tokens(request, &rc, prompt_tokens) {
         Ok(request) => request,
         Err(crate::runtime::request_budget::BudgetError::ContextWindowExceeded(error)) => {
