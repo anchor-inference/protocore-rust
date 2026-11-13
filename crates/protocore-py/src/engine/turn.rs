@@ -22,10 +22,11 @@ use protocore::runtime::query_engine::{Admitted, QueryEngine, TurnError};
 
 use crate::bind::leaves::events::turn_event_to_py;
 use crate::compat::convert::FromHost;
-use crate::rt::drive::{Drive, DriveResult, EventToPy, TurnBody, TurnFailure};
+use crate::rt::drive::{AfterHost, Drive, DriveResult, EventToPy, TurnBody, TurnFailure};
 use crate::surface::unbuilt::UnbuiltError;
 
 use super::convert::engine_config;
+use super::core::QueryEngineCore;
 
 pub(crate) struct EngineTurn {
     engine: QueryEngine,
@@ -44,6 +45,12 @@ pub(crate) struct EngineTurn {
 }
 
 impl EngineTurn {
+    /// The Python engine the turn runs for, while it is alive.
+    fn core<'py>(&self, py: Python<'py>) -> Option<Bound<'py, QueryEngineCore>> {
+        let engine = self.weak.bind(py).call0().ok()?;
+        engine.cast_into::<QueryEngineCore>().ok()
+    }
+
     pub(crate) fn new(
         engine: QueryEngine,
         config: Py<PyAny>,
@@ -193,6 +200,11 @@ impl TurnBody for EngineTurn {
         // The run starts here, as the reference's generator body does: an
         // admission that refuses is still a run of the native engine.
         crate::rt::counters::note_native_turn();
+        // What the host changed in place in a message of the history is
+        // what the run starts from: admission looks before it reads.
+        if let Some(watch) = self.core(py).and_then(|core| core.get().history_watch()) {
+            watch.mark();
+        }
         self.engine
             .set_config(engine_config(self.config.bind(py), &self.weak)?);
         if self.prepared {
@@ -214,6 +226,14 @@ impl TurnBody for EngineTurn {
 
     fn events(&self) -> EventToPy {
         event_to_py
+    }
+
+    /// After code of the host: the turn's next native read of the history
+    /// looks at the messages that code may have changed in place
+    /// (`history::look`), so that read is what the reference's would be.
+    fn after_host(&self, py: Python<'_>) -> Option<AfterHost> {
+        let watch = self.core(py)?.get().history_watch()?;
+        Some(Box::new(move |_py| watch.mark()))
     }
 
     fn history_len(&self) -> usize {

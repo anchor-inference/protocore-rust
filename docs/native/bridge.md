@@ -173,6 +173,18 @@ workers; `runtime_info()` reports `inline_max_history`, `inline_turns`
 `inline_polls` and `runner_polls`. A body without a history (a hook
 dispatch, a compaction tier, the scripted turn) is always the consumer's.
 
+**After code of the host.** A body may give the drive a hook
+(`TurnBody::after_host`) that the drive runs, with the GIL, on the thread
+that just ran code of the host, before native code of the turn goes on: at
+every step of the consuming task, before the answer of a call into the host
+is handed to the turn (`inline`, `spawn_host`, `inline_blocking`, a branch's
+task), after a sync call made right in the turn's poll, after a
+`thread_safe` call, and after the loop queue's log records went to the
+host's handlers. It is run at every such place, so it is a note, not
+work: the engine's turn notes that code of the host ran, and its next
+native read of the history looks at the messages that code may have
+changed in place ([`engine-surface.md`](engine-surface.md)).
+
 What the turn queues for the loop while the consumer polls it (its log
 records, its `on_loop` jobs) wakes no loop: the step runs the queue before
 it takes a request, before a sync call the turn makes right there, and

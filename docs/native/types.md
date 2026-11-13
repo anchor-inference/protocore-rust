@@ -399,6 +399,13 @@ Where the base answers otherwise, quietly, and the matrix does not ask:
   the outer model's Rust value, so a nested `metadata` holding more than
   JSON data dumps as its data (bytes as base64, a set as a list, an unknown
   object as `null`) where the pin dumps the objects.
+- A model tells when it hands fields out (`types::model::on_handed_out`:
+  the first read of an instance, and a field held back until it is asked
+  for), and a message answers how it stands against a value a holder took
+  it for (`message_standing`: `Fixed` when nothing it handed out can
+  change, `Same`, or the value it stands for now). The engine's history
+  uses both to take in a message changed in place
+  ([`engine-surface.md`](engine-surface.md), "A message changed in place").
 - The token estimator remembers a message by its allocation, as the pin
   remembers it by the object; a message changed in place after it was
   estimated is a new allocation to the native estimator and is estimated

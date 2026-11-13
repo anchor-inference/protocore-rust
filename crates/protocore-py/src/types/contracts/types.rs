@@ -590,6 +590,122 @@ fn current_message(native: &Bound<'_, PyMessage>) -> PyResult<std::sync::Arc<cor
     Ok(PyMessage::current(native)?.inner)
 }
 
+/// The allocation a native message was made over, whatever Python has done
+/// to what it handed out since; `None` for any other object.
+pub(crate) fn message_allocation(
+    message: &Bound<'_, PyAny>,
+) -> Option<std::sync::Arc<core::Message>> {
+    Some(message.cast::<PyMessage>().ok()?.get().inner.clone())
+}
+
+/// How a native message stands against `known`, the value a holder of the
+/// message took it for when it last looked.
+pub(crate) enum Standing {
+    /// Nothing the message has handed to Python can be changed in place
+    /// (or the object is not a native message): it stands for `known`
+    /// until it hands something out ([`crate::types::model::on_handed_out`]).
+    Fixed,
+    /// It has handed out what can change, and still stands for `known`.
+    Same,
+    /// It stands for this value now.
+    Changed(std::sync::Arc<core::Message>),
+}
+
+/// See [`Standing`]. The common answers cost a few dictionary reads: the
+/// metadata is compared with `known`'s in place, the blocks and the
+/// reasoning items by whether one can have changed at all.
+pub(crate) fn message_standing(
+    message: &Bound<'_, PyAny>,
+    known: &std::sync::Arc<core::Message>,
+) -> PyResult<Standing> {
+    static OFFSET: pyo3::sync::PyOnceLock<isize> = pyo3::sync::PyOnceLock::new();
+    let Ok(native) = message.cast::<PyMessage>() else {
+        return Ok(Standing::Fixed);
+    };
+    let inner = &native.get().inner;
+    let against = |now: std::sync::Arc<core::Message>| {
+        if std::sync::Arc::ptr_eq(&now, known) || *now == **known {
+            Standing::Same
+        } else {
+            Standing::Changed(now)
+        }
+    };
+    let dict = crate::types::model::existing_instance_dict::<PyMessage>(native.as_any(), &OFFSET)?;
+    let Some(dict) = dict.filter(|dict| !dict.is_empty()) else {
+        // Nothing handed out: the message is its own allocation.
+        return Ok(if std::sync::Arc::ptr_eq(inner, known) {
+            Standing::Fixed
+        } else {
+            against(inner.clone())
+        });
+    };
+    let py = native.py();
+    let metadata = dict.get_item(pyo3::intern!(py, "metadata"))?;
+    let blocks = dict.get_item(pyo3::intern!(py, "content_blocks"))?;
+    let reasoning = dict.get_item(pyo3::intern!(py, "reasoning_items"))?;
+    // Whether the blocks and the reasoning items are the Rust value's
+    // still, and whether one of them could stop being so.
+    let mut fixed = dict.len() <= 6 && metadata.is_none();
+    let mut rest_unchanged = dict.len() <= 6;
+    if let Some(held) = &blocks {
+        match held.cast::<pyo3::types::PyTuple>() {
+            Ok(blocks) => {
+                for block in blocks.iter() {
+                    if holds_only_text(&block) {
+                        continue;
+                    }
+                    fixed = false;
+                    if crate::types::model::may_have_changed(&block, 0)? {
+                        rest_unchanged = false;
+                        break;
+                    }
+                }
+            }
+            Err(_) => {
+                fixed = false;
+                rest_unchanged = false;
+            }
+        }
+    }
+    if let Some(held) = &reasoning
+        && !held.is_none()
+    {
+        fixed = false;
+        if crate::types::model::may_have_changed(held, 0)? {
+            rest_unchanged = false;
+        }
+    }
+    if fixed {
+        return Ok(if std::sync::Arc::ptr_eq(inner, known) {
+            Standing::Fixed
+        } else {
+            against(inner.clone())
+        });
+    }
+    if rest_unchanged {
+        // The message is its Rust value with the metadata Python holds.
+        let metadata_of = |value: &core::Message| match &metadata {
+            Some(held) => held
+                .cast_exact::<pyo3::types::PyDict>()
+                .is_ok_and(|held| crate::types::model::holds_map_exactly(held, &value.metadata)),
+            None => value.metadata == inner.metadata,
+        };
+        // `known` differs from the Rust value only where an earlier look
+        // found a change: its blocks and reasoning items are compared only
+        // then.
+        let rest_is_known = std::sync::Arc::ptr_eq(inner, known)
+            || (known.content_blocks == inner.content_blocks
+                && known.reasoning_items == inner.reasoning_items);
+        if rest_is_known && metadata_of(known) {
+            return Ok(Standing::Same);
+        }
+        if metadata_of(inner) {
+            return Ok(against(inner.clone()));
+        }
+    }
+    Ok(against(PyMessage::current(native)?.inner))
+}
+
 /// A block of one of this package's own classes whose every field is text or
 /// a member of an enumeration: nothing it hands out can change in place.
 fn holds_only_text(block: &Bound<'_, PyAny>) -> bool {

@@ -36,12 +36,70 @@ use crate::runtime::usage::TokenUsage;
 
 use super::rearm::PerTurnState;
 
+/// Proof that the engine's messages were looked at before the history is
+/// read: made only by [`StateCell::fresh`], which runs the engine's look
+/// ([`StateCell::look_before_history`]) first, outside every lock.
+///
+/// On the reference the history is a list of the host's own objects, and a
+/// message the host changed in place is what the next read meets. A host
+/// that keeps its messages elsewhere (the binding: Python objects beside
+/// the crate's messages) brings them up to date in that look. A read of
+/// the history takes this proof, so no read can be written that skips the
+/// look.
+pub struct HistoryFresh(());
+
+/// The engine's history as the state holds it: appended to and replaced
+/// freely, read only with a [`HistoryFresh`].
+#[derive(Clone, Default)]
+pub struct LiveHistory(HistorySnapshot);
+
+impl LiveHistory {
+    /// The list, for a reader that looked first.
+    pub fn read(&self, _fresh: &HistoryFresh) -> &HistorySnapshot {
+        &self.0
+    }
+
+    /// How many messages it holds: a look changes none of that.
+    pub fn len(&self) -> usize {
+        self.0.len()
+    }
+
+    /// Whether it holds none.
+    pub fn is_empty(&self) -> bool {
+        self.0.is_empty()
+    }
+
+    /// Append a message.
+    pub fn push(&mut self, message: impl Into<Arc<Message>>) {
+        self.0.push(message);
+    }
+
+    /// Replace the list.
+    pub fn set(&mut self, history: HistorySnapshot) {
+        self.0 = history;
+    }
+
+    /// The list as it is held, without a look: for the look itself, which
+    /// puts the messages the host changed in their places, and for nothing
+    /// that reads a message.
+    pub fn as_held(&self) -> &HistorySnapshot {
+        &self.0
+    }
+}
+
+impl From<HistorySnapshot> for LiveHistory {
+    fn from(history: HistorySnapshot) -> Self {
+        Self(history)
+    }
+}
+
 /// The engine's state: the attributes of `QueryEngine` the turn reads and
 /// writes between two awaits.
 #[derive(Clone)]
 pub struct EngineState {
-    /// `history` — shared, never copied ([`HistorySnapshot`]).
-    pub history: HistorySnapshot,
+    /// `history` — shared, never copied ([`HistorySnapshot`]); read through
+    /// [`LiveHistory::read`].
+    pub history: LiveHistory,
     /// `state` (`LoopState.PENDING` at construction).
     pub state: LoopState,
     /// `turn_count`.
@@ -258,7 +316,7 @@ pub struct PromptAnchor {
 impl Default for EngineState {
     fn default() -> Self {
         Self {
-            history: HistorySnapshot::new(),
+            history: LiveHistory::default(),
             state: LoopState::Pending,
             turn_count: 0,
             block_idx: 0,
@@ -340,8 +398,8 @@ impl Default for EngineState {
 
 impl EngineState {
     /// `latest_user_message` (`query_engine.py:4320`).
-    pub fn latest_user_message(&self) -> Option<Arc<Message>> {
-        super::history::latest_user_message(&self.history)
+    pub fn latest_user_message(&self, fresh: &HistoryFresh) -> Option<Arc<Message>> {
+        super::history::latest_user_message(self.history.read(fresh))
     }
 
     /// `turn_id()` (`query_engine.py:4713`).
@@ -437,6 +495,9 @@ impl StopFlag {
 /// The engine's state and the flags read outside its lock.
 pub struct StateCell {
     state: LevelLock<EngineState>,
+    /// What looks at the messages the host may have changed in place,
+    /// before the history is read ([`HistoryFresh`]).
+    look: std::sync::OnceLock<Arc<dyn Fn() + Send + Sync>>,
     /// `_stop_requested`.
     pub stop: StopFlag,
     /// `_current_turn_task is not None`, as the crate sees it.
@@ -453,6 +514,7 @@ impl StateCell {
     pub fn new(state: EngineState) -> Self {
         Self {
             state: LevelLock::new(Level::Engine, state),
+            look: std::sync::OnceLock::new(),
             stop: StopFlag::new(),
             drive_active: AtomicBool::new(false),
         }
@@ -471,9 +533,33 @@ impl StateCell {
         self.state.with(f)
     }
 
+    /// Have `look` run before every read of the history: the host's way to
+    /// put the messages it changed in place into the engine's list. Set
+    /// once, when the engine is built; `look` is called with no lock of
+    /// this crate held, on the thread that reads, and may write the
+    /// history.
+    pub fn look_before_history(&self, look: Arc<dyn Fn() + Send + Sync>) {
+        let _ = self.look.set(look);
+    }
+
+    /// Look at what the host may have changed, and the proof of it that a
+    /// read of the history takes. Called before the engine's lock is
+    /// taken, never under it: the look may run code of the host.
+    pub fn fresh(&self) -> HistoryFresh {
+        if let Some(look) = self.look.get() {
+            debug_assert!(
+                crate::exec::lock::locks_held() == 0,
+                "the engine's messages are looked at outside every lock"
+            );
+            look();
+        }
+        HistoryFresh(())
+    }
+
     /// The history as it is now: three reference counts.
     pub fn history(&self) -> HistorySnapshot {
-        self.state.with(|s| s.history.clone())
+        let fresh = self.fresh();
+        self.state.with(|s| s.history.read(&fresh).clone())
     }
 
     /// `state`.

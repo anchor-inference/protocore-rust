@@ -444,6 +444,9 @@ pub(crate) struct QueryEngineCore {
 struct Built {
     /// The crate's engine: ports, config, state, the stop flag, the turn.
     engine: QueryEngine,
+    /// What `engine.history` watches: the messages Python can change in
+    /// place.
+    watch: Arc<super::history::Watch>,
     stop_event: Py<StopEvent>,
     /// `weakref.ref(self)`: the object as native callbacks hand it to the
     /// host, without a cycle through the crate's engine.
@@ -499,10 +502,34 @@ impl QueryEngineCore {
     /// The crate's engine, or the pin's `AttributeError` for `name` on an
     /// object `__init__` did not build.
     pub(crate) fn engine(&self, name: &str) -> PyResult<&QueryEngine> {
-        self.built
-            .get()
-            .map(|b| &b.engine)
-            .ok_or_else(|| not_built(name))
+        let built = self.built.get().ok_or_else(|| not_built(name))?;
+        // Code of the host ran before this call: what it reads of the
+        // history natively is read after a look at the messages that may
+        // have been changed in place (`history::look`).
+        built.watch.mark();
+        Ok(&built.engine)
+    }
+
+    /// Put the messages of `engine.history` Python changed in place into
+    /// the crate's history as they stand now (`EngineHistory::sync`).
+    pub(crate) fn sync_history(&self, py: Python<'_>) -> PyResult<()> {
+        let Some(built) = self.built.get() else {
+            return Ok(());
+        };
+        if !built.watch.may_have_changed() {
+            return Ok(());
+        }
+        // No sequence yet: no object of a message was handed to Python.
+        let Some(history) = self.objects.bind(py).get_item(HISTORY)? else {
+            return Ok(());
+        };
+        history.cast::<EngineHistory>()?.borrow().sync(py)
+    }
+
+    /// What tells, without the GIL, whether [`Self::sync_history`] has
+    /// anything to look at.
+    pub(crate) fn history_watch(&self) -> Option<Arc<super::history::Watch>> {
+        self.built.get().map(|b| b.watch.clone())
     }
 
     /// The crate's config of the Python config `cfg` for this engine (the
@@ -895,14 +922,24 @@ impl QueryEngineCore {
             snapshot: Some(EngineSnapshot::shared()),
             ..EngineSeams::default()
         });
+        let weak = py
+            .import("weakref")?
+            .getattr("ref")?
+            .call1((slf,))?
+            .unbind();
+        // Before the crate reads its history, the messages Python may have
+        // changed in place are looked at (`history::look`).
+        let watch = super::history::Watch::new();
+        native.look_before_history({
+            let watch = watch.clone();
+            let weak = Arc::new(weak.clone_ref(py));
+            Arc::new(move || super::history::look(&watch, &weak))
+        });
         let built = Built {
             stop_event: Py::new(py, StopEvent::new(py, native.clone()))?,
             engine: native,
-            weak: py
-                .import("weakref")?
-                .getattr("ref")?
-                .call1((slf,))?
-                .unbind(),
+            watch,
+            weak,
         };
         if engine.built.set(built).is_err() {
             return Err(PyRuntimeError::new_err(
@@ -1102,7 +1139,12 @@ impl QueryEngineCore {
         if let Some(found) = self.objects.bind(py).get_item(HISTORY)? {
             return Ok(found.unbind());
         }
-        let made = Py::new(py, EngineHistory::new(py, self.engine(HISTORY)?.clone()))?.into_any();
+        let watch = self.history_watch().ok_or_else(|| not_built(HISTORY))?;
+        let made = Py::new(
+            py,
+            EngineHistory::new(py, self.engine(HISTORY)?.clone(), watch),
+        )?
+        .into_any();
         self.objects.bind(py).set_item(HISTORY, &made)?;
         Ok(made)
     }

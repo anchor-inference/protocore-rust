@@ -1045,7 +1045,7 @@ async fn resume_pulled(
         // `assert_awaiting_is_witnessed` raises (`:3791`): the reference
         // has assigned those when it refuses.
         engine.with_state_host(|s| {
-            s.history = restored_history.clone();
+            s.history.set(restored_history.clone());
             s.state = restored_state;
             s.turn_count = restored_turn_count;
             s.pending_interrupts = restored_interrupts;
@@ -1054,7 +1054,7 @@ async fn resume_pulled(
         return Err(ResumeError::UnwitnessedAwait(error.to_string()));
     }
     engine.with_state_host(|s| {
-        s.history = restored_history.clone();
+        s.history.set(restored_history.clone());
         s.state = restored_state;
         s.turn_count = restored_turn_count;
         s.pending_interrupts = restored_interrupts;

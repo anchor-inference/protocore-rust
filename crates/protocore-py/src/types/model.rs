@@ -1220,6 +1220,27 @@ pub fn fill_fields<S: AsRef<str>>(
     Ok(())
 }
 
+/// What is told when an instance writes fields into its dictionary: from
+/// then on Python holds the objects of those fields and can change a
+/// container among them in place, without a call the extension sees.
+type HandedOut = for<'a, 'py> fn(&'a Bound<'py, PyAny>);
+
+static HANDED_OUT: std::sync::OnceLock<HandedOut> = std::sync::OnceLock::new();
+
+/// Tell `hook` every time an instance hands fields out (the first read of
+/// an instance, and a field held back until it is asked for). One hook for
+/// the process: who holds instances in a native form too and has to look at
+/// them again.
+pub(crate) fn on_handed_out(hook: HandedOut) {
+    let _ = HANDED_OUT.set(hook);
+}
+
+fn handed_out(obj: &Bound<'_, PyAny>) {
+    if let Some(hook) = HANDED_OUT.get() {
+        hook(obj);
+    }
+}
+
 /// The field `name` of `obj`, after writing every field into its instance
 /// dictionary if that has not been done yet.
 pub fn read_field(
@@ -1238,13 +1259,20 @@ pub fn read_field(
     let found = match dict.is_empty() {
         // The first read: every field nobody can change goes into the
         // dictionary, and the one asked for.
-        true => crate::types::model_fields::fill_unheld(&dict, model, values()?, Some(name))?,
+        true => {
+            let found =
+                crate::types::model_fields::fill_unheld(&dict, model, values()?, Some(name))?;
+            handed_out(obj);
+            found
+        }
         false => match dict.get_item(name)? {
             Some(value) => return Ok(value.unbind()),
             // A field held back until now: handed out from here on.
             None if declared => {
                 let one = crate::types::model_fields::only_field(name, &values)?;
-                crate::types::model_fields::fill_unheld(&dict, model, one, Some(name))?
+                let found = crate::types::model_fields::fill_unheld(&dict, model, one, Some(name))?;
+                handed_out(obj);
+                found
             }
             None => None,
         },
@@ -1275,7 +1303,11 @@ pub fn current_fields(
         .into_iter()
         .filter(|(name, _)| !dict.contains(*name).unwrap_or(true))
         .collect();
+    let handed = !missing.is_empty();
     crate::types::model_fields::fill(&dict, model, missing)?;
+    if handed {
+        handed_out(obj);
+    }
     dict.iter()
         .map(|(k, v)| Ok((k.extract::<String>()?, v.unbind())))
         .collect()
@@ -1295,6 +1327,7 @@ pub fn copied_fields<'py>(
         .cast_into::<PyDict>()?;
     if dict.is_empty() {
         crate::types::model_fields::fill_unheld(&dict, model, values()?, None)?;
+        handed_out(obj);
     }
     // What this instance has handed out, shared with the copy as Pydantic's
     // shallow copy shares it; what it has not, the copy reads from the

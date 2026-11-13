@@ -72,7 +72,7 @@ fn spent() -> EngineState {
     }))
     .unwrap();
     EngineState {
-        history: history.clone(),
+        history: history.clone().into(),
         state: LoopState::Completed,
         turn_count: 3,
         block_idx: 4,
@@ -261,7 +261,7 @@ fn texts(history: &HistorySnapshot) -> Vec<String> {
 fn field(state: &EngineState, name: &str) -> String {
     let s = state;
     match name {
-        "history" => format!("{:?}", texts(&s.history)),
+        "history" => format!("{:?}", texts(s.history.as_held())),
         "state" => format!("{:?}", s.state),
         "turn_count" => s.turn_count.to_string(),
         "block_idx" => s.block_idx.to_string(),

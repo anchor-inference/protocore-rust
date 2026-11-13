@@ -232,7 +232,7 @@ fn start(slf: &Bound<'_, TurnStream>) -> Result<(), PyErr> {
         with(slf, |s| s.phase = Phase::Done);
         return Err(err);
     }
-    launch(body, drive.clone())?;
+    launch(slf.py(), body, drive.clone())?;
     drive.step_clock.lap(Span::Start);
     with(slf, |s| {
         s.drive = Some(drive);
@@ -450,6 +450,8 @@ fn step_in(
         drive
             .step_clock
             .lap(if first { Span::Consumer } else { Span::Asleep });
+        // The consumer's own code ran since its last step.
+        drive.after_host(py);
     }
     if first {
         if mode == Mode::Next {
@@ -535,6 +537,8 @@ fn step_in(
         if drive.queue.has_jobs() {
             drive.step_clock.lap(Span::RequestWait);
             drive.queue.pump(py);
+            // The log records the turn wrote went to the host's handlers.
+            drive.after_host(py);
             drive.step_clock.lap(Span::Pump);
         }
         let refuse = mode != Mode::Next

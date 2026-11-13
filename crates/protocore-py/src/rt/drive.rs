@@ -97,6 +97,13 @@ impl IntoPy for Py<PyAny> {
     }
 }
 
+/// What a drive runs on the thread that just ran code of the host, with
+/// the GIL, before native code of the turn goes on: the body's way to take
+/// in what that code changed without a call the extension saw
+/// ([`TurnBody::after_host`]). It is run at every such place, so it is a
+/// note that the code ran, not the work of taking the changes in.
+pub(crate) type AfterHost = Box<dyn Fn(Python<'_>) + Send + Sync>;
+
 /// How a drive makes its [`TurnEvent`]s Python objects.
 pub(crate) type EventToPy = fn(Python<'_>, TurnEvent) -> PyResult<Py<PyAny>>;
 
@@ -262,6 +269,8 @@ pub(crate) struct DriveShared {
     attending: AtomicBool,
     /// The turn's future and who polls it, once the turn is launched.
     task: OnceLock<Arc<TurnTask>>,
+    /// The body's [`AfterHost`], when it has one.
+    after_host: OnceLock<AfterHost>,
     /// The stopwatch of the turn's side of the handshake.
     pub(crate) turn_clock: Clock,
     /// The stopwatch of the consumer's side.
@@ -293,6 +302,7 @@ pub(crate) fn new_drive(queue: Arc<QueueCore>, events: EventToPy) -> Drive {
         request_spin: Spinner::new(),
         attending: AtomicBool::new(false),
         task: OnceLock::new(),
+        after_host: OnceLock::new(),
         turn_clock: Clock::new(),
         step_clock: Clock::new(),
     })
@@ -324,7 +334,7 @@ impl DriveShared {
         self.id
     }
 
-    fn me(&self) -> Drive {
+    pub(crate) fn me(&self) -> Drive {
         self.me
             .upgrade()
             .expect("a drive is used only while somebody holds it")
@@ -524,6 +534,16 @@ impl DriveShared {
         }
     }
 
+    /// Code of the host has just run on this thread: before the turn reads
+    /// on, the body takes in what it changed ([`AfterHost`]). Called where
+    /// such code hands back to the turn - the consumer's step, the answer
+    /// of a call into the host, a call made right in the turn's poll.
+    pub(crate) fn after_host(&self, py: Python<'_>) {
+        if let Some(hook) = self.after_host.get() {
+            hook(py);
+        }
+    }
+
     /// Run what the turn queued for the loop, when the consumer of that
     /// loop is polling the turn on this thread: before a call the turn
     /// makes right here, as the loop would have run it before the request.
@@ -619,10 +639,13 @@ impl DriveShared {
     }
 
     fn finish_into<T: Send + 'static>(
+        &self,
         tx: handoff::Sender<Result<T, PortError>>,
         convert: impl FnOnce(Python<'_>, Bound<'_, PyAny>) -> Result<T, PortError> + Send + 'static,
     ) -> FinishCall {
+        let me = self.me();
         Box::new(move |py, result| {
+            me.after_host(py);
             let out = match result {
                 Ok(value) => convert(py, value.into_bound(py)),
                 Err(err) => Err(port_error_from_py(py, err)),
@@ -651,7 +674,7 @@ impl DriveShared {
     ) -> HostCall<T> {
         let (tx, rx) = handoff::channel();
         let ctl = CallCtl::new();
-        let finish = Self::finish_into(tx, convert);
+        let finish = self.finish_into(tx, convert);
         let make: MakeCall = Box::new(make);
         let me = self.me();
         let call_ctl = ctl.clone();
@@ -682,7 +705,7 @@ impl DriveShared {
     ) -> HostCall<T> {
         let (tx, rx) = handoff::channel();
         let ctl = CallCtl::new();
-        let finish = Self::finish_into(tx, convert);
+        let finish = self.finish_into(tx, convert);
         let make: MakeCall = Box::new(make);
         let me = self.me();
         let call_ctl = ctl.clone();
@@ -907,7 +930,9 @@ impl DriveShared {
             self.turn_clock.lap_work(|| String::from("sync call"));
             let out = py_try_enter(|py| {
                 self.settle(py);
-                match make(py) {
+                let made = make(py);
+                self.after_host(py);
+                match made {
                     Ok(value) => convert(py, value.into_bound(py)),
                     Err(err) => Err(port_error_from_py(py, err)),
                 }
@@ -918,7 +943,9 @@ impl DriveShared {
         }
         let (tx, rx) = std::sync::mpsc::channel();
         let ctl = CallCtl::new();
+        let me = self.me();
         let finish: FinishCall = Box::new(move |py, result| {
+            me.after_host(py);
             let out = match result {
                 Ok(value) => convert(py, value.into_bound(py)),
                 Err(err) => Err(port_error_from_py(py, err)),
@@ -1032,6 +1059,14 @@ pub(crate) trait TurnBody: Send + 'static {
     /// How the turn's events become Python objects.
     fn events(&self) -> EventToPy;
 
+    /// What the drive runs after code of the host, on that code's thread
+    /// ([`AfterHost`]); asked once, on the loop's thread, when the turn is
+    /// launched. `None`: the body keeps nothing such code can change
+    /// behind its back.
+    fn after_host(&self, _py: Python<'_>) -> Option<AfterHost> {
+        None
+    }
+
     /// How many messages the history the turn works on holds, read after
     /// admission: what decides whether the consumer polls the turn itself
     /// ([`turn_task::inline_max_history`]). 0 for a body without one.
@@ -1065,8 +1100,11 @@ pub(crate) static TURNS_FINISHED: AtomicU64 = AtomicU64::new(0);
 /// Start `body` on the runtime, as code of its drive ([`TurnScope`]). A
 /// panic inside the turn ends it with [`TurnFailure::Panic`] through the same
 /// path as any other error.
-pub(crate) fn launch(body: Box<dyn TurnBody>, drive: Drive) -> PyResult<()> {
+pub(crate) fn launch(py: Python<'_>, body: Box<dyn TurnBody>, drive: Drive) -> PyResult<()> {
     let is_turn = body.is_turn();
+    if let Some(hook) = body.after_host(py) {
+        let _ = drive.after_host.set(hook);
+    }
     let remote_only =
         u64::try_from(body.history_len()).unwrap_or(u64::MAX) >= turn_task::inline_max_history();
     let runtime = runtime::handle()?;

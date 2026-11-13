@@ -73,6 +73,9 @@ pub(crate) fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_class::<stop::StopEvent>()?;
     m.add_class::<config::QueryEngineConfig>()?;
     m.add_function(wrap_pyfunction!(config::_rebuild_query_engine_config, m)?)?;
+    // A message that hands a container to Python may be changed in place:
+    // the histories that hold it look at it again (`history.rs`).
+    crate::types::model::on_handed_out(history::note_handed_out);
     slot_attrs::register_own(py)?;
     core::adapter_originals(py)?;
     methods::register_slots(py)?;
