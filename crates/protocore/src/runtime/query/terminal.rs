@@ -1584,12 +1584,108 @@ pub fn build_truncation_chunk_recovery_text(
     Ok(sections.join("\n\n"))
 }
 
+/// `_salvage_truncated_write_to_disk(engine, tool_call, salvaged_content)`
+/// (`query.py:10039`): the recovered partial of a truncated write lands as
+/// a synthetic write under the model's own tool name, paired with a
+/// scaffold-flagged `tool_use` in history, the truncation latch set before
+/// the dispatch and re-asserted after it.
+pub async fn salvage_truncated_write_to_disk(
+    engine: &QueryEngine,
+    cx: &CallCx,
+    tool_call: &ToolCall,
+    salvaged_content: &str,
+    out: &mut dyn crate::runtime::turn_policies::EventSink,
+) -> Result<(), PolicyStop> {
+    use crate::contracts::types::{
+        ContentBlock, Message, MessageRole, SYNTHETIC_RECOVERY_LONGFILE_SALVAGE,
+        SYNTHETIC_RECOVERY_METADATA_KEY, ToolUseBlock,
+    };
+    use crate::runtime::longfile_convergence::with_state;
+    use crate::runtime::query::dispatch::{DispatchToolOptions, RoundSink, dispatch_tool_with};
+
+    let Some(state_path) = truncated_call_state_path(engine, tool_call) else {
+        return Ok(());
+    };
+    let salvage_name = tool_call.name.clone();
+    let seq = with_state(engine, |state, _, _| {
+        state.salvage_seq += 1;
+        state.salvage_seq
+    });
+    let synthetic_id = format!("toolu-longfile-salvage-{}-{seq}", engine.config().run_id);
+    let mut arguments = Map::new();
+    arguments.insert("path".into(), Value::String(state_path.clone()));
+    arguments.insert("content".into(), Value::String(salvaged_content.to_owned()));
+    let salvage_call = ToolCall {
+        id: synthetic_id.clone(),
+        name: salvage_name.clone(),
+        arguments: arguments.clone(),
+        truncated_by_output_cap: false,
+        args_partial_truncated: false,
+    };
+    crate::runtime::query::stream::remember_tool_name(engine, &synthetic_id, &salvage_name);
+    let arguments_json = crate::json_utils::encode::dumps_serde(
+        &Value::Object(arguments),
+        crate::json_utils::encode::DumpOptions {
+            ensure_ascii: false,
+            ..Default::default()
+        },
+    );
+    let mut message = Message::new(
+        MessageRole::Assistant,
+        vec![ContentBlock::ToolUse(ToolUseBlock {
+            tool_call_id: synthetic_id.clone(),
+            name: salvage_name.clone(),
+            arguments_json,
+        })],
+    );
+    message.metadata.insert(
+        SYNTHETIC_RECOVERY_METADATA_KEY.to_string(),
+        Value::from(SYNTHETIC_RECOVERY_LONGFILE_SALVAGE),
+    );
+    engine.with_state_host(|s| s.history.push(message));
+    with_state(engine, |state, _, lcx| {
+        state.note_truncated_mutation(lcx.rc, Some(&state_path));
+        state.last_mutation_truncated = true;
+    });
+    let state = engine.state();
+    out.emit(crate::runtime::query::turn_event(
+        engine,
+        EventType::StateChanged,
+        match json!({
+            "from": state.as_str(),
+            "to": state.as_str(),
+            "reason": "longfile_truncation_salvaged_write",
+        }) {
+            Value::Object(map) => map,
+            _ => Map::new(),
+        },
+    ))
+    .await?;
+    {
+        let mut sink = RoundSink::forwarding(&mut *out);
+        dispatch_tool_with(
+            engine,
+            cx,
+            &salvage_call,
+            &mut sink,
+            DispatchToolOptions {
+                preapproved: true,
+                synthetic_recovery: Some(SYNTHETIC_RECOVERY_LONGFILE_SALVAGE.to_owned()),
+                keep_truncated_tail: true,
+            },
+        )
+        .await?;
+    }
+    with_state(engine, |state, _, _| state.last_mutation_truncated = true);
+    crate::runtime::query::persist_snapshot(engine, cx).await?;
+    Ok(())
+}
+
 /// The `salvage=TruncationSalvage(...)` of `OutputCapRecoveryPolicy` in
 /// `_CORE_TURN_POLICIES` (`query.py:13820-13831`). Landing the salvaged
 /// partial dispatches a synthetic write (`_salvage_truncated_write_to_disk`,
 /// `query.py:10039`) through `_dispatch_tool(preapproved=True,
-/// synthetic_recovery=True, keep_truncated_tail=True)`, which the native
-/// dispatch does not take yet: refused before anything is changed.
+/// synthetic_recovery=True, keep_truncated_tail=True)`.
 pub fn truncation_salvage(
     engine: &QueryEngine,
 ) -> crate::runtime::turn_policies::output_cap::TruncationSalvage {
@@ -1608,17 +1704,15 @@ pub fn truncation_salvage(
     TruncationSalvage {
         state_path: Arc::new(move |_, _, call| Ok(truncated_call_state_path(&e1, call))),
         partial_content: Arc::new(salvage_truncated_content),
-        land_partial: land_partial(|_, _, _, _, _| {
-            Box::pin(async {
-                Err(PolicyStop::Port(
-                    crate::runtime::query_engine::unbuilt_port_error(
-                        "dispatch",
-                        "_salvage_truncated_write_to_disk: _dispatch_tool of a synthetic \
-                         recovery write (preapproved, keep_truncated_tail)",
-                    ),
-                ))
+        land_partial: {
+            let engine = engine.clone();
+            land_partial(move |cx, _, call, content, out| {
+                let engine = engine.clone();
+                Box::pin(async move {
+                    salvage_truncated_write_to_disk(&engine, cx, call, content, out).await
+                })
             })
-        }),
+        },
         recovery_text: Arc::new(move |cx, _, calls| {
             build_truncation_chunk_recovery_text(&e2, cx, calls)
         }),
