@@ -503,18 +503,10 @@ impl QueryEngineCore {
     /// object `__init__` did not build.
     pub(crate) fn engine(&self, name: &str) -> PyResult<&QueryEngine> {
         let built = self.built.get().ok_or_else(|| not_built(name))?;
-        // Code of the host ran before this call: a message it changed in
-        // place is what the engine holds from here on. A thread of the
-        // runtime does not take the GIL for it, and nothing of Python runs
-        // under a native lock; the turn's own reads are kept fresh by the
-        // drive (`after_host`).
-        if built.watch.may_have_changed()
-            && !crate::rt::runtime::on_runtime_thread()
-            && protocore::exec::lock::locks_held() == 0
-        {
-            crate::rt::gil::py_try_enter(|py| self.sync_history(py))
-                .map_err(|_| PyRuntimeError::new_err("the interpreter is shutting down"))??;
-        }
+        // Code of the host ran before this call: what it reads of the
+        // history natively is read after a look at the messages that may
+        // have been changed in place (`history::look`).
+        built.watch.mark();
         Ok(&built.engine)
     }
 
@@ -930,15 +922,24 @@ impl QueryEngineCore {
             snapshot: Some(EngineSnapshot::shared()),
             ..EngineSeams::default()
         });
+        let weak = py
+            .import("weakref")?
+            .getattr("ref")?
+            .call1((slf,))?
+            .unbind();
+        // Before the crate reads its history, the messages Python may have
+        // changed in place are looked at (`history::look`).
+        let watch = super::history::Watch::new();
+        native.look_before_history({
+            let watch = watch.clone();
+            let weak = Arc::new(weak.clone_ref(py));
+            Arc::new(move || super::history::look(&watch, &weak))
+        });
         let built = Built {
             stop_event: Py::new(py, StopEvent::new(py, native.clone()))?,
             engine: native,
-            watch: super::history::Watch::new(),
-            weak: py
-                .import("weakref")?
-                .getattr("ref")?
-                .call1((slf,))?
-                .unbind(),
+            watch,
+            weak,
         };
         if engine.built.set(built).is_err() {
             return Err(PyRuntimeError::new_err(

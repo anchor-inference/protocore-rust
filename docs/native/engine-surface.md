@@ -333,26 +333,59 @@ a dictionary without a call the extension sees. So:
   follows by itself: the facts kept with the history are folded again from
   the changed message's place (`ports::history::HistoryFact`), the token
   estimate and the kept dump of the snapshot are made again for it.
-- **When.** Wherever code of the host may have run before native code reads
-  the engine: every call from Python that reaches the engine
-  (`QueryEngineCore::engine`), admission, and inside a turn every step of
-  the consuming task, every answer of a call into the host and every call
-  made right in the turn's poll (`rt::drive`: `after_host`). There is no
-  window in which the turn reads a message as it was.
+- **When: before a native read of the history, after code of the host.**
+  The reference notices a change in place when it reads the history, so
+  the look is made there: `QueryEngine::history()` of the crate runs the
+  engine's look first (`StateCell::fresh`, the binding's
+  `engine/history.rs::look`). It does something only when code of the host
+  ran since the last look: a call from Python that reached the engine
+  (`QueryEngineCore::engine`), a step of the task that consumes a turn, the
+  answer of a call into the host, a call made right in the turn's poll
+  (`rt::drive`: `after_host`) each leave a note, one atomic write, and the
+  read takes the note. So a turn looks once for every stretch of the
+  host's code that is followed by a read of the history, not once per
+  event, and a call that reads no history (`engine.state`) looks at
+  nothing.
+- **No read gets past the look.** The history sits in the engine's state as
+  a `LiveHistory`: appended to and replaced freely, read only by
+  `s.history.read(&fresh)`, and a `HistoryFresh` is made by nothing but
+  `QueryEngine::fresh()`, which runs the look. A read of the history that
+  skips the look does not compile. The reads under the engine's lock
+  (admission, the snapshot's fields, the prompt anchor) take their `fresh`
+  before the lock.
+- **The look and the locks.** The look needs the GIL and is never made
+  under a native lock: `fresh()` is called before the engine's lock is
+  taken (the engine's lock is the outermost, so no lock is held there; a
+  debug build asserts it). The thread decides how. The loop's thread
+  polling the turn, or a host thread calling in, holds the GIL or takes it
+  right there. A worker of the runtime does not take the GIL: it asks the
+  loop through its drive's queue and waits for the answer
+  (`on_loop_blocking`, as it reads the loop's clock); the loop's thread
+  never waits for a worker, so the wait ends, and a loop that is gone
+  leaves the note for the next reader. Inside the look the changed
+  message is put in its place under the engine's lock, with Python
+  objects made and released outside it.
 - **What it costs.** Nothing while no message of the process has handed out
-  anything that can change (one atomic read where a look would be), two
-  atomic reads for a history that watches none. Otherwise each look costs
-  about 0.3 us for every watched message, changed or not, and a turn makes
-  one look per event it emits and per call into the host: about 230 for a
-  text turn of 200 deltas. A host that reads the metadata of a few messages
-  pays microseconds a turn. A host that has read the metadata of **every**
-  message of a 3 000-message history pays about 1 ms a look: `bench/
-  turn_bench.py --only held` measures that turn at about 230 ms where the
-  turn on an untouched history takes 2.6 ms (the pin: 443 ms either way).
-  A changed message costs the fold of the history's facts once more.
-  The time a look takes is not counted against the step's budget of the
-  consuming task (`docs/native/bridge.md`), so the loop is held for the
-  look and the budget.
+  anything that can change: an atomic read at each read of the history.
+  Otherwise a look costs about 0.3 us for every watched message, changed
+  or not. A host that reads the metadata of a few messages pays
+  microseconds a turn. The most a host can make it cost is to read the
+  metadata of **every** message of a long history: on 3 000 messages a
+  look is then about 1 ms and a turn makes about ten (a text turn) to
+  twenty (a turn with a tool call) of them. `bench/turn_bench.py --only
+  held` measures that turn: 11.3 ms and 20.6 ms on the release wheel
+  (14.6 and 27.1 when the runtime polls the turn), where the same turns on
+  an untouched history take 2.6 and 3.7 ms. With a look at every return
+  from the host's code instead of before a read they took 170 and 231 ms.
+  A changed message costs the fold of
+  the history's facts once more. A look made in the turn's poll is part of
+  the consumer's step and is counted against the step's budget like any
+  other work of the poll.
+- **A message that is no longer a message.** A look that cannot read what
+  Python made of a message (a value in its metadata that is not data)
+  cannot raise into the read it precedes: it is reported through
+  `sys.unraisablehook`, the history keeps the value it had, and the
+  message stays watched, so every later look says it again.
 - **What is not seen.** A block object the host kept and changed before the
   message that was built from it handed anything out
   (`b = ToolResultBlock(...); m = Message(content_blocks=[b]);
@@ -365,16 +398,13 @@ a dictionary without a call the extension sees. So:
   an alias, a block's own dictionary, a message opened before it was put
   in, one message in two engines, a history far behind the log, a change
   made between two events of a turn.
-- **Two ways to make the expensive case cheap, not taken.** Looking only
-  when the turn next reads its history (a hook in the crate's
-  `QueryEngine::history()`) would make a handful of looks a turn instead of
-  one per event, at the price of every native read of the history having to
-  go through that one accessor. Letting a watched message rest while Python
-  holds no reference to it or to what it handed out would make the cost
-  follow what the host touches; it needs the model to say how many
-  references it keeps itself to what it handed out (a non-empty `metadata`
-  shows one or two beyond the instance dictionary's), which the reference
-  counts alone do not tell.
+- **Not done: letting a watched message rest.** While Python holds no
+  reference to a message or to what it handed out, nothing can change it,
+  and it need not be looked at until the sequence hands it out again. That
+  would make the cost follow what the host holds. It needs the model to
+  say how many references it keeps itself to what it handed out (a
+  non-empty `metadata` shows one or two beyond the instance dictionary's),
+  which the reference counts alone do not tell.
 
 ### Why the config's frozen `__setattr__` is Python
 

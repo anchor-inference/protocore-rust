@@ -73,7 +73,7 @@ how the wheel is used:
    copy in `__dict__` to drift. A message of `engine.history` is one such
    place with two readers: Python changes what the message handed out in
    place, and the history takes the change in before native code reads the
-   engine again ([`native/engine-surface.md`](native/engine-surface.md), "A
+   history again ([`native/engine-surface.md`](native/engine-surface.md), "A
    message changed in place": what is seen, what is not, what it costs). A list read off a native slot is a new list
    (`engine._steer_queue.append(x)` does not reach the engine, an assignment
    does); a name the native state cannot hold is refused with `UnbuiltError`

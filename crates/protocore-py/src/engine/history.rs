@@ -95,6 +95,8 @@ struct Open {
 /// whether a sync has anything to look at.
 #[derive(Default)]
 pub(crate) struct Watch {
+    /// Code of the host ran since the messages were last looked at.
+    host_ran: AtomicBool,
     /// How many messages the history watches.
     open: AtomicUsize,
     /// How far into the log of hand-outs the history has read.
@@ -106,9 +108,21 @@ impl Watch {
     /// no object yet.
     pub(crate) fn new() -> Arc<Self> {
         Arc::new(Self {
+            host_ran: AtomicBool::new(false),
             open: AtomicUsize::new(0),
             seen: AtomicU64::new(HANDED_OUT.load(Ordering::Acquire)),
         })
+    }
+
+    /// Code of the host ran (or may have: a call from Python reached the
+    /// engine): the next native read of the history looks first.
+    pub(crate) fn mark(&self) {
+        self.host_ran.store(true, Ordering::Release);
+    }
+
+    /// Whether code of the host ran since this was last asked.
+    fn take_host_ran(&self) -> bool {
+        self.host_ran.load(Ordering::Acquire) && self.host_ran.swap(false, Ordering::AcqRel)
     }
 
     /// Whether a sync could find a message that changed: one is watched,
@@ -140,6 +154,64 @@ static LOG: LevelLock<Log> = LevelLock::new(
         allocations: VecDeque::new(),
     },
 );
+
+/// The engine's look before a native read of its history
+/// (`QueryEngine::look_before_history`): when code of the host ran since
+/// the last one and a message of the history could have been changed in
+/// place, [`EngineHistory::sync`] of the engine `weak` refers to. Called
+/// with no native lock held, on the thread that reads.
+///
+/// The sync needs the GIL. A thread that is not the runtime's takes it
+/// here (the loop's thread polling the turn, a host thread calling in,
+/// holds it already). A worker of the runtime never takes the GIL: it
+/// asks the loop, through its drive's queue, and waits for the answer, as
+/// it does for the loop's clock; the loop's thread never waits for a
+/// worker, so the wait ends. Where neither can be done the note stays for
+/// the next reader that can.
+pub(crate) fn look(watch: &Arc<Watch>, weak: &Arc<Py<PyAny>>) {
+    if !watch.take_host_ran() {
+        return;
+    }
+    if !watch.may_have_changed() {
+        return;
+    }
+    let sync = {
+        let weak = weak.clone();
+        move |py: Python<'_>| {
+            let Ok(engine) = weak.bind(py).call0() else {
+                return;
+            };
+            let Ok(core) = engine.cast::<super::core::QueryEngineCore>() else {
+                return;
+            };
+            // No caller to raise to from inside a read: said to the
+            // interpreter, and the message stays watched.
+            if let Err(err) = core.get().sync_history(py) {
+                err.write_unraisable(py, Some(&engine));
+            }
+        }
+    };
+    if crate::rt::runtime::on_runtime_thread() {
+        match crate::rt::drive::current_drive() {
+            Some(drive) => {
+                let looked = drive.on_loop_blocking(move |py| {
+                    sync(py);
+                    Some(())
+                });
+                if looked.is_none() {
+                    watch.mark();
+                }
+            }
+            None => watch.mark(),
+        }
+    } else if protocore::exec::lock::locks_held() == 0 {
+        if crate::rt::gil::py_try_enter(sync).is_err() {
+            watch.mark();
+        }
+    } else {
+        watch.mark();
+    }
+}
 
 /// The types area's hook: `object` wrote fields into its dictionary.
 pub(crate) fn note_handed_out(object: &Bound<'_, PyAny>) {
@@ -338,6 +410,7 @@ impl EngineHistory {
         let rebuilt = self.engine.with_state_host(|s| {
             let rebuilt: HistorySnapshot = s
                 .history
+                .as_held()
                 .iter_shared()
                 .map(|message| match swaps.get(&key(message)) {
                     Some(new) => {
@@ -350,7 +423,7 @@ impl EngineHistory {
             if found.is_empty() {
                 return None;
             }
-            s.history = rebuilt.clone();
+            s.history.set(rebuilt.clone());
             Some(rebuilt)
         });
         // Sized as it is set, as every write of the history is.

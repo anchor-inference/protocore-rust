@@ -242,8 +242,20 @@ def _watched(engine: QueryEngine) -> int:
 
 
 def _touch(engine: QueryEngine) -> None:
-    """A call from Python that reaches the engine: the look at what changed."""
-    engine.state  # noqa: B018
+    """A native read of the history: the look at what changed comes first."""
+    run_has_final_answer(engine)
+
+
+def test_a_call_that_reads_no_history_looks_at_no_message() -> None:
+    engine = _engine()
+    engine.history = [_user(f"m{i}", k=i) for i in range(5)]
+    for message in engine.history:
+        message.metadata  # noqa: B018
+    # Reads of the engine that are not reads of its history.
+    assert engine.state is not None and engine.turn_count == 0 and engine.is_terminal is False
+    assert _watched(engine) == 0  # nothing looked yet: the hand-outs are still in the log
+    _touch(engine)
+    assert _watched(engine) == 5
 
 
 def test_only_a_message_that_handed_out_what_can_change_is_watched() -> None:

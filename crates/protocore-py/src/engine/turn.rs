@@ -201,9 +201,9 @@ impl TurnBody for EngineTurn {
         // admission that refuses is still a run of the native engine.
         crate::rt::counters::note_native_turn();
         // What the host changed in place in a message of the history is
-        // what the run starts from.
-        if let Some(core) = self.core(py) {
-            core.get().sync_history(py)?;
+        // what the run starts from: admission looks before it reads.
+        if let Some(watch) = self.core(py).and_then(|core| core.get().history_watch()) {
+            watch.mark();
         }
         self.engine
             .set_config(engine_config(self.config.bind(py), &self.weak)?);
@@ -228,32 +228,12 @@ impl TurnBody for EngineTurn {
         event_to_py
     }
 
-    /// After code of the host: a message of `engine.history` it changed in
-    /// place is put into the crate's history as it stands now, so the
-    /// turn's next read is what the reference's would be. Nothing is
-    /// looked at while no message of the history has handed Python
-    /// anything that can change.
+    /// After code of the host: the turn's next native read of the history
+    /// looks at the messages that code may have changed in place
+    /// (`history::look`), so that read is what the reference's would be.
     fn after_host(&self, py: Python<'_>) -> Option<AfterHost> {
         let watch = self.core(py)?.get().history_watch()?;
-        let weak = self.weak.clone_ref(py);
-        Some(Box::new(move |py| {
-            if !watch.may_have_changed() {
-                return std::time::Duration::ZERO;
-            }
-            let started = std::time::Instant::now();
-            let Ok(engine) = weak.bind(py).call0() else {
-                return started.elapsed();
-            };
-            let Ok(core) = engine.cast::<QueryEngineCore>() else {
-                return started.elapsed();
-            };
-            // No caller to raise to here: the next call from Python that
-            // reaches the engine meets the same message and raises.
-            if let Err(err) = core.get().sync_history(py) {
-                err.write_unraisable(py, Some(&engine));
-            }
-            started.elapsed()
-        }))
+        Some(Box::new(move |_py| watch.mark()))
     }
 
     fn history_len(&self) -> usize {
