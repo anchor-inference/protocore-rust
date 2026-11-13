@@ -20,6 +20,20 @@ Written by this area only (`export/owners.d/integration.toml`); the shared index
   names the area that ports each file.
 - `crates/protocore` depends on neither `pyo3` nor `reqwest` (`cargo tree -p protocore`).
 
+### The history is read after a look
+
+`EngineState.history` is a `LiveHistory` (`runtime/query_engine/state.rs`):
+`push` and `set` write it, `len` counts it, and a message is read only
+through `read(&fresh)` with a `HistoryFresh`, which nothing but
+`QueryEngine::fresh()` makes. `fresh()` runs the look the host set with
+`QueryEngine::look_before_history` - the binding puts the messages Python
+changed in place into the list there
+([`engine-surface.md`](engine-surface.md), "A message changed in place") -
+and is called before the engine's lock is taken, never under it.
+`QueryEngine::history()` does both. A new read of `s.history` inside a
+`with_state` closure therefore has to take a `fresh` first, or it does not
+compile; `as_held()` is for the look itself.
+
 ## Files
 
 Every file this area owns matches a pattern of `export/owners.d/integration.toml`, where the area

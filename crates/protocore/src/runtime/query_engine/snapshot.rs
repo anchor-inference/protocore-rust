@@ -455,6 +455,9 @@ fn build(
         fields.into_iter().collect()
     };
     let slot_field = |key: &str| slot_fields.get(key).cloned().unwrap_or(Value::Null);
+    // The messages the host may have changed in place are looked at before
+    // the lock; the fields and the history are then one read.
+    let fresh = engine.fresh();
     let (state_fields, history) = engine.with_state_host(|s| {
         (
             StateFields {
@@ -472,7 +475,11 @@ fn build(
                 last_observed_prompt_tokens: s.last_observed_prompt_tokens,
                 request_overhead_tokens_raw: s.request_overhead_tokens_raw,
                 prompt_anchor: s.prompt_anchor.as_ref().and_then(|anchor| {
-                    prompt_anchor_record(anchor, &s.history, &effective_model_name(s, &config))
+                    prompt_anchor_record(
+                        anchor,
+                        s.history.read(&fresh),
+                        &effective_model_name(s, &config),
+                    )
                 }),
                 calibration_model: s.token_estimate_calibration_model.clone(),
                 turns_since_last_byte_adding_mutation: s.turns_since_last_byte_adding_mutation,
@@ -538,7 +545,7 @@ fn build(
                 identical_tool_counts: s.identical_tool_counts.clone(),
                 loop_guard_nudge_count: s.loop_guard_nudge_count,
             },
-            s.history.clone(),
+            s.history.read(&fresh).clone(),
         )
     });
 

@@ -616,15 +616,29 @@ impl QueryEngine {
         self.0.cell.with_state_host(f)
     }
 
-    /// `engine.history`: shared, not copied.
+    /// `engine.history`: shared, not copied. The messages the host may
+    /// have changed in place are looked at first ([`Self::fresh`]).
     pub fn history(&self) -> HistorySnapshot {
         self.0.cell.history()
+    }
+
+    /// Look at the messages the host may have changed in place, and the
+    /// proof a read of the history under the engine's lock takes
+    /// (`s.history.read(&fresh)`). Called before the lock, never under it.
+    pub fn fresh(&self) -> state::HistoryFresh {
+        self.0.cell.fresh()
+    }
+
+    /// Have `look` run before every read of the history
+    /// ([`state::StateCell::look_before_history`]).
+    pub fn look_before_history(&self, look: Arc<dyn Fn() + Send + Sync>) {
+        self.0.cell.look_before_history(look);
     }
 
     /// `engine.history = …`. The history is sized as it is set, so the
     /// turn pays only for what it appends itself.
     pub fn set_history(&self, history: HistorySnapshot) {
-        self.with_state_host(|s| s.history = history.clone());
+        self.with_state_host(|s| s.history.set(history.clone()));
         self.estimate_history(&history);
     }
 
@@ -745,10 +759,11 @@ impl QueryEngine {
         // `time.monotonic()` / `time.time()`, which takes the GIL.
         let clock = self.clock();
         let (now_monotonic, now_epoch) = (clock.monotonic(), clock.time());
+        let fresh = self.fresh();
         self.with_state_host(|s| {
             let continuation = initial_message.is_none();
             match initial_message {
-                None => history::check_continuation(&s.history)?,
+                None => history::check_continuation(s.history.read(&fresh))?,
                 Some(message) => {
                     s.history.push(message);
                     // `run_tool_preconditions.observe_injected_result_message`
@@ -1345,7 +1360,7 @@ impl QueryEngine {
         let model = self.effective_model_name();
         let (before_len, after_len) = (old_history.len(), messages.len());
         self.with_state_host(|s| {
-            s.history = messages.clone();
+            s.history.set(messages.clone());
             s.compact_checkpoint = None;
             s.compaction_state = crate::runtime::context::compaction::CompactionState::default();
             s.compaction_backoff_left = 0;
@@ -1401,6 +1416,7 @@ impl QueryEngine {
     /// `_live_prompt_anchor()` (`:4501`).
     pub fn live_prompt_anchor(&self) -> Option<state::PromptAnchor> {
         let model = self.effective_model_name();
+        let fresh = self.fresh();
         self.with_state_host(|s| {
             let anchor = s.prompt_anchor.as_ref()?;
             if anchor.model != model || anchor.prefix.len() > s.history.len() {
@@ -1409,7 +1425,7 @@ impl QueryEngine {
             let same = anchor
                 .prefix
                 .iter()
-                .zip(s.history.iter())
+                .zip(s.history.read(&fresh).iter())
                 .all(|(a, b)| std::ptr::eq(a, b));
             same.then(|| anchor.clone())
         })
