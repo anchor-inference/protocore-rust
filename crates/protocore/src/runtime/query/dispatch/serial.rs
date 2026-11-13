@@ -207,12 +207,6 @@ impl Default for RoundSink<'_> {
     }
 }
 
-fn now_ms() -> i64 {
-    std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map_or(0, |d| d.as_millis() as i64)
-}
-
 /// `engine.mark_pending_approval(tool_call_id, tool_name=, payload=)`
 /// (`query_engine.py:2856`): the wait parked, and the call's intent moved
 /// off "dispatched".
@@ -222,7 +216,8 @@ pub fn mark_pending_approval(
     tool_name: &str,
     payload: Map<String, Value>,
 ) -> Result<PendingInterrupt, TurnError> {
-    let created = now_ms();
+    // `int(time.time() * 1000)` on the engine's clock.
+    let created = (engine.clock().time() * 1000.0) as i64;
     let ttl = engine.rc().pending_interrupt_ttl_seconds;
     let name = if tool_name.is_empty() {
         tool_name_for(engine, tool_call_id)

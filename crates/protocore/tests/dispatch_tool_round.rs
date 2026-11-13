@@ -649,3 +649,68 @@ async fn the_parallel_check_is_asked_of_a_call_past_the_cap_too() {
     assert!(err.to_string().contains("unreadable"), "{err}");
     assert!(calls.with(|c| c.is_empty()));
 }
+
+/// A tool of the `sandbox` side-effect class: the shell safety policy, with
+/// no command spelling declared, sends every call of it for approval.
+struct Sandbox;
+
+impl Tool for Sandbox {
+    fn name(&self, _: &CallCx) -> Result<String, PortError> {
+        Ok("Sandbox".to_owned())
+    }
+    fn definition(&self, _: &CallCx) -> Result<ToolDefinition, PortError> {
+        Ok(serde_json::from_value(json!({
+            "name": "Sandbox",
+            "description": "runs a command",
+            "parameters": {"type": "object", "properties": {"cmd": {"type": "string"}}, "required": []},
+        }))
+        .unwrap())
+    }
+    fn side_effect_class(&self, _: &CallCx) -> Result<Option<String>, PortError> {
+        Ok(Some("sandbox".to_owned()))
+    }
+    fn invoke<'a>(
+        &'a self,
+        _: &CallCx,
+        _: ToolContext,
+        _: Map<String, Value>,
+    ) -> PortFuture<'a, ToolResult> {
+        ready(Ok(ToolResult::new("", "ran")))
+    }
+}
+
+struct FixedClock;
+
+impl protocore::exec::clock::Clock for FixedClock {
+    fn monotonic(&self) -> f64 {
+        1000.25
+    }
+    fn time(&self) -> f64 {
+        1767323045.5
+    }
+}
+
+/// `created = int(time.time() * 1000)` of `mark_pending_approval`: a wait
+/// parked by the dispatch is stamped on the engine's clock.
+#[tokio::test]
+async fn a_parked_wait_is_stamped_on_the_engines_clock() {
+    let llm = InMemoryLLMProvider::new();
+    llm.queue_tool_call_response("call-1", "Sandbox", Some(&args("x")), "", 0);
+    let (engine, _calls) = engine_with(&llm, plain_rc(), false);
+    engine.set_clock(Box::new(FixedClock));
+    let (drive, _pull) = NativeDrive::open();
+    let cx = engine.call_cx(drive, DriveId::next());
+    engine
+        .ports()
+        .tools
+        .register(&cx, Arc::new(Sandbox))
+        .unwrap();
+    drop(cx);
+    let admitted = engine.admit(Some(hello())).unwrap();
+    let (mut pull, task) = start(&engine, admitted);
+    let _ = collect(&mut pull).await;
+    task.await.unwrap().unwrap();
+    let waits = engine.pending_interrupts();
+    assert_eq!(waits.len(), 1);
+    assert_eq!(waits[0].created_at_ms, 1_767_323_045_500);
+}
