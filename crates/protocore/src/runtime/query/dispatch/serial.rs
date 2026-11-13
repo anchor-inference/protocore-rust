@@ -1316,7 +1316,7 @@ async fn dispatch_tool_in_step(
             "an ask-user pause of the native dispatcher",
         ));
     } else {
-        finish_outcome(engine, cx, tool_call, &intent_record, &outcome).await?;
+        finish_outcome(engine, cx, tool_call, &intent_record, &outcome, sink).await?;
     }
 
     if let Some(permit) = &tree_permit {
@@ -1515,6 +1515,7 @@ async fn finish_outcome(
     tool_call: &ToolCall,
     intent_record: &IntentRecord,
     outcome: &DispatchOutcome,
+    sink: &mut RoundSink<'_>,
 ) -> Result<(), TurnError> {
     record_outcome_finished(engine, cx, tool_call, intent_record, outcome).await?;
     let preview: String = outcome
@@ -1531,20 +1532,24 @@ async fn finish_outcome(
             intent::settle_intent(&mut s.open_intents[at], preview);
         }
     });
-    if let Some(host) = engine.host()
-        && host.has_attr("persist_correctness")
-    {
-        return Err(TurnError::unbuilt(
-            "policies",
-            "persist_correctness(engine) with a writer",
-        ));
+    crate::runtime::query::persist_correctness(engine, cx)?;
+    let mut payload = Map::new();
+    payload.insert("tool_name".into(), Value::from(tool_call.name.clone()));
+    payload.insert("ok".into(), Value::Bool(!outcome.is_error));
+    let (_after_tool, after_tool_evt) =
+        crate::runtime::query::fire_lifecycle(engine, cx, HookEvent::PostToolUse, payload).await?;
+    if let Some(evt) = after_tool_evt {
+        sink.emit(engine, cx, evt).await?;
     }
-    refuse_live_lifecycle(engine, cx, HookEvent::PostToolUse)?;
-    if engine.rc().usage_ledger_enabled {
-        return Err(TurnError::unbuilt(
-            "policies",
-            "commit_usage with usage_ledger_enabled",
-        ));
+    let spent = crate::runtime::correctness_bind::CommitUsage {
+        kind: "tool".to_owned(),
+        input_tokens: 0,
+        output_tokens: 0,
+        success: !outcome.is_error,
+        operation_id: Some(intent_record.operation_id.clone()),
+    };
+    if let Some(evt) = crate::runtime::query::commit_usage(engine, cx, spent)? {
+        sink.emit(engine, cx, evt).await?;
     }
     Ok(())
 }
@@ -1623,12 +1628,6 @@ pub async fn settle_interrupted_tool_intents(
         return Ok(());
     }
     let rc = engine.rc();
-    if rc.intent_settlement_enabled {
-        return Err(TurnError::unbuilt(
-            "policies",
-            "mark_intent_recovery and persist_correctness for a settled intent",
-        ));
-    }
     for item in stale {
         let text = intent::unknown_outcome_text(&item, &rc).to_owned();
         crate::runtime::query::helpers::insert_tool_result_after_use(
@@ -1672,6 +1671,22 @@ pub async fn settle_interrupted_tool_intents(
             turn_event(engine, EventType::ToolResult, payload),
         )
         .await?;
+        if rc.intent_settlement_enabled {
+            let view = crate::runtime::correctness_bind::IntentView {
+                tool_name: item.tool_name.clone(),
+                operation_id: item.operation_id.clone(),
+            };
+            let marked = crate::runtime::correctness_bind::mark_intent_recovery(
+                &crate::runtime::query::EngineCorrectness { engine, cx },
+                &view,
+            );
+            for evt in marked {
+                yield_event(engine, cx, evt).await?;
+            }
+        }
+    }
+    if rc.intent_settlement_enabled {
+        crate::runtime::query::persist_correctness(engine, cx)?;
     }
     persist_snapshot(engine, cx).await
 }
