@@ -145,7 +145,19 @@ how the wheel is used:
    *returns* ends the pass with `UnbuiltError` naming the function
    ([`native/context-manager.md`](native/context-manager.md)).
 
-8. **The pin's inventory tests that read the engine's Python source.**
+8. **A test that reads the source of `query._dispatch_tool`.**
+   `test_query_parallel_subagents.py::test_delegation_slot_release_is_centralized_in_dispatch_tool`
+   reads `inspect.getsource(query._dispatch_tool)`; the native `_dispatch_tool`
+   is a builtin with no Python source, so `inspect` raises `TypeError` and the
+   node stays a native exception (`export/gate/native_exceptions.d/dispatch.toml`).
+   The property itself - a serial delegation's tree slot is released and taken
+   again only in the dispatch of one call, the fan-out's own wait being the only
+   other place - is asserted over the crate's sources by
+   `crates/protocore/tests/dispatch_source_shape.rs::the_delegation_slot_is_released_and_taken_again_only_where_the_reference_does`
+   (the substitute of the node's entry in `export/source_shape_exceptions.toml`),
+   and behaviourally by `dispatch_delegation.rs::the_permit_gives_its_slot_back_across_the_join_and_takes_it_again`.
+
+9. **The pin's inventory tests that read the engine's Python source.**
    `test_snapshot_state_inventory.py` (four nodes) walks
    `inspect.getsource(QueryEngine.snapshot)`, of `resume_from_snapshot` and of
    `_restore_provider_chain_position`; `test_rearm_state_inventory.py`

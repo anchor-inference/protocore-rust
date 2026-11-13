@@ -97,28 +97,25 @@ pub async fn yield_event(
     Ok(())
 }
 
-/// `_project_public_turn_event` (`query_engine.py:2193-2262`) for a run
-/// whose candidate delivery is not gated: the terminal `message_stop` is
-/// stamped with the run's outcome, everything passes. A gated run is the
-/// candidate-delivery area's.
+/// `_project_public_turn_event` (`query_engine.py:2193-2262`): the terminal
+/// `message_stop` is stamped with the run's outcome; a run whose candidate
+/// delivery is gated holds its reader envelopes
+/// (`dispatch::public_delivery`), any other passes everything.
 pub fn project_public_turn_event(
     engine: &QueryEngine,
     cx: Option<&CallCx>,
     event: TurnEvent,
 ) -> Result<Vec<TurnEvent>, TurnError> {
-    if engine.config().verification_delivery
-        == Some(crate::contracts::evidence::VerificationDelivery::Gated)
-    {
-        return Err(TurnError::unbuilt(
-            "dispatch",
-            "_project_public_turn_event of a gated candidate delivery",
-        ));
-    }
     let event = if event.kind == EventType::MessageStop {
         stamp_run_outcome(engine, cx, event)?
     } else {
         event
     };
+    if engine.config().verification_delivery
+        == Some(crate::contracts::evidence::VerificationDelivery::Gated)
+    {
+        return Ok(dispatch::public_delivery::project_gated(engine, event));
+    }
     Ok(vec![event])
 }
 
@@ -2418,7 +2415,7 @@ pub mod policies {
     /// `_block_identical_tools(engine, tool_calls, nudge_index)`
     /// (`query.py:1304`): count every call's fingerprint, and answer the
     /// ones past the identical-call limit with an error result.
-    fn block_identical_tools(
+    pub fn block_identical_tools(
         engine: &QueryEngine,
         calls: &[crate::contracts::types::ToolCall],
         nudge_index: i64,

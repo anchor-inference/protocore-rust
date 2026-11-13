@@ -140,14 +140,34 @@ impl PyInMemoryBlobStore {
         Ok(())
     }
 
-    /// Called when the ordinary lookup found nothing: the private state of
-    /// `InMemoryBlobStore.__init__` (`adapters.py:434-435`) is the native adapter's.
+    /// Called when the ordinary lookup found nothing: the lock of
+    /// `InMemoryBlobStore.__init__` (`adapters.py:435`) is the native adapter's.
     fn __getattr__(&self, name: &str) -> PyResult<Py<PyAny>> {
-        Err(missing_attr(
-            "InMemoryBlobStore",
-            &["_store", "_lock"],
-            name,
-        ))
+        Err(missing_attr("InMemoryBlobStore", &["_lock"], name))
+    }
+
+    /// `_store` (`adapters.py:434`): the blobs by `(tenant_id, ref)` as
+    /// `(bytes, BlobMetadata)`, read off the native store when asked. The
+    /// view is read-only (`types.MappingProxyType`): a write into it would
+    /// not reach the store, so it raises instead.
+    #[getter]
+    fn _store<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyAny>> {
+        let blobs = PyDict::new(py);
+        for ((tenant, reference), (content, md)) in self.core.entries_now() {
+            blobs.set_item(
+                PyTuple::new(py, [tenant, reference])?,
+                PyTuple::new(
+                    py,
+                    [
+                        PyBytes::new(py, &content).into_any().unbind(),
+                        metadata_to_py(py, &md)?,
+                    ],
+                )?,
+            )?;
+        }
+        py.import("types")?
+            .getattr("MappingProxyType")?
+            .call1((blobs,))
     }
 
     #[new]
@@ -358,14 +378,29 @@ impl PyInMemoryEventStream {
         Ok(())
     }
 
-    /// Called when the ordinary lookup found nothing: the private state of
-    /// `InMemoryEventStream.__init__` (`adapters.py:1971-1972`) is the native adapter's.
+    /// Called when the ordinary lookup found nothing: the wake-ups of
+    /// `InMemoryEventStream.__init__` (`adapters.py:1972`) are the native adapter's.
     fn __getattr__(&self, name: &str) -> PyResult<Py<PyAny>> {
-        Err(missing_attr(
-            "InMemoryEventStream",
-            &["_streams", "_new_event"],
-            name,
-        ))
+        Err(missing_attr("InMemoryEventStream", &["_new_event"], name))
+    }
+
+    /// `_streams` (`adapters.py:1971`): the events by `(tenant_id, run_id)`,
+    /// read off the native stream when asked, keys in the order first
+    /// emitted to. Read-only (`types.MappingProxyType` of fresh lists): a
+    /// write into it would not reach the stream, so the mapping refuses it.
+    #[getter]
+    fn _streams<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyAny>> {
+        let streams = PyDict::new(py);
+        for ((tenant, run), events) in self.core.entries_now() {
+            let items = events
+                .iter()
+                .map(|e| event_to_py(py, e))
+                .collect::<PyResult<Vec<_>>>()?;
+            streams.set_item(PyTuple::new(py, [tenant, run])?, PyList::new(py, items)?)?;
+        }
+        py.import("types")?
+            .getattr("MappingProxyType")?
+            .call1((streams,))
     }
 
     #[new]

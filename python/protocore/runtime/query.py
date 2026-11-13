@@ -403,7 +403,7 @@ _loop_guard_nudges_spent = _Unbuilt("protocore.runtime.query._loop_guard_nudges_
 _charge_loop_guard_nudge = _Unbuilt("protocore.runtime.query._charge_loop_guard_nudge")
 _reset_loop_guard_nudges = _Unbuilt("protocore.runtime.query._reset_loop_guard_nudges")
 _policy_loop_guard_event = _Unbuilt("protocore.runtime.query._policy_loop_guard_event")
-_block_identical_tools = _Unbuilt("protocore.runtime.query._block_identical_tools")
+from protocore._rs.runtime.query import _block_identical_tools as _block_identical_tools
 _rule_project_roots = _Unbuilt("protocore.runtime.query._rule_project_roots")
 _rule_file_tuples = _Unbuilt("protocore.runtime.query._rule_file_tuples")
 _populate_discovered_rules = _Unbuilt("protocore.runtime.query._populate_discovered_rules")
@@ -492,20 +492,20 @@ _run_work_refusal_text = _Unbuilt("protocore.runtime.query._run_work_refusal_tex
 _run_work_refusal_dispatch = _Unbuilt("protocore.runtime.query._run_work_refusal_dispatch")
 _charge_child_run_start = _Unbuilt("protocore.runtime.query._charge_child_run_start")
 _resolve_subagent_tree_permit = _Unbuilt("protocore.runtime.query._resolve_subagent_tree_permit")
-_dispatch_subagent_under_semaphore = _Unbuilt("protocore.runtime.query._dispatch_subagent_under_semaphore")
+from protocore._rs.runtime.query import _dispatch_subagent_under_semaphore as _dispatch_subagent_under_semaphore
 _FINALIZATION_REASON_MAX_LEN = _Unbuilt("protocore.runtime.query._FINALIZATION_REASON_MAX_LEN")
 _FINALIZATION_REASON_TOKEN_RE = _Unbuilt("protocore.runtime.query._FINALIZATION_REASON_TOKEN_RE")
 _safe_finalization_reason_suffix = _Unbuilt("protocore.runtime.query._safe_finalization_reason_suffix")
 from protocore._rs.runtime.query import _tool_result_content_with_finalization_hint as _tool_result_content_with_finalization_hint
 from protocore._rs.runtime.query import _result_block_from_outcome as _result_block_from_outcome
-_apply_deferred_tool_history = _Unbuilt("protocore.runtime.query._apply_deferred_tool_history")
+from protocore._rs.runtime.query import _apply_deferred_tool_history as _apply_deferred_tool_history
 _ingest_tool_evidence = _Unbuilt("protocore.runtime.query._ingest_tool_evidence")
 _dispatch_outcome_is_terminal = _Unbuilt("protocore.runtime.query._dispatch_outcome_is_terminal")
 from protocore._rs.runtime.query import _this_round_messages as _this_round_messages
 from protocore._rs.runtime.query import _run_produced_output as _run_produced_output
 from protocore._rs.runtime.query import _this_run_messages as _this_run_messages
 from protocore._rs.runtime.query import _resolved_terminal_tool_name as _resolved_terminal_tool_name
-_tool_name_for_call_id = _Unbuilt("protocore.runtime.query._tool_name_for_call_id")
+from protocore._rs.runtime.query import _tool_name_for_call_id as _tool_name_for_call_id
 from protocore._rs.runtime.query import _history_has_terminal_tool_result as _history_has_terminal_tool_result
 from protocore._rs.runtime.query import _terminal_tool_nudge_required as _terminal_tool_nudge_required
 from protocore._rs.runtime.query import _suppress_terminal_only_meta_text as _suppress_terminal_only_meta_text
@@ -601,8 +601,8 @@ _circuit_breaker_track_and_maybe_trip = _Unbuilt("protocore.runtime.query._circu
 from protocore._rs.runtime.query import _message_text as _message_text
 _park_pause_interrupt = _Unbuilt("protocore.runtime.query._park_pause_interrupt")
 _interrupt_parked_event = _Unbuilt("protocore.runtime.query._interrupt_parked_event")
-_tool_call_from_history = _Unbuilt("protocore.runtime.query._tool_call_from_history")
-_apply_updated_input = _Unbuilt("protocore.runtime.query._apply_updated_input")
+from protocore._rs.runtime.query import _tool_call_from_history as _tool_call_from_history
+from protocore._rs.runtime.query import _apply_updated_input as _apply_updated_input
 from protocore._rs.runtime.query import _settle_parked_call as _settle_parked_call
 _forget_intent = _Unbuilt("protocore.runtime.query._forget_intent")
 _assert_pause_envelope_matches_intent = _Unbuilt("protocore.runtime.query._assert_pause_envelope_matches_intent")
@@ -612,9 +612,9 @@ _invocation_record = _Unbuilt("protocore.runtime.query._invocation_record")
 _record_outcome_started = _Unbuilt("protocore.runtime.query._record_outcome_started")
 _record_outcome_finished = _Unbuilt("protocore.runtime.query._record_outcome_finished")
 from protocore._rs.runtime.query import _replay_recorded_tool_outcomes as _replay_recorded_tool_outcomes
-_discard_answered_tool_outcomes = _Unbuilt("protocore.runtime.query._discard_answered_tool_outcomes")
+from protocore._rs.runtime.query import _discard_answered_tool_outcomes as _discard_answered_tool_outcomes
 _insert_tool_result_after_use = _Unbuilt("protocore.runtime.query._insert_tool_result_after_use")
-_unload_tools_over_cap = _Unbuilt("protocore.runtime.query._unload_tools_over_cap")
+from protocore._rs.runtime.query import _unload_tools_over_cap as _unload_tools_over_cap
 _calls_over_cap = _Unbuilt("protocore.runtime.query._calls_over_cap")
 _refuse_call_over_cap = _Unbuilt("protocore.runtime.query._refuse_call_over_cap")
 _answer_with_group_rules = _Unbuilt("protocore.runtime.query._answer_with_group_rules")
@@ -622,9 +622,9 @@ from protocore._rs.runtime.query import _dispatch_tool as _dispatch_tool
 from protocore._rs.runtime.query import resume_interrupts as resume_interrupts
 from protocore._rs.runtime.query import answer_pending as answer_pending
 from protocore._rs.runtime.query import resume_approved_tool as resume_approved_tool
-_history_has_tool_result = _Unbuilt("protocore.runtime.query._history_has_tool_result")
-_parsed_arguments = _Unbuilt("protocore.runtime.query._parsed_arguments")
-_assert_history_has_matching_pending_tool_use = _Unbuilt("protocore.runtime.query._assert_history_has_matching_pending_tool_use")
+from protocore._rs.runtime.query import _history_has_tool_result as _history_has_tool_result
+from protocore._rs.runtime.query import _parsed_arguments as _parsed_arguments
+from protocore._rs.runtime.query import _assert_history_has_matching_pending_tool_use as _assert_history_has_matching_pending_tool_use
 _tokens_used_payload = _Unbuilt("protocore.runtime.query._tokens_used_payload")
 from protocore._rs.runtime.query import _prepend_system_sections as _prepend_system_sections
 from protocore._rs.runtime.query import _repair_outbound_tool_pairing as _repair_outbound_tool_pairing

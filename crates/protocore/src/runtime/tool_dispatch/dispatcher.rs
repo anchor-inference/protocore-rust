@@ -23,6 +23,7 @@ use serde_json::{Map, Value, json};
 
 use super::near_names::get_close_matches;
 use super::outcome::{DispatchErrorKind, DispatchOutcome};
+use crate::contracts::evidence::{EvidenceProducerBinding, EvidenceRecord};
 use crate::contracts::hooks::HookAction;
 use crate::contracts::resilience::TRANSPORT_DOWN_ERROR_CLASSES;
 use crate::contracts::run_state::{
@@ -566,6 +567,43 @@ pub struct DispatchArgs<'a> {
     /// The caller's own object of `visibility_policy`, which the context
     /// carries to the tool as it was given.
     pub visibility_policy_object: Option<crate::ports::HostValue>,
+    /// `admit_evidence(records, producer)`: the private channel into the
+    /// run's evidence ledger. `None`: the caller gave none, and a call that
+    /// must admit its records now is refused.
+    pub admit_evidence: Option<&'a EvidenceAdmitter<'a>>,
+}
+
+/// The ledger admission a caller hands the dispatcher.
+pub type EvidenceAdmitter<'f> = dyn Fn(&[EvidenceRecord], &EvidenceProducerBinding) -> Result<(), EvidenceRefusal>
+    + Send
+    + Sync
+    + 'f;
+
+/// Why an admission did not take the records.
+#[derive(Debug)]
+pub enum EvidenceRefusal {
+    /// `ValueError(message)`: the ledger refused the batch; the call fails
+    /// with the message.
+    Rejected(String),
+    /// Anything else stops the dispatch.
+    Turn(TurnError),
+}
+
+/// What a `next` of the `tool_execute` chain refuses on a turn the host's
+/// bridge drives.
+const HOST_AROUND_NEXT: &str =
+    "the next of a tool_execute around handler on a turn the host's bridge drives";
+
+/// What one invocation of a tool came to: its result or its error, or the
+/// time ran out.
+type InvokeAnswer = Timed<Result<crate::contracts::types::ToolResult, PortError>>;
+
+/// `_admission_deferred(ctx)` (`tool_dispatch.py:131`): a parallel replay,
+/// not this dispatch, admits the call's evidence.
+fn admission_deferred(ctx: &ToolContext) -> bool {
+    ctx.evidence
+        .as_ref()
+        .is_some_and(|evidence| evidence.admission_deferred)
 }
 
 /// Why a call's arguments never reached the crate.
@@ -755,19 +793,10 @@ impl ToolDispatcher {
     async fn record_tool_error(&self, cx: &CallCx, ctx: &ToolContext) -> Result<(), TurnError> {
         let counter = match &self.tool_error_counter {
             ErrorCounter::Given(counter) => counter.clone(),
-            ErrorCounter::OfRunState => {
-                let wired = ctx
-                    .run_state
-                    .as_ref()
-                    .is_some_and(|s| s.with(|d| d.tool_error_counter.is_some()));
-                if wired {
-                    return Err(TurnError::unbuilt(
-                        AREA,
-                        "IRunToolErrorCounter.increment_tool_errors_count from the native dispatcher",
-                    ));
-                }
-                None
-            }
+            ErrorCounter::OfRunState => ctx
+                .run_state
+                .as_ref()
+                .and_then(|s| s.with(|d| d.tool_error_counter.clone())),
         };
         let Some(counter) = counter else {
             return Ok(());
@@ -1052,12 +1081,19 @@ impl ToolDispatcher {
                 .await;
         };
 
-        if tool.evidence_producer(cx)?.is_some() {
-            return Err(TurnError::unbuilt(
-                AREA,
-                "a tool with an evidence producer binding through the native dispatcher",
-            ));
-        }
+        // The binding is runtime execution metadata: taken from the
+        // registered tool after lookup, frozen in the context, never read
+        // from a model-visible result payload.
+        let binding = tool.evidence_producer(cx)?;
+        let ctx = ToolContext {
+            evidence: Some(
+                ctx.evidence
+                    .clone()
+                    .unwrap_or_default()
+                    .with_producer_binding(binding),
+            ),
+            ..ctx
+        };
 
         let unseen_signature = self.unseen_tool_signature(
             cx,
@@ -1253,35 +1289,44 @@ impl ToolDispatcher {
         if let Some(on_start) = args.on_dispatch_start {
             on_start.await?;
         }
-        if let Some(lifecycle) = &self.lifecycle
-            && !lifecycle
-                .registrations(cx, Some(&HookEvent::ToolExecute))?
-                .is_empty()
-        {
-            return Err(TurnError::unbuilt(
-                AREA,
-                "the tool_execute around-chain of the lifecycle registry",
-            ));
-        }
         let started = self.timer.now();
-        let timed = match &cancel_event {
-            None => {
-                self.invoke_timed(cx, tool.as_ref(), &ctx, &final_args, effective_timeout)
+        let run_tool = || async {
+            match &cancel_event {
+                None => Ok(self
+                    .invoke_timed(cx, tool.as_ref(), &ctx, &final_args, effective_timeout)
+                    .await),
+                Some(cancel) => {
+                    self.invoke_raced_with_cancel(
+                        cx,
+                        tool.as_ref(),
+                        &tool_call.name,
+                        &ctx,
+                        &final_args,
+                        effective_timeout,
+                        cancel.as_ref(),
+                        k.tool_cancel_drain_seconds,
+                    )
                     .await
+                }
             }
-            Some(cancel) => {
-                self.invoke_raced_with_cancel(
+        };
+        let timed = match &self.lifecycle {
+            Some(lifecycle)
+                if !lifecycle
+                    .registrations(cx, Some(&HookEvent::ToolExecute))?
+                    .is_empty() =>
+            {
+                self.invoke_around(
                     cx,
-                    tool.as_ref(),
-                    &tool_call.name,
+                    lifecycle.as_ref(),
+                    tool_call,
                     &ctx,
                     &final_args,
-                    effective_timeout,
-                    cancel.as_ref(),
-                    k.tool_cancel_drain_seconds,
+                    run_tool,
                 )
                 .await?
             }
+            _ => run_tool().await?,
         };
         let duration_ms = self.elapsed_ms(started);
         let raised_timeout =
@@ -1456,16 +1501,79 @@ impl ToolDispatcher {
         let mut canonical_ref = tool_result.canonical_ref.clone();
         let result_path = tool_result.path.clone();
         let result_metadata = tool_result.metadata.clone();
-        if success && !tool_result.evidence_records.is_empty() {
-            // A tool with a producer binding is refused above, so the
-            // records have no producer to be admitted under.
-            success = false;
-            content = "tool evidence rejected: registered tool has no evidence producer binding"
-                .to_owned();
-            canonical_content = content.clone();
-            ui_payload = None;
-            images = Vec::new();
-            canonical_ref = None;
+        let mut evidence_records = tool_result.evidence_records.clone();
+        let mut evidence_producer: Option<EvidenceProducerBinding> = None;
+        if success && !evidence_records.is_empty() {
+            let mut refusal: Option<String> = None;
+            match ctx
+                .evidence
+                .as_ref()
+                .and_then(|e| e.producer_binding.clone())
+            {
+                None => {
+                    refusal = Some(
+                        "tool evidence rejected: registered tool has no evidence producer binding"
+                            .to_owned(),
+                    );
+                }
+                Some(producer) => match ctx.evidence.as_ref().and_then(|e| e.origin.clone()) {
+                    None => {
+                        refusal = Some(
+                            "tool evidence rejected: dispatch context has no evidence origin"
+                                .to_owned(),
+                        );
+                    }
+                    Some(origin) => {
+                        evidence_records = evidence_records
+                            .into_iter()
+                            .map(|mut record| {
+                                record.origin = origin.clone();
+                                record.producer_id = producer.producer_id.clone();
+                                record.producer_revision = producer.producer_revision.clone();
+                                record
+                            })
+                            .collect();
+                        if admission_deferred(&ctx) {
+                            evidence_producer = Some(producer);
+                        } else {
+                            match args.admit_evidence {
+                                None => {
+                                    refusal = Some(
+                                        "tool evidence rejected: dispatcher has no private ledger \
+                                         admission channel"
+                                            .to_owned(),
+                                    );
+                                }
+                                Some(admit) => match admit(&evidence_records, &producer) {
+                                    Ok(()) => evidence_producer = Some(producer),
+                                    Err(EvidenceRefusal::Rejected(message)) => {
+                                        tracing::warn!(
+                                            target: LOGGER,
+                                            "tool evidence rejected run={} call_id={} error={}",
+                                            ctx.run_id,
+                                            tool_call.id,
+                                            "ValueError"
+                                        );
+                                        refusal =
+                                            Some(format!("tool evidence rejected: {message}"));
+                                    }
+                                    Err(EvidenceRefusal::Turn(error)) => return Err(error),
+                                },
+                            }
+                        }
+                    }
+                },
+            }
+            if let Some(message) = refusal {
+                success = false;
+                content = message;
+                canonical_content = content.clone();
+                ui_payload = None;
+                images = Vec::new();
+                canonical_ref = None;
+                evidence_records = Vec::new();
+                evidence_producer = None;
+            }
         }
         let soft_error_kind = if !success {
             let count_as_error = metadata_flag(
@@ -1500,6 +1608,11 @@ impl ToolDispatcher {
             } else {
                 Some(DispatchErrorKind::Execution)
             }
+        } else if admission_deferred(&ctx) {
+            // A gathered call is replayed in transcript order, where its
+            // deferred evidence is admitted first; its success writes wait
+            // for that replay.
+            None
         } else {
             Self::reset_consecutive_error_streak(ctx.run_state.as_ref());
             // `_record_precondition_satisfaction`.
@@ -1624,10 +1737,171 @@ impl ToolDispatcher {
         outcome.path = result_path;
         outcome.images = images;
         outcome.replay_message = outcome_replay_message;
+        outcome.evidence_records = evidence_records;
+        outcome.evidence_producer = evidence_producer;
         Ok(outcome)
     }
 
     /// `asyncio.wait_for(tool.invoke(ctx, final_args), timeout=...)`.
+    /// `_invoke_with_lifecycle` (`tool_dispatch.py:1498`) with a chain at
+    /// `tool_execute`: the registry's `around` is handed a `next` that runs
+    /// the tool. The tool's own failure comes back as itself after the chain
+    /// unwound; a chain that did not allow the call, or that skipped its
+    /// `next`, refuses it as `ToolPolicyDenied`.
+    ///
+    /// `next` is `'static`, so it asks this future to run the tool through a
+    /// channel and waits for the answer; the tool runs here, with everything
+    /// it borrows, while the chain waits on it.
+    async fn invoke_around<F, Fut>(
+        &self,
+        cx: &CallCx,
+        lifecycle: &dyn LifecycleRegistry,
+        tool_call: &ToolCall,
+        ctx: &ToolContext,
+        final_args: &Map<String, Value>,
+        run_tool: F,
+    ) -> Result<InvokeAnswer, TurnError>
+    where
+        F: Fn() -> Fut,
+        Fut: std::future::Future<Output = Result<InvokeAnswer, TurnError>>,
+    {
+        use crate::contracts::middleware::{
+            LifecycleContext, LifecycleFailure, LifecycleVerdict, RegistrationKind,
+        };
+        use crate::hooks::manager::raise_through_next;
+        use crate::ports::hooks::AroundNext;
+        use futures::channel::{mpsc, oneshot};
+        use futures::{FutureExt, StreamExt};
+
+        type Reply = oneshot::Sender<Result<Value, LifecycleFailure>>;
+        let (requests, mut asked) = mpsc::unbounded::<Reply>();
+        // A turn the host's bridge drives runs a host handler as a call of
+        // the turn itself, and the bridge takes no other call of the turn
+        // until it returns: a `next` that waits for the turn to run the
+        // tool would never be answered. It refuses loudly instead, and the
+        // dispatch stops on the same refusal once the chain unwound.
+        let host_driven = cx.host().is_some();
+        let refused = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let refused_in_next = refused.clone();
+        let next: AroundNext = Arc::new(move |_context: LifecycleContext| {
+            let requests = requests.clone();
+            let refused = refused_in_next.clone();
+            Box::pin(async move {
+                if host_driven {
+                    refused.store(true, std::sync::atomic::Ordering::SeqCst);
+                    return Err(raise_through_next(
+                        HookEvent::ToolExecute,
+                        crate::runtime::query_engine::unbuilt_port_error(AREA, HOST_AROUND_NEXT),
+                    ));
+                }
+                let gone = || LifecycleFailure {
+                    owner: String::new(),
+                    point: HookEvent::ToolExecute,
+                    kind: RegistrationKind::Around,
+                    error: "the tool's dispatch is no longer running".to_owned(),
+                    isolated: false,
+                };
+                let (reply, answer) = oneshot::channel();
+                if requests.unbounded_send(reply).is_err() {
+                    return Err(gone());
+                }
+                answer.await.unwrap_or_else(|_| Err(gone()))
+            })
+        });
+        let mut payload = Map::new();
+        payload.insert("tool_name".into(), Value::from(tool_call.name.clone()));
+        payload.insert("tool_call_id".into(), Value::from(tool_call.id.clone()));
+        payload.insert("arguments".into(), Value::Object(final_args.clone()));
+        let context = LifecycleContext {
+            point: HookEvent::ToolExecute,
+            run_id: ctx.run_id.clone(),
+            session_id: ctx.session_id.clone(),
+            tenant_id: ctx.tenant_id.clone(),
+            payload,
+        };
+        let mut produced: Option<crate::contracts::types::ToolResult> = None;
+        let mut raised: Option<InvokeAnswer> = None;
+        let around = lifecycle.around(cx, context, next).fuse();
+        futures::pin_mut!(around);
+        let outcome = loop {
+            futures::select! {
+                outcome = around => break outcome?,
+                reply = asked.next() => {
+                    let Some(reply) = reply else { continue };
+                    // `produced.append(await _run_tool())`; an exception is
+                    // kept and raised through `next`, a cancellation stops
+                    // the dispatch.
+                    let answer = match run_tool().await? {
+                        Timed::Done(Ok(result)) => {
+                            produced.get_or_insert(result);
+                            Ok(Value::Null)
+                        }
+                        Timed::Done(Err(err)) => {
+                            if matches!(err, PortError::Cancelled(_) | PortError::Base(_))
+                                || is_unbuilt(&err)
+                            {
+                                return Err(err.into());
+                            }
+                            let failure = raise_through_next(HookEvent::ToolExecute, err.clone());
+                            raised.get_or_insert(Timed::Done(Err(err)));
+                            Err(failure)
+                        }
+                        Timed::Elapsed => {
+                            let err = PortError::exception(
+                                ["builtins.TimeoutError", "builtins.OSError", "builtins.Exception"],
+                                "",
+                            );
+                            raised.get_or_insert(Timed::Elapsed);
+                            Err(raise_through_next(HookEvent::ToolExecute, err))
+                        }
+                    };
+                    let _ = reply.send(answer);
+                }
+            }
+        };
+        if refused.load(std::sync::atomic::Ordering::SeqCst) {
+            return Err(TurnError::unbuilt(AREA, HOST_AROUND_NEXT));
+        }
+        if let Some(first) = raised {
+            return Ok(first);
+        }
+        let denied = |message: String| {
+            Timed::Done(Err(PortError::exception(
+                [
+                    "protocore.contracts.tools.ToolPolicyDenied",
+                    "protocore.contracts.tools.ToolError",
+                    "builtins.Exception",
+                ],
+                message,
+            )))
+        };
+        if outcome.verdict != LifecycleVerdict::Allow {
+            let reason = if outcome.reason.is_empty() {
+                format!(
+                    "tool execution refused at {}",
+                    HookEvent::ToolExecute.as_str()
+                )
+            } else {
+                outcome.reason
+            };
+            return Ok(denied(reason));
+        }
+        match produced {
+            Some(result) => Ok(Timed::Done(Ok(result))),
+            None => {
+                let by = if outcome.decided_by.is_empty() {
+                    "a lifecycle handler".to_owned()
+                } else {
+                    outcome.decided_by
+                };
+                Ok(denied(format!(
+                    "{by} skipped the invocation of {}",
+                    str_repr(&tool_call.name)
+                )))
+            }
+        }
+    }
+
     async fn invoke_timed(
         &self,
         cx: &CallCx,

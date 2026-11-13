@@ -265,7 +265,7 @@ fn history_vec(history: &HistorySnapshot) -> Vec<Arc<Message>> {
 /// `_unload_tools_over_cap(engine, reason=...)` (`query.py:11500`): the
 /// catalogue is written again with the rules of the groups still loaded,
 /// and the least recently used discovered tools over the cap are unloaded.
-fn unload_tools_over_cap(engine: &QueryEngine, reason: &str) {
+pub fn unload_tools_over_cap(engine: &QueryEngine, reason: &str) {
     engine.with_state_host(|s| s.deferral.note_prompt_prefix_restarted());
     let evicted = engine.context_manager().evict_discovered_tools();
     if !evicted.is_empty() {
