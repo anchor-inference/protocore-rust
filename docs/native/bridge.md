@@ -281,6 +281,11 @@ Before it takes a request, a step runs what the turn queued for the loop
 consumer's task is still in the step that started it or answered an event,
 and that step would otherwise take the request before the wake-up that
 runs the jobs (records after the event, `_current_turn_task` set late).
+A record written under a native lock is kept by its thread until the lock
+is let go and the poll returns; a poll that asks the consumer for something
+puts those records on the queue first (`DriveShared::push`), since the poll
+may go on - the wait for the answer spins - after the consumer took the
+request.
 
 ## Shutdown
 
