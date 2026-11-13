@@ -73,6 +73,15 @@ pub(crate) struct EngineCell {
     pub(crate) dict_names: LevelLock<Vec<String>>,
     /// `_current_turn_task`: the task driving the turn.
     pub(crate) current_task: LevelLock<Option<Py<PyAny>>>,
+    /// The turn reaches compaction through the host's manager
+    /// (`EngineHost::host_manager`), settled when the turn opens.
+    pub(crate) host_manager: std::sync::atomic::AtomicBool,
+    /// `correctness_bind.fire_lifecycle` is the host's
+    /// (`EngineHost::host_lifecycle`), settled when the turn opens.
+    pub(crate) host_lifecycle: std::sync::atomic::AtomicBool,
+    /// `request_budget.estimate_request_prompt_tokens` is the host's
+    /// (`EngineHost::host_request_estimate`), settled when the turn opens.
+    pub(crate) host_request_estimate: std::sync::atomic::AtomicBool,
 }
 
 impl EngineCell {
@@ -352,6 +361,19 @@ fn unbuilt_member(obj: &Bound<'_, QueryEngineCore>, name: &str) -> bool {
         && !obj.get_type().hasattr(name).unwrap_or(true)
 }
 
+/// Whether `protocore.runtime.request_budget.estimate_request_prompt_tokens`
+/// is the host's: the reference's measured fit looks it up in its module at
+/// every request, so the turn asks the replacement (`EngineHost::
+/// host_request_estimate`).
+fn request_estimate_replaced(py: Python<'_>) -> PyResult<bool> {
+    let modules = py.import("sys")?.getattr("modules")?;
+    let facade = modules.get_item("protocore.runtime.request_budget")?;
+    let native = modules.get_item("protocore._rs.runtime.request_budget")?;
+    Ok(!facade
+        .getattr("estimate_request_prompt_tokens")?
+        .is(&native.getattr("estimate_request_prompt_tokens")?))
+}
+
 /// The masked names a host sets on the pin's engine that the native turn
 /// does not read: the pin's turn reuses
 /// `engine._tool_dispatcher` (`:13582`), reads the warning latch
@@ -602,10 +624,13 @@ impl QueryEngineCore {
     }
 
     /// A method of the engine's `ContextManager` replaced on its class
-    /// since the manager was handed over (`ContextManager.run_compaction =
-    /// f`) is one the pin's turn would call and the native turn does not:
-    /// the turn is refused when it opens. The class is the manager object's
-    /// when the engine made one, `ContextManager` otherwise.
+    /// since the manager was handed over is one the pin's turn would call:
+    /// `force_compaction`, `run_compaction` and `has_proactive_work`
+    /// (replaced on the class or on the manager object), or a tier of the
+    /// manager's module, send the turn's compaction through the host's
+    /// manager (`EngineCell::host_manager`, settled here once per turn);
+    /// any other method refuses the turn when it opens. The class is the
+    /// manager object's when the engine made one, `ContextManager` otherwise.
     ///
     /// The same holds for the in-memory provider, blob store and event
     /// stream the engine calls natively (`refuse_replaced_adapter_methods`).
@@ -615,7 +640,20 @@ impl QueryEngineCore {
             None => py.get_type::<PyContextManager>(),
         };
         PyContextManager::refuse_replaced_on_class(&cls)?;
-        crate::bind::context_manager::replaced::refuse_replaced_tiers(py)?;
+        let manager = self.objects.bind(py).get_item(CONTEXT_MANAGER)?;
+        let hosted = PyContextManager::hosted_pass(manager.as_ref(), &cls)?
+            || crate::bind::context_manager::replaced::tiers_replaced(py)?;
+        self.cell.host_manager.store(hosted, Ordering::Release);
+        let lifecycle = !crate::bind::leaves::facade_attr(
+            py,
+            "protocore.runtime.correctness_bind",
+            "fire_lifecycle",
+        )?
+        .is_instance_of::<crate::surface::unbuilt::Unbuilt>();
+        self.cell.host_lifecycle.store(lifecycle, Ordering::Release);
+        self.cell
+            .host_request_estimate
+            .store(request_estimate_replaced(py)?, Ordering::Release);
         self.refuse_replaced_adapter_methods(py)
     }
 
@@ -859,6 +897,9 @@ impl QueryEngineCore {
                 class_mask: AtomicU64::new(class_mask(cls)),
                 dict_names: LevelLock::new(Level::Cell, Vec::new()),
                 current_task: LevelLock::new(Level::Cell, None),
+                host_manager: std::sync::atomic::AtomicBool::new(false),
+                host_lifecycle: std::sync::atomic::AtomicBool::new(false),
+                host_request_estimate: std::sync::atomic::AtomicBool::new(false),
             }),
             objects: PyDict::new(py).unbind(),
         }

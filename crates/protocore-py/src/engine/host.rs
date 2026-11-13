@@ -224,6 +224,172 @@ impl EngineHost for BindingHost {
         )
     }
 
+    fn host_request_estimate(&self) -> bool {
+        self.cell
+            .host_request_estimate
+            .load(std::sync::atomic::Ordering::Acquire)
+    }
+
+    fn host_estimate_request_prompt_tokens(
+        &self,
+        cx: &CallCx,
+        request: &protocore::contracts::llm::LLMRequest,
+    ) -> Result<i64, PortError> {
+        let Some(drive) = drive_of(cx) else {
+            return Err(no_drive("estimate_request_prompt_tokens"));
+        };
+        let weak = self.engine.clone();
+        let request = request.clone();
+        drive.inline_blocking(
+            move |py| {
+                let engine = engine_object(py, &weak)?;
+                let request = crate::compat::convert::model_to_host(
+                    py,
+                    "protocore.contracts.llm.LLMRequest",
+                    &request,
+                )?;
+                Ok(crate::bind::leaves::facade_attr(
+                    py,
+                    "protocore.runtime.request_budget",
+                    "estimate_request_prompt_tokens",
+                )?
+                .call1((request, engine.getattr("config")?.getattr("rc")?))?
+                .unbind())
+            },
+            |py, value| {
+                value
+                    .extract::<i64>()
+                    .map_err(|e| crate::rt::host_error::port_error_from_py(py, e))
+            },
+        )
+    }
+
+    fn host_lifecycle(&self) -> bool {
+        self.cell
+            .host_lifecycle
+            .load(std::sync::atomic::Ordering::Acquire)
+    }
+
+    fn host_fire_lifecycle<'a>(
+        &'a self,
+        cx: &CallCx,
+        point: protocore::contracts::types::HookEvent,
+        payload: serde_json::Map<String, serde_json::Value>,
+    ) -> PortFuture<
+        'a,
+        (
+            protocore::contracts::middleware::LifecycleOutcome,
+            Option<protocore::runtime::events::envelope::TurnEvent>,
+        ),
+    > {
+        let Some(drive) = drive_of(cx) else {
+            return protocore::ports::ready(Err(no_drive("fire_lifecycle")));
+        };
+        let weak = self.engine.clone();
+        Box::pin(drive.inline(
+            move |py| {
+                let engine = engine_object(py, &weak)?;
+                let point =
+                    crate::bind::leaves::facade_attr(py, "protocore.contracts.types", "HookEvent")?
+                        .call1((point.as_str(),))?;
+                let payload =
+                    crate::types::pydantic::json_to_py(py, &serde_json::Value::Object(payload))?;
+                Ok(crate::bind::leaves::facade_attr(
+                    py,
+                    "protocore.runtime.correctness_bind",
+                    "fire_lifecycle",
+                )?
+                .call1((engine, point, payload))?
+                .unbind())
+            },
+            |py, value| {
+                (|| -> PyResult<_> {
+                    let pair = value.cast::<PyTuple>()?;
+                    let outcome = crate::compat::convert::model_from_host(
+                        &pair.get_item(0)?,
+                        "protocore.contracts.middleware.LifecycleOutcome",
+                    )?;
+                    let event = pair.get_item(1)?;
+                    let event = if event.is_none() {
+                        None
+                    } else {
+                        Some(crate::rt::callable::turn_event_from_py(&event)?)
+                    };
+                    Ok((outcome, event))
+                })()
+                .map_err(|e| crate::rt::host_error::port_error_from_py(py, e))
+            },
+        ))
+    }
+
+    fn host_manager(&self) -> bool {
+        self.cell
+            .host_manager
+            .load(std::sync::atomic::Ordering::Acquire)
+    }
+
+    fn host_compaction_pass<'a>(
+        &'a self,
+        cx: &CallCx,
+        call: protocore::runtime::query_engine::HostPassCall,
+    ) -> PortFuture<'a, protocore::runtime::query_engine::HostPassOutcome> {
+        let Some(drive) = drive_of(cx) else {
+            return protocore::ports::ready(Err(no_drive("context_manager.force_compaction")));
+        };
+        let weak = self.engine.clone();
+        Box::pin(drive.inline(
+            move |py| {
+                crate::bind::context_manager::host_pass::start(
+                    py,
+                    &engine_object(py, &weak)?,
+                    &call,
+                )
+            },
+            |py, value| {
+                crate::bind::context_manager::host_pass::finish(py, &value)
+                    .map_err(|e| crate::rt::host_error::port_error_from_py(py, e))
+            },
+        ))
+    }
+
+    fn host_has_proactive_work(
+        &self,
+        cx: &CallCx,
+        force: bool,
+        protect_tail_from_index: Option<i64>,
+        llm_tiers: bool,
+    ) -> Result<bool, PortError> {
+        let Some(drive) = drive_of(cx) else {
+            return Err(no_drive("context_manager.has_proactive_work"));
+        };
+        let weak = self.engine.clone();
+        drive.inline_blocking(
+            move |py| {
+                let engine = engine_object(py, &weak)?;
+                let kwargs = pyo3::types::PyDict::new(py);
+                kwargs.set_item("force", force)?;
+                kwargs.set_item("protect_tail_from_index", protect_tail_from_index)?;
+                kwargs.set_item("llm_tiers", llm_tiers)?;
+                Ok(engine
+                    .getattr("context_manager")?
+                    .getattr("has_proactive_work")?
+                    .call(
+                        (
+                            engine.getattr("history")?,
+                            engine.getattr("compaction_state")?,
+                        ),
+                        Some(&kwargs),
+                    )?
+                    .unbind())
+            },
+            |py, value| {
+                value
+                    .is_truthy()
+                    .map_err(|e| crate::rt::host_error::port_error_from_py(py, e))
+            },
+        )
+    }
+
     fn persist_history(&self, cx: &CallCx) -> Option<Result<(), PortError>> {
         let Some(drive) = drive_of(cx) else {
             return Some(Err(no_drive("persist_history")));
