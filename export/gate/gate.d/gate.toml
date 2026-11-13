@@ -23,3 +23,7 @@ run = ["python3", "export/scripts/scan_monkeypatch.py", "--check"]
 [[check]]
 name = "workflow"
 run = ["python3", "export/scripts/check_workflow.py"]
+
+[[check]]
+name = "shards"
+run = ["python3", "export/scripts/_gate_shards.py", "--check"]

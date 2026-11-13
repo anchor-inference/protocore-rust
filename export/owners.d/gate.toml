@@ -35,6 +35,7 @@ files = [
     "export/surface/teardown_sites.toml",
     "export/generated/upstream_snapshot.json",
     "export/gate/reference_env.toml",
+    "export/gate/shards.toml",
     "export/gate/requirements.lock",
     "export/gate/make_golden.py",
     "export/gate/monkeypatch.toml",

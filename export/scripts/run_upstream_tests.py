@@ -94,6 +94,7 @@ REPO_ROOT = Path(__file__).resolve().parents[2]
 SCRIPTS = Path(__file__).resolve().parent
 sys.path.insert(0, str(SCRIPTS))
 import _gate_build  # noqa: E402
+import _gate_shards  # noqa: E402
 from _subsets import load as load_subsets  # noqa: E402
 from _upstream import pin, pinned_tree, require_held, tree_commit, tree_differences  # noqa: E402
 
@@ -204,8 +205,12 @@ def _versions(py: Path, env: dict[str, str]) -> str:
 
 
 def _pytest(py: Path, env: dict[str, str], root: Path, mode: str, tests: list[str], extra: dict,
-            name: str | None = None) -> dict:
-    """Run the suite from ``root`` with the gate plugin; return its summary."""
+            name: str | None = None, output: list[str] | None = None) -> dict:
+    """Run the suite from ``root`` with the gate plugin; return its summary.
+
+    ``output`` is a list when several runs go at once: pytest's output is
+    appended to it, and its owner prints the lists in order afterwards.
+    """
     GATE_DIR.mkdir(parents=True, exist_ok=True)
     summary = GATE_DIR / f"{name or mode}-summary.json"
     spec = GATE_DIR / f"{name or mode}-spec.json"
@@ -228,8 +233,11 @@ def _pytest(py: Path, env: dict[str, str], root: Path, mode: str, tests: list[st
     log("+ (cd " + str(root) + " && " + " ".join(cmd) + ")")
     proc = subprocess.run(cmd, cwd=str(root), env=run_env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
                           text=True)
-    sys.stdout.write(proc.stdout)
-    sys.stdout.flush()
+    if output is None:
+        sys.stdout.write(proc.stdout)
+        sys.stdout.flush()
+    else:
+        output.append(proc.stdout)
     status = proc.returncode
     if not summary.exists():
         # A conftest of a directory named on the command line is loaded before
@@ -258,20 +266,16 @@ def _pytest(py: Path, env: dict[str, str], root: Path, mode: str, tests: list[st
 
 
 def _pytest_all(py: Path, env: dict[str, str], root: Path, mode: str, tests: list[str], extra: dict,
-                name: str | None = None) -> dict:
+                name: str | None = None, output: list[str] | None = None) -> dict:
     """``_pytest``, run again without the paths under a conftest that stopped pytest."""
     merged: dict | None = None
     remaining = list(tests)
     while remaining:
-        data = _pytest(py, env, root, mode, remaining, extra, name)
+        data = _pytest(py, env, root, mode, remaining, extra, name, output)
         if merged is None:
             merged = data
         else:
-            for key in ("collected", "touched_stub", "passed_touching_stub", "parametrized_by_stand_in", "problems"):
-                merged[key] = merged[key] + data[key]
-            for key in ("outcomes", "collection_errors", "source_reads", "params", "stub_reasons", "stub_names",
-                        "failure_text", "spawned_python", "collect_taint", "raw", "turns", "trace", "timed_out"):
-                merged[key] = {**merged.get(key, {}), **data.get(key, {})}
+            merged = _gate_shards.merge([merged, data])
         if data["collected"] or len(data["collection_errors"]) != 1 or data.get("outcomes"):
             break
         (stopped,) = data["collection_errors"]
@@ -349,7 +353,8 @@ print(json.dumps({"package": protocore.__file__, "extension": rs.__file__, "nati
     return facts
 
 
-def _install_child_hook(site: Path, root: Path, venv: Path, swap: str | None = None) -> Path:
+def _install_child_hook(site: Path, root: Path, venv: Path, swap: str | None = None,
+                        reports: Path | None = None) -> Path:
     """Put the child hook into the wheel venv and return its pointer file.
 
     The pointer names where children report and which code is observed: the
@@ -359,7 +364,7 @@ def _install_child_hook(site: Path, root: Path, venv: Path, swap: str | None = N
     """
     shutil.copyfile(CHILD_HOOK, site / "_protocore_gate_child.py")
     (site / "_protocore_gate_child.pth").write_text("import _protocore_gate_child\n", encoding="utf-8")
-    reports = GATE_DIR / "children"
+    reports = reports or GATE_DIR / "children"
     shutil.rmtree(reports, ignore_errors=True)
     reports.mkdir(parents=True)
     data = tomllib.loads(SOURCE_MAP.read_text(encoding="utf-8"))
@@ -377,11 +382,91 @@ def _install_child_hook(site: Path, root: Path, venv: Path, swap: str | None = N
     return pointer
 
 
+class Shards:
+    """The venvs the wheel run is cut across, and what a run needs to cut it.
+
+    Each shard is a venv of its own made of the lock and the gate's wheel (the
+    child hook's pointer file and report directory belong to a venv, so two
+    processes in one venv would report into each other); one shard is the main
+    wheel venv itself, which is the old single-process run.
+    """
+
+    def __init__(self, envs: list[dict], config: dict, costs: dict[str, float]) -> None:
+        self.envs = envs
+        self.config = config
+        self.costs = costs
+
+
+def _shard_envs(count: int, python: str, suffix: str, wheel_file: Path, main: dict) -> list[dict]:
+    """``count`` venvs with the wheel installed (made together), or just the main one."""
+    if count <= 1:
+        return [main]
+
+    def make(k: int) -> dict:
+        venv = REPO_ROOT / "target" / "gate" / f"venv-wheel{suffix}-shard{k}"
+        py = _make_venv(venv, python, [str(wheel_file)])
+        env = _clean_env(venv)
+        return {"venv": venv, "py": py, "env": env, "site": _site_packages(py, env), "reports": GATE_DIR / f"children-{k}"}
+
+    with concurrent.futures.ThreadPoolExecutor(max_workers=count) as pool:
+        return list(pool.map(make, range(count)))
+
+
+def _in_paths(file: str, tests: list[str]) -> bool:
+    return any(file == t or file.startswith(t.rstrip("/") + "/") for t in tests)
+
+
+def _run_on_wheel(shards: Shards, root: Path, tests: list[str], files: list[str], spec: dict, name: str | None,
+                  swap: str | None = None, only: list[str] | None = None) -> dict:
+    """The suite on the wheel over the test files ``files`` (which ``tests`` stand for), cut across the shards.
+
+    The shards run at once, each in its own venv over its share of the files;
+    the files that assert a wall-clock budget (``shards.toml``) then run alone
+    in one process, and the summaries become one (``_gate_shards.merge``).
+    With one shard the run is one process over ``tests``, as it always was.
+    """
+    envs = shards.envs
+    shares, quiet = _gate_shards.plan(files, shards.costs, shards.config, len(envs))
+    if len(shares) == 1 and not quiet:
+        parts = [(envs[0], tests, name if len(envs) == 1 else f"{name or 'wheel'}-shard0")]
+    else:
+        parts = [(envs[k], share, f"{name or 'wheel'}-shard{k}") for k, share in enumerate(shares)]
+    outputs: list[list[str]] = [[] for _ in range(len(parts) + 1)]
+
+    def run(index: int, shard: dict, paths: list[str], part_name: str | None, buffered: bool = True) -> dict:
+        extra = {**spec, "site_packages": str(shard["site"]), "pinned_root": str(root)}
+        if swap:
+            extra["swap"] = swap
+        if only is not None:
+            extra["only"] = [n for n in only if _in_paths(_file_of(n), paths)]
+        pointer = _install_child_hook(shard["site"], root, shard["venv"], swap=swap, reports=shard.get("reports"))
+        try:
+            return _pytest_all(shard["py"], {**shard["env"], "PYTHONSAFEPATH": "1"}, root, "wheel", paths, extra,
+                               name=part_name, output=outputs[index] if buffered else None)
+        finally:
+            pointer.unlink(missing_ok=True)
+
+    if len(parts) == 1:
+        results = [run(0, *parts[0], buffered=False)]
+    else:
+        with concurrent.futures.ThreadPoolExecutor(max_workers=len(parts)) as pool:
+            futures = [pool.submit(run, i, *part) for i, part in enumerate(parts)]
+            results = [f.result() for f in futures]
+        for chunks in outputs[:len(parts)]:
+            sys.stdout.write("".join(chunks))
+        sys.stdout.flush()
+    if quiet:
+        # Alone: nothing of this gate runs beside them.
+        results.append(run(len(parts), envs[0], quiet, f"{name or 'wheel'}-quiet"))
+        sys.stdout.write("".join(outputs[len(parts)]))
+        sys.stdout.flush()
+    return results[0] if len(results) == 1 else _gate_shards.merge(results)
+
+
 SWAPS = ("none", "absent")
 
 
-def _identity_rerun(py: Path, env: dict[str, str], root: Path, site: Path, venv: Path,
-                    passes: list[str]) -> dict:
+def _identity_rerun(shards: Shards, root: Path, passes: list[str]) -> dict:
     """Run the wheel's passes again with every stand-in swapped; return what changed.
 
     A pass that reads a stand-in without using it (``x is not None``,
@@ -402,15 +487,8 @@ def _identity_rerun(py: Path, env: dict[str, str], root: Path, site: Path, venv:
     if not passes:
         return found
     files = sorted({_file_of(n) for n in passes})
-    common = {"site_packages": str(site), "pinned_root": str(root)}
-    run_env = {**env, "PYTHONSAFEPATH": "1"}
     for swap in SWAPS:
-        pointer = _install_child_hook(site, root, venv, swap=swap)
-        try:
-            data = _pytest_all(py, run_env, root, "wheel", files, {**common, "swap": swap, "only": passes},
-                               name=f"identity-{swap}")
-        finally:
-            pointer.unlink(missing_ok=True)
+        data = _run_on_wheel(shards, root, files, files, {}, f"identity-{swap}", swap=swap, only=passes)
         raw = data.get("raw", {})
         found["replaced"][swap] = (data.get("swapped") or {}).get("replaced", 0)
         found["problems"] += [f"swap {swap}: {line}" for line in data.get("problems", [])]
@@ -421,12 +499,8 @@ def _identity_rerun(py: Path, env: dict[str, str], root: Path, site: Path, venv:
                 found["changed"].setdefault(nodeid, []).append(f"{outcome} with the stand-ins swapped to {swap}")
     if found["changed"]:
         changed = sorted(found["changed"])
-        pointer = _install_child_hook(site, root, venv)
-        try:
-            control = _pytest_all(py, run_env, root, "wheel", sorted({_file_of(n) for n in changed}),
-                                  {**common, "only": changed}, name="identity-control")
-        finally:
-            pointer.unlink(missing_ok=True)
+        changed_files = sorted({_file_of(n) for n in changed})
+        control = _run_on_wheel(shards, root, changed_files, changed_files, {}, "identity-control", only=changed)
         raw = control.get("raw", {})
         for nodeid in changed:
             if raw.get(nodeid) == "passed":
@@ -1221,13 +1295,25 @@ def main() -> int:
     # interpreter (`python -c "import protocore..."`) would import the pin's
     # package from the working directory instead of the wheel's. Children of
     # the wheel run do not put the working directory on sys.path.
+    files = sorted({_file_of(n) for n in reference["collected"] if _in_paths(_file_of(n), tests)})
+    shard_config = _gate_shards.load_config()
+    count = _gate_shards.shard_count(shard_config)
+    if len(files) < _gate_shards.MIN_FILES_PER_SHARD * count:
+        count = 1
+    durations_file = GATE_DIR / "durations-wheel.json"
+    try:
+        known = json.loads(durations_file.read_text(encoding="utf-8")) if durations_file.exists() else {}
+    except ValueError:
+        known = {}
+    costs = _gate_shards.file_costs(files, reference["collected"], {**reference.get("durations", {}), **known})
+    main_shard = {"venv": wheel_venv, "py": wheel_py, "env": wheel_env, "site": site}
+    shards = Shards(_shard_envs(count, env_spec["python"], suffix, wheel_file, main_shard), shard_config, costs)
+    log(f"wheel run: {count} shard{'s' if count != 1 else ''}"
+        + (f" over {len(files)} files, {len(shard_config['quiet'])} of them alone afterwards" if count > 1 else ""))
     if tests:
-        pointer = _install_child_hook(site, root, wheel_venv)
-        try:
-            wheel = _pytest_all(wheel_py, {**wheel_env, "PYTHONSAFEPATH": "1"}, root, "wheel", tests,
-                                {"site_packages": str(site), "pinned_root": str(root)})
-        finally:
-            pointer.unlink(missing_ok=True)
+        wheel = _run_on_wheel(shards, root, tests, files, {}, None)
+        if wheel.get("durations"):
+            durations_file.write_text(json.dumps(wheel["durations"]), encoding="utf-8")
     else:
         wheel = {"collected": [], "outcomes": {}, "collection_errors": {}, "touched_stub": [],
                  "passed_touching_stub": [], "source_reads": {}, "parametrized_by_stand_in": [], "params": {},
@@ -1238,7 +1324,7 @@ def main() -> int:
     # 3b. identity rerun -----------------------------------------------------
     t0 = time.monotonic()
     passes = sorted(n for n, o in wheel["outcomes"].items() if o == "passed")
-    identity = _identity_rerun(wheel_py, wheel_env, root, site, wheel_venv, passes)
+    identity = _identity_rerun(shards, root, passes)
     for nodeid, why in identity["flipped"].items():
         wheel["outcomes"][nodeid] = "stub"
         wheel["stub_reasons"][nodeid] = why
