@@ -432,8 +432,8 @@ _record_step_settings = _Unbuilt("protocore.runtime.query._record_step_settings"
 _provider_call_category = _Unbuilt("protocore.runtime.query._provider_call_category")
 _ToolSurfaceAdvert = _Unbuilt("protocore.runtime.query._ToolSurfaceAdvert")
 _tool_surface_advertised_payload = _Unbuilt("protocore.runtime.query._tool_surface_advertised_payload")
-resume = _Unbuilt("protocore.runtime.query.resume")
-_abandon_pending_approval = _Unbuilt("protocore.runtime.query._abandon_pending_approval")
+from protocore._rs.runtime.query import resume as resume
+from protocore._rs.runtime.query import _abandon_pending_approval as _abandon_pending_approval
 from protocore._rs.runtime.query import _query as _query
 _projected_turn_events = _Unbuilt("protocore.runtime.query._projected_turn_events")
 _hook_denied_stop = _Unbuilt("protocore.runtime.query._hook_denied_stop")
@@ -598,12 +598,12 @@ _rehydrate_satisfied_from_history = _Unbuilt("protocore.runtime.query._rehydrate
 _resolve_max_consecutive_tool_errors = _Unbuilt("protocore.runtime.query._resolve_max_consecutive_tool_errors")
 _circuit_breaker_corrective_text = _Unbuilt("protocore.runtime.query._circuit_breaker_corrective_text")
 _circuit_breaker_track_and_maybe_trip = _Unbuilt("protocore.runtime.query._circuit_breaker_track_and_maybe_trip")
-_message_text = _Unbuilt("protocore.runtime.query._message_text")
+from protocore._rs.runtime.query import _message_text as _message_text
 _park_pause_interrupt = _Unbuilt("protocore.runtime.query._park_pause_interrupt")
 _interrupt_parked_event = _Unbuilt("protocore.runtime.query._interrupt_parked_event")
 _tool_call_from_history = _Unbuilt("protocore.runtime.query._tool_call_from_history")
 _apply_updated_input = _Unbuilt("protocore.runtime.query._apply_updated_input")
-_settle_parked_call = _Unbuilt("protocore.runtime.query._settle_parked_call")
+from protocore._rs.runtime.query import _settle_parked_call as _settle_parked_call
 _forget_intent = _Unbuilt("protocore.runtime.query._forget_intent")
 _assert_pause_envelope_matches_intent = _Unbuilt("protocore.runtime.query._assert_pause_envelope_matches_intent")
 _durable_dispatch_start = _Unbuilt("protocore.runtime.query._durable_dispatch_start")
