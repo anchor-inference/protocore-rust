@@ -780,9 +780,10 @@ impl FromHost for c::ToolResult {
                     result.evidence_given = result.evidence_given.max(1);
                     return Ok(result);
                 }
-                records.push(model_from_host::<protocore::contracts::evidence::EvidenceRecord>(
-                    &item,
-                    "protocore.contracts.evidence.EvidenceRecord",
+                records.push(model_from_host::<
+                    protocore::contracts::evidence::EvidenceRecord,
+                >(
+                    &item, "protocore.contracts.evidence.EvidenceRecord"
                 )?);
             }
             result.evidence_records = records;
