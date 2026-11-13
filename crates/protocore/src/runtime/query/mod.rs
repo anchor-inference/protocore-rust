@@ -2150,27 +2150,90 @@ pub mod policies {
                         })
                     })
                 },
-                long_file_drive(move |_, _, _| {
+                // `_maybe_drive_longfile_convergence` (`query.py:10310-10395`).
+                long_file_drive(move |cx, _, out| {
                     let engine = engine.clone();
                     Box::pin(async move {
-                        register_completed_turn(&engine);
-                        // `decide_next_forced_tool`: a forced tool of the
-                        // driver is not built natively, so one decided is
-                        // refused loudly.
-                        let forced = crate::runtime::longfile_convergence::with_state(
-                            &engine,
-                            |state, clock, lcx| state.decide_next_forced_tool(lcx.rc, clock),
-                        );
-                        if forced.is_some() {
-                            return Err(PolicyStop::Port(
-                                crate::runtime::query_engine::unbuilt_port_error(
-                                    "stream",
-                                    "the forced-tool slot of a request with tools, claimed by \
-                                     the convergence driver's forced tool",
-                                ),
-                            ));
+                        use crate::contracts::types::{
+                            ContentBlock, Message, MessageRole,
+                            SYNTHETIC_RECOVERY_LONGFILE_CONTINUE, SYNTHETIC_RECOVERY_METADATA_KEY,
+                            TextBlock,
+                        };
+                        use crate::runtime::longfile_convergence::{self as longfile, ForcedRole};
+                        // A forced append or finalize is not the terminal
+                        // tool, so under the terminal-only latch or an armed
+                        // forced terminal call it is not issued: the stall
+                        // clock still advances, nothing is charged.
+                        if super::terminal::terminal_only_enforced(&engine)
+                            || crate::runtime::forced_terminal::is_armed(&engine)
+                        {
+                            register_completed_turn(&engine);
+                            let config = engine.config();
+                            tracing::warn!(
+                                target: "protocore.runtime.query",
+                                "DIAG query.longfile_convergence.skipped_terminal_only run={} tenant={}",
+                                config.run_id,
+                                config.tenant_id
+                            );
+                            return Ok(false);
                         }
-                        Ok(false)
+                        register_completed_turn(&engine);
+                        let Some(forced) = longfile::with_state(&engine, |state, clock, lcx| {
+                            state.decide_next_forced_tool(lcx.rc, clock)
+                        }) else {
+                            return Ok(false);
+                        };
+                        // The decision stands but no single tool carries it
+                        // (the host named none for the role, or two):
+                        // nothing is charged and nothing injected.
+                        let Some(forced_name) = longfile::with_state(&engine, |_, _, lcx| {
+                            longfile::forced_tool_name(lcx, forced)
+                        }) else {
+                            return Ok(false);
+                        };
+                        // The INCOMPLETE continue message; the forcing rides
+                        // on the next request's tool choice (the forced-tool
+                        // slot takes the hint set here).
+                        let history = engine.history();
+                        let text = longfile::with_state(&engine, |state, _, lcx| {
+                            state.build_continue_message(lcx, &history)
+                        })
+                        .map_err(|error| {
+                            PortError::exception(
+                                [
+                                    "builtins.ValueError",
+                                    "builtins.Exception",
+                                    "builtins.BaseException",
+                                ],
+                                error.to_string(),
+                            )
+                        })?;
+                        let mut message = Message::new(
+                            MessageRole::User,
+                            vec![ContentBlock::Text(TextBlock::new(text))],
+                        );
+                        message.metadata.insert(
+                            SYNTHETIC_RECOVERY_METADATA_KEY.into(),
+                            serde_json::Value::from(SYNTHETIC_RECOVERY_LONGFILE_CONTINUE),
+                        );
+                        engine.with_state_host(|s| s.history.push(message));
+                        longfile::with_state(&engine, |state, clock, _| {
+                            state.set_force_next_tool(&forced_name);
+                            match forced {
+                                ForcedRole::AppendsPath => state.commit_forced_append(clock),
+                                ForcedRole::FinalizesPath => state.commit_forced_finalize(),
+                            }
+                        });
+                        super::persist_snapshot(&engine, cx).await?;
+                        out.emit(policy_state_change(
+                            &engine,
+                            match forced {
+                                ForcedRole::AppendsPath => "longfile_forced_append",
+                                ForcedRole::FinalizesPath => "longfile_forced_finalize",
+                            },
+                        ))
+                        .await?;
+                        Ok(true)
                     })
                 }),
             )
