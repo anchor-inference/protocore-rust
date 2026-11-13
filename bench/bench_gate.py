@@ -20,8 +20,12 @@ install it). Each part runs in a child with its own interpreter:
    ``turn_ms_max`` at every history size; ``loop`` - no callback holds the
    loop longer than ``loop_hold_ms_max`` during the turn at 3k;
    ``snapshot`` - a repeated snapshot at 3k within ``snapshot_repeat_ms_max``;
-   ``memory`` - RSS after 20 runs within ``memory_growth_max`` of RSS after
-   the history.
+   ``memory`` - the anonymous resident memory (``RssAnon`` of
+   ``/proc/self/status``) after 20 runs within ``memory_growth_max`` of
+   ``RssAnon`` after the history. The total resident set and its file part
+   (``RssFile``: the pages of ``_rs.so``, which move with the layout of the
+   code in the library) are printed on a ``memory info`` line and judge
+   nothing (``bench/baseline.json`` ``config.memory_metric`` says why).
    A target is judged only on scenarios that are native through and
    through, each on its own (``scenario_native``): every turn a scenario
    ran - its warm-up included - moved the runtime's ``drives_native`` and
@@ -164,15 +168,32 @@ def judge_targets(turn: dict, baseline: dict) -> list[dict]:
     verdict("snapshot", ["snapshot repeated h=3000"], lambda v: v[0] <= targets["snapshot_repeat_ms_max"],
             "repeated {:.3f} ms", f"repeated snapshot at 3k <= {targets['snapshot_repeat_ms_max']} ms")
     grow = targets["memory_growth_max"]
-    verdict("memory", ["rss after history h=3000", "rss after 20 turns h=3000"],
+    # The anonymous part of the resident set (RssAnon): what the turn allocates. The total and the file
+    # part (pages of _rs.so) move with the layout of the code in the library, so they are reported
+    # (``memory_info``) and judge nothing.
+    verdict("memory", ["rss anon after history h=3000", "rss anon after 20 turns h=3000"],
             lambda v: abs(v[1] / v[0] - 1) <= grow,
-            "{:.1f} MiB after the history, {:.1f} MiB after 20 runs",
-            f"RSS after 20 runs within +-{grow:.0%} of RSS after the history")
+            "{:.1f} MiB anonymous after the history, {:.1f} MiB after 20 runs",
+            f"anonymous memory (RssAnon) after 20 runs within +-{grow:.0%} of RssAnon after the history")
     return verdicts
 
 
+def memory_info(turn: dict) -> str | None:
+    """One line with the memory figures that judge nothing: file part and total, and the judged one beside them."""
+    results = turn["results"]
+    cells = []
+    for label, tag in (("anon (judged)", "anon "), ("file", "file "), ("total", "")):
+        a, _ = _median(results, f"rss {tag}after history h=3000")
+        b, _ = _median(results, f"rss {tag}after 20 turns h=3000")
+        if a is None or b is None:
+            return None
+        cells.append(f"{label} {a:.1f} -> {b:.1f} MiB ({b / a - 1:+.1%})")
+    return "; ".join(cells)
+
+
 def _short(name: str) -> str:
-    return name.replace("turn one tool call ", "tool ").replace("turn text ", "text ").replace("rss after ", "rss ")
+    return (name.replace("turn one tool call ", "tool ").replace("turn text ", "text ")
+            .replace("rss anon after ", "anon ").replace("rss after ", "rss "))
 
 
 def compare_components(reference: dict, wheel: dict) -> list[dict]:
@@ -260,6 +281,9 @@ def main() -> int:
     for v in verdicts:
         print(f"target      {v['target']:<9} {v['state'].upper():<15} {v['measured']}")
         print(f"            {'':<9} goal: {v['goal']}; a26: {v['reference']}")
+    info = memory_info(turn) if turn else None
+    if info:
+        print(f"memory info {info} - only the anonymous figure is judged")
     for c in components:
         if "ratio" in c:
             shown = f"pin {c['pin_ms']:9.3f} ms  wheel {c['wheel_ms']:9.3f} ms  x{c['ratio']:.2f}"

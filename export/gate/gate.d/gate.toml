@@ -20,6 +20,16 @@ run = ["python3", "export/scripts/check_source_shape.py", "--check"]
 name = "monkeypatch"
 run = ["python3", "export/scripts/scan_monkeypatch.py", "--check"]
 
+# A name the scan counts as reached (HONOURED) is held by the binding's lookup and
+# a test of it; with either taken away the scan must turn red.
+[[check]]
+name = "honoured"
+run = ["python3", "export/scripts/check_honoured.py"]
+
 [[check]]
 name = "workflow"
 run = ["python3", "export/scripts/check_workflow.py"]
+
+[[check]]
+name = "shards"
+run = ["python3", "export/scripts/_gate_shards.py", "--check"]

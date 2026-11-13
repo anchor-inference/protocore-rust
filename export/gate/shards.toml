@@ -1,0 +1,28 @@
+# How the wheel run of export/scripts/run_upstream_tests.py is cut into
+# processes (export/scripts/_gate_shards.py). Which shard a file lands in is a
+# matter of cost; the verdict of a node does not depend on it.
+# `GATE_SHARDS=1` runs the suite in one process, as before.
+
+# Pytest processes the wheel run (and each rerun of the identity step) uses.
+shards = 4
+
+# Test files that assert a wall-clock budget (the pinned suite's `perf` marker,
+# `elapsed < ...` on a real loop): they run after the shards, alone, in one
+# process, so what loads the machine is not this gate's own other processes.
+quiet = [
+    "tests/scenarios/test_delegation.py",
+    "tests/unit/runtime/test_query_parallel_safe_tools.py",
+    "tests/unit/runtime/test_query_parallel_subagents.py",
+    "tests/unit/test_json_utils_streaming_perf.py",
+]
+
+# Groups of test files that share state across files and so stay in one shard,
+# in the order of the suite. None is known (the pin lists pytest-xdist in its
+# dev extra, and the wheel run is compared node by node with a run in one
+# process); a file that turns out to need one goes here.
+together = []
+
+# Test files of crates/protocore-py/tests (names) that measure how long a thread
+# was on a CPU (test_rt_gil.py reads /proc/thread-self/schedstat): the binding's
+# tests run on workers, these run after them, alone, in one process.
+binding_quiet = ["test_rt_gil.py"]
