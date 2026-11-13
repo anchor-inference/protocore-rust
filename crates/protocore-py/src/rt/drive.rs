@@ -897,7 +897,13 @@ impl DriveShared {
         convert: impl FnOnce(Python<'_>, Bound<'_, PyAny>) -> Result<T, PortError> + Send + 'static,
     ) -> Result<T, PortError> {
         if !on_runtime_thread() {
-            counters::SYNC_DIRECT_CALLS.bump();
+            // A call the turn makes while its consumer polls it runs in the
+            // consumer's task, as one that goes through the queue does.
+            if turn_task::in_turn_poll() {
+                counters::INLINE_HOST_CALLS.bump();
+            } else {
+                counters::SYNC_DIRECT_CALLS.bump();
+            }
             self.turn_clock.lap_work(|| String::from("sync call"));
             let out = py_try_enter(|py| {
                 self.settle(py);
