@@ -76,12 +76,15 @@ a run is not a gate, says so, and exits 2.
 from __future__ import annotations
 
 import argparse
+import concurrent.futures
 import hashlib
 import json
 import os
+import re
 import shutil
 import subprocess
 import sys
+import threading
 import time
 import tomllib
 import zipfile
@@ -91,8 +94,10 @@ from pathlib import Path
 REPO_ROOT = Path(__file__).resolve().parents[2]
 SCRIPTS = Path(__file__).resolve().parent
 sys.path.insert(0, str(SCRIPTS))
+import _gate_build  # noqa: E402
+import _gate_shards  # noqa: E402
 from _subsets import load as load_subsets  # noqa: E402
-from _upstream import pin, pinned_tree, require_held, tree_commit, tree_differences  # noqa: E402
+from _upstream import UPSTREAM_FILE, pin, pinned_tree, require_held, tree_commit, tree_differences  # noqa: E402
 
 GATE_DIR = REPO_ROOT / "target" / "upstream-gate"
 
@@ -201,8 +206,12 @@ def _versions(py: Path, env: dict[str, str]) -> str:
 
 
 def _pytest(py: Path, env: dict[str, str], root: Path, mode: str, tests: list[str], extra: dict,
-            name: str | None = None) -> dict:
-    """Run the suite from ``root`` with the gate plugin; return its summary."""
+            name: str | None = None, output: list[str] | None = None) -> dict:
+    """Run the suite from ``root`` with the gate plugin; return its summary.
+
+    ``output`` is a list when several runs go at once: pytest's output is
+    appended to it, and its owner prints the lists in order afterwards.
+    """
     GATE_DIR.mkdir(parents=True, exist_ok=True)
     summary = GATE_DIR / f"{name or mode}-summary.json"
     spec = GATE_DIR / f"{name or mode}-spec.json"
@@ -225,8 +234,11 @@ def _pytest(py: Path, env: dict[str, str], root: Path, mode: str, tests: list[st
     log("+ (cd " + str(root) + " && " + " ".join(cmd) + ")")
     proc = subprocess.run(cmd, cwd=str(root), env=run_env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
                           text=True)
-    sys.stdout.write(proc.stdout)
-    sys.stdout.flush()
+    if output is None:
+        sys.stdout.write(proc.stdout)
+        sys.stdout.flush()
+    else:
+        output.append(proc.stdout)
     status = proc.returncode
     if not summary.exists():
         # A conftest of a directory named on the command line is loaded before
@@ -255,20 +267,16 @@ def _pytest(py: Path, env: dict[str, str], root: Path, mode: str, tests: list[st
 
 
 def _pytest_all(py: Path, env: dict[str, str], root: Path, mode: str, tests: list[str], extra: dict,
-                name: str | None = None) -> dict:
+                name: str | None = None, output: list[str] | None = None) -> dict:
     """``_pytest``, run again without the paths under a conftest that stopped pytest."""
     merged: dict | None = None
     remaining = list(tests)
     while remaining:
-        data = _pytest(py, env, root, mode, remaining, extra, name)
+        data = _pytest(py, env, root, mode, remaining, extra, name, output)
         if merged is None:
             merged = data
         else:
-            for key in ("collected", "touched_stub", "passed_touching_stub", "parametrized_by_stand_in", "problems"):
-                merged[key] = merged[key] + data[key]
-            for key in ("outcomes", "collection_errors", "source_reads", "params", "stub_reasons", "stub_names",
-                        "failure_text", "spawned_python", "collect_taint", "raw", "turns", "trace", "timed_out"):
-                merged[key] = {**merged.get(key, {}), **data.get(key, {})}
+            merged = _gate_shards.merge([merged, data])
         if data["collected"] or len(data["collection_errors"]) != 1 or data.get("outcomes"):
             break
         (stopped,) = data["collection_errors"]
@@ -346,7 +354,8 @@ print(json.dumps({"package": protocore.__file__, "extension": rs.__file__, "nati
     return facts
 
 
-def _install_child_hook(site: Path, root: Path, venv: Path, swap: str | None = None) -> Path:
+def _install_child_hook(site: Path, root: Path, venv: Path, swap: str | None = None,
+                        reports: Path | None = None) -> Path:
     """Put the child hook into the wheel venv and return its pointer file.
 
     The pointer names where children report and which code is observed: the
@@ -356,7 +365,7 @@ def _install_child_hook(site: Path, root: Path, venv: Path, swap: str | None = N
     """
     shutil.copyfile(CHILD_HOOK, site / "_protocore_gate_child.py")
     (site / "_protocore_gate_child.pth").write_text("import _protocore_gate_child\n", encoding="utf-8")
-    reports = GATE_DIR / "children"
+    reports = reports or GATE_DIR / "children"
     shutil.rmtree(reports, ignore_errors=True)
     reports.mkdir(parents=True)
     data = tomllib.loads(SOURCE_MAP.read_text(encoding="utf-8"))
@@ -374,11 +383,95 @@ def _install_child_hook(site: Path, root: Path, venv: Path, swap: str | None = N
     return pointer
 
 
+class Shards:
+    """The venvs the wheel run is cut across, and what a run needs to cut it.
+
+    Each shard is a venv of its own made of the lock and the gate's wheel (the
+    child hook's pointer file and report directory belong to a venv, so two
+    processes in one venv would report into each other); one shard is the main
+    wheel venv itself, which is the old single-process run.
+    """
+
+    def __init__(self, envs: list[dict], config: dict, costs: dict[str, float]) -> None:
+        self.envs = envs
+        self.config = config
+        self.costs = costs
+
+
+def _shard_envs(count: int, python: str, suffix: str, wheel_file: Path, main: dict) -> list[dict]:
+    """``count`` venvs with the wheel installed (made together), or just the main one."""
+    if count <= 1:
+        return [main]
+
+    def make(k: int) -> dict:
+        venv = REPO_ROOT / "target" / "gate" / f"venv-wheel{suffix}-shard{k}"
+        py = _make_venv(venv, python, [str(wheel_file)])
+        env = _clean_env(venv)
+        return {"venv": venv, "py": py, "env": env, "site": _site_packages(py, env), "reports": GATE_DIR / f"children-{k}"}
+
+    with concurrent.futures.ThreadPoolExecutor(max_workers=count) as pool:
+        return list(pool.map(make, range(count)))
+
+
+def _in_paths(file: str, tests: list[str]) -> bool:
+    return any(file == t or file.startswith(t.rstrip("/") + "/") for t in tests)
+
+
+def _run_on_wheel(shards: Shards, root: Path, tests: list[str], files: list[str], spec: dict, name: str | None,
+                  swap: str | None = None, only: list[str] | None = None) -> dict:
+    """The suite on the wheel over the test files ``files`` (which ``tests`` stand for), cut across the shards.
+
+    The shards run at once, each in its own venv over its share of the files;
+    the files that assert a wall-clock budget (``shards.toml``) then run alone
+    in one process, and the summaries become one (``_gate_shards.merge``).
+    With one shard the run is one process over ``tests``, as it always was.
+    """
+    envs = shards.envs
+    shares, quiet = _gate_shards.plan(files, shards.costs, shards.config, len(envs))
+    if len(shares) == 1 and not quiet:
+        parts = [(envs[0], tests, name if len(envs) == 1 else f"{name or 'wheel'}-shard0")]
+    else:
+        parts = [(envs[k], share, f"{name or 'wheel'}-shard{k}") for k, share in enumerate(shares)]
+    outputs: list[list[str]] = [[] for _ in range(len(parts) + 1)]
+
+    def run(index: int, shard: dict, paths: list[str], part_name: str | None, buffered: bool = True) -> dict:
+        extra = {**spec, "site_packages": str(shard["site"]), "pinned_root": str(root)}
+        if swap:
+            extra["swap"] = swap
+        if only is not None:
+            extra["only"] = [n for n in only if _in_paths(_file_of(n), paths)]
+        pointer = _install_child_hook(shard["site"], root, shard["venv"], swap=swap, reports=shard.get("reports"))
+        try:
+            return _pytest_all(shard["py"], {**shard["env"], "PYTHONSAFEPATH": "1"}, root, "wheel", paths, extra,
+                               name=part_name, output=outputs[index] if buffered else None)
+        finally:
+            pointer.unlink(missing_ok=True)
+
+    if len(parts) == 1:
+        results = [run(0, *parts[0], buffered=False)]
+    else:
+        with concurrent.futures.ThreadPoolExecutor(max_workers=len(parts)) as pool:
+            futures = [pool.submit(run, i, *part) for i, part in enumerate(parts)]
+            results = [f.result() for f in futures]
+        for chunks in outputs[:len(parts)]:
+            sys.stdout.write("".join(chunks))
+        sys.stdout.flush()
+    if quiet:
+        # Alone: nothing of this gate runs beside them.
+        results.append(run(len(parts), envs[0], quiet, f"{name or 'wheel'}-quiet"))
+        sys.stdout.write("".join(outputs[len(parts)]))
+        sys.stdout.flush()
+    merged = results[0] if len(results) == 1 else _gate_shards.merge(results)
+    merged["shard_report"] = {"shards": len(parts), "alone": bool(quiet), "files": len(files),
+                              "partition": _gate_shards.partition_problems(files, shares, quiet),
+                              "duplicates": _gate_shards.duplicated(merged.get("collected", []))}
+    return merged
+
+
 SWAPS = ("none", "absent")
 
 
-def _identity_rerun(py: Path, env: dict[str, str], root: Path, site: Path, venv: Path,
-                    passes: list[str]) -> dict:
+def _identity_rerun(shards: Shards, root: Path, passes: list[str]) -> dict:
     """Run the wheel's passes again with every stand-in swapped; return what changed.
 
     A pass that reads a stand-in without using it (``x is not None``,
@@ -399,15 +492,8 @@ def _identity_rerun(py: Path, env: dict[str, str], root: Path, site: Path, venv:
     if not passes:
         return found
     files = sorted({_file_of(n) for n in passes})
-    common = {"site_packages": str(site), "pinned_root": str(root)}
-    run_env = {**env, "PYTHONSAFEPATH": "1"}
     for swap in SWAPS:
-        pointer = _install_child_hook(site, root, venv, swap=swap)
-        try:
-            data = _pytest_all(py, run_env, root, "wheel", files, {**common, "swap": swap, "only": passes},
-                               name=f"identity-{swap}")
-        finally:
-            pointer.unlink(missing_ok=True)
+        data = _run_on_wheel(shards, root, files, files, {}, f"identity-{swap}", swap=swap, only=passes)
         raw = data.get("raw", {})
         found["replaced"][swap] = (data.get("swapped") or {}).get("replaced", 0)
         found["problems"] += [f"swap {swap}: {line}" for line in data.get("problems", [])]
@@ -418,12 +504,8 @@ def _identity_rerun(py: Path, env: dict[str, str], root: Path, site: Path, venv:
                 found["changed"].setdefault(nodeid, []).append(f"{outcome} with the stand-ins swapped to {swap}")
     if found["changed"]:
         changed = sorted(found["changed"])
-        pointer = _install_child_hook(site, root, venv)
-        try:
-            control = _pytest_all(py, run_env, root, "wheel", sorted({_file_of(n) for n in changed}),
-                                  {**common, "only": changed}, name="identity-control")
-        finally:
-            pointer.unlink(missing_ok=True)
+        changed_files = sorted({_file_of(n) for n in changed})
+        control = _run_on_wheel(shards, root, changed_files, changed_files, {}, "identity-control", only=changed)
         raw = control.get("raw", {})
         for nodeid in changed:
             if raw.get(nodeid) == "passed":
@@ -443,8 +525,17 @@ def _tree_state() -> tuple[str, list[str]]:
     return head.stdout.strip(), [line for line in status.stdout.splitlines() if line.strip()]
 
 
+_PRINT = threading.Lock()
+
+
 def _build_wheel(py: Path, env: dict[str, str], features: str | None = GATE_WHEEL_FEATURES,
-                 out_dir: Path | None = None) -> Path:
+                 out_dir: Path | None = None, target_dir: Path | None = None, jobs: int | None = None,
+                 label: str = "wheel") -> Path:
+    """``maturin build --release`` in a cargo target directory of its own.
+
+    The compiler's output is kept and printed in one piece when the build ends,
+    so two builds that go together do not interleave their lines.
+    """
     out_dir = out_dir or GATE_DIR / "wheel"
     shutil.rmtree(out_dir, ignore_errors=True)
     maturin = shutil.which("maturin", path=env.get("PATH"))
@@ -452,16 +543,153 @@ def _build_wheel(py: Path, env: dict[str, str], features: str | None = GATE_WHEE
         raise SystemExit("maturin is not on PATH")
     build_env = dict(env)
     build_env.pop("PYTHONDONTWRITEBYTECODE", None)
+    if target_dir is not None:
+        build_env["CARGO_TARGET_DIR"] = str(target_dir)
+    if jobs is not None:
+        build_env["CARGO_BUILD_JOBS"] = str(jobs)
     # The binding's own tests need the bridge's test aids (the scripted turn,
     # the GIL counter, the forced fallback wake-up): feature `gate` of
     # protocore-py. A release wheel is built without them.
-    subprocess.check_call([maturin, "build", "--release", *(["--features", features] if features else []),
-                           "-i", str(py), "-o", str(out_dir)],
-                          cwd=REPO_ROOT, env=build_env)
+    cmd = [maturin, "build", "--release", *(["--features", features] if features else []),
+           "-i", str(py), "-o", str(out_dir)]
+    started = time.monotonic()
+    proc = subprocess.run(cmd, cwd=REPO_ROOT, env=build_env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+                          text=True)
+    with _PRINT:
+        log(f"+ ({label}: CARGO_TARGET_DIR={build_env.get('CARGO_TARGET_DIR', '')} "
+            f"CARGO_BUILD_JOBS={build_env.get('CARGO_BUILD_JOBS', '')}) " + " ".join(cmd))
+        sys.stdout.write(proc.stdout)
+        log(f"({label}: maturin took {round(time.monotonic() - started, 1)} s, exit {proc.returncode})")
+    if proc.returncode != 0:
+        raise SystemExit(f"maturin build failed ({label}, exit {proc.returncode})")
     wheels = sorted(out_dir.glob("*.whl"))
     if len(wheels) != 1:
         raise SystemExit(f"maturin left {len(wheels)} wheels in {out_dir}")
     return wheels[0]
+
+
+def _jobs() -> int:
+    """The cargo jobs one of two builds that go together gets: half of ``CARGO_BUILD_JOBS`` (else of the cores)."""
+    total = int(os.environ.get("CARGO_BUILD_JOBS") or (os.cpu_count() or 4))
+    return max(1, total // 2)
+
+
+def _obtain_wheel(kind: str, python: str, suffix: str, features: str | None, jobs: int | None) -> tuple[Path, str]:
+    """The gate's wheel (``gate``, feature ``gate``) or the release's (``release``, none), kept by its key."""
+    venv = REPO_ROOT / "target" / "gate" / f"{'venv-wheel' if kind == 'gate' else 'venv-release'}{suffix}"
+
+    def build(out_dir: Path) -> Path:
+        build_py = _make_venv(venv, python, [])
+        return _build_wheel(build_py, _clean_env(venv), features, out_dir,
+                            target_dir=_gate_build.cargo_target_dir(f"{kind}{suffix}"), jobs=jobs, label=kind)
+
+    def say(line: str) -> None:
+        with _PRINT:
+            log(line)
+
+    return _gate_build.obtain(f"{kind}{suffix}", features, python, build, say)
+
+
+def _obtain_wheels(python: str, suffix: str) -> dict[str, tuple[Path, str]]:
+    """Both wheels, each in its own cargo target directory and both at once.
+
+    A wheel that is kept for this tree is reused; one that is not is built, and
+    the two builds share the machine (half the cargo jobs each).
+    """
+    kinds = {"gate": GATE_WHEEL_FEATURES, "release": None}
+    with concurrent.futures.ThreadPoolExecutor(max_workers=2) as pool:
+        futures = {k: pool.submit(_obtain_wheel, k, python, suffix, f, _jobs()) for k, f in kinds.items()}
+        return {k: futures[k].result() for k in kinds}
+
+
+def _publish_wheel(wheel: Path, folder: Path) -> Path:
+    """The wheel in the directory the gate has always left it in (``target/upstream-gate/wheel``)."""
+    shutil.rmtree(folder, ignore_errors=True)
+    folder.mkdir(parents=True)
+    return Path(shutil.copy2(wheel, folder / wheel.name))
+
+
+#: Worker processes of the binding's tests (pytest-xdist, in the gate's lock) unless ``GATE_BINDING_JOBS`` says
+#: another number; 1 runs them in the one process.
+BINDING_WORKERS = 4
+_COUNT = re.compile(r"(\d+) (passed|failed|skipped|xfailed|xpassed|errors?|deselected|warnings?)")
+
+
+def _binding_workers() -> list[str]:
+    raw = os.environ.get("GATE_BINDING_JOBS", "")
+    if raw and (not raw.isdigit() or int(raw) < 1):
+        raise SystemExit(f"GATE_BINDING_JOBS={raw!r} is not a number of workers (1 or more)")
+    count = int(raw) if raw else BINDING_WORKERS
+    return ["-n", str(count)] if count > 1 else []
+
+
+class QuietTurns:
+    """Lets the runs that go together take turns for what must run alone.
+
+    Each of ``parties`` runs calls ``run(fn)`` once its side-by-side part is
+    done; ``fn`` then runs while no other party is running anything of its
+    own (all of them have arrived, and one runs at a time). A party that fails
+    before it arrives calls ``abort()`` and the others run theirs at once.
+    """
+
+    def __init__(self, parties: int) -> None:
+        self._barrier = threading.Barrier(parties)
+        self._lock = threading.Lock()
+
+    def abort(self) -> None:
+        self._barrier.abort()
+
+    def run(self, fn):
+        try:
+            self._barrier.wait(timeout=3600)
+        except threading.BrokenBarrierError:
+            pass
+        with self._lock:
+            return fn()
+
+
+def _binding_tests(py: Path, env: dict[str, str], root: Path, turns: "QuietTurns | None" = None,
+                   release: bool = False):
+    """The binding's tests on an installed wheel, as one ``CompletedProcess`` (stdout, stderr, exit status).
+
+    The tests run on ``GATE_BINDING_JOBS`` workers; the files of ``binding_quiet``
+    in ``export/gate/shards.toml`` measure how long a thread was on a CPU, so they
+    run afterwards, alone, in one process. The last line is the one pytest prints
+    for the whole run: the counts are added, the seconds are the two runs'. The
+    release wheel's run has no such part (the conftest leaves the bridge's own
+    ``test_rt_*`` out of a wheel without the test aids); it only arrives, so the
+    gate wheel's part is alone.
+    """
+    quiet = [] if release else _gate_shards.load_config()["binding_quiet"]
+    base = [str(py), "-P", "-m", "pytest", "-q", "-p", "no:cacheprovider", "--no-cov"]
+    run_env = {**env, "PROTOCORE_PINNED_TREE": str(root)}
+    workers = _binding_workers()
+    if not workers or not quiet:
+        done = subprocess.run([*base, *workers, str(BINDING_TESTS)], capture_output=True, text=True, env=run_env,
+                              cwd=str(GATE_DIR))
+        if turns is not None:
+            turns.run(lambda: None)
+        return done
+    paths = [BINDING_TESTS / name for name in quiet]
+    ignore = [f"--ignore={path}" for path in paths]
+    first = subprocess.run([*base, *workers, *ignore, str(BINDING_TESTS)], capture_output=True, text=True,
+                           env=run_env, cwd=str(GATE_DIR))
+    alone = (lambda: subprocess.run([*base, *map(str, paths)], capture_output=True, text=True, env=run_env,
+                                    cwd=str(GATE_DIR)))
+    second = turns.run(alone) if turns is not None else alone()
+    counts: Counter = Counter()
+    seconds = 0.0
+    for part in (first, second):
+        last = (part.stdout.strip().splitlines() or [""])[-1]
+        for number, word in _COUNT.findall(last):
+            counts[word] += int(number)
+        took = re.search(r" in ([\d.]+)s", last)
+        seconds += float(took.group(1)) if took else 0.0
+    order = ["failed", "passed", "skipped", "xfailed", "xpassed", "deselected", "error", "errors", "warning", "warnings"]
+    cells = ", ".join(f"{counts[w]} {w}" for w in order if counts[w])
+    line = f"{cells} in {seconds:.2f}s ({time.strftime('%-H:%M:%S', time.gmtime(seconds))})"
+    return subprocess.CompletedProcess(first.args, first.returncode or second.returncode,
+                                       first.stdout + second.stdout + line + "\n", first.stderr + second.stderr)
 
 
 #: What only the gate's wheel may carry: the bridge's test aids and the names
@@ -472,8 +700,9 @@ RELEASE_ABSENT = (b"_TestTurn", b"_TestState", b"PROTOCORE_RT_WAKEUP", b"py_ente
 RELEASE_COUNTERS = ["drives_native", "drives_total", "inline_host_calls", "branch_host_tasks", "sync_direct_calls"]
 
 
-def _release_wheel(python: str, root: Path, suffix: str, must_run: list[str]) -> dict:
-    """The wheel a release ships, built without any feature, in a venv of its own.
+def _release_wheel(python: str, root: Path, suffix: str, must_run: list[str], wheel_file: Path,
+                   turns: QuietTurns | None = None) -> dict:
+    """The wheel a release ships, built without any feature (``wheel_file``), in a venv of its own.
 
     The upstream suite and the binding's tests run on the gate's wheel, which
     carries the bridge's test aids; this is the other one. Checked: every
@@ -484,8 +713,6 @@ def _release_wheel(python: str, root: Path, suffix: str, must_run: list[str]) ->
     conftest), and so do the must-run nodes.
     """
     venv = REPO_ROOT / "target" / "gate" / f"venv-release{suffix}"
-    build_py = _make_venv(venv, python, [])
-    wheel_file = _build_wheel(build_py, _clean_env(venv), features=None, out_dir=GATE_DIR / "wheel-release")
     py = _make_venv(venv, python, [str(wheel_file)])
     env = _clean_env(venv)
     site = _site_packages(py, env)
@@ -505,9 +732,7 @@ def _release_wheel(python: str, root: Path, suffix: str, must_run: list[str]) ->
         if seen["counters"] != RELEASE_COUNTERS:
             problems.append(f"runtime_info() has {seen['counters']}, a release has {RELEASE_COUNTERS}")
         problems += [f"the test aid {name} is importable" for name in seen["aids"]]
-    binding = subprocess.run([str(py), "-P", "-m", "pytest", "-q", "-p", "no:cacheprovider", "--no-cov",
-                              str(BINDING_TESTS)], capture_output=True, text=True,
-                             env={**env, "PROTOCORE_PINNED_TREE": str(root)}, cwd=str(GATE_DIR))
+    binding = _binding_tests(py, env, root, turns, release=True)
     binding_line = (binding.stdout.strip().splitlines() or ["(no output)"])[-1]
     if binding.returncode != 0:
         failing = _keep_binding_output(binding, "release")
@@ -609,6 +834,41 @@ def _classify(reference: dict, wheel: dict) -> tuple[dict[str, str], list[str]]:
 # refuses before `run` (a snapshot of another run, two drives to choose
 # between) drives nothing. A node is a turn node when one of these ran.
 DRIVES = {"QueryEngine.run", "_query", "_query_raw", "_drive_turn"}
+
+
+MONKEYPATCH_SCAN = REPO_ROOT / "export" / "gate" / "monkeypatch.toml"
+
+
+def _scan_requires() -> set[str]:
+    """The nodes ``scan_monkeypatch.py`` says need a native exception whether they pass or not.
+
+    A node that patches what the native turn calls directly (class ``native``)
+    or what the binding does not see (``host``) is excepted by contract: the
+    scan classifies the patch by the module's kind, and the node may pass on
+    the wheel all the same. Its exception is part of that check's ledger.
+    """
+    scan = tomllib.loads(MONKEYPATCH_SCAN.read_text(encoding="utf-8"))
+    return {n for site in scan.get("site", []) if site["class"] in ("native", "host") for n in site["nodes"]}
+
+
+def _exception_classes(result: dict[str, str], exceptions: dict,
+                       required: set[str] | frozenset = frozenset()) -> tuple[list[str], list[str], list[str]]:
+    """The native exceptions that need no keeping, the ones on a stand-in, and the ones the scan keeps.
+
+    An exception excuses a failure (``_judge_failures``); one on a node that
+    *passes* excuses nothing and hides a regression the day the node fails
+    for another reason: it is ``stale`` and the gate fails on it - unless
+    ``scan_monkeypatch.py`` requires an exception on the node (``required``),
+    which is that check's ledger and is listed as ``kept by the scan``. One on
+    a node that is a ``stub`` waits for the port that makes the node run; it
+    is listed (``on_stub``) and kept. A node the run did not run (another
+    area's) is not judged.
+    """
+    passed = [n for n in exceptions if result.get(n) == "passed"]
+    stale = sorted(n for n in passed if n not in required)
+    kept = sorted(n for n in passed if n in required)
+    on_stub = sorted(n for n in exceptions if result.get(n) == "stub")
+    return stale, on_stub, kept
 
 
 def _native_path(reference: dict, wheel: dict, result: dict[str, str]) -> dict:
@@ -935,12 +1195,141 @@ def _unit_verdict(area: str, *, result: dict[str, str], extra: list[str], refere
     return 0
 
 
+#: Format of the reference cache; a change of what a cached result means bumps it.
+REFERENCE_CACHE_FORMAT = 2
+
+
+def _reference_key(sha: str, tests: list[str], env_spec: dict) -> dict:
+    """What the reference result is a function of.
+
+    The pinned commit and ``export/UPSTREAM`` (which says where it is and what
+    version it is); the test paths; the interpreter and the lock (the
+    venv is made of them, and of the checkout); the reference environment's
+    own file (the tool versions); the plugin that records the result; the
+    ceilings the plugin is given; and the format of this cache.
+    """
+    return {"format": REFERENCE_CACHE_FORMAT, "pin": sha, "upstream": _sha256(UPSTREAM_FILE),
+            "lock": env_spec["lock_sha256"],
+            "python": env_spec["python"], "env": _sha256(ENV_FILE), "tests": tests,
+            "plugin": _sha256(SCRIPTS / "_gate_plugin.py"),
+            "timeouts": [NODE_TIMEOUT_SECONDS, NODE_TIMEOUT_REPEAT_SECONDS, NODE_TIMEOUT_GRACE_SECONDS]}
+
+
+def _reproduced(reference: dict, whole: bool) -> bool:
+    """Whether the reference holds what the pin's own suite gives (a part of it: no failure)."""
+    counts = _counts(reference["outcomes"])
+    if whole:
+        return (len(reference["collected"]) == EXPECTED_REFERENCE["nodes"]
+                and all(counts[k] == v for k, v in EXPECTED_REFERENCE.items() if k != "nodes")
+                and not reference["collection_errors"])
+    return not (counts["failed"] or counts["error"] or reference["collection_errors"])
+
+
+def _ensure_reference_venv(ref_venv: Path, root: Path, sha: str, env_spec: dict) -> Path:
+    """The reference's venv, made again only when it is not the one this pin, lock and interpreter need.
+
+    The benchmark runs the reference's parts on this interpreter, so a run
+    that reused the reference's *result* still needs the venv.
+    """
+    py = ref_venv / "bin" / "python"
+    stamp = ref_venv / "gate-venv.json"
+    wanted = {"pin": sha, "root": str(root), "lock": env_spec["lock_sha256"], "python": env_spec["python"]}
+    try:
+        if py.exists() and json.loads(stamp.read_text(encoding="utf-8")) == wanted:
+            return py
+    except (OSError, ValueError):
+        pass
+    py = _make_venv(ref_venv, env_spec["python"], ["-e", str(root)])
+    stamp.write_text(json.dumps(wanted), encoding="utf-8")
+    return py
+
+
+def _obtain_reference(root: Path, sha: str, tests: list[str], whole: bool, env_spec: dict, ref_venv: Path,
+                      ref_cache: Path, fresh: bool = False) -> dict:
+    """The reference result: the cached one for this key, else a run of the pinned package.
+
+    The pin does not move, so the same key gives the same result. A result is
+    kept only when it reproduces what the pin's suite gives (a flaky failure
+    under load is not kept) and the cache is read under a lock, so a process
+    that is making it (``gate_prepare.py``) is waited for, not repeated.
+    """
+    if not tests:
+        # An area without upstream test files: its answer is the wheel, its
+        # checks and the binding's tests.
+        return {"collected": [], "outcomes": {}, "collection_errors": {}, "params": {}, "seconds": 0}
+    key = _reference_key(sha, tests, env_spec)
+    GATE_DIR.mkdir(parents=True, exist_ok=True)
+    with _gate_build.locked(f"reference-{ref_cache.stem}{GATE_DIR.name.removeprefix('upstream-gate')}"):
+        if not fresh and ref_cache.exists():
+            try:
+                cached = json.loads(ref_cache.read_text(encoding="utf-8"))
+            except ValueError:
+                cached = {}
+            if cached.get("key") == key:
+                _ensure_reference_venv(ref_venv, root, sha, env_spec)
+                log(f"reference: reused (same pin, lock, interpreter, environment file, plugin and test paths; "
+                    f"made in {cached['summary'].get('seconds', '?')} s)")
+                return cached["summary"]
+        t0 = time.monotonic()
+        ref_py = _make_venv(ref_venv, env_spec["python"], ["-e", str(root)])
+        (ref_venv / "gate-venv.json").write_text(json.dumps(
+            {"pin": sha, "root": str(root), "lock": env_spec["lock_sha256"], "python": env_spec["python"]}),
+            encoding="utf-8")
+        ref_env = _clean_env(ref_venv)
+        log("reference env: " + _versions(ref_py, ref_env))
+        reference = _pytest(ref_py, ref_env, root, "reference", tests, {})
+        reference["seconds"] = round(time.monotonic() - t0, 1)
+        if _reproduced(reference, whole):
+            ref_cache.write_text(json.dumps({"key": key, "summary": reference}), encoding="utf-8")
+        else:
+            ref_cache.unlink(missing_ok=True)
+        return reference
+
+
+def _prepare(root: Path, sha: str, tests: list[str], whole: bool, env_spec: dict, ref_venv: Path, ref_cache: Path,
+             suffix: str, fresh: bool) -> int:
+    """Make the reference result and both wheels, at once, and keep them for the run that follows.
+
+    The reference is Python on one core and the two wheels are two single-threaded
+    link steps, so they cost the wall time of the longest. A failure here is the run's
+    to report: it makes what is missing again and says what went wrong.
+    """
+    started = time.monotonic()
+    with concurrent.futures.ThreadPoolExecutor(max_workers=2) as pool:
+        ref_future = pool.submit(_obtain_reference, root, sha, tests, whole, env_spec, ref_venv, ref_cache, fresh)
+        wheels_future = pool.submit(_obtain_wheels, env_spec["python"], suffix)
+        problems = []
+        for what, future in (("reference", ref_future), ("wheels", wheels_future)):
+            try:
+                result = future.result()
+            except BaseException as exc:  # noqa: BLE001 - the run that follows reports it
+                problems.append(f"{what}: {type(exc).__name__}: {exc}")
+                continue
+            if what == "reference" and not _reproduced(result, whole):
+                problems.append("reference: does not reproduce what the pin's suite gives (not kept)")
+            if what == "wheels":
+                for kind, (path, how) in result.items():
+                    log(f"wheel {kind}: {path.name} ({how})")
+    for line in problems:
+        log(f"prepare problem: {line}")
+    log(f"prepare     {'OK' if not problems else 'INCOMPLETE'} ({round(time.monotonic() - started, 1)} s)")
+    return 0
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
     parser.add_argument("tests", nargs="*", default=["tests"],
                         help="upstream test files or directories, relative to the upstream root (default: tests)")
     parser.add_argument("--reuse-reference", action="store_true",
-                        help="reuse the reference result of an earlier run with the same pin, lock and interpreter")
+                        help="the default, kept so that old command lines work: the reference result of an earlier "
+                             "run with the same key (pin, lock, interpreter, environment file, plugin, test paths) "
+                             "is reused")
+    parser.add_argument("--prepare", action="store_true",
+                        help="only make what a run waits for - the reference result and both wheels, together - "
+                             "and keep it (scripts/gate.sh starts this beside its own steps and the run that "
+                             "follows finds everything made)")
+    parser.add_argument("--fresh-reference", action="store_true",
+                        help="run the reference again whatever the cache holds (GATE_FRESH=1 does too)")
     parser.add_argument("--python", help="run on this interpreter of the matrix of export/gate/reference_env.toml "
                                          "instead of its `python`; venvs and results get the version as a suffix "
                                          "(target/gate/venv-*-<version>, target/upstream-gate-<version>)")
@@ -990,35 +1379,14 @@ def main() -> int:
     # whole suite's result.
     ref_cache = GATE_DIR / ("reference-cache.json" if whole else
                             f"reference-cache-{hashlib.sha256(' '.join(tests).encode()).hexdigest()[:12]}.json")
-    key = {"pin": sha, "lock": env_spec["lock_sha256"], "python": env_spec["python"], "tests": tests,
-           "plugin": _sha256(SCRIPTS / "_gate_plugin.py")}
-    reference = None
-    if not tests:
-        # An area without upstream test files: its answer is the wheel, its
-        # checks and the binding's tests.
-        reference = {"collected": [], "outcomes": {}, "collection_errors": {}, "params": {}, "seconds": 0}
-    if reference is None and args.reuse_reference and ref_cache.exists():
-        cached = json.loads(ref_cache.read_text(encoding="utf-8"))
-        if cached.get("key") == key:
-            reference = cached["summary"]
-            log("reference: reused the result of an earlier run with the same pin, lock and interpreter")
-    if reference is None:
-        t0 = time.monotonic()
-        ref_py = _make_venv(ref_venv, env_spec["python"], ["-e", str(root)])
-        ref_env = _clean_env(ref_venv)
-        log("reference env: " + _versions(ref_py, ref_env))
-        reference = _pytest(ref_py, ref_env, root, "reference", tests, {})
-        reference["seconds"] = round(time.monotonic() - t0, 1)
-        ref_cache.write_text(json.dumps({"key": key, "summary": reference}), encoding="utf-8")
+    fresh = args.fresh_reference or bool(os.environ.get("GATE_FRESH"))
+    if args.prepare:
+        return _prepare(root, sha, tests, whole, env_spec, ref_venv, ref_cache, suffix, fresh)
+    reference = _obtain_reference(root, sha, tests, whole, env_spec, ref_venv, ref_cache, fresh=fresh)
     ref_counts = _counts(reference["outcomes"])
     ref_line = (f"nodes={len(reference['collected'])} passed={ref_counts['passed']} skipped={ref_counts['skipped']} "
                 f"failed={ref_counts['failed']} errors={ref_counts['error'] + len(reference['collection_errors'])}")
-    if whole:
-        reproduced = (len(reference["collected"]) == EXPECTED_REFERENCE["nodes"]
-                      and all(ref_counts[k] == v for k, v in EXPECTED_REFERENCE.items() if k != "nodes")
-                      and not reference["collection_errors"])
-    else:
-        reproduced = not (ref_counts["failed"] or ref_counts["error"] or reference["collection_errors"])
+    reproduced = _reproduced(reference, whole)
     changed = tree_differences(root, sha)
     if not reproduced or changed:
         log("")
@@ -1032,35 +1400,56 @@ def main() -> int:
     # 2. wheel ---------------------------------------------------------------
     t0 = time.monotonic()
     wheel_venv = REPO_ROOT / "target" / "gate" / f"venv-wheel{suffix}"
-    build_py = _make_venv(wheel_venv, env_spec["python"], [])
     # The wheel answers for a commit only when it is built from that commit's
     # tree: a change not committed, or a file git does not track, makes the
     # run a FAIL (it still runs, for the numbers).
     head_sha, dirty = _tree_state()
     for line in dirty[:20]:
         log(f"tree: not committed: {line}")
-    wheel_file = _build_wheel(build_py, _clean_env(wheel_venv))
+    # Both wheels (the gate's and the release's) are built once for this tree
+    # and profile, together, or taken from where an earlier run kept them.
+    wheels = _obtain_wheels(env_spec["python"], suffix)
+    for kind, (path, how) in wheels.items():
+        log(f"wheel {kind}: {path.name} ({how})")
+    wheel_file = _publish_wheel(wheels["gate"][0], GATE_DIR / "wheel")
+    release_file = _publish_wheel(wheels["release"][0], GATE_DIR / "wheel-release")
     wheel_py = _make_venv(wheel_venv, env_spec["python"], [str(wheel_file)])
     wheel_env = _clean_env(wheel_venv)
     site = _site_packages(wheel_py, wheel_env)
     log("wheel env: " + _versions(wheel_py, wheel_env))
-    facts = _check_wheel(wheel_py, wheel_env, wheel_file, site)
+    # The wheel a release ships (no features): the same checks, its own tests.
+    release_must_run = [n for n in reference["collected"] if _file_of(n) == MUST_RUN_FILE
+                        and reference["outcomes"].get(n) == "skipped"]
+
+    def check_gate_wheel() -> tuple[dict, subprocess.CompletedProcess]:
+        facts = _check_wheel(wheel_py, wheel_env, wheel_file, site)
+        # The binding's tests compare some native objects with the pin's own
+        # modules, loaded from the pinned checkout.
+        binding = _binding_tests(wheel_py, wheel_env, root, turns)
+        return facts, binding
+
+    def guarded(fn, *args):
+        try:
+            return fn(*args)
+        except BaseException:
+            turns.abort()
+            raise
+
+    # The two checks use venvs of their own and the machine has the cores.
+    turns = QuietTurns(2)
+    with concurrent.futures.ThreadPoolExecutor(max_workers=2) as pool:
+        gate_future = pool.submit(guarded, check_gate_wheel)
+        release_future = pool.submit(guarded, _release_wheel, env_spec["python"], root, suffix, release_must_run,
+                                     release_file, turns)
+        facts, binding = gate_future.result()
+        release = release_future.result()
     for problem in facts["problems"]:
         log(f"wheel check: {problem}")
-    # The binding's tests compare some native objects with the pin's own
-    # modules, loaded from the pinned checkout.
-    binding = subprocess.run([str(wheel_py), "-P", "-m", "pytest", "-q", "-p", "no:cacheprovider", "--no-cov",
-                              str(BINDING_TESTS)], capture_output=True, text=True,
-                             env={**wheel_env, "PROTOCORE_PINNED_TREE": str(root)}, cwd=str(GATE_DIR))
     binding_line = (binding.stdout.strip().splitlines() or ["(no output)"])[-1]
     log(f"binding tests: exit {binding.returncode}: {binding_line}")
     binding_failing = _keep_binding_output(binding, "wheel") if binding.returncode != 0 else []
     for line in binding_failing:
         log(f"binding tests: {line}")
-    # The wheel a release ships (no features): the same checks, its own tests.
-    release_must_run = [n for n in reference["collected"] if _file_of(n) == MUST_RUN_FILE
-                        and reference["outcomes"].get(n) == "skipped"]
-    release = _release_wheel(env_spec["python"], root, suffix, release_must_run)
     for problem in release["problems"]:
         log(f"release wheel: {problem}")
     log(f"release wheel: {release['wheel']}: {len(release['problems'])} problems; binding tests: "
@@ -1073,13 +1462,25 @@ def main() -> int:
     # interpreter (`python -c "import protocore..."`) would import the pin's
     # package from the working directory instead of the wheel's. Children of
     # the wheel run do not put the working directory on sys.path.
+    files = sorted({_file_of(n) for n in reference["collected"] if _in_paths(_file_of(n), tests)})
+    shard_config = _gate_shards.load_config()
+    count = _gate_shards.shard_count(shard_config)
+    if len(files) < _gate_shards.MIN_FILES_PER_SHARD * count:
+        count = 1
+    durations_file = GATE_DIR / "durations-wheel.json"
+    try:
+        known = json.loads(durations_file.read_text(encoding="utf-8")) if durations_file.exists() else {}
+    except ValueError:
+        known = {}
+    costs = _gate_shards.file_costs(files, reference["collected"], {**reference.get("durations", {}), **known})
+    main_shard = {"venv": wheel_venv, "py": wheel_py, "env": wheel_env, "site": site}
+    shards = Shards(_shard_envs(count, env_spec["python"], suffix, wheel_file, main_shard), shard_config, costs)
+    log(f"wheel run: {count} shard{'s' if count != 1 else ''}"
+        + (f" over {len(files)} files, {len(shard_config['quiet'])} of them alone afterwards" if count > 1 else ""))
     if tests:
-        pointer = _install_child_hook(site, root, wheel_venv)
-        try:
-            wheel = _pytest_all(wheel_py, {**wheel_env, "PYTHONSAFEPATH": "1"}, root, "wheel", tests,
-                                {"site_packages": str(site), "pinned_root": str(root)})
-        finally:
-            pointer.unlink(missing_ok=True)
+        wheel = _run_on_wheel(shards, root, tests, files, {}, None)
+        if wheel.get("durations"):
+            durations_file.write_text(json.dumps(wheel["durations"]), encoding="utf-8")
     else:
         wheel = {"collected": [], "outcomes": {}, "collection_errors": {}, "touched_stub": [],
                  "passed_touching_stub": [], "source_reads": {}, "parametrized_by_stand_in": [], "params": {},
@@ -1090,7 +1491,7 @@ def main() -> int:
     # 3b. identity rerun -----------------------------------------------------
     t0 = time.monotonic()
     passes = sorted(n for n, o in wheel["outcomes"].items() if o == "passed")
-    identity = _identity_rerun(wheel_py, wheel_env, root, site, wheel_venv, passes)
+    identity = _identity_rerun(shards, root, passes)
     for nodeid, why in identity["flipped"].items():
         wheel["outcomes"][nodeid] = "stub"
         wheel["stub_reasons"][nodeid] = why
@@ -1106,6 +1507,10 @@ def main() -> int:
     # 4. comparison ----------------------------------------------------------
     result, extra = _classify(reference, wheel)
     native_path = _native_path(reference, wheel, result)
+    stale_exceptions, exceptions_on_stub, exceptions_kept = _exception_classes(result, subsets.exceptions,
+                                                                               _scan_requires())
+    shard_report = wheel.get("shard_report") or {"shards": 1, "alone": False, "files": 0, "partition": [],
+                                                 "duplicates": []}
     counts = _counts(result)
     split_counts = _split_counts(result, failure_class)
     collection_errors = wheel["collection_errors"]
@@ -1157,6 +1562,12 @@ def main() -> int:
         honest_problems.append(f"{len(identity['problems'])} problems in the identity rerun")
     for line in identity["problems"]:
         log(f"identity: {line}")
+    if stale_exceptions:
+        honest_problems.append(f"{len(stale_exceptions)} native exceptions sit on nodes that pass (stale): "
+                               "remove them from export/gate/native_exceptions.d")
+    shard_problems = _gate_shards.report_problems(shard_report, counts["missing"])
+    if shard_problems:
+        honest_problems.append("the nodes were not shared out once each: " + "; ".join(shard_problems))
     if dirty:
         honest_problems.append(f"the wheel was built from a tree with {len(dirty)} uncommitted paths")
     if native_path["without_native_drive"]:
@@ -1189,7 +1600,9 @@ def main() -> int:
               "spawned_python": wheel.get("spawned_python", {}),
               "collect_taint": wheel.get("collect_taint", {}), "fixture_taint": wheel.get("fixture_taint", []),
               "collection_errors": collection_errors, "stubs": facts["stubs"],
-              "identity": identity, "native_path": native_path}
+              "identity": identity, "native_path": native_path, "stale_exceptions": stale_exceptions,
+              "exceptions_on_stub": exceptions_on_stub, "exceptions_kept_by_scan": exceptions_kept,
+              "shard_report": shard_report}
     (GATE_DIR / "comparison.json").write_text(json.dumps(report, indent=0), encoding="utf-8")
 
     def row(name: str, c: Counter) -> str:
@@ -1218,6 +1631,11 @@ def main() -> int:
     log(f"wheel run   collected={len(wheel['collected'])} collection_errors={len(collection_errors)} "
         f"(UnbuiltError: {len(collection_errors) - len(not_unbuilt)}) "
         + _cells(split_counts) + f"  ({wheel_seconds} s)")
+    accounted = len(result) - counts["missing"]
+    log(f"shards      {shard_report['shards']}{' + 1 alone' if shard_report['alone'] else ''} "
+        f"({shard_report['files']} test files): {accounted} of {len(reference['collected'])} reference nodes ran, "
+        f"{len(shard_report['duplicates'])} ran in more than one shard, {counts['missing']} in none : "
+        f"{'OK' if not shard_problems else 'FAIL'}")
     n_failed = counts["failed"] + counts["error"]
     log(f"failed      {n_failed} = excepted {len(failed_excepted)} + open {len(failed_open)}"
         f"  (excepted: a native exception's expect is in the failure; open: it is not; "
@@ -1226,6 +1644,17 @@ def main() -> int:
         log(f"open        {nodeid}: {wheel.get('failure_reasons', {}).get(nodeid, '')}")
     if len(failed_open) > 40:
         log(f"open        ... {len(failed_open) - 40} more in comparison.json (failure_reasons)")
+    in_run = sum(1 for n in subsets.exceptions if n in result)
+    log(f"exceptions  native={in_run} on nodes of this run: excepted={len(failed_excepted)} "
+        f"stale={len(stale_exceptions)} passing but kept by the monkeypatch scan={len(exceptions_kept)} "
+        f"on stub nodes={len(exceptions_on_stub)}"
+        f" : {'OK' if not stale_exceptions else 'FAIL'}")
+    for nodeid in stale_exceptions:
+        log(f"stale       {nodeid}: its native exception sits on a node that passes")
+    for nodeid in exceptions_kept:
+        log(f"required by monkeypatch scan (the node passes, its exception stays): {nodeid}")
+    for nodeid in exceptions_on_stub[:20]:
+        log(f"exception on a stub node (kept): {nodeid}")
     log(f"sets        reference_ids={len(reference['collected'])} accounted={len(result) - counts['missing']} "
         f"missing={counts['missing']} extra={len(extra)} : {'OK' if not counts['missing'] and not extra else 'FAIL'}")
     log(f"differential reference passed={ref_counts['passed']} of which wheel passed="

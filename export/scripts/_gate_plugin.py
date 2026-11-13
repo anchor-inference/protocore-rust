@@ -173,6 +173,7 @@ _ORPHANS: list[dict] = []  # child reports that name no window
 _NODE_ITEMS: dict[str, object] = {}  # node -> item, for nodes settled again at the end
 _TAMPERED_OUTSIDE: list[str] = []
 _RAW: dict[str, str] = {}  # node -> pytest's own outcome (reruns)
+_DURATIONS: dict[str, float] = {}  # node -> seconds of its setup, call and teardown (the runner balances shards by it)
 _STUB_NAMES: dict[str, list[str]] = {}  # node -> stand-ins its UnbuiltError named
 _FAIL_TEXT: dict[str, str] = {}  # failed or error node -> what its first failure said (the chain's messages)
 _ONLY: set[str] | None = set(_SPEC["only"]) if _SPEC.get("only") is not None else None
@@ -938,6 +939,10 @@ def _holds_stand_in(value: object, depth: int = 0) -> bool:
     return False
 
 
+def pytest_runtest_logreport(report: pytest.TestReport) -> None:
+    _DURATIONS[report.nodeid] = _DURATIONS.get(report.nodeid, 0.0) + report.duration
+
+
 def pytest_collection_modifyitems(session: pytest.Session, config: pytest.Config, items: list[pytest.Item]) -> None:
     if _ONLY is not None:
         # A rerun: the nodes the runner names, nothing else of the files.
@@ -1064,6 +1069,7 @@ def pytest_sessionfinish(session: pytest.Session, exitstatus: int) -> None:
         "unbuilt_hits": _rs.unbuilt_hits() if _rs is not None else 0,
         "raw": _RAW,
         "timed_out": _TIMED_OUT,
+        "durations": {n: round(d, 4) for n, d in _DURATIONS.items()},
         "swapped": dict(_child.SWAPPED) if _child is not None and _SPEC.get("swap") else None,
     }
     Path(target).write_text(json.dumps(out, indent=1), encoding="utf-8")

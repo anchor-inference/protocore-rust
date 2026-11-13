@@ -291,7 +291,7 @@ The gate itself:
 ```bash
 python3 export/scripts/run_upstream_tests.py                    # tests/ at the pin
 python3 export/scripts/run_upstream_tests.py tests/unit/prompts # part of it
-python3 export/scripts/run_upstream_tests.py --reuse-reference  # keep the last reference run
+GATE_FRESH=1 python3 export/scripts/run_upstream_tests.py       # ask the pin and build the wheels again
 ```
 
 - The tests come from the git checkout of the pinned commit (§8). Paths are
