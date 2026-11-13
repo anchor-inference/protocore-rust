@@ -22,7 +22,7 @@ use arc_swap::ArcSwap;
 use futures::future::BoxFuture;
 use protocore::exec::cancel::cancellable_task;
 use protocore::ports::background::BackgroundTaskPool;
-use protocore::ports::contract::LLMRequest;
+use protocore::ports::contract::{LLMRequest, LifecycleContext};
 use protocore::ports::drive::{CallCx, DriveScope, PortStream};
 use protocore::ports::hooks::LifecycleRegistry;
 use protocore::ports::llm::{LlmProvider, StreamItem, UniformStream};
@@ -449,6 +449,10 @@ enum Op {
     Pool(String, String),
     /// `registry.registrations(point)`: each registration as a list.
     Registrations(Option<String>),
+    /// `registry.around(context, next_)` at `run_start` with this payload,
+    /// over a native `next_` that counts its calls and marks `ran` in the
+    /// payload it was given; the answer is the outcome and the count.
+    Around(Map<String, Value>),
 }
 
 fn parse(_py: Python<'_>, script: &Bound<'_, PyAny>) -> PyResult<Vec<Op>> {
@@ -494,6 +498,7 @@ fn parse(_py: Python<'_>, script: &Bound<'_, PyAny>) -> PyResult<Vec<Op>> {
             "classify" => Op::Classify(arg(1)?.extract()?),
             "pool" => Op::Pool(arg(1)?.extract()?, arg(2)?.extract()?),
             "registrations" => Op::Registrations(take_text(1)?),
+            "around" => Op::Around(super::convert::FromHost::from_host(&arg(1)?)?),
             other => return Err(PyValueError::new_err(format!("unknown op {other}"))),
         });
     }
@@ -676,6 +681,36 @@ async fn run_op(cx: &CallCx, drive: &Drive, op: &Op, extras: &Extras) -> Result<
                 })
                 .collect();
             emit(drive, Box::new(Out(Value::Array(rows)))).await
+        }
+        Op::Around(payload) => {
+            let p = extras
+                .lifecycle
+                .clone()
+                .ok_or_else(|| missing("lifecycle"))?;
+            let mut context =
+                LifecycleContext::new(protocore::ports::contract::HookEvent::RunStart);
+            context.payload = payload.clone();
+            let calls = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+            let counted = calls.clone();
+            let next: protocore::ports::hooks::AroundNext =
+                Arc::new(move |ctx: LifecycleContext| {
+                    counted.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                    Box::pin(async move {
+                        let mut seen = ctx.payload.clone();
+                        seen.insert("ran".into(), Value::Bool(true));
+                        let outcome = protocore::ports::contract::LifecycleOutcome {
+                            payload: seen,
+                            ..Default::default()
+                        };
+                        Ok(serde_json::to_value(outcome).unwrap_or(Value::Null))
+                    })
+                });
+            let outcome = wait(cx, p.around(cx, context, next)).await?;
+            let answer = json!({
+                "outcome": serde_json::to_value(outcome).unwrap_or(Value::Null),
+                "next_calls": calls.load(std::sync::atomic::Ordering::SeqCst),
+            });
+            emit(drive, Box::new(Out(answer))).await
         }
         Op::BlobStream { reference, take } => {
             let blobs = cx.ports().blobs.clone();

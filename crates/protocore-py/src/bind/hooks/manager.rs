@@ -502,6 +502,12 @@ impl TurnBody for LifecycleCall {
     }
 }
 
+/// The `next_` of an around chain as the host's callable (the host registry's
+/// `around` is handed the same one an around handler is).
+pub(crate) fn around_next_to_host(py: Python<'_>, next: AroundNext) -> PyResult<Py<PyAny>> {
+    next_to_py(py, next)
+}
+
 /// The `next_` an around handler is handed.
 fn next_to_py(py: Python<'_>, next: AroundNext) -> PyResult<Py<PyAny>> {
     let function = PyCFunction::new_closure(
