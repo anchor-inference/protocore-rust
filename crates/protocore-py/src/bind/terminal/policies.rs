@@ -350,7 +350,29 @@ impl CoreTurnPolicies {
             Some(after),
         )
     }
+
+    /// The rest of the reference's `TurnPolicyRegistry` (`policies`, `at`,
+    /// `merged_with`): the core's policies are the crate's, not objects a
+    /// host can be handed, so a read of one is a loud `UnbuiltError` - which
+    /// `hasattr` passes on rather than answering `False` - and any other
+    /// name is the usual `AttributeError`.
+    fn __getattr__(&self, name: &str) -> PyResult<Py<PyAny>> {
+        if REGISTRY_API.contains(&name) {
+            crate::surface::unbuilt::note_unbuilt_hit();
+            return Err(UnbuiltError::new_err(format!(
+                "_CORE_TURN_POLICIES.{name} is not built yet: the core's turn policies are the \
+                 native ones, which are not handed to the host as policy objects"
+            )));
+        }
+        Err(pyo3::exceptions::PyAttributeError::new_err(format!(
+            "'_CoreTurnPolicies' object has no attribute '{name}'"
+        )))
+    }
 }
+
+/// The members of `TurnPolicyRegistry` (`turn_policies/__init__.py:112`)
+/// beside `apply`.
+const REGISTRY_API: [&str; 3] = ["policies", "at", "merged_with"];
 
 // ---- TerminalNudgePolicy --------------------------------------------------------------
 
