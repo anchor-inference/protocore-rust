@@ -40,7 +40,8 @@ def tree(tmp_path, monkeypatch):
     repo = tmp_path / "repo"
     for name, text in (("crates/a/src/lib.rs", "fn a() {}"), ("python/protocore/__init__.py", ""),
                        ("crates/a/tests/t.rs", "x"), ("docs/n.md", "x"), ("export/x.py", "x"), ("scripts/g.sh", "x"), ("bench/b.py", "x"),
-                       ("Cargo.toml", "[workspace]"), ("README.md", "x"), ("README.en.md", "x")):
+                       ("Cargo.toml", "[workspace]"), ("Cargo.lock", "x"), ("pyproject.toml", "x"),
+                       ("rust-toolchain.toml", "x"), ("README.md", "x"), ("README.en.md", "x")):
         path = repo / name
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_text(text)
@@ -77,6 +78,7 @@ def test_a_wheel_is_keyed_by_the_files_it_is_made_of(tree):
         assert key() == first, relative
     # What can does.
     for index, relative in enumerate(("crates/a/src/lib.rs", "python/protocore/__init__.py", "Cargo.toml",
+                                      "Cargo.lock", "pyproject.toml", "rust-toolchain.toml",
                                       "README.en.md", "brand/new/input.txt")):
         before = key()
         _commit(repo, relative, f"changed {index}")
@@ -87,15 +89,53 @@ def test_a_wheel_is_keyed_by_the_files_it_is_made_of(tree):
     assert build.wheel_key("gate", "gate", "3.13.12")[0] != key("gate")
 
 
+@pytest.mark.parametrize("variable", ["RUSTFLAGS", "CARGO_ENCODED_RUSTFLAGS", "CARGO_PROFILE_RELEASE_LTO",
+                                      "CARGO_BUILD_TARGET", "CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_LINKER",
+                                      "RUSTC_WRAPPER", "RUSTUP_TOOLCHAIN", "MATURIN_PEP517_ARGS", "PYO3_PYTHON",
+                                      "PROTOCORE_ANYTHING", "CFLAGS", "SOURCE_DATE_EPOCH"])
+def test_the_build_environment_is_in_the_key(tree, monkeypatch, variable):
+    _, build = tree
+    for name in list(__import__("os").environ):
+        if name.startswith(build.BUILD_ENV_PREFIXES):
+            monkeypatch.delenv(name)
+    before = build.wheel_key("gate", None, "3.12.13")[0]
+    monkeypatch.setenv(variable, "one")
+    one = build.wheel_key("gate", None, "3.12.13")[0]
+    monkeypatch.setenv(variable, "two")
+    assert before != one != build.wheel_key("gate", None, "3.12.13")[0]
+
+
+@pytest.mark.parametrize("variable", ["CARGO_BUILD_JOBS", "CARGO_TARGET_DIR", "CARGO_HOME", "CARGO_INCREMENTAL",
+                                      "PROTOCORE_GATE_CACHE", "PROTOCORE_PINNED_DIR", "PROTOCORE_PINNED_TREE",
+                                      "HOME_SOMETHING"])
+def test_what_only_says_where_things_are_kept_is_not_in_the_key(tree, monkeypatch, variable):
+    _, build = tree
+    before = build.wheel_key("gate", None, "3.12.13")[0]
+    monkeypatch.setenv(variable, "/elsewhere")
+    assert build.wheel_key("gate", None, "3.12.13")[0] == before
+
+
+@pytest.mark.parametrize("tool", ["rustc", "cargo", "maturin"])
+def test_the_versions_of_the_compiler_and_maturin_are_in_the_key(tree, monkeypatch, tool):
+    _, build = tree
+    real = build._tool
+    key = lambda: build.wheel_key("gate", None, "3.12.13")[0]  # noqa: E731
+    before = key()
+    monkeypatch.setattr(build, "_tool", lambda *argv: "changed 9.9.9" if argv[0] == tool else real(*argv))
+    assert key() != before
+
+
 def test_a_tree_with_an_uncommitted_input_has_no_key(tree, monkeypatch):
     repo, build = tree
-    (repo / "docs" / "n.md").write_text("edited")  # not an input: the key stays
-    (repo / "crates" / "a" / "tests" / "t.rs").write_text("edited")
     assert build.wheel_key("gate", None, "3.12.13")[0] is not None
-    (repo / "crates" / "a" / "src" / "lib.rs").write_text("fn changed() {}")
-    key, why = build.wheel_key("gate", None, "3.12.13")
-    assert key is None and "crates/a/src/lib.rs" in why[0]
-    _git(repo, "checkout", "--", "crates")
+    # Any path git reports makes a tree that is not a commit: no key, whether or not it is an input.
+    for relative in ("docs/n.md", "crates/a/tests/t.rs", "crates/a/src/lib.rs", "python/protocore/__init__.py",
+                     "Cargo.lock"):
+        (repo / relative).write_text("edited")
+        key, why = build.wheel_key("gate", None, "3.12.13")
+        assert key is None and relative in why[0], relative
+        _git(repo, "checkout", "--", relative)
+        assert build.wheel_key("gate", None, "3.12.13")[0] is not None
     (repo / "crates" / "a" / "src" / "new.rs").write_text("untracked")
     assert build.wheel_key("gate", None, "3.12.13")[0] is None
     (repo / "crates" / "a" / "src" / "new.rs").unlink()
@@ -212,6 +252,17 @@ def test_the_reference_result_is_reused_and_a_change_of_its_key_makes_it_again(r
     monkeypatch.setattr(runner, "_sha256", lambda path: "other" if path.name == "_gate_plugin.py" else "same")
     get(sha="b" * 40, tests=("tests/b.py",), env=other_lock)
     assert len(calls) == 6, "another plugin"
+    # So is a changed export/UPSTREAM, and a changed reference-environment file.
+    monkeypatch.setattr(runner, "_sha256", lambda path: "other" if path.name == "_gate_plugin.py" else
+                        "u2" if path.name == "UPSTREAM" else "same")
+    get(sha="b" * 40, tests=("tests/b.py",), env=other_lock)
+    assert len(calls) == 7, "another export/UPSTREAM"
+    monkeypatch.setattr(runner, "_sha256", lambda path: "other" if path.name == "_gate_plugin.py" else
+                        "u2" if path.name == "UPSTREAM" else "e2" if path.name == "reference_env.toml" else "same")
+    get(sha="b" * 40, tests=("tests/b.py",), env=other_lock)
+    assert len(calls) == 8, "another reference_env.toml"
+    get(sha="b" * 40, tests=("tests/b.py",), env=other_lock)
+    assert len(calls) == 8, "and the new key is kept"
 
 
 def test_a_reference_that_does_not_reproduce_is_not_kept(runner, tmp_path, monkeypatch):

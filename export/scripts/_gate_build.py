@@ -23,7 +23,7 @@ builds it only when the key is new:
   interpreter, ``rustc -vV``, ``maturin --version`` and the compiler
   environment (``RUSTFLAGS``, ``CARGO_PROFILE_*``, ...). The release profile's
   settings live in ``Cargo.toml``, an input;
-* a tree with an uncommitted or untracked path among the inputs has no key: its
+* a tree with any uncommitted or untracked path has no key: its
   wheel is built, used for this run and never kept (the gate fails such a tree
   anyway - the wheel answers for a commit only).
 
@@ -54,9 +54,17 @@ NOT_INPUTS = frozenset({"docs", "export", "scripts", "bench", ".github", "README
 #: Directories of a crate its library, which is what the wheel carries, is not made of.
 NOT_LIBRARY = ("tests", "benches", "examples")
 _CRATE_SIDE = re.compile(r"crates/[^/]+/(?:" + "|".join(NOT_LIBRARY) + r")/")
-#: Environment variables that change what a compiler makes of the same files.
-BUILD_ENV_PREFIXES = ("RUSTFLAGS", "CARGO_ENCODED_RUSTFLAGS", "CARGO_PROFILE_", "CARGO_BUILD_TARGET", "RUSTC",
-                      "CARGO_TARGET_", "MATURIN_", "PYO3_", "CC", "CXX", "CFLAGS", "LDFLAGS", "RUSTUP_TOOLCHAIN")
+#: Environment variables that change what a compiler makes of the same files: the compiler's and the linker's
+#: own, every ``CARGO_*`` (profile, target, flags, config overrides), ``MATURIN_*``, ``PYO3_*`` and
+#: ``PROTOCORE_*`` - except what only says where things are kept or how a run is shown.
+BUILD_ENV_PREFIXES = ("RUSTFLAGS", "RUSTC", "RUSTDOC", "RUSTUP_TOOLCHAIN", "CARGO", "MATURIN_", "PYO3_", "PROTOCORE_",
+                      "CC", "CXX", "CFLAGS", "CXXFLAGS", "LDFLAGS", "SOURCE_DATE_EPOCH")
+BUILD_ENV_NOT_INPUTS = frozenset({
+    "CARGO_BUILD_JOBS", "CARGO_TARGET_DIR", "CARGO_HOME", "CARGO_INCREMENTAL", "CARGO_TERM_COLOR",
+    "CARGO_TERM_PROGRESS_WHEN", "CARGO_TERM_PROGRESS_WIDTH", "CARGO_TERM_VERBOSE", "CARGO_NET_OFFLINE",
+    "CARGO_NET_RETRY", "CARGO_HTTP_TIMEOUT", "CARGO_LOG", "CARGO_BUILD_BUILD_DIR", "CARGO_BUILD_TARGET_DIR",
+    "PROTOCORE_GATE_CACHE", "PROTOCORE_PINNED_DIR", "PROTOCORE_PINNED_TREE", "PROTOCORE_UPSTREAM",
+    "PROTOCORE_UPSTREAM_REV", "PROTOCORE_GATE_SPEC"})
 #: Format of the cache; a change of how a key is made bumps it.
 FORMAT = "1"
 #: Wheels of one kind kept besides the newest.
@@ -104,8 +112,8 @@ def _is_input(path: str) -> bool:
 def input_digest() -> tuple[str | None, list[str]]:
     """The digest of the wheel's inputs at ``HEAD``, and the input paths that are not what ``HEAD`` holds.
 
-    ``(None, ...)`` when the tree cannot be keyed: not a git tree, or an input
-    path is modified or untracked (the second element names up to ten).
+    ``(None, ...)`` when the tree cannot be keyed: not a git tree, or a path is
+    modified or untracked (the second element names up to ten).
     """
     tree = _git("ls-tree", "-r", "-z", "HEAD")
     if tree.returncode != 0:
@@ -115,9 +123,8 @@ def input_digest() -> tuple[str | None, list[str]]:
         meta, _, path = line.partition("\t")
         if path and _is_input(path):
             entries.append(f"{path} {meta.split()[2]}")
-    pathspec = [".", *(f":(exclude){name}" for name in sorted(NOT_INPUTS)),
-                *(f":(exclude,glob)crates/*/{name}/**" for name in NOT_LIBRARY)]
-    status = _git("status", "--porcelain=v1", "--untracked-files=all", "--", *pathspec)
+    # Any path git reports - an input or not - is a tree that is not a commit: no key.
+    status = _git("status", "--porcelain=v1", "--untracked-files=all")
     if status.returncode != 0:
         return None, ["git status failed"]
     dirty = [line for line in status.stdout.splitlines() if line.strip()]
@@ -136,7 +143,8 @@ def _tool(*argv: str) -> str:
 
 def profile_digest(kind: str, features: str | None, python: str) -> str:
     """What the build does with the inputs: features, interpreter, compiler, tools, environment."""
-    env = sorted(f"{k}={v}" for k, v in os.environ.items() if k.startswith(BUILD_ENV_PREFIXES))
+    env = sorted(f"{k}={v}" for k, v in os.environ.items()
+                 if k.startswith(BUILD_ENV_PREFIXES) and k not in BUILD_ENV_NOT_INPUTS)
     parts = [FORMAT, kind, f"features={features or ''}", f"python={python}", _tool("rustc", "-vV"),
              _tool("cargo", "--version"), _tool("maturin", "--version"), *env]
     return hashlib.sha256("\n".join(parts).encode()).hexdigest()

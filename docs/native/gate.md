@@ -145,7 +145,7 @@ stand-in uses is `(not named)`.
 The reference result is cached per set of files (`target/upstream-gate/
 reference-cache.json`, `reference-cache-<hash>.json` for an area) and reused,
 without a flag, when its key is the same: the pin, the lock, the interpreter,
-`export/gate/reference_env.toml`, the plugin, the node ceilings and the test
+`export/UPSTREAM`, `export/gate/reference_env.toml`, the plugin, the node ceilings and the test
 paths. A result is kept only when it reproduces what the pin's suite gives.
 `--fresh-reference` or `GATE_FRESH=1` runs the reference again. Each worktree
 has its own `target/` (`PROTOCORE_GATE_CACHE` moves the cache's lock files and
@@ -169,10 +169,11 @@ again. What it keeps and what it runs together, none of it changing a verdict:
   except the top-level `docs`, `export`, `scripts`, `bench`, `.github`, the
   Markdown of the front and `clippy.toml`, and the `tests`, `benches` and
   `examples` of each crate, plus the profile: cargo features, interpreter,
-  `rustc -vV`, `maturin --version`, the compiler's environment. A new
-  top-level entry counts as an input until `NOT_INPUTS` says otherwise. A
-  tree with an uncommitted or untracked input has no key: its wheel is built,
-  used and not kept. Each build has a cargo target directory of its own
+  `rustc -vV`, `maturin --version`, the compiler's environment (`RUSTFLAGS`,
+  `RUSTC*`, every `CARGO_*` but the ones that only say where things are kept,
+  `MATURIN_*`, `PYO3_*`, `PROTOCORE_*`). A new top-level entry counts as an
+  input until `NOT_INPUTS` says otherwise. A tree with any uncommitted or
+  untracked path has no key: its wheel is built, used and not kept. Each build has a cargo target directory of its own
   (`target/gate/cargo-gate`, `cargo-release`), so the two go together and
   `cargo clippy` and `cargo test` do not wait for them.
 - **Beside the Rust steps.** `scripts/gate.sh` and `scripts/unit_gate.sh` start

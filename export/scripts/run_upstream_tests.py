@@ -97,7 +97,7 @@ sys.path.insert(0, str(SCRIPTS))
 import _gate_build  # noqa: E402
 import _gate_shards  # noqa: E402
 from _subsets import load as load_subsets  # noqa: E402
-from _upstream import pin, pinned_tree, require_held, tree_commit, tree_differences  # noqa: E402
+from _upstream import UPSTREAM_FILE, pin, pinned_tree, require_held, tree_commit, tree_differences  # noqa: E402
 
 GATE_DIR = REPO_ROOT / "target" / "upstream-gate"
 
@@ -1163,12 +1163,14 @@ REFERENCE_CACHE_FORMAT = 2
 def _reference_key(sha: str, tests: list[str], env_spec: dict) -> dict:
     """What the reference result is a function of.
 
-    The pinned commit and the test paths; the interpreter and the lock (the
+    The pinned commit and ``export/UPSTREAM`` (which says where it is and what
+    version it is); the test paths; the interpreter and the lock (the
     venv is made of them, and of the checkout); the reference environment's
     own file (the tool versions); the plugin that records the result; the
     ceilings the plugin is given; and the format of this cache.
     """
-    return {"format": REFERENCE_CACHE_FORMAT, "pin": sha, "lock": env_spec["lock_sha256"],
+    return {"format": REFERENCE_CACHE_FORMAT, "pin": sha, "upstream": _sha256(UPSTREAM_FILE),
+            "lock": env_spec["lock_sha256"],
             "python": env_spec["python"], "env": _sha256(ENV_FILE), "tests": tests,
             "plugin": _sha256(SCRIPTS / "_gate_plugin.py"),
             "timeouts": [NODE_TIMEOUT_SECONDS, NODE_TIMEOUT_REPEAT_SECONDS, NODE_TIMEOUT_GRACE_SECONDS]}
