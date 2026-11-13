@@ -10,12 +10,6 @@
 area = "tools"
 
 [[exceptions]]
-tests = ["tests/unit/runtime/test_tool_retrieval_caching.py::test_the_bundled_lexicon_is_built_once_for_every_registry"]
-reason = "patches Lexicon.from_translations and clears _bundled_lexicon to count builds; the native bundled lexicon is built once per process by the crate, which calls no Python classmethod"
-native_substitute = "crates/protocore/tests/tools_caches.rs::the_bundled_lexicon_is_built_once_for_every_registry"
-expect = "has no attribute '__func__'"
-
-[[exceptions]]
 tests = ["tests/unit/runtime/test_tool_surface.py::test_the_definitions_are_costed_once_per_digest"]
 reason = "patches tool_surface.estimate_tokens to count calls; the native tool_surface_tokens calls the crate's estimator directly"
 native_substitute = "crates/protocore/tests/tools_caches.rs::the_definitions_are_costed_once_per_digest"

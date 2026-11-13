@@ -5,8 +5,11 @@
 //! What the retrieval and surface caches build, and how often.
 //!
 //! The reference's tests count builds by patching a class or a function of
-//! the module; the native registry and surface do not look either up there,
-//! so the same properties are asserted here, on the crate's own counters.
+//! the module. The wheel's registry reads the catalogue, index and bundled
+//! lexicon constructors off the module when it builds, so those tests run
+//! there; the surface's token estimator is called directly, so its property is
+//! asserted here. The same properties of the registry are asserted here too,
+//! on the crate's own counters and on the builders a host hands in.
 
 use std::cell::Cell;
 use std::sync::Arc;

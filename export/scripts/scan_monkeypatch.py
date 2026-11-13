@@ -116,6 +116,10 @@ HONOURED = {
     "protocore.runtime.tool_registry.ToolIndex": (
         BIND_TOOLS / "registry.rs", 'replaced(py, "ToolIndex"',
         "the registry reads the name off the module when its cache misses and builds through the class it finds"),
+    "protocore.runtime.tool_retrieval.Lexicon.from_translations": (
+        BIND_TOOLS / "retrieval.rs", "from_translations_untouched",
+        "the bundled lexicon is built as Lexicon.from_translations(<the bundled translations>) through the "
+        "attribute the class holds when it is missing, once for every registry"),
 }
 
 

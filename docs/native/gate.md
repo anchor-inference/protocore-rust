@@ -346,7 +346,11 @@ fixture, helper) and the node ids it reaches (after parametrization, from
 
 - `port` (a): an attribute of an object the test holds (`engine.*`,
   `run.tools.*`) or the clock (`time.time`, `time.monotonic`, `<module>.time`)
-  in a test that only drives a turn: the turn reaches it through Python;
+  in a test that only drives a turn: the turn reaches it through Python; and a
+  name of a translated module the binding looks up through Python when it
+  builds (`HONOURED` in the script: the registry's `AnalyzedCatalogue` and
+  `ToolIndex`, `Lexicon.from_translations`), believed only while the binding's
+  source still holds the lookup;
 - `host`: the test holds the object but the binding does not see the patch,
   so it is not counted as honoured: a method of `engine.context_manager` that
   the native manager does not have, the seams `engine.needs_compaction` /
