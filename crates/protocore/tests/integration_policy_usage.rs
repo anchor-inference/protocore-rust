@@ -21,7 +21,6 @@ use protocore::ports::llm::{LlmProvider, ProviderStream};
 use protocore::ports::{PortError, PortFuture, native};
 use protocore::runtime::events::types::EventType;
 use protocore::runtime::loop_state::LoopState;
-use protocore::runtime::query_engine::TurnError;
 use protocore::tests_support::adapters::InMemoryLLMProvider;
 use serde_json::{Map, Value, json};
 
@@ -139,18 +138,18 @@ async fn with_the_ledger_off_the_retry_goes_ahead_without_a_usage_row() {
 }
 
 #[tokio::test]
-async fn with_the_ledger_on_the_missing_rows_are_named() {
+async fn with_the_ledger_on_the_failed_attempt_is_a_usage_row() {
     let rig = silent_rig(true);
     let admitted = rig.engine.admit(Some(hello())).unwrap();
     let (mut pull, task) = start(&rig.engine, admitted);
-    collect(&mut pull).await;
-    match task.await.unwrap() {
-        Err(TurnError::Port(error)) if protocore::runtime::query::is_unbuilt(&error) => {
-            assert!(
-                error.raised().message().contains("_policy_commit_usage"),
-                "{error:?}"
-            );
-        }
-        other => panic!("the row is not dropped quietly: {other:?}"),
-    }
+    let events = collect(&mut pull).await;
+    task.await.unwrap().unwrap();
+    let rows: Vec<_> = events
+        .iter()
+        .filter(|e| e.kind == EventType::UsageCommitted)
+        .collect();
+    assert!(!rows.is_empty(), "{events:?}");
+    assert_eq!(rows[0].payload["kind"], json!("inference"));
+    assert_eq!(rows[0].payload["success"], json!(false));
+    assert_eq!(rig.engine.state(), LoopState::Failed);
 }
