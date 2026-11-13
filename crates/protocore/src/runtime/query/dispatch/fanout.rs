@@ -730,6 +730,17 @@ pub fn synthesize_delegation_error_result(
     (vec![event], outcome)
 }
 
+/// Whether a child's error is an `Exception` of the host
+/// (`isinstance(raw, Exception)`, `query.py:4623`), a part not built yet
+/// left out: that one stays loud.
+fn child_raised_exception(error: &TurnError) -> bool {
+    match error {
+        TurnError::Unbuilt { .. } => false,
+        TurnError::Port(port) if port.is_unbuilt() => false,
+        other => other.is_exception(),
+    }
+}
+
 /// `_dispatch_subagent_under_semaphore(engine, tool_call, semaphore, budget,
 /// dispatch_order=, dispatch_group=)` (`:7287`): the group's width first,
 /// then one slot of the tree, released once the child returned.
@@ -866,15 +877,15 @@ async fn delegation_batch_in_step(
         concurrency_cap,
         batch.iter().map(|t| t.name.as_str()).collect::<Vec<_>>().join(",")
     );
-    // `return_exceptions=True`: a child that raised an `Exception` answers
-    // with its own error; anything else ends the batch.
+    // `return_exceptions=True`: a child that raised an `Exception` (any
+    // error of the turn the host reads as one) answers with its own error;
+    // anything else ends the batch, and so does a part not built yet.
     let mut results = Vec::with_capacity(gathered.len());
     for (tool_call, outcome) in batch.iter().zip(gathered) {
         match settled(outcome) {
             Ok(drained) => results.push((tool_call, drained)),
-            Err(TurnError::Port(PortError::Exception(raised)))
-                if !raised.is_instance("protocore._rs.UnbuiltError") =>
-            {
+            Err(error) if child_raised_exception(&error) => {
+                let raised = PortError::from(error).raised().clone();
                 let class = raised
                     .classes()
                     .first()
@@ -908,4 +919,39 @@ async fn delegation_batch_in_step(
         "parallel_subagents",
     )
     .await
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// `isinstance(raw, Exception)` over the errors a child's drive ends
+    /// with: a native error the host raises as `RuntimeError` or
+    /// `ValueError` is one; a cancellation, a close, another
+    /// `BaseException` and a part not built yet are not.
+    #[test]
+    fn a_child_error_the_host_reads_as_an_exception_answers_for_itself() {
+        let exception = PortError::exception(["builtins.KeyError", "builtins.Exception"], "k");
+        let base = PortError::Base(crate::ports::Raised::new(
+            ["builtins.KeyboardInterrupt", "builtins.BaseException"],
+            "",
+        ));
+        let unbuilt: PortError = TurnError::unbuilt(AREA, "a part").into();
+        for (error, expected) in [
+            (TurnError::Internal("ledger".into()), true),
+            (TurnError::Port(exception), true),
+            (TurnError::unbuilt(AREA, "a part"), false),
+            (TurnError::Port(unbuilt), false),
+            (TurnError::Port(base), false),
+            (TurnError::Cancelled, false),
+            (TurnError::Closed, false),
+        ] {
+            assert_eq!(child_raised_exception(&error), expected, "{error:?}");
+        }
+        let raised = PortError::from(TurnError::Internal("ledger".into()));
+        assert_eq!(
+            raised.raised().classes()[0].as_ref(),
+            "builtins.RuntimeError"
+        );
+    }
 }
