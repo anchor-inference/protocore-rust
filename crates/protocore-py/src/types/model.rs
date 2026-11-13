@@ -824,6 +824,41 @@ fn declares_a_mapping(model: &str, name: &str) -> bool {
         .is_some_and(|field| field.annotation.starts_with("dict[") || field.annotation == "dict")
 }
 
+/// Whether field `name` of `model` is declared a tuple (`tuple[...]`).
+fn declares_a_tuple(model: &str, name: &str) -> bool {
+    crate::types::model_catalog::MODELS
+        .iter()
+        .find(|spec| spec.name == model)
+        .and_then(|spec| spec.fields.iter().find(|field| field.name == name))
+        .is_some_and(|field| field.annotation.starts_with("tuple[") || field.annotation == "tuple")
+}
+
+/// What a host field holds for `value`: the object as it was given, except
+/// that a field the reference declares a tuple holds one whatever sequence
+/// it was given - a list above all, which is what a JSON document and a
+/// dump read back give (`ToolResult.evidence_records: tuple[Any, ...]`).
+/// Pydantic reads a list, a set or a frozenset into such a field as a
+/// tuple of the same items; two models that differ only in which of them
+/// they were given are equal.
+fn held_as_declared<'py>(
+    model: &str,
+    name: &str,
+    value: Bound<'py, PyAny>,
+) -> PyResult<Bound<'py, PyAny>> {
+    use pyo3::types::{PyFrozenSet, PyList, PySet, PyTuple};
+    if !declares_a_tuple(model, name) {
+        return Ok(value);
+    }
+    if let Ok(list) = value.cast_exact::<PyList>() {
+        return Ok(list.to_tuple().into_any());
+    }
+    if value.is_instance_of::<PySet>() || value.is_instance_of::<PyFrozenSet>() {
+        let items = value.try_iter()?.collect::<PyResult<Vec<_>>>()?;
+        return Ok(PyTuple::new(value.py(), items)?.into_any());
+    }
+    Ok(value)
+}
+
 /// Whether `value` holds anything but JSON data as JSON reads it back (exact
 /// `dict` with text keys, `list`, `str`, `int`, a finite `float`, `bool`, `None`): a
 /// tuple, bytes, a set, a member of an enumeration, any other object.
@@ -1195,7 +1230,10 @@ fn split_host_read<'py>(
     let mut given: Vec<(String, Bound<'py, PyAny>)> = Vec::new();
     for (key, value) in mapping.iter() {
         match key.extract::<String>() {
-            Ok(name) if host.contains(&name.as_str()) => given.push((name, value)),
+            Ok(name) if host.contains(&name.as_str()) => {
+                let held = held_as_declared(model, &name, value)?;
+                given.push((name, held));
+            }
             _ => rest.set_item(key, value)?,
         }
     }
