@@ -349,7 +349,7 @@ fixture, helper) and the node ids it reaches (after parametrization, from
   in a test that only drives a turn: the turn reaches it through Python; and a
   name of a translated module the binding looks up through Python when it
   builds (`HONOURED` in the script: the registry's `AnalyzedCatalogue` and
-  `ToolIndex`, `Lexicon.from_translations`),
+  `ToolIndex`, `Lexicon.from_translations`, the surface's `estimate_tokens`),
   believed only while both hold: the binding's source still carries the lookup
   that reads the name at the moment of the build, and a binding test that
   replaces the name and counts the replacement's calls is still defined.

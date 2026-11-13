@@ -134,6 +134,12 @@ HONOURED: dict[str, tuple[Path, str, Path, str, str]] = {
         _BUILDERS, "test_the_bundled_lexicon_is_built_once_for_every_registry",
         "the bundled lexicon is built as Lexicon.from_translations(<the bundled translations>) through the "
         "attribute the class holds when it is missing, once for every registry"),
+    "protocore.runtime.tool_surface.estimate_tokens": (
+        BIND_TOOLS / "surface.rs", 'facade_attr(py, MODULE, "estimate_tokens")',
+        BIND_TESTS / "test_tools_surface_estimate.py",
+        "test_a_replaced_estimator_is_called_once_per_definition_of_a_new_digest",
+        "tool_surface_tokens reads the name off the module when a digest has to be costed and calls what "
+        "it finds for every definition"),
 }
 
 

@@ -8,9 +8,3 @@
 #   native_substitute = "the crate or binding test that asserts the same property"
 
 area = "tools"
-
-[[exceptions]]
-tests = ["tests/unit/runtime/test_tool_surface.py::test_the_definitions_are_costed_once_per_digest"]
-reason = "patches tool_surface.estimate_tokens to count calls; the native tool_surface_tokens calls the crate's estimator directly"
-native_substitute = "crates/protocore/tests/tools_caches.rs::the_definitions_are_costed_once_per_digest"
-expect = "== 0"
