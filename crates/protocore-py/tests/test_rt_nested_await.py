@@ -206,3 +206,42 @@ async def test_calls_after_the_handler_are_the_consumers_again(scripted):
     )
     assert await _within(collect(turn)) == ["wrapped", "plain", "wrapped again", "sync"]
     assert order == ["wrapped", "handler done", "plain", "wrapped again", "handler done", "sync"]
+
+
+async def test_a_next_awaited_from_another_task_is_refused_not_left_waiting(scripted):
+    # The reference runs the wrapped call in the task that awaits `next_`.
+    # Here the turn's consumer is inside the handler and cannot make the
+    # call for another task: the await is refused at once.
+    from protocore._rs import UnbuiltError
+
+    called = []
+
+    async def handler(next_):
+        return await asyncio.create_task(next_())
+
+    async def tool():
+        called.append(1)
+
+    turn = scripted([("around", 0, 1, ())], hosts=[handler, tool])
+    with pytest.raises(UnbuiltError, match="from a task other than the one the handler runs in"):
+        await _within(collect(turn))
+    assert called == []
+    assert turn.outcomes == ["port:protocore._rs.UnbuiltError"]
+
+
+async def test_a_next_kept_past_its_handler_is_not_refused_for_its_task(scripted):
+    kept = []
+
+    async def handler(next_):
+        kept.append(next_)
+        return "returned without asking"
+
+    async def tool():
+        return "late"
+
+    turn = scripted([("around", 0, 1, ())], hosts=[handler, tool])
+    assert await _within(collect(turn)) == ["returned without asking"]
+    # Awaited after the turn that made it is over, from another task: the
+    # turn is not waiting for the handler, so it is not refused, and it
+    # ends at once because nobody is there to answer.
+    await _within(asyncio.create_task(kept[0]()))

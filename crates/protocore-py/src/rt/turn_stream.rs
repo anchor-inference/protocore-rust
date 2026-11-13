@@ -98,6 +98,9 @@ struct State {
     /// When the consumer's task last came back from a suspension: the
     /// start of the step of the loop it is running in.
     running_since: Option<std::time::Instant>,
+    /// The drive whose call into the host made this awaitable, when it was
+    /// made inside the step of one.
+    made_in: Option<Drive>,
 }
 
 /// A native turn as the consumer sees it.
@@ -119,6 +122,7 @@ impl TurnStream {
                 stepping: None,
                 saved_cancel: None,
                 running_since: None,
+                made_in: stepped_now(),
             }),
         }
     }
@@ -249,6 +253,22 @@ fn start(slf: &Bound<'_, TurnStream>) -> Result<(), PyErr> {
             "the native turn was already started",
         ));
     };
+    // An awaitable that waits for the turn whose call made it, awaited by
+    // another task while that call is still being stepped: the turn's
+    // consumer is inside the call and cannot come here.
+    let made_in = with(slf, |s| s.made_in.take());
+    if body.asks_its_maker()
+        && let Some(maker) = &made_in
+        && maker.steps_a_call()
+        && !maker.consumed_by(&task)
+    {
+        with(slf, |s| s.phase = Phase::Done);
+        return Err(crate::surface::unbuilt::UnbuiltError::new_err(
+            "awaiting the next_ of an around handler from a task other than the one the handler \
+             runs in is not built yet: its native translation (area bridge) has not landed in \
+             this wheel",
+        ));
+    }
     let drive = new_drive(queue, body.events());
     drive.step_clock.restart();
     drive.set_consumer_task((!task.is_none()).then(|| task.clone().unbind()));

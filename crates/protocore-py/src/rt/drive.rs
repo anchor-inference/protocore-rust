@@ -572,6 +572,20 @@ impl DriveShared {
     }
 
     /// Remember the consumer's task, on the loop's thread at the first step.
+    /// Whether `task` is the task that consumes this drive.
+    pub(crate) fn consumed_by(&self, task: &Bound<'_, PyAny>) -> bool {
+        self.slot.with(|s| {
+            s.task
+                .as_ref()
+                .is_some_and(|own| own.as_ptr() == task.as_ptr())
+        })
+    }
+
+    /// Whether the consumer is stepping a call of the host for this drive.
+    pub(crate) fn steps_a_call(&self) -> bool {
+        self.slot.with(|s| s.inline.is_some())
+    }
+
     pub(crate) fn set_consumer_task(&self, task: Option<Py<PyAny>>) {
         let previous = self.slot.with(|s| std::mem::replace(&mut s.task, task));
         drop(previous);
@@ -1357,6 +1371,17 @@ pub(crate) trait TurnBody: Send + 'static {
     }
 
     fn run(self: Box<Self>, drive: Drive) -> BoxFuture<'static, DriveResult>;
+
+    /// Whether the body waits for the turn whose call into the host made
+    /// its awaitable to do something for it (the `next_` of an around
+    /// chain: the turn makes the wrapped call). Such an awaitable is served
+    /// only in the task that turn's consumer runs the call in
+    /// ([`DriveShared::lend`]); awaited from another task while that call
+    /// is still being stepped, it is refused rather than left to wait for
+    /// a consumer that cannot come.
+    fn asks_its_maker(&self) -> bool {
+        false
+    }
 
     /// Whether this body is a turn. A native coroutine that only runs a
     /// step of the runtime for the host (a hook dispatch, a compaction

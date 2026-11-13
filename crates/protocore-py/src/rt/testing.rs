@@ -386,6 +386,10 @@ impl TurnBody for AskTheTurn {
         false
     }
 
+    fn asks_its_maker(&self) -> bool {
+        true
+    }
+
     fn run(self: Box<Self>, drive: Drive) -> BoxFuture<'static, DriveResult> {
         Box::pin(async move {
             let (reply, answer) = futures::channel::oneshot::channel();

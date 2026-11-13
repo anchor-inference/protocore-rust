@@ -250,17 +250,23 @@ were asked. A cancellation of the turn's call finds the future its
 coroutine waits on through the drive that steps it (`CallCtl::server`).
 
 What is not served: a handler that awaits `next_` from another task it
-made (`asyncio.create_task(next_(ctx))`). That awaitable's first step is
-not inside the handler's call, nothing is lent, and the tool's call waits
-for the handler to return, as every request behind a stepped call does;
-the reference runs the tool in that other task.
+made (`asyncio.create_task(next_(ctx))`). The reference runs the tool in
+that other task; here the turn's consumer is inside the handler and cannot
+make the call for another task, and the handler waits for that task, so
+the two would wait for each other. A body that waits for the turn whose
+call made its awaitable says so (`TurnBody::asks_its_maker`: the `next_`
+of a chain), and such an awaitable, made inside a stepped call and first
+stepped by another task while that call is still being stepped, raises
+`UnbuiltError` from that first step instead. Awaited after the handler
+returned it is not refused: the turn is not waiting for the handler then.
 
 `test_rt_nested_await.py` (each test bounds its own wait; all of them time
 out without the lending): the wrapped call in the handler's task and
 context, a `next_` called twice, a handler that never asks, the wrapped
 call's error out of `next_`, the consumer's cancellation unwinding tool
-then handler, a handler inside a handler, and the consumer's own calls
-after the handler.
+then handler, a handler inside a handler, the consumer's own calls after
+the handler, and a `next_` awaited from another task (refused) or kept
+past its handler (not refused).
 
 **After code of the host.** A body may give the drive a hook
 (`TurnBody::after_host`) that the drive runs, with the GIL, on the thread
