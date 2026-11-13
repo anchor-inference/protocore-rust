@@ -24,6 +24,7 @@ mod forced;
 mod longfile;
 mod narration;
 mod pending;
+mod query;
 mod slots;
 mod soft_stop;
 
@@ -34,6 +35,7 @@ pub(crate) fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
     pending::register(m)?;
     longfile::register(m)?;
     soft_stop::register(m)?;
+    query::register(m)?;
     slots::register_all(m.py())?;
     Ok(())
 }
