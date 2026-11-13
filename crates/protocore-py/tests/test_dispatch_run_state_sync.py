@@ -106,7 +106,7 @@ class _ScriptedLLM:
         return max(1, len(text) // 4)
 
 
-def _engine(llm: _ScriptedLLM, tools: list[Tool]) -> QueryEngine:
+def _engine(llm: _ScriptedLLM, tools: list[Tool], *, rc: LoopConstants | None = None) -> QueryEngine:
     registry = InMemoryToolRegistry()
     for tool in tools:
         registry.register(tool)
@@ -116,7 +116,7 @@ def _engine(llm: _ScriptedLLM, tools: list[Tool]) -> QueryEngine:
             tenant_id="tenant-test",
             session_id="sess-sync",
             model_name="m",
-            rc=LoopConstants(model_context_window=8_192, tool_preconditions_enabled=True),
+            rc=rc or LoopConstants(model_context_window=8_192, tool_preconditions_enabled=True),
         ),
         llm_provider=llm,  # type: ignore[arg-type]
         tool_registry=registry,
