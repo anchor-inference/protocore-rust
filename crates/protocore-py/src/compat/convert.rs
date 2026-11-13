@@ -693,7 +693,32 @@ impl FromHost for c::ToolResult {
                 value.get_type().name()?.to_string(),
             ));
         }
-        model_from_host(value, "protocore.contracts.types.ToolResult")
+        let mut result: c::ToolResult =
+            model_from_host(value, "protocore.contracts.types.ToolResult")?;
+        // `evidence_records` holds `EvidenceRecord` instances only (the
+        // model refuses anything else) and no dump carries them: each is
+        // read off the object into the crate's record.
+        let held = value.getattr("evidence_records")?;
+        if held.is_truthy()? {
+            let record_class = facade_class(py, "protocore.contracts.evidence.EvidenceRecord")?;
+            let mut records = Vec::new();
+            for item in held.try_iter()? {
+                let item = item?;
+                if !item.is_instance(&record_class)? {
+                    // Not a record: the count stands and the dispatcher
+                    // refuses the result loudly.
+                    result.evidence_given = result.evidence_given.max(1);
+                    return Ok(result);
+                }
+                records.push(model_from_host::<protocore::contracts::evidence::EvidenceRecord>(
+                    &item,
+                    "protocore.contracts.evidence.EvidenceRecord",
+                )?);
+            }
+            result.evidence_records = records;
+            result.evidence_given = 0;
+        }
+        Ok(result)
     }
 }
 
