@@ -142,9 +142,16 @@ async def test_rearm_refuses_a_live_engine_and_starts_a_settled_one_over() -> No
 
 
 async def test_a_counter_holds_only_its_type() -> None:
-    engine, _, _ = _engine()
+    engine, llm, _ = _engine()
+    await _turn(engine, llm)
+    value = object()
+    engine._consecutive_empty_responses = value
+    assert engine._consecutive_empty_responses is value
     with pytest.raises(rs.UnbuiltError, match="_consecutive_empty_responses"):
-        engine._consecutive_empty_responses = object()
+        await _turn(engine, llm)
+    # A re-arm starts the counter over, as the pin's does.
+    engine.rearm()
+    assert engine._consecutive_empty_responses == 0
 
 
 async def test_replace_history_refuses_a_blank_reason_and_rewrites_the_history() -> None:
