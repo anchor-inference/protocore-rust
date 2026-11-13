@@ -105,13 +105,6 @@ impl LiveHistory {
     }
 
     /// The list as it is held, without a look: for the look itself, which
-    /// puts the messages the host changed in their places, and for nothing
-    /// that reads a message.
-    pub fn as_held(&self) -> &HistorySnapshot {
-        &self.list
-    }
-
-    /// The list as it is held, without a look: for the look itself, which
     /// puts the messages the host changed in their places (the binding's
     /// `engine/history.rs`), and for nothing that reads a message. Not
     /// part of the engine's surface.
@@ -631,6 +624,21 @@ mod tests {
         flag.wait().await;
         flag.clear();
         assert!(!flag.is_set());
+    }
+
+    #[test]
+    fn a_proof_that_the_history_was_looked_at_is_not_send() {
+        // Two impls for every type, one more for a `Send` one: naming the
+        // item with an inferred parameter is ambiguous, and does not
+        // compile, exactly when the type is `Send`.
+        trait AmbiguousIfSend<A> {
+            fn checked() {}
+        }
+        impl<T: ?Sized> AmbiguousIfSend<()> for T {}
+        #[allow(dead_code)]
+        struct IsSend;
+        impl<T: ?Sized + Send> AmbiguousIfSend<IsSend> for T {}
+        <HistoryFresh as AmbiguousIfSend<_>>::checked();
     }
 
     #[test]
