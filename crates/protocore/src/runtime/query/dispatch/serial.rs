@@ -296,15 +296,20 @@ pub fn calls_over_cap(engine: &QueryEngine, calls: &[ToolCall]) -> BTreeSet<Stri
     over
 }
 
-fn push_history(engine: &QueryEngine, message: Message) {
+pub(super) fn push_history(engine: &QueryEngine, message: Message) {
     engine.with_state_host(|s| s.history.push(message));
 }
 
-fn tool_message(block: ToolResultBlock) -> Message {
+pub(super) fn tool_message(block: ToolResultBlock) -> Message {
     Message::new(MessageRole::Tool, vec![ContentBlock::ToolResult(block)])
 }
 
-fn error_result_event(engine: &QueryEngine, call_id: &str, kind: &str, message: &str) -> TurnEvent {
+pub(super) fn error_result_event(
+    engine: &QueryEngine,
+    call_id: &str,
+    kind: &str,
+    message: &str,
+) -> TurnEvent {
     let Value::Object(payload) = json!({
         "tool_call_id": call_id,
         "success": false,
@@ -386,8 +391,18 @@ async fn answer_with_group_rules(
     persist_snapshot(engine, cx).await
 }
 
+/// `_terminal_only_error_message(engine, tool_name)`.
+pub(super) fn terminal_only_error_message(engine: &QueryEngine, tool_name: &str) -> String {
+    let terminal = resolved_terminal_tool_name(engine)
+        .unwrap_or_else(|| "the configured terminal tool".to_owned());
+    format!(
+        "tool '{tool_name}' execution blocked: [terminal-only mode: deadline reached — call {terminal} \
+         now with your best-evidence answer]"
+    )
+}
+
 /// `_terminal_only_blocks(engine, tool_call)` (`query.py:10421`).
-fn terminal_only_blocks(engine: &QueryEngine, tool_call: &ToolCall) -> bool {
+pub(super) fn terminal_only_blocks(engine: &QueryEngine, tool_call: &ToolCall) -> bool {
     if !crate::runtime::soft_stop::tools_withdrawn(engine) {
         return false;
     }
@@ -566,7 +581,7 @@ pub fn rewrite_tool_result_events(
 }
 
 /// `_rehydrate_satisfied_from_history(engine)` (`query.py:10775`).
-fn rehydrate_satisfied_from_history(engine: &QueryEngine) {
+pub(super) fn rehydrate_satisfied_from_history(engine: &QueryEngine) {
     let state = engine.run_state();
     if state.with(|d| !d.satisfied_preconditions.is_empty()) {
         return;
@@ -601,7 +616,7 @@ fn rehydrate_satisfied_from_history(engine: &QueryEngine) {
 
 /// `_merge_run_metadata_into(metadata, engine.run_state)` and
 /// `_stamp_advertised_tools(metadata, engine, tool_name)`.
-fn tool_metadata(
+pub(super) fn tool_metadata(
     engine: &QueryEngine,
     cx: &CallCx,
     tool: Option<&std::sync::Arc<dyn Tool>>,
@@ -654,7 +669,7 @@ fn tool_metadata(
 }
 
 /// The dispatcher `_ensure_tool_dispatcher(engine)` builds (`:13564`).
-fn tool_dispatcher(engine: &QueryEngine, cx: &CallCx) -> ToolDispatcher {
+pub(super) fn tool_dispatcher(engine: &QueryEngine, cx: &CallCx) -> ToolDispatcher {
     let config = engine.config();
     let ports = cx.ports();
     let roles = std::sync::Arc::new(config.tool_roles.clone());
@@ -700,7 +715,7 @@ fn refuse_live_lifecycle(
 }
 
 /// `_invocation_record(engine, tool_call, intent, outcome=)` (`:11282`).
-fn invocation_record(
+pub(super) fn invocation_record(
     engine: &QueryEngine,
     tool_call: &ToolCall,
     intent: &IntentRecord,
@@ -734,7 +749,7 @@ fn invocation_record(
 }
 
 /// `_record_outcome_finished(engine, tool_call, intent, outcome)` (`:11330`).
-async fn record_outcome_finished(
+pub(super) async fn record_outcome_finished(
     engine: &QueryEngine,
     cx: &CallCx,
     tool_call: &ToolCall,
@@ -784,7 +799,7 @@ async fn durable_dispatch_start(
 }
 
 /// `_admit_fresh_result(engine, outcome)` (`query.py:7014`).
-async fn admit_fresh_result(
+pub(super) async fn admit_fresh_result(
     engine: &QueryEngine,
     cx: &CallCx,
     outcome: DispatchOutcome,
@@ -821,7 +836,7 @@ async fn admit_fresh_result(
 }
 
 /// `_record_chunk_write_success(engine, tool_call)` (`query.py:10013`).
-fn record_chunk_write_success(engine: &QueryEngine, tool_call: &ToolCall) {
+pub(super) fn record_chunk_write_success(engine: &QueryEngine, tool_call: &ToolCall) {
     let config = engine.config();
     let chunkable =
         crate::contracts::tool_chunking::chunkable_content_mutation_names(&config.tool_roles);
@@ -844,7 +859,7 @@ fn record_chunk_write_success(engine: &QueryEngine, tool_call: &ToolCall) {
 
 /// `_circuit_breaker_track_and_maybe_trip(engine, tool_call, outcome)`
 /// (`query.py:10885`): the corrective text when the tool is disabled now.
-fn circuit_breaker_track_and_maybe_trip(
+pub(super) fn circuit_breaker_track_and_maybe_trip(
     engine: &QueryEngine,
     tool_call: &ToolCall,
     outcome: &DispatchOutcome,
@@ -979,13 +994,7 @@ async fn dispatch_tool_in_step(
         engine.pin_tool_result(&tool_call.id);
     }
     if terminal_only_blocks(engine, tool_call) {
-        let terminal = resolved_terminal_tool_name(engine)
-            .unwrap_or_else(|| "the configured terminal tool".to_owned());
-        let message = format!(
-            "tool '{}' execution blocked: [terminal-only mode: deadline reached — call {terminal} \
-             now with your best-evidence answer]",
-            tool_call.name
-        );
+        let message = terminal_only_error_message(engine, &tool_call.name);
         sink.emit(
             engine,
             cx,
@@ -1405,7 +1414,12 @@ async fn finish_outcome(
 
 /// `_longfile.observe_tool_result(engine, tool_call, content, is_error=,
 /// keep_truncated=False)`.
-fn observe_longfile(engine: &QueryEngine, tool_call: &ToolCall, content: &str, is_error: bool) {
+pub(super) fn observe_longfile(
+    engine: &QueryEngine,
+    tool_call: &ToolCall,
+    content: &str,
+    is_error: bool,
+) {
     use crate::runtime::longfile_convergence::{LongfileCx, LongfileState, StallClock, is_enabled};
     let config = engine.config();
     if !is_enabled(&config.rc) {

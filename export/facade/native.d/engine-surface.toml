@@ -14,6 +14,12 @@ names = [
     "protocore.runtime.query._query",
     "protocore.runtime.query._resolve_run_work_ledger",
     "protocore.runtime.query._tool_is_delegation",
+    # Built by the dispatch area (bind/dispatch/delegation.rs).
+    "protocore.runtime.query._is_parallel_safe_tool",
+    "protocore.runtime.query._is_delegation_parallel_safe",
+    "protocore.runtime.query._delegation_child_run_count",
+    "protocore.runtime.query._delegation_is_background",
+    "protocore.runtime.query._hook_matchers_could_match_tool",
     # Built by the resume area (bind/resume/answer.rs, bind/resume/background.rs).
     "protocore.runtime.query.BACKGROUND_DETACHED_NO_POOL",
     "protocore.runtime.query.BACKGROUND_DETACHED_SESSION_NOT_REATTACHED",
