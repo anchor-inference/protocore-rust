@@ -43,12 +43,15 @@
 //! ([`DriveScope::detach`]). In the reference these are tasks of the loop
 //! that go on beside the turn and after it. Here they are kept with the
 //! turn's future ([`Whole`]) and polled by whoever polls it, never at the
-//! same time as the turn, so what they and the turn change is interleaved
-//! at their awaits only, as tasks of one loop are. Once the turn's end was
-//! handed to the consumer nobody steps the drive any more, and what such
-//! work asks of the host is answered by the loop itself
-//! ([`DriveShared::release`]): each call in a task of the host, for as long
-//! as the loop runs.
+//! same time as the turn, so while the turn lives what they and the turn
+//! change is interleaved at their awaits only, as tasks of one loop are.
+//! After the turn ended the work is polled on the runtime's worker, beside
+//! whatever runs next - the next turn of the same engine included - with the
+//! engine's state under its locks but not at the awaits of either (a
+//! deviation `docs/native.md` lists). Once the turn's end was handed to the
+//! consumer nobody steps the drive any more, and what such work asks of the
+//! host is answered by the loop itself ([`DriveShared::release`]): each call
+//! in a task of the host, for as long as the loop runs.
 //!
 //! The consumer steps one call of the host at a time, and takes the drive's
 //! next request once that call returned. A call that waits for the turn
@@ -734,9 +737,14 @@ impl DriveShared {
         while let Some(work) = self.kept.pop() {
             let alone =
                 crate::log_bridge::scoped(self.queue.clone(), CURRENT.scope(self.me(), kept(work)));
-            // No runtime: the work is dropped, as the default keeper drops
-            // it.
-            let _ = runtime::spawn(alone);
+            // No runtime (the interpreter is going away): the work cannot
+            // run, and it is said so.
+            if let Err(error) = runtime::spawn(alone) {
+                tracing::error!(
+                    target: "protocore.native",
+                    "work a turn left running was dropped: no runtime to run it ({error})"
+                );
+            }
         }
     }
 

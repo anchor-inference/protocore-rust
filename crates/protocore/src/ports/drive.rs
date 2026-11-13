@@ -44,10 +44,24 @@ pub trait DriveScope: Send + Sync + 'static {
     /// `asyncio.gather` leaves running. Nobody waits for it and nothing
     /// cancels it; what it asks of the host is answered for as long as the
     /// host is there. By default it is a task of the runtime the turn is
-    /// polled on (dropped when there is none).
+    /// polled on, which runs beside the turn, not interleaved with it at its
+    /// awaits. Polled outside a runtime there is nowhere to keep it: the work
+    /// is lost, and that is an error, never silent (an ERROR record, and a
+    /// panic in a debug build).
     fn detach(&self, work: BoxFuture<'static, ()>) {
-        if let Ok(handle) = tokio::runtime::Handle::try_current() {
-            drop(handle.spawn(work));
+        match tokio::runtime::Handle::try_current() {
+            Ok(handle) => drop(handle.spawn(work)),
+            Err(_) => {
+                drop(work);
+                tracing::error!(
+                    target: "protocore.native",
+                    "work a turn left running was dropped: the turn is polled outside a tokio \
+                     runtime and its drive keeps no work of its own"
+                );
+                if cfg!(debug_assertions) {
+                    panic!("work a turn left running was dropped: no tokio runtime to keep it");
+                }
+            }
         }
     }
 }
