@@ -134,6 +134,38 @@ pub async fn fire_lifecycle(
     let Some(registry) = lifecycle_registry(engine) else {
         return Ok((allowed_outcome(payload), None));
     };
+    fire_lifecycle_through(
+        cx,
+        registry.as_ref(),
+        &LifecycleIdentity {
+            run_id: engine.run_id(),
+            session_id: engine.session_id(),
+            tenant_id: engine.tenant_id(),
+        },
+        point,
+        payload,
+    )
+    .await
+}
+
+/// The run's identity a lifecycle context carries.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct LifecycleIdentity {
+    pub run_id: String,
+    pub session_id: String,
+    pub tenant_id: String,
+}
+
+/// `fire_lifecycle` once the registry is known to be live for the run: the
+/// same dispatch and the same `HOOK_FIRED` event, for a caller that holds the
+/// registry and the run's identity rather than a [`CorrectnessHost`].
+pub async fn fire_lifecycle_through(
+    cx: &CallCx,
+    registry: &dyn LifecycleRegistry,
+    identity: &LifecycleIdentity,
+    point: HookEvent,
+    payload: &Map<String, Value>,
+) -> Result<(LifecycleOutcome, Option<TurnEvent>), PortError> {
     if registry.registrations(cx, Some(&point))?.is_empty() {
         return Ok((allowed_outcome(payload), None));
     }
@@ -143,9 +175,9 @@ pub async fn fire_lifecycle(
             cx,
             LifecycleContext {
                 point,
-                run_id: engine.run_id(),
-                session_id: engine.session_id(),
-                tenant_id: engine.tenant_id(),
+                run_id: identity.run_id.clone(),
+                session_id: identity.session_id.clone(),
+                tenant_id: identity.tenant_id.clone(),
                 payload: payload.clone(),
             },
         ),
@@ -173,7 +205,7 @@ pub async fn fire_lifecycle(
             ),
         );
     }
-    let event = TurnEvent::new(EventType::HookFired, engine.run_id(), event_payload);
+    let event = TurnEvent::new(EventType::HookFired, identity.run_id.clone(), event_payload);
     Ok((outcome, Some(event)))
 }
 

@@ -670,10 +670,80 @@ impl ToHost for EnumKeyed {
 waits! {
     c::PendingInterrupt => "protocore.contracts.interrupt.PendingInterrupt",
     c::ToolDocument => "protocore.contracts.tool_retrieval.ToolDocument",
-    c::LifecycleRegistration => "protocore.contracts.middleware.LifecycleRegistration",
     c::ContextBundle => "protocore.runtime.context.manager.ContextBundle",
-    c::ToolPermissionDecision => "protocore.runtime.tool_permission.ToolPermissionDecision",
     c::LifecycleFailure => "protocore.contracts.middleware.LifecycleFailure",
+}
+
+const PERMISSION_MODULE: &str = "protocore.runtime.tool_permission";
+
+/// `ToolPermissionDecision` (`runtime/tool_permission.py:136`): the facade's
+/// frozen dataclass, built from its five fields and read back attribute by
+/// attribute. `modified_input` is the hook's dict and crosses as JSON data (a
+/// value JSON cannot carry is a `TypeError`, as for every map of the port).
+impl ToHost for c::ToolPermissionDecision {
+    fn to_host(self, py: Python<'_>) -> PyResult<Py<PyAny>> {
+        let kwargs = PyDict::new(py);
+        let outcome = format!("{PERMISSION_MODULE}.ToolPermissionOutcome");
+        let stage = format!("{PERMISSION_MODULE}.PermissionStage");
+        kwargs.set_item(
+            "outcome",
+            enum_to_host(py, &outcome, self.outcome.as_str())?,
+        )?;
+        kwargs.set_item("reason", self.reason)?;
+        kwargs.set_item("stage", enum_to_host(py, &stage, self.stage.as_str())?)?;
+        kwargs.set_item("modified_input", self.modified_input.to_host(py)?)?;
+        kwargs.set_item("approval_token", self.approval_token)?;
+        Ok(
+            facade_class(py, &format!("{PERMISSION_MODULE}.ToolPermissionDecision"))?
+                .call((), Some(&kwargs))?
+                .unbind(),
+        )
+    }
+}
+
+impl FromHost for c::ToolPermissionDecision {
+    fn from_host(value: &Bound<'_, PyAny>) -> PyResult<Self> {
+        let outcome = enum_value(&value.getattr("outcome")?)?;
+        let stage = enum_value(&value.getattr("stage")?)?;
+        // The reason is the policy's own object when it is not text: it is
+        // read as the text it formats as.
+        let reason = value.getattr("reason")?;
+        Ok(Self {
+            outcome: protocore::runtime::tool_permission::ToolPermissionOutcome::from_value(
+                &outcome,
+            )
+            .ok_or_else(|| {
+                PyValueError::new_err(format!("{outcome:?} is not a ToolPermissionOutcome"))
+            })?,
+            reason: reason.str()?.to_string_lossy().into_owned(),
+            stage: protocore::runtime::tool_permission::PermissionStage::from_value(&stage)
+                .ok_or_else(|| {
+                    PyValueError::new_err(format!("{stage:?} is not a PermissionStage"))
+                })?,
+            modified_input: Option::<Map<String, Value>>::from_host(
+                &value.getattr("modified_input")?,
+            )?,
+            approval_token: Option::<String>::from_host(&value.getattr("approval_token")?)?,
+        })
+    }
+}
+
+/// `LifecycleRegistration` (`contracts/middleware.py`): read from the
+/// object's fields by the hook area's reader (the handler becomes a call of
+/// the host's own callable). Handing the crate's registration to the host
+/// would need the host callable back, which a native handler no longer is.
+impl ToHost for c::LifecycleRegistration {
+    fn to_host(self, _py: Python<'_>) -> PyResult<Py<PyAny>> {
+        Err(waits_for_types(
+            "protocore.contracts.middleware.LifecycleRegistration.handler (a native handler as a Python callable)",
+        ))
+    }
+}
+
+impl FromHost for c::LifecycleRegistration {
+    fn from_host(value: &Bound<'_, PyAny>) -> PyResult<Self> {
+        crate::bind::hooks::registration_from_host(value)
+    }
 }
 
 /// A tool's result: what is not a `ToolResult` (`isinstance`) is refused
