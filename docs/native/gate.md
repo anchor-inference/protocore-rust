@@ -165,11 +165,12 @@ again. What it keeps and what it runs together, none of it changing a verdict:
 - **Wheels.** The gate's wheel (feature `gate`: the suite, the binding's tests
   and the benchmark run on it) and the release wheel (no feature) are built
   once per key and kept in `target/gate/cache/wheels/<kind>/<key>/` (the newest
-  two of each kind). The key is the git object ids of every top-level entry of
-  the tree except `docs`, `export`, `scripts`, `bench`, `.github`, the
-  Markdown of the front and `clippy.toml`, plus the profile: cargo features,
-  interpreter, `rustc -vV`, `maturin --version`, the compiler's environment. A
-  new top-level entry counts as an input until `NOT_INPUTS` says otherwise. A
+  two of each kind). The key is the git object ids of every file of the tree
+  except the top-level `docs`, `export`, `scripts`, `bench`, `.github`, the
+  Markdown of the front and `clippy.toml`, and the `tests`, `benches` and
+  `examples` of each crate, plus the profile: cargo features, interpreter,
+  `rustc -vV`, `maturin --version`, the compiler's environment. A new
+  top-level entry counts as an input until `NOT_INPUTS` says otherwise. A
   tree with an uncommitted or untracked input has no key: its wheel is built,
   used and not kept. Each build has a cargo target directory of its own
   (`target/gate/cargo-gate`, `cargo-release`), so the two go together and

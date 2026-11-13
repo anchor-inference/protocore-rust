@@ -11,12 +11,14 @@ every unit gate asks for them again. A wheel is a function of the files
 ``maturin`` reads, so the gate keeps each wheel under a key of those files and
 builds it only when the key is new:
 
-* the **inputs** are every top-level entry of the tree except the ones that
-  cannot reach a wheel (``docs``, ``export``, ``scripts``, ``bench``, the
-  Markdown of the repository's front, ``.github``, ``clippy.toml``): ``crates``,
-  ``python``, ``Cargo.toml``, ``Cargo.lock``, ``pyproject.toml``,
-  ``rust-toolchain.toml``, the licence files and anything new a tree adds, which
-  counts until someone says it does not. Each is its git object id at ``HEAD``;
+* the **inputs** are every file of the tree except the ones that cannot reach
+  a wheel: the top-level entries ``docs``, ``export``, ``scripts``, ``bench``,
+  ``.github``, the Markdown of the repository's front and ``clippy.toml``, and
+  the ``tests``, ``benches`` and ``examples`` of each crate (the extension is
+  its library). What is left - ``crates/*/src``, the manifests, ``python``,
+  ``Cargo.lock``, ``pyproject.toml``, ``rust-toolchain.toml``, the licence files
+  and anything new a tree adds, which counts until someone says it does not -
+  is hashed by its git object ids at ``HEAD``;
 * the **profile** is what the build does with them: the cargo features, the
   interpreter, ``rustc -vV``, ``maturin --version`` and the compiler
   environment (``RUSTFLAGS``, ``CARGO_PROFILE_*``, ...). The release profile's
@@ -36,6 +38,7 @@ from __future__ import annotations
 import fcntl
 import hashlib
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -48,6 +51,9 @@ REPO_ROOT = Path(__file__).resolve().parents[2]
 #: Top-level entries no wheel is made of.
 NOT_INPUTS = frozenset({"docs", "export", "scripts", "bench", ".github", "README.md", "CONTRIBUTING.md",
                         "SECURITY.md", "CHANGELOG.md", "clippy.toml"})
+#: Directories of a crate its library, which is what the wheel carries, is not made of.
+NOT_LIBRARY = ("tests", "benches", "examples")
+_CRATE_SIDE = re.compile(r"crates/[^/]+/(?:" + "|".join(NOT_LIBRARY) + r")/")
 #: Environment variables that change what a compiler makes of the same files.
 BUILD_ENV_PREFIXES = ("RUSTFLAGS", "CARGO_ENCODED_RUSTFLAGS", "CARGO_PROFILE_", "CARGO_BUILD_TARGET", "RUSTC",
                       "CARGO_TARGET_", "MATURIN_", "PYO3_", "CC", "CXX", "CFLAGS", "LDFLAGS", "RUSTUP_TOOLCHAIN")
@@ -91,21 +97,26 @@ def _git(*args: str) -> subprocess.CompletedProcess:
     return subprocess.run(["git", "-C", str(REPO_ROOT), *args], capture_output=True, text=True, env=env)
 
 
+def _is_input(path: str) -> bool:
+    return path.split("/", 1)[0] not in NOT_INPUTS and not _CRATE_SIDE.match(path)
+
+
 def input_digest() -> tuple[str | None, list[str]]:
     """The digest of the wheel's inputs at ``HEAD``, and the input paths that are not what ``HEAD`` holds.
 
     ``(None, ...)`` when the tree cannot be keyed: not a git tree, or an input
     path is modified or untracked (the second element names up to ten).
     """
-    tree = _git("ls-tree", "HEAD")
+    tree = _git("ls-tree", "-r", "-z", "HEAD")
     if tree.returncode != 0:
         return None, ["git cannot read this tree"]
     entries = []
-    for line in tree.stdout.splitlines():
-        meta, _, name = line.partition("\t")
-        if name not in NOT_INPUTS:
-            entries.append(f"{name} {meta.split()[2]}")
-    pathspec = [".", *(f":(exclude){name}" for name in sorted(NOT_INPUTS))]
+    for line in tree.stdout.split("\0"):
+        meta, _, path = line.partition("\t")
+        if path and _is_input(path):
+            entries.append(f"{path} {meta.split()[2]}")
+    pathspec = [".", *(f":(exclude){name}" for name in sorted(NOT_INPUTS)),
+                *(f":(exclude,glob)crates/*/{name}/**" for name in NOT_LIBRARY)]
     status = _git("status", "--porcelain=v1", "--untracked-files=all", "--", *pathspec)
     if status.returncode != 0:
         return None, ["git status failed"]

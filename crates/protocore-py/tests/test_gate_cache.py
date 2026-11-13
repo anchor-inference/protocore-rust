@@ -1,0 +1,313 @@
+# This Source Code Form is subject to the terms of the Mozilla Public
+# License, v. 2.0. If a copy of the MPL was not distributed with this
+# file, You can obtain one at https://mozilla.org/MPL/2.0/.
+"""What the gate keeps between runs (wheels, the reference result) and how it
+cuts the wheel run into shards: the keys change with what they are a function
+of and with nothing else."""
+from __future__ import annotations
+
+import importlib.util
+import json
+import subprocess
+import sys
+from pathlib import Path
+
+import pytest
+
+ROOT = Path(__file__).resolve().parents[3]
+SCRIPTS = ROOT / "export" / "scripts"
+
+
+def _load(name: str):
+    sys.path.insert(0, str(SCRIPTS))
+    try:
+        spec = importlib.util.spec_from_file_location(f"_gate_test_{name}", SCRIPTS / f"{name}.py")
+        module = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(module)
+        return module
+    finally:
+        sys.path.remove(str(SCRIPTS))
+
+
+def _git(repo: Path, *args: str) -> None:
+    subprocess.run(["git", "-C", str(repo), "-c", "user.name=t", "-c", "user.email=t@example.invalid", *args],
+                   check=True, capture_output=True)
+
+
+@pytest.fixture
+def tree(tmp_path, monkeypatch):
+    """A small git tree with the shape of this repository's top level, and a cache of its own."""
+    repo = tmp_path / "repo"
+    for name, text in (("crates/a/src/lib.rs", "fn a() {}"), ("python/protocore/__init__.py", ""),
+                       ("crates/a/tests/t.rs", "x"), ("docs/n.md", "x"), ("export/x.py", "x"), ("scripts/g.sh", "x"), ("bench/b.py", "x"),
+                       ("Cargo.toml", "[workspace]"), ("README.md", "x"), ("README.en.md", "x")):
+        path = repo / name
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(text)
+    _git(repo.parent, "init", "-q", str(repo))
+    _git(repo, "add", "-A")
+    _git(repo, "commit", "-q", "-m", "t")
+    monkeypatch.setenv("PROTOCORE_GATE_CACHE", str(tmp_path / "cache"))
+    monkeypatch.delenv("GATE_FRESH", raising=False)
+    build = _load("_gate_build")
+    monkeypatch.setattr(build, "REPO_ROOT", repo)
+    return repo, build
+
+
+def _commit(repo: Path, relative: str, text: str) -> None:
+    path = repo / relative
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(text)
+    _git(repo, "add", "-A")
+    _git(repo, "commit", "-q", "-m", relative)
+
+
+def test_a_wheel_is_keyed_by_the_files_it_is_made_of(tree):
+    repo, build = tree
+
+    def key(features="gate"):
+        return build.wheel_key("gate", features, "3.12.13")[0]
+
+    first = key()
+    assert first is not None
+    # What cannot reach a wheel does not move the key.
+    for relative in ("docs/n.md", "export/x.py", "scripts/g.sh", "bench/b.py", "README.md", "crates/a/tests/t.rs",
+                     "crates/a/benches/new.rs"):
+        _commit(repo, relative, "changed " + relative)
+        assert key() == first, relative
+    # What can does.
+    for index, relative in enumerate(("crates/a/src/lib.rs", "python/protocore/__init__.py", "Cargo.toml",
+                                      "README.en.md", "brand/new/input.txt")):
+        before = key()
+        _commit(repo, relative, f"changed {index}")
+        assert key() != before, relative
+    # The profile does.
+    assert key("gate") != key(None)
+    assert build.wheel_key("release", "gate", "3.12.13")[0] != key("gate")
+    assert build.wheel_key("gate", "gate", "3.13.12")[0] != key("gate")
+
+
+def test_a_tree_with_an_uncommitted_input_has_no_key(tree, monkeypatch):
+    repo, build = tree
+    (repo / "docs" / "n.md").write_text("edited")  # not an input: the key stays
+    (repo / "crates" / "a" / "tests" / "t.rs").write_text("edited")
+    assert build.wheel_key("gate", None, "3.12.13")[0] is not None
+    (repo / "crates" / "a" / "src" / "lib.rs").write_text("fn changed() {}")
+    key, why = build.wheel_key("gate", None, "3.12.13")
+    assert key is None and "crates/a/src/lib.rs" in why[0]
+    _git(repo, "checkout", "--", "crates")
+    (repo / "crates" / "a" / "src" / "new.rs").write_text("untracked")
+    assert build.wheel_key("gate", None, "3.12.13")[0] is None
+    (repo / "crates" / "a" / "src" / "new.rs").unlink()
+    monkeypatch.setenv("GATE_FRESH", "1")
+    assert build.wheel_key("gate", None, "3.12.13")[0] is None
+
+
+def test_a_wheel_is_built_once_per_key_and_kept(tree):
+    repo, build = tree
+    built: list[Path] = []
+
+    def make(out_dir: Path) -> Path:
+        built.append(out_dir)
+        wheel = out_dir / "p-1-cp312-abi3-linux.whl"
+        wheel.write_text(f"wheel {len(built)}")
+        return wheel
+
+    lines: list[str] = []
+    wheel, how = build.obtain("gate", None, "3.12.13", make, lines.append)
+    assert how == "built" and len(built) == 1
+    again, how = build.obtain("gate", None, "3.12.13", make, lines.append)
+    assert how == "reused" and again == wheel and len(built) == 1
+    _commit(repo, "docs/n.md", "docs only")
+    assert build.obtain("gate", None, "3.12.13", make, lines.append)[1] == "reused"
+    _commit(repo, "crates/a/src/lib.rs", "fn b() {}")
+    third, how = build.obtain("gate", None, "3.12.13", make, lines.append)
+    assert how == "built" and third != wheel and len(built) == 2
+    # The kinds do not share a wheel.
+    assert build.obtain("release", None, "3.12.13", make, lines.append)[1] == "built"
+    # Only the newest few of a kind are kept.
+    for n in range(4):
+        _commit(repo, "crates/a/src/lib.rs", f"fn n{n}() {{}}")
+        build.obtain("gate", None, "3.12.13", make, lines.append)
+    kept = [p for p in (build.cache_root() / "wheels" / "gate").iterdir() if p.is_dir()]
+    assert len(kept) == build.KEEP
+
+
+def test_a_wheel_of_a_tree_with_no_key_is_built_every_time_and_not_kept(tree):
+    repo, build = tree
+    (repo / "crates" / "a" / "src" / "lib.rs").write_text("fn dirty() {}")
+    count = []
+
+    def make(out_dir: Path) -> Path:
+        count.append(1)
+        wheel = out_dir / "p-1-cp312-abi3-linux.whl"
+        wheel.write_text("w")
+        return wheel
+
+    assert build.obtain("gate", None, "3.12.13", make, lambda line: None)[1] == "built, not kept"
+    assert build.obtain("gate", None, "3.12.13", make, lambda line: None)[1] == "built, not kept"
+    assert len(count) == 2
+    assert not list((build.cache_root() / "wheels" / "gate").glob("*/ok"))
+
+
+# --- the reference result ----------------------------------------------------
+
+@pytest.fixture
+def runner(tmp_path, monkeypatch):
+    monkeypatch.setenv("PROTOCORE_GATE_CACHE", str(tmp_path / "cache"))
+    monkeypatch.delenv("GATE_FRESH", raising=False)
+    sys.path.insert(0, str(SCRIPTS))
+    try:
+        module = _load("run_upstream_tests")
+    finally:
+        sys.path.remove(str(SCRIPTS))
+    monkeypatch.setattr(module, "GATE_DIR", tmp_path / "upstream-gate")
+    return module
+
+
+ENV = {"python": "3.12.13", "lock_sha256": "l" * 64}
+
+
+def _result(outcome: str) -> dict:
+    return {"collected": ["tests/a.py::t"], "outcomes": {"tests/a.py::t": outcome}, "collection_errors": {},
+            "params": {}}
+
+
+def _fake_environment(runner, monkeypatch, outcome: str, calls: list) -> None:
+    def fake_pytest(py, env, root, mode, tests, extra, name=None, output=None):
+        calls.append(tests)
+        return _result(outcome)
+
+    monkeypatch.setattr(runner, "_make_venv", lambda venv, python, extra: venv / "bin" / "python")
+    monkeypatch.setattr(runner, "_clean_env", lambda venv: {})
+    monkeypatch.setattr(runner, "_versions", lambda py, env: "versions")
+    monkeypatch.setattr(runner, "_pytest", fake_pytest)
+    monkeypatch.setattr(runner, "_ensure_reference_venv", lambda *args: None)
+
+
+def test_the_reference_result_is_reused_and_a_change_of_its_key_makes_it_again(runner, tmp_path, monkeypatch):
+    calls: list = []
+    _fake_environment(runner, monkeypatch, "passed", calls)
+    (tmp_path / "root").mkdir()
+    venv = tmp_path / "venv"
+    venv.mkdir()
+    cache = tmp_path / "upstream-gate" / "reference-cache-x.json"
+
+    def get(sha="a" * 40, tests=("tests/a.py",), fresh=False, env=ENV):
+        return runner._obtain_reference(tmp_path / "root", sha, list(tests), False, env, venv, cache, fresh=fresh)
+
+    get()
+    get()
+    assert len(calls) == 1, "the same key is not run again"
+    get(sha="b" * 40)
+    assert len(calls) == 2, "another pin"
+    get(sha="b" * 40, tests=("tests/b.py",))
+    assert len(calls) == 3, "other test paths"
+    other_lock = {**ENV, "lock_sha256": "m" * 64}
+    get(sha="b" * 40, tests=("tests/b.py",), env=other_lock)
+    assert len(calls) == 4, "another lock"
+    get(sha="b" * 40, tests=("tests/b.py",), env=other_lock, fresh=True)
+    assert len(calls) == 5, "asked for again"
+    # A plugin that changed is another key.
+    monkeypatch.setattr(runner, "_sha256", lambda path: "other" if path.name == "_gate_plugin.py" else "same")
+    get(sha="b" * 40, tests=("tests/b.py",), env=other_lock)
+    assert len(calls) == 6, "another plugin"
+
+
+def test_a_reference_that_does_not_reproduce_is_not_kept(runner, tmp_path, monkeypatch):
+    calls: list = []
+    _fake_environment(runner, monkeypatch, "failed", calls)
+    (tmp_path / "root").mkdir()
+    venv = tmp_path / "venv"
+    venv.mkdir()
+    cache = tmp_path / "upstream-gate" / "reference-cache.json"
+    for _ in range(2):
+        runner._obtain_reference(tmp_path / "root", "a" * 40, ["tests/a.py"], False, ENV, venv, cache)
+    assert len(calls) == 2 and not cache.exists()
+
+
+def test_the_reference_venv_is_made_again_only_when_it_is_not_the_one_needed(runner, tmp_path, monkeypatch):
+    made = []
+
+    def make(venv, python, extra):
+        made.append(extra)
+        (venv / "bin").mkdir(parents=True, exist_ok=True)
+        (venv / "bin" / "python").write_text("")
+        return venv / "bin" / "python"
+
+    monkeypatch.setattr(runner, "_make_venv", make)
+    venv = tmp_path / "venv"
+    root = tmp_path / "root"
+    runner._ensure_reference_venv(venv, root, "a" * 40, ENV)
+    runner._ensure_reference_venv(venv, root, "a" * 40, ENV)
+    assert len(made) == 1
+    runner._ensure_reference_venv(venv, root, "b" * 40, ENV)
+    runner._ensure_reference_venv(venv, tmp_path / "elsewhere", "b" * 40, ENV)
+    runner._ensure_reference_venv(venv, tmp_path / "elsewhere", "b" * 40, {**ENV, "python": "3.13.12"})
+    assert len(made) == 4
+    assert json.loads((venv / "gate-venv.json").read_text())["python"] == "3.13.12"
+
+
+# --- the shards --------------------------------------------------------------
+
+@pytest.fixture
+def shards():
+    return _load("_gate_shards")
+
+
+def test_the_files_are_shared_by_cost_and_every_file_runs_once(shards):
+    files = [f"tests/t{i:03}.py" for i in range(100)]
+    cost = {f: (i % 7) + 0.5 for i, f in enumerate(files)}
+    config = {"shards": 4, "quiet": ["tests/t005.py", "tests/t050.py"],
+              "together": [["tests/t001.py", "tests/t090.py"]]}
+    shares, quiet = shards.plan(files, cost, config, 4)
+    assert quiet == ["tests/t005.py", "tests/t050.py"]
+    assert sorted(sum(shares, []) + quiet) == files
+    assert any({"tests/t001.py", "tests/t090.py"} <= set(share) for share in shares)
+    weights = [sum(cost[f] for f in share) for share in shares]
+    assert max(weights) - min(weights) < 8, weights
+    assert all(share == sorted(share) for share in shares), "a share keeps the suite's order"
+    assert shards.plan(files, cost, config, 4) == (shares, quiet), "the plan is the same every time"
+
+
+def test_a_small_run_or_one_shard_stays_in_one_process(shards):
+    files = [f"tests/t{i}.py" for i in range(20)]
+    config = {"shards": 4, "quiet": ["tests/t3.py"], "together": []}
+    assert shards.plan(files, {}, config, 4) == ([files], [])
+    many = [f"tests/t{i:03}.py" for i in range(400)]
+    assert shards.plan(many, {}, config, 1) == ([many], [])
+
+
+def test_the_summaries_of_the_shards_are_one_summary(shards):
+    one = {"collected": ["a::1"], "outcomes": {"a::1": "passed"}, "problems": ["same", "mine"],
+           "fixture_taint": [("f", "x")], "swapped": {"mode": "none", "replaced": 2, "names": ["m.a", "m.b"]},
+           "touched_stub": ["a::1"], "unbuilt_hits": 3, "status": 0, "exitstatus": 0, "durations": {"a::1": 0.1}}
+    two = {"collected": ["b::1"], "outcomes": {"b::1": "failed"}, "problems": ["same"],
+           "fixture_taint": [("f", "x"), ("g", "y")],
+           "swapped": {"mode": "none", "replaced": 2, "names": ["m.b", "m.c"]},
+           "unbuilt_hits": 4, "status": 1, "exitstatus": 1, "durations": {"b::1": 0.2}}
+    merged = shards.merge([one, two])
+    assert merged["collected"] == ["a::1", "b::1"]
+    assert merged["outcomes"] == {"a::1": "passed", "b::1": "failed"}
+    assert merged["problems"] == ["same", "mine"]
+    assert merged["fixture_taint"] == [("f", "x"), ("g", "y")]
+    assert merged["swapped"]["replaced"] == 3 and merged["swapped"]["names"] == ["m.a", "m.b", "m.c"]
+    assert merged["touched_stub"] == ["a::1"] and merged["unbuilt_hits"] == 7 and merged["status"] == 1
+    assert merged["durations"] == {"a::1": 0.1, "b::1": 0.2}
+
+
+def test_the_number_of_shards_comes_from_the_file_or_the_environment(shards, monkeypatch):
+    monkeypatch.delenv("GATE_SHARDS", raising=False)
+    assert shards.shard_count({"shards": 4}) == 4
+    monkeypatch.setenv("GATE_SHARDS", "1")
+    assert shards.shard_count({"shards": 4}) == 1
+    monkeypatch.setenv("GATE_SHARDS", "many")
+    with pytest.raises(SystemExit):
+        shards.shard_count({"shards": 4})
+
+
+def test_the_shards_file_is_valid(shards):
+    config = shards.load_config()
+    assert config["shards"] >= 1
+    for path in config["quiet"]:
+        assert path.startswith("tests/") and path.endswith(".py")
