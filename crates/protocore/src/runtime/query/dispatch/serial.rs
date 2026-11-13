@@ -216,6 +216,32 @@ pub fn mark_pending_approval(
     tool_name: &str,
     payload: Map<String, Value>,
 ) -> Result<PendingInterrupt, TurnError> {
+    park_wait(engine, tool_call_id, tool_name, payload, InterruptKind::Approval)
+}
+
+/// `engine.mark_awaiting_answer(tool_call_id, tool_name=, payload=)`
+/// (`query_engine.py:2891`): a call that ran far enough to ask and waits
+/// for the answer, parked as a question. The call's intent is the caller's
+/// to move (`mark_paused_ask_user`).
+pub fn mark_awaiting_answer(
+    engine: &QueryEngine,
+    tool_call_id: &str,
+    tool_name: &str,
+    payload: Map<String, Value>,
+) -> Result<PendingInterrupt, TurnError> {
+    park_wait(engine, tool_call_id, tool_name, payload, InterruptKind::Question)
+}
+
+/// `engine.park_interrupt(PendingInterrupt(...))` (`query_engine.py:2833`)
+/// stamped on the engine's clock; an approval also moves the call's intent
+/// off "dispatched" (`mark_pending_approval`, `:2856`).
+fn park_wait(
+    engine: &QueryEngine,
+    tool_call_id: &str,
+    tool_name: &str,
+    payload: Map<String, Value>,
+    kind: InterruptKind,
+) -> Result<PendingInterrupt, TurnError> {
     // `int(time.time() * 1000)` on the engine's clock.
     let created = (engine.clock().time() * 1000.0) as i64;
     let ttl = engine.rc().pending_interrupt_ttl_seconds;
@@ -226,7 +252,7 @@ pub fn mark_pending_approval(
     };
     let interrupt = PendingInterrupt {
         interrupt_id: new_interrupt_id(),
-        kind: InterruptKind::Approval,
+        kind,
         tool_call_id: tool_call_id.to_owned(),
         tool_name: name,
         payload,
@@ -235,7 +261,9 @@ pub fn mark_pending_approval(
     };
     engine.with_state_host(|s| {
         s.pending_interrupts = park_interrupt(&s.pending_interrupts, interrupt);
-        if let Some(at) = intent::find_intent(&s.open_intents, tool_call_id) {
+        if kind == InterruptKind::Approval
+            && let Some(at) = intent::find_intent(&s.open_intents, tool_call_id)
+        {
             intent::mark_pending_approval(&mut s.open_intents[at]);
         }
         find_interrupt_for_call(&s.pending_interrupts, tool_call_id)
@@ -270,10 +298,7 @@ pub fn park_pause_interrupt(
     let asks = payload.get("ask_user").is_some_and(truthy)
         || payload.get("kind").and_then(Value::as_str) == Some("ask_user");
     if asks {
-        return Err(TurnError::unbuilt(
-            AREA,
-            "engine.mark_awaiting_answer for an ask-user pause",
-        ));
+        return mark_awaiting_answer(engine, tool_call_id, &name, payload);
     }
     mark_pending_approval(engine, tool_call_id, &name, payload)
 }
@@ -1311,10 +1336,36 @@ async fn dispatch_tool_in_step(
         assert_pause_envelope_matches_intent(&intent_record, &buffered)?;
         mark_intent(engine, &tool_call.id, intent::mark_pending_approval);
     } else if outcome.ask_user_required {
-        return Err(TurnError::unbuilt(
-            AREA,
-            "an ask-user pause of the native dispatcher",
-        ));
+        // The tool ran, asked the user something and waits for the answer:
+        // that answer is the result, so nothing goes to history and
+        // nothing is settled. The record says the call waits.
+        assert_pause_envelope_matches_intent(&intent_record, &buffered)?;
+        let pause_payload = outcome
+            .ask_user_payload
+            .clone()
+            .map_or(Value::Null, Value::Object);
+        engine.with_state_host(|s| {
+            if let Some(at) = intent::find_intent(&s.open_intents, &tool_call.id) {
+                intent::mark_paused_ask_user(&mut s.open_intents[at], |tool_name| {
+                    intent::fingerprint_arguments(tool_name, &pause_payload)
+                });
+            }
+        });
+        mark_awaiting_answer(
+            engine,
+            &tool_call.id,
+            &tool_call.name,
+            outcome.ask_user_payload.clone().unwrap_or_default(),
+        )?;
+        if let Some(permit) = &tree_permit {
+            delegation::reacquire_permit(cx, permit).await?;
+        }
+        for evt in buffered {
+            sink.emit(engine, cx, evt).await?;
+        }
+        forget_tool_name(engine, &tool_call.id);
+        persist_snapshot(engine, cx).await?;
+        return Ok(());
     } else {
         finish_outcome(engine, cx, tool_call, &intent_record, &outcome).await?;
     }
