@@ -353,8 +353,7 @@ fn unbuilt_member(obj: &Bound<'_, QueryEngineCore>, name: &str) -> bool {
 }
 
 /// The masked names a host sets on the pin's engine that the native turn
-/// does not read: the pin's turn calls `engine.needs_compaction()` /
-/// `engine.needs_emergency_compaction()` (`query.py:2531-2533`), reuses
+/// does not read: the pin's turn reuses
 /// `engine._tool_dispatcher` (`:13582`), reads the warning latch
 /// `_outbound_system_normalized_warned` (`:5032`) and the rule sources
 /// `rule_files` / `list_rule_files` / `rule_project_roots` (`:1372-1406`);
@@ -367,16 +366,15 @@ pub(crate) const NATIVE_UNREAD: &[&str] = &[
     "_outbound_system_normalized_warned",
     "_tool_dispatcher",
     "list_rule_files",
-    "needs_compaction",
-    "needs_emergency_compaction",
     "rule_files",
     "rule_project_roots",
 ];
 
-/// The names of [`NATIVE_UNREAD`] the pin's turn calls rather than reads
-/// with a `None` default (`engine.needs_compaction()`, `query.py:2531-2533`):
+/// The masked names the pin's turn calls rather than reads with a `None`
+/// default (`engine.needs_compaction()`, `query.py:2531-2533`). The native
+/// turn calls the host's own when one is set (`EngineHost::call_attr_truthy`);
 /// `None` put there is a `TypeError` at the pin's next gate, not an absent
-/// seam, so it is refused like any other value.
+/// seam, so it is refused.
 const CALLED_UNREAD: &[&str] = &["needs_compaction", "needs_emergency_compaction"];
 
 /// `UnbuiltError` when the engine's class defines a name of
@@ -1401,8 +1399,8 @@ impl QueryEngineCore {
             )));
         }
         if slf.get().built.get().is_some()
-            && NATIVE_UNREAD.contains(&name.to_str()?)
-            && (!value.is_none() || CALLED_UNREAD.contains(&name.to_str()?))
+            && ((NATIVE_UNREAD.contains(&name.to_str()?) && !value.is_none())
+                || (CALLED_UNREAD.contains(&name.to_str()?) && value.is_none()))
         {
             return Err(UnbuiltError::new_err(format!(
                 "{}.QueryEngine.{} = {} is not built yet: the native turn does not read this \

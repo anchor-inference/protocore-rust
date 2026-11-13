@@ -163,6 +163,27 @@ impl EngineHost for BindingHost {
         ))
     }
 
+    fn call_attr_truthy(&self, cx: &CallCx, name: &str) -> Result<bool, PortError> {
+        let Some(drive) = drive_of(cx) else {
+            return Err(no_drive(name));
+        };
+        let weak = self.engine.clone();
+        let name = name.to_string();
+        drive.inline_blocking(
+            move |py| {
+                Ok(engine_object(py, &weak)?
+                    .getattr(name.as_str())?
+                    .call0()?
+                    .unbind())
+            },
+            |py, value| {
+                value
+                    .is_truthy()
+                    .map_err(|e| crate::rt::host_error::port_error_from_py(py, e))
+            },
+        )
+    }
+
     fn persist_snapshot<'a>(&'a self, cx: &CallCx) -> Option<PortFuture<'a, ()>> {
         if !self.cell.host_has(PERSIST_SNAPSHOT) {
             return None;
