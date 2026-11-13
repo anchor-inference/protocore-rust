@@ -93,7 +93,17 @@ pub(crate) struct EngineHistory {
 struct Open {
     object: Py<PyAny>,
     held: Arc<Message>,
+    /// Looks left before the next try to let the message rest
+    /// ([`EngineHistory::rests`]), and how many tries failed in a row: a
+    /// message a host keeps an alias of is tried less and less often, so a
+    /// look at it costs what it cost before there was a rest. Leaving a try
+    /// out only keeps a message watched.
+    rest_in: u16,
+    failed_rests: u8,
 }
+
+/// The most looks between two tries to let a message rest.
+const REST_BACKOFF_MAX: u8 = 6;
 
 /// What a history shares with whoever has to know, without the GIL,
 /// whether a sync has anything to look at.
@@ -306,6 +316,8 @@ impl EngineHistory {
         let entry = Open {
             object: object.clone().unbind(),
             held: held.clone(),
+            rest_in: 0,
+            failed_rests: 0,
         };
         let at = object.as_ptr() as usize;
         // Not added twice; the entry not added is released after the lock.
@@ -355,7 +367,7 @@ impl EngineHistory {
                 // Nothing but the message holds what it handed out: taken
                 // back, it stands for its own allocation until it hands
                 // something out again, which the log then tells.
-                Ok(Standing::Same) if self.rests(py, &entry)? => drop(entry),
+                Ok(Standing::Same) if self.rests(py, &mut entry)? => drop(entry),
                 Ok(Standing::Same) => kept.push(entry),
                 Ok(Standing::Changed(now)) => {
                     swaps.insert(key(&entry.held), now.clone());
@@ -429,12 +441,20 @@ impl EngineHistory {
     /// for it, took back what it handed out (`types::rest_message`). Only
     /// a message that stands for its own allocation: one changed in place
     /// before stands for a value its allocation does not hold.
-    fn rests(&self, py: Python<'_>, entry: &Open) -> PyResult<bool> {
-        let object = entry.object.bind(py);
-        if !message_allocation(object).is_some_and(|own| Arc::ptr_eq(&own, &entry.held)) {
+    fn rests(&self, py: Python<'_>, entry: &mut Open) -> PyResult<bool> {
+        if entry.rest_in > 0 {
+            entry.rest_in -= 1;
             return Ok(false);
         }
-        rest_message(object)
+        let object = entry.object.bind(py);
+        let rested = message_allocation(object).is_some_and(|own| Arc::ptr_eq(&own, &entry.held))
+            && rest_message(object)?;
+        if !rested {
+            // 1, 2, 4, ... 64 looks until the next try.
+            entry.rest_in = 1u16 << entry.failed_rests;
+            entry.failed_rests = (entry.failed_rests + 1).min(REST_BACKOFF_MAX);
+        }
+        Ok(rested)
     }
 
     /// Watch the objects of this history that handed something out since
