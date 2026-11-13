@@ -71,7 +71,8 @@ async fn a_corrective_turn_goes_in_once_and_is_persisted() {
         state,
         SelfVerifyState {
             used: true,
-            extra_turns_used: 1
+            extra_turns_used: 1,
+            ..SelfVerifyState::default()
         }
     );
     // Latched: the next terminal result closes the run.

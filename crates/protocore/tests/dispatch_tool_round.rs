@@ -5,7 +5,7 @@
 //! The native tool round of a turn: a call runs once and its result goes
 //! back to the model, a misspelt name is answered with the nearest admitted
 //! ones, calls past the per-message cap are answered without running, and a
-//! fanned-out batch is refused loudly.
+//! fanned-out batch runs and lands in the order the model asked.
 
 #[path = "integration/harness.rs"]
 pub mod harness;
@@ -23,7 +23,7 @@ use protocore::ports::drive::{DriveId, NativeDrive};
 use protocore::ports::tools::{Tool, ToolRegistry as ToolRegistryPort};
 use protocore::ports::{CallCx, PortError, PortFuture, Ports, ready};
 use protocore::runtime::events::types::EventType;
-use protocore::runtime::query_engine::{EngineSeams, QueryEngine, QueryEngineConfig, TurnError};
+use protocore::runtime::query_engine::{EngineSeams, QueryEngine, QueryEngineConfig};
 use protocore::runtime::tool_registry::{LexiconChoice, ToolRegistry};
 use protocore::tests_support::adapters::{
     InMemoryBlobStore, InMemoryEventStream, InMemoryHookManager, InMemoryLLMProvider,
@@ -241,7 +241,7 @@ async fn calls_past_the_per_message_cap_are_answered_but_not_run() {
 }
 
 #[tokio::test]
-async fn a_fanned_out_batch_is_refused_loudly() {
+async fn a_fanned_out_batch_runs_and_lands_in_the_order_asked() {
     let llm = InMemoryLLMProvider::new();
     llm.queue_multi_tool_call_response(
         &[
@@ -250,6 +250,7 @@ async fn a_fanned_out_batch_is_refused_loudly() {
         ],
         "",
     );
+    llm.queue_response("done", StopReason::EndTurn, 1, 1);
     let rc = LoopConstants {
         parallel_read_tools_enabled: true,
         ..plain_rc()
@@ -257,13 +258,21 @@ async fn a_fanned_out_batch_is_refused_loudly() {
     let (engine, calls) = engine_with(&llm, rc, true);
     let admitted = engine.admit(Some(hello())).unwrap();
     let (mut pull, task) = start(&engine, admitted);
-    let _ = collect(&mut pull).await;
-    let err = task.await.unwrap().unwrap_err();
-    assert!(
-        matches!(&err, TurnError::Unbuilt { area, .. } if *area == "dispatch"),
-        "{err:?}"
+    let events = collect(&mut pull).await;
+    task.await.unwrap().unwrap();
+    assert_eq!(calls.with(|c| c.len()), 2);
+    let got = results(&engine);
+    assert_eq!(
+        got.iter().map(|r| (r.0.as_str(), r.2)).collect::<Vec<_>>(),
+        [("a", false), ("b", false)]
     );
-    assert!(calls.with(|c| c.is_empty()));
+    let announced: Vec<&Value> = events
+        .iter()
+        .filter(|e| e.kind == EventType::ToolResult)
+        .map(|e| &e.payload["tool_call_id"])
+        .collect();
+    assert_eq!(announced, [&json!("a"), &json!("b")]);
+    assert!(engine.with_state_host(|s| s.open_intents.is_empty()));
 }
 
 #[tokio::test]

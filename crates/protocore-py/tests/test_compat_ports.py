@@ -93,6 +93,7 @@ async def test_an_async_method_of_a_host_object_runs_in_the_consumers_task():
     assert all(c[3] is me for c in blobs.calls)
 
 
+@pytest.mark.turn_paths("consumer", "runtime")
 async def test_a_sync_method_runs_through_the_trampoline_in_the_consumers_context():
     llm = Llm()
     e = engine(llm=llm)
@@ -166,7 +167,8 @@ async def test_a_missing_method_is_the_hosts_attribute_error():
 
 # ------------------------------------------------------------ thread_safe
 
-async def test_a_thread_safe_object_is_called_on_a_worker_in_a_copy_of_the_consumers_context():
+@pytest.mark.turn_paths("consumer", "runtime")
+async def test_a_thread_safe_object_is_called_on_a_worker_in_a_copy_of_the_consumers_context(turn_path):
     seen = []
 
     class Counter:
@@ -180,7 +182,10 @@ async def test_a_thread_safe_object_is_called_on_a_worker_in_a_copy_of_the_consu
     before = ext.compat_info()["sync_thread_safe_calls"]
     assert await collect(engine(llm=llm), [("count_tokens", "a"), ("count_tokens", "b")]) == [7, 7]
     assert ext.compat_info()["sync_thread_safe_calls"] == before + 2
-    assert all(thread != threading.get_ident() for thread, _ in seen)
+    # On the thread that polls the turn: a worker, or the loop's own when
+    # the consumer polls.
+    on_the_loop = [thread == threading.get_ident() for thread, _ in seen]
+    assert on_the_loop == [turn_path == "consumer"] * 2
     assert [v for _, v in seen] == ["consumer value", "consumer value"]
     # What the method wrote stays in its copy.
     assert VAR.get() == "consumer value"

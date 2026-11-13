@@ -81,6 +81,11 @@ pub struct QueryEngineConfig {
     pub pre_terminal_self_verify_call: Option<crate::runtime::query::terminal::SelfVerifyTrigger>,
     /// `Callable[[QueryEngine, ToolCall], str | None] | None`.
     pub pre_dispatch_terminal_verify_trigger: Option<HostValue>,
+    /// `pre_dispatch_terminal_verify_trigger(engine, tool_call)` as the
+    /// binding calls it (the trigger takes the engine object, which only the
+    /// binding has); `None` with a trigger set is a loud `Unbuilt` where the
+    /// verify would consult it.
+    pub pre_dispatch_terminal_verify_call: Option<PreDispatchVerifyTrigger>,
     pub resilience_classifier: Option<Arc<dyn ResilienceClassifier>>,
     pub tool_roles: ToolRoleMap,
     pub work_session_id: String,
@@ -142,6 +147,7 @@ impl QueryEngineConfig {
             pre_terminal_self_verify_trigger: None,
             pre_terminal_self_verify_call: None,
             pre_dispatch_terminal_verify_trigger: None,
+            pre_dispatch_terminal_verify_call: None,
             resilience_classifier: None,
             tool_roles: ToolRoleMap::default(),
             work_session_id: String::new(),
@@ -312,6 +318,20 @@ fn py_tuple(items: &[&str]) -> String {
         format!("({})", inner.join(", "))
     }
 }
+
+/// `config.pre_dispatch_terminal_verify_trigger(engine, tool_call)`
+/// (`query.py:9536`) as the crate calls it: a synchronous call of the host's
+/// callable with the engine and the un-submitted call, `Ok(None)` when it
+/// declined, `Ok(Some(text))` with the corrective otherwise. An exception of
+/// the trigger is the `Err`.
+pub type PreDispatchVerifyTrigger = Arc<
+    dyn Fn(
+            &crate::ports::drive::CallCx,
+            &crate::contracts::types::ToolCall,
+        ) -> Result<Option<String>, crate::ports::PortError>
+        + Send
+        + Sync,
+>;
 
 impl std::fmt::Debug for QueryEngineConfig {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {

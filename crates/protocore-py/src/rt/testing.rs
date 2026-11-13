@@ -696,8 +696,13 @@ pub(crate) fn settle_before_pop(drive: &Drive) {
     if !SETTLE.load(std::sync::atomic::Ordering::Acquire) {
         return;
     }
+    // A turn its consumer polls has nothing on its way unless the runner
+    // is polling it right now.
     let start = std::time::Instant::now();
-    while !drive.has_request() && start.elapsed() < SETTLE_LIMIT {
+    while !drive.has_request()
+        && (!drive.consumer_polls() || drive.polled_now())
+        && start.elapsed() < SETTLE_LIMIT
+    {
         std::thread::yield_now();
     }
 }
@@ -717,4 +722,18 @@ pub(crate) fn _enter_from_a_worker(n: usize) -> pyo3::PyResult<()> {
         })?;
     }
     Ok(())
+}
+
+/// Put `limit` in place of the configured history length from which a turn
+/// is polled on the runtime only (`None`: the configured one again; 0:
+/// every turn is the runtime's). The limit in force before.
+#[pyo3::pyfunction]
+#[pyo3(signature = (limit = None))]
+pub(crate) fn _inline_max_history(limit: Option<u64>) -> u64 {
+    let before = super::turn_task::inline_max_history();
+    super::turn_task::FORCED_LIMIT.store(
+        limit.unwrap_or(u64::MAX),
+        std::sync::atomic::Ordering::Relaxed,
+    );
+    before
 }

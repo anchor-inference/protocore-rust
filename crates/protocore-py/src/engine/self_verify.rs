@@ -49,7 +49,12 @@ impl ToHost for WeakEngine {
 
 /// What the trigger returned as the crate's answer.
 fn corrective() -> Convert<Option<String>> {
-    Box::new(|py, value| {
+    corrective_of("pre_terminal_self_verify_trigger")
+}
+
+/// What a verify trigger named `trigger` returned, as the crate's answer.
+fn corrective_of(trigger: &'static str) -> Convert<Option<String>> {
+    Box::new(move |py, value| {
         if value.is_none() {
             return Ok(None);
         }
@@ -61,7 +66,7 @@ fn corrective() -> Convert<Option<String>> {
             Ok(true) => Err(port_error_from_py(
                 py,
                 pyo3::exceptions::PyTypeError::new_err(format!(
-                    "pre_terminal_self_verify_trigger returned {}, not a str",
+                    "{trigger} returned {}, not a str",
                     value
                         .get_type()
                         .name()
@@ -90,6 +95,43 @@ pub(crate) fn self_verify_call(
     Ok(Some(Arc::new(move |cx: &CallCx| {
         trigger.call(Some(cx), Args::new().pos(engine.clone()), corrective())
     })))
+}
+
+/// The un-submitted call the pre-dispatch trigger is handed, as the
+/// facade's `ToolCall`.
+#[derive(Clone)]
+struct HostToolCall(protocore::contracts::types::ToolCall);
+
+impl ToHost for HostToolCall {
+    fn to_host(self, py: Python<'_>) -> PyResult<Py<PyAny>> {
+        crate::compat::convert::model_to_host(py, "protocore.contracts.types.ToolCall", &self.0)
+    }
+}
+
+/// `config.pre_dispatch_terminal_verify_trigger` (`query.py:9536`):
+/// `trigger(engine, tool_call)`, the engine behind `weak`, read as the
+/// self-verify trigger is; `None` when the config has none.
+pub(crate) fn pre_dispatch_call(
+    config: &Bound<'_, PyAny>,
+    weak: &Py<PyAny>,
+) -> PyResult<Option<protocore::runtime::query::terminal::PreDispatchVerifyTrigger>> {
+    let trigger = config.getattr("pre_dispatch_terminal_verify_trigger")?;
+    if trigger.is_none() {
+        return Ok(None);
+    }
+    let trigger = HostFn::new(&trigger);
+    let engine = WeakEngine(Arc::new(weak.clone_ref(config.py())));
+    Ok(Some(Arc::new(
+        move |cx: &CallCx, call: &protocore::contracts::types::ToolCall| {
+            trigger.call(
+                Some(cx),
+                Args::new()
+                    .pos(engine.clone())
+                    .pos(HostToolCall(call.clone())),
+                corrective_of("pre_dispatch_terminal_verify_trigger"),
+            )
+        },
+    )))
 }
 
 /// For the binding's tests: the trigger of the engine's config called as

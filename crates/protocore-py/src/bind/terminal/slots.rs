@@ -81,6 +81,7 @@ enum SetField {
     Satisfied,
     Abandoned,
     MidChunked,
+    CircuitBroken,
 }
 
 impl SetField {
@@ -90,6 +91,7 @@ impl SetField {
             SetField::Satisfied => pending(engine, |s| s.satisfied.clone()),
             SetField::Abandoned => pending(engine, |s| s.abandoned.clone()),
             SetField::MidChunked => round(engine, |s| s.mid_chunked_write_paths.clone()),
+            SetField::CircuitBroken => engine.with_state_host(|s| s.circuit_broken_tools.clone()),
         }
     }
 
@@ -99,6 +101,7 @@ impl SetField {
             SetField::Satisfied => pending(engine, |s| f(&mut s.satisfied)),
             SetField::Abandoned => pending(engine, |s| f(&mut s.abandoned)),
             SetField::MidChunked => round(engine, |s| f(&mut s.mid_chunked_write_paths)),
+            SetField::CircuitBroken => engine.with_state_host(|s| f(&mut s.circuit_broken_tools)),
         }
     }
 }
@@ -553,6 +556,53 @@ fn self_verify_slots(py: Python<'_>) -> PyResult<()> {
             Ok(())
         }
     );
+    slot!(
+        py,
+        "_pre_dispatch_terminal_verify_used",
+        |e: &QueryEngine, py| self_verify(e, |s| s.pre_dispatch_used).into_py_any(py),
+        |e: &QueryEngine, v: &Bound<'_, PyAny>| {
+            let v = v.is_truthy()?;
+            self_verify(e, |s| s.pre_dispatch_used = v);
+            Ok(())
+        }
+    );
+    slot!(
+        py,
+        "_terminal_candidate_reveto_used",
+        |e: &QueryEngine, py| self_verify(e, |s| s.candidate_reveto_used).into_py_any(py),
+        |e: &QueryEngine, v: &Bound<'_, PyAny>| {
+            let v = v.is_truthy()?;
+            self_verify(e, |s| s.candidate_reveto_used = v);
+            Ok(())
+        }
+    );
+    // `_terminal_candidate`: `None` or the preserved draft's dict (a copy:
+    // the reference only ever assigns it whole).
+    slot!(
+        py,
+        "_terminal_candidate",
+        |e: &QueryEngine, py: Python<'_>| match self_verify(e, |s| s.candidate.clone()) {
+            None => Ok(py.None()),
+            Some(candidate) =>
+                crate::types::pydantic::json_to_py(py, &serde_json::Value::Object(candidate),),
+        },
+        |e: &QueryEngine, v: &Bound<'_, PyAny>| {
+            let v = if v.is_none() {
+                None
+            } else {
+                match crate::types::pydantic::json_from_py(v)? {
+                    serde_json::Value::Object(candidate) => Some(candidate),
+                    _ => {
+                        return Err(pyo3::exceptions::PyTypeError::new_err(
+                            "_terminal_candidate is a dict or None",
+                        ));
+                    }
+                }
+            };
+            self_verify(e, |s| s.candidate = v);
+            Ok(())
+        }
+    );
     Ok(())
 }
 
@@ -596,8 +646,25 @@ fn live_thinking(py: Python<'_>) -> PyResult<()> {
     Ok(())
 }
 
+/// `_circuit_broken_tools` (`query_engine.py:1651`): the tools the breaker
+/// took off the surface, a live set over the engine state's field.
+fn circuit_broken(py: Python<'_>) -> PyResult<()> {
+    slot!(
+        py,
+        "_circuit_broken_tools",
+        |e: &QueryEngine, py| live_set(e, py, SetField::CircuitBroken),
+        |e: &QueryEngine, v: &Bound<'_, PyAny>| {
+            let v = strings(v)?.into_iter().collect();
+            e.with_state_host(|s| s.circuit_broken_tools = v);
+            Ok(())
+        }
+    );
+    Ok(())
+}
+
 pub(super) fn register_all(py: Python<'_>) -> PyResult<()> {
     chunked_writes(py)?;
+    circuit_broken(py)?;
     live_thinking(py)?;
     self_verify_slots(py)?;
     forced_terminal(py)?;

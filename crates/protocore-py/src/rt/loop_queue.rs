@@ -113,7 +113,18 @@ impl QueueCore {
         }
         self.jobs.push(job);
         STATS.jobs.fetch_add(1, Ordering::Relaxed);
-        if !self.armed.swap(true, Ordering::AcqRel) {
+        // A job the turn pushes while the consumer of this very loop polls
+        // it needs no wake-up: that step runs the queue's jobs before it
+        // takes a request, calls the host or leaves.
+        if !self.armed.swap(true, Ordering::AcqRel) && !super::turn_task::serves(self) {
+            self.wake();
+        }
+    }
+
+    /// Wake the loop for jobs pushed without a wake-up, when the step that
+    /// was to run them cannot.
+    pub(crate) fn wake_for_pushed(&self) {
+        if self.armed.load(Ordering::Acquire) {
             self.wake();
         }
     }

@@ -2,16 +2,24 @@
 // License, v. 2.0. If a copy of the MPL was not distributed with this
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
-//! One drive of a native turn: what the turn on a worker asks the task that
-//! consumes it for, and how it waits for the answer.
+//! One drive of a native turn: what the turn asks the task that consumes it
+//! for, and how it waits for the answer.
 //!
-//! The turn never runs Python. Whatever the reference does inline in the
-//! body of a turn - an event it yields, a tool, hook, policy or store it
-//! awaits, a sync method of a port - the turn puts as a [`Request`] on its
-//! drive and wakes the loop; the task that awaits `turn.next()` takes the
-//! request in [`super::turn_stream`] and runs it itself, in its own context
-//! and as its own `current_task()`. A separate host task is made only where
-//! the reference makes one ([`DriveShared::spawn_host`]).
+//! The turn never runs Python on a thread of the runtime. Whatever the
+//! reference does inline in the body of a turn - an event it yields, a
+//! tool, hook, policy or store it awaits - the turn puts as a [`Request`]
+//! on its drive; the task that awaits `turn.next()` takes the request in
+//! [`super::turn_stream`] and runs it itself, in its own context and as its
+//! own `current_task()`. A separate host task is made only where the
+//! reference makes one ([`DriveShared::spawn_host`]).
+//!
+//! The turn's future is polled by that same task while it is in a step of
+//! its own, and by a task of the runtime the rest of the time
+//! ([`super::turn_task`]). Polled by the consumer, the turn is on the
+//! loop's thread: a sync method of a port is then a plain call, and a
+//! request is taken by the step that polled, with no thread woken. Polled
+//! on a worker, the turn wakes the loop for a request and the worker waits
+//! for the answer.
 //!
 //! A branch of a `gather` (`protocore::exec::join`) is a task of its own in
 //! the reference. A call into the host that native code of a branch makes
@@ -36,9 +44,12 @@
 
 use std::any::Any;
 use std::collections::HashMap;
+use std::future::Future;
 use std::panic::AssertUnwindSafe;
+use std::pin::Pin;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::sync::{Arc, Weak};
+use std::sync::{Arc, OnceLock, Weak};
+use std::task::{Context, Poll};
 use std::time::Duration;
 
 use super::handoff;
@@ -59,8 +70,10 @@ use super::gil::py_try_enter;
 use super::host_call::{CallKind, HostCall, Start};
 use super::host_error::{HostError, new_cancelled, port_error_from_py};
 use super::loop_queue::{LoopJob, QueueCore, upgrade};
+use super::profile::{Clock, Span};
 use super::runtime::{self, on_runtime_thread};
 use super::spin::Spinner;
+use super::turn_task::{self, Inline, TurnTask};
 
 /// How long a wait for the host goes before it looks whether the host's loop
 /// is still there (a constant of the binding, not a runtime constant: it
@@ -71,6 +84,11 @@ pub(crate) const WATCHDOG: Duration = Duration::from_millis(500);
 /// thread.
 pub(crate) trait IntoPy: Send {
     fn into_py(self: Box<Self>, py: Python<'_>) -> PyResult<Py<PyAny>>;
+
+    /// What the value is, for the profile of a drive.
+    fn label(&self) -> String {
+        String::from("value")
+    }
 }
 
 impl IntoPy for Py<PyAny> {
@@ -90,6 +108,10 @@ struct EventValue {
 impl IntoPy for EventValue {
     fn into_py(self: Box<Self>, py: Python<'_>) -> PyResult<Py<PyAny>> {
         (self.convert)(py, self.event)
+    }
+
+    fn label(&self) -> String {
+        format!("{:?}", self.event.kind)
     }
 }
 
@@ -167,6 +189,18 @@ pub(crate) enum Request {
     Done(DriveResult),
 }
 
+impl Request {
+    /// What the request is, for the profile of a drive.
+    fn label(&self) -> String {
+        match self {
+            Request::Event { event, .. } => event.label(),
+            Request::Inline { .. } => String::from("inline call"),
+            Request::Spawn { .. } => String::from("host task"),
+            Request::Done(_) => String::from("done"),
+        }
+    }
+}
+
 /// What only the loop's thread touches, behind a leaf lock so the drive can
 /// be shared with the worker.
 #[derive(Default)]
@@ -183,6 +217,8 @@ pub(crate) struct LoopSlot {
     /// A copy of the consumer's context for the sync calls made right on a
     /// worker (`thread_safe` objects), taken once per drive.
     pub(crate) consumer_context: Option<Arc<Py<PyAny>>>,
+    /// The callable that wakes the consuming task, for `loop.call_soon`.
+    pub(crate) waker_callback: Option<Py<PyAny>>,
 }
 
 tokio::task_local! {
@@ -221,9 +257,15 @@ pub(crate) struct DriveShared {
     ack_spin: Spinner,
     /// The loop's spin on the turn's next request.
     request_spin: Spinner,
-    /// The consumer is spinning for the next request: a request needs no
-    /// wake-up of the loop.
-    consumer_spinning: AtomicBool,
+    /// The consumer is in a step: it looks at the requests before it
+    /// leaves, so a request needs no wake-up of the loop.
+    attending: AtomicBool,
+    /// The turn's future and who polls it, once the turn is launched.
+    task: OnceLock<Arc<TurnTask>>,
+    /// The stopwatch of the turn's side of the handshake.
+    pub(crate) turn_clock: Clock,
+    /// The stopwatch of the consumer's side.
+    pub(crate) step_clock: Clock,
 }
 
 /// The start of one call of a gather branch, on the loop's thread.
@@ -249,7 +291,10 @@ pub(crate) fn new_drive(queue: Arc<QueueCore>, events: EventToPy) -> Drive {
         origins: LevelLock::new(Level::Cell, Vec::new()),
         ack_spin: Spinner::new(),
         request_spin: Spinner::new(),
-        consumer_spinning: AtomicBool::new(false),
+        attending: AtomicBool::new(false),
+        task: OnceLock::new(),
+        turn_clock: Clock::new(),
+        step_clock: Clock::new(),
     })
 }
 
@@ -339,6 +384,35 @@ impl DriveShared {
         }
     }
 
+    /// A callable of the loop's thread that wakes the consuming task
+    /// ([`Self::wake_on_loop`]), made once per drive.
+    pub(crate) fn waker_callback(&self, py: Python<'_>) -> PyResult<Py<PyAny>> {
+        if let Some(found) = self
+            .slot
+            .with(|s| s.waker_callback.as_ref().map(|c| c.clone_ref(py)))
+        {
+            return Ok(found);
+        }
+        let drive = self.me.clone();
+        let made = PyCFunction::new_closure(
+            py,
+            Some(c"_wake_consumer"),
+            None,
+            move |args: &Bound<'_, PyTuple>, _kw: Option<&Bound<'_, PyDict>>| {
+                if let Some(drive) = drive.upgrade() {
+                    drive.wake_on_loop(args.py());
+                }
+            },
+        )?
+        .into_any()
+        .unbind();
+        let kept = made.clone_ref(py);
+        // Released after the lock (see `turn_stream::set_inline`).
+        let previous = self.slot.with(|s| s.waker_callback.replace(kept));
+        drop(previous);
+        Ok(made)
+    }
+
     /// Remember the consumer's task, on the loop's thread at the first step.
     pub(crate) fn set_consumer_task(&self, task: Option<Py<PyAny>>) {
         let previous = self.slot.with(|s| std::mem::replace(&mut s.task, task));
@@ -355,19 +429,108 @@ impl DriveShared {
     }
 
     fn push(&self, req: Request) {
+        self.turn_clock.lap_work(|| req.label());
         self.requests.push(req);
         if self.orphaned.load(Ordering::Acquire) {
             self.drain();
             return;
         }
-        // Pairs with the fence of `spin_for_request`: either the consumer
-        // still spins and finds the request, or this sees it stopped and
+        // Pairs with the fence of `leave_step`: either the consumer is
+        // still in its step and finds the request, or this sees it left and
         // wakes the loop.
         std::sync::atomic::fence(Ordering::SeqCst);
-        if self.consumer_spinning.load(Ordering::SeqCst) {
+        if self.attending.load(Ordering::SeqCst) {
             return;
         }
         self.queue.push(LoopJob::Wake(self.me()));
+    }
+
+    /// The consumer enters a step: the turn is its to poll, and a request
+    /// needs no wake-up.
+    pub(crate) fn enter_step(&self) {
+        self.attending.store(true, Ordering::SeqCst);
+        if let Some(task) = self.task.get() {
+            task.attend();
+        }
+    }
+
+    /// The consumer leaves its step: the turn is the runtime's to poll, and
+    /// a request pushed from now on wakes the loop. One pushed before - the
+    /// caller looks ([`Self::has_request`]) after this.
+    pub(crate) fn leave_step(&self) {
+        self.attending.store(false, Ordering::SeqCst);
+        std::sync::atomic::fence(Ordering::SeqCst);
+        if let Some(task) = self.task.get() {
+            task.leave();
+        }
+    }
+
+    /// The consumer leaves its step only to let the loop run its other
+    /// tasks once: the turn stays its own, and a request pushed meanwhile
+    /// wakes the loop.
+    pub(crate) fn pause_step(&self) {
+        self.attending.store(false, Ordering::SeqCst);
+    }
+
+    /// Whether the consumer polls this turn.
+    pub(crate) fn consumer_polls(&self) -> bool {
+        self.task.get().is_some_and(|task| task.inline())
+    }
+
+    /// Whether somebody is polling the turn right now.
+    #[cfg(feature = "rt-testing")]
+    pub(crate) fn polled_now(&self) -> bool {
+        self.task.get().is_some_and(|task| task.polled_now())
+    }
+
+    /// Poll the turn in the consumer's step.
+    pub(crate) fn poll_inline(&self) -> Inline {
+        struct Rewake<'a>(&'a QueueCore);
+        impl Drop for Rewake<'_> {
+            fn drop(&mut self) {
+                // A poll that unwinds leaves the step: what it pushed
+                // without a wake-up is the loop's to run.
+                if std::thread::panicking() {
+                    self.0.wake_for_pushed();
+                }
+            }
+        }
+        let Some(task) = self.task.get() else {
+            return Inline::Remote;
+        };
+        let _rewake = Rewake(&self.queue);
+        task.poll_inline(&self.queue)
+    }
+
+    /// Whether the turn was woken and not polled since.
+    pub(crate) fn woken(&self) -> bool {
+        self.task.get().is_some_and(|task| task.notified())
+    }
+
+    /// Wake the loop for the consumer: a request waits for it.
+    pub(crate) fn wake_consumer(&self) {
+        self.queue.push(LoopJob::Wake(self.me()));
+    }
+
+    /// Nobody will consume the stream again: every request is refused and
+    /// the runtime takes the turn to its end.
+    pub(crate) fn orphan(&self) {
+        self.closed.store(true, Ordering::Release);
+        self.orphaned.store(true, Ordering::Release);
+        self.attending.store(false, Ordering::SeqCst);
+        self.drain();
+        if let Some(task) = self.task.get() {
+            task.orphan();
+        }
+    }
+
+    /// Run what the turn queued for the loop, when the consumer of that
+    /// loop is polling the turn on this thread: before a call the turn
+    /// makes right here, as the loop would have run it before the request.
+    fn settle(&self, py: Python<'_>) {
+        if self.queue.has_jobs() && turn_task::serves(&self.queue) {
+            self.queue.pump(py);
+        }
     }
 
     /// On the loop's thread, in the consumer's step: spin for the turn's
@@ -375,16 +538,9 @@ impl DriveShared {
     /// the turn queued for the loop before it (its log records) has then
     /// run, as the wake-up would have run it first.
     pub(crate) fn spin_for_request(&self) -> bool {
-        self.consumer_spinning.store(true, Ordering::SeqCst);
-        let caught = self
-            .request_spin
+        self.request_spin
             .spin(|| (!self.requests.is_empty()).then_some(()))
-            .is_some();
-        self.consumer_spinning.store(false, Ordering::SeqCst);
-        std::sync::atomic::fence(Ordering::SeqCst);
-        // A request pushed while the flag was being cleared woke nobody:
-        // it is taken here.
-        caught || !self.requests.is_empty()
+            .is_some()
     }
 
     /// Whether a request waits for the consumer.
@@ -416,24 +572,27 @@ impl DriveShared {
     }
 
     async fn wait_ack(&self, rx: handoff::Receiver<bool>) -> bool {
-        if let Some(answer) = self.ack_spin.spin(|| rx.try_recv()) {
-            return answer.unwrap_or(false);
-        }
-        self.sleep_for_ack(rx).await
-    }
-
-    async fn sleep_for_ack(&self, rx: handoff::Receiver<bool>) -> bool {
-        let mut rx = std::pin::pin!(rx);
-        loop {
-            tokio::select! {
-                answer = &mut rx => return answer.unwrap_or(false),
-                () = tokio::time::sleep(WATCHDOG) => {
-                    if self.abandoned().is_some() {
-                        return false;
-                    }
+        // A turn the consumer polls does not spin for its answer on a
+        // worker either: the consumer, back in its step, takes the turn
+        // over, which it cannot while a worker holds it in a spin.
+        let spun = if self.consumer_polls() {
+            None
+        } else {
+            self.ack_spin.spin(|| rx.try_recv())
+        };
+        let answer = match spun {
+            Some(answer) => answer.unwrap_or(false),
+            None => {
+                AckWait {
+                    drive: self,
+                    rx,
+                    watchdog: None,
                 }
+                .await
             }
-        }
+        };
+        self.turn_clock.lap(Span::AckWait);
+        answer
     }
 
     /// Hand a value to the consumer as the next event and wait until it asks
@@ -668,7 +827,12 @@ impl DriveShared {
         f: impl FnOnce(Python<'_>) -> Option<T> + Send + 'static,
     ) -> Option<T> {
         if !on_runtime_thread() {
-            return py_try_enter(f).ok().flatten();
+            return py_try_enter(|py| {
+                self.settle(py);
+                f(py)
+            })
+            .ok()
+            .flatten();
         }
         let (tx, rx) = std::sync::mpsc::channel();
         self.on_loop(move |py| {
@@ -733,12 +897,24 @@ impl DriveShared {
         convert: impl FnOnce(Python<'_>, Bound<'_, PyAny>) -> Result<T, PortError> + Send + 'static,
     ) -> Result<T, PortError> {
         if !on_runtime_thread() {
-            counters::SYNC_DIRECT_CALLS.bump();
-            return py_try_enter(|py| match make(py) {
-                Ok(value) => convert(py, value.into_bound(py)),
-                Err(err) => Err(port_error_from_py(py, err)),
+            // A call the turn makes while its consumer polls it runs in the
+            // consumer's task, as one that goes through the queue does.
+            if turn_task::in_turn_poll() {
+                counters::INLINE_HOST_CALLS.bump();
+            } else {
+                counters::SYNC_DIRECT_CALLS.bump();
+            }
+            self.turn_clock.lap_work(|| String::from("sync call"));
+            let out = py_try_enter(|py| {
+                self.settle(py);
+                match make(py) {
+                    Ok(value) => convert(py, value.into_bound(py)),
+                    Err(err) => Err(port_error_from_py(py, err)),
+                }
             })
-            .map_err(HostError::into_port)?;
+            .map_err(HostError::into_port);
+            self.turn_clock.lap(Span::SyncCall);
+            return out?;
         }
         let (tx, rx) = std::sync::mpsc::channel();
         let ctl = CallCtl::new();
@@ -755,7 +931,7 @@ impl DriveShared {
             finish,
             ctl,
         });
-        tokio::task::block_in_place(|| {
+        let out = tokio::task::block_in_place(|| {
             loop {
                 match rx.recv_timeout(WATCHDOG) {
                     Ok(out) => return out,
@@ -769,7 +945,9 @@ impl DriveShared {
                     }
                 }
             }
-        })
+        });
+        self.turn_clock.lap(Span::InlineWait);
+        out
     }
 
     /// Run `f` on the loop's thread, outside the consuming task (cancelling
@@ -854,6 +1032,13 @@ pub(crate) trait TurnBody: Send + 'static {
     /// How the turn's events become Python objects.
     fn events(&self) -> EventToPy;
 
+    /// How many messages the history the turn works on holds, read after
+    /// admission: what decides whether the consumer polls the turn itself
+    /// ([`turn_task::inline_max_history`]). 0 for a body without one.
+    fn history_len(&self) -> usize {
+        0
+    }
+
     fn run(self: Box<Self>, drive: Drive) -> BoxFuture<'static, DriveResult>;
 
     /// Whether this body is a turn. A native coroutine that only runs a
@@ -882,6 +1067,9 @@ pub(crate) static TURNS_FINISHED: AtomicU64 = AtomicU64::new(0);
 /// path as any other error.
 pub(crate) fn launch(body: Box<dyn TurnBody>, drive: Drive) -> PyResult<()> {
     let is_turn = body.is_turn();
+    let remote_only =
+        u64::try_from(body.history_len()).unwrap_or(u64::MAX) >= turn_task::inline_max_history();
+    let runtime = runtime::handle()?;
     let fut = body.run(drive.clone());
     let queue = drive.queue.clone();
     let id = drive.id();
@@ -893,7 +1081,9 @@ pub(crate) fn launch(body: Box<dyn TurnBody>, drive: Drive) -> PyResult<()> {
         counters::DRIVES_TOTAL.bump();
     }
     let current = drive.clone();
-    runtime::spawn(async move {
+    let holder = drive.clone();
+    let turn = Box::pin(async move {
+        drive.turn_clock.restart();
         let scoped = TurnScope::run(
             id,
             CURRENT.scope(current, AssertUnwindSafe(fut).catch_unwind()),
@@ -905,5 +1095,47 @@ pub(crate) fn launch(body: Box<dyn TurnBody>, drive: Drive) -> PyResult<()> {
         };
         TURNS_FINISHED.fetch_add(1, Ordering::Relaxed);
         drive.finish(result);
-    })
+    });
+    let task = TurnTask::new(turn, runtime, remote_only);
+    if holder.task.set(task.clone()).is_err() {
+        return Err(PyRuntimeError::new_err("the drive already runs a turn"));
+    }
+    // The step that launches the turn is the consumer's: it polls first,
+    // unless the turn is the runtime's alone.
+    task.start();
+    Ok(())
+}
+
+/// The turn's wait for the consumer's answer to an event. Polled on a
+/// worker it looks, every [`WATCHDOG`], whether the consumer and its loop
+/// are still there; polled by the consumer it needs no such look.
+struct AckWait<'a> {
+    drive: &'a DriveShared,
+    rx: handoff::Receiver<bool>,
+    watchdog: Option<Pin<Box<tokio::time::Sleep>>>,
+}
+
+impl Future for AckWait<'_> {
+    type Output = bool;
+
+    fn poll(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<bool> {
+        let this = &mut *self;
+        if let Poll::Ready(answer) = Pin::new(&mut this.rx).poll(cx) {
+            return Poll::Ready(answer.unwrap_or(false));
+        }
+        if !on_runtime_thread() {
+            return Poll::Pending;
+        }
+        let watchdog = this
+            .watchdog
+            .get_or_insert_with(|| Box::pin(tokio::time::sleep(WATCHDOG)));
+        while watchdog.as_mut().poll(cx).is_ready() {
+            if this.drive.abandoned().is_some() {
+                return Poll::Ready(false);
+            }
+            let next = tokio::time::Instant::now() + WATCHDOG;
+            watchdog.as_mut().reset(next);
+        }
+        Poll::Pending
+    }
 }

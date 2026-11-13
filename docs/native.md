@@ -57,7 +57,12 @@ how the wheel is used:
 
 1. **Visibility of engine state to concurrent code** (owner's decision,
    `mem-000612`; [`native/design.md`](native/design.md)). The native turn runs
-   off the loop's thread. It keeps each stretch the pin runs between two
+   off the loop's thread whenever the task that consumes it is not inside a
+   step of `turn.next()`, and from start to end on a history of
+   `PROTOCORE_RT_INLINE_MAX_HISTORY` messages or more
+   ([`native/bridge.md`](native/bridge.md), "Who polls a turn"); inside a step
+   the consumer polls it on the loop's thread, and no other task of the loop
+   runs meanwhile. It keeps each stretch the pin runs between two
    `await`s together: inputs under the engine lock, the ports called outside
    it, every write of the stretch under one more hold. A task on the host's
    loop sees the engine before a stretch or after it, never half of it; what it
@@ -95,6 +100,11 @@ how the wheel is used:
    branches in a different order (`rec0 rec1 rec2 start0 start1 start2` where the
    pin shows `rec0 start0 rec1 start1 rec2 start2`). A store's arguments are read
    when its coroutine runs, not at the call, in the places the area pages name.
+   A sync method of an object marked `protocore.native.thread_safe` is called
+   on the thread that polls the turn, in a copy of the consumer's context: a
+   worker of the runtime, or the loop's own thread when the consumer polls
+   ([`native/compat.md`](native/compat.md)). Which of the two is not part of
+   the contract; that the object may be called off the loop's thread is.
 5. **Values the native types cannot hold.** Sets reach a tool's metadata as
    sorted JSON lists; the live sets are not `set` instances; `summarised_turn_ids`
    is listed sorted; `classified_reason` of the terminal error event is always a
@@ -117,8 +127,10 @@ how the wheel is used:
 Not deviations but still open, so as not to be read as accepted: the owner's
 benchmark targets (turn <= 5 ms at any history length, a callback holds the
 loop <= 2 ms, a repeated snapshot <= 5 ms, RSS within +-10 % after 20 runs) are
-reported by the gate on every run and not met yet; `test_stream_liveness` runs
-on real clocks and is still a failure to close; `EffortRequest` and the
+reported by the gate on every run and not met yet; `test_stream_liveness`
+passes when the consumer polls the turn and is still a failure to close on
+the runtime's path (the idle timer of the next stream against a virtual
+clock); `EffortRequest` and the
 background-wake pool are `stub`.
 
 ## Where each area stands

@@ -37,6 +37,48 @@ def wait_until(predicate: Callable[[], bool], timeout: float = 5.0) -> bool:
     return predicate()
 
 
+#: Who polls a turn (``rt/turn_task.rs``): the task that consumes it, in its
+#: own step, or the runtime alone, as it does for a turn on a long history.
+TURN_PATHS = ("consumer", "runtime")
+_force_limit = getattr(_native, "_inline_max_history", None)
+
+
+def pytest_configure(config: pytest.Config) -> None:
+    config.addinivalue_line(
+        "markers",
+        "turn_paths(*paths): run the test once for each way a turn is polled ('consumer', 'runtime'); "
+        "the bridge's own tests run for both unless marked",
+    )
+
+
+def pytest_generate_tests(metafunc: pytest.Metafunc) -> None:
+    # Every test of the bridge holds on both paths; a test of another area
+    # asks for them with the marker.
+    marker = metafunc.definition.get_closest_marker("turn_paths")
+    module = metafunc.module.__name__.rpartition(".")[2]
+    if marker is None and not module.startswith(("test_rt_", "test_bridge_")):
+        return
+    if _force_limit is None or "turn_path" not in metafunc.fixturenames:
+        return
+    paths = marker.args if marker is not None else TURN_PATHS
+    metafunc.parametrize("turn_path", paths, indirect=True)
+
+
+@pytest.fixture(autouse=True)
+def turn_path(request: pytest.FixtureRequest):
+    """The path the test's turns take: ``"consumer"``, ``"runtime"``, or
+    ``None`` for a test that runs on the configured one."""
+    path = getattr(request, "param", None)
+    if path is None or _force_limit is None:
+        yield None
+        return
+    _force_limit(0 if path == "runtime" else 2**62)
+    try:
+        yield path
+    finally:
+        _force_limit(None)
+
+
 @pytest.fixture
 def scripted() -> Callable[..., Any]:
     """Build a ``_TestTurn``: ``scripted(steps, finally_steps, hosts, state)``."""
