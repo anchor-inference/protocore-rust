@@ -80,10 +80,10 @@ how the wheel is used:
    looked at again, and every one the host keeps an alias of costs about
    0.3-0.8 us a look, on the loop's thread on either path of the turn. A
    host that reads every message's metadata and lets it go pays one full
-   look (release wheel, `bench/turn_bench.py --only held`, load about 4:
-   loop hold 0.9 ms at 3 000 messages, 0.5 ms at 10 000); a host that keeps
-   an alias of every one pays it at each read of the turn (hold 1.9-2.9 ms
-   at 3 000, 8.3-8.7 ms at 10 000, over the 2 ms target). A list read off a native slot is a new list
+   look (release wheel, `bench/turn_bench.py --only held`, load about 3:
+   loop hold 0.6-0.9 ms at 3 000 messages, 0.5 ms at 10 000); a host that
+   keeps an alias of every one pays it at each read of the turn (hold
+   1.5-2.5 ms at 3 000, 6.7-6.9 ms at 10 000, over the 2 ms target). A list read off a native slot is a new list
    (`engine._steer_queue.append(x)` does not reach the engine, an assignment
    does); a name the native state cannot hold is refused with `UnbuiltError`
    naming the slot, not stored.
