@@ -201,6 +201,76 @@ fn report_skill_catalog_drift(engine: &QueryEngine, cx: &mut CallCx, block: &str
     );
 }
 
+/// `_activate_rules_from_tool(engine, tool_call)` (`query.py:1410`) and the
+/// `_pending_rules_activated` it leaves (`:12449-12457`): the rule paths a
+/// workspace tool's touch newly activated, in order (empty for any other
+/// tool or a call naming no path). Rules not yet discovered are discovered
+/// first from the host's `rule_files` (`EngineHost::host_rule_file_tuples`).
+pub fn activate_rules_from_tool(
+    engine: &QueryEngine,
+    cx: &CallCx,
+    tool_call: &crate::contracts::types::ToolCall,
+) -> Result<Vec<String>, TurnError> {
+    use crate::contracts::tool_roles::ToolArgumentSlot;
+    use crate::contracts::tool_roles::{WORKSPACE_INSPECTION_ROLES, WORKSPACE_MUTATION_ROLES};
+    let config = engine.config();
+    let roles = &config.tool_roles;
+    let workspace: Vec<_> = WORKSPACE_INSPECTION_ROLES
+        .iter()
+        .chain(WORKSPACE_MUTATION_ROLES.iter())
+        .copied()
+        .collect();
+    if !roles.has_any_role(Some(&tool_call.name), &workspace) {
+        return Ok(Vec::new());
+    }
+    // `string_argument(args, ToolArgumentSlot.path, roles=roles) or
+    // str(args.get("pattern") or "")`.
+    let path = crate::runtime::pending_reads::map_string_argument(
+        &tool_call.arguments,
+        ToolArgumentSlot::Path,
+        roles,
+    )
+    .filter(|path| !path.is_empty())
+    .map(str::to_owned)
+    .unwrap_or_else(|| match tool_call.arguments.get("pattern") {
+        Some(value) if !crate::runtime::live_control::py_falsy(value) => {
+            crate::runtime::live_control::py_str(value)
+        }
+        _ => String::new(),
+    });
+    if path.is_empty() {
+        return Ok(Vec::new());
+    }
+    let rc = engine.rc();
+    if rc.rules_discovery_enabled
+        && engine.with_state_host(|s| s.discovered_rules.is_empty())
+        && let Some(host) = engine.host().filter(|host| host.has_attr("rule_files"))
+    {
+        let (files, roots) = host.host_rule_file_tuples(cx)?;
+        if !files.is_empty() {
+            let discovered =
+                crate::runtime::rules_activation::discover_agents_md(&files, &rc, &roots);
+            engine.with_state_host(|s| s.discovered_rules = discovered);
+        }
+    }
+    Ok(engine.with_state_host(|s| {
+        let before = s.active_rule_paths.clone();
+        s.active_rule_paths = crate::runtime::rules_activation::activate_on_filesystem_touch(
+            &path,
+            &tool_call.name,
+            &s.discovered_rules,
+            &before,
+            &rc,
+            roles,
+        );
+        s.active_rule_paths
+            .iter()
+            .filter(|p| !before.contains(p))
+            .cloned()
+            .collect()
+    }))
+}
+
 /// The fallback of `_count` (`query.py:13348`): `max(1, len(text) // 4)`.
 const CHARS_PER_TOKEN_FALLBACK: i64 = 4;
 

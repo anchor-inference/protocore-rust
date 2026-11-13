@@ -298,6 +298,13 @@ pub trait EngineHost: Send + Sync {
         crate::ports::ready(Ok((Vec::new(), Vec::new())))
     }
 
+    /// `_rule_file_tuples(engine)` and `_rule_project_roots(engine)`
+    /// (`query.py:1371-1384`): the host's `rule_files` only, read sync.
+    fn host_rule_file_tuples(&self, cx: &CallCx) -> Result<HostRuleFiles, PortError> {
+        let _ = cx;
+        Ok((Vec::new(), Vec::new()))
+    }
+
     /// Whether `protocore.runtime.request_budget.estimate_request_prompt_tokens`
     /// was replaced (the reference's fit looks it up in its module at every
     /// request): settled once, when the turn opens.
