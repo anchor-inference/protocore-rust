@@ -10,9 +10,10 @@
 //! events that fills the accumulator.
 //!
 //! The context is the crate's `RoundContext`, held opaque. The accumulator
-//! holds the crate's `StreamAttemptResult` in one place: the drive reads it
-//! at its start and writes it back when it ends, however it ends, and the
-//! attributes read and write the same value. A provider failure the crate
+//! holds the crate's `StreamAttemptResult` in one place: the drive changes it
+//! on every delta, under its lock and never across an await, and the
+//! attributes read and write the same value, so the host sees the result so
+//! far between the attempt's events. A provider failure the crate
 //! answers with `AttemptEnd::Raised` is raised from the generator, as the
 //! reference's `_drive_one_stream` lets it out.
 
@@ -337,20 +338,6 @@ struct Attempt {
     virtual_loop: bool,
 }
 
-/// Puts the attempt's accumulator back where the host reads it when the
-/// drive ends, however it ends (a closed generator drops the future).
-struct WriteBack {
-    held: Arc<LevelLock<StreamAttemptResult>>,
-    local: StreamAttemptResult,
-}
-
-impl Drop for WriteBack {
-    fn drop(&mut self) {
-        let local = std::mem::take(&mut self.local);
-        self.held.with(|r| *r = local);
-    }
-}
-
 impl TurnBody for Attempt {
     fn admit(&mut self, py: Python<'_>) -> PyResult<()> {
         self.virtual_loop = crate::engine::turn::keeps_virtual_time(py)?;
@@ -372,22 +359,20 @@ impl TurnBody for Attempt {
             let scope: Arc<dyn DriveScope> = drive.clone();
             let mut cx = this.engine.call_cx(scope, drive.id());
             let id = cx.drive();
-            let mut back = WriteBack {
-                local: this.result.with(|r| r.clone()),
-                held: this.result.clone(),
-            };
+            // The drive writes into the host's own accumulator on every
+            // delta, so the host reads the result so far between events.
+            let mut result = this.result.clone();
             let ended = TurnScope::run(
                 id,
                 drive_one_stream(
                     &this.engine,
                     &mut cx,
                     &this.context,
-                    &mut back.local,
+                    &mut result,
                     this.previous_tool_results_ready_at,
                 ),
             )
             .await;
-            drop(back);
             match ended {
                 Ok(AttemptEnd::Finished) => Ok(None),
                 Ok(AttemptEnd::Raised(error)) => Err(TurnFailure::Port(error)),
