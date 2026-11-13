@@ -119,7 +119,7 @@ class _Pool:
         return [
             SimpleNamespace(id="b", status="running"),
             SimpleNamespace(id="a", status="running"),
-            SimpleNamespace(id="c", status="completed"),
+            SimpleNamespace(id="c", status="succeeded"),
         ]
 
 

@@ -27,6 +27,8 @@ names = [
     "protocore.runtime.query.BACKGROUND_DETACHED_SESSION_NOT_REATTACHED",
     "protocore.runtime.query.BACKGROUND_DETACHED_TASKS_NOT_READOPTED",
     "protocore.runtime.query.answer_pending",
+    "protocore.runtime.query._ensure_run_skill_catalog",
+    "protocore.runtime.query._run_catalogue_blocks",
     # The stream area's names of the module (crates/protocore-py/src/bind/stream/).
     "protocore.runtime.query._StreamAttemptResult",
     "protocore.runtime.query._drive_one_stream",
