@@ -1425,6 +1425,10 @@ impl QueryEngineCore {
             // `engine.x = None` is what `getattr(engine, "x", None)` reads
             // as absent (`query.py:1587`), whatever the class defines.
             Some(bit) => slf.get().cell.set_instance(bit, Some(!value.is_none())),
+            // A data descriptor of the class (a property over the crate's
+            // state, `engine.open_intents = [...]`) took the value: nothing
+            // is set on the instance, so the host has not set the name.
+            None if !slf.as_any().getattr("__dict__")?.contains(&name)? => {}
             None => slf
                 .get()
                 .cell
