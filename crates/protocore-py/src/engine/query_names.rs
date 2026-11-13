@@ -94,6 +94,7 @@ fn _open_prepared_turn(
     core.get().refuse_replaced_manager_methods(py)?;
     let (native, weak) = core.get().native_and_weak(py, "_query")?;
     native.with_state_host(protocore::runtime::query_engine::rearm::reset_per_turn_state);
+    crate::bind::stream::request_budget::hand_over_replaced_prompt_estimator(py, &native, &weak)?;
     let config = engine.getattr("config")?.unbind();
     let body = super::turn::EngineTurn::prepared(native, config, weak);
     Py::new(py, crate::rt::turn_stream::TurnStream::new(Box::new(body)))
