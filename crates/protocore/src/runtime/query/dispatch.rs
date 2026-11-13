@@ -42,7 +42,8 @@ pub mod delegation;
 mod fanout;
 
 pub use fanout::{
-    Drained, drain_deferred as drain_dispatch_tool_deferred, record_batch_tool_intents,
+    Drained, apply_deferred_tool_history, drain_deferred as drain_dispatch_tool_deferred,
+    record_batch_tool_intents,
     synthesize_delegation_error_result,
 };
 mod serial;

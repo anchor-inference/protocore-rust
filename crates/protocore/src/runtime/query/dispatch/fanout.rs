@@ -380,7 +380,7 @@ fn replay_dispatch_state(
 
 /// `_apply_deferred_tool_history(engine, tool_call, outcome,
 /// track_circuit_breaker=)` (`:7461`).
-fn apply_deferred_tool_history(
+pub fn apply_deferred_tool_history(
     engine: &QueryEngine,
     tool_call: &ToolCall,
     outcome: &DispatchOutcome,

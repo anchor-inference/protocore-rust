@@ -18,6 +18,7 @@ pyo3::create_exception!(
 
 mod child;
 mod common;
+mod deferred;
 mod delegation;
 mod dispatcher;
 mod engine_calls;
@@ -45,6 +46,7 @@ pub(crate) fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
     dispatcher::register(m)?;
     query_names::register(m)?;
     engine_calls::register(m)?;
+    deferred::register(m)?;
     semaphore::register(m)?;
     parked_call::register(m)?;
     history_calls::register(m)?;
