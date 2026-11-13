@@ -39,6 +39,10 @@ struct Shared<T> {
     value: ArrayQueue<T>,
     waker: AtomicWaker,
     closed: AtomicBool,
+    /// The registered wake is a turn's own ([`super::turn_task`]): it never
+    /// waits on the runtime's scheduler and is made right where the answer
+    /// is sent.
+    direct: AtomicBool,
 }
 
 /// The side the loop's thread answers with.
@@ -53,6 +57,7 @@ pub(crate) fn channel<T>() -> (Sender<T>, Receiver<T>) {
         value: ArrayQueue::new(1),
         waker: AtomicWaker::new(),
         closed: AtomicBool::new(false),
+        direct: AtomicBool::new(false),
     });
     (Sender(Some(shared.clone())), Receiver(shared))
 }
@@ -66,7 +71,7 @@ impl<T> Sender<T> {
             return Err(value);
         }
         shared.value.push(value)?;
-        wake(&shared.waker);
+        shared.wake();
         Ok(())
     }
 }
@@ -75,7 +80,7 @@ impl<T> Drop for Sender<T> {
     fn drop(&mut self) {
         if let Some(shared) = self.0.take() {
             shared.closed.store(true, Ordering::Release);
-            wake(&shared.waker);
+            shared.wake();
         }
     }
 }
@@ -105,6 +110,9 @@ impl<T> Future for Receiver<T> {
         if let Some(out) = self.take() {
             return Poll::Ready(out);
         }
+        self.0
+            .direct
+            .store(super::turn_task::in_turn_poll(), Ordering::Release);
         self.0.waker.register(cx.waker());
         match self.take() {
             Some(out) => Poll::Ready(out),
@@ -113,9 +121,16 @@ impl<T> Future for Receiver<T> {
     }
 }
 
-fn wake(waker: &AtomicWaker) {
-    if let Some(waker) = waker.take() {
-        relay(waker);
+impl<T> Shared<T> {
+    fn wake(&self) {
+        let Some(waker) = self.waker.take() else {
+            return;
+        };
+        if self.direct.load(Ordering::Acquire) {
+            waker.wake();
+        } else {
+            relay(waker);
+        }
     }
 }
 

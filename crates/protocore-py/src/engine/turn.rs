@@ -216,6 +216,10 @@ impl TurnBody for EngineTurn {
         event_to_py
     }
 
+    fn history_len(&self) -> usize {
+        self.engine.history().len()
+    }
+
     fn run(self: Box<Self>, drive: Drive) -> BoxFuture<'static, DriveResult> {
         let mut this = *self;
         Box::pin(async move {

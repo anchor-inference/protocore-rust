@@ -67,10 +67,17 @@ pub fn split_answer_text_blocks(
     narration_prefix_chars: usize,
 ) -> Result<Vec<ContentBlock>, TurnError> {
     if narration_prefix_chars > 0 && narration_prefix_chars < text.chars().count() {
-        return Err(TurnError::unbuilt(
-            "stream",
-            "_split_answer_text_blocks with a narration prefix",
-        ));
+        // The cut is in characters; the slice is at its byte offset.
+        let at = text
+            .char_indices()
+            .nth(narration_prefix_chars)
+            .map_or(text.len(), |(i, _)| i);
+        let mut narration = TextBlock::new(&text[..at]);
+        narration.visibility = crate::contracts::types::BlockVisibility::Collapsed;
+        return Ok(vec![
+            ContentBlock::Text(narration),
+            ContentBlock::Text(TextBlock::new(&text[at..])),
+        ]);
     }
     Ok(vec![ContentBlock::Text(TextBlock::new(text))])
 }

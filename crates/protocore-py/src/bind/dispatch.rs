@@ -23,6 +23,7 @@ mod dispatcher;
 mod engine_calls;
 mod intent;
 mod outcomes;
+mod pairing;
 mod permission;
 mod post_init;
 mod preconditions;
@@ -46,5 +47,6 @@ pub(crate) fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
         m.py().get_type::<NonToolResultShape>(),
     )?;
     delegation::register(m)?;
+    pairing::register(m)?;
     Ok(())
 }

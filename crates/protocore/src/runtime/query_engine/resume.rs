@@ -113,6 +113,9 @@ pub const RESTORED_FIELDS: &[&str] = &[
     "circuit_breaker_streak",
     "pre_terminal_self_verify_used",
     "self_verify_extra_turns_used",
+    "pre_dispatch_terminal_verify_used",
+    "terminal_candidate",
+    "terminal_candidate_reveto_used",
     "finalize_prose_gate_used",
     "pointer_answer_repair_attempts",
     "pointer_answer_repair_released",
@@ -164,15 +167,10 @@ pub const IDENTITY_FIELDS: &[&str] = &[
 /// hold, with the value a fresh engine's snapshot writes for each
 /// (`snapshot.rs`). A snapshot whose field differs is refused loudly.
 pub fn unheld_fields() -> Vec<(&'static str, Value)> {
-    let f = || Value::Bool(false);
     let z = || Value::from(0);
-    let n = || Value::Null;
     let l = || Value::Array(Vec::new());
     vec![
         ("last_heartbeat_ms", z()),
-        ("pre_dispatch_terminal_verify_used", f()),
-        ("terminal_candidate", n()),
-        ("terminal_candidate_reveto_used", f()),
         ("active_rule_paths", l()),
         ("discovered_rules", l()),
         ("session_grants", l()),
@@ -565,6 +563,13 @@ fn parse_self_verify(
     Ok(crate::runtime::query::terminal::SelfVerifyState {
         used: truthy(snapshot, "pre_terminal_self_verify_used"),
         extra_turns_used: int_or(snapshot, "self_verify_extra_turns_used", 0)?,
+        // `:3891-3905`.
+        pre_dispatch_used: truthy(snapshot, "pre_dispatch_terminal_verify_used"),
+        candidate: match snapshot.get("terminal_candidate") {
+            Some(Value::Object(candidate)) => Some(candidate.clone()),
+            _ => None,
+        },
+        candidate_reveto_used: truthy(snapshot, "terminal_candidate_reveto_used"),
     })
 }
 
@@ -744,9 +749,6 @@ fn first_unheld(snapshot: &Map<String, Value>) -> Option<String> {
         {
             return Some(key.to_string());
         }
-    }
-    if snapshot.contains_key("verification") {
-        return Some("verification".into());
     }
     None
 }
@@ -1055,6 +1057,9 @@ async fn resume_pulled(
         });
         s.request_overhead_tokens_raw = restored_overhead;
         s.compaction_state = restored_compaction;
+        if !snapshot.contains_key("verification") {
+            s.verification_lifecycle = Default::default();
+        }
         s.terminal_only_active = truthy(snapshot, "terminal_only_active");
         s.per_turn.terminal_call_forced = truthy(snapshot, "terminal_call_forced");
         s.per_turn.terminal_call_forced_attempts = restored_forced_attempts;
@@ -1115,6 +1120,22 @@ async fn resume_pulled(
         s.deferral.seeded_tool_names = Vec::new();
         s.deferral.pending_seed_tool_groups = Vec::new();
     });
+    // The verification lifecycle (`:3838-3850`): the run identity was
+    // checked above (a snapshot of another run is refused before anything
+    // changes), so what is left is whether the lifecycle is bound to this
+    // engine; one that is not resumes failed, with the reason.
+    if let Some(stored) = snapshot.get("verification") {
+        let lifecycle = crate::contracts::evidence::VerificationLifecycle::from_snapshot(stored);
+        if engine.replace_verification_lifecycle(lifecycle).is_err() {
+            engine.with_state_host(|s| {
+                s.verification_lifecycle = crate::contracts::evidence::VerificationLifecycle {
+                    state: crate::contracts::evidence::VerificationState::Failed,
+                    restore_error: Some("verification snapshot run binding failed".into()),
+                    ..Default::default()
+                };
+            });
+        }
+    }
     engine.forget_persisted_history();
     // The wind-down (`:4168-4182`): its state, then the notice put back in
     // front of a run that is still wound down.

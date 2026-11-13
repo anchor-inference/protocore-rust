@@ -260,6 +260,36 @@ pub async fn dispatch_tool_calls(
     Ok(round)
 }
 
+/// What `_synthesize_missing_tool_results(history, error_content=)`
+/// (`query.py:13199`) inserts: for every assistant tool call with no result
+/// anywhere in `messages` (nor one inserted before it), the position of its
+/// assistant message and the call id, in history order. Empty when the
+/// history is pairing-valid.
+pub fn missing_tool_results(messages: &[Arc<Message>]) -> Vec<(usize, String)> {
+    let mut resolved: std::collections::HashSet<&str> = messages
+        .iter()
+        .flat_map(|m| m.content_blocks.iter())
+        .filter_map(|b| match b {
+            ContentBlock::ToolResult(r) => Some(r.tool_call_id.as_str()),
+            _ => None,
+        })
+        .collect();
+    let mut out = Vec::new();
+    for (at, message) in messages.iter().enumerate() {
+        if message.role != MessageRole::Assistant {
+            continue;
+        }
+        for block in &message.content_blocks {
+            if let ContentBlock::ToolUse(u) = block
+                && resolved.insert(u.tool_call_id.as_str())
+            {
+                out.push((at, u.tool_call_id.clone()));
+            }
+        }
+    }
+    out
+}
+
 /// `_prose_gate_just_injected(engine)` (`query.py:8802`).
 fn prose_gate_just_injected(engine: &QueryEngine) -> bool {
     use crate::contracts::types::{

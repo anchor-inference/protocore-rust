@@ -97,6 +97,10 @@ impl PyIdleWatchdog {
         let kind = value.parse::<ProviderDeltaKind>().ok();
         let now = std::time::Duration::try_from_secs_f64(now.max(0.0)).unwrap_or_default();
         self.dog.with(|d| d.observe_kind(kind, now));
+        // The stall and window warnings were written under the watchdog's
+        // lock, so the bridge held them back; delivered now, before the
+        // delta reaches the consumer, as the reference logs them.
+        crate::log_bridge::flush_pending();
         Ok(())
     }
 

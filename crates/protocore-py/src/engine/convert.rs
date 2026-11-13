@@ -58,6 +58,7 @@ pub(crate) fn engine_config(
 ) -> PyResult<QueryEngineConfig> {
     let mut out = config_to_native(cfg)?;
     out.pre_terminal_self_verify_call = super::self_verify::self_verify_call(cfg, weak)?;
+    out.pre_dispatch_terminal_verify_call = super::self_verify::pre_dispatch_call(cfg, weak)?;
     Ok(out)
 }
 

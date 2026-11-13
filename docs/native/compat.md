@@ -20,13 +20,16 @@ so the adapters' only driver is the stub engine of the binding's tests.
   throws `CancelledError` into the host's coroutine, which is then awaited to
   its end. `RunScopedState.cancel_event.wait()` is a separate host task, as
   in the reference (`spawn_host`).
-- **Sync methods** go through the trampoline too (the worker waits until the
-  consumer's task ran the method, in its context). An object marked
-  `protocore.native.thread_safe(obj)` is called on the worker instead, in a
-  copy of the consumer's context the drive takes once (on the loop's thread,
-  from the consumer task's context, without waiting for the consumer); what
-  it writes into a context variable does not reach the consumer. The copy
-  belongs to the drive, so drives calling one object at once keep theirs.
+- **Sync methods** run in the consumer's task and context too: a plain call
+  when the consumer polls the turn itself, through the trampoline when a
+  worker does (the worker waits until the consumer's task ran the method).
+  An object marked `protocore.native.thread_safe(obj)` is called on the
+  thread that polls the turn instead - the worker, or the loop's thread
+  when the consumer polls - in a copy of the consumer's context the drive
+  takes once (on the loop's thread, from the consumer task's context,
+  without waiting for the consumer); what it writes into a context variable
+  does not reach the consumer. The copy belongs to the drive, so drives
+  calling one object at once keep theirs.
 - **Exceptions** the host raises come back to the consumer as the same
   object (`rt::host_error`).
 - **Streams** (`get_stream`, `subscribe`, `apply`, `stream_with_tools`):

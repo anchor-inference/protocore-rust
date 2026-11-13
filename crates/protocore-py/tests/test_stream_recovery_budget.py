@@ -57,7 +57,10 @@ async def _turn(engine: Any) -> dict[str, int]:
     events = [event async for event in engine.run(_hello())]
     after = runtime_info()
     assert events[-1].payload["outcome"] == "completed"
-    return {key: after[key] - before.get(key, 0) for key in ("py_enter_on_workers", "inline_host_calls")}
+    return {
+        key: after.get(key, 0) - before.get(key, 0)
+        for key in ("py_enter_on_workers", "inline_host_calls")
+    }
 
 
 async def test_the_engines_own_budget_is_settled_without_a_worker_taking_the_gil() -> None:

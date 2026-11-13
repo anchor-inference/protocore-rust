@@ -129,10 +129,10 @@ async fn an_exhausted_cut_mid_call_keeps_its_partial_with_the_call() {
 }
 
 #[tokio::test]
-async fn a_partial_the_callback_cannot_record_is_raised_not_dropped() {
+async fn a_partial_keeps_the_narration_cut_of_its_stream() {
     let (engine, _rig) = engine(0);
-    // A narration cut inside the text is what `_split_answer_text_blocks`
-    // does not build yet: the callback is refused.
+    // The live stream collapsed "narr": the recorded partial carries the
+    // same two blocks (`_split_answer_text_blocks`, `query.py:3512`).
     let result = StreamAttemptResult {
         text_buffer: "narration then answer".into(),
         narration_prefix_chars: 4,
@@ -148,11 +148,33 @@ async fn a_partial_the_callback_cannot_record_is_raised_not_dropped() {
     let before = engine.history().len();
     let (callback, refusal) = partial_recorder(&engine, &result);
     callback();
-    match refusal.raise(Ok::<(), TurnError>(())) {
-        Err(TurnError::Unbuilt { .. }) => {}
-        other => panic!("expected the refusal to be raised, got {other:?}"),
-    }
-    assert_eq!(engine.history().len(), before);
+    assert!(refusal.raise(Ok::<i32, TurnError>(7)).is_ok_and(|v| v == 7));
+    assert_eq!(engine.history().len(), before + 1);
+    let recorded = engine.history().iter().last().cloned().unwrap();
+    let texts: Vec<(String, protocore::contracts::types::BlockVisibility)> = recorded
+        .content_blocks
+        .iter()
+        .filter_map(|b| match b {
+            protocore::contracts::types::ContentBlock::Text(t) => {
+                Some((t.text.clone(), t.visibility))
+            }
+            _ => None,
+        })
+        .collect();
+    assert_eq!(
+        texts,
+        [
+            (
+                "narr".to_string(),
+                protocore::contracts::types::BlockVisibility::Collapsed
+            ),
+            (
+                "ation then answer".to_string(),
+                protocore::contracts::types::BlockVisibility::Public
+            ),
+        ]
+    );
+    let before = engine.history().len();
 
     // Nothing refused: the consultation's own outcome goes on.
     let plain = StreamAttemptResult {
