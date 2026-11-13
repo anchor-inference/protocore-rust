@@ -36,14 +36,17 @@ The verification lifecycle (`:3838-3850`) is restored through `QueryEngine::repl
 
 The circuit breaker's notice latch and pre-trip streak (`circuit_breaker_notified_tools`, `circuit_breaker_streak`) and the self-verify latch and counter (`pre_terminal_self_verify_used`, `self_verify_extra_turns_used`) are live: the snapshot writes them from their slots (`RoundState::snapshot_fields()`, `SelfVerifyState`), and a resume reads them back as the pin does (`query_engine.py:3883-3888`, `:3930-3958`: only string entries, only a well-shaped streak with an integer count ≥ 0, else none).
 
-The chain: no chain and a demotion → refused; a chain and `walked > advances` → refused; a demotion on a chain the run has not walked as far yet → `Unbuilt` (the walk swaps the provider, `self.llm = chain.current()`); a chain already at the position → the rung is checked by name.
+The chain (`_restore_provider_chain_position`, `:3543-3620`): no chain and a demotion → refused; a chain and `walked > advances` → refused; a demotion is re-seated by walking the chain forward from where it stands (`advance(reason="snapshot_restore")`, refused when the chain is exhausted or lands on another rung), the provider swapped (`self.llm = chain.current()`, the host's `engine.llm` follows), `provider_chain_advances` set, and a rung other than the one the chain stood on is announced by the next drive as `model_changed` with reason `snapshot_restore`.
 
 ### Seams of the turn the area builds (`runtime/query/{resume,skills,background}.rs`)
 
 - `restore_queued_items`, `inject_steer_into_history`, `inject_follow_up_into_history` — on `EngineState::live_queues`.
-- `reload_live_control` / `persist_live_control` — `Unbuilt` when the host set the method (the call is `await engine.<attr>(engine)`, a host call the `EngineHost` port does not offer yet).
-- `run_catalogue_blocks` — renders the enabled skills (`CatalogRender`, the provider's `count_tokens` or one token per four characters), reports a rebuilt block that differs from the one a resume recorded (`_report_skill_catalog_drift`); pinned skills are still `Unbuilt`.
-- `resume`, `resume_interrupts`, `answer_pending`, `resume_approved_tool`, `background_wake_events` with a pool, rule discovery and triggered skill bodies — still `Unbuilt`.
+- `reload_live_control` / `persist_live_control` — the host's seam awaited with the engine (`EngineHost::call_attr_with_engine`), as `await reloader(engine)`.
+- `run_catalogue_blocks` / `ensure_run_skill_catalog` — the enabled skills plus the project's pinned ones the store still has enabled (`list_enabled_subset`), rendered once per run (`CatalogRender`, the provider's `count_tokens` or one token per four characters), the drift against a resumed digest reported; `_ensure_run_skill_catalog` and `_run_catalogue_blocks` are native functions of the query module.
+- `load_triggered_skill_bodies` — every `<command-name>` of this turn's user message resolved (a direct load, else `list_subset` and a load by id) into the slot `SkillLoadedBundles`, which the context build reads.
+- `background_wake_events` — the pool's finished work as one wake turn, and a detached pool (no pool bound for recorded commands, a session not re-attached, commands not re-adopted) reported once per run.
+- `answer_pending` — the engine's coroutine and the module's function.
+- `resume(engine, snapshot, ...)` — an async generator (`bind/resume/entry.py`, the shape the reference's is) over native steps; the resolution map and the approved-call drives it reaches are still `Unbuilt` (`resume_interrupts`, `resume_approved_tool`: they dispatch a preapproved call, which the dispatch area does not offer yet).
 
 ### The snapshot (`runtime/query_engine/snapshot.rs`)
 
@@ -56,7 +59,7 @@ The chain: no chain and a demotion → refused; a chain and `walked > advances` 
 - `compaction.summarised_turn_ids` is listed **sorted** (the pin's order follows the string hash, `PYTHONHASHSEED`); every reader uses membership only.
 - A list read off the native engine's queue slots is a new list: `engine._steer_queue.append(x)` does not reach the engine, an assignment does. An entry that is neither a dict nor a `QueuedPrompt` is refused at the assignment (`TypeError`) rather than lost on the next read.
 - `engine._queue_sync` read off the native engine is a new `QueueSync` with the engine's records; changing its lists in place does not reach the engine.
-- `snapshot()` from Python outside a drive refuses a background pool or a provider chain (`Unbuilt`): reading them is a port call.
+- `snapshot()` from Python outside a drive reads the chain's rung and the pool's unfinished commands off the host's objects (`HostReads`), as the reference does.
 - A resume does not update the context manager's copy of the rc (`self.context_manager.update_rc`, the context-manager area's).
 - `render_skills_catalog` reads `entry.name` / `entry.description` as strings; the reference would sort and format any objects.
 
