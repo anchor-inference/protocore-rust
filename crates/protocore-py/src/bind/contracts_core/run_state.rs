@@ -196,7 +196,8 @@ pub(crate) fn native_handle(state: &Bound<'_, PyRunScopedState>) -> PyResult<Run
                 as Arc<dyn protocore::contracts::run_state::SubagentTreePermitState>
         });
     let counter = get(TOOL_ERROR_COUNTER);
-    let counter = (!counter.is_none()).then(|| crate::compat::detect::run_tool_error_counter(&counter));
+    let counter =
+        (!counter.is_none()).then(|| crate::compat::detect::run_tool_error_counter(&counter));
     let band = get(ADAPTIVE_SAFETY_BAND);
     let band = (!band.is_none()).then(|| {
         Arc::new(HostSafetyBand {
@@ -1183,7 +1184,10 @@ fn push_soft_cap_state(
     for warning in soft_cap.warnings.iter().skip(known) {
         warnings.call_method1(
             "append",
-            (crate::types::pydantic::json_to_py(py, &serde_json::Value::Object(warning.clone()))?,),
+            (crate::types::pydantic::json_to_py(
+                py,
+                &serde_json::Value::Object(warning.clone()),
+            )?,),
         )?;
     }
     if held.getattr("lock")?.is_none()
