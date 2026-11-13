@@ -516,11 +516,11 @@ from protocore._rs.runtime.query import _resolved_terminal_tool_nudge_text as _r
 from protocore._rs.runtime.query import _terminal_deadline_reached as _terminal_deadline_reached
 _maybe_inject_pre_terminal_self_verify = _Unbuilt("protocore.runtime.query._maybe_inject_pre_terminal_self_verify")
 _TERMINAL_CANDIDATE_REVETO_FALLBACK = _Unbuilt("protocore.runtime.query._TERMINAL_CANDIDATE_REVETO_FALLBACK")
-_terminal_candidate_message = _Unbuilt("protocore.runtime.query._terminal_candidate_message")
-_terminal_candidate_snapshot_args = _Unbuilt("protocore.runtime.query._terminal_candidate_snapshot_args")
-_terminal_candidate_hash = _Unbuilt("protocore.runtime.query._terminal_candidate_hash")
-_resolve_terminal_candidate_corrective = _Unbuilt("protocore.runtime.query._resolve_terminal_candidate_corrective")
-_terminal_candidate_repair_applies = _Unbuilt("protocore.runtime.query._terminal_candidate_repair_applies")
+from protocore._rs.runtime.query import _terminal_candidate_message as _terminal_candidate_message
+from protocore._rs.runtime.query import _terminal_candidate_snapshot_args as _terminal_candidate_snapshot_args
+from protocore._rs.runtime.query import _terminal_candidate_hash as _terminal_candidate_hash
+from protocore._rs.runtime.query import _resolve_terminal_candidate_corrective as _resolve_terminal_candidate_corrective
+from protocore._rs.runtime.query import _terminal_candidate_repair_applies as _terminal_candidate_repair_applies
 _strip_tool_name_prefix = _Unbuilt("protocore.runtime.query._strip_tool_name_prefix")
 from protocore._rs.runtime.query import _is_terminal_tool_name as _is_terminal_tool_name
 from protocore._rs.runtime.query import _is_non_terminal_tool_activity as _is_non_terminal_tool_activity
@@ -539,7 +539,7 @@ _emit_empty_completion_terminal = _Unbuilt("protocore.runtime.query._emit_empty_
 _emit_tool_precondition_terminal = _Unbuilt("protocore.runtime.query._emit_tool_precondition_terminal")
 from protocore._rs.runtime.query import _prose_gate_just_injected as _prose_gate_just_injected
 from protocore._rs.runtime.query import _terminal_tool_carries_answer_field as _terminal_tool_carries_answer_field
-_finalize_prose_gate_applies = _Unbuilt("protocore.runtime.query._finalize_prose_gate_applies")
+from protocore._rs.runtime.query import _finalize_prose_gate_applies as _finalize_prose_gate_applies
 from protocore._rs.runtime.query import _plain_stop_answer_floor_applies as _plain_stop_answer_floor_applies
 _run_did_non_terminal_work = _Unbuilt("protocore.runtime.query._run_did_non_terminal_work")
 _parse_write_call = _Unbuilt("protocore.runtime.query._parse_write_call")
@@ -551,8 +551,8 @@ _pointer_answer_repair_budget_spent = _Unbuilt("protocore.runtime.query._pointer
 _charge_pointer_answer_repair = _Unbuilt("protocore.runtime.query._charge_pointer_answer_repair")
 _release_pointer_answer_repair = _Unbuilt("protocore.runtime.query._release_pointer_answer_repair")
 _append_answer_floor_repair_turn = _Unbuilt("protocore.runtime.query._append_answer_floor_repair_turn")
-_count_terminal_answer_cited_refs = _Unbuilt("protocore.runtime.query._count_terminal_answer_cited_refs")
-_pre_dispatch_terminal_verify_applies = _Unbuilt("protocore.runtime.query._pre_dispatch_terminal_verify_applies")
+from protocore._rs.runtime.query import _count_terminal_answer_cited_refs as _count_terminal_answer_cited_refs
+from protocore._rs.runtime.query import _pre_dispatch_terminal_verify_applies as _pre_dispatch_terminal_verify_applies
 _resolve_pre_dispatch_terminal_veto = _Unbuilt("protocore.runtime.query._resolve_pre_dispatch_terminal_veto")
 _forcing_this_request = _Unbuilt("protocore.runtime.query._forcing_this_request")
 _terminal_answer_delivered = _Unbuilt("protocore.runtime.query._terminal_answer_delivered")

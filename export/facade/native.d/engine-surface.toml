@@ -45,4 +45,12 @@ names = [
     "protocore.runtime.query.build_llm_request",
     "protocore.runtime.query.run_has_final_answer",
     "protocore.runtime.query._transient_retry_backoff_seconds",
+    "protocore.runtime.query._finalize_prose_gate_applies",
+    "protocore.runtime.query._terminal_candidate_message",
+    "protocore.runtime.query._terminal_candidate_snapshot_args",
+    "protocore.runtime.query._terminal_candidate_hash",
+    "protocore.runtime.query._resolve_terminal_candidate_corrective",
+    "protocore.runtime.query._terminal_candidate_repair_applies",
+    "protocore.runtime.query._count_terminal_answer_cited_refs",
+    "protocore.runtime.query._pre_dispatch_terminal_verify_applies",
 ]
