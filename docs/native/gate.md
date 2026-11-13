@@ -195,6 +195,10 @@ again. What it keeps and what it runs together, none of it changing a verdict:
   them. `_gate_shards.merge` joins the summaries; the verdict, the block and
   `comparison.json` have the form a single process gives. The benchmark is not
   sharded: it runs alone on the finished wheel, as before.
+- **Every node once.** The block's `shards` line gives the number of shards, the
+  test files and how many reference nodes ran, ran in more than one shard or in
+  none; a file in no shard or two, or a node that ran twice or not at all, FAILs
+  the run (`shard_report` in `comparison.json`).
 - **Binding tests.** The binding's own tests (`crates/protocore-py/tests`), on
   the gate's wheel and on the release wheel, run on `GATE_BINDING_JOBS` pytest-xdist
   workers (default 4, in the gate's lock; 1 = one process). The two runs go
@@ -461,7 +465,16 @@ it was taken from the failure on the wheel; for a node that passes or is a
 not seen (found by running the node with module patches ignored) or, for the
 two that wait for `compaction_state`, the stand-in's own message - those two
 entries are to be rewritten when the stand-in lands. Nothing excuses a node
-that passes; the entry is read only when the node fails.
+that passes: an exception on a node that **passes** is `stale` - it hides the
+regression of the day the node fails for another reason - and the run fails on
+it (`stale` lines and `exceptions ... stale=N` in the block, `stale_exceptions`
+in `comparison.json`; a unit gate FAILs too). Remove the entry. Two kinds are
+not stale and are listed: an exception on a node that is a `stub` waits for the
+port that makes the node run (`exceptions_on_stub`); and one on a node
+`scan_monkeypatch.py` requires an exception for (class `native` or `host` in
+`monkeypatch.toml`: the node patches what the native turn calls directly, and may
+pass all the same) is that check's ledger (`exceptions_kept_by_scan`) - taking it
+away FAILs the `monkeypatch` check, so it goes when the scan stops requiring it.
 
 ## Who owns which file
 

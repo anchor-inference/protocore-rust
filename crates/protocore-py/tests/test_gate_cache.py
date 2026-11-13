@@ -459,6 +459,55 @@ def test_the_release_wheel_has_no_quiet_part_but_arrives_for_the_turns(runner, m
 
 # --- exceptions nobody needs, and how the nodes were shared out --------------
 
+EXCEPTIONS = {
+    "tests/a.py::fails": ("context", "r", "s", "assert 1 == 2"),
+    "tests/a.py::passes": ("context", "r", "s", "assert 3 == 4"),
+    "tests/a.py::waits": ("context", "r", "s", "assert 5 == 6"),
+    "tests/b.py::other_area": ("tools", "r", "s", "assert 7 == 8"),
+}
+
+
+def test_a_native_exception_on_a_node_that_passes_is_stale_and_one_on_a_stub_is_kept(runner):
+    result = {"tests/a.py::fails": "failed", "tests/a.py::passes": "passed", "tests/a.py::waits": "stub"}
+    stale, on_stub, kept = runner._exception_classes(result, EXCEPTIONS)
+    assert stale == ["tests/a.py::passes"] and kept == []
+    assert on_stub == ["tests/a.py::waits"]
+    # A node this run did not run (another area's subset) is not judged.
+    assert "tests/b.py::other_area" not in stale + on_stub + kept
+    assert runner._exception_classes({**result, "tests/a.py::passes": "failed"}, EXCEPTIONS)[0] == []
+
+
+def test_an_exception_the_monkeypatch_scan_requires_is_not_stale_though_its_node_passes(runner):
+    result = {"tests/a.py::passes": "passed", "tests/a.py::fails": "passed"}
+    stale, on_stub, kept = runner._exception_classes(result, EXCEPTIONS, {"tests/a.py::passes"})
+    assert stale == ["tests/a.py::fails"] and kept == ["tests/a.py::passes"] and on_stub == []
+
+
+def test_the_scan_requires_the_nodes_of_its_native_and_host_sites(runner, monkeypatch, tmp_path):
+    scan = tmp_path / "monkeypatch.toml"
+    scan.write_text(
+        '[[site]]\nclass = "native"\nnodes = ["a::1"]\n[[site]]\nclass = "host"\nnodes = ["a::2"]\n'
+        '[[site]]\nclass = "port"\nnodes = ["a::3"]\n[[site]]\nclass = "refused"\nnodes = ["a::4"]\n')
+    monkeypatch.setattr(runner, "MONKEYPATCH_SCAN", scan)
+    assert runner._scan_requires() == {"a::1", "a::2"}
+    # The committed scan: every node it requires has an exception, so the two ledgers agree on what it names.
+    monkeypatch.setattr(runner, "MONKEYPATCH_SCAN", ROOT / "export" / "gate" / "monkeypatch.toml")
+    assert runner._scan_requires()
+
+
+def test_the_stale_exception_makes_the_unit_verdict_fail(runner, monkeypatch, tmp_path):
+    # The runner puts a stale exception among the run's problems; a unit gate with a problem is a FAIL.
+    monkeypatch.setattr(runner, "REPO_ROOT", tmp_path)
+    monkeypatch.setattr(runner, "GATE_DIR", tmp_path / "target" / "upstream-gate")
+    (tmp_path / "target" / "upstream-gate").mkdir(parents=True)
+    kwargs = dict(result={"tests/a.py::passes": "passed"}, extra=[], reference={"outcomes": {"tests/a.py::passes": "passed"}},
+                  wheel={"collection_errors": {}, "source_reads": {}, "stub_reasons": {}}, facts={"stubs": []},
+                  must_run=[], failure_class={}, exceptions=EXCEPTIONS, areas_of_module={}, tests=["tests/a.py"])
+    problems = ["1 native exceptions sit on nodes that pass (stale): remove them from export/gate/native_exceptions.d"]
+    assert runner._unit_verdict("context", honest_problems=problems, **kwargs) == 1
+    assert runner._unit_verdict("context", honest_problems=[], **kwargs) in (0, 3)
+
+
 def test_the_plan_that_loses_or_repeats_a_file_is_a_problem(shards):
     files = ["tests/a.py", "tests/b.py", "tests/c.py"]
     assert shards.partition_problems(files, [["tests/a.py"], ["tests/b.py"]], ["tests/c.py"]) == []

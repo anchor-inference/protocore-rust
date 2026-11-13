@@ -836,6 +836,41 @@ def _classify(reference: dict, wheel: dict) -> tuple[dict[str, str], list[str]]:
 DRIVES = {"QueryEngine.run", "_query", "_query_raw", "_drive_turn"}
 
 
+MONKEYPATCH_SCAN = REPO_ROOT / "export" / "gate" / "monkeypatch.toml"
+
+
+def _scan_requires() -> set[str]:
+    """The nodes ``scan_monkeypatch.py`` says need a native exception whether they pass or not.
+
+    A node that patches what the native turn calls directly (class ``native``)
+    or what the binding does not see (``host``) is excepted by contract: the
+    scan classifies the patch by the module's kind, and the node may pass on
+    the wheel all the same. Its exception is part of that check's ledger.
+    """
+    scan = tomllib.loads(MONKEYPATCH_SCAN.read_text(encoding="utf-8"))
+    return {n for site in scan.get("site", []) if site["class"] in ("native", "host") for n in site["nodes"]}
+
+
+def _exception_classes(result: dict[str, str], exceptions: dict,
+                       required: set[str] | frozenset = frozenset()) -> tuple[list[str], list[str], list[str]]:
+    """The native exceptions that need no keeping, the ones on a stand-in, and the ones the scan keeps.
+
+    An exception excuses a failure (``_judge_failures``); one on a node that
+    *passes* excuses nothing and hides a regression the day the node fails
+    for another reason: it is ``stale`` and the gate fails on it - unless
+    ``scan_monkeypatch.py`` requires an exception on the node (``required``),
+    which is that check's ledger and is listed as ``kept by the scan``. One on
+    a node that is a ``stub`` waits for the port that makes the node run; it
+    is listed (``on_stub``) and kept. A node the run did not run (another
+    area's) is not judged.
+    """
+    passed = [n for n in exceptions if result.get(n) == "passed"]
+    stale = sorted(n for n in passed if n not in required)
+    kept = sorted(n for n in passed if n in required)
+    on_stub = sorted(n for n in exceptions if result.get(n) == "stub")
+    return stale, on_stub, kept
+
+
 def _native_path(reference: dict, wheel: dict, result: dict[str, str]) -> dict:
     """Did the wheel drive natively where the reference drove a turn?
 
@@ -1472,6 +1507,8 @@ def main() -> int:
     # 4. comparison ----------------------------------------------------------
     result, extra = _classify(reference, wheel)
     native_path = _native_path(reference, wheel, result)
+    stale_exceptions, exceptions_on_stub, exceptions_kept = _exception_classes(result, subsets.exceptions,
+                                                                               _scan_requires())
     shard_report = wheel.get("shard_report") or {"shards": 1, "alone": False, "files": 0, "partition": [],
                                                  "duplicates": []}
     counts = _counts(result)
@@ -1525,6 +1562,9 @@ def main() -> int:
         honest_problems.append(f"{len(identity['problems'])} problems in the identity rerun")
     for line in identity["problems"]:
         log(f"identity: {line}")
+    if stale_exceptions:
+        honest_problems.append(f"{len(stale_exceptions)} native exceptions sit on nodes that pass (stale): "
+                               "remove them from export/gate/native_exceptions.d")
     shard_problems = _gate_shards.report_problems(shard_report, counts["missing"])
     if shard_problems:
         honest_problems.append("the nodes were not shared out once each: " + "; ".join(shard_problems))
@@ -1560,7 +1600,9 @@ def main() -> int:
               "spawned_python": wheel.get("spawned_python", {}),
               "collect_taint": wheel.get("collect_taint", {}), "fixture_taint": wheel.get("fixture_taint", []),
               "collection_errors": collection_errors, "stubs": facts["stubs"],
-              "identity": identity, "native_path": native_path, "shard_report": shard_report}
+              "identity": identity, "native_path": native_path, "stale_exceptions": stale_exceptions,
+              "exceptions_on_stub": exceptions_on_stub, "exceptions_kept_by_scan": exceptions_kept,
+              "shard_report": shard_report}
     (GATE_DIR / "comparison.json").write_text(json.dumps(report, indent=0), encoding="utf-8")
 
     def row(name: str, c: Counter) -> str:
@@ -1602,6 +1644,17 @@ def main() -> int:
         log(f"open        {nodeid}: {wheel.get('failure_reasons', {}).get(nodeid, '')}")
     if len(failed_open) > 40:
         log(f"open        ... {len(failed_open) - 40} more in comparison.json (failure_reasons)")
+    in_run = sum(1 for n in subsets.exceptions if n in result)
+    log(f"exceptions  native={in_run} on nodes of this run: excepted={len(failed_excepted)} "
+        f"stale={len(stale_exceptions)} passing but kept by the monkeypatch scan={len(exceptions_kept)} "
+        f"on stub nodes={len(exceptions_on_stub)}"
+        f" : {'OK' if not stale_exceptions else 'FAIL'}")
+    for nodeid in stale_exceptions:
+        log(f"stale       {nodeid}: its native exception sits on a node that passes")
+    for nodeid in exceptions_kept:
+        log(f"required by monkeypatch scan (the node passes, its exception stays): {nodeid}")
+    for nodeid in exceptions_on_stub[:20]:
+        log(f"exception on a stub node (kept): {nodeid}")
     log(f"sets        reference_ids={len(reference['collected'])} accounted={len(result) - counts['missing']} "
         f"missing={counts['missing']} extra={len(extra)} : {'OK' if not counts['missing'] and not extra else 'FAIL'}")
     log(f"differential reference passed={ref_counts['passed']} of which wheel passed="
