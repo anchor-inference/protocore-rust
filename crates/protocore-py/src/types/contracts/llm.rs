@@ -121,7 +121,6 @@ crate::model_pydantic_schema!(PyLLMRequest);
 /// Every message of `kwargs` is an instance of `Message`, which Pydantic
 /// takes for the field as it is, unvalidated; the tools are checked as the
 /// model checks them.
-#[allow(dead_code)]
 pub(crate) fn llm_request_from_native(
     py: Python<'_>,
     request: LLMRequest,
