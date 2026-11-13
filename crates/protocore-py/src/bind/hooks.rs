@@ -10,6 +10,8 @@ mod ingress;
 mod manager;
 mod shell;
 
+pub(crate) use manager::registration_from_host;
+
 pub(crate) fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
     shell::register(m)?;
     manager::register(m)?;

@@ -24,6 +24,7 @@ use protocore::exec::cancel::cancellable_task;
 use protocore::ports::background::BackgroundTaskPool;
 use protocore::ports::contract::LLMRequest;
 use protocore::ports::drive::{CallCx, DriveScope, PortStream};
+use protocore::ports::hooks::LifecycleRegistry;
 use protocore::ports::llm::{LlmProvider, StreamItem, UniformStream};
 use protocore::ports::mcp::McpTransport;
 use protocore::ports::policy::ResilienceClassifier;
@@ -202,6 +203,7 @@ struct Extras {
     scanner: Option<Arc<dyn MemoryContentScanner>>,
     resilience: Option<Arc<dyn ResilienceClassifier>>,
     pool: Option<Arc<dyn BackgroundTaskPool>>,
+    lifecycle: Option<Arc<dyn LifecycleRegistry>>,
 }
 
 /// A stub engine over an `ArcSwap<Ports>` (test aid).
@@ -226,6 +228,7 @@ const SLOTS: &[&str] = &[
     "scanner",
     "resilience",
     "pool",
+    "lifecycle",
 ];
 
 impl TestEngine {
@@ -289,6 +292,15 @@ impl TestEngine {
                     n
                 });
                 lane
+            }
+            "lifecycle" => {
+                let p = detect::lifecycle_registry(obj);
+                self.extras.rcu(|cur| {
+                    let mut n = (**cur).clone();
+                    n.lifecycle = Some(p.clone());
+                    n
+                });
+                Lane::Compat
             }
             "prompts" => {
                 let (p, lane) = detect::prompt_provider(obj);
@@ -435,6 +447,8 @@ enum Op {
     },
     Classify(String),
     Pool(String, String),
+    /// `registry.registrations(point)`: each registration as a list.
+    Registrations(Option<String>),
 }
 
 fn parse(_py: Python<'_>, script: &Bound<'_, PyAny>) -> PyResult<Vec<Op>> {
@@ -444,6 +458,13 @@ fn parse(_py: Python<'_>, script: &Bound<'_, PyAny>) -> PyResult<Vec<Op>> {
         let tuple = item.cast::<PyTuple>()?;
         let name: String = tuple.get_item(0)?.extract()?;
         let arg = |i: usize| -> PyResult<Bound<'_, PyAny>> { tuple.get_item(i) };
+        let take_text = |i: usize| -> PyResult<Option<String>> {
+            if tuple.len() > i {
+                arg(i)?.extract()
+            } else {
+                Ok(None)
+            }
+        };
         let take = |i: usize| -> PyResult<Option<usize>> {
             if tuple.len() > i {
                 arg(i)?.extract()
@@ -472,6 +493,7 @@ fn parse(_py: Python<'_>, script: &Bound<'_, PyAny>) -> PyResult<Vec<Op>> {
             "llm_stream" => Op::LlmStream { take: take(1)? },
             "classify" => Op::Classify(arg(1)?.extract()?),
             "pool" => Op::Pool(arg(1)?.extract()?, arg(2)?.extract()?),
+            "registrations" => Op::Registrations(take_text(1)?),
             other => return Err(PyValueError::new_err(format!("unknown op {other}"))),
         });
     }
@@ -631,6 +653,29 @@ async fn run_op(cx: &CallCx, drive: &Drive, op: &Op, extras: &Extras) -> Result<
                 _ => return Err(missing("such pool method")),
             };
             emit(drive, Box::new(Out(v))).await
+        }
+        Op::Registrations(point) => {
+            let p = extras
+                .lifecycle
+                .clone()
+                .ok_or_else(|| missing("lifecycle"))?;
+            let point = point.as_deref().and_then(|text| text.parse().ok());
+            let found = p.registrations(cx, point.as_ref())?;
+            let rows: Vec<Value> = found
+                .iter()
+                .map(|r| {
+                    json!([
+                        r.owner,
+                        r.kind.as_str(),
+                        r.point.as_str(),
+                        r.priority,
+                        r.seq,
+                        r.timeout_s,
+                        r.scope.run_id,
+                    ])
+                })
+                .collect();
+            emit(drive, Box::new(Out(Value::Array(rows)))).await
         }
         Op::BlobStream { reference, take } => {
             let blobs = cx.ports().blobs.clone();

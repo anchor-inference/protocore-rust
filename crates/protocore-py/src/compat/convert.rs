@@ -670,7 +670,6 @@ impl ToHost for EnumKeyed {
 waits! {
     c::PendingInterrupt => "protocore.contracts.interrupt.PendingInterrupt",
     c::ToolDocument => "protocore.contracts.tool_retrieval.ToolDocument",
-    c::LifecycleRegistration => "protocore.contracts.middleware.LifecycleRegistration",
     c::ContextBundle => "protocore.runtime.context.manager.ContextBundle",
     c::LifecycleFailure => "protocore.contracts.middleware.LifecycleFailure",
 }
@@ -726,6 +725,24 @@ impl FromHost for c::ToolPermissionDecision {
             )?,
             approval_token: Option::<String>::from_host(&value.getattr("approval_token")?)?,
         })
+    }
+}
+
+/// `LifecycleRegistration` (`contracts/middleware.py`): read from the
+/// object's fields by the hook area's reader (the handler becomes a call of
+/// the host's own callable). Handing the crate's registration to the host
+/// would need the host callable back, which a native handler no longer is.
+impl ToHost for c::LifecycleRegistration {
+    fn to_host(self, _py: Python<'_>) -> PyResult<Py<PyAny>> {
+        Err(waits_for_types(
+            "protocore.contracts.middleware.LifecycleRegistration.handler (a native handler as a Python callable)",
+        ))
+    }
+}
+
+impl FromHost for c::LifecycleRegistration {
+    fn from_host(value: &Bound<'_, PyAny>) -> PyResult<Self> {
+        crate::bind::hooks::registration_from_host(value)
     }
 }
 
