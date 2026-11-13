@@ -28,6 +28,7 @@
 //! `tokio_util::CancellationToken` is not used: once cancelled it stays
 //! cancelled, which is not how asyncio delivers a cancellation.
 
+use std::cell::Cell;
 use std::future::{Future, poll_fn};
 use std::pin::{Pin, pin};
 use std::sync::atomic::{AtomicU32, Ordering};
@@ -66,13 +67,22 @@ impl CancelSignal {
         self.notify.notify_waiters();
     }
 
-    /// How many requests have not been delivered yet.
+    /// How many requests have not been delivered yet. None of them is for
+    /// work on its own ([`OnItsOwn`]), which sees 0.
     pub fn pending(&self) -> u32 {
+        if on_its_own() {
+            return 0;
+        }
         self.requested.load(Ordering::Acquire)
     }
 
     /// Deliver one request: `true` and one fewer pending when there was one.
+    /// Work on its own ([`OnItsOwn`]) takes none: a request is for the task
+    /// of the drive.
     pub fn try_take(&self) -> bool {
+        if on_its_own() {
+            return false;
+        }
         self.requested
             .fetch_update(Ordering::AcqRel, Ordering::Acquire, |n| n.checked_sub(1))
             .is_ok()
@@ -93,6 +103,48 @@ impl CancelSignal {
             }
             notified.await;
         }
+    }
+}
+
+thread_local! {
+    /// The code running on this thread is work on its own ([`OnItsOwn`]).
+    static ON_ITS_OWN: Cell<bool> = const { Cell::new(false) };
+}
+
+/// Whether the running code is work on its own ([`OnItsOwn`]).
+fn on_its_own() -> bool {
+    ON_ITS_OWN.with(Cell::get)
+}
+
+/// Work that is a task of its own in the reference and that nobody cancels
+/// with the drive: the inner task of `asyncio.shield`, a branch a fail-fast
+/// `asyncio.gather` left running. `Task.cancel()` of the drive's task does
+/// not reach such a task, so a cancellable await inside it never consumes a
+/// request of the drive's [`CancelSignal`], whichever signal it was given.
+pub struct OnItsOwn<F> {
+    inner: Pin<Box<F>>,
+}
+
+impl<F> OnItsOwn<F> {
+    pub fn new(work: F) -> Self {
+        Self {
+            inner: Box::pin(work),
+        }
+    }
+}
+
+impl<F: Future> Future for OnItsOwn<F> {
+    type Output = F::Output;
+
+    fn poll(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<F::Output> {
+        struct Back(bool);
+        impl Drop for Back {
+            fn drop(&mut self) {
+                ON_ITS_OWN.with(|c| c.set(self.0));
+            }
+        }
+        let _back = Back(ON_ITS_OWN.with(|c| c.replace(true)));
+        self.inner.as_mut().poll(cx)
     }
 }
 
@@ -288,15 +340,22 @@ where
 
 /// Where a future goes that must keep running after the await that started
 /// it is gone: `asyncio.shield(ensure_future(…))`, the branches of a
-/// fail-fast `gather` that are left to finish on their own. The engine keeps
-/// them (a `JoinSet` of detached work); the crate only hands them over.
+/// fail-fast `gather` that are left to finish on their own. The drive keeps
+/// them ([`DriveScope::detach`](crate::ports::DriveScope::detach), which a
+/// [`CallCx`](crate::ports::CallCx) hands over to); the crate only hands
+/// them over, as work on its own ([`OnItsOwn`]).
 pub trait Detach: Send + Sync {
     fn detach(&self, work: futures::future::BoxFuture<'static, ()>);
 }
 
-/// `await asyncio.shield(fut)`: wait for `work`; when the drive is cancelled
-/// meanwhile, the request is consumed, `work` is handed to `detach` and keeps
-/// running, and the result is [`Cancelled`].
+/// `await asyncio.shield(asyncio.ensure_future(work))`: wait for `work`;
+/// when the drive is cancelled meanwhile, the request is consumed, `work` is
+/// handed to `detach` and keeps running, and the result is [`Cancelled`].
+///
+/// `work` is a task of its own from its first poll, as `ensure_future` makes
+/// it one: a call into the host it awaits is a task of the host
+/// ([`Branch::task`](super::join::Branch::task)), and the drive's
+/// cancellation is not for it ([`OnItsOwn`]) - only this await takes it.
 pub async fn shield<F>(
     sig: &CancelSignal,
     detach: &dyn Detach,
@@ -306,7 +365,7 @@ where
     F: Future + Send + 'static,
     F::Output: Send + 'static,
 {
-    let mut work = Box::pin(work);
+    let mut work = Box::pin(OnItsOwn::new(super::join::Branch::task(work)));
     let mut notified = pin!(sig.notify.notified());
     let mut suspended = false;
     let early = poll_fn(|cx| {

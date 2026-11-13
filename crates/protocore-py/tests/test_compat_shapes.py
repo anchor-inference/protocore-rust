@@ -28,8 +28,6 @@ NOT_CALLED = {
         "start(task_id) needs a native WorkHandle as a Python object",
     ("protocore.contracts.middleware.ILifecycleRegistry", "register"):
         "the handler needs a native handler as a Python callable",
-    ("protocore.contracts.middleware.ILifecycleRegistry", "around"):
-        "next_ needs a native continuation as a Python callable",
     ("protocore.contracts.tools.Tool", "always_load"): None,
     ("protocore.contracts.tools.Tool", "tool_group"): None,
     ("protocore.contracts.tools.Tool", "tool_roles"): None,
