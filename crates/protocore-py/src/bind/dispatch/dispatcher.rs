@@ -906,9 +906,12 @@ impl PyToolDispatcher {
                 for key in kwargs.keys() {
                     let key: String = key.extract()?;
                     if !KNOWN.contains(&key.as_str()) {
-                        return Err(PyTypeError::new_err(format!(
-                            "ToolDispatcher.__init__() got an unexpected keyword argument '{key}'"
-                        )));
+                        return Err(crate::types::interpreter::unexpected_keyword(
+                            py,
+                            "ToolDispatcher.__init__",
+                            std::iter::once("self").chain(KNOWN.iter().copied()),
+                            &key,
+                        ));
                     }
                 }
             }
@@ -1092,9 +1095,12 @@ impl PyToolDispatcher {
         for key in kwargs.keys() {
             let key: String = key.extract()?;
             if !KNOWN.contains(&key.as_str()) {
-                return Err(PyTypeError::new_err(format!(
-                    "ToolDispatcher.dispatch() got an unexpected keyword argument '{key}'"
-                )));
+                return Err(crate::types::interpreter::unexpected_keyword(
+                    py,
+                    "ToolDispatcher.dispatch",
+                    std::iter::once("self").chain(KNOWN.iter().copied()),
+                    &key,
+                ));
             }
         }
         for required in ["tool_call", "ctx", "visibility_policy", "timeout_seconds"] {
