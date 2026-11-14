@@ -83,12 +83,16 @@ const KEPT_HEADERS: &[&str] = &[
 /// `CallPurpose`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum CallPurpose {
+    /// A streamed call (`stream_with_tools`).
     Stream,
+    /// A whole-text call (`complete_text`).
     Text,
+    /// A structured-output call (`complete_structured`).
     Structured,
 }
 
 impl CallPurpose {
+    /// The name the observer is told: `stream`, `text` or `structured`.
     pub fn as_str(self) -> &'static str {
         match self {
             CallPurpose::Stream => "stream",
@@ -102,25 +106,40 @@ impl CallPurpose {
 /// the core reads it.
 #[derive(Clone, Debug)]
 pub struct UsageObservation {
+    /// The endpoint's name.
     pub endpoint: String,
+    /// The model the call named.
     pub model: String,
+    /// What kind of call it was.
     pub purpose: CallPurpose,
+    /// The server's `usage` object, as sent.
     pub raw: Map<String, Value>,
+    /// The same usage read into the core's field names.
     pub normalized: Map<String, Value>,
+    /// How long the call took, in seconds.
     pub duration_seconds: f64,
+    /// The caller's observability context, when the request carried one.
     pub observability: Option<LLMObservabilityContext>,
 }
 
 /// `FailureObservation`: one refused request.
 #[derive(Clone, Debug)]
 pub struct FailureObservation {
+    /// The endpoint's name.
     pub endpoint: String,
+    /// The model the call named.
     pub model: String,
+    /// The HTTP status of the refusal.
     pub status: i64,
+    /// How the core classifies the refusal, when it does.
     pub failure: Option<ProviderFailure>,
+    /// The error the call ends with.
     pub error: LlmError,
+    /// The response body, as text.
     pub body: String,
+    /// The response headers, names in lower case.
     pub headers: std::collections::BTreeMap<String, String>,
+    /// The caller's observability context, when the request carried one.
     pub observability: Option<LLMObservabilityContext>,
 }
 
@@ -225,10 +244,15 @@ pub trait SpendAdmission: Send + Sync {
 /// What a provider is built with besides its endpoint.
 #[derive(Clone, Default)]
 pub struct ProviderOptions {
+    /// Loads the bytes of an image a message refers to.
     pub image_loader: Option<ImageLoader>,
+    /// Called with each call's usage.
     pub on_usage: Option<UsageObserver>,
+    /// Called with each refused request.
     pub on_failure: Option<FailureObserver>,
+    /// Reserves and settles a spend limit around each call.
     pub admission: Option<Arc<dyn SpendAdmission>>,
+    /// Looks up the price of a model.
     pub pricing: Option<PricingLookup>,
     /// The host's HTTP client (`client=`); the provider's own otherwise.
     pub transport: Option<Arc<dyn crate::transport::Transport>>,
@@ -239,7 +263,9 @@ pub struct ProviderOptions {
 /// or a cancellation), which passes through the provider as it is.
 #[derive(Debug, Clone)]
 pub enum ProviderError {
+    /// The call failed as the reference's `LLMError` says, its verdict attached.
     Llm(LlmError),
+    /// Code of the host failed or was cancelled; the error passes through unchanged.
     Host(PortError),
 }
 
@@ -297,10 +323,13 @@ impl std::fmt::Display for ProviderError {
 #[derive(Debug, thiserror::Error)]
 pub enum BuildError {
     #[error(transparent)]
+    /// The endpoint spec was refused.
     Spec(#[from] SpecError),
     #[error(transparent)]
+    /// The HTTP client could not be built.
     Client(#[from] crate::http::ClientError),
     #[error("{0}")]
+    /// A header name or value is not valid.
     Header(String),
 }
 
@@ -326,6 +355,7 @@ impl OpenAiCompatProvider {
         OpenAiStream::new(Arc::clone(&self.inner), request)
     }
 
+    /// Builds a provider for `endpoint`, validating the spec and building the HTTP client (or taking the host's from `options`).
     pub fn new(endpoint: EndpointSpec, options: ProviderOptions) -> Result<Self, BuildError> {
         endpoint.validate()?;
         // A host that brings its own client (`client=`) is not subject to the
@@ -374,6 +404,7 @@ impl OpenAiCompatProvider {
         })
     }
 
+    /// The endpoint this provider talks to.
     pub fn endpoint(&self) -> &EndpointSpec {
         &self.inner.endpoint
     }

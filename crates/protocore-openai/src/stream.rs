@@ -45,6 +45,7 @@ pub struct Utf8Decoder {
 }
 
 impl Utf8Decoder {
+    /// Decodes one chunk; a multi-byte character cut by the chunk's end waits for the next one.
     pub fn decode(&mut self, chunk: &[u8]) -> String {
         self.pending.extend_from_slice(chunk);
         let mut out = String::new();
@@ -118,6 +119,7 @@ pub struct LineDecoder {
 }
 
 impl LineDecoder {
+    /// Takes a piece of text and returns the lines it completed.
     pub fn decode(&mut self, text: &str) -> Vec<String> {
         let mut text = std::borrow::Cow::Borrowed(text);
         // A trailing `\r` is pushed into the next decode.
@@ -158,6 +160,7 @@ impl LineDecoder {
         lines
     }
 
+    /// Returns the unfinished last line, if any, once the body is over.
     pub fn flush(&mut self) -> Vec<String> {
         if self.buffer.is_empty() && !self.trailing_cr {
             return Vec::new();
@@ -177,6 +180,7 @@ pub struct BodyLines {
 }
 
 impl BodyLines {
+    /// Takes a chunk of the body and returns the lines it completed.
     pub fn push(&mut self, chunk: &[u8]) -> Vec<String> {
         let text = self.text.decode(chunk);
         if text.is_empty() {
@@ -203,7 +207,9 @@ impl BodyLines {
 /// (`None` in the reference).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum SseItem {
+    /// A comment line, a server's sign of life.
     Comment,
+    /// The `data` of one event.
     Data(String),
 }
 
@@ -215,6 +221,7 @@ pub struct SseDecoder {
 }
 
 impl SseDecoder {
+    /// Takes one line; returns an item when the line closes an event.
     pub fn push_line(&mut self, line: &str) -> Option<SseItem> {
         if line.is_empty() {
             if self.buffer.is_empty() {
@@ -343,8 +350,11 @@ struct OpenCall {
 /// What to build a [`StreamAssembler`] with.
 #[derive(Clone, Debug)]
 pub struct AssemblerOptions {
+    /// Repair a tool call's arguments cut short into the object they began.
     pub repair_partial_arguments: bool,
+    /// Keep the opaque `reasoning_details` the stream carries.
     pub keep_reasoning_details: bool,
+    /// The markups in which text may hold a tool call.
     pub text_tool_calls: Vec<TextGrammar>,
 }
 
@@ -363,8 +373,11 @@ impl Default for AssemblerOptions {
 pub struct StreamAssembler {
     repair_partial_arguments: bool,
     keep_reasoning_details: bool,
+    /// The usage object, once a chunk carried one.
     pub usage: Option<Map<String, Value>>,
+    /// The finish reason, once a chunk carried one.
     pub finish_reason: Option<String>,
+    /// The `reasoning_details` entries seen so far.
     pub reasoning_details: Vec<Map<String, Value>>,
     calls: BTreeMap<usize, OpenCall>,
     slot_by_index: HashMap<i64, usize>,
@@ -377,6 +390,7 @@ fn delta_of(kind: ProviderDeltaKind) -> ProviderDelta {
 }
 
 impl StreamAssembler {
+    /// A fresh assembler.
     pub fn new(options: AssemblerOptions) -> Self {
         let guard = (!options.text_tool_calls.is_empty())
             .then(|| dsml_guard(i64::try_from(DEFAULT_HOLD_LIMIT).unwrap_or(i64::MAX)).ok())
@@ -569,6 +583,7 @@ impl StreamAssembler {
         out
     }
 
+    /// Whether a tool call has started and not yet been closed.
     pub fn has_open_calls(&self) -> bool {
         !self.calls.is_empty()
     }

@@ -15,7 +15,7 @@
 //! The snapshot has already been brought to the current schema by the
 //! caller (`migrate_snapshot`, the snapshot area's). A field the native
 //! engine does not hold is restored only when it carries the value a fresh
-//! engine writes for it ([`UNHELD_FIELDS`]); any other value is a loud
+//! engine writes for it (`UNHELD_FIELDS`); any other value is a loud
 //! [`TurnError::Unbuilt`] naming the field, raised before the first change,
 //! instead of a run that quietly forgot it.
 

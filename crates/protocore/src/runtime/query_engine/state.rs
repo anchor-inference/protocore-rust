@@ -6,11 +6,11 @@
 //! mutable state (the attributes `QueryEngine.__init__` sets, `:1130-1903`)
 //! and the one lock it lives under.
 //!
-//! The state is reached only through [`EngineShared::with_state`], whose
+//! The state is reached only through `EngineShared::with_state`, whose
 //! closure is synchronous and borrows the drive's [`CallCx`] mutably: no
 //! await and no port call can happen while it is held (a call does not
 //! compile). The host's side (the binding's properties) uses
-//! [`EngineShared::with_state_host`], which calls no port either.
+//! `EngineShared::with_state_host`, which calls no port either.
 //!
 //! Only the attributes the turn's skeleton reads and writes are fields here;
 //! every module that keeps private attributes on the engine keeps them in its

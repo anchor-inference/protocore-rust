@@ -25,7 +25,7 @@
 //! * with a background pool or a provider chain and no drive context
 //!   ([`snapshot`] called outside a drive; the turn passes its `CallCx`);
 //! * with a private attribute of the snapshot set by the host on the
-//!   instance ([`EngineHost::has_attr`]).
+//!   instance (`EngineHost::has_attr`).
 
 use std::sync::Arc;
 
