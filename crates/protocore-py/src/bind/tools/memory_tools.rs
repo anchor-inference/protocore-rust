@@ -529,9 +529,12 @@ fn parse_init<'py>(
             } else if let Some(position) = names.iter().position(|name| *name == key) {
                 keywords[position] = Some(value);
             } else {
-                return Err(PyTypeError::new_err(format!(
-                    "{class}.__init__() got an unexpected keyword argument '{key}'"
-                )));
+                return Err(crate::types::interpreter::unexpected_keyword(
+                    args.py(),
+                    &format!("{class}.__init__"),
+                    ["self", "store"].into_iter().chain(names.iter().copied()),
+                    &key,
+                ));
             }
         }
     }
