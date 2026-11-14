@@ -310,6 +310,7 @@ impl PyToolRoleMap {
     fn __setattr__(&self, py: Python<'_>, name: &str, _value: Bound<'_, PyAny>) -> PyResult<()> {
         Err(crate::bind::leaves::slotted_frozen_error(
             py,
+            "ToolRoleMap",
             name,
             &ROLE_MAP_FIELDS,
             false,
@@ -319,6 +320,7 @@ impl PyToolRoleMap {
     fn __delattr__(&self, py: Python<'_>, name: &str) -> PyResult<()> {
         Err(crate::bind::leaves::slotted_frozen_error(
             py,
+            "ToolRoleMap",
             name,
             &ROLE_MAP_FIELDS,
             true,

@@ -88,11 +88,23 @@ impl PyCommandSegment {
     }
 
     fn __setattr__(&self, py: Python<'_>, name: &str, _value: Bound<'_, PyAny>) -> PyResult<()> {
-        Err(slotted_frozen_error(py, name, FIELDS, false))
+        Err(slotted_frozen_error(
+            py,
+            "CommandSegment",
+            name,
+            FIELDS,
+            false,
+        ))
     }
 
     fn __delattr__(&self, py: Python<'_>, name: &str) -> PyResult<()> {
-        Err(slotted_frozen_error(py, name, FIELDS, true))
+        Err(slotted_frozen_error(
+            py,
+            "CommandSegment",
+            name,
+            FIELDS,
+            true,
+        ))
     }
 
     /// Rebuilt from its fields, as `pickle` and `copy` rebuild the slotted
@@ -148,14 +160,13 @@ impl PyCommandSegment {
 /// rebuilds the class the generated method still names.
 pub(crate) fn slotted_frozen_error(
     py: Python<'_>,
+    class: &str,
     name: &str,
     fields: &[&str],
     delete: bool,
 ) -> PyErr {
     if !fields.contains(&name) {
-        return PyTypeError::new_err(
-            "super(type, obj): obj must be an instance or subtype of type",
-        );
+        return crate::types::interpreter::super_error(py, class, class);
     }
     let verb = if delete { "delete" } else { "assign to" };
     match py

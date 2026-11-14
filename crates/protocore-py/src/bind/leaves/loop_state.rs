@@ -24,10 +24,21 @@ fn member<'py>(py: Python<'py>, state: LoopState) -> PyResult<Bound<'py, PyAny>>
     facade_attr(py, MODULE, "LoopState")?.getattr(state.member_name())
 }
 
+/// How the reference looks a value up: as a key of its table of
+/// transitions, or in a set of states.
+#[derive(Clone, Copy)]
+enum Lookup {
+    DictKey,
+    SetElement,
+}
+
 /// The state a value stands for in a lookup by value: hashing it first, so
-/// an unhashable value fails as the reference's set lookup does.
-fn looked_up(value: &Bound<'_, PyAny>) -> PyResult<Option<LoopState>> {
-    value.hash()?;
+/// an unhashable value fails as the reference's dict or set lookup does.
+fn looked_up(value: &Bound<'_, PyAny>, lookup: Lookup) -> PyResult<Option<LoopState>> {
+    match lookup {
+        Lookup::DictKey => crate::types::interpreter::hash_as_dict_key(value)?,
+        Lookup::SetElement => crate::types::interpreter::hash_as_set_element(value)?,
+    }
     Ok(value
         .cast::<PyString>()
         .ok()
@@ -57,8 +68,10 @@ fn valid_transitions(py: Python<'_>) -> PyResult<Py<PyAny>> {
 #[pyfunction]
 fn assert_transition(from_state: &Bound<'_, PyAny>, to_state: &Bound<'_, PyAny>) -> PyResult<()> {
     let py = from_state.py();
-    let from = looked_up(from_state)?;
-    let to = looked_up(to_state)?;
+    // `_VALID_TRANSITIONS.get(from_state, frozenset())`, then
+    // `to_state not in legal`.
+    let from = looked_up(from_state, Lookup::DictKey)?;
+    let to = looked_up(to_state, Lookup::SetElement)?;
     let legal = match (from, to) {
         (Some(from), Some(to)) => core::assert_transition(from, to).is_ok(),
         _ => false,
@@ -101,7 +114,7 @@ fn assert_awaiting_is_witnessed(
 
 #[pyfunction]
 fn is_terminal(state: &Bound<'_, PyAny>) -> PyResult<bool> {
-    Ok(looked_up(state)?.is_some_and(core::is_terminal))
+    Ok(looked_up(state, Lookup::SetElement)?.is_some_and(core::is_terminal))
 }
 
 fn lazy(py: Python<'_>, name: &str) -> PyResult<Option<Py<PyAny>>> {
