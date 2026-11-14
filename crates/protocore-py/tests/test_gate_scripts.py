@@ -452,3 +452,102 @@ def test_the_gate_summary_line_carries_the_failed_split(tmp_path):
                          capture_output=True, text=True, check=True).stdout
     assert out.strip() == "[]"
     assert 'note "upstream tests" "RED, accepted (source_shape and excepted failures only${failed_split:+; $failed_split})"' in text
+
+
+def _smoke_checkout(tmp_path: Path) -> Path:
+    """What the smoke job has: a fresh checkout of the files the x86_64 smoke reads, and no ``target/``."""
+    checkout = tmp_path / "checkout"
+    for relative in ("scripts/gate_wheel_smoke.sh", "scripts/gate_pins.sh",
+                     "export/scripts/gate_wheel_smoke.py", "export/scripts/gate_manifest.py"):
+        (checkout / relative).parent.mkdir(parents=True, exist_ok=True)
+        (checkout / relative).write_bytes((ROOT / relative).read_bytes())
+    (checkout / "scripts" / "gate_wheel_smoke.sh").chmod(0o755)
+    return checkout
+
+
+@pytest.mark.parametrize("runner_temp", [True, False], ids=["runner-temp", "no-runner-temp"])
+def test_the_x86_64_smoke_runs_in_a_checkout_without_target(tmp_path, runner_temp):
+    """The smoke job downloads the build and runs no cargo, so its checkout has no ``target/``: the scripts the
+    container reads are staged under RUNNER_TEMP (``target/ci-job`` off CI), and removed after the run."""
+    checkout = _smoke_checkout(tmp_path)
+    dist = tmp_path / "dist"
+    (dist / "release").mkdir(parents=True)
+    (dist / "release" / "protocore_rust-0-cp312-abi3-manylinux_2_28_x86_64.whl").write_bytes(b"")
+    bin_dir = tmp_path / "bin"
+    bin_dir.mkdir()
+    seen = tmp_path / "docker-run"
+    # A docker that answers `image inspect` and, for `run`, records what its /io mount held.
+    (bin_dir / "docker").write_text(
+        "#!/usr/bin/env bash\n"
+        "[ \"$1\" = run ] || exit 0\n"
+        "while [ $# -gt 0 ]; do\n"
+        "    case \"$1\" in -v) case \"$2\" in *:/io:ro) ls \"${2%:/io:ro}\" > \"$SMOKE_SEEN\" ;; esac; shift ;; esac\n"
+        "    shift\n"
+        "done\n", encoding="utf-8")
+    (bin_dir / "docker").chmod(0o755)
+    env = {"PATH": f"{bin_dir}:/usr/bin:/bin", "HOME": str(tmp_path), "GITHUB_SHA": "0" * 40, "SMOKE_SEEN": str(seen)}
+    scratch = tmp_path / "runner-temp" if runner_temp else checkout / "target" / "ci-job"
+    if runner_temp:
+        scratch.mkdir()
+        env["RUNNER_TEMP"] = str(scratch)
+    proc = subprocess.run([str(checkout / "scripts" / "gate_wheel_smoke.sh"), "x86_64", "cp312", str(dist)],
+                          capture_output=True, text=True, env=env)
+    assert proc.returncode == 0, proc.stdout + proc.stderr
+    assert seen.read_text(encoding="utf-8").split() == ["gate_manifest.py", "gate_wheel_smoke.py"]
+    assert scratch.is_dir() and list(scratch.iterdir()) == []
+    if runner_temp:
+        assert not (checkout / "target").exists()
+
+
+def test_the_debug_gate_block_names_the_failing_binding_tests(tmp_path):
+    """``scripts/gate_debug.sh`` prints a part of the runner's block into the job's log: the lines that name a
+    failing binding test and the must-run nodes are in that part."""
+    text = (ROOT / "scripts" / "gate_debug.sh").read_text(encoding="utf-8")
+    start = text.index("sed -n '/^== upstream gate ==$/")
+    snippet = text[start:text.index("\n", start)]
+    log = tmp_path / "debug.log"
+    log.write_text("binding     release: FAILED before the block\n== upstream gate ==\n"
+                   "release     x.whl (no features) checks=FAIL binding_tests: 1 failed must_run=0/0\n"
+                   "binding     release: FAILED tests/test_a.py::test_b - assert 0 >= 1\n"
+                   "binding     release: output in target/upstream-gate/binding-release.log\n"
+                   "must_run    1/2 passed (tests/x.py)\n"
+                   "areas\n  total             nodes=1\n"
+                   "FAIL        1 check of the release wheel failed: the binding tests fail\n", encoding="utf-8")
+    out = subprocess.run(["bash", "-c", snippet.replace('"$log"', f'"{log}"')],
+                         capture_output=True, text=True, check=True).stdout.splitlines()
+    assert out == ["release     x.whl (no features) checks=FAIL binding_tests: 1 failed must_run=0/0",
+                   "binding     release: FAILED tests/test_a.py::test_b - assert 0 >= 1",
+                   "binding     release: output in target/upstream-gate/binding-release.log",
+                   "must_run    1/2 passed (tests/x.py)",
+                   "FAIL        1 check of the release wheel failed: the binding tests fail"]
+
+
+def test_one_failing_binding_test_of_the_release_wheel_is_one_named_check(tmp_path, monkeypatch):
+    """A release wheel whose binding tests fail by one node has one failed check, and the verdict names the
+    check and the node - not "2 checks" with neither named."""
+    sys.path.insert(0, str(ROOT / "export" / "scripts"))
+    runner = _load("export/scripts/run_upstream_tests.py")
+    monkeypatch.setattr(runner, "GATE_DIR", tmp_path / "gate")
+    wheel_file = tmp_path / "protocore_rust-0-cp312-abi3-manylinux_2_28_x86_64.whl"
+    import zipfile  # noqa: PLC0415
+
+    with zipfile.ZipFile(wheel_file, "w") as archive:
+        archive.writestr("protocore/_rs.abi3.so", b"\x7fELF release")
+    node = "FAILED ../../crates/protocore-py/tests/test_gate_bench.py::test_x - assert (5 - 5) >= 60"
+    monkeypatch.setattr(runner, "_make_venv", lambda venv, python, extra: tmp_path / "venv" / "bin" / "python")
+    monkeypatch.setattr(runner, "_site_packages", lambda py, env: tmp_path / "site")
+    monkeypatch.setattr(runner, "_check_wheel", lambda py, env, wheel, site: {"problems": []})
+    probe = json.dumps({"counters": runner.RELEASE_COUNTERS, "aids": []})
+    monkeypatch.setattr(runner.subprocess, "run",
+                        lambda cmd, **kw: subprocess.CompletedProcess(cmd, 0, probe + "\n", ""))
+    monkeypatch.setattr(runner, "_binding_tests", lambda *a, **kw: subprocess.CompletedProcess(
+        [], 1, f"{node}\n1 failed, 2817 passed in 139.13s\n", ""))
+    release = runner._release_wheel(sys.executable, tmp_path, "", [], wheel_file)
+    assert release["problems"] == ["the binding tests fail: 1 failed, 2817 passed in 139.13s"]
+    assert release["binding_failing"] == [node]
+    assert runner._release_summary(release) == (
+        "1 check of the release wheel failed: the binding tests fail: 1 failed, 2817 passed in 139.13s "
+        "(FAILED ../../crates/protocore-py/tests/test_gate_bench.py::test_x)")
+    two = {"problems": ["the extension carries _TestTurn", "the test aid _TestTurn is importable"]}
+    assert runner._release_summary(two) == ("2 checks of the release wheel failed: the extension carries _TestTurn; "
+                                            "the test aid _TestTurn is importable")
