@@ -122,7 +122,19 @@ def _samples() -> dict[str, object]:
     }
 
 
-_SLOTTED_SETATTR = "TypeError: super(type, obj): obj must be an instance or subtype of type"
+def _slotted_setattr(class_name: str) -> str:
+    """What this interpreter raises for a name that is no field of a frozen
+    `slots=True` dataclass named `class_name` (3.13 rewrote the text)."""
+    import dataclasses
+
+    cls = dataclasses.make_dataclass(class_name, [("x", int)], frozen=True, slots=True)
+    try:
+        setattr(cls(1), "not_a_field", 1)
+    except TypeError as exc:
+        return f"{type(exc).__name__}: {exc}"
+    raise AssertionError("the assignment passed")
+
+
 _MAPPINGPROXY = "TypeError: cannot pickle 'mappingproxy' object"
 
 #: The pin's answers (its interpreter, the same operations): `pickle` and
@@ -134,7 +146,8 @@ PIN_FROZEN_BEHAVIOUR = {
     **{
         name: {
             "eq": True, "eq_other": False, "hash_eq": True, "pickle": True, "copy": True, "deepcopy": True,
-            "setattr_new": _SLOTTED_SETATTR, "delattr_field": "FrozenInstanceError: cannot delete field",
+            "setattr_new": _slotted_setattr(name.split("_")[0]),
+            "delattr_field": "FrozenInstanceError: cannot delete field",
         }
         for name in ("CommandSegment", "CommandSegment_defaults", "TokenBudgets", "ChildRunGrant")
     },
@@ -142,7 +155,8 @@ PIN_FROZEN_BEHAVIOUR = {
         name: {
             "eq": True, "eq_other": False, "hash_eq": "TypeError: unhashable type: 'dict'",
             "pickle": _MAPPINGPROXY, "copy": True, "deepcopy": _MAPPINGPROXY,
-            "setattr_new": _SLOTTED_SETATTR, "delattr_field": "FrozenInstanceError: cannot delete field",
+            "setattr_new": _slotted_setattr(name.split("_")[0]),
+            "delattr_field": "FrozenInstanceError: cannot delete field",
         }
         for name in ("ToolRoleMap", "ToolRoleMap_declared")
     },
