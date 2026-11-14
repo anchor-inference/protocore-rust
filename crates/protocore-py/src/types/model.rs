@@ -2125,6 +2125,7 @@ pub fn copy_update<'py>(
 }
 
 /// What a model's constructor or validator was handed.
+#[derive(Clone, Copy)]
 pub enum ModelInput<'a, 'py> {
     /// Keywords or a mapping (`None`: a constructor called with none).
     Python(Option<&'a Bound<'py, PyAny>>),
@@ -2217,6 +2218,100 @@ fn subclass_module(py: Python<'_>) -> PyResult<Bound<'_, pyo3::types::PyModule>>
         Ok(module.unbind())
     })?;
     Ok(module.bind(py).clone())
+}
+
+const REFUSAL_SOURCE: &str = include_str!("model/refusal.py");
+
+static REFUSAL_MODULE: pyo3::sync::PyOnceLock<Py<pyo3::types::PyModule>> =
+    pyo3::sync::PyOnceLock::new();
+
+/// The module that words a refusal as the pin does (`model/refusal.py`),
+/// given the catalog's `extra` and before-validated fields of every model.
+fn refusal_module(py: Python<'_>) -> PyResult<Bound<'_, pyo3::types::PyModule>> {
+    let module = REFUSAL_MODULE.get_or_try_init(py, || -> PyResult<_> {
+        let source = std::ffi::CString::new(REFUSAL_SOURCE)
+            .map_err(|error| pyo3::exceptions::PyValueError::new_err(error.to_string()))?;
+        let module = pyo3::types::PyModule::from_code(
+            py,
+            &source,
+            c"<protocore._rs: model refusal>",
+            c"protocore._rs_model_refusal",
+        )?;
+        module.delattr("__file__")?;
+        let catalog = PyDict::new(py);
+        for spec in crate::types::model_catalog::MODELS.iter() {
+            let before = pyo3::types::PyTuple::new(py, spec.before)?;
+            catalog.set_item((spec.module, spec.name), (spec.extra, before, spec.checked))?;
+        }
+        module.call_method1("install", (catalog,))?;
+        Ok(module.unbind())
+    })?;
+    Ok(module.bind(py).clone())
+}
+
+/// Whether `err` is the refusal of an input that is not a mapping at all:
+/// one `model_type` line about the whole input, which is the whole of what
+/// Pydantic says too, and which names the class the caller asked for.
+fn refused_as_a_whole(py: Python<'_>, err: &PyErr) -> bool {
+    let Ok(lines) = err.value(py).call_method0("errors") else {
+        return false;
+    };
+    let Ok(lines) = lines.cast_into::<pyo3::types::PyList>() else {
+        return false;
+    };
+    lines.len() == 1
+        && lines.get_item(0).is_ok_and(|line| {
+            line.get_item("type")
+                .and_then(|kind| kind.extract::<String>())
+                .is_ok_and(|kind| kind == "model_type")
+                && line
+                    .get_item("loc")
+                    .and_then(|loc| loc.len())
+                    .is_ok_and(|len| len == 0)
+        })
+}
+
+/// The refusal of `input` as the pin words it, for a `ValidationError`
+/// `err` the native reading of the model class `native` raised when called
+/// as `called` (the class itself or a Python subclass, which the error names).
+///
+/// Serde stops at the first thing wrong and says it in its own words; the
+/// pin's `ValidationError` has a line per field. So the input is read again,
+/// by the Pydantic mirror of the class (`model/refusal.py`), and its error is
+/// the answer. This runs only once the native reading has refused, so a valid
+/// input never pays for it. Reading again gives the answer the first reading
+/// would have: the input is the caller's mapping (or text), which neither
+/// reading changes - the native one copies what it reads into its document,
+/// the mirror validates into a new instance - so both read the same values.
+/// An error that is not a `ValidationError`, a refusal of the input as a
+/// whole, and an input the mirror takes (what the class's own checks refuse,
+/// which the mirror does not run) keep the native error.
+pub fn reworded_refusal(
+    py: Python<'_>,
+    native: &Bound<'_, pyo3::types::PyType>,
+    called: &Bound<'_, pyo3::types::PyType>,
+    input: ModelInput<'_, '_>,
+    err: PyErr,
+) -> PyErr {
+    let reworded = (|| -> PyResult<Option<PyErr>> {
+        let kind = py.import("pydantic_core")?.getattr("ValidationError")?;
+        if !err.value(py).is_instance(&kind)? || refused_as_a_whole(py, &err) {
+            return Ok(None);
+        }
+        let title = called.getattr("__name__")?;
+        let (given, mode) = match input {
+            ModelInput::Python(None) => (PyDict::new(py).into_any(), "python"),
+            ModelInput::Python(Some(given)) => (given.clone(), "python"),
+            ModelInput::Json(text) => (pyo3::types::PyString::new(py, text).into_any(), "json"),
+        };
+        let found = refusal_module(py)?
+            .call_method1("refuse", (native, given, mode, title, err.value(py)))?;
+        Ok((!found.is_none()).then(|| PyErr::from_value(found)))
+    })();
+    match reworded {
+        Ok(Some(found)) => found,
+        _ => err,
+    }
 }
 
 /// The hooks of a model that has none of its own.
@@ -2843,6 +2938,7 @@ macro_rules! frozen_py_model {
                 let built = (|| -> PyResult<Self> {
                     if let Some(given) = kwargs {
                         Self::with_checks(|checks| $crate::types::model_input::check_nested_in(py, Some(checks), $crate::types::model_input::Title::Name($pyname), $pyname, given.as_any(), false))?;
+                        $crate::types::model_input::check_host_in(py, $pyname, Self::HOST, given.as_any(), false)?;
                     }
                     if let Some(given) = kwargs
                         && let Some(made) = <Hooks as $crate::types::model::ModelHooks<Self>>::build(py, given)
@@ -2860,7 +2956,8 @@ macro_rules! frozen_py_model {
                     }
                     Err(err) => {
                         let input = $crate::types::model::ModelInput::Python(kwargs.map(|k| k.as_any()));
-                        let made = <Hooks as $crate::types::model::ModelHooks<Self>>::refused(py, input, err)?;
+                        let made = <Hooks as $crate::types::model::ModelHooks<Self>>::refused(py, input, err)
+                            .map_err(|err| $crate::types::model::reworded_refusal(py, &py.get_type::<Self>(), &py.get_type::<Self>(), input, err))?;
                         let value = made.bind(py).get().clone();
                         value.initializer(py)
                     }
@@ -3395,16 +3492,17 @@ macro_rules! frozen_py_model {
                 // Pydantic validates a model from a mapping or an instance of
                 // it and from nothing else: serde would read a sequence too.
                 let admitted = $crate::types::model_input::require_mapping(py, $crate::types::model_input::Title::Class(cls), &obj, false)
-                    .and_then(|()| Self::with_checks(|checks| $crate::types::model_input::check_nested_in(py, Some(checks), $crate::types::model_input::Title::Class(cls), $pyname, &obj, false)));
+                    .and_then(|()| Self::with_checks(|checks| $crate::types::model_input::check_nested_in(py, Some(checks), $crate::types::model_input::Title::Class(cls), $pyname, &obj, false)))
+                    .and_then(|()| $crate::types::model_input::check_host_in(py, $pyname, Self::HOST, &obj, false));
+                let input = $crate::types::model::ModelInput::Python(Some(&obj));
+                let reworded = |err: pyo3::PyErr| $crate::types::model::reworded_refusal(py, &py.get_type::<Self>(), cls, input, err);
                 if let Err(err) = admitted {
-                    return <Hooks as $crate::types::model::ModelHooks<Self>>::refused(
-                        py, $crate::types::model::ModelInput::Python(Some(&obj)), err,
-                    );
+                    return <Hooks as $crate::types::model::ModelHooks<Self>>::refused(py, input, err).map_err(reworded);
                 }
                 if let Ok(mapping) = obj.cast::<pyo3::types::PyDict>()
                     && let Some(made) = <Hooks as $crate::types::model::ModelHooks<Self>>::build(py, mapping)
                 {
-                    return Self::instantiate_as(cls, made?);
+                    return Self::instantiate_as(cls, made.map_err(reworded)?);
                 }
                 let built = (|| -> PyResult<Self> {
                     let (document, host) = { let _title = $crate::types::model_input::TitleGuard::class(cls); Self::with_checks(|checks| $crate::types::model::split_host_mirrored_in(py, Some(checks), $pyname, Self::HOST, Self::MIRROR, Some(&obj)))? };
@@ -3413,9 +3511,7 @@ macro_rules! frozen_py_model {
                 })();
                 match built {
                     Ok(value) => Self::instantiate_as(cls, value),
-                    Err(err) => <Hooks as $crate::types::model::ModelHooks<Self>>::refused(
-                        py, $crate::types::model::ModelInput::Python(Some(&obj)), err,
-                    ),
+                    Err(err) => <Hooks as $crate::types::model::ModelHooks<Self>>::refused(py, input, err).map_err(reworded),
                 }
             }
 
@@ -3428,6 +3524,7 @@ macro_rules! frozen_py_model {
                     let mapping = $crate::types::pydantic::json_text_to_py(py, $pyname, text)?;
                     $crate::types::model_input::require_mapping(py, $crate::types::model_input::Title::Class(cls), mapping.bind(py), true)?;
                     Self::with_checks(|checks| $crate::types::model_input::check_nested_in(py, Some(checks), $crate::types::model_input::Title::Class(cls), $pyname, mapping.bind(py), true))?;
+                    $crate::types::model_input::check_host_in(py, $pyname, Self::HOST, mapping.bind(py), true)?;
                     <Hooks as $crate::types::model::ModelHooks<Self>>::check_json(py, mapping.bind(py))?;
                     let given = $crate::types::pydantic::GivenFields::from_py(mapping.bind(py))?;
                     let (document, host) = { let _title = $crate::types::model_input::TitleGuard::class(cls); Self::with_checks(|checks| $crate::types::model::split_host_mirrored_in(py, Some(checks), $pyname, Self::HOST, Self::MIRROR, Some(mapping.bind(py))))? };
@@ -3435,9 +3532,11 @@ macro_rules! frozen_py_model {
                 })();
                 match built {
                     Ok(value) => Self::instantiate_as(cls, value),
-                    Err(err) => <Hooks as $crate::types::model::ModelHooks<Self>>::refused(
-                        py, $crate::types::model::ModelInput::Json(text), err,
-                    ),
+                    Err(err) => {
+                        let input = $crate::types::model::ModelInput::Json(text);
+                        <Hooks as $crate::types::model::ModelHooks<Self>>::refused(py, input, err)
+                            .map_err(|err| $crate::types::model::reworded_refusal(py, &py.get_type::<Self>(), cls, input, err))
+                    }
                 }
             }
 

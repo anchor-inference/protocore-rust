@@ -58,6 +58,15 @@ pub(crate) struct ModelSpec {
     pub schema_error: Option<&'static str>,
     /// Every model and enumeration the schema names, transitively, sorted.
     pub deps: &'static [&'static str],
+    /// The class's `model_config["extra"]` (`None`: Pydantic's default,
+    /// `"ignore"`).
+    pub extra: Option<&'static str>,
+    /// The fields a `mode="before"` field validator of the class reads, in
+    /// the order the validators name them.
+    pub before: &'static [&'static str],
+    /// Whether the class declares a model validator (its own checks of the
+    /// whole document, after its fields).
+    pub checked: bool,
     pub fields: &'static [FieldSpec],
 }
 
