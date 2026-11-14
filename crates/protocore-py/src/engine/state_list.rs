@@ -605,12 +605,10 @@ fn key_of(record: &IntentRecord) -> (String, String) {
 
 /// Let go of the objects only the table holds; the caller drops what is
 /// returned after the lock.
-fn prune(_py: Python<'_>, all: &mut Vec<Attached>) -> Vec<Attached> {
-    // SAFETY: the caller holds the GIL (`_py`), and the object is alive
-    // (the table holds a reference).
+fn prune(py: Python<'_>, all: &mut Vec<Attached>) -> Vec<Attached> {
     let (gone, kept): (Vec<_>, Vec<_>) = std::mem::take(all)
         .into_iter()
-        .partition(|a| unsafe { pyo3::ffi::Py_REFCNT(a.object.as_ptr()) } <= 1);
+        .partition(|a| crate::rt::pyobj::refcnt(a.object.bind(py)) <= 1);
     *all = kept;
     gone
 }

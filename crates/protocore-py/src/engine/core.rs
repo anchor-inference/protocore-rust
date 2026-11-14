@@ -1036,16 +1036,7 @@ fn generic_setattr(
     name: &Bound<'_, PyString>,
     value: Option<&Bound<'_, PyAny>>,
 ) -> PyResult<()> {
-    let value_ptr = value.map_or(std::ptr::null_mut(), Bound::as_ptr);
-    // SAFETY: both pointers are live for the call (borrowed from `Bound`s),
-    // `value_ptr` may be null (delete), and the GIL is held.
-    let status =
-        unsafe { pyo3::ffi::PyObject_GenericSetAttr(obj.as_ptr(), name.as_ptr(), value_ptr) };
-    if status < 0 {
-        Err(PyErr::fetch(obj.py()))
-    } else {
-        Ok(())
-    }
+    crate::rt::pyobj::generic_setattr(obj, name.as_any(), value)
 }
 
 macro_rules! port_properties {
