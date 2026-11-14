@@ -2,6 +2,9 @@
 # uv (export/gate/reference_env.toml's `uv`), the interpreters it names,
 # maturin, and the Rust toolchain of rust-toolchain.toml. The repository is
 # checked out at protocore-rust/, the upstream core beside it at protocore/.
+# On the self-hosted runner HOME, CARGO_HOME and RUSTUP_HOME are the runner's
+# own (its systemd unit sets them inside its directory), so everything this
+# installs stays there and is reused by the next job.
 name: gate tools
 description: uv, the interpreters, maturin and the Rust toolchain the gate runs with
 inputs:
@@ -25,7 +28,10 @@ runs:
       run: |
         set -euo pipefail
         uv_version=$(python3 -c 'import tomllib; print(tomllib.load(open("export/gate/reference_env.toml", "rb"))["uv"])')
-        curl -LsSf "https://astral.sh/uv/${uv_version}/install.sh" | sh
+        uv="$HOME/.local/bin/uv"
+        if [ "$("$uv" --version 2>/dev/null | cut -d' ' -f2)" != "$uv_version" ]; then
+            curl -LsSf "https://astral.sh/uv/${uv_version}/install.sh" | env UV_NO_MODIFY_PATH=1 sh
+        fi
         echo "$HOME/.local/bin" >> "$GITHUB_PATH"
         for version in $PYTHONS; do
             python3 - "$version" <<'EOF'
@@ -35,9 +41,9 @@ runs:
         if sys.argv[1] not in versions:
             raise SystemExit(f"the workflow names {sys.argv[1]}, reference_env.toml has {versions}")
         EOF
-            "$HOME/.local/bin/uv" python install "$version"
+            "$uv" python install "$version"
         done
-        # check_workflow.py and the scanners read YAML with the runner's python3.
+        # check_workflow.py and the scanners read YAML with the machine's python3.
         python3 -c 'import yaml' 2>/dev/null || sudo apt-get install -y -qq python3-yaml
     - name: maturin
       if: inputs.maturin == 'true'
@@ -45,13 +51,19 @@ runs:
       run: |
         set -euo pipefail
         # The version the gate's wheels were measured with (run_upstream_tests.py builds from PATH).
-        "$HOME/.local/bin/uv" tool install "maturin==1.15.0"
+        "$HOME/.local/bin/uv" tool install --force "maturin==1.15.0"
     - name: Rust toolchain
       if: inputs.rust == 'true'
       shell: bash
       working-directory: protocore-rust
       run: |
         set -euo pipefail
-        # rust-toolchain.toml names the toolchain; rustup installs it on first use.
+        if ! command -v rustup > /dev/null; then
+            curl -sSf https://sh.rustup.rs | sh -s -- -y -q --profile minimal --default-toolchain none --no-modify-path
+            echo "${CARGO_HOME:-$HOME/.cargo}/bin" >> "$GITHUB_PATH"
+            export PATH="${CARGO_HOME:-$HOME/.cargo}/bin:$PATH"
+        fi
+        # The toolchain rust-toolchain.toml names, with the components it lists.
+        channel=$(sed -n 's/^channel = "\(.*\)"$/\1/p' rust-toolchain.toml)
+        rustup toolchain install "$channel" --profile minimal --component rustfmt --component clippy
         rustup show active-toolchain
-        rustup component add rustfmt clippy

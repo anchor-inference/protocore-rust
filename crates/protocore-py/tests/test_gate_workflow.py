@@ -36,32 +36,43 @@ def test_the_workflows_call_what_the_repository_has() -> None:
 
 
 @pytest.mark.parametrize(("path", "old", "new", "complaint"), [
-    (GATE, "scripts/gate_ci.sh --matrix", "scripts/gate_cix.sh --matrix", "does not exist"),
-    (GATE, 'python: ["3.12.13", "3.13.12", "3.14.3"]', 'python: ["3.12.13", "3.13.12"]', "reference_env.toml's"),
+    (GATE, 'scripts/gate_ci.sh --matrix "$PYTHON"', 'scripts/gate_cix.sh --matrix "$PYTHON"', "--matrix"),
+    (GATE, 'python: ["3.13.12", "3.14.3"]', 'python: ["3.13.12"]', "reference_env.toml's matrix"),
     (GATE, "fail-fast: false", "fail-fast: true", "fail-fast"),
-    (GATE, "run: scripts/gate_ci.sh checks", "run: scripts/gate_ci.sh lint", "checks steps"),
-    (GATE, "          scripts/gate_ci.sh bench\n", "          scripts/gate_ci.sh benchmark\n", "not a group"),
-    (GATE, "    needs: wheels\n    runs-on: ubuntu-24.04\n    timeout-minutes: 30",
-     "    runs-on: ubuntu-24.04\n    timeout-minutes: 30", "bench job does not wait"),
+    (GATE, "scripts/gate_ci.sh lint,rust,checks,upstream,bench", "scripts/gate_ci.sh lint,rust,upstream,bench",
+     "every group"),
+    (GATE, "run: scripts/gate_ci.sh lint\n", "run: scripts/gate_ci.sh rust\n", "lint steps"),
+    (GATE, "    needs: wheels\n    if: github.event_name != 'pull_request' || github.event.pull_request.head.repo"
+           ".full_name == github.repository\n    runs-on: [self-hosted, linux, x64, protocore-rust]\n"
+           "    timeout-minutes: 90",
+     "    if: github.event_name != 'pull_request' || github.event.pull_request.head.repo"
+     ".full_name == github.repository\n    runs-on: [self-hosted, linux, x64, protocore-rust]\n"
+     "    timeout-minutes: 90", "matrix job does not wait"),
     (GATE, "      GATE_WHEELS_FROM: target/ci-wheels\n    steps:", "    steps:", "GATE_WHEELS_FROM"),
-    (GATE, "run: python3 export/scripts/gate_bench_env.py", "run: \"true\"", "gate_bench_env.py"),
     (GATE, 'pythons: "3.12.13 3.13.12 3.14.3"', 'pythons: "3.12.13"', "golden checks"),
     (GATE, "run: cargo fetch --locked", "run: cargo fetch", "fetch the crates"),
     (GATE, "run: cargo deny --locked check", "run: cargo deny check licenses", "cargo deny"),
     (GATE, "          path: protocore\n          fetch-depth: 0", "          path: protocore\n          fetch-depth: 1",
      "shallow"),
-    (GATE, "    timeout-minutes: 75\n", "", "no timeout-minutes"),
+    (GATE, "    timeout-minutes: 150\n", "", "no timeout-minutes"),
     (GATE, "actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1", "actions/checkout@v7", "not pinned"),
     (GATE, "    steps:\n", "    steps:\n      - name: Soft\n        continue-on-error: true\n        run: \"true\"\n",
      "may fail without failing the job"),
-    (GATE, "  rust:\n", "  rust:\n    continue-on-error: true\n", "may fail without failing the workflow"),
+    (GATE, "  matrix:\n", "  matrix:\n    continue-on-error: true\n", "may fail without failing the workflow"),
     (GATE, "      gate-wheel: true", "      gate-wheel: false", "gate's wheel"),
     (GATE, "  contents: read", "  contents: write", "permissions"),
-    (WHEELS, "arch: [x86_64, aarch64]", "arch: [x86_64]", "x86_64 and aarch64"),
-    (WHEELS, 'manylinux: "2_28"', 'manylinux: "2_38"', "manylinux_2_28"),
+    (GATE, "    if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == "
+           "github.repository\n    runs-on: ubuntu-24.04", "    runs-on: ubuntu-24.04", "from a fork"),
+    (GATE, "    runs-on: ubuntu-24.04", "    runs-on: [self-hosted, linux, x64, protocore-rust]", "hosted runner"),
+    (GATE, "    timeout-minutes: 150\n    env:", "    timeout-minutes: 150\n    runs-on: ubuntu-24.04\n    env:",
+     "self-hosted runner"),
+    (GATE, "          fetch-depth: 0\n          clean: false", "          fetch-depth: 0", "clean: false"),
+    (GATE, "$p' target/gate/bench.log", "$p' target/gate/benchmark.log", "bench summary"),
+    (WHEELS, "scripts/gate_manylinux.sh --arch aarch64", "scripts/gate_manylinux.sh --arch x86_64", "--arch aarch64"),
     (WHEELS, "python: [cp312, cp313, cp314]", "python: [cp312]", "cp312, cp313 and cp314"),
-    (WHEELS, "command: sdist", "command: build", "no sdist"),
+    (WHEELS, "maturin sdist --out", "true --out", "no sdist"),
     (WHEELS, 'MATURIN_VERSION: "1.15.0"', 'MATURIN_VERSION: "1.14.0"', "one fixed version"),
+    (WHEELS, "GATE_DOCKER_ARGS: --memory=16g", "GATE_DOCKER_ARGS: --cpus=1 --x=16g", "limits of their own"),
     (RELEASE, "tags: [\"v*\"]", "branches: [main]", "tag v*"),
     (RELEASE, "    steps:\n", "    steps:\n      - name: Publish\n        run: twine upload release/*\n", "publishes"),
     (RELEASE, "permissions:\n  contents: read", "permissions:\n  contents: write", "permissions"),
@@ -73,10 +84,9 @@ def test_the_check_finds_a_workflow_that_drifted(path: Path, old: str, new: str,
 
 
 def test_a_script_that_cannot_run_is_found(tmp_path: Path) -> None:
-    for relative in ("scripts/gate.sh", "scripts/gate_ci.sh", "scripts/gate_matrix.sh",
-                     "export/scripts/gate_bench_env.py", "export/scripts/gate_wheel_smoke.py",
-                     "export/scripts/run_upstream_tests.py", "export/scripts/_gate_checks.py",
-                     "export/scripts/_gate_shards.py", "export/UPSTREAM", "rust-toolchain.toml", "Cargo.lock",
+    for relative in ("scripts/gate.sh", "scripts/gate_ci.sh", "scripts/gate_matrix.sh", "scripts/gate_manylinux.sh",
+                     "scripts/gate_wheel_smoke.sh", "export/scripts/gate_wheel_smoke.py", "bench/bench_gate.py",
+                     "export/scripts/run_upstream_tests.py", "export/UPSTREAM", "rust-toolchain.toml", "Cargo.lock",
                      "pyproject.toml", "deny.toml", "crates/protocore-py/Cargo.toml",
                      "export/gate/reference_env.toml"):
         target = tmp_path / relative

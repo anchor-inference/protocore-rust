@@ -5,6 +5,7 @@
 """Smoke of an installed wheel: run in a clean venv where only the wheel and its dependencies are.
 
     python gate_wheel_smoke.py            # exit 0: the wheel imports and drives a native turn
+    python gate_wheel_smoke.py --site DIR # the wheel was installed into DIR (uv pip install --target)
 
 It needs nothing of this repository (the CI copies it into a manylinux
 container, glibc 2.28, beside the wheel). It checks that ``protocore`` and
@@ -17,6 +18,7 @@ check, then ``smoke PASS`` or ``smoke FAIL``.
 """
 from __future__ import annotations
 
+import argparse
 import asyncio
 import platform
 import sys
@@ -64,12 +66,15 @@ def _turn() -> tuple[int, str, dict]:
 
 
 def main() -> int:
+    parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
+    parser.add_argument("--site", help="where the wheel is installed (default: this interpreter's site-packages)")
+    args = parser.parse_args()
     problems: list[str] = []
     print(f"python      {platform.python_version()} {platform.machine()} libc {' '.join(platform.libc_ver())}")
     import protocore
     from protocore import _rs
 
-    site = Path(sysconfig.get_paths()["purelib"]).resolve()
+    site = Path(args.site or sysconfig.get_paths()["purelib"]).resolve()
     for name, module in (("protocore", protocore), ("protocore._rs", _rs)):
         where = Path(module.__file__).resolve()
         print(f"module      {name} {where}")

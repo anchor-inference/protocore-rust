@@ -20,15 +20,15 @@
 #   GATE_FMT=report scripts/gate.sh     # report rustfmt differences, do not fail
 #   GATE_STEPS=lint,rust scripts/gate.sh  # only these groups of steps (default: all)
 #
-# Groups of steps (GATE_STEPS, comma-separated; the CI runs each group as a job
-# of its own, .github/workflows/gate.yml): lint (fmt, clippy with and without
-# features), rust (cargo check, cargo test, the runtime crate's boundary),
-# checks (the areas' checks of export/gate/gate.d), upstream (the upstream
-# suite on the reference and on the wheel), bench (the owner's benchmark
-# targets on the wheel the upstream step leaves, or on the venvs
-# export/scripts/gate_bench_env.py makes). The stale-extension sweep and the
-# tree check run with every selection. A run of some groups says which in its
-# block; its PASS is a PASS of those groups only.
+# Groups of steps (GATE_STEPS, comma-separated; the CI runs a group as a job
+# where a runner cannot hold them all, .github/workflows/gate.yml's hosted
+# `lint` job): lint (fmt, clippy with and without features), rust (cargo
+# check, cargo test, the runtime crate's boundary), checks (the areas' checks
+# of export/gate/gate.d), upstream (the upstream suite on the reference and on
+# the wheel), bench (the owner's benchmark targets on the wheel the upstream
+# step leaves). The stale-extension sweep and the tree check run with every
+# selection. A run of some groups says which in its block; its PASS is a PASS
+# of those groups only.
 #
 # Exit status: 0 when every step passes; 3 when the only things that do not
 # pass are that the wheel does not pass the upstream suite yet and the run says
