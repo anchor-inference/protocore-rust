@@ -77,9 +77,12 @@ impl PyInMemoryRuntime {
             for (key, value) in kwargs.iter() {
                 let key: String = key.extract()?;
                 let Some(i) = Self::index(&key) else {
-                    return Err(pyo3::exceptions::PyTypeError::new_err(format!(
-                        "InMemoryRuntime.__init__() got an unexpected keyword argument '{key}'"
-                    )));
+                    return Err(crate::types::interpreter::unexpected_keyword(
+                        kwargs.py(),
+                        "InMemoryRuntime.__init__",
+                        std::iter::once("self").chain(FIELDS.iter().map(|(name, _)| *name)),
+                        &key,
+                    ));
                 };
                 if values[i].is_some() {
                     return Err(pyo3::exceptions::PyTypeError::new_err(format!(
@@ -118,15 +121,18 @@ impl PyInMemoryRuntime {
         }
     }
 
-    fn __setattr__(&mut self, name: &str, value: Py<PyAny>) -> PyResult<()> {
+    fn __setattr__(&mut self, py: Python<'_>, name: &str, value: Py<PyAny>) -> PyResult<()> {
         match Self::index(name) {
             Some(i) => {
                 self.values[i] = value;
                 Ok(())
             }
-            None => Err(pyo3::exceptions::PyAttributeError::new_err(format!(
-                "'InMemoryRuntime' object has no attribute '{name}'"
-            ))),
+            None => Err(crate::types::interpreter::slots_setattr_error(
+                py,
+                "InMemoryRuntime",
+                name,
+                false,
+            )),
         }
     }
 
