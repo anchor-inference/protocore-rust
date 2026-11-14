@@ -59,7 +59,10 @@ names the extension builds for its modules).
   work it leaves running, run under `catch_unwind` (`rt/drive.rs`): a panic
   ends that turn with `PanicException` and nothing else
   (`crates/protocore-py/tests/test_rt_panic.py`); a `#[pyfunction]` or a
-  method panics into `PanicException` through PyO3; the wake-up relay thread
+  method panics into `PanicException` through PyO3. `PanicException` is made
+  a subclass of `RuntimeError` when the module loads (`rt/panic.rs`), so a
+  host's `except Exception` catches it, and the panic hook adds
+  ` (panicked at file:line:col)` to its text; the wake-up relay thread
   catches a job's panic. No `extern "C"` function is written by hand.
 * **Dependencies.** `deny.toml` (the gate's; the CI job `lint` runs
   `cargo deny --locked check`). `stacker` (with `psm`) is the one dependency

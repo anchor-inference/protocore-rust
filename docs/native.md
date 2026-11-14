@@ -13,6 +13,7 @@ generated facade `python/protocore` over the extension `protocore._rs`.
 
 ## Where the port stands
 
+<!-- bench:final -->
 Measured by the upstream step of `scripts/gate.sh` on `main` `454259bd`, against
 the pin `5e0f073` (2.0.0a26): of the 4 915 nodes of the upstream suite, the wheel
 **passes 4 878** (including the 139 the reference skips and the wheel must run),
@@ -37,6 +38,7 @@ gate's exceptions ([`native/gate.md`](native/gate.md)).
 | the bridge | one tokio runtime per process; host calls run in the task that consumes the turn ([`native/bridge.md`](native/bridge.md)) |
 | around the turn | `bench/` (turn, loop lag, snapshot, memory; all four owner targets pass), the gate and its scanners, CI |
 
+<!-- bench:final -->
 What does not exist natively: 394 names of the pin (internal helpers and the
 turn-policy classes the native turn applies itself). They are importable and
 raise `UnbuiltError` on use (`protocore._rs.unbuilt_names()`). A turn runs on
@@ -50,6 +52,39 @@ the area's page under [`native/`](native/).
 What the drop-in owes `import protocore`, the compatibility lane for plain
 Python collaborators and the ABI are in [`substitution.md`](substitution.md).
 How to move a host over and back: [`migration.md`](migration.md).
+
+## What the host sees when a call goes wrong
+
+These are not deviations: they are what the wheel does where the pin's behaviour
+is a Python exception, a memory rule or a message, and each has a test.
+
+- **A panic of native code is a `RuntimeError`.** A Rust panic reaches Python as
+  `pyo3_runtime.PanicException`, which the module makes a subclass of
+  `RuntimeError`; its text ends with the place of the panic
+  (`panicked at file:line:col`). It is caught by `except Exception`, at a method, a
+  getter, a slot such as `__getitem__`, a function and a turn alike. A turn that
+  panics ends with it; the loop, the runtime's workers and the process keep serving
+  ([`native/integration.md`](native/integration.md), "Panics"). A panic inside a
+  garbage-collection traversal aborts the process; the traversals have no
+  `unwrap` or indexing.
+- **Engines are collected by the cyclic garbage collector.** The engine and the
+  classes that hold Python objects (providers, tools, dispatchers, registries, the
+  event bus, the context manager, the history, the policies, the json classes: 76
+  classes) report what they hold, so a cycle through the engine's ports is
+  collected, with the same memory as the pin (200 engines in a loop: +0 MiB).
+  An engine under a running turn is not collected. Classes that hold only caches or
+  values with no way back to an engine are not traversed
+  (`crates/protocore-py/src/gc.rs`).
+- **`ValidationError` of a native model is split by field.** The constructor,
+  `model_validate` and `model_validate_json` raise the pin's `ValidationError`
+  with one error per field (`missing`, `extra_forbidden`, `string_type`, ... with
+  `loc`, `input`, `ctx`, `url`), in the pin's order; a host that builds an HTTP 422
+  from `errors()` sees the same. Where the input is refused, a Pydantic mirror of the
+  model words the refusal; a valid input never builds it. The generator test
+  compares 25 230 answers over the 110 models of the pin.
+- **`TypeError` for wrong arguments** is raised before the call acts, with the type
+  and, where the call takes the pin's signature, the text of the interpreter. The
+  places where PyO3 words the text itself are item 14 of "Silent differences the owner decides on" below.
 
 ## Deviations from the pin that are accepted
 
@@ -360,14 +395,10 @@ depends on the pin's behaviour here gets the wheel's without a word.
     are reported before an unknown keyword, and 3.13's "Did you mean" is
     missing.
 
-Not deviations but still open, so as not to be read as accepted: the owner's
-benchmark targets (turn <= 5 ms at any history length, a callback holds the
-loop <= 2 ms, a repeated snapshot <= 5 ms, RSS within +-10 % after 20 runs) are
-reported by the gate on every run and not met yet; `test_stream_liveness`
-passes when the consumer polls the turn and is still a failure to close on
-the runtime's path (the idle timer of the next stream against a virtual
-clock); `EffortRequest` and the
-background-wake pool are `stub`.
+Not deviations but still open, so as not to be read as accepted: the
+`source_shape` nodes that have no substitute test yet and the one `stub` node
+counted at the top of this page. The benchmark targets and the node counts are
+reported by the gate on every run ([`native/gate.md`](native/gate.md)).
 
 ## Where each area stands
 
