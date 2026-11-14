@@ -82,6 +82,10 @@ pub(crate) struct PyArtifactLedger {
     content: Py<PyAny>,
 }
 
+crate::gc::gc_class!(PyArtifactLedger {
+    traverse: [files, content]
+});
+
 impl PyArtifactLedger {
     fn make(py: Python<'_>, ledger: &sm::ArtifactLedger) -> PyResult<Py<Self>> {
         let content = PyDict::new(py);
@@ -223,6 +227,16 @@ pub(crate) struct PySessionMemory {
     #[pyo3(get, set)]
     stale_fold_count: Py<PyAny>,
 }
+
+crate::gc::gc_class!(PySessionMemory {
+    traverse: [
+        running_summary,
+        ledger,
+        turn_index,
+        cumulative_raw_tokens,
+        stale_fold_count
+    ]
+});
 
 const MEMORY_FIELDS: [&str; 5] = [
     "running_summary",
@@ -410,6 +424,10 @@ pub(crate) struct PyFoldResult {
     #[pyo3(get, set)]
     notes: Py<PyAny>,
 }
+
+crate::gc::gc_class!(PyFoldResult {
+    traverse: [memory, summary_updated, notes]
+});
 
 impl PyFoldResult {
     fn fields(&self, py: Python<'_>) -> Vec<Py<PyAny>> {

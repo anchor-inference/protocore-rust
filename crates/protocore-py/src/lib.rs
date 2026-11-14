@@ -16,6 +16,7 @@ use pyo3::prelude::*;
 mod bind;
 mod compat;
 mod engine;
+mod gc;
 mod log_bridge;
 mod native_provider;
 mod rt;

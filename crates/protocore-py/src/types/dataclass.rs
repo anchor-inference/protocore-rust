@@ -155,6 +155,8 @@ pub(crate) struct FieldDescriptor {
     owner: String,
 }
 
+crate::gc::gc_class!(FieldDescriptor { traverse: [reader] });
+
 #[pymethods]
 impl FieldDescriptor {
     fn __get__(

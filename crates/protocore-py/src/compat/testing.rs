@@ -208,6 +208,10 @@ pub(crate) struct TestEngine {
     lanes: Py<PyDict>,
 }
 
+crate::gc::gc_class!(TestEngine {
+    traverse: [objects, lanes]
+});
+
 const SLOTS: &[&str] = &[
     "llm",
     "tools",

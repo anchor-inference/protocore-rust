@@ -591,6 +591,10 @@ pub(crate) struct PyInMemoryHookManager {
     invocations: Py<PyList>,
 }
 
+crate::gc::gc_class!(PyInMemoryHookManager {
+    traverse: [invocations]
+});
+
 fn hooks_of(instance: &Bound<'_, PyAny>) -> PyResult<InMemoryHookManager> {
     Ok(instance
         .cast::<PyInMemoryHookManager>()?

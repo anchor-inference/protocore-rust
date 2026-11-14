@@ -68,6 +68,10 @@ pub(crate) struct PyQueuedPrompt {
     attachments: Py<PyAny>,
 }
 
+crate::gc::gc_class!(PyQueuedPrompt {
+    traverse: [id, kind, text, attachments]
+});
+
 impl PyQueuedPrompt {
     fn fields<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyTuple>> {
         PyTuple::new(
@@ -206,6 +210,10 @@ pub(crate) struct PyQueueSync {
     promoted: Py<PyAny>,
 }
 
+crate::gc::gc_class!(PyQueueSync {
+    traverse: [seen_steer, seen_follow_up, withdrawn, promoted]
+});
+
 fn strings_of(obj: &Bound<'_, PyAny>) -> PyResult<Vec<String>> {
     obj.try_iter()?.map(|item| str_of(&item?)).collect()
 }
@@ -315,6 +323,10 @@ pub(crate) struct PyQueueMerge {
     follow_up: Py<PyAny>,
     consumed: Py<PyAny>,
 }
+
+crate::gc::gc_class!(PyQueueMerge {
+    traverse: [steer, follow_up, consumed]
+});
 
 impl PyQueueMerge {
     fn fields<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyTuple>> {

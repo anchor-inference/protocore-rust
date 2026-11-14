@@ -60,6 +60,10 @@ pub(crate) struct PyInMemoryWorkHandle {
     task: Py<PyAny>,
 }
 
+crate::gc::gc_class!(PyInMemoryWorkHandle {
+    traverse: [pool, task]
+});
+
 /// `_settle(task)`: the record of finished work, announced once.
 fn settle(
     py: Python<'_>,
@@ -224,6 +228,16 @@ pub(crate) struct PyInMemoryWorkPool {
     stopped_sessions: Py<PyList>,
     counters: LevelLock<Counters>,
 }
+
+crate::gc::gc_class!(PyInMemoryWorkPool {
+    traverse: [
+        records,
+        handles,
+        attached_sessions,
+        observers,
+        stopped_sessions
+    ]
+});
 
 impl PyInMemoryWorkPool {
     fn records_of<'py>(
@@ -550,6 +564,8 @@ struct Agents {
     next_result: Option<Py<PyAny>>,
 }
 
+crate::gc::trace_fields!(Agents { defs, next_result });
+
 /// `InMemoryAgentDispatch(pool=None)`.
 #[pyclass(
     module = "protocore.tests_support.adapters",
@@ -563,6 +579,11 @@ pub(crate) struct PyInMemoryAgentDispatch {
     state: LevelLock<Agents>,
     pool: LevelLock<Py<PyAny>>,
 }
+
+crate::gc::gc_class!(PyInMemoryAgentDispatch {
+    traverse: [state, pool],
+    clear_shared: [state]
+});
 
 #[pymethods]
 impl PyInMemoryAgentDispatch {

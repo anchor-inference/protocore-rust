@@ -52,6 +52,8 @@ struct Recorded {
     by_id: indexmap::IndexMap<String, Py<PyAny>>,
 }
 
+crate::gc::trace_fields!(Recorded { manifests, by_id });
+
 /// `InMemoryRequestManifestSink(blobs=None)`.
 #[pyclass(
     module = "protocore.tests_support.adapters",
@@ -65,6 +67,11 @@ pub(crate) struct PyInMemoryRequestManifestSink {
     blobs: LevelLock<Py<PyAny>>,
     recorded: LevelLock<Recorded>,
 }
+
+crate::gc::gc_class!(PyInMemoryRequestManifestSink {
+    traverse: [blobs, recorded],
+    clear_shared: [recorded]
+});
 
 #[pymethods]
 impl PyInMemoryRequestManifestSink {
@@ -258,6 +265,8 @@ struct Replay {
     calls: Vec<Py<PyAny>>,
 }
 
+crate::gc::trace_fields!(Replay { recording, calls });
+
 /// `ReplayLLMProvider(recording)`.
 #[pyclass(
     module = "protocore.tests_support.adapters",
@@ -270,6 +279,11 @@ struct Replay {
 pub(crate) struct PyReplayLLMProvider {
     state: LevelLock<Replay>,
 }
+
+crate::gc::gc_class!(PyReplayLLMProvider {
+    traverse: [state],
+    clear_shared: [state]
+});
 
 fn mismatch(py: Python<'_>, message: String) -> PyErr {
     match py
@@ -477,6 +491,11 @@ struct ReplayStream {
     events: std::collections::VecDeque<Py<PyAny>>,
     finished: bool,
 }
+
+crate::gc::gc_class!(ReplayStream {
+    traverse: [provider, request, events],
+    clear: [request, events]
+});
 
 #[pymethods]
 impl ReplayStream {

@@ -841,6 +841,10 @@ pub(crate) struct TestTurn {
     outcomes: Arc<LevelLock<Vec<String>>>,
 }
 
+crate::gc::gc_class!(TestTurn {
+    traverse: [steps, finally, hosts, state]
+});
+
 #[pymethods]
 impl TestTurn {
     #[new]

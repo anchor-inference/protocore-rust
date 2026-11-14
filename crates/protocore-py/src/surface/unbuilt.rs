@@ -115,6 +115,8 @@ pub struct Unbuilt {
     base: OnceLock<Py<PyType>>,
 }
 
+crate::gc::gc_class!(Unbuilt { traverse: [base] });
+
 #[pymethods]
 impl Unbuilt {
     #[new]

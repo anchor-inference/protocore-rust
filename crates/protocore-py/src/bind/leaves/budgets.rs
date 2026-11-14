@@ -59,6 +59,10 @@ pub(crate) struct PyChildRunGrant {
     remaining: Py<PyAny>,
 }
 
+crate::gc::gc_class!(PyChildRunGrant {
+    traverse: [requested, granted, reason, remaining]
+});
+
 impl PyChildRunGrant {
     fn from_core(py: Python<'_>, grant: ChildRunGrant) -> PyResult<Py<Self>> {
         Py::new(
@@ -461,6 +465,8 @@ pub(crate) struct PySubagentTreeBudget {
     cap: Py<PyAny>,
 }
 
+crate::gc::gc_class!(PySubagentTreeBudget { traverse: [cap] });
+
 /// The reference's `_semaphore`, read-only: `locked()` and `_value`.
 #[pyclass(
     frozen,
@@ -698,6 +704,8 @@ pub(crate) struct PySubagentTreePermit {
     budget: Py<PySubagentTreeBudget>,
     permit: Arc<SharedSubagentTreePermit>,
 }
+
+crate::gc::gc_class!(PySubagentTreePermit { traverse: [budget] });
 
 /// The host's object over a permit the crate holds (one it minted for a
 /// child it dispatches): a fresh `SubagentTreePermit` over the same shared

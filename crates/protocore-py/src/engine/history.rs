@@ -89,6 +89,11 @@ pub(crate) struct EngineHistory {
     syncing: AtomicBool,
 }
 
+crate::gc::gc_class!(EngineHistory {
+    traverse: [objects, open],
+    clear: [open]
+});
+
 /// A message of a history that has handed out something that can change.
 struct Open {
     object: Py<PyAny>,
@@ -101,6 +106,8 @@ struct Open {
     rest_in: u16,
     failed_rests: u8,
 }
+
+crate::gc::trace_fields!(Open { object });
 
 /// The most looks between two tries to let a message rest.
 const REST_BACKOFF_MAX: u8 = 6;

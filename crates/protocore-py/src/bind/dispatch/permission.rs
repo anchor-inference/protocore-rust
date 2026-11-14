@@ -520,6 +520,10 @@ pub(crate) struct PyToolPermissionGate {
     side_effect_map: Py<PyAny>,
 }
 
+crate::gc::gc_class!(PyToolPermissionGate {
+    traverse: [roles, policies, side_effect_map]
+});
+
 /// Whether `roles.roles_of(name)` holds `never_delegated`.
 fn never_delegated(roles: &Bound<'_, PyAny>, name: &str) -> PyResult<bool> {
     if let Ok(native) = roles.cast::<PyToolRoleMap>() {

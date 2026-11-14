@@ -57,6 +57,17 @@ pub(crate) struct PyEventBus {
     bus: EventBus<Arc<Py<PyAny>>>,
 }
 
+/// The handlers the bus holds, for the collector (`crate::gc`).
+#[pymethods]
+impl PyEventBus {
+    fn __traverse__(&self, visit: pyo3::PyVisit<'_>) -> Result<(), pyo3::PyTraverseError> {
+        crate::gc::traverse_locked(|| {
+            self.bus
+                .try_each(|handler| crate::gc::Trace::trace(handler, &visit))
+        })
+    }
+}
+
 #[pymethods]
 impl PyEventBus {
     #[new]

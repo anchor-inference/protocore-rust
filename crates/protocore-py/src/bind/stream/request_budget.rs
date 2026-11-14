@@ -279,6 +279,10 @@ pub(crate) struct PyExactTokenCountCache {
     backoff_until: Py<PyAny>,
 }
 
+crate::gc::gc_class!(PyExactTokenCountCache {
+    traverse: [entries, anchor, backoff_until]
+});
+
 #[pymethods]
 impl PyExactTokenCountCache {
     #[new]
