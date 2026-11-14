@@ -222,26 +222,28 @@ impl DefaultShellSafetyPolicy {
     /// bomb written as one literal. Then every sub-command and every `$()` or
     /// backtick substitution body is walked; the first match denies.
     pub fn evaluate(&self, command: &str) -> ShellPolicyDecision {
-        if command.chars().all(|c| self.is_space(c)) {
-            return ShellPolicyDecision::allow();
-        }
-        let full = self.evaluate_segment(command);
-        if full.verdict == ShellPolicyVerdict::Deny {
-            return full;
-        }
-        for segment in parse_chain(command) {
-            let verdict = self.evaluate_segment(&segment.raw);
-            if verdict.verdict == ShellPolicyVerdict::Deny {
-                return verdict;
+        crate::exec::stack::deep(|| {
+            if command.chars().all(|c| self.is_space(c)) {
+                return ShellPolicyDecision::allow();
             }
-            for sub in &segment.substitutions {
-                let sub_verdict = self.evaluate(sub);
-                if sub_verdict.verdict == ShellPolicyVerdict::Deny {
-                    return sub_verdict;
+            let full = self.evaluate_segment(command);
+            if full.verdict == ShellPolicyVerdict::Deny {
+                return full;
+            }
+            for segment in parse_chain(command) {
+                let verdict = self.evaluate_segment(&segment.raw);
+                if verdict.verdict == ShellPolicyVerdict::Deny {
+                    return verdict;
+                }
+                for sub in &segment.substitutions {
+                    let sub_verdict = self.evaluate(sub);
+                    if sub_verdict.verdict == ShellPolicyVerdict::Deny {
+                        return sub_verdict;
+                    }
                 }
             }
-        }
-        ShellPolicyDecision::allow()
+            ShellPolicyDecision::allow()
+        })
     }
 
     /// Run the deny patterns over one segment, in declaration order
