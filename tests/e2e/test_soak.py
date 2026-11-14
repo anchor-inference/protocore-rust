@@ -23,6 +23,8 @@ samples goes to ``results.jsonl`` (``PROTOCORE_E2E_OUT``).
 from __future__ import annotations
 
 import asyncio
+import contextlib
+import logging
 import os
 import time
 from dataclasses import asdict
@@ -45,7 +47,29 @@ WARMUP = int(os.environ.get("PROTOCORE_SOAK_WARMUP", "5000"))
 RSS_SLOPE_KIB = float(os.environ.get("PROTOCORE_SOAK_RSS_SLOPE_KIB", "0.5"))
 
 
+@contextlib.contextmanager
+def _records_not_kept():
+    """pytest's log capture keeps every record of the test (a WARNING of each
+    turn is a kibibyte a turn the library does not hold): its handlers are
+    taken off the root logger for the soak, and the records still go through
+    logging to every other handler."""
+    root = logging.getLogger()
+    kept = [h for h in root.handlers if type(h).__module__.startswith("_pytest")]
+    for handler in kept:
+        root.removeHandler(handler)
+    try:
+        yield
+    finally:
+        for handler in kept:
+            root.addHandler(handler)
+
+
 async def _soak(provider, turns: int, prompt) -> tuple[list[Sample], int]:
+    with _records_not_kept():
+        return await _soak_turns(provider, turns, prompt)
+
+
+async def _soak_turns(provider, turns: int, prompt) -> tuple[list[Sample], int]:
     samples: list[Sample] = []
     started = time.perf_counter()
     run = None
