@@ -1,0 +1,52 @@
+# cargo-deny: what the crates this workspace links may be. The CI job `lint`
+# runs `cargo deny --locked check` on every push; locally:
+#
+#   cargo deny --locked check            # advisories, bans, licenses, sources
+#
+# The extension is shipped as a binary under MPL-2.0; every crate it links must
+# be under a license that allows that (THIRD_PARTY_LICENSES carries their
+# notices, scripts/gen_third_party_licenses.py).
+
+[graph]
+all-features = true
+
+[advisories]
+# A crate with a published vulnerability fails the job; so does one the
+# RustSec database marks unmaintained, yanked from crates.io, or unsound.
+version = 2
+yanked = "deny"
+unmaintained = "all"
+unsound = "all"
+ignore = []
+
+[licenses]
+version = 2
+confidence-threshold = 0.93
+allow = [
+    "0BSD",
+    "Apache-2.0",
+    "Apache-2.0 WITH LLVM-exception",
+    "BSD-3-Clause",
+    "CC0-1.0",
+    "CDLA-Permissive-2.0",
+    "ISC",
+    "MIT",
+    "MIT-0",
+    "Unicode-3.0",
+    "Unlicense",
+    "Zlib",
+]
+
+[licenses.private]
+# The workspace's own crates are not published (publish = false).
+ignore = true
+
+[bans]
+multiple-versions = "allow"
+wildcards = "deny"
+allow-wildcard-paths = true
+
+[sources]
+unknown-registry = "deny"
+unknown-git = "deny"
+allow-registry = ["https://github.com/rust-lang/crates.io-index"]

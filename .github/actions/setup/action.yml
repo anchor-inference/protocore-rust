@@ -1,0 +1,57 @@
+# The tools a gate job needs, at the versions the gate was measured with:
+# uv (export/gate/reference_env.toml's `uv`), the interpreters it names,
+# maturin, and the Rust toolchain of rust-toolchain.toml. The repository is
+# checked out at protocore-rust/, the upstream core beside it at protocore/.
+name: gate tools
+description: uv, the interpreters, maturin and the Rust toolchain the gate runs with
+inputs:
+  pythons:
+    description: interpreters to install with uv (space-separated; each must be in reference_env.toml)
+    default: ""
+  rust:
+    description: install the toolchain of rust-toolchain.toml with rustfmt and clippy
+    default: "true"
+  maturin:
+    description: install maturin at the gate's version
+    default: "false"
+runs:
+  using: composite
+  steps:
+    - name: uv and the interpreters
+      shell: bash
+      working-directory: protocore-rust
+      env:
+        PYTHONS: ${{ inputs.pythons }}
+      run: |
+        set -euo pipefail
+        uv_version=$(python3 -c 'import tomllib; print(tomllib.load(open("export/gate/reference_env.toml", "rb"))["uv"])')
+        curl -LsSf "https://astral.sh/uv/${uv_version}/install.sh" | sh
+        echo "$HOME/.local/bin" >> "$GITHUB_PATH"
+        for version in $PYTHONS; do
+            python3 - "$version" <<'EOF'
+        import sys, tomllib
+        env = tomllib.load(open("export/gate/reference_env.toml", "rb"))
+        versions = [env["python"], *env.get("matrix", [])]
+        if sys.argv[1] not in versions:
+            raise SystemExit(f"the workflow names {sys.argv[1]}, reference_env.toml has {versions}")
+        EOF
+            "$HOME/.local/bin/uv" python install "$version"
+        done
+        # check_workflow.py and the scanners read YAML with the runner's python3.
+        python3 -c 'import yaml' 2>/dev/null || sudo apt-get install -y -qq python3-yaml
+    - name: maturin
+      if: inputs.maturin == 'true'
+      shell: bash
+      run: |
+        set -euo pipefail
+        # The version the gate's wheels were measured with (run_upstream_tests.py builds from PATH).
+        "$HOME/.local/bin/uv" tool install "maturin==1.15.0"
+    - name: Rust toolchain
+      if: inputs.rust == 'true'
+      shell: bash
+      working-directory: protocore-rust
+      run: |
+        set -euo pipefail
+        # rust-toolchain.toml names the toolchain; rustup installs it on first use.
+        rustup show active-toolchain
+        rustup component add rustfmt clippy

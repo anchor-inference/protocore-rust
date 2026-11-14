@@ -50,7 +50,7 @@ REPO_ROOT = Path(__file__).resolve().parents[2]
 
 #: Top-level entries no wheel is made of.
 NOT_INPUTS = frozenset({"docs", "export", "scripts", "bench", ".github", "README.md", "CONTRIBUTING.md",
-                        "SECURITY.md", "CHANGELOG.md", "clippy.toml"})
+                        "SECURITY.md", "CHANGELOG.md", "clippy.toml", "deny.toml"})
 #: Directories of a crate its library, which is what the wheel carries, is not made of.
 NOT_LIBRARY = ("tests", "benches", "examples")
 _CRATE_SIDE = re.compile(r"crates/[^/]+/(?:" + "|".join(NOT_LIBRARY) + r")/")

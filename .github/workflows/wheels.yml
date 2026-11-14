@@ -1,0 +1,160 @@
+# The wheels a release ships, built and smoke-tested; called by gate.yml (on
+# every push and pull request, with the gate's own wheel too) and by
+# release.yml (on a tag).
+#
+# build: maturin in the manylinux_2_28 container (glibc 2.28), abi3 for
+# CPython 3.12 and later, fat LTO: natively for x86_64, cross-compiled for
+# aarch64 (the hosted arm64 runners are not free for a private repository).
+# `auditwheel show` must call each wheel manylinux_2_28. x86_64 also builds
+# the sdist and, with `gate-wheel`, the gate's wheel (feature `gate`, the
+# bridge's test aids) that the gate's upstream and bench jobs run on.
+# smoke: every wheel installed in a clean venv in the manylinux_2_28 image of
+# its architecture (aarch64 under QEMU) on 3.12, 3.13 and 3.14, then
+# export/scripts/gate_wheel_smoke.py: it imports from site-packages and a
+# text turn on InMemoryLLMProvider is one native drive.
+#
+# Artifacts: wheels-x86_64 (release/, gate/, sdist/, source.json) and
+# wheels-aarch64 (release/). Nothing is published from here.
+
+name: wheels
+
+on:
+  workflow_call:
+    inputs:
+      gate-wheel:
+        description: also build the gate's wheel (feature gate) for the x86_64 jobs of gate.yml
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: never
+  CARGO_BUILD_JOBS: "2"
+  MATURIN_VERSION: "1.15.0"
+
+jobs:
+  build:
+    name: wheel build (${{ matrix.arch }})
+    runs-on: ubuntu-24.04
+    timeout-minutes: 120
+    strategy:
+      fail-fast: false
+      matrix:
+        arch: [x86_64, aarch64]
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Release wheel
+        uses: PyO3/maturin-action@e83996d129638aa358a18fbd1dfb82f0b0fb5d3b # v1.51.0
+        with:
+          target: ${{ matrix.arch }}
+          manylinux: "2_28"
+          maturin-version: ${{ env.MATURIN_VERSION }}
+          args: --release --locked --compatibility manylinux_2_28 -i python3.12 --out dist/release
+
+      - name: Gate wheel
+        if: inputs.gate-wheel && matrix.arch == 'x86_64'
+        uses: PyO3/maturin-action@e83996d129638aa358a18fbd1dfb82f0b0fb5d3b # v1.51.0
+        with:
+          target: ${{ matrix.arch }}
+          manylinux: "2_28"
+          maturin-version: ${{ env.MATURIN_VERSION }}
+          args: --release --locked --compatibility manylinux_2_28 -i python3.12 --features gate --out dist/gate
+
+      - name: Sdist
+        if: matrix.arch == 'x86_64'
+        uses: PyO3/maturin-action@e83996d129638aa358a18fbd1dfb82f0b0fb5d3b # v1.51.0
+        with:
+          command: sdist
+          maturin-version: ${{ env.MATURIN_VERSION }}
+          args: --out dist/sdist
+
+      - name: Check the artifacts
+        env:
+          ARCH: ${{ matrix.arch }}
+          SHA: ${{ github.sha }}
+          GATE_WHEEL: ${{ inputs.gate-wheel && matrix.arch == 'x86_64' }}
+        run: |
+          set -euo pipefail
+          sudo chown -R "$(id -u):$(id -g)" dist
+          ls -lR dist
+          kinds=release
+          [ "$GATE_WHEEL" = "true" ] && kinds="release gate"
+          for kind in $kinds; do
+              wheels=(dist/"$kind"/*.whl)
+              [ "${#wheels[@]}" -eq 1 ] || { echo "::error::dist/$kind holds ${#wheels[@]} wheels"; exit 1; }
+              case "${wheels[0]}" in
+                  *-cp312-abi3-manylinux_2_28_"$ARCH".whl) ;;
+                  *) echo "::error::${wheels[0]} is not a cp312-abi3 manylinux_2_28_$ARCH wheel"; exit 1 ;;
+              esac
+              pipx run auditwheel==6.8.2 show "${wheels[0]}" | tee "dist/$kind/auditwheel.txt"
+              grep -q "consistent with the following platform tag: \"manylinux_2_28_$ARCH\"" "dist/$kind/auditwheel.txt" \
+                  || { echo "::error::auditwheel does not call ${wheels[0]} manylinux_2_28_$ARCH"; exit 1; }
+          done
+          if [ "$ARCH" = "x86_64" ]; then
+              sdists=(dist/sdist/*.tar.gz)
+              [ "${#sdists[@]}" -eq 1 ] || { echo "::error::dist/sdist holds ${#sdists[@]} archives"; exit 1; }
+              listing=$(tar tzf "${sdists[0]}")
+              for needed in pyproject.toml Cargo.toml Cargo.lock rust-toolchain.toml LICENSE NOTICE THIRD_PARTY_LICENSES \
+                            crates/protocore/Cargo.toml crates/protocore-py/Cargo.toml crates/protocore-openai/Cargo.toml \
+                            python/protocore/__init__.py; do
+                  grep -qE "^[^/]+/$needed\$" <<< "$listing" \
+                      || { echo "::error::the sdist has no $needed"; exit 1; }
+              done
+          fi
+          if [ "$GATE_WHEEL" = "true" ]; then
+              # What run_upstream_tests.py checks before it takes these wheels (GATE_WHEELS_FROM).
+              printf '{"head": "%s", "features": {"gate": "gate", "release": null}}\n' "$SHA" > dist/source.json
+          fi
+          (cd dist && find . -name '*.whl' -o -name '*.tar.gz' | sort | xargs sha256sum > SHA256SUMS)
+          cat dist/SHA256SUMS
+
+      - name: Upload
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: wheels-${{ matrix.arch }}
+          path: dist/
+          if-no-files-found: error
+          retention-days: 14
+
+  smoke:
+    name: wheel smoke (${{ matrix.arch }}, ${{ matrix.python }})
+    needs: build
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        arch: [x86_64, aarch64]
+        python: [cp312, cp313, cp314]
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: QEMU
+        if: matrix.arch == 'aarch64'
+        uses: docker/setup-qemu-action@99012661954931238ded8c8b007157a8430204e1 # v4.4.0
+        with:
+          platforms: arm64
+
+      - name: Download
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: wheels-${{ matrix.arch }}
+          path: dist
+
+      - name: Install in a clean venv and drive a native turn
+        env:
+          ARCH: ${{ matrix.arch }}
+          PY: ${{ matrix.python }}
+        run: |
+          set -euo pipefail
+          case "$ARCH" in x86_64) platform=linux/amd64 ;; aarch64) platform=linux/arm64 ;; esac
+          docker run --rm --platform "$platform" -v "$PWD:/io:ro" "quay.io/pypa/manylinux_2_28_$ARCH" bash -euc "
+              /opt/python/$PY-$PY/bin/python -m venv /tmp/venv
+              /tmp/venv/bin/python -m pip install -q --disable-pip-version-check /io/dist/release/*.whl
+              cd /tmp && /tmp/venv/bin/python -P /io/export/scripts/gate_wheel_smoke.py
+          "
