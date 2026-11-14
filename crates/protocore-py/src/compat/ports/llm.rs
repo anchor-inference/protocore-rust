@@ -117,10 +117,14 @@ impl PyLlmProvider {
     }
 }
 
-/// A request of a drive, handed to the host's provider: the messages the
-/// engine's `engine.history` already has objects for are those objects, as
-/// the reference's request holds the history's own messages
-/// (`messages=[system, *history]`); nothing is dumped and parsed
+/// A request of a drive, handed to the host's provider: each message the
+/// engine's history holds is the history's own object (made now when
+/// nothing asked for it yet), as the reference's request holds the
+/// history's own messages (`messages=[system, *history]`), so a change the
+/// provider makes in place reaches the history whether or not the host read
+/// `engine.history` before; the other messages (the system message, a
+/// repaired pairing) are new objects over the request's own values. Nothing
+/// is dumped and parsed
 /// ([`llm_request_to_host`](crate::compat::convert::llm_request_to_host)).
 struct TurnRequest {
     request: Arc<LLMRequest>,
@@ -144,18 +148,21 @@ impl crate::compat::convert::ToHost for TurnRequest {
     fn to_host(self, py: Python<'_>) -> PyResult<Py<PyAny>> {
         let history = match crate::bind::policies::turn_engine::engine_of(py, self.drive)? {
             Some(engine) => match engine.cast::<crate::engine::core::QueryEngineCore>() {
-                Ok(core) => core.get().history_if_made(py)?,
+                Ok(core) => core.get().history_object(py)?,
                 Err(_) => None,
             },
             None => None,
         };
+        let members = history
+            .as_ref()
+            .map(|history| history.borrow().members())
+            .unwrap_or_default();
         let known =
             |py: Python<'_>, message: &Arc<protocore::contracts::types::Message>| match &history {
-                Some(history) => Ok(history
-                    .borrow()
-                    .known_object(py, message)?
-                    .map(Bound::unbind)),
-                None => Ok(None),
+                Some(history) if members.contains(&crate::engine::history::key(message)) => {
+                    history.borrow().object_of(py, message).map(Some)
+                }
+                _ => Ok(None),
             };
         crate::compat::convert::llm_request_to_host(py, self.request, &known)
     }

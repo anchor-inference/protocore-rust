@@ -295,7 +295,7 @@ fn shared(history: &HistorySnapshot) -> impl Iterator<Item = &Arc<Message>> {
     (0..history.len()).filter_map(|i| history.get_shared(i))
 }
 
-fn key(message: &Arc<Message>) -> usize {
+pub(crate) fn key(message: &Arc<Message>) -> usize {
     Arc::as_ptr(message) as usize
 }
 
@@ -535,8 +535,10 @@ impl EngineHistory {
         found
     }
 
-    /// The Python object of a message of the history.
-    fn object_of(&self, py: Python<'_>, message: &Arc<Message>) -> PyResult<Py<PyAny>> {
+    /// The Python object of a message of the history, made when it has
+    /// none yet: what `list(engine.history)` and a request built over the
+    /// history hand the host for it.
+    pub(crate) fn object_of(&self, py: Python<'_>, message: &Arc<Message>) -> PyResult<Py<PyAny>> {
         let objects = self.objects.bind(py);
         if let Some(found) = objects.get_item(key(message))? {
             return Ok(found.unbind());
@@ -546,15 +548,10 @@ impl EngineHistory {
         Ok(made)
     }
 
-    /// The Python object this history already has for `message`, without
-    /// making one: what a request built over the history hands the host for
-    /// it (`[system, *engine.history]` holds the history's own objects).
-    pub(crate) fn known_object<'py>(
-        &self,
-        py: Python<'py>,
-        message: &Arc<Message>,
-    ) -> PyResult<Option<Bound<'py, PyAny>>> {
-        self.objects.bind(py).get_item(key(message))
+    /// The allocations of the messages the history holds now (keys of
+    /// [`Self::object_of`]).
+    pub(crate) fn members(&self) -> HashSet<usize> {
+        shared(&self.snapshot()).map(key).collect()
     }
 
     /// The crate's message of a Python one, remembered as its object.

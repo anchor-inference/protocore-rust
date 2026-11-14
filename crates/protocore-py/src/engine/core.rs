@@ -758,14 +758,20 @@ impl QueryEngineCore {
     /// anything to look at.
     /// The engine's `engine.history` object when Python has read it once,
     /// `None` otherwise (nothing of the host holds a message object then).
-    pub(crate) fn history_if_made<'py>(
+    /// The engine's `engine.history` object, made when nothing asked for it
+    /// yet; `None` on an engine `__init__` never built.
+    pub(crate) fn history_object<'py>(
         &self,
         py: Python<'py>,
     ) -> PyResult<Option<Bound<'py, EngineHistory>>> {
-        match self.objects.bind(py).get_item(HISTORY)? {
-            Some(found) => Ok(Some(found.cast_into::<EngineHistory>()?)),
-            None => Ok(None),
+        if self.built.get().is_none() {
+            return Ok(None);
         }
+        Ok(Some(
+            self.history(py)?
+                .into_bound(py)
+                .cast_into::<EngineHistory>()?,
+        ))
     }
 
     pub(crate) fn history_watch(&self) -> Option<Arc<super::history::Watch>> {
