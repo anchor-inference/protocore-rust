@@ -448,6 +448,14 @@ fn write_repr(out: &mut String, value: &Value) -> Result<(), Error> {
 }
 
 fn write_repr_sorted(out: &mut String, value: &Value, sort_dicts: bool) -> Result<(), Error> {
+    // A template value may be the host's, so the walk does not switch
+    // stacks; it stops where the reference's interpreter would.
+    if !crate::exec::stack::room() {
+        return Err(Error::new(
+            ErrorKind::InvalidOperation,
+            crate::exec::stack::TOO_DEEP,
+        ));
+    }
     let write_items = |out: &mut String, items: &[Value]| -> Result<(), Error> {
         for (idx, item) in items.iter().enumerate() {
             if idx > 0 {

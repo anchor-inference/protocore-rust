@@ -965,6 +965,14 @@ fn write_json(
     indent: Option<usize>,
     depth: usize,
 ) -> Result<(), Error> {
+    // A template value may be the host's, so the walk does not switch
+    // stacks; it stops where the reference's interpreter would.
+    if !crate::exec::stack::room() {
+        return Err(Error::new(
+            ErrorKind::InvalidOperation,
+            crate::exec::stack::TOO_DEEP,
+        ));
+    }
     let newline = |out: &mut String, depth: usize| {
         if let Some(width) = indent {
             out.push('\n');

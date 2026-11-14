@@ -66,7 +66,7 @@ pub fn class_chain(err: &PromptTemplateError) -> Vec<&'static str> {
 
 /// A JSON value as a context value.
 pub fn from_json(value: &Json) -> Value {
-    match value {
+    crate::exec::stack::deep(|| match value {
         Json::Null => Value::from(()),
         Json::Bool(b) => Value::from(*b),
         Json::Number(n) => match (n.as_i64(), n.as_u64()) {
@@ -77,7 +77,7 @@ pub fn from_json(value: &Json) -> Value {
         Json::String(s) => Value::from(s.as_str()),
         Json::Array(items) => Value::from(items.iter().map(from_json).collect::<Vec<_>>()),
         Json::Object(map) => context_from_json(map).into_value(),
-    }
+    })
 }
 
 /// A JSON object as a render context, in its order.

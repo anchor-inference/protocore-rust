@@ -305,6 +305,7 @@ fn is_builtin_scalar(obj: &Bound<'_, PyAny>) -> bool {
 /// Whether `obj` is plain data: builtin scalars, faithful subclasses that are
 /// not enumeration members, and exact lists, tuples and dicts of them.
 fn is_plain(obj: &Bound<'_, PyAny>, stack: &mut Vec<usize>) -> PyResult<bool> {
+    let _level = crate::rt::depth::Level::enter(obj.py(), c" while reading a template value")?;
     if is_builtin_scalar(obj) {
         return Ok(true);
     }
@@ -620,6 +621,13 @@ fn convert(obj: &Bound<'_, PyAny>, stack: &mut Vec<usize>) -> Result<Value, Stop
     if stack.contains(&id) {
         return Err(Stop::Cycle(id));
     }
+    // A container this deep stays the Python object, as one that holds
+    // itself does: the template reads it through the host, as the
+    // reference's does, and the native value under the context stays
+    // shallow enough to copy and drop on any thread.
+    if stack.len() >= protocore::constants::MAX_DATA_NESTING_DEPTH {
+        return Ok(host(obj)?);
+    }
     stack.push(id);
     let value = convert_container(obj, stack);
     stack.pop();
@@ -631,6 +639,7 @@ fn convert(obj: &Bound<'_, PyAny>, stack: &mut Vec<usize>) -> Result<Value, Stop
 }
 
 fn convert_container(obj: &Bound<'_, PyAny>, stack: &mut Vec<usize>) -> Result<Value, Stop> {
+    let _level = crate::rt::depth::Level::enter(obj.py(), c" while converting a template value")?;
     if let Ok(list) = obj.cast_exact::<PyList>() {
         let mut items = Vec::with_capacity(list.len());
         for item in list.iter() {
@@ -668,6 +677,7 @@ fn host(obj: &Bound<'_, PyAny>) -> PyResult<Value> {
 /// The Python object of a template value handed back to Python (an argument
 /// of a call).
 pub(crate) fn to_py<'py>(py: Python<'py>, value: &Value) -> PyResult<Bound<'py, PyAny>> {
+    let _level = crate::rt::depth::Level::enter(py, c" while converting a template value")?;
     if let Some(host) = value.downcast_object_ref::<HostValue>()
         && let Some(own) = host.0.as_any().downcast_ref::<PyHost>()
     {
