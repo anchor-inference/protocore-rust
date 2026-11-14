@@ -132,6 +132,11 @@ are `blocked` and keep the check RED.
 * There is no write or pool timeout (`reqwest` has none).
 * A request is cancelled by dropping it: an `asyncio` cancellation of the
   awaiting task closes the connection; `aclose()` of a stream does too.
+* A stream ends at `[DONE]` without waiting for the rest of the body, which
+  is then read to its end on the runtime (up to 64 KiB, within the read
+  timeout), so the connection goes back to the pool even when the server
+  ends the body in a write of its own; `httpx` closes a connection whose body
+  it had not read to the end.
 * The message of a transport error follows `httpx` for the cases the parity
   golden covers (timeouts, a refused or reset connection, a body cut off).
 * A stream abandoned without `aclose()` and without being read to its end
