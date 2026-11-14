@@ -91,7 +91,9 @@ jobs:
                   *) echo "::error::${wheels[0]} is not a cp312-abi3 manylinux_2_28_$ARCH wheel"; exit 1 ;;
               esac
               pipx run auditwheel==6.8.2 show "${wheels[0]}" | tee "dist/$kind/auditwheel.txt"
-              grep -q "consistent with the following platform tag: \"manylinux_2_28_$ARCH\"" "dist/$kind/auditwheel.txt" \
+              # auditwheel wraps its lines; read the report as one.
+              tr -s '\n ' '  ' < "dist/$kind/auditwheel.txt" \
+                  | grep -q "consistent with the following platform tag: \"manylinux_2_28_$ARCH\"" \
                   || { echo "::error::auditwheel does not call ${wheels[0]} manylinux_2_28_$ARCH"; exit 1; }
           done
           if [ "$ARCH" = "x86_64" ]; then

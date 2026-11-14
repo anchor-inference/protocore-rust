@@ -61,7 +61,8 @@ case "$wheel" in
     *-cp312-abi3-manylinux_2_28_x86_64.whl) ;;
     *) echo "unexpected wheel name: $wheel" >&2; exit 1 ;;
 esac
-if ! grep -q 'is consistent with the following platform tag:.*"manylinux_2_28_x86_64"' "$out/build.log"; then
+# auditwheel wraps its lines; read the report as one.
+if ! tr -s '\n ' '  ' < "$out/build.log" | grep -q 'consistent with the following platform tag: "manylinux_2_28_x86_64"'; then
     echo "auditwheel does not call $wheel manylinux_2_28_x86_64" >&2
     exit 1
 fi
