@@ -158,7 +158,8 @@ def test_a_cache_the_pins_turn_passes_over_is_kept_until_a_rearm() -> None:
     # `_ensure_tool_dispatcher` (`query.py:13582`) uses only a ToolDispatcher
     # it finds; the warning latch is read only where the native turn refuses
     # loudly. Both are where the host put them, as on the pin, and a re-arm
-    # drops both (`_REARM_ATTACHED_DROPPED`).
+    # drops both (`_REARM_ATTACHED_DROPPED`). A ToolDispatcher is taken too:
+    # the turn dispatches through it (test_dispatch_host_dispatcher.py).
     from protocore.runtime.loop_state import LoopState
     from protocore.runtime.tool_dispatch import ToolDispatcher
 
@@ -173,9 +174,9 @@ def test_a_cache_the_pins_turn_passes_over_is_kept_until_a_rearm() -> None:
         def __init__(self) -> None:
             pass
 
-    with pytest.raises(UnbuiltError, match=r"QueryEngine\._tool_dispatcher = "):
-        engine._tool_dispatcher = _Dispatcher()
-    assert engine._tool_dispatcher is poison
+    dispatcher = _Dispatcher()
+    engine._tool_dispatcher = dispatcher
+    assert engine._tool_dispatcher is dispatcher
 
     engine.transition_to(LoopState.RUNNING)
     engine.transition_to(LoopState.COMPLETED)

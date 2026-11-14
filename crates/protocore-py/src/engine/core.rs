@@ -402,16 +402,15 @@ fn request_estimate_replaced(py: Python<'_>) -> PyResult<bool> {
 }
 
 /// The masked names a host sets on the pin's engine that the native turn
-/// does not read: the pin's turn reuses
-/// `engine._tool_dispatcher` (`:13582`), reads the warning latch
+/// does not read off the instance: the pin's turn reuses
+/// `engine._tool_dispatcher` (`:13582`), which the binding reads when it is
+/// assigned (a `ToolDispatcher` becomes the engine's
+/// `Ports::tool_dispatcher`, anything else is passed over as the pin passes
+/// it over), and reads the warning latch
 /// `_outbound_system_normalized_warned` (`:5032`) (the rule sources
 /// `rule_files` / `list_rule_files` / `rule_project_roots` are read through
-/// `EngineHost::host_rule_files`);
-/// the native turn takes none of them from the instance. A value put there
-/// would be a seam the pin honours and the wheel silently ignores, so the
-/// write (anything but `None`, which the pin reads as absent) is
-/// `UnbuiltError`, and so is a subclass that defines one (refused when a
-/// turn opens).
+/// `EngineHost::host_rule_files`). A class that defines one of them would be
+/// a seam the turn never looks at: refused when a turn opens.
 pub(crate) const NATIVE_UNREAD: &[&str] =
     &["_outbound_system_normalized_warned", "_tool_dispatcher"];
 
@@ -441,33 +440,6 @@ pub(crate) fn refuse_unread_class_seams(cls: &Bound<'_, pyo3::types::PyType>) ->
     }
 }
 
-/// Whether `engine.<name> = value` is a value the pin's turn does not read
-/// either, so keeping it where the host put it is what the pin does:
-///
-/// * `_tool_dispatcher`: `_ensure_tool_dispatcher` (`query.py:13582-13583`)
-///   uses the cached object only when it is a `ToolDispatcher`; anything
-///   else is passed over. A `ToolDispatcher` would be the one the pin's turn
-///   dispatches through, and stays refused;
-/// * `_outbound_system_normalized_warned`: the one reader is the
-///   non-leading-system normalisation (`query.py:5028-5040`), which the
-///   native turn refuses loudly whatever the latch says
-///   (`_normalize_outbound_system_messages` in `query/stream.rs`), so the
-///   latch changes nothing the native turn does.
-fn unread_like_the_pin(name: &Bound<'_, PyString>, value: &Bound<'_, PyAny>) -> PyResult<bool> {
-    match name.to_str()? {
-        "_outbound_system_normalized_warned" => Ok(true),
-        "_tool_dispatcher" => {
-            let dispatcher = crate::bind::leaves::facade_attr(
-                value.py(),
-                "protocore.runtime.tool_dispatch",
-                "ToolDispatcher",
-            )?;
-            Ok(!value.is_instance(&dispatcher)?)
-        }
-        _ => Ok(false),
-    }
-}
-
 fn mask_bit(name: &str) -> Option<u32> {
     MASKED.iter().find(|(n, _)| *n == name).map(|(_, bit)| *bit)
 }
@@ -493,6 +465,7 @@ const RUN_STATE: &str = "run_state";
 const HISTORY: &str = "history";
 const CONTEXT_MANAGER: &str = "context_manager";
 const TOOL_SHARED_STATE_LOCK: &str = "_tool_shared_state_lock";
+const TOOL_DISPATCHER: &str = "_tool_dispatcher";
 
 #[pyclass(
     frozen,
@@ -914,6 +887,25 @@ impl QueryEngineCore {
             next
         });
         Ok(())
+    }
+
+    /// `engine._tool_dispatcher = value` (or `del`, `value` `None`): the
+    /// engine's dispatcher port is the host's object when it is a
+    /// `ToolDispatcher`, and none otherwise. Read here, once, not at every
+    /// dispatch of a turn.
+    fn put_tool_dispatcher(
+        &self,
+        py: Python<'_>,
+        value: Option<&Bound<'_, PyAny>>,
+    ) -> PyResult<()> {
+        let Some(built) = self.built.get() else {
+            return Ok(());
+        };
+        let port = match value.filter(|v| !v.is_none()) {
+            Some(value) => crate::bind::dispatch::host_dispatcher(value, built.weak.bind(py))?,
+            None => None,
+        };
+        self.rcu(TOOL_DISPATCHER, |n| n.tool_dispatcher = port.clone())
     }
 
     /// `RunScopedState(rc=config.rc)`, as the pin's constructor makes it.
@@ -1673,11 +1665,14 @@ impl QueryEngineCore {
             // A pin attribute the native engine does not model: held.
             return this.hold(py, name.to_str()?, &value);
         }
+        // The two names of [`NATIVE_UNREAD`] take any value on the instance:
+        // `_tool_dispatcher` is read below, when it is assigned, and the
+        // warning latch is read only where the native turn refuses loudly
+        // whatever it says (`_normalize_outbound_system_messages` in
+        // `query/stream.rs`, the pin's `query.py:5028-5040`).
         if slf.get().built.get().is_some()
-            && ((NATIVE_UNREAD.contains(&name.to_str()?)
-                && !value.is_none()
-                && !unread_like_the_pin(&name, &value)?)
-                || (CALLED_UNREAD.contains(&name.to_str()?) && value.is_none()))
+            && CALLED_UNREAD.contains(&name.to_str()?)
+            && value.is_none()
         {
             return Err(UnbuiltError::new_err(format!(
                 "{}.QueryEngine.{} = {} is not built yet: the native turn does not read this \
@@ -1691,6 +1686,11 @@ impl QueryEngineCore {
                     .map(|n| n.to_string())
                     .unwrap_or_default()
             )));
+        }
+        if name.to_str()? == TOOL_DISPATCHER {
+            // Refused (a class whose cap the turn would skip) before the
+            // attribute changes.
+            this.put_tool_dispatcher(py, Some(&value))?;
         }
         let overlaid = this.is_built() && HELD_PROPERTIES.contains(&name.to_str()?);
         if overlaid {
@@ -1766,6 +1766,9 @@ impl QueryEngineCore {
             )));
         }
         generic_setattr(slf.as_any(), &name, None)?;
+        if name.to_str()? == TOOL_DISPATCHER {
+            slf.get().put_tool_dispatcher(slf.py(), None)?;
+        }
         match mask_bit(name.to_str()?) {
             Some(bit) => slf.get().cell.set_instance(bit, None),
             None => slf.get().cell.note_dict_name(name.to_str()?, None),

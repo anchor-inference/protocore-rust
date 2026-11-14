@@ -5,8 +5,10 @@
 //! Translation of protocore/runtime/tool_dispatch.py @ 5e0f073.
 
 mod dispatcher;
+mod host;
 mod near_names;
 mod outcome;
 pub use dispatcher::*;
+pub use host::*;
 pub use near_names::{get_close_matches, ratio as sequence_ratio};
 pub use outcome::*;

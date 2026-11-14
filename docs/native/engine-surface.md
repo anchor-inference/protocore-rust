@@ -234,13 +234,23 @@ gate's latches `_finalize_prose_gate_used`, `_pointer_answer_repair_attempts`
 and `_pointer_answer_repair_released` are slots over the `EngineState`
 fields of the same names: the one store `AnswerFloorPolicy` reads and
 spends, the snapshot writes, a resume restores and a re-arm starts over
-(none of them is in `_REARM_PRESERVED_ATTRS`). The masked seams the native
-turn does not read off the engine (`core::NATIVE_UNREAD`: `needs_compaction`,
-`needs_emergency_compaction`, `_tool_dispatcher`,
-`_outbound_system_normalized_warned`, `rule_files`, `list_rule_files`,
-`rule_project_roots`) refuse a value other than `None` with `UnbuiltError`,
-and a turn (`run()`, `_query`) of a class that defines one is refused when it
-opens: the pin's turn would honour such a seam, the native turn would not. The host seam is bound from
+(none of them is in `_REARM_PRESERVED_ATTRS`). `_tool_dispatcher` takes any value, as on the pin: a `ToolDispatcher`
+(a subclass included) becomes the engine's `Ports::tool_dispatcher` at the
+assignment, and the serial dispatch, the deferred drain of a fanned-out batch
+and the replay's consecutive-error cap go through it as
+`_ensure_tool_dispatcher` (`query.py:13564`) makes them; anything else is
+passed over; `del` and a re-arm drop it. The object is read once, when it is
+assigned, so a turn asks the host nothing to find it. A dispatcher whose class
+defines `_apply_consecutive_error_cap` or `_error_signature` is refused with
+`UnbuiltError` at the assignment (the crate applies the cap itself, with the
+object's roles and classifier). The warning latch
+`_outbound_system_normalized_warned` takes any value too: its one reader is a
+normalisation the native turn refuses loudly. The other masked seams
+(`core::NATIVE_UNREAD`, `needs_compaction = None`,
+`needs_emergency_compaction = None`) are refused with `UnbuiltError`, and a
+turn (`run()`, `_query`) of a class that defines `_tool_dispatcher` or the
+latch is refused when it opens: the pin's turn would honour such a seam, the
+native turn would not. The host seam is bound from
 `__init__`, not from the first `run()`. A slot setter given a value the
 native state cannot hold raises `UnbuiltError` naming the slot: the pin's
 attribute takes any value, so a `TypeError` would be an answer the pin never
