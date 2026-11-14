@@ -16,8 +16,9 @@
 #               rustfmt and clippy, the targets of GATE_TOOLS_RUST_TARGETS
 #   nightly     the pinned nightly (GATE_NIGHTLY) with miri and rust-src
 #   maturin     maturin (uv tool), auditwheel too
-#   yaml        a venv of the machine's python3 with PyYAML (by hash) first on
-#               PATH - check_workflow.py reads the workflows with it
+#   python      python3 for the gate's own scripts: a venv of reference_env.toml's
+#               `python` (installed by uv) with PyYAML (by hash), first on PATH -
+#               the scripts need 3.12, check_workflow.py reads YAML
 # GATE_TOOLS_PYTHONS: interpreters for uv to install; each must be in
 # export/gate/reference_env.toml. GATE_TOOLS_DOWNLOADS: where downloads are
 # kept between jobs (default $HOME/.cache/gate-tools); a kept file is checked
@@ -56,7 +57,7 @@ fetch() {
     echo "$file"
 }
 
-if want uv || want maturin || want yaml || [ -n "${GATE_TOOLS_PYTHONS:-}" ]; then
+if want uv || want maturin || want python || [ -n "${GATE_TOOLS_PYTHONS:-}" ]; then
     archive=$(fetch "https://github.com/astral-sh/uv/releases/download/$GATE_UV_VERSION/uv-x86_64-unknown-linux-gnu.tar.gz" \
                     "$GATE_UV_SHA256_X86_64" "uv-$GATE_UV_VERSION-x86_64-unknown-linux-gnu.tar.gz")
     tar -xzf "$archive" -C "$bin" --strip-components=1 uv-x86_64-unknown-linux-gnu/uv uv-x86_64-unknown-linux-gnu/uvx
@@ -117,8 +118,10 @@ if want maturin; then
     echo "tool $(maturin --version); auditwheel $(auditwheel --version | head -n1 | cut -d' ' -f2)"
 fi
 
-if want yaml; then
-    uv venv -q --allow-existing --python "$(command -v python3)" "$HOME/.local/gate-python"
+if want python; then
+    reference=$(sed -n 's/^python = "\(.*\)"$/\1/p' export/gate/reference_env.toml)
+    uv python install -q "$reference"
+    uv venv -q --allow-existing --python "$reference" "$HOME/.local/gate-python"
     requirement=$HOME/.local/gate-python/requirements.txt
     echo "pyyaml==$GATE_PYYAML_VERSION --hash=sha256:$GATE_PYYAML_SHA256 --hash=sha256:$GATE_PYYAML_SHA256_CP312" \
         > "$requirement"

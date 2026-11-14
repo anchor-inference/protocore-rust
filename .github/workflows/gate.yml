@@ -280,7 +280,7 @@ jobs:
         # `cargo metadata --offline --locked`.
         working-directory: protocore-rust
         run: >-
-          scripts/gate_container.sh --slot gate --tools "uv rust maturin yaml" --pythons "3.12.13 3.13.12 3.14.3"
+          scripts/gate_container.sh --slot gate --tools "uv rust maturin python" --pythons "3.12.13 3.13.12 3.14.3"
           --in wheels="$RUNNER_TEMP/ci-wheels" --
           bash -euc 'cargo fetch --locked && scripts/gate_ci.sh lint,rust,checks,upstream,bench'
       - name: Bench summary
@@ -345,7 +345,7 @@ jobs:
         env:
           PYTHON: ${{ matrix.python }}
         run: >-
-          scripts/gate_container.sh --slot matrix --tools "uv" --pythons "$PYTHON"
+          scripts/gate_container.sh --slot matrix --tools "uv python" --pythons "$PYTHON"
           --in wheels="$RUNNER_TEMP/ci-wheels" -- scripts/gate_ci.sh --matrix "$PYTHON"
       - name: Logs
         if: always()
@@ -414,7 +414,7 @@ jobs:
         # integration (test_deep_nesting_guard.py among them) and test_stop.py of the pin on them.
         working-directory: protocore-rust
         run: >-
-          scripts/gate_container.sh --slot debug --tools "uv rust maturin" --pythons "3.12.13" --
+          scripts/gate_container.sh --slot debug --tools "uv rust maturin python" --pythons "3.12.13" --
           scripts/gate_ci.sh --debug
       - name: Logs
         if: always()

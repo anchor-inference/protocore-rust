@@ -81,7 +81,7 @@ SELF = "    runs-on: [self-hosted, linux, x64, protocore-rust]\n"
      "      CARGO_BUILD_JOBS: \"4\"\n      GATE_WHEELS_FROM", "uses container:"),
     (GATE, "        run: >-\n          scripts/gate_container.sh --slot gate",
      "        run: >-\n          cargo fetch --locked; scripts/gate_container.sh --slot gate", "runs 'cargo' on the machine"),
-    (GATE, "          scripts/gate_container.sh --slot matrix --tools \"uv\" --pythons \"$PYTHON\"\n"
+    (GATE, "          scripts/gate_container.sh --slot matrix --tools \"uv python\" --pythons \"$PYTHON\"\n"
            "          --in wheels=\"$RUNNER_TEMP/ci-wheels\" -- scripts/gate_ci.sh --matrix \"$PYTHON\"",
      "          scripts/gate_ci.sh --matrix \"$PYTHON\" --in wheels=\"$RUNNER_TEMP/ci-wheels\"",
      "runs 'scripts/gate_ci.sh' on the machine"),

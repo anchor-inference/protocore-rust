@@ -34,8 +34,7 @@ GATE_RUSTUP_VERSION=1.29.3
 GATE_RUSTUP_SHA256_X86_64=b1c8cb14e30889e7e2999e6b69e62d9e9b9ffc0f4df8180564d306d9680e6c55
 # The nightly Miri and cargo-fuzz run on (hosted jobs).
 GATE_NIGHTLY=nightly-2026-11-12
-# PyYAML for check_workflow.py in the gate job's container: the manylinux x86_64 wheels for CPython 3.11 (the
-# gate image's python3) and 3.12 (the manylinux image's).
+# PyYAML for check_workflow.py (gate_tools.sh `python`): the manylinux x86_64 wheels for CPython 3.11 and 3.12.
 GATE_PYYAML_VERSION=6.0.3
 GATE_PYYAML_SHA256=b8bb0864c5a28024fac8a632c443c87c5aa6f215c0b126c449ae1a150412f31d
 GATE_PYYAML_SHA256_CP312=ba1cc08a7ccde2d2ec775841541641e4548226580ab850948cbfda66a1befcdc
