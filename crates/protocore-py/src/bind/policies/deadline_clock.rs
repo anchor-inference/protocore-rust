@@ -15,7 +15,7 @@ use protocore::runtime::deadline_clock::{
 };
 use pyo3::exceptions::PyTypeError;
 use pyo3::prelude::*;
-use pyo3::types::{PyBool, PyDict, PyFloat, PyInt};
+use pyo3::types::{PyBool, PyDict, PyFloat, PyInt, PyTuple};
 
 use crate::bind::leaves::{add_function, facade_attr};
 use crate::surface::namespace;
@@ -76,32 +76,23 @@ fn consumed_deadline_seconds(started_monotonic: f64, now_monotonic: f64) -> f64 
 /// they are not passed; an explicit `None` is read as what it is, which is
 /// refused. The signature is spelled by hand for that reason.
 #[pyfunction]
-#[pyo3(signature = (**kwargs))]
+#[pyo3(signature = (*args, **kwargs))]
 fn restore_deadline_clock<'py>(
     py: Python<'py>,
+    args: &Bound<'py, PyTuple>,
     kwargs: Option<&Bound<'py, PyDict>>,
 ) -> PyResult<Bound<'py, PyAny>> {
     let empty = PyDict::new(py);
     let given = kwargs.unwrap_or(&empty);
-    for key in given.keys() {
-        let name: String = key.extract()?;
-        if !matches!(
-            name.as_str(),
-            "persisted_epoch" | "persisted_elapsed" | "now_wall" | "now_monotonic"
-        ) {
-            return Err(crate::types::interpreter::unexpected_keyword(
-                py,
-                "restore_deadline_clock",
-                [
-                    "persisted_epoch",
-                    "persisted_elapsed",
-                    "now_wall",
-                    "now_monotonic",
-                ],
-                &name,
-            ));
-        }
-    }
+    // The call is bound before any value is read, as the pin's signature
+    // binds it: the interpreter's error for any argument it refuses.
+    crate::types::interpreter::check_call(
+        py,
+        "restore_deadline_clock",
+        "*, persisted_epoch=None, persisted_elapsed=None, now_wall, now_monotonic",
+        args,
+        kwargs,
+    )?;
     let required = |name: &str| -> PyResult<f64> {
         match given.get_item(name)? {
             Some(value) => value.extract(),

@@ -55,58 +55,29 @@ How to move a host over and back: [`migration.md`](migration.md).
 
 A deviation is *accepted* when it cannot be removed without giving up what the
 native turn exists for, or the owner decided it; every other difference from
-the pin is a defect to close. The list below holds only loud ones: the
-difference shows itself at the call that meets it (`UnbuiltError`,
-`TypeError`, `ValueError`, a `CopiedContainerWarning` naming the attribute),
-and each says why it is not removed. Differences that cannot be made loud
-(an order, a thread, a type of a value) are not here: they are the owner's
-list after it, "Observable differences that are not loud". Both are detailed
-in the page of the area that has them under "Known differences".
+the pin is a defect to close. This list holds only loud ones: the difference
+shows itself at the call that meets it (`UnbuiltError`, `TypeError`,
+`ValueError`, a `CopiedContainerWarning` naming the attribute), and each item
+says why it is not removed. A difference the host is not told about at the
+call - an order, a thread, a type of a value, a moment - is not here, even
+when it is part of the same mechanism: every one of those is in the next
+section, "Silent differences the owner decides on". Both are detailed in the
+page of the area that has them under "Known differences".
 
-1. **Visibility of engine state to concurrent code** (owner's decision,
-   `mem-000612`; [`native/design.md`](native/design.md)). The native turn runs
-   off the loop's thread whenever the task that consumes it is not inside a
-   step of `turn.next()`, and from start to end on a history of
-   `PROTOCORE_RT_INLINE_MAX_HISTORY` messages or more
-   ([`native/bridge.md`](native/bridge.md), "Who polls a turn"); inside a step
-   the consumer polls it on the loop's thread, and no other task of the loop
-   runs meanwhile. It keeps each stretch the pin runs between two
-   `await`s together: inputs under the engine lock, the ports called outside
-   it, every write of the stretch under one more hold. A task on the host's
-   loop sees the engine before a stretch or after it, never half of it; what it
-   can see that the pin never shows is the state *before* the current stretch
-   while the stretch executes (a history without the message being built, a
-   counter not yet moved). Removing this needs the GIL for the whole turn.
-   State has one home: the crate's engine state or a slot over it; there is no
-   copy in `__dict__` to drift. A message of `engine.history` is one such
-   place with two readers: Python changes what the message handed out in
-   place, and the history takes the change in before native code reads the
-   history again ([`native/engine-surface.md`](native/engine-surface.md), "A
-   message changed in place": what is seen, what is not, what it costs).
-   The look is accepted at a cost that follows what the host *holds*: a
-   message whose handed-out containers nobody but itself holds is not
-   looked at again, and every one the host keeps an alias of costs about
-   0.3-0.8 us a look, on the loop's thread on either path of the turn. A
-   host that reads every message's metadata and lets it go pays one full
-   look (release wheel, `bench/turn_bench.py --only held`, load about 3:
-   loop hold 0.6-0.9 ms at 3 000 messages, 0.5 ms at 10 000); a host that
-   keeps an alias of every one pays it at each read of the turn (hold
-   1.5-2.5 ms at 3 000, 6.7-6.9 ms at 10 000, over the 2 ms target). The list
-   attributes are live sequences over the state (`engine._steer_queue.append(x)`
-   reaches the engine; see 10 for a builtin list the host keeps); a value the
-   native state cannot hold is refused with `UnbuiltError` naming the slot,
-   not stored.
-2. **`PartialRefusal`: the order of a native refusal** ([`native/stream.md`](native/stream.md)).
-   A `TurnCallback` returns a `Result`: a host's `record_partial_attempt`
-   that raises makes the policy that called it raise, at the call, as in the
-   pin. The loop's own write of a failed attempt's partial
+1. **A refused write of a failed attempt's partial ends the turn after the
+   policy** ([`native/stream.md`](native/stream.md)). A `TurnCallback`
+   returns a `Result`: a host's `record_partial_attempt` that raises makes
+   the policy that called it raise, at the call, as in the pin. The loop's
+   own write of a failed attempt's partial
    (`partial(_persist_partial_attempt_to_history, ...)`) is refused with a
-   `TurnError`, which the callback cannot carry: that refusal is kept and
+   `TurnError`, which the callback cannot carry: the refusal is kept and
    raised by the loop as soon as the consultation of the policy returns, and
-   it wins over the policy's outcome. In the pin the exception leaves the
-   policy at the call; here the policy finishes first, then the turn fails
-   with the refusal. Nothing is lost silently.
-3. **Replacing a part the native turn calls directly is refused, not ignored.**
+   it wins over the policy's outcome, so the turn fails with it. Why not
+   removed: the callback's signature is the crate's, shared by every policy,
+   and carrying a `TurnError` through it would put the loop's error type into
+   every policy. What the policy does after the refused write is in the next
+   section.
+2. **Replacing a part the native turn calls directly is refused, not ignored.**
    A method replaced on the instance or the class of an engine's
    `ContextManager` other than its compaction (`force_compaction`,
    `run_compaction`, `has_proactive_work` replaced, a tier of the manager's
@@ -118,44 +89,31 @@ in the page of the area that has them under "Known differences".
    The engine's `needs_compaction` / `needs_emergency_compaction` set on the
    instance are called; `None` there is refused. A compaction pass through
    the host's manager in a run with a request manifest sink is refused (the
-   summariser's requests would be the manager's to record).
+   summariser's requests would be the manager's to record). A
+   `ToolDispatcher` subclass at `engine._tool_dispatcher` that overrides
+   `_apply_consecutive_error_cap` or `_error_signature` is refused at the
+   assignment. Why not removed: the turn calls these parts as Rust; reaching
+   a replacement would put a call into Python on every round of every turn.
    Tests that patch module functions the crate calls itself are *native
    exceptions* with a substitute test in the crate or the binding
-   (`export/gate/native_exceptions.d/`, 30 nodes, ceiling 1 % of the suite);
+   (`export/gate/native_exceptions.d/`, 7 nodes, ceiling 1 % of the suite);
    the gate holds each to the text it fails with. Open: the same refusal for the
    in-memory hook/blob/event adapters, and `needs_compaction = None`.
-4. **Order and shape of calls into the host.** A native async iterator is not an
-   async generator (`inspect.isasyncgen` is false; no `asend`/`athrow`). The
-   branches of a `gather` are one host task per call, so `current_task()` differs
-   between two calls of one branch, and the host sees the calls of different
-   branches in a different order (`rec0 rec1 rec2 start0 start1 start2` where the
-   pin shows `rec0 start0 rec1 start1 rec2 start2`). A store's arguments are read
-   when its coroutine runs, not at the call, in the places the area pages name.
-   A sync method of an object marked `protocore.native.thread_safe` is called
-   on the thread that polls the turn, in a copy of the consumer's context: a
-   worker of the runtime, or the loop's own thread when the consumer polls
-   ([`native/compat.md`](native/compat.md)). Which of the two is not part of
-   the contract; that the object may be called off the loop's thread is.
-5. **Values the native types cannot hold.** Sets reach a tool's metadata as
-   sorted JSON lists; the live sets are not `set` instances; `summarised_turn_ids`
-   is listed sorted; `classified_reason` of the terminal error event is always a
-   string; floats outside the finite set, a lone surrogate in a command, an
-   integer beyond `i64` in a payload, a regular expression the `regex` crate
-   cannot compile (it reads as one that could match, the call goes the serial
-   way) behave as the area pages say. Snapshots: each difference from the pin is
-   loud (`TypeError`, `OverflowError` or `SnapshotError`; see
-   [`native/snapshot.md`](native/snapshot.md)).
-6. **Rust's Unicode tables** for case folding and `\s`/IGNORECASE (U+001C..U+001F,
-   U+0130/U+0131); the stemmers and tool-name ordering are checked against
-   golden files recorded on the pin.
-7. **A replaced tier of the context manager that returns is not carried.**
+3. **Values a snapshot cannot carry.** Each difference of a snapshot from
+   the pin's is loud: a float outside the finite set, an integer beyond
+   `i64` or a value the pin's schema does not take raises `TypeError`,
+   `OverflowError` or `SnapshotError` naming the field
+   ([`native/snapshot.md`](native/snapshot.md)). Why not removed: the
+   snapshot is the crate's typed value, which has no place for them.
+4. **A replaced tier of the context manager that returns is not carried.**
    The pass works on its own copy of the history, state and ledger. A module
    function the pin's tests replace (`run_tier1_truncation`, `run_floor`, ...)
    that *raises* is carried in full, as the pin takes a tier's error; one that
    *returns* ends the pass with `UnbuiltError` naming the function
-   ([`native/context-manager.md`](native/context-manager.md)).
-
-8. **A test that reads the source of `query._dispatch_tool`.**
+   ([`native/context-manager.md`](native/context-manager.md)). Why not
+   removed: what such a function returns is the pin's Python state, which the
+   native pass does not hold.
+5. **A test that reads the source of `query._dispatch_tool`.**
    `test_query_parallel_subagents.py::test_delegation_slot_release_is_centralized_in_dispatch_tool`
    reads `inspect.getsource(query._dispatch_tool)`; the native `_dispatch_tool`
    is a builtin with no Python source, so `inspect` raises `TypeError` and the
@@ -166,8 +124,7 @@ in the page of the area that has them under "Known differences".
    `crates/protocore/tests/dispatch_source_shape.rs::the_delegation_slot_is_released_and_taken_again_only_where_the_reference_does`
    (the substitute of the node's entry in `export/source_shape_exceptions.toml`),
    and behaviourally by `dispatch_delegation.rs::the_permit_gives_its_slot_back_across_the_join_and_takes_it_again`.
-
-9. **The pin's inventory tests that read the engine's Python source.**
+6. **The pin's inventory tests that read the engine's Python source.**
    `test_snapshot_state_inventory.py` (four nodes) walks
    `inspect.getsource(QueryEngine.snapshot)`, of `resume_from_snapshot` and of
    `_restore_provider_chain_position`; `test_rearm_state_inventory.py`
@@ -191,90 +148,57 @@ in the page of the area that has them under "Known differences".
    attribute of the pin's `_RESET_ON_REARM` mapped by name to its native
    home, both ways). The six nodes are native exceptions held to the
    `TypeError` they fail with.
-
-10. **What an engine's typed state shares with the host's objects**
+7. **What an engine's typed state cannot share with the host's objects**
    ([`native/engine-surface.md`](native/engine-surface.md), "Live lists").
    The engine keeps its continuity as typed values; the objects the host is
    handed stand for them without a second copy where the object is one of
    the facade's own classes - the `CompactCheckpoint` assigned or read (one
    `SharedCheckpoint`, its `file_op_facts` a live list), a `UsageRow`,
    `Lane`, `Span` or `IntentRecord` a list holds, the list attributes until
-   another list is assigned. What is accepted:
+   another list is assigned. Where it cannot, it says so:
    - a `dict` or `list` *inside* a value the engine holds - a row of
      `profile_audit`, `Span.attributes`, `IntentRecord.reserved_result_ids`,
      `_last_request_manifest` - reads as a read-only copy, and a change in
      place raises `UnbuiltError` naming it; a changed copy assigned is
      written. (The turn replaces the manifest with every request, so no view
      of it could be the pin's dict either.)
-   - a builtin `list` or `dict` handed to the engine (`engine.profile_audit =
-     rows`, any list attribute given a builtin list, a builtin dict put into
-     `profile_audit`, the dict assigned to `_last_request_manifest`) is copied
-     into the typed state, and the copy is announced: the assignment raises a
+   - a builtin `list` or `dict` the caller *keeps* and hands to the engine
+     (`engine.profile_audit = rows`, any list attribute given a builtin list
+     that a variable or another object still refers to, such a dict put into
+     `profile_audit` or assigned to `_last_request_manifest`) is copied into
+     the typed state, and the copy is announced: the assignment raises a
      `protocore._rs.CopiedContainerWarning` naming the attribute. On the pin
      the attribute would be that very object, so `rows.append(x)` afterwards
-     would be the engine's; here it is not. Why not removed: keeping the
-     host's object as the attribute means a second, untyped copy of the state
-     the turn reads, synced on every read of the turn (a builtin container
-     cannot be watched for a change), which is what the native state exists
-     to avoid. What the engine hands out - its live lists, the read-only
-     copies of its rows - is taken back without a warning. The pin's own code
-     assigns fresh lists and appends fresh rows, and is not warned about.
-     Still silent: the `file_op_facts` list of a `CompactCheckpoint` the host
-     made and kept before assigning the checkpoint (a field of a model, not
-     an attribute of the engine).
+     would be the engine's; here it is not. A temporary - `engine._steer_queue
+     = [*queue, item]`, `engine.x = list(...)`, a row written in the call
+     that hands it over - is taken silently, since nothing can change it
+     afterwards: the warning is decided by the container's reference count at
+     the assignment, and from 3.14 on, where the interpreter may borrow a
+     variable's reference for the operand, by the interpreter's own test of a
+     temporary on the calling frame's stack. The pin's suite with the warning
+     made an error fails no node it does not fail without. What the engine
+     hands out - its live lists, the read-only copies of its rows - is taken
+     back without a warning. Why not removed: keeping the host's object as the
+     attribute means a second, untyped copy of the state the turn reads,
+     synced on every read of the turn (a builtin container cannot be watched
+     for a change), which is what the native state exists to avoid.
    - an `IntentRecord` another engine's `open_intents` holds is refused
      (`UnbuiltError`) instead of being shared: each engine's turn changes
      its records natively, and two typed copies would part.
-   - a list the turn itself replaces (the usage ledger's append, the
-     live-control queue operations) keeps the sequence handed out; only an
-     assignment by the host and a resume let go of it as the pin's old list.
-   - `RuleFile`, `CommandGrant` and the paths are frozen values, read as new
-     objects of the state's values each time (`engine.discovered_rules[0] is
-     engine.discovered_rules[0]` is false).
-
-11. **Smaller differences of the dispatch and the retrieval** (owner's
-    decisions):
-    - The per-tool soft cap counts under the run state's native lock instead
-      of awaiting the host's `cap_state.lock`; where the pin would mint a fresh
-      `asyncio.Lock`, `cap_state.lock` stays `None`. Counts are serialised
-      either way; a dispatch that starts while another has counted and not
-      written back keeps that count, and a run state the dispatch cannot read
-      in or write back fails the dispatch
-      ([`native/dispatch.md`](native/dispatch.md)).
-    - `InMemoryBlobStore._store` and `InMemoryEventStream._streams` are
-      read-only mappings over the native adapters; a write raises
-      `TypeError` instead of reaching the store.
-    - A replaced `AnalyzedCatalogue` / `ToolIndex` the registry builds through
-      is handed the documents in name order, not in registration order
-      ([`native/tools.md`](native/tools.md)).
-12. **Work a turn leaves running, after the turn's end**
-    ([`native/bridge.md`](native/bridge.md), "Work a turn leaves running").
-    While the turn lives, the branches a fail-fast `gather` leaves and the
-    task `shield` keeps are polled with the turn and interleave with it at
-    their awaits only. After the end they run on a worker of the runtime,
-    beside the next turn of the same engine: each stretch of either is
-    atomic under the engine's locks, but two stretches no longer alternate
-    only at awaits, as tasks of one loop do. What such work changes is what
-    the branch of a batch changes (the dispatch's records of its own call,
-    its hooks, the host's tools); keeping it on the loop's thread would need
-    a poller of the loop for work nobody awaits. A sync method of a port such
-    work calls after the consumer took the end runs as a job of the loop's
-    queue - a callback of the loop, so `asyncio.current_task()` is `None`
-    there - in the branch's context; before the end it already runs in the
-    consumer's task, not the branch's, so the task is not the pin's either
-    way. A Rust host's drive keeps no work: it is a task of the runtime from
-    the start, and outside a runtime it is lost loudly (ERROR, a panic in a
-    debug build). This one is not loud: it is listed here because it is the
-    owner's decision and shapes how the wheel is used, and again in the list
-    below.
-13. **`next_` of an around handler awaited from another task.** The pin runs
-    the wrapped call in the task that awaits `next_`; here the turn's
-    consumer is inside the handler and cannot make the call for another
-    task. Such an await - `asyncio.create_task(next_(ctx))` in an async
-    handler, `asyncio.ensure_future(next_(ctx))` returned by a sync one -
-    raises `UnbuiltError` at its first step instead of waiting for ever
-    ([`native/bridge.md`](native/bridge.md), "A call of the host that waits
-    for the turn").
+   - a value the native state cannot hold, assigned to a list attribute or a
+     slot, is refused with `UnbuiltError` naming the slot, not stored.
+8. **`InMemoryBlobStore._store` and `InMemoryEventStream._streams`** are
+   read-only mappings over the native adapters; a write raises `TypeError`
+   instead of reaching the store. Why not removed: the adapters' contents are
+   the crate's, read by the turn without the GIL.
+9. **`next_` of an around handler awaited from another task.** The pin runs
+   the wrapped call in the task that awaits `next_`; here the turn's
+   consumer is inside the handler and cannot make the call for another
+   task. Such an await - `asyncio.create_task(next_(ctx))` in an async
+   handler, `asyncio.ensure_future(next_(ctx))` returned by a sync one -
+   raises `UnbuiltError` at its first step instead of waiting for ever
+   ([`native/bridge.md`](native/bridge.md), "A call of the host that waits
+   for the turn").
 
 No longer a deviation, so as not to be looked for here: a `ToolDispatcher`
 the host puts at `engine._tool_dispatcher` is the one the turn dispatches
@@ -284,37 +208,157 @@ compaction pass is called with the pin's keywords only (`reactive=True`, no
 `correctness_bind.fire_lifecycle` on an engine that is not the wheel's reads
 it as the pin does; `build_llm_request(messages=[dict])` validates the dicts
 into messages; a Python provider is handed the request over the turn's own
-value, its messages the objects `engine.history` has for them.
+value, its messages the objects `engine.history` has for them; a subclass of
+a native model made in a function names the function's local types in its
+annotations, as a Pydantic model does; a native callable that binds its own
+arguments refuses a bad call with the interpreter's error of the pin's
+signature.
 
-### Observable differences that are not loud (the owner's list)
+## Silent differences the owner decides on
 
-These cannot be turned into an error at the call that meets them, because
-nothing the host calls is refused: what differs is an order, a thread, a
-type or a moment. Each is the owner's to accept or to order removed.
+Nothing the host calls is refused for these, so the host is not told: what
+differs is an order, a thread, a type, a moment or the text of an error.
+Each is the owner's to accept or to order removed; until then, a host that
+depends on the pin's behaviour here gets the wheel's without a word.
 
-- **Concurrency** (1, 12): a task of the loop can see the engine's state
-  before the current native stretch while the stretch runs; work a turn
-  leaves running goes on, after the turn's end, on a worker beside the next
-  turn of the same engine.
-- **Order and threads of host calls** (4): branches of a `gather` reach the
-  host in a different interleaving; `current_task()` differs between two
-  calls of one branch; a `thread_safe` object's sync method may run on a
-  worker.
-- **Value types** (5, 6): sets reach a tool's metadata as sorted lists; the
-  live sets are not `set` instances; Rust's Unicode tables for case folding
-  and `\s`.
-- **Policy consultations driven by the host** (`_CORE_TURN_POLICIES.apply`, a
-  native policy's `apply`): the flags and the outcome are written back onto
-  the host's `TurnContext` when the consultation's drive ends - at its end,
-  or when a consumer that closed the generator early (`aclose`, `break`) had
-  it cancelled - not as each policy goes. A consumer that stops after an
-  event the drive has already gone past gets the state the drive reached,
-  which can be further than the pin's step.
-- **The user message a turn admits** is a new object in `engine.history` and
-  in the provider's request, not the object passed to `run()`; a change the
-  provider makes to it in place reaches neither.
-- **A `CompactCheckpoint`'s `file_op_facts`** list kept by the host before
-  the checkpoint was assigned (10).
+1. **Visibility of engine state to concurrent code** (owner's decision;
+   [`native/design.md`](native/design.md)). The native turn runs off the
+   loop's thread whenever the task that consumes it is not inside a step of
+   `turn.next()`, and from start to end on a history of
+   `PROTOCORE_RT_INLINE_MAX_HISTORY` messages or more
+   ([`native/bridge.md`](native/bridge.md), "Who polls a turn"); inside a step
+   the consumer polls it on the loop's thread, and no other task of the loop
+   runs meanwhile. It keeps each stretch the pin runs between two `await`s
+   together: inputs under the engine lock, the ports called outside it, every
+   write of the stretch under one more hold. A task on the host's loop sees
+   the engine before a stretch or after it, never half of it; what it can see
+   that the pin never shows is the state *before* the current stretch while
+   the stretch executes (a history without the message being built, a
+   counter not yet moved). Removing this needs the GIL for the whole turn.
+   State has one home: the crate's engine state or a slot over it; there is
+   no copy in `__dict__` to drift. A message of `engine.history` is one such
+   place with two readers: Python changes what the message handed out in
+   place, and the history takes the change in before native code reads the
+   history again ([`native/engine-surface.md`](native/engine-surface.md), "A
+   message changed in place": what is seen, what is not, what it costs). The
+   look is accepted at a cost that follows what the host *holds*: a message
+   whose handed-out containers nobody but itself holds is not looked at
+   again, and every one the host keeps an alias of costs about 0.3-0.8 us a
+   look, on the loop's thread on either path of the turn. A host that reads
+   every message's metadata and lets it go pays one full look (release
+   wheel, `bench/turn_bench.py --only held`, load about 3: loop hold
+   0.6-0.9 ms at 3 000 messages, 0.5 ms at 10 000); a host that keeps an
+   alias of every one pays it at each read of the turn (hold 1.5-2.5 ms at
+   3 000, 6.7-6.9 ms at 10 000, over the 2 ms target). The list attributes
+   are live sequences over the state (`engine._steer_queue.append(x)`
+   reaches the engine).
+2. **Work a turn leaves running, after the turn's end** (owner's decision;
+   [`native/bridge.md`](native/bridge.md), "Work a turn leaves running").
+   While the turn lives, the branches a fail-fast `gather` leaves and the
+   task `shield` keeps are polled with the turn and interleave with it at
+   their awaits only. After the end they run on a worker of the runtime,
+   beside the next turn of the same engine: each stretch of either is atomic
+   under the engine's locks, but two stretches no longer alternate only at
+   awaits, as tasks of one loop do. What such work changes is what the branch
+   of a batch changes (the dispatch's records of its own call, its hooks, the
+   host's tools); keeping it on the loop's thread would need a poller of the
+   loop for work nobody awaits. A sync method of a port such work calls after
+   the consumer took the end runs as a job of the loop's queue - a callback
+   of the loop, so `asyncio.current_task()` is `None` there - in the
+   branch's context; before the end it already runs in the consumer's task,
+   not the branch's, so the task is not the pin's either way. A Rust host's
+   drive keeps no work: it is a task of the runtime from the start, and
+   outside a runtime it is lost loudly (ERROR, a panic in a debug build).
+3. **Order, tasks and threads of the calls into the host.** A native async
+   iterator is not an async generator (`inspect.isasyncgen` is false; no
+   `asend`/`athrow`). The branches of a `gather` are one host task per call,
+   so `current_task()` differs between two calls of one branch, and the host
+   sees the calls of different branches in a different order (`rec0 rec1
+   rec2 start0 start1 start2` where the pin shows `rec0 start0 rec1 start1
+   rec2 start2`). A store's arguments are read when its coroutine runs, not
+   at the call, in the places the area pages name. A sync method of an
+   object marked `protocore.native.thread_safe` is called on the thread that
+   polls the turn, in a copy of the consumer's context: a worker of the
+   runtime, or the loop's own thread when the consumer polls
+   ([`native/compat.md`](native/compat.md)). Which of the two is not part of
+   the contract; that the object may be called off the loop's thread is.
+4. **A policy runs to its end past a refused write of the partial** (the
+   silent part of deviation 1): what the policy does after the loop's write
+   was refused - its further calls into the host, its writes to the turn's
+   context - happens, where in the pin the exception leaves the policy at the
+   call and the rest does not run.
+5. **Values the native types hold differently**
+   ([`native/bridge.md`](native/bridge.md),
+   [`native/context-manager.md`](native/context-manager.md),
+   [`native/resume.md`](native/resume.md)):
+   sets reach a tool's metadata as sorted JSON lists, and the live sets are
+   not `set` instances; `summarised_turn_ids` is listed sorted;
+   `classified_reason` of the terminal error event is always a string; a
+   regular expression the `regex` crate cannot compile reads as one that
+   could match (the call goes the serial way); floats outside the finite
+   set, a lone surrogate in a command and an integer beyond `i64` in a
+   payload outside a snapshot behave as the area pages say.
+6. **Rust's Unicode tables** for case folding and `\s`/IGNORECASE (U+001C..U+001F,
+   U+0130/U+0131); the stemmers and tool-name ordering are checked against
+   golden files recorded on the pin.
+7. **What the engine's typed state hands out** (the silent parts of
+   deviation 7): `RuleFile`, `CommandGrant` and the paths are frozen values,
+   read as new objects of the state's values each time
+   (`engine.discovered_rules[0] is engine.discovered_rules[0]` is false); a
+   list the turn itself replaces (the usage ledger's append, the live-control
+   queue operations) keeps the sequence handed out, so the host's sequence
+   stays live where the pin's old list would be cut off; the `file_op_facts`
+   list of a `CompactCheckpoint` the host made and kept before assigning the
+   checkpoint is copied without a warning (a field of a model, not an
+   attribute of the engine).
+8. **The per-tool soft cap's lock** ([`native/dispatch.md`](native/dispatch.md)).
+   The cap counts under the run state's native lock instead of awaiting the
+   host's `cap_state.lock`; where the pin would mint a fresh `asyncio.Lock`,
+   `cap_state.lock` stays `None`. Counts are serialised either way; a
+   dispatch that starts while another has counted and not written back keeps
+   that count, and a run state the dispatch cannot read in or write back
+   fails the dispatch.
+9. **The documents of a replaced `AnalyzedCatalogue` / `ToolIndex`** the
+   registry builds through are handed over in name order, not in
+   registration order ([`native/tools.md`](native/tools.md)).
+10. **What the turn reads off a host's `ToolDispatcher`, and when**
+    ([`native/dispatch.md`](native/dispatch.md)). The dispatcher at
+    `engine._tool_dispatcher` is read once, when it is assigned: its
+    `_roles` and `_resilience_classifier` as they are then, and its
+    `_apply_consecutive_error_cap` / `_error_signature` looked for in the
+    `__dict__` of the classes of its MRO only. An override set on the
+    instance, a class changed after the assignment, or roles replaced later
+    are not seen; the pin reads
+    `_ensure_tool_dispatcher(engine)._apply_consecutive_error_cap` at every
+    application.
+11. **`correctness_bind.fire_lifecycle` on an engine that is not the
+    wheel's** runs the logic of `lifecycle_registry` inline: a host that
+    replaced `correctness_bind.lifecycle_registry` is not called there,
+    where the pin calls it by its module name.
+12. **Policy consultations driven by the host** (`_CORE_TURN_POLICIES.apply`,
+    a native policy's `apply`): the flags and the outcome are written back
+    onto the host's `TurnContext` when the consultation's drive ends - at
+    its end, or when a consumer that closed the generator early (`aclose`,
+    `break`) had it cancelled - not as each policy goes. A consumer that
+    stops after an event the drive has already gone past gets the state the
+    drive reached, which can be further than the pin's step.
+13. **The user message a turn admits** is a new object in `engine.history`
+    and in the provider's request, not the object passed to `run()`; a
+    change the provider makes to it in place reaches neither.
+14. **The text of a `TypeError` for wrong arguments of a native method.**
+    The type is the pin's, and it is raised before the method does
+    anything. Where the native method binds its arguments by the pin's
+    signature (the constructors and methods a host calls with keywords:
+    `TokenUsage.add`, `ToolDispatcher`, `restore_deadline_clock`,
+    `TokenBudgets`, the native dataclasses, the memory tools, ...) the text
+    is the interpreter's too. Elsewhere PyO3 writes it: a constructor is
+    named `X.__new__()` where the pin names `X.__init__()`, `self` is not
+    counted (`takes 0 positional arguments but 1 was given` where the pin
+    has `takes 1 positional argument but 2 were given`), "positional
+    arguments" stays plural for one, the keyword-only arguments given with
+    too many positional ones are not named, too many positional arguments
+    are reported before an unknown keyword, and 3.13's "Did you mean" is
+    missing.
 
 Not deviations but still open, so as not to be read as accepted: the owner's
 benchmark targets (turn <= 5 ms at any history length, a callback holds the

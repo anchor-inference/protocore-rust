@@ -513,15 +513,36 @@ fn raising(class: &'static str, message: String) -> TurnFailure {
 
 /// `compact_session(history, *, summarisers, ...)`.
 #[pyfunction]
-#[pyo3(signature = (history, **kwargs))]
+#[pyo3(signature = (*positional, **kwargs))]
 fn compact_session(
     py: Python<'_>,
-    history: Py<PyAny>,
+    positional: &Bound<'_, PyTuple>,
     kwargs: Option<&Bound<'_, PyDict>>,
 ) -> PyResult<Py<PyAny>> {
+    // Bound as the pin's signature binds it, before anything is read.
+    crate::types::interpreter::check_call(
+        py,
+        "compact_session",
+        "history, *, summarisers, keep_recent_messages=None, keep_recent_tokens=None, \
+         instructions=None, language=None, window=None, prompts=None, settings=None, \
+         render=None, decorate=None, observability=None, progress=None, cancel=None, \
+         reason=None, rc=None, sleep=None",
+        positional,
+        kwargs,
+    )?;
     let args = match kwargs {
         Some(kwargs) => kwargs.copy()?,
         None => PyDict::new(py),
+    };
+    let history = match positional.get_item(0) {
+        Ok(history) => history.unbind(),
+        Err(_) => {
+            let history = args
+                .get_item("history")?
+                .ok_or_else(|| PyTypeError::new_err("compact_session() missing 'history'"))?;
+            args.del_item("history")?;
+            history.unbind()
+        }
     };
     let known = [
         "summarisers",

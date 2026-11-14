@@ -20,11 +20,15 @@ use std::ffi::CString;
 use pyo3::exceptions::{PySystemError, PyValueError};
 use pyo3::prelude::*;
 use pyo3::sync::PyOnceLock;
-use pyo3::types::{PyDict, PyFloat, PyFrozenSet, PyList};
+use pyo3::types::{PyDict, PyFloat, PyFrozenSet, PyList, PyTuple};
 
 /// The operations, failed in Python. Every function returns the exception
 /// the operation raised, or `None` when it did not fail.
 const HELPER: &std::ffi::CStr = c"import inspect
+import re
+
+# Parameter names, each optionally `=None`, with `*` and `/` markers.
+_SIGNATURE = re.compile(r'( *([*]{0,2}[A-Za-z_][A-Za-z_0-9]*(=None)?|[*]|/) *(,|$))*')
 
 
 def _caught(call, *args, **kwargs):
@@ -69,6 +73,32 @@ def slots_setattr_error(type_name, name, delete):
     if delete:
         return _caught(object.__delattr__, obj, name)
     return _caught(object.__setattr__, obj, name, None)
+
+
+_BINDERS = {}
+
+
+def call_error(qualname, signature, args, kwargs):
+    # A function of the signature, called as the native one was: the
+    # interpreter binds the arguments, in its order of checks.
+    binder = _BINDERS.get((qualname, signature))
+    if binder is None:
+        if not _SIGNATURE.fullmatch(signature):
+            raise ValueError(f'not a signature of parameter names: {signature!r}')
+        namespace = {}
+        try:
+            exec('def f(' + signature + '): pass', namespace)
+        except SyntaxError:
+            return None
+        binder = namespace['f']
+        binder.__name__ = qualname.rpartition('.')[2]
+        binder.__qualname__ = qualname
+        _BINDERS[(qualname, signature)] = binder
+    return _caught(binder, *args, **kwargs)
+
+
+def no_arguments_error(type_name, args, kwargs):
+    return _caught(type(type_name, (), {}), *args, **kwargs)
 
 
 def unexpected_keyword_error(qualname, params, key):
@@ -155,6 +185,199 @@ pub(crate) fn unexpected_keyword<'a>(
     let made = PyList::new(py, params)
         .and_then(|params| helper(py, "unexpected_keyword_error")?.call1((qualname, params, key)));
     raised("a call with an unknown keyword", made)
+}
+
+/// The `TypeError` the interpreter raises for a call of a function
+/// `qualname` with the parameters `signature` (names, `name=None` for one
+/// with a default, `*`, `/`, `*args`, `**kwargs`; a method's `self` first)
+/// given `args` and `kwargs` - every check of the binding, in the
+/// interpreter's order and words: a positional count (`self` counted, the
+/// keyword-only ones given named), every missing name, an unknown or
+/// repeated keyword. `None` when the signature takes them (the caller's own
+/// check refused what the signature allows). A path of a failure only: a
+/// native parser of its own arguments calls it once it has found them wrong.
+pub(crate) fn call_error(
+    py: Python<'_>,
+    qualname: &str,
+    signature: &str,
+    args: &Bound<'_, PyTuple>,
+    kwargs: Option<&Bound<'_, PyDict>>,
+) -> Option<PyErr> {
+    let made = helper(py, "call_error").and_then(|f| {
+        f.call1((
+            qualname,
+            signature,
+            args,
+            kwargs.map_or_else(|| PyDict::new(py), Bound::clone),
+        ))
+    });
+    match made {
+        Ok(error) if error.is_none() => None,
+        Ok(error) => Some(PyErr::from_value(error)),
+        Err(error) => Some(error),
+    }
+}
+
+/// Refuse a call of `qualname` that the parameters `signature` (as
+/// [`call_error`] takes them) do not bind, with the interpreter's error;
+/// a call they bind passes without leaving Rust. For a native function that
+/// takes `*args, **kwargs` and reads them itself: called first, it makes the
+/// binding the pin's signature's, before any argument is read.
+pub(crate) fn check_call(
+    py: Python<'_>,
+    qualname: &str,
+    signature: &str,
+    args: &Bound<'_, PyTuple>,
+    kwargs: Option<&Bound<'_, PyDict>>,
+) -> PyResult<()> {
+    if binds(signature, args.len(), kwargs)? {
+        return Ok(());
+    }
+    Err(
+        call_error(py, qualname, signature, args, kwargs).unwrap_or_else(|| {
+            pyo3::exceptions::PyTypeError::new_err(format!(
+                "{qualname}() got arguments it does not take"
+            ))
+        }),
+    )
+}
+
+/// [`check_call`] of a method: `args` as given after `self`, which the
+/// signature names first.
+pub(crate) fn check_method_call(
+    py: Python<'_>,
+    qualname: &str,
+    signature: &str,
+    args: &Bound<'_, PyTuple>,
+    kwargs: Option<&Bound<'_, PyDict>>,
+) -> PyResult<()> {
+    if binds(signature, args.len() + 1, kwargs)? {
+        return Ok(());
+    }
+    Err(
+        method_call_error(py, qualname, signature, args, kwargs).unwrap_or_else(|| {
+            pyo3::exceptions::PyTypeError::new_err(format!(
+                "{qualname}() got arguments it does not take"
+            ))
+        }),
+    )
+}
+
+/// Whether `signature` binds `positional` positional arguments and the
+/// keywords of `kwargs`: the interpreter's rules, decided without it.
+fn binds(signature: &str, positional: usize, kwargs: Option<&Bound<'_, PyDict>>) -> PyResult<bool> {
+    struct Param<'a> {
+        name: &'a str,
+        required: bool,
+        keyword: bool,
+        positional_only: bool,
+    }
+    let mut params: Vec<Param<'_>> = Vec::new();
+    let (mut var_positional, mut var_keyword, mut keyword_only) = (false, false, false);
+    for raw in signature
+        .split(',')
+        .map(str::trim)
+        .filter(|p| !p.is_empty())
+    {
+        match raw {
+            "/" => params.iter_mut().for_each(|p| p.positional_only = true),
+            "*" => keyword_only = true,
+            _ if raw.starts_with("**") => var_keyword = true,
+            _ if raw.starts_with('*') => {
+                var_positional = true;
+                keyword_only = true;
+            }
+            _ => {
+                let (name, required) = match raw.strip_suffix("=None") {
+                    Some(name) => (name.trim(), false),
+                    None => (raw, true),
+                };
+                params.push(Param {
+                    name,
+                    required,
+                    keyword: keyword_only,
+                    positional_only: false,
+                });
+            }
+        }
+    }
+    let slots = params.iter().filter(|p| !p.keyword).count();
+    if positional > slots && !var_positional {
+        return Ok(false);
+    }
+    let mut named = vec![false; params.len()];
+    if let Some(kwargs) = kwargs {
+        for key in kwargs.keys() {
+            let key: String = key.extract()?;
+            let found = params
+                .iter()
+                .position(|p| p.name == key && !p.positional_only);
+            match found {
+                Some(index) => {
+                    let by_position = !params[index].keyword && index < positional;
+                    if by_position {
+                        return Ok(false);
+                    }
+                    named[index] = true;
+                }
+                None if var_keyword => {}
+                None => return Ok(false),
+            }
+        }
+    }
+    Ok(params
+        .iter()
+        .enumerate()
+        .all(|(index, p)| !p.required || named[index] || (!p.keyword && index < positional)))
+}
+
+/// [`call_error`] of a method: `args` as given after `self`.
+pub(crate) fn method_call_error(
+    py: Python<'_>,
+    qualname: &str,
+    signature: &str,
+    args: &Bound<'_, PyTuple>,
+    kwargs: Option<&Bound<'_, PyDict>>,
+) -> Option<PyErr> {
+    let mut items = Vec::with_capacity(args.len() + 1);
+    items.push(py.None().into_bound(py));
+    items.extend(args.iter());
+    let with_self = PyTuple::new(py, items);
+    match with_self {
+        Ok(with_self) => call_error(py, qualname, signature, &with_self, kwargs),
+        Err(error) => Some(error),
+    }
+}
+
+/// Whether the `__init__` an instance of `cls` gets is `object.__init__`:
+/// no class of its MRO defines one, so the arguments of the call reach no
+/// `__init__` of the host's (and an `object.__new__` refuses them).
+pub(crate) fn takes_objects_init(cls: &Bound<'_, pyo3::types::PyType>) -> PyResult<bool> {
+    let object = cls.py().get_type::<pyo3::PyAny>();
+    Ok(cls.getattr("__init__")?.is(object.getattr("__init__")?))
+}
+
+/// The `TypeError` of a call of a class named `type_name` that defines
+/// neither `__new__` nor `__init__` with arguments (`X() takes no
+/// arguments`); `None` when there are none.
+pub(crate) fn no_arguments(
+    py: Python<'_>,
+    type_name: &str,
+    args: &Bound<'_, PyTuple>,
+    kwargs: Option<&Bound<'_, PyDict>>,
+) -> Option<PyErr> {
+    let made = helper(py, "no_arguments_error").and_then(|f| {
+        f.call1((
+            type_name,
+            args,
+            kwargs.map_or_else(|| PyDict::new(py), Bound::clone),
+        ))
+    });
+    match made {
+        Ok(error) if error.is_none() => None,
+        Ok(error) => Some(PyErr::from_value(error)),
+        Err(error) => Some(error),
+    }
 }
 
 /// `key in frozenset()`: hashes the key the way a set lookup does, failing

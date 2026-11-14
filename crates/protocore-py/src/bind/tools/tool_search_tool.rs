@@ -165,6 +165,13 @@ fn init<'py>(
     kwargs: Option<&Bound<'py, PyDict>>,
 ) -> PyResult<Obj> {
     let py = slf.py();
+    crate::types::interpreter::check_method_call(
+        py,
+        "ToolSearchTool.__init__",
+        "self, registry",
+        args,
+        kwargs,
+    )?;
     let mut registry = args.iter().next();
     if args.len() > 1 {
         return Err(PyTypeError::new_err(format!(

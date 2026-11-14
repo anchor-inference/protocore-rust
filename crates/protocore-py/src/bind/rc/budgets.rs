@@ -125,6 +125,16 @@ impl PyTokenBudgets {
         args: &Bound<'_, PyTuple>,
         kwargs: Option<&Bound<'_, PyDict>>,
     ) -> PyResult<Self> {
+        crate::types::interpreter::check_method_call(
+            py,
+            "TokenBudgets.__init__",
+            "self, max_context, compaction_trigger_tokens, configured_trigger_tokens, \
+             trigger_limited_by, compaction_emergency_tokens, tool_result_truncation_threshold, \
+             system_prompt_max_tokens, skill_index_budget_tokens, loaded_skills_budget_tokens, \
+             tool_definitions_budget_tokens, user_context_budget_tokens, history_budget_tokens",
+            args,
+            kwargs,
+        )?;
         if args.len() > FIELDS.len() {
             return Err(pyo3::exceptions::PyTypeError::new_err(format!(
                 "TokenBudgets.__init__() takes {} positional arguments but {} were given",

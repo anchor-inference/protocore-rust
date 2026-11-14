@@ -331,8 +331,13 @@ impl PyTokenUsage {
     /// The four counts are keyword-only and default to 0; an explicit `None`
     /// is a value like any other (and fails the addition), so the keywords are
     /// read by name.
-    #[pyo3(signature = (**kwargs))]
-    fn add(&mut self, py: Python<'_>, kwargs: Option<&Bound<'_, PyDict>>) -> PyResult<()> {
+    #[pyo3(signature = (*args, **kwargs))]
+    fn add(
+        &mut self,
+        py: Python<'_>,
+        args: &Bound<'_, PyTuple>,
+        kwargs: Option<&Bound<'_, PyDict>>,
+    ) -> PyResult<()> {
         const NAMES: [&str; 4] = [
             "input_tokens",
             "output_tokens",
@@ -341,17 +346,14 @@ impl PyTokenUsage {
         ];
         let empty = PyDict::new(py);
         let given = kwargs.unwrap_or(&empty);
-        for key in given.keys() {
-            let name: String = key.extract()?;
-            if !NAMES.contains(&name.as_str()) {
-                return Err(crate::types::interpreter::unexpected_keyword(
-                    py,
-                    "TokenUsage.add",
-                    std::iter::once("self").chain(NAMES.iter().copied()),
-                    &name,
-                ));
-            }
-        }
+        crate::types::interpreter::check_method_call(
+            py,
+            "TokenUsage.add",
+            "self, *, input_tokens=None, output_tokens=None, cache_read_tokens=None, \
+             cache_creation_tokens=None",
+            args,
+            kwargs,
+        )?;
         let mut counts = Vec::with_capacity(4);
         for name in NAMES {
             counts.push(match given.get_item(name)? {

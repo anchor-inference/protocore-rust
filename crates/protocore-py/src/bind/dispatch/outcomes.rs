@@ -59,12 +59,31 @@ pub(crate) struct PyInMemoryToolOutcomeStore {
 
 #[pymethods]
 impl PyInMemoryToolOutcomeStore {
+    /// The pin's `__init__(self)`: arguments are refused as it refuses
+    /// them, unless a subclass's `__init__` takes them.
     #[new]
-    #[pyo3(signature = (*_args, **_kwargs))]
-    fn new(_args: &Bound<'_, PyTuple>, _kwargs: Option<&Bound<'_, PyDict>>) -> Self {
-        Self {
-            book: LevelLock::new(Level::Cell, OutcomeBook::default()),
+    #[classmethod]
+    #[pyo3(signature = (*args, **kwargs))]
+    fn new(
+        cls: &Bound<'_, pyo3::types::PyType>,
+        args: &Bound<'_, PyTuple>,
+        kwargs: Option<&Bound<'_, PyDict>>,
+    ) -> PyResult<Self> {
+        if (!args.is_empty() || kwargs.is_some_and(|kw| !kw.is_empty()))
+            && crate::types::interpreter::takes_objects_init(cls)?
+            && let Some(error) = crate::types::interpreter::method_call_error(
+                cls.py(),
+                "InMemoryToolOutcomeStore.__init__",
+                "self",
+                args,
+                kwargs,
+            )
+        {
+            return Err(error);
         }
+        Ok(Self {
+            book: LevelLock::new(Level::Cell, OutcomeBook::default()),
+        })
     }
 
     /// `_key(record)` (`:35`).

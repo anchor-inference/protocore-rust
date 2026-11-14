@@ -310,6 +310,97 @@ pub(crate) fn assign(
     })
 }
 
+/// What an assignment of a builtin container to a list attribute copies
+/// that the caller keeps: the list itself, or (`profile_audit`) a builtin
+/// row of a list nothing else holds.
+pub(crate) enum Copied {
+    List,
+    Row,
+}
+
+impl Copied {
+    /// Announce the copy (`CopiedContainerWarning`).
+    pub(crate) fn warn(&self, py: Python<'_>, name: &str) -> PyResult<()> {
+        match self {
+            Copied::List => crate::surface::unbuilt::warn_copied(
+                py,
+                &format!("the list assigned to engine.{name}"),
+                &format!("change engine.{name} itself, or assign the list again"),
+            ),
+            Copied::Row => warn_copied_row(py),
+        }
+    }
+}
+
+fn warn_copied_row(py: Python<'_>) -> PyResult<()> {
+    crate::surface::unbuilt::warn_copied(
+        py,
+        "a dict put into engine.profile_audit",
+        "put the changed row into engine.profile_audit in its place",
+    )
+}
+
+/// Whether `engine.<field> = value` copies a builtin container the caller
+/// keeps. `value` is the interpreter's operand, borrowed by every native
+/// frame in between and not yet read: a temporary list (`[*q, x]`,
+/// `list(...)`) is taken silently, as nothing can change it afterwards.
+pub(crate) fn copied_on_assignment(
+    field: ListField,
+    value: &Bound<'_, PyAny>,
+) -> PyResult<Option<Copied>> {
+    let Ok(list) = value.cast_exact::<PyList>() else {
+        return Ok(None);
+    };
+    if !crate::surface::unbuilt::is_callers_temporary(value) {
+        return Ok(Some(Copied::List));
+    }
+    // The rows of a temporary list: held by the list alone unless the
+    // caller keeps them.
+    Ok(kept_rows(field, list.iter(), 1).then_some(Copied::Row))
+}
+
+/// Whether one of the `rows` handed to `profile_audit` is a builtin dict
+/// someone besides the operation holds. Each row comes with the reference
+/// the iteration gave, and `held` more the operation itself holds (the
+/// temporary container it came in, the items collected from it).
+fn kept_rows<'py>(
+    field: ListField,
+    rows: impl IntoIterator<Item = Bound<'py, PyAny>>,
+    held: isize,
+) -> bool {
+    field == ListField::ProfileAudit
+        && rows.into_iter().any(|row| {
+            row.is_exact_instance_of::<PyDict>() && crate::rt::pyobj::refcnt(&row) > 1 + held
+        })
+}
+
+/// Whether the items of `iterable`, collected into `items` by an operation
+/// on `profile_audit` (`extend`, `+=`, a slice assignment), hold a builtin
+/// row someone else keeps: every row when `iterable` is a list or tuple the
+/// caller keeps, else a row whose count passes what the iteration and a
+/// temporary container hold.
+fn kept_items(field: ListField, iterable: &Bound<'_, PyAny>, items: &[Bound<'_, PyAny>]) -> bool {
+    if field != ListField::ProfileAudit {
+        return false;
+    }
+    let sequence = iterable.is_exact_instance_of::<PyList>()
+        || iterable.is_exact_instance_of::<pyo3::types::PyTuple>();
+    if sequence && !crate::surface::unbuilt::is_callers_temporary(iterable) {
+        return items.iter().any(|row| row.is_exact_instance_of::<PyDict>());
+    }
+    // `items` holds one reference of each (and a temporary sequence one
+    // more); the clone handed over is the iteration's.
+    kept_rows(field, items.iter().cloned(), isize::from(sequence) + 1)
+}
+
+/// Whether `row`, the interpreter's operand of `append`/`insert`/an item
+/// assignment of `profile_audit`, is a builtin dict the caller keeps.
+fn kept_row(field: ListField, row: &Bound<'_, PyAny>) -> bool {
+    field == ListField::ProfileAudit
+        && row.is_exact_instance_of::<PyDict>()
+        && !crate::surface::unbuilt::is_callers_temporary(row)
+}
+
 /// A list of the engine's state, read and written in place.
 #[pyclass(
     frozen,
@@ -370,6 +461,15 @@ impl EngineStateList {
         with_spec!(self.field, S => host_list::<S>(&self.engine, py))
     }
 
+    /// Announce a builtin row the caller keeps, copied into the state by
+    /// the write that just ended (a held list keeps the row itself).
+    fn announce_row(&self, py: Python<'_>, kept: bool) -> PyResult<()> {
+        if !kept || self.own.get(py).is_some() || self.held.holds(py, self.field.name())? {
+            return Ok(());
+        }
+        warn_copied_row(py)
+    }
+
     /// Apply `op`: to the held list when the attribute holds one, else to
     /// the state's list; a result the state cannot hold is held.
     fn apply<'py, R>(
@@ -427,7 +527,20 @@ impl EngineStateList {
         key: &Bound<'py, PyAny>,
         value: &Bound<'py, PyAny>,
     ) -> PyResult<()> {
-        self.apply(py, &|list| list.as_any().set_item(key, value))
+        if self.field == ListField::ProfileAudit
+            && key.is_instance_of::<pyo3::types::PySlice>()
+            && let Ok(iterator) = value.try_iter()
+        {
+            // The rows are read once, here, and the slice is given them.
+            let items: Vec<Bound<'py, PyAny>> = iterator.collect::<PyResult<_>>()?;
+            let kept = kept_items(self.field, value, &items);
+            let rows = PyList::new(py, &items)?;
+            self.apply(py, &|list| list.as_any().set_item(key, &rows))?;
+            return self.announce_row(py, kept);
+        }
+        let kept = kept_row(self.field, value);
+        self.apply(py, &|list| list.as_any().set_item(key, value))?;
+        self.announce_row(py, kept)
     }
 
     fn __delitem__<'py>(&self, py: Python<'py>, key: &Bound<'py, PyAny>) -> PyResult<()> {
@@ -474,34 +587,35 @@ impl EngineStateList {
     }
 
     fn __iadd__<'py>(&self, py: Python<'py>, other: &Bound<'py, PyAny>) -> PyResult<()> {
-        let items: Vec<Bound<'py, PyAny>> = other.try_iter()?.collect::<PyResult<_>>()?;
-        self.apply(py, &|list| {
-            for item in &items {
-                list.append(item)?;
-            }
-            Ok(())
-        })
+        self.extend(py, other)
     }
 
     fn append<'py>(&self, py: Python<'py>, item: &Bound<'py, PyAny>) -> PyResult<()> {
-        self.apply(py, &|list| list.append(item))
+        let kept = kept_row(self.field, item);
+        self.apply(py, &|list| list.append(item))?;
+        self.announce_row(py, kept)
     }
 
     fn extend<'py>(&self, py: Python<'py>, items: &Bound<'py, PyAny>) -> PyResult<()> {
-        let items: Vec<Bound<'py, PyAny>> = items.try_iter()?.collect::<PyResult<_>>()?;
+        let iterable = items;
+        let items: Vec<Bound<'py, PyAny>> = iterable.try_iter()?.collect::<PyResult<_>>()?;
+        let kept = kept_items(self.field, iterable, &items);
         self.apply(py, &|list| {
             for item in &items {
                 list.append(item)?;
             }
             Ok(())
-        })
+        })?;
+        self.announce_row(py, kept)
     }
 
     fn insert<'py>(&self, py: Python<'py>, index: isize, item: &Bound<'py, PyAny>) -> PyResult<()> {
+        let kept = kept_row(self.field, item);
         self.apply(py, &|list| {
             list.call_method1("insert", (index, item))?;
             Ok(())
-        })
+        })?;
+        self.announce_row(py, kept)
     }
 
     fn remove<'py>(&self, py: Python<'py>, item: &Bound<'py, PyAny>) -> PyResult<()> {
@@ -1325,15 +1439,9 @@ state_list_spec!(
         )
     },
     |item: &Bound<'_, PyAny>| -> PyResult<serde_json::Map<String, serde_json::Value>> {
-        let row = json_map("profile_audit", item, item)?;
-        if item.is_exact_instance_of::<PyDict>() {
-            crate::surface::unbuilt::warn_copied(
-                item.py(),
-                "a dict put into engine.profile_audit",
-                "put the changed row into engine.profile_audit in its place",
-            )?;
-        }
-        Ok(row)
+        // A builtin row the caller keeps is announced where it is handed
+        // over (`kept_rows`), where its count still says who holds it.
+        json_map("profile_audit", item, item)
     }
 );
 

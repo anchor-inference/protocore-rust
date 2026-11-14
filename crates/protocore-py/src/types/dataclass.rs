@@ -301,6 +301,8 @@ fn lazy_module(py: Python<'_>) -> PyResult<Bound<'_, pyo3::types::PyModule>> {
 
 /// The values of one instance of a native dataclass, by the pin's field
 /// order, bound from a constructor call as the dataclass `__init__` binds it.
+/// A call the `__init__` would refuse fails with the interpreter's own
+/// `TypeError` of that `__init__` ([`init_signature`]).
 pub(crate) fn bind_init(
     py: Python<'_>,
     spec: &'static DataclassSpec,
@@ -309,6 +311,18 @@ pub(crate) fn bind_init(
 ) -> PyResult<Vec<Py<PyAny>>> {
     use pyo3::exceptions::PyTypeError;
     let name = spec.name;
+    // What the interpreter says of the call, or (a signature that takes it)
+    // the binding's own words.
+    let refused = |own: String| -> PyErr {
+        crate::types::interpreter::method_call_error(
+            py,
+            &format!("{name}.__init__"),
+            &init_signature(spec),
+            args,
+            kwargs,
+        )
+        .unwrap_or_else(|| PyTypeError::new_err(own))
+    };
     let mut values: Vec<Option<Py<PyAny>>> = (0..spec.fields.len()).map(|_| None).collect();
     let positional: Vec<usize> = spec
         .fields
@@ -318,8 +332,8 @@ pub(crate) fn bind_init(
         .map(|(i, _)| i)
         .collect();
     if args.len() > positional.len() {
-        return Err(PyTypeError::new_err(format!(
-            "{name}.__init__() takes from 1 to {} positional arguments but {} were given",
+        return Err(refused(format!(
+            "{name}.__init__() takes {} positional arguments but {} were given",
             positional.len() + 1,
             args.len() + 1
         )));
@@ -331,16 +345,12 @@ pub(crate) fn bind_init(
         for (key, value) in kwargs.iter() {
             let key: String = key.extract()?;
             let Some(index) = spec.fields.iter().position(|f| f.init && f.name == key) else {
-                return Err(crate::types::interpreter::unexpected_keyword(
-                    py,
-                    &format!("{name}.__init__"),
-                    std::iter::once("self")
-                        .chain(spec.fields.iter().filter(|f| f.init).map(|f| f.name)),
-                    &key,
-                ));
+                return Err(refused(format!(
+                    "{name}.__init__() got an unexpected keyword argument '{key}'"
+                )));
             };
             if values[index].is_some() {
-                return Err(PyTypeError::new_err(format!(
+                return Err(refused(format!(
                     "{name}.__init__() got multiple values for argument '{key}'"
                 )));
             }
@@ -362,26 +372,43 @@ pub(crate) fn bind_init(
         }
     }
     if !missing.is_empty() {
-        let listed = match missing.len() {
-            1 => missing[0].clone(),
-            2 => format!("{} and {}", missing[0], missing[1]),
-            _ => format!(
-                "{}, and {}",
-                missing[..missing.len() - 1].join(", "),
-                missing[missing.len() - 1]
-            ),
-        };
-        let plural = if missing.len() == 1 {
-            "argument"
-        } else {
-            "arguments"
-        };
-        return Err(PyTypeError::new_err(format!(
-            "{name}.__init__() missing {} required positional {plural}: {listed}",
-            missing.len()
+        return Err(refused(format!(
+            "{name}.__init__() missing required arguments: {}",
+            missing.join(", ")
         )));
     }
     Ok(out)
+}
+
+/// The parameters of the `__init__` the pin's dataclass generates: `self`,
+/// the init fields in order (`=None` standing for a default or a factory),
+/// the keyword-only ones after `*`.
+fn init_signature(spec: &DataclassSpec) -> String {
+    let param = |f: &DataclassField| {
+        if f.default.is_some() || f.factory.is_some() {
+            format!("{}=None", f.name)
+        } else {
+            f.name.to_string()
+        }
+    };
+    let mut params = vec!["self".to_string()];
+    params.extend(
+        spec.fields
+            .iter()
+            .filter(|f| f.init && !f.kw_only)
+            .map(param),
+    );
+    let keyword: Vec<String> = spec
+        .fields
+        .iter()
+        .filter(|f| f.init && f.kw_only)
+        .map(param)
+        .collect();
+    if !keyword.is_empty() {
+        params.push("*".to_string());
+        params.extend(keyword);
+    }
+    params.join(", ")
 }
 
 /// The default of `field` of a dataclass of `module`: the expression the
