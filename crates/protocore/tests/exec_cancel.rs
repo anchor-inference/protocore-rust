@@ -296,6 +296,90 @@ fn a_shielded_operation_is_a_task_of_its_own_from_the_start() {
     assert!(poll_once(&mut detached).is_ready());
 }
 
+/// An operation that stops by a cancellation signal of its own, as the
+/// session compaction's summariser calls do: interrupting it requests its
+/// signal, and the cancellable await inside it takes that request.
+struct OnOwnSignal {
+    sig: Arc<CancelSignal>,
+    work: BoxFuture<'static, Result<(), Cancelled>>,
+}
+
+impl OnOwnSignal {
+    fn waiting_forever() -> Self {
+        let sig = Arc::new(CancelSignal::new());
+        let own = sig.clone();
+        Self {
+            sig,
+            work: Box::pin(
+                async move { cancellable(&own, futures::future::pending::<()>()).await },
+            ),
+        }
+    }
+}
+
+impl std::future::Future for OnOwnSignal {
+    type Output = Result<(), Cancelled>;
+
+    fn poll(
+        mut self: std::pin::Pin<&mut Self>,
+        cx: &mut std::task::Context<'_>,
+    ) -> Poll<Self::Output> {
+        self.work.as_mut().poll(cx)
+    }
+}
+
+impl protocore::exec::cancel::Interruptible for OnOwnSignal {
+    fn interrupt(self: std::pin::Pin<&mut Self>) {
+        self.sig.request();
+    }
+}
+
+#[test]
+fn a_timeout_inside_shielded_work_still_fires() {
+    use protocore::exec::timeout::{Timed, timeout_task};
+    // `asyncio.wait_for` inside the task `asyncio.shield` keeps: only the
+    // drive's cancellation is not for that task; the cancellation the
+    // timeout delivers to the operation it times is.
+    let timer = ManualTimer::new();
+    let work = timeout_task(
+        &timer,
+        Duration::from_secs(1),
+        OnOwnSignal::waiting_forever(),
+    );
+    let sig = CancelSignal::new();
+    let (tx, _rx) = tokio::sync::mpsc::unbounded_channel();
+    let kept = Kept(tx);
+    let mut waiting = Box::pin(shield(&sig, &kept, work));
+    assert!(poll_once(&mut waiting).is_pending());
+    timer.advance(Duration::from_secs(1));
+    match poll_once(&mut waiting) {
+        Poll::Ready(Ok(Timed::Elapsed)) => {}
+        Poll::Ready(other) => panic!("expected the timeout, got {other:?}"),
+        Poll::Pending => panic!("the timeout inside the shielded work never fired"),
+    }
+}
+
+#[test]
+fn shielded_work_takes_requests_of_a_signal_other_than_the_drives() {
+    let drive = CancelSignal::new();
+    let other = Arc::new(CancelSignal::new());
+    other.request();
+    let (tx, _rx) = tokio::sync::mpsc::unbounded_channel();
+    let kept = Kept(tx);
+    let seen = other.clone();
+    let mut waiting = Box::pin(shield(&drive, &kept, async move {
+        (seen.pending(), seen.try_take())
+    }));
+    match poll_once(&mut waiting) {
+        Poll::Ready(Ok((pending, took))) => {
+            assert_eq!(pending, 1);
+            assert!(took, "a request of another signal was hidden");
+        }
+        other => panic!("expected the work's value, got {other:?}"),
+    }
+    assert_eq!(other.pending(), 0);
+}
+
 #[tokio::test]
 async fn a_request_from_another_thread_wakes_the_await() {
     let sig = Arc::new(CancelSignal::new());

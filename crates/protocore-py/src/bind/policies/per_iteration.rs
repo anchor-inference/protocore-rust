@@ -93,11 +93,9 @@ fn on_host<T: Send + 'static>(
 struct HostEngine(Arc<Py<PyAny>>);
 
 impl TurnState for HostEngine {
-    fn history(&self, cx: &CallCx) -> Result<HistorySnapshot, PortError> {
-        let messages = on_host(cx, &self.0, |e| {
-            crate::bind::context_manager::common::messages_of(&e.getattr("history")?)
-        })?;
-        Ok(messages.into_iter().collect())
+    fn history(&self, _: &CallCx) -> Result<HistorySnapshot, PortError> {
+        // The host's `protect_index` reads `engine.history` itself.
+        Err(unread("history"))
     }
     fn set_history(&self, _: &CallCx, _: HistorySnapshot) -> Result<(), PortError> {
         Err(unread("history ="))
@@ -284,28 +282,18 @@ impl TurnBody for Apply {
                     })
                 });
             let index_engine = engine.clone();
-            // `protect_index(engine.history)` raising is the policy's error:
-            // the closure has no error channel, so it is kept here and raised
-            // by the compactor, which the policy calls right after it.
-            let index_failure: Arc<LevelLock<Option<PortError>>> =
-                Arc::new(LevelLock::new(Level::Cell, None));
-            let failed = index_failure.clone();
+            // `protect_index(engine.history)`: evaluated where the reference
+            // evaluates it, as an argument of `self._compact(...)` in the
+            // task that applies the policy (the consumer's), and raising
+            // out of the policy as it does there.
             let protect: protocore::runtime::turn_policies::compaction::BatchProtectIndex =
-                Arc::new(move |_| {
-                    crate::rt::gil::py_enter(|py| {
-                        let engine = index_engine.bind(py);
-                        match engine
-                            .getattr("history")
-                            .and_then(|h| protect_index.bind(py).call1((h,)))
-                            .and_then(|i| i.extract::<Option<i64>>())
-                        {
-                            Ok(index) => index,
-                            Err(error) => {
-                                let error = port_error_from_py(py, error);
-                                failed.with(|held| *held = Some(error));
-                                None
-                            }
-                        }
+                Arc::new(move |cx, _| {
+                    let function = protect_index.clone();
+                    on_host(cx, &index_engine, move |e| {
+                        function
+                            .bind(e.py())
+                            .call1((e.getattr("history")?,))?
+                            .extract::<Option<i64>>()
                     })
                 });
             let compact_engine = engine.clone();
@@ -315,11 +303,7 @@ impl TurnBody for Apply {
                     let engine = compact_engine.clone();
                     let reason = request.reason.to_owned();
                     let (force, protect) = (request.force, request.protect_tail_from_index);
-                    let index_failure = index_failure.clone();
                     Box::pin(async move {
-                        if let Some(error) = index_failure.with(Option::take) {
-                            return Err(PolicyStop::Port(error));
-                        }
                         let generator = on_host(cx, &engine, move |e| {
                             let kwargs = PyDict::new(e.py());
                             kwargs.set_item("force", force)?;

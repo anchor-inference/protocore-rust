@@ -229,6 +229,38 @@ async def test_a_next_awaited_from_another_task_is_refused_not_left_waiting(scri
     assert turn.outcomes == ["port:protocore._rs.UnbuiltError"]
 
 
+async def test_a_sync_handler_that_hands_next_to_another_task_is_refused_not_left_waiting(scripted):
+    # A sync handler runs in the call itself, not in a step of an
+    # awaitable: the `next_()` it hands to `ensure_future` was still made by
+    # the call the turn's consumer is inside of.
+    from protocore._rs import UnbuiltError
+
+    called = []
+
+    def handler(next_):
+        return asyncio.ensure_future(next_())
+
+    def tool():
+        called.append(1)
+
+    turn = scripted([("around", 0, 1, ())], hosts=[handler, tool])
+    with pytest.raises(UnbuiltError, match="from a task other than the one the handler runs in"):
+        await asyncio.wait_for(collect(turn), 5)
+    assert called == []
+    assert turn.outcomes == ["port:protocore._rs.UnbuiltError"]
+
+
+async def test_a_sync_handler_that_returns_next_is_served(scripted):
+    def handler(next_):
+        return next_()
+
+    def tool(x):
+        return x * 2
+
+    turn = scripted([("around", 0, 1, (21,))], hosts=[handler, tool])
+    assert await _within(collect(turn)) == [42]
+
+
 async def test_a_next_kept_past_its_handler_is_not_refused_for_its_task(scripted):
     kept = []
 

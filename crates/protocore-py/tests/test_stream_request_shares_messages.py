@@ -176,6 +176,25 @@ def test_a_message_that_is_not_an_instance_is_read_through_its_dump():
     assert request.model_dump(mode="json")["messages"] == [m.model_dump(mode="json") for m in history[:2]]
 
 
+def test_a_mapping_is_validated_into_a_message_as_the_constructor_does():
+    given = {"role": "user", "content_blocks": [{"type": "text", "text": "hi"}]}
+    request = build_llm_request(model="m", messages=[given], tools=[], max_tokens=16)
+    assert isinstance(request.messages[0], Message)
+    assert request.messages[0].role is MessageRole.user
+    made = LLMRequest(model="m", messages=[given], tools=[], max_tokens=16)
+    # Each validation stamps its own `created_at`.
+    assert request.model_copy(update={"messages": made.messages}) == made
+
+
+def test_the_placement_hints_are_the_callers_for_a_message_read_through_its_dump():
+    history = _history(1)
+    hints = (CacheBreakpoint(message_index=0, cache_control_type="ephemeral", rationale="system"),)
+    request = build_llm_request(
+        model="m", messages=[history[0], _Dumped(history[1])], max_tokens=64, cache_breakpoints=hints
+    )
+    assert request.extra["cache_breakpoints"] is hints
+
+
 def test_what_a_reader_of_the_request_gets_is_what_a_provider_gets():
     from protocore.contracts.runtime_constants import LoopConstants
     from protocore.runtime.request_budget import estimate_request_prompt_tokens

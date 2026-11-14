@@ -202,8 +202,11 @@ are built from, one factory per primitive:
   call as a `ToolUseBlock` (`query.py:3349-3356`), and
   `rebuild_context_for_recovery` for every restart. The same write is the
   `record_partial_attempt` callback a policy gets at `output_truncated` and
-  `empty_model_turn` (`partial_recorder`). A native `TurnCallback` returns
-  nothing, so a refusal of the write (an `Unbuilt` narration split, say) is
+  `empty_model_turn` (`partial_recorder`). A `TurnCallback` returns a
+  `Result`, and what a host's callback (`_turn_at(record_partial_attempt=...)`)
+  raises leaves the policy at the call, as in the reference. The loop's own
+  write is refused with a `TurnError` the callback cannot carry, so a
+  refusal of the write (an `Unbuilt` narration split, say) is
   kept in the callback's `PartialRefusal` and raised by the loop as soon as
   the consultation returns; it wins over the policy's outcome. Deviation: in
   the reference the exception leaves the policy at the call, so a Python

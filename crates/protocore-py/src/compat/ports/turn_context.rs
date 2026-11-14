@@ -155,9 +155,9 @@ impl ArgValue for TurnArg {
         kw.set_item("reasoning_chars", turn.reasoning_chars)?;
         kw.set_item("tool_results_ready", turn.tool_results_ready)?;
         if let Some(record) = turn.record_partial_attempt.clone() {
-            let call = PyCFunction::new_closure(py, None, None, move |_args, _kw| {
-                record();
-                Ok::<(), PyErr>(())
+            let call = PyCFunction::new_closure(py, None, None, move |args, _kw| {
+                record()
+                    .map_err(|error| crate::rt::host_error::port_error_into_py(args.py(), &error))
             })?;
             kw.set_item("record_partial_attempt", call)?;
         }

@@ -194,7 +194,7 @@ where
 {
     // A branch left running is a task nobody cancels with the drive.
     let hand_over = |branch: Branch<T>| {
-        detach.detach(Box::pin(OnItsOwn::new(async move {
+        detach.detach(Box::pin(OnItsOwn::new(sig, async move {
             branch.await;
         })));
     };

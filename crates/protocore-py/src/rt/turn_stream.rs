@@ -200,12 +200,9 @@ fn stepped_now() -> Option<Drive> {
     STEPPED.with(|stack| stack.borrow().last().cloned())
 }
 
-fn step_iter(
-    py: Python<'_>,
-    drive: Option<&Drive>,
-    iter: &Bound<'_, PyAny>,
-    resume: Resume,
-) -> IterStep {
+/// Run `f` as code of a call into the host `drive` steps: what it begins to
+/// await, or makes to be awaited, was made inside that drive's step.
+fn in_step_of<R>(drive: Option<&Drive>, f: impl FnOnce() -> R) -> R {
     struct Stepped(bool);
     impl Drop for Stepped {
         fn drop(&mut self) {
@@ -221,10 +218,19 @@ fn step_iter(
         }
         None => false,
     });
-    let res = match resume {
+    f()
+}
+
+fn step_iter(
+    py: Python<'_>,
+    drive: Option<&Drive>,
+    iter: &Bound<'_, PyAny>,
+    resume: Resume,
+) -> IterStep {
+    let res = in_step_of(drive, || match resume {
         Resume::Send => iter.call_method1("send", (py.None(),)),
         Resume::Throw(err) => iter.call_method1("throw", (err.into_value(py),)),
-    };
+    });
     match res {
         Ok(yielded) => IterStep::Yield(yielded.unbind()),
         Err(err) if err.is_instance_of::<PyStopIteration>(py) => {
@@ -643,7 +649,10 @@ fn step_in(
                     finish(py, Err(new_cancelled(py)));
                     continue;
                 }
-                let made = match make(py) {
+                // A sync callable runs in this step too: an awaitable it
+                // makes (`next_()` of an around handler handed to
+                // `ensure_future`) was made inside the call.
+                let made = match in_step_of(Some(&drive), || make(py)) {
                     Ok(made) => made,
                     Err(err) => {
                         finish(py, Err(err));

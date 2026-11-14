@@ -653,7 +653,7 @@ fn compacting(rc: LoopConstants) -> Compacting {
                 })
             }
         }),
-        Arc::new(|history| Some(history.len() as i64 - 1)),
+        Arc::new(|cx, engine| Ok(Some(engine.history(cx)?.len() as i64 - 1))),
         {
             let prompt = prompt.clone();
             Arc::new(move |_, _| Ok(prompt.with(|p| *p)))

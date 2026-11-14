@@ -35,7 +35,6 @@ use crate::contracts::turn_policy::{TurnContext, TurnCoordinate};
 use crate::exec::emitter::Closed;
 use crate::ports::PortError;
 use crate::ports::drive::CallCx;
-use crate::ports::engine_view::HistorySnapshot;
 use crate::ports::policy::TurnState;
 use crate::runtime::events::envelope::TurnEvent;
 use crate::runtime::events::types::EventType;
@@ -80,8 +79,9 @@ where
 }
 
 /// Where the in-flight tool batch starts, so compaction leaves it alone
-/// (`BatchProtectIndex`).
-pub type BatchProtectIndex = Arc<dyn Fn(&HistorySnapshot) -> Option<i64> + Send + Sync>;
+/// (`BatchProtectIndex`): `protect_index(engine.history)`, asked of the run
+/// as it stands, so a host's index reads the host's history itself.
+pub type BatchProtectIndex = RunFn<Option<i64>>;
 
 /// The calibrated size of the run's prompt as it stands (`PromptTokens`).
 pub type PromptTokens = RunFn<i64>;
@@ -217,7 +217,7 @@ impl NativeTurnPolicy for PerIterationCompactionPolicy {
             } else {
                 "proactive_per_iteration"
             };
-            let protect_tail_from_index = (self.protect_index)(&engine.history(cx)?);
+            let protect_tail_from_index = (self.protect_index)(cx, engine)?;
             let mut watching = Watching {
                 inner: out,
                 before: 0,

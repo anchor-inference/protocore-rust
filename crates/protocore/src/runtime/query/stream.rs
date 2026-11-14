@@ -258,28 +258,12 @@ fn exact_count_would_be_asked(
         && cx.ports().llm.request_token_counter().is_some()
 }
 
-/// The run's count cache (`engine._exact_token_counts`), taken out of the
-/// engine for one count and put back however the count ends, a
-/// cancellation included: the cache is not held under the engine's lock
-/// across the provider's await.
-struct TakenCounts {
-    home: Arc<crate::exec::lock::LevelLock<ExactTokenCountCache>>,
-    cache: ExactTokenCountCache,
-}
-
-impl TakenCounts {
-    fn take(engine: &QueryEngine) -> Self {
-        let home = engine.with_state_host(|s| s.exact_token_counts.clone());
-        let cache = home.with(std::mem::take);
-        Self { home, cache }
-    }
-}
-
-impl Drop for TakenCounts {
-    fn drop(&mut self) {
-        let cache = std::mem::take(&mut self.cache);
-        self.home.with(|home| *home = cache);
-    }
+/// The run's count cache (`engine._exact_token_counts`): the one live cache
+/// of the engine, locked only for each read and write of the count, never
+/// across the provider's await, so the host sees and keeps what it holds
+/// while the provider counts.
+fn count_cache(engine: &QueryEngine) -> Arc<crate::exec::lock::LevelLock<ExactTokenCountCache>> {
+    engine.with_state_host(|s| s.exact_token_counts.clone())
 }
 
 /// `await asyncio.wait_for(counter(request), timeout=...)` inside
@@ -353,12 +337,12 @@ pub(super) async fn count_request_exactly(
     };
     let counter: Option<crate::runtime::request_budget::CountCall<'_>> =
         llm.request_token_counter().is_some().then_some(&mut count);
-    let mut taken = TakenCounts::take(engine);
+    let cache = count_cache(engine);
     crate::runtime::request_budget::count_request_tokens_exactly(
         request,
         counter,
         rc,
-        Some(&mut taken.cache),
+        Some(&*cache),
         Some(estimate),
         None,
     )
@@ -397,13 +381,13 @@ async fn fit_request_measured(
     let estimate = host_estimate.unwrap_or_else(|| {
         crate::runtime::request_budget::estimate_request_prompt_tokens(&request, rc)
     });
-    let mut taken = TakenCounts::take(engine);
+    let cache = count_cache(engine);
     crate::runtime::request_budget::fit_request_to_context_measured_from(
         request,
         rc,
         estimate,
         Some(&mut count),
-        Some(&mut taken.cache),
+        Some(&*cache),
         Some(&mut on_measured),
     )
     .await

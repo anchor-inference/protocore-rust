@@ -133,8 +133,9 @@ impl fmt::Debug for TurnOutcomeCell {
     }
 }
 
-/// A callback the loop offers at a coordinate (`record_partial_attempt`).
-pub type TurnCallback = Arc<dyn Fn() + Send + Sync>;
+/// A callback the loop offers at a coordinate (`record_partial_attempt`):
+/// what it raises leaves the policy that called it.
+pub type TurnCallback = Arc<dyn Fn() -> Result<(), PortError> + Send + Sync>;
 /// The cancel checkpoint the loop offers: an event source.
 pub type CancelCheckpoint =
     Arc<dyn Fn() -> Result<Box<dyn PortStream<TurnEvent>>, PortError> + Send + Sync>;
@@ -197,10 +198,12 @@ impl TurnContext {
         }
     }
 
-    /// Run the loop's `record_partial_attempt`, when it offered one.
-    pub fn record_partial_attempt(&self) {
-        if let Some(callback) = &self.record_partial_attempt {
-            callback();
+    /// Run the loop's `record_partial_attempt`, when it offered one; what
+    /// it raised is the policy's to raise.
+    pub fn record_partial_attempt(&self) -> Result<(), PortError> {
+        match &self.record_partial_attempt {
+            Some(callback) => callback(),
+            None => Ok(()),
         }
     }
 

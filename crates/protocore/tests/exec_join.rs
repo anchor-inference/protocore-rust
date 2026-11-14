@@ -277,3 +277,14 @@ fn each_branch_runs_as_code_of_a_branch_of_its_own() {
     assert_eq!(ids[1][3], b, "the outer branch's number again");
     assert_eq!(current_branch(), None, "nothing leaks out of the gather");
 }
+
+/// A drive with no keeper of its own polled outside a tokio runtime has
+/// nowhere to keep the work a turn leaves running: losing it is loud.
+#[cfg(debug_assertions)]
+#[test]
+#[should_panic(expected = "no tokio runtime to keep it")]
+fn work_left_running_outside_a_runtime_is_not_dropped_silently() {
+    use protocore::ports::DriveScope;
+    let (drive, _pull) = protocore::ports::drive::NativeDrive::open();
+    drive.detach(Box::pin(async {}));
+}

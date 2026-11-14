@@ -71,6 +71,19 @@ fn build_llm_request(
 ) -> PyResult<Py<PyAny>> {
     // `list(messages)`, `list(tools)`: the caller's own objects, read once.
     let given_messages = messages.try_iter()?.collect::<PyResult<Vec<_>>>()?;
+    // `LLMRequest(messages=[...])` validates a mapping into a `Message`, as
+    // pydantic does: the request holds that message, not the mapping.
+    let given_messages = given_messages
+        .into_iter()
+        .map(|item| {
+            if item.cast::<pyo3::types::PyMapping>().is_ok() {
+                crate::compat::convert::facade_class(py, "protocore.contracts.types.Message")?
+                    .call_method1("model_validate", (item,))
+            } else {
+                Ok(item)
+            }
+        })
+        .collect::<PyResult<Vec<_>>>()?;
     let given_tools = match tools {
         Some(tools) => tools.try_iter()?.collect::<PyResult<Vec<_>>>()?,
         None => Vec::new(),
@@ -129,9 +142,16 @@ fn build_llm_request(
     })
     .map_err(|e| PyValueError::new_err(e.to_string()))?;
     if !native {
-        // A message that is not a native one (a mapping, another class) is
-        // read as the model reads it, and the request is made of the value.
-        return request.to_host(py);
+        // A message that is not a native one (another class) is read as the
+        // model reads it, and the request is made of the value; the cache
+        // breakpoints in its `extra` are still the caller's object.
+        let made = request.to_host(py)?;
+        if let Some(points) = given_breakpoints {
+            made.bind(py)
+                .getattr("extra")?
+                .set_item("cache_breakpoints", points)?;
+        }
+        return Ok(made);
     }
     // `LLMRequest(model=..., messages=list(messages), tools=list(tools),
     // max_tokens=..., temperature=..., extra=extra, observability=...)`

@@ -87,15 +87,16 @@ how the wheel is used:
    (`engine._steer_queue.append(x)` does not reach the engine, an assignment
    does); a name the native state cannot hold is refused with `UnbuiltError`
    naming the slot, not stored.
-2. **`PartialRefusal`: the order of a refusal** ([`native/stream.md`](native/stream.md)).
-   A native `TurnCallback` returns nothing, so when the write of a failed
-   attempt's partial (`record_partial_attempt`) is refused, the refusal is kept
-   and raised by the loop as soon as the consultation of the policy returns,
-   and it wins over the policy's outcome. In the pin the exception leaves the
-   policy at the call. Here the policy finishes first, then the turn fails with
-   the refusal: a Python policy that would catch that exception does not see
-   it. Nothing is lost silently. A parity channel (a `TurnCallback` that
-   returns a `Result`) waits for a contracts-core change.
+2. **`PartialRefusal`: the order of a native refusal** ([`native/stream.md`](native/stream.md)).
+   A `TurnCallback` returns a `Result`: a host's `record_partial_attempt`
+   that raises makes the policy that called it raise, at the call, as in the
+   pin. The loop's own write of a failed attempt's partial
+   (`partial(_persist_partial_attempt_to_history, ...)`) is refused with a
+   `TurnError`, which the callback cannot carry: that refusal is kept and
+   raised by the loop as soon as the consultation of the policy returns, and
+   it wins over the policy's outcome. In the pin the exception leaves the
+   policy at the call; here the policy finishes first, then the turn fails
+   with the refusal. Nothing is lost silently.
 3. **Replacing a part the native turn calls directly is refused, not ignored.**
    A method replaced on the instance or the class of an engine's
    `ContextManager` other than its compaction (`force_compaction`,
@@ -238,6 +239,32 @@ how the wheel is used:
       a `break` out of `async for`) gets no write-back at all: the flags and
       the outcome stay as they were before the consultation, while the pin
       would already have changed them up to the step it was closed at.
+11. **Work a turn leaves running, after the turn's end**
+    ([`native/bridge.md`](native/bridge.md), "Work a turn leaves running").
+    While the turn lives, the branches a fail-fast `gather` leaves and the
+    task `shield` keeps are polled with the turn and interleave with it at
+    their awaits only. After the end they run on a worker of the runtime,
+    beside the next turn of the same engine: each stretch of either is
+    atomic under the engine's locks, but two stretches no longer alternate
+    only at awaits, as tasks of one loop do. What such work changes is what
+    the branch of a batch changes (the dispatch's records of its own call,
+    its hooks, the host's tools); keeping it on the loop's thread would need
+    a poller of the loop for work nobody awaits. A sync method of a port such
+    work calls after the consumer took the end runs as a job of the loop's
+    queue - a callback of the loop, so `asyncio.current_task()` is `None`
+    there - in the branch's context; before the end it already runs in the
+    consumer's task, not the branch's, so the task is not the pin's either
+    way. A Rust host's drive keeps no work: it is a task of the runtime from
+    the start, and outside a runtime it is lost loudly (ERROR, a panic in a
+    debug build).
+12. **`next_` of an around handler awaited from another task.** The pin runs
+    the wrapped call in the task that awaits `next_`; here the turn's
+    consumer is inside the handler and cannot make the call for another
+    task. Such an await - `asyncio.create_task(next_(ctx))` in an async
+    handler, `asyncio.ensure_future(next_(ctx))` returned by a sync one -
+    raises `UnbuiltError` at its first step instead of waiting for ever
+    ([`native/bridge.md`](native/bridge.md), "A call of the host that waits
+    for the turn").
 
 Not deviations but still open, so as not to be read as accepted: the owner's
 benchmark targets (turn <= 5 ms at any history length, a callback holds the

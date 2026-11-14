@@ -119,7 +119,7 @@ impl EmptyModelTurnPolicy {
         let round = (args.empty_rounds.charge)(cx, engine)?;
         // Keep the reasoning the round did produce: the next request re-injects
         // it, and some providers require that it be there.
-        turn.record_partial_attempt();
+        turn.record_partial_attempt()?;
         if round <= bound {
             (args.append_continue_prompt)(cx, engine)?;
             turn.outcome.with(|outcome| {

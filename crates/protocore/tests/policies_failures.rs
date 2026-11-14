@@ -846,7 +846,10 @@ fn a_length_cut_mid_prose_resumes_from_where_it_stopped() {
     let partial = Arc::new(support::Shared::new(0_u32));
     let mut turn = cap_round(&c, "length", vec![]);
     let seen = partial.clone();
-    turn.record_partial_attempt = Some(Arc::new(move || seen.with(|n| *n += 1)));
+    turn.record_partial_attempt = Some(Arc::new(move || {
+        seen.with(|n| *n += 1);
+        Ok(())
+    }));
     let events = c.rig.apply(&c.policy, &turn);
     assert_eq!(tags(&events), ["state_event"]);
     assert_eq!(partial.with(|n| *n), 1);
