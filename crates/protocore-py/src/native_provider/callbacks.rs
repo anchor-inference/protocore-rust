@@ -159,10 +159,7 @@ fn awaited<T: FromHost>(
         move |py| {
             let made = make(py)?;
             if !made.hasattr("__await__")? {
-                let name = made.get_type().qualname()?;
-                return Err(PyTypeError::new_err(format!(
-                    "object {name} can't be used in 'await' expression"
-                )));
+                return Err(crate::types::interpreter::await_error(&made));
             }
             Ok(made.unbind())
         },
@@ -208,10 +205,7 @@ fn detached<T: FromHost>(
         let started = (|| -> PyResult<()> {
             let made = make(py)?;
             if !made.hasattr("__await__")? {
-                let name = made.get_type().qualname()?;
-                return Err(PyTypeError::new_err(format!(
-                    "object {name} can't be used in 'await' expression"
-                )));
+                return Err(crate::types::interpreter::await_error(&made));
             }
             let task = py
                 .import("asyncio")?
