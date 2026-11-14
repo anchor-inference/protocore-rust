@@ -665,3 +665,119 @@ pub(crate) fn check_nested_in(
     }
     Err(model_type_error(py, &title.text(), &refusals, json))
 }
+
+/// What the pin's annotation of a host field - a field the native value does
+/// not hold, kept as the caller's object - refuses, read off the annotation.
+#[derive(Clone, Copy)]
+enum HostShape {
+    /// `dict[str, ...]`: a mapping with text keys.
+    TextKeyed,
+    /// `tuple[...]`: a sequence, not text, not a mapping, not a scalar.
+    Items,
+    /// `Callable[...]`, `| None` when `optional`.
+    Callable { optional: bool },
+    /// A class (`| None` when `optional`): an instance only, which a JSON
+    /// document cannot hold; the model checks the instance itself.
+    Instance { optional: bool },
+    /// Anything (`Any`).
+    Anything,
+}
+
+fn host_shape(annotation: &str) -> HostShape {
+    let (bare, optional) = match annotation.strip_suffix(" | None") {
+        Some(bare) => (bare, true),
+        None => (annotation, false),
+    };
+    if bare == "Any" {
+        HostShape::Anything
+    } else if bare.starts_with("dict[str,") {
+        HostShape::TextKeyed
+    } else if bare.starts_with("tuple[") {
+        HostShape::Items
+    } else if bare.starts_with("Callable[") {
+        HostShape::Callable { optional }
+    } else if bare.chars().all(|c| c.is_alphanumeric() || c == '_') {
+        HostShape::Instance { optional }
+    } else {
+        HostShape::Anything
+    }
+}
+
+/// The shape of every host field of every model, by model and field name.
+fn host_shapes(py: Python<'_>) -> &HashMap<(&'static str, &'static str), HostShape> {
+    static SHAPES: pyo3::sync::PyOnceLock<HashMap<(&'static str, &'static str), HostShape>> =
+        pyo3::sync::PyOnceLock::new();
+    SHAPES.get_or_init(py, || {
+        let mut shapes = HashMap::new();
+        for spec in MODELS.iter() {
+            for field in spec.fields {
+                shapes.insert((spec.name, field.name), host_shape(field.annotation));
+            }
+        }
+        shapes
+    })
+}
+
+/// Whether `value` is what a host field of `shape` takes (`json`: read out of
+/// JSON text, where no object is an instance of a class).
+fn host_admits(shape: HostShape, value: &Bound<'_, PyAny>, json: bool) -> PyResult<bool> {
+    use pyo3::types::{PyBool, PyBytes, PyFloat, PyInt, PyString};
+    Ok(match shape {
+        HostShape::Anything => true,
+        HostShape::TextKeyed => match value.cast::<PyDict>() {
+            Ok(mapping) => mapping
+                .keys()
+                .iter()
+                .all(|key| key.is_instance_of::<PyString>()),
+            Err(_) => value.is_instance_of::<PyMapping>(),
+        },
+        HostShape::Items => {
+            !(value.is_none()
+                || value.is_instance_of::<PyString>()
+                || value.is_instance_of::<PyBytes>()
+                || value.is_instance_of::<PyBool>()
+                || value.is_instance_of::<PyInt>()
+                || value.is_instance_of::<PyFloat>()
+                || value.is_instance_of::<PyDict>())
+        }
+        HostShape::Callable { optional } => (optional && value.is_none()) || value.is_callable(),
+        HostShape::Instance { optional } => !json || (optional && value.is_none()),
+    })
+}
+
+/// Refuse a host field the pin's annotation refuses. Serde never reads a host
+/// field, so without this a value of the wrong type would be held as given
+/// (`None` for a payload, a number for a predicate) where the pin refuses it.
+/// The error is the model's refusal; the binding words it as the pin does.
+pub(crate) fn check_host_in(
+    py: Python<'_>,
+    model: &'static str,
+    host: &[&str],
+    input: &Bound<'_, PyAny>,
+    json: bool,
+) -> PyResult<()> {
+    if host.is_empty() {
+        return Ok(());
+    }
+    let Ok(entries) = input.cast::<PyDict>() else {
+        return Ok(());
+    };
+    let shapes = host_shapes(py);
+    for name in host {
+        let Some(value) = entries.get_item(*name)? else {
+            continue;
+        };
+        let Some(shape) = shapes.get(&(model, *name)) else {
+            continue;
+        };
+        if !host_admits(*shape, &value, json)? {
+            return Err(crate::types::pydantic::pydantic_field_error(
+                py,
+                model,
+                name,
+                "Input should be a value of the field's declared type",
+            ));
+        }
+    }
+    Ok(())
+}
