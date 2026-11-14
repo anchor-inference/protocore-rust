@@ -426,9 +426,12 @@ impl PyCompactionState {
     fn __setattr__(&mut self, py: Python<'_>, name: &str, value: Py<PyAny>) -> PyResult<()> {
         match Self::index(name) {
             Some(i) => self.set_field(py, i, value),
-            None => Err(PyAttributeError::new_err(format!(
-                "'CompactionState' object has no attribute '{name}'"
-            ))),
+            None => Err(crate::types::interpreter::slots_setattr_error(
+                py,
+                "CompactionState",
+                name,
+                false,
+            )),
         }
     }
 

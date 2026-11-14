@@ -8,7 +8,6 @@
 //! (fields as given, equality, hashing, `repr`, `FrozenInstanceError`); what
 //! `dataclasses` reads off it is the types area's emulation.
 
-use pyo3::exceptions::PyTypeError;
 use pyo3::prelude::*;
 use pyo3::pyclass::CompareOp;
 use pyo3::types::{PyBool, PyString, PyTuple};
@@ -139,11 +138,11 @@ impl PyCarrier {
     }
 
     fn __setattr__(&self, py: Python<'_>, name: &str, _value: Bound<'_, PyAny>) -> PyResult<()> {
-        Err(slotted_frozen_error(py, name, FIELDS, false))
+        Err(slotted_frozen_error(py, "Carrier", name, FIELDS, false))
     }
 
     fn __delattr__(&self, py: Python<'_>, name: &str) -> PyResult<()> {
-        Err(slotted_frozen_error(py, name, FIELDS, true))
+        Err(slotted_frozen_error(py, "Carrier", name, FIELDS, true))
     }
 
     fn __reduce__<'py>(
@@ -190,11 +189,15 @@ impl PyCarrier {
 /// What the `__setattr__` / `__delattr__` of a frozen dataclass declared with
 /// `slots=True` raises: `FrozenInstanceError` for a field, and for any other
 /// name the `TypeError` of its `super(cls, self)` call.
-fn slotted_frozen_error(py: Python<'_>, name: &str, fields: &[&str], delete: bool) -> PyErr {
+fn slotted_frozen_error(
+    py: Python<'_>,
+    class: &str,
+    name: &str,
+    fields: &[&str],
+    delete: bool,
+) -> PyErr {
     if !fields.contains(&name) {
-        return PyTypeError::new_err(
-            "super(type, obj): obj must be an instance or subtype of type",
-        );
+        return crate::types::interpreter::super_error(py, class, class);
     }
     let verb = if delete { "delete" } else { "assign to" };
     match py
