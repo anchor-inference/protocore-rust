@@ -803,8 +803,8 @@ def _release_wheel(python: str, root: Path, suffix: str, must_run: list[str], wh
     binding_line = (binding.stdout.strip().splitlines() or ["(no output)"])[-1]
     if binding.returncode != 0:
         failing = _keep_binding_output(binding, "release")
+        # One check: the nodes it names are its detail (``binding_failing``), not checks of their own.
         problems.append(f"the binding tests fail: {binding_line}")
-        problems += [f"binding: {line}" for line in failing]
     else:
         failing = []
     passed = 0
@@ -820,6 +820,16 @@ def _release_wheel(python: str, root: Path, suffix: str, must_run: list[str], wh
             problems.append(f"must-run nodes passed {passed}/{len(must_run)}")
     return {"problems": problems, "binding": binding_line, "binding_failing": failing, "must_run_passed": passed, "must_run": len(must_run),
             "wheel": wheel_file.name}
+
+
+def _release_summary(release: dict) -> str:
+    """The verdict's words on the release wheel: how many of its checks failed, each named, and the failing
+    binding tests by node (``BINDING_NAMED`` of them; the rest are in the binding log)."""
+    problems = release["problems"]
+    nodes = [line.split(" - ", 1)[0] for line in release.get("binding_failing", [])]
+    named = ", ".join(nodes[:BINDING_NAMED]) + (f", ... {len(nodes) - BINDING_NAMED} more" if len(nodes) > BINDING_NAMED else "")
+    checks = [f"{p} ({named})" if nodes and p.startswith("the binding tests fail") else p for p in problems]
+    return f"{len(problems)} check{'' if len(problems) == 1 else 's'} of the release wheel failed: " + "; ".join(checks)
 
 
 def _counts(outcomes: dict[str, str]) -> Counter:
@@ -1597,6 +1607,8 @@ def main() -> int:
         log(f"binding tests: {line}")
     for problem in release["problems"]:
         log(f"release wheel: {problem}")
+    for line in release.get("binding_failing", []):
+        log(f"release wheel: binding: {line}")
     log(f"release wheel: {release['wheel']}: {len(release['problems'])} problems; binding tests: "
         f"{release['binding']}; must_run {release['must_run_passed']}/{release['must_run']}")
     build_seconds = round(time.monotonic() - t0, 1)
@@ -1702,7 +1714,7 @@ def main() -> int:
     if binding.returncode != 0:
         honest_problems.append("the binding tests fail")
     if release["problems"]:
-        honest_problems.append(f"{len(release['problems'])} checks of the release wheel failed")
+        honest_problems.append(_release_summary(release))
     if identity["problems"]:
         honest_problems.append(f"{len(identity['problems'])} problems in the identity rerun")
     for line in identity["problems"]:

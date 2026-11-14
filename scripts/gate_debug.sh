@@ -42,7 +42,7 @@ rc=$?
 echo "== gate debug =="
 echo "head      $(git rev-parse --short HEAD)"
 echo "files     ${#files[@]} (areas ${GATE_DEBUG_AREAS:-stream dispatch integration}; ${GATE_DEBUG_TESTS:-tests/scenarios/test_stop.py})"
-sed -n '/^== upstream gate ==$/,$p' "$log" | grep -E '^(wheel |release |wheel run|failed |open |FAIL |result )' | head -n 60
+sed -n '/^== upstream gate ==$/,$p' "$log" | grep -E '^(wheel |release |binding |must_run |wheel run|failed |open |FAIL |result )' | head -n 60
 echo "log       $log"
 case "$rc" in
     0) echo "debug     PASS" ;;
