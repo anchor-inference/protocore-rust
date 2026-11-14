@@ -19,6 +19,7 @@ only and is announced to their owners.
 | `timeout.rs` | `timeout`, `timeout_task` → `Timed`, `Elapsed` | `wait_for`/`timeout` of 3.12: cancel, **wait**, then `TimeoutError`; a value returned after swallowing the cancellation is the result; zero delay does not start a native operation; an outer cancellation is not turned into a timeout |
 | `join.rs` | `gather`, `gather_fail_fast`, `GatherError`, `BranchOutcome` | branches polled in the awaiting task (no `tokio::spawn`), results in branch order; `return_exceptions=True` waits for all; fail-fast returns the first failure *in time* and hands the rest to `Detach` uncancelled; a cancellation interrupts every running branch and waits for all |
 | `emitter.rs` | `channel() -> (Emitter, EventPull)`, `Closed` | `yield` of an async generator: `emit` resolves when the consumer asks for the **next** event; no buffer, no prefetch; `close()` (aclose) fails the waiting and every later `emit` with `Closed` |
+| `stack.rs` | `deep`, `room`, `TOO_DEEP`, `RED_ZONE`, `ROOM`, `SEGMENT` | the reference's walks over model and caller data run on the interpreter's heap-allocated frames and end in `RecursionError`; a native walk would end in `SIGSEGV` at a depth that depends on the build and the thread (see "Stack depth" below) |
 | `clock.rs` | `Clock` (`monotonic`, `time`), `Timer` (`now`, `sleep_until`), `SystemClock`, `TokioTimer`, `ManualTimer`, `sleep` | `time.monotonic/time.time` and `loop.time/loop.call_at`, replaceable by the host (the bridge provides `PyClock` / `PyLoopTimer`) |
 
 Two ways to cancel an await:
@@ -168,6 +169,37 @@ pinned module): `ToolPermissionDecision`, `QueryEngineConfig`, `TokenUsage`,
 `ContextBundle`. Bringing one in is replacing its `stand_in!` line with
 `pub use`; no trait changes.
 
+## Stack depth
+
+Every recursive walk over data whose depth the data chooses takes a guard of
+`exec::stack`:
+
+* `deep(|| ...)` for a walk that calls nothing but Rust (a JSON value, a
+  parsed literal, a snapshot document, a schema): below `RED_ZONE` (512 KiB)
+  of stack left the body moves to a 4 MiB heap segment (`stacker`), so the
+  walk reaches any depth on any thread. Under Miri it runs in place.
+* `room()` for a walk that may enter the host (a Python object, a template
+  value backed by one): below `ROOM` (128 KiB) the walk fails with
+  `TOO_DEEP`; it never switches stacks, because CPython 3.14 measures its
+  own stack and treats a frame on a heap segment as an unrecoverable
+  overflow. In the binding such a walk enters each level through
+  `rt::depth::Level`, which is also `Py_EnterRecursiveCall`: the walk stops
+  with `RecursionError` where `json.dumps`, `repr` or `==` of the reference
+  would, and a value that holds itself ends there too.
+
+The explicit limits of the reference stay where they are, with their errors
+(`MAX_DATA_NESTING_DEPTH` for metadata and tool arguments, the parsers'
+`JSONNestingDepthExceeded`, the decoder's `RecursionError` past
+`NATIVE_NESTING_LIMIT`). What the libraries under the walks do (serde_json's
+and minijinja's clones, comparisons and drops recurse) is bounded by what
+the ingresses let in: JSON text stops at serde_json's 128 levels, a Python
+object at `MAX_DATA_NESTING_DEPTH` (a template variable deeper than that
+stays the host's object), and a `json_utils::Value` copies, compares and
+drops level by level. `tests/ports_stack_depth.rs` runs each walk with a
+100 000-deep document on a 256 KiB thread and what each ingress admits on a
+2 MiB one (a tokio worker's), in every build, and scans the three crates for
+a self-recursive function that takes no guard.
+
 ## Lock discipline
 
 * `LevelLock` (above) and `clippy.toml` deny every other lock.
@@ -181,7 +213,8 @@ pinned module): `ToolPermissionDecision`, `QueryEngineConfig`, `TokenUsage`,
 ## Tests
 
 `cargo test -p protocore --test exec_cancel --test exec_timeout --test exec_join
---test exec_emitter --test ports_contracts --test lock_discipline`, plus the
+--test exec_emitter --test ports_contracts --test lock_discipline --test
+ports_stack_depth`, plus the
 unit tests of `exec::lock` and `exec::clock`. Shared doubles:
 `crates/protocore/tests/ports/fake.rs` (a pretend host task that lets a
 cancellation through, swallows it or fails in its teardown; manual polling).
