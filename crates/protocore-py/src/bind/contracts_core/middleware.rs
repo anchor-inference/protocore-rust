@@ -162,6 +162,13 @@ impl PyLifecycleDisposer {
     #[new]
     #[pyo3(signature = (*args, **kwargs))]
     fn new(args: &Bound<'_, PyTuple>, kwargs: Option<&Bound<'_, PyDict>>) -> PyResult<Self> {
+        crate::types::interpreter::check_method_call(
+            args.py(),
+            "LifecycleDisposer.__init__",
+            "self, remove, *, owner, point",
+            args,
+            kwargs,
+        )?;
         // The signature of the pin's `__init__(self, remove, *, owner, point)`.
         let fail =
             |text: String| PyTypeError::new_err(format!("LifecycleDisposer.__init__() {text}"));
