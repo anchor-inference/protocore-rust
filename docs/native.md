@@ -13,18 +13,16 @@ generated facade `python/protocore` over the extension `protocore._rs`.
 
 ## Where the port stands
 
-<!-- bench:final -->
-Measured by the upstream step of `scripts/gate.sh` on `main` `454259bd`, against
+Measured by the upstream step of `scripts/gate.sh` on `main` `7316756c`, against
 the pin `5e0f073` (2.0.0a26): of the 4 915 nodes of the upstream suite, the wheel
-**passes 4 878** (including the 139 the reference skips and the wheel must run),
+**passes 4 879** (including the 139 the reference skips and the wheel must run),
 29 are `source_shape` (they read the pin's source text; each is named in
 `export/source_shape_exceptions.toml`; 21 have a substitute that checks the same
 property, the 8 of two files in the `integration` area have none yet and keep the
 gate's `source_shape` check red), 7 fail as **excepted** (a native exception with a substitute test,
-whose `expect` is in the failure), 1 reaches a stand-in (`stub`: it monkeypatches
-`QueryEngine._tool_dispatcher`), and **0 are open**. The reference itself passes
+whose `expect` is in the failure), none reaches a stand-in (`stub`), and **0 are open**. The reference itself passes
 4 776 and skips 139. Every one of the 942 nodes that run a turn passes on the
-native engine (`native_path`). The 37 nodes that do not pass as written are
+native engine (`native_path`). The 36 nodes that do not pass as written are
 the classes of "Deviations from the pin that are accepted" below and of the
 gate's exceptions ([`native/gate.md`](native/gate.md)).
 
@@ -38,7 +36,6 @@ gate's exceptions ([`native/gate.md`](native/gate.md)).
 | the bridge | one tokio runtime per process; host calls run in the task that consumes the turn ([`native/bridge.md`](native/bridge.md)) |
 | around the turn | `bench/` (turn, loop lag, snapshot, memory; all four owner targets pass), the gate and its scanners, CI |
 
-<!-- bench:final -->
 What does not exist natively: 394 names of the pin (internal helpers and the
 turn-policy classes the native turn applies itself). They are importable and
 raise `UnbuiltError` on use (`protocore._rs.unbuilt_names()`). A turn runs on

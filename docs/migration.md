@@ -32,15 +32,13 @@ that has no `protocore`, or after `pip uninstall protocore`.
 
 ## 1. What stays the same
 
-<!-- bench:final -->
-
 - Every module of the pin imports: 170 of 170 (the pin's 169 and
   `protocore._native`). `from protocore.runtime.query_engine import QueryEngine`,
   `from protocore.runtime.query import query, resume`, the contract types, the
   in-memory adapters and the tool decorator are the same names with the same
   signatures.
-- The unchanged upstream suite of the pinned commit passes on the wheel: 4 878 of
-  4 915 nodes (see section 3 for the other 37).
+- The unchanged upstream suite of the pinned commit passes on the wheel: 4 879 of
+  4 915 nodes (see section 3 for the other 36).
 - Event taxonomy (`type`, `run_id`, `payload`), the order of events, and the text
   the model is asked with. A snapshot written by `protocore` resumes on this
   wheel, and the other way round, and the next request to the model carries the
@@ -75,8 +73,6 @@ event loop released between events. See [`../README.en.md`](../README.en.md),
 "Performance" and "Environment variables".
 
 ## 2. What refuses loudly
-
-<!-- bench:final -->
 
 A difference is gone (fixed to match the pin), accepted and loud (the table
 below), or silent and listed for the owner in [`native.md`](native.md), "Silent
@@ -128,8 +124,7 @@ likely to meet:
 - **The native OpenAI provider** uses the system TLS roots, not `certifi`'s; it has no
   write or pool timeout ([`native/native-provider.md`](native/native-provider.md)).
 
-The one node that still stops on a stand-in (`stub`) monkeypatches a private
-attribute of `QueryEngine` (`_tool_dispatcher`) and is counted, not hidden.
+No node stops on a stand-in (`stub`); one that did would be counted, not hidden.
 
 ## 4. Check your own code before you switch
 

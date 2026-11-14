@@ -17,31 +17,28 @@ owned by the extension, not in the interpreter. Python code that works against
 
 ## Status
 
-<!-- bench:final -->
-
 Alpha (`Development Status :: 3 - Alpha`), version `2.0.0a26`, licence MPL-2.0.
 
 Compatibility is measured, not claimed: the gate runs the **unchanged upstream
 test suite** of the pinned commit against the installed wheel. Result at
-`454259bd`:
+`7316756c`:
 
 | | nodes |
 |---|---|
 | the upstream suite | 4 915 |
-| pass on the wheel | **4 878** |
+| pass on the wheel | **4 879** |
 | read the pin's *source text* and cannot say anything about a wheel (`source_shape`; 21 have a substitute test that checks the same property on the crate or the installed package, 8 in two test files of the `integration` area have none yet) | 29 |
 | fail because of an accepted deviation, each with a substitute test (`excepted`) | 7 |
-| reach a stand-in and stop (`stub`) | 1 |
+| reach a stand-in and stop (`stub`) | 0 |
 | fail for no known reason (`open`) | 0 |
 
-The 37 nodes that do not pass as written are classes, not unknowns. They are
+The 36 nodes that do not pass as written are classes, not unknowns. They are
 listed, with the reason and the substitute, in [`docs/native.md`](docs/native.md)
 and [`docs/native/gate.md`](docs/native/gate.md). The gate's own verdict at that
 commit is still `RED (honest)` for exactly these classes: it does not call the wheel
-equal to the reference while an excepted, stub or substitute-less node remains. Source:
-the upstream block of the gate log at `454259bd`.
+equal to the reference while an excepted or substitute-less node remains. Source:
+the upstream block of the gate log at `7316756c`.
 
-<!-- bench:final -->
 Names of the pin that have no native translation (internal helpers and the turn
 policy classes the native turn applies itself; 394 once all 170 modules are imported) are importable but
 raise `protocore._rs.UnbuiltError` on use, so a gap is a loud error and never a
@@ -277,22 +274,20 @@ feature (the gate's test wheel). A release wheel does not read it.
 
 ## Performance
 
-<!-- bench:final -->
-
 Measured by `bench/turn_bench.py` and judged by `bench/bench_gate.py` against
 four approved targets. Setup: in-memory adapters, a synthetic history of
 400-character messages, Python 3.12.13, x86_64, pinned to 4 cores. Median of the
-samples of the gate run at `454259bd` (file `bench.json` of the gate); the
+samples of the gate run at `7316756c` (file `bench.json` of the gate); the
 reference column is the pinned upstream core in the same scenarios
 ([`bench/baseline.json`](bench/baseline.json), recorded 2026-11-03).
 
 | Scenario | Target | pinned `protocore` (a26) | this wheel |
 |---|---|---|---|
-| turn, text only, history 0 / 1 000 / 3 000 messages | ≤ 5 ms at every size | 3.50 / 149.4 / 442.7 ms | 1.11 / 1.62 / 2.58 ms |
-| turn with one tool call, history 0 / 1 000 / 3 000 | ≤ 5 ms at every size | 4.79 / 174.9 / 549.7 ms | 2.04 / 2.42 / 3.88 ms |
-| longest time one callback holds the event loop during a 3 000-message turn | ≤ 2 ms | 386.7 ms | 0.99 ms |
-| second `snapshot()` of a 3 000-message engine | ≤ 5 ms | 21.3 ms | 4.62 ms |
-| anonymous memory (`RssAnon`) after 20 runs against after the history | within ±10 % | 40.3 → 235.3 MiB (+484 %) | 47.2 → 49.6 MiB (**+5.2 %**) |
+| turn, text only, history 0 / 1 000 / 3 000 messages | ≤ 5 ms at every size | 3.50 / 149.4 / 442.7 ms | 1.72 / 2.59 / 3.00 ms |
+| turn with one tool call, history 0 / 1 000 / 3 000 | ≤ 5 ms at every size | 4.79 / 174.9 / 549.7 ms | 2.89 / 3.19 / 3.89 ms |
+| longest time one callback holds the event loop during a 3 000-message turn | ≤ 2 ms | 386.7 ms | 0.95 ms |
+| second `snapshot()` of a 3 000-message engine | ≤ 5 ms | 21.3 ms | 2.74 ms |
+| anonymous memory (`RssAnon`) after 20 runs against after the history | within ±10 % | 40.3 → 235.3 MiB (+484 %) | 47.2 → 49.6 MiB (**+5.1 %**) |
 
 All four targets pass (`bench REPORT (turn pass; loop pass; snapshot pass; memory pass)`).
 The turn time does not grow with the history; the reference's does. These are

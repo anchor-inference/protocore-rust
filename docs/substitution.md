@@ -547,11 +547,11 @@ The wheel is a drop-in when:
    the native engine and reproduces the next turn’s `LLMRequest`
    messages.
 
-At the `5e0f073` pin (2.0.0a26), `main` `454259bd`:
+At the `5e0f073` pin (2.0.0a26), `main` `7316756c`:
 
-1. `export/scripts/run_upstream_tests.py` - 4 878 of 4 915 nodes pass; the
-   other 37 are classes, not failures nobody has explained: 29 `source_shape`,
-   7 `excepted`, 1 `stub`, 0 `open`. No test file the wheel cannot load.
+1. `export/scripts/run_upstream_tests.py` - 4 879 of 4 915 nodes pass; the
+   other 36 are classes, not failures nobody has explained: 29 `source_shape`,
+   7 `excepted`, 0 `stub`, 0 `open`. No test file the wheel cannot load.
 2. `export/source_shape_exceptions.toml` names the source-shape nodes (10
    entries, 29 nodes) and `export/gate/native_exceptions.d/` the 7 native
    exceptions. The 7 and 21 of the 29 have a substitute that asserts the same

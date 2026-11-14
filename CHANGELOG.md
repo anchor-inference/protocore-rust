@@ -2,8 +2,17 @@
 
 ## Unreleased
 
-Changes after the figures of 2.0.0a26 below were taken. Those figures are re-measured
-on the commit that is tagged; the places that carry them are marked in the sources.
+Changes after the figures of 2.0.0a26 below were taken.
+
+### Compatibility and performance
+
+- The unchanged upstream suite of the pin passes 4 879 of 4 915 nodes on the wheel
+  (29 `source_shape`, 7 `excepted`, 0 `stub`, 0 open); every one of the 942 nodes
+  that run a turn passes on the native engine.
+- A 3 000-message text turn takes 3.00 ms against 442.7 ms for the pinned core; the
+  longest hold of the event loop is 0.95 ms; a repeated snapshot 2.74 ms; anonymous
+  memory grows 5.1 % over 20 runs. All four targets pass. Source: the gate run at
+  `7316756c`.
 
 ### Install
 
@@ -80,7 +89,6 @@ on the commit that is tagged; the places that carry them are marked in the sourc
 
 ## 2.0.0a26
 
-<!-- bench:final -->
 Native implementation of the upstream core at `2.0.0a26` (commit `5e0f073`). The
 package is `protocore-rust`, the import name `protocore`; the extension module is
 `protocore._rs`. Compatibility at the end of this release, measured by running the
@@ -192,7 +200,6 @@ stops on a stand-in, none fail for no known reason. See
 
 ### Performance
 
-<!-- bench:final -->
 - Judged by four approved targets on in-memory adapters (`bench/baseline.json`):
   a 3 000-message text turn takes 2.58 ms against 442.7 ms for the pinned core; the
   longest hold of the event loop is 0.99 ms against 386.7 ms; a repeated snapshot
