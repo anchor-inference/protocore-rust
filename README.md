@@ -17,6 +17,8 @@
 
 ## Статус
 
+<!-- bench:final -->
+
 Альфа (`Development Status :: 3 - Alpha`), версия `2.0.0a26`, лицензия MPL-2.0.
 
 Совместимость измеряется, а не заявляется: гейт запускает **неизменённый набор
@@ -39,6 +41,7 @@
 исключение, заглушка или узел без замещающего теста, он не называет колесо равным
 эталону. Источник: блок upstream в логе гейта на `454259bd`.
 
+<!-- bench:final -->
 Имена пина, у которых нет нативного перевода (внутренние помощники и классы
 политик хода, которые нативный ход применяет сам; 394 после импорта всех 170 модулей), импортируются, но
 при использовании бросают `protocore._rs.UnbuiltError`. Расхождение — это
@@ -56,20 +59,39 @@
 
 ## Установка
 
-В одном окружении может стоять только один из двух дистрибутивов: оба
-владеют пакетом верхнего уровня `protocore`.
+`protocore-rust` **нет на PyPI**, и публиковать его там не планируется: `pip install
+protocore-rust` ничего не найдёт или поставит чужой пакет с таким именем. Ставится
+файл колеса: из артефактов релиза или собранный локально. В одном окружении может стоять
+только один из двух дистрибутивов: оба владеют пакетом верхнего уровня `protocore`.
+
+**Из релиза.** Тег `v<версия>` запускает workflow `release`; он сохраняет артефакт
+запуска `release-v<версия>` (90 дней): колёса
+`protocore_rust-<версия>-cp312-abi3-manylinux_2_28_x86_64.whl` и
+`...-manylinux_2_28_aarch64.whl`, архив исходников `protocore_rust-<версия>.tar.gz`
+и `SHA256SUMS`. Нужен доступ на чтение к репозиторию.
 
 ```bash
-pip uninstall protocore
-pip install protocore-rust
+gh run download <run-id> --repo <owner>/protocore-rust -n release-v2.0.0a26 -D release   # или zip со страницы запуска
+cd release
+sha256sum --ignore-missing -c SHA256SUMS     # у каждого оставленного файла должно быть OK; на любом другом ответе стоп
+cd .. && pip uninstall protocore
+pip install release/protocore_rust-2.0.0a26-cp312-abi3-manylinux_2_28_x86_64.whl
 ```
 
-Из файла колеса или из исходников (Rust 1.98 из `rust-toolchain.toml` и `maturin`):
+Суммы проверяйте до первого `pip install` и на той машине, где ставите: колесо,
+у которого в `SHA256SUMS` стоит `FAILED` или нет строки, не ставят.
+
+**Сборка локально.** `scripts/gate_manylinux.sh` собирает то же колесо, что уходит в
+релиз (Docker; `--arch aarch64` — кросс-сборка), и кладёт его в
+`target/manylinux/wheels/<arch>/release/`. Без Docker `maturin build --release`
+(Rust 1.98 из `rust-toolchain.toml` и `maturin`) соберёт колесо для этой машины; его
+платформенный тег — glibc машины, а не `manylinux_2_28`. Колесо, которое вы переносите на
+другую машину, зафиксируйте через `sha256sum` и сверьте там.
 
 ```bash
-pip install dist/protocore_rust-2.0.0a26-*.whl
-# или
-pip install maturin && maturin build --release && pip install target/wheels/protocore_rust-*.whl
+scripts/gate_manylinux.sh
+pip uninstall protocore
+pip install target/manylinux/wheels/x86_64/release/protocore_rust-2.0.0a26-*.whl
 ```
 
 Проверка:
@@ -254,6 +276,8 @@ provider = NativeOpenAICompatibleProvider(
 (`drives_native`, `drives_total`, `inline_host_calls`, ...).
 
 ## Производительность
+
+<!-- bench:final -->
 
 Измеряет `bench/turn_bench.py`, судит `bench/bench_gate.py` по четырём
 утверждённым целям. Условия: in-memory адаптеры, синтетическая история из
