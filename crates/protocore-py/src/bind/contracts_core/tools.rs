@@ -101,7 +101,7 @@ impl crate::types::model::ModelHooks<PyToolContext> for ToolContextHooks {
 
 fn declared(key: &Bound<'_, PyAny>) -> PyResult<()> {
     // `key in frozenset` hashes the key first.
-    key.hash()?;
+    crate::types::interpreter::hash_as_set_element(key)?;
     let known = CORE_TOOL_CONTEXT_METADATA_KEYS
         .iter()
         .any(|name| key.eq(*name).unwrap_or(false));
