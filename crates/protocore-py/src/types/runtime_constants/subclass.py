@@ -172,6 +172,22 @@ class _ClassAttribute:
         return getattr(model_of(owner), self._name)
 
 
+def _own_annotations(cls: type) -> dict[str, Any]:
+    """The annotations ``cls``'s own body states, a name unresolved as its text.
+
+    Up to 3.13 the body leaves them in the class dictionary; from 3.14 on
+    (PEP 649) it leaves the function that evaluates them, which
+    ``annotationlib`` calls.
+    """
+    if sys.version_info < (3, 14):
+        return dict(cls.__dict__.get("__annotations__", {}))
+    import annotationlib
+
+    stated = annotationlib.get_annotations(cls, format=annotationlib.Format.FORWARDREF)
+    return {name: hint.__forward_arg__ if isinstance(hint, annotationlib.ForwardRef) else hint
+            for name, hint in stated.items()}
+
+
 def init_subclass(cls: type, **kwargs: Any) -> None:
     """Take a new subclass's body off it and give it the model's protocol."""
     body = {name: value for name, value in vars(cls).items() if name not in _NOT_BODY}
@@ -190,7 +206,7 @@ def init_subclass(cls: type, **kwargs: Any) -> None:
     # property of a computed field reads the instance's fields, a validator
     # is the plain function or classmethod. A private attribute's default
     # goes too: the value is the instance's.
-    own = {name for name, annotation in body.get("__annotations__", {}).items()
+    own = {name for name, annotation in _own_annotations(cls).items()
            if "ClassVar" not in str(annotation)}
     for name, value in body.items():
         if isinstance(value, pydantic._internal._decorators.PydanticDescriptorProxy):

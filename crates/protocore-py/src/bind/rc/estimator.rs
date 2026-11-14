@@ -11,10 +11,11 @@
 //! sum the error `round()` raises, and a sum beyond `i64` an integer of any
 //! size, as Python's `int` is.
 
-use pyo3::exceptions::{PyOverflowError, PyValueError, PyZeroDivisionError};
+use pyo3::exceptions::PySystemError;
 use pyo3::prelude::*;
 use pyo3::types::{PyFloat, PyModule, PyString};
 
+use crate::types::interpreter;
 use protocore::runtime::token_counting::{
     EstimateError, TokenRatios, estimate_sum, round_estimate,
 };
@@ -32,13 +33,17 @@ fn characters(text: &Bound<'_, PyString>) -> PyResult<String> {
     }
 }
 
-fn python_error(error: EstimateError) -> PyErr {
+/// The error the pin's arithmetic raises, raised by the interpreter: a
+/// division of a float by zero, or `round()` of an infinite or NaN float.
+fn python_error(py: Python<'_>, error: EstimateError) -> PyErr {
+    let rounded = |value: f64| match PyFloat::new(py, value).call_method0("__round__") {
+        Err(error) => error,
+        Ok(_) => PySystemError::new_err(format!("the interpreter rounded {value}")),
+    };
     match error {
-        EstimateError::ZeroRatio => PyZeroDivisionError::new_err("float division by zero"),
-        EstimateError::Infinite => {
-            PyOverflowError::new_err("cannot convert float infinity to integer")
-        }
-        EstimateError::NotANumber => PyValueError::new_err("cannot convert float NaN to integer"),
+        EstimateError::ZeroRatio => interpreter::float_division_by_zero(py, 1.0),
+        EstimateError::Infinite => rounded(f64::INFINITY),
+        EstimateError::NotANumber => rounded(f64::NAN),
     }
 }
 
@@ -61,10 +66,10 @@ fn estimate_tokens(
         cjk,
         json_struct,
     };
-    let Some(sum) = estimate_sum(&text, &ratios).map_err(python_error)? else {
+    let Some(sum) = estimate_sum(&text, &ratios).map_err(|error| python_error(py, error))? else {
         return Ok(0i64.into_pyobject(py)?.into_any().unbind());
     };
-    match round_estimate(sum).map_err(python_error)? {
+    match round_estimate(sum).map_err(|error| python_error(py, error))? {
         Some(tokens) => Ok(tokens.into_pyobject(py)?.into_any().unbind()),
         // Past i64: Python's int of the rounded float, which is exact.
         None => Ok(py
