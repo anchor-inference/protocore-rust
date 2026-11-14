@@ -47,6 +47,7 @@ use crate::surface::namespace::{module, publish};
 
 pub(crate) mod callable;
 pub(crate) mod counters;
+pub(crate) mod depth;
 pub(crate) mod drive;
 pub(crate) mod gil;
 pub(crate) mod handoff;
@@ -56,6 +57,7 @@ pub(crate) mod host_error;
 pub(crate) mod loop_queue;
 pub(crate) mod profile;
 pub(crate) mod py_clock;
+pub(crate) mod pyobj;
 pub(crate) mod runtime;
 pub(crate) mod snapshot_py;
 pub(crate) mod spin;

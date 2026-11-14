@@ -95,6 +95,7 @@ impl View {
 
 /// `value` as a [`View`].
 fn to_view(keys: &mut Keys<'_>, value: &Value) -> PyResult<View> {
+    let _level = crate::rt::depth::Level::enter(keys.py, c" while converting a snapshot")?;
     let py = keys.py;
     Ok(match value {
         Value::Array(items) => {
@@ -159,6 +160,7 @@ impl<'py> Keys<'py> {
 
 /// `value` as Python objects: new dicts and lists all the way down.
 fn to_py<'py>(keys: &mut Keys<'py>, value: &Value) -> PyResult<Bound<'py, PyAny>> {
+    let _level = crate::rt::depth::Level::enter(keys.py, c" while converting a snapshot")?;
     let py = keys.py;
     Ok(match value {
         Value::Null => py.None().into_bound(py),
