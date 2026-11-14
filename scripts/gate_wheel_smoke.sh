@@ -3,83 +3,107 @@
 # License, v. 2.0. If a copy of the MPL was not distributed with this
 # file, You can obtain one at https://mozilla.org/MPL/2.0/.
 #
-# Smoke of a release wheel on one interpreter of its architecture, in the
-# manylinux_2_28 image (glibc 2.28, CPython from /opt/python), with only the
-# wheel and its dependencies installed: export/scripts/gate_wheel_smoke.py.
+# Smoke of the release wheel of a build on one interpreter of its
+# architecture, with only the wheel and its dependencies installed:
+# export/scripts/gate_wheel_smoke.py. The build's directory is checked against
+# its manifest first (export/scripts/gate_manifest.py verify), in the
+# container that installs the wheel.
 #
-#   scripts/gate_wheel_smoke.sh x86_64 cp312 dist/x86_64/release/<wheel>.whl
-#   scripts/gate_wheel_smoke.sh aarch64 cp314 dist/aarch64/release/<wheel>.whl
+#   scripts/gate_wheel_smoke.sh x86_64 cp312 <build dir>     # e.g. the wheels-x86_64 artifact
+#   scripts/gate_wheel_smoke.sh aarch64 cp314 <build dir>    # wheels-aarch64
 #
-# x86_64: a fresh venv in a quay.io/pypa/manylinux_2_28_x86_64 container, pip
-# installs the wheel. aarch64 on an x86_64 machine: under QEMU user mode
-# without touching the host's binfmt_misc - the root filesystem of
-# quay.io/pypa/manylinux_2_28_aarch64 is unpacked into target/qemu/, uv installs
-# the wheel and its aarch64 dependencies into a fresh directory for that
-# interpreter, and `qemu-aarch64-static -L <rootfs>` runs the image's python on
-# it. qemu-aarch64-static (multiarch/qemu-user-static v7.2.0-1) is fetched
-# once into target/tools/ and checked against its sha256.
-# GATE_DOCKER_ARGS adds arguments to `docker run`. Exit status: the smoke's.
+# x86_64: in a container of GATE_IMAGE_X86_64 (manylinux_2_28, glibc 2.28,
+# CPython from /opt/python) that sees only the build directory (read-only)
+# and the two scripts: a fresh venv, pip installs the wheel. aarch64 on an
+# x86_64 machine: under QEMU user mode, without touching the host's
+# binfmt_misc. The root filesystem of GATE_IMAGE_AARCH64 is unpacked once per
+# digest into the trust class's cache (scripts/gate_container.sh --cache-dir);
+# then, in a container of GATE_IMAGE_X86_64 (scripts/gate_container.sh, slot
+# `smoke`) that sees it read-only, uv installs the wheel and its aarch64
+# dependencies into a fresh directory, and qemu-aarch64-static (checked by
+# sha256, scripts/gate_pins.sh) runs the image's python on it. Images by
+# digest; GATE_DOCKER_ARGS adds arguments to `docker run`. Exit status: the
+# smoke's.
 set -euo pipefail
 
 cd "$(dirname "$0")/.."
+# shellcheck source=scripts/gate_pins.sh
+. scripts/gate_pins.sh
 if [ $# -ne 3 ]; then
-    echo "usage: scripts/gate_wheel_smoke.sh <x86_64|aarch64> <cp312|cp313|cp314> <wheel>" >&2
+    echo "usage: scripts/gate_wheel_smoke.sh <x86_64|aarch64> <cp312|cp313|cp314> <build dir>" >&2
     exit 2
 fi
-arch=$1 py=$2 wheel=$3
+arch=$1 py=$2 dist=$3
 case "$py" in cp312|cp313|cp314) ;; *) echo "gate_wheel_smoke: no interpreter $py" >&2; exit 2 ;; esac
-[ -f "$wheel" ] || { echo "gate_wheel_smoke: no wheel $wheel" >&2; exit 2; }
-image=quay.io/pypa/manylinux_2_28_$arch
-smoke=export/scripts/gate_wheel_smoke.py
+[ -d "$dist" ] || { echo "gate_wheel_smoke: no build directory $dist" >&2; exit 2; }
+dist=$(cd "$dist" && pwd)
+wheels=("$dist"/release/*.whl)
+[ "${#wheels[@]}" -eq 1 ] && [ -f "${wheels[0]}" ] || { echo "gate_wheel_smoke: $dist/release holds no one wheel" >&2; exit 1; }
+wheel=release/$(basename "${wheels[0]}")
+commit=${GITHUB_SHA:-$(git rev-parse HEAD)}
 
 case "$arch" in
 x86_64)
     stage=$(mktemp -d "$PWD/target/smoke-XXXXXX")
     trap 'rm -rf "$stage"' EXIT
-    cp "$wheel" "$smoke" "$stage/"
+    cp export/scripts/gate_wheel_smoke.py export/scripts/gate_manifest.py "$stage/"
+    docker image inspect "$GATE_IMAGE_X86_64" > /dev/null 2>&1 || docker pull -q "$GATE_IMAGE_X86_64" > /dev/null
+    echo "container $GATE_IMAGE_X86_64 (smoke $arch $py)"
     # shellcheck disable=SC2086 # GATE_DOCKER_ARGS is a list of arguments
-    docker run --rm --label protocore-rust-ci ${GATE_DOCKER_ARGS:-} -v "$stage:/io:ro" "$image" bash -euc "
+    docker run --rm --init --label protocore-rust-ci --user "$(id -u):$(id -g)" --cap-drop=ALL \
+        --security-opt=no-new-privileges --pids-limit=4096 ${GATE_DOCKER_ARGS:-} -e HOME=/tmp/home \
+        -v "$stage:/io:ro" -v "$dist:/dist:ro" "$GATE_IMAGE_X86_64" bash -euc "
+        /opt/python/cp312-cp312/bin/python /io/gate_manifest.py verify /dist --commit $commit
         /opt/python/$py-$py/bin/python -m venv /tmp/venv
-        /tmp/venv/bin/python -m pip install -q --disable-pip-version-check /io/*.whl
+        /tmp/venv/bin/python -m pip install -q --disable-pip-version-check /dist/$wheel
         cd /tmp && /tmp/venv/bin/python -P /io/gate_wheel_smoke.py
     "
     ;;
 aarch64)
-    qemu=target/tools/qemu-aarch64-static
-    qemu_sha=dce64b2dc6b005485c7aa735a7ea39cb0006bf7e5badc28b324b2cd0c73d883f
-    if [ ! -x "$qemu" ] || [ "$(sha256sum "$qemu" | cut -d' ' -f1)" != "$qemu_sha" ]; then
-        mkdir -p target/tools
-        curl -sSLfo "$qemu" https://github.com/multiarch/qemu-user-static/releases/download/v7.2.0-1/qemu-aarch64-static
-        [ "$(sha256sum "$qemu" | cut -d' ' -f1)" = "$qemu_sha" ] || { echo "gate_wheel_smoke: $qemu: wrong sha256" >&2; exit 1; }
-        chmod +x "$qemu"
-    fi
-    docker pull -q --platform linux/arm64 "$image" > /dev/null
-    digest=$(docker image inspect --format '{{.Id}}' "$image" | cut -d: -f2 | cut -c1-16)
-    rootfs=target/qemu/rootfs-$digest
+    cache=$(scripts/gate_container.sh --cache-dir)
+    docker image inspect "$GATE_IMAGE_AARCH64" > /dev/null 2>&1 \
+        || docker pull -q --platform linux/arm64 "$GATE_IMAGE_AARCH64" > /dev/null
+    digest=${GATE_IMAGE_AARCH64##*@sha256:}
+    rootfs=$cache/qemu/rootfs-${digest:0:16}
     if [ ! -f "$rootfs/.complete" ]; then
-        # The image's directories are read-only to their owner (/usr/lib64 is 0555): made writable, so that
-        # rm -rf target (git clean, the runner's cleanup) can remove the tree again.
-        [ ! -d target/qemu ] || chmod -R u+rwX target/qemu
-        rm -rf target/qemu
+        # The image's directories are read-only to their owner (/usr/lib64 is 0555): made writable, so that the
+        # cache can be removed again.
+        [ ! -d "$cache/qemu" ] || chmod -R u+rwX "$cache/qemu"
+        rm -rf "$cache/qemu"
         mkdir -p "$rootfs"
-        cid=$(docker create --platform linux/arm64 --label protocore-rust-ci "$image" true)
+        cid=$(docker create --platform linux/arm64 --label protocore-rust-ci "$GATE_IMAGE_AARCH64" true)
         docker export "$cid" | tar -x -C "$rootfs" --exclude='dev/*'
         docker rm "$cid" > /dev/null
         chmod -R u+rwX "$rootfs"
         touch "$rootfs/.complete"
     fi
-    version=$(sed -E 's/^cp3([0-9]+)$/3.\1/' <<< "$py")
-    # /opt/python/<py> is a link the image resolves in its own root; the interpreter is under /opt/_internal.
-    python=$(find "$rootfs/opt/_internal" -maxdepth 3 -path "*/cpython-$version.[0-9]*/bin/python$version" \
-             ! -path '*nogil*' | head -n 1)
-    [ -n "$python" ] || { echo "gate_wheel_smoke: no CPython $version in $image" >&2; exit 1; }
-    site=$(mktemp -d "$PWD/target/smoke-$py-XXXXXX")
-    trap 'rm -rf "$site"' EXIT
-    uv pip install -q --target "$site" --python-platform aarch64-manylinux_2_28 --python-version "$version" \
-        --only-binary :all: "$wheel"
-    (cd "$site" && PYTHONPATH="$site" PYTHONDONTWRITEBYTECODE=1 \
-        "$OLDPWD/$qemu" -L "$OLDPWD/$rootfs" "$OLDPWD/$python" -P \
-        "$OLDPWD/$smoke" --site "$site")
+    echo "rootfs $GATE_IMAGE_AARCH64 ($rootfs)"
+    # shellcheck disable=SC2016 # expanded in the container
+    GATE_SMOKE_PY=$py GATE_SMOKE_WHEEL=$wheel GATE_SMOKE_COMMIT=$commit \
+        scripts/gate_container.sh --slot smoke --tools uv --in dist="$dist" --in rootfs="$rootfs" -- bash -euc '
+        . scripts/gate_pins.sh
+        python3 export/scripts/gate_manifest.py verify /w/in/dist --commit "$GATE_SMOKE_COMMIT"
+        qemu=$GATE_TOOLS_DOWNLOADS/qemu-aarch64-static-$GATE_QEMU_SHA256
+        if [ ! -f "$qemu" ] || [ "$(sha256sum "$qemu" | cut -d" " -f1)" != "$GATE_QEMU_SHA256" ]; then
+            curl -sSfL --retry 3 -o "$qemu.part" "$GATE_QEMU_URL"
+            [ "$(sha256sum "$qemu.part" | cut -d" " -f1)" = "$GATE_QEMU_SHA256" ] \
+                || { echo "gate_wheel_smoke: $GATE_QEMU_URL: wrong sha256" >&2; exit 1; }
+            mv "$qemu.part" "$qemu"
+        fi
+        cp "$qemu" "$HOME/qemu-aarch64-static" && chmod +x "$HOME/qemu-aarch64-static"
+        echo "tool qemu-aarch64-static (sha256 ${GATE_QEMU_SHA256:0:16})"
+        version=$(sed -E "s/^cp3([0-9]+)$/3.\1/" <<< "$GATE_SMOKE_PY")
+        # /opt/python/<py> is a link the image resolves in its own root; the interpreter is under /opt/_internal.
+        python=$(find /w/in/rootfs/opt/_internal -maxdepth 3 -path "*/cpython-$version.[0-9]*/bin/python$version" \
+                 ! -path "*nogil*" | head -n 1)
+        [ -n "$python" ] || { echo "gate_wheel_smoke: no CPython $version in the aarch64 image" >&2; exit 1; }
+        site=$HOME/site
+        uv pip install -q --target "$site" --python-platform aarch64-manylinux_2_28 --python-version "$version" \
+            --only-binary :all: "/w/in/dist/$GATE_SMOKE_WHEEL"
+        cd "$site" && PYTHONPATH="$site" PYTHONDONTWRITEBYTECODE=1 \
+            "$HOME/qemu-aarch64-static" -L /w/in/rootfs "$python" -P \
+            /w/protocore-rust/export/scripts/gate_wheel_smoke.py --site "$site"
+    '
     ;;
 *)
     echo "gate_wheel_smoke: no smoke for $arch (x86_64, aarch64)" >&2

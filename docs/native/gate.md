@@ -430,98 +430,191 @@ The repository lives on GitHub, private. Its standard hosted runner (2 vCPU,
 8 GB, 14 GB of disk; `bench.json` of a CI run records `cpus 2`) cannot hold
 the gate: the gate's and the release's fat-LTO wheels built together hold
 11.2 GB of anonymous memory (two `rustc` of the extension at about 4.5 GB
-each; measured in the cgroup of a `gate_matrix.sh 3.13.12` run), and the
-runner was killed ("The runner has received a shutdown signal", exit 143). And
-the step ran under the runner's `bash -e`, so an honest RED (3) failed the job
-before the mapping ran: the workflow could not be green. So the heavy jobs run
-on a self-hosted runner on the devhub (labels `self-hosted, linux, x64,
-protocore-rust`; installed under `.ci-runner/` of the workspace, a systemd
-user unit with `MemoryMax=24G`, `CPUQuota=800%`, `Nice=10`, idle I/O, one job
-at a time), and only what is light stays hosted, so it is seen when the
+each), and the runner was killed ("The runner has received a shutdown
+signal", exit 143). So the heavy jobs run on one self-hosted runner (labels
+`self-hosted, linux, x64, protocore-rust`; a systemd user unit with
+`MemoryMax=24G`, `CPUQuota=800%`, `Nice=10`, idle I/O, `NoNewPrivileges`, one
+job at a time), and what is light stays hosted, so it is seen when the
 self-hosted runner is down:
 
 | job | runner | what it runs |
 |---|---|---|
 | `lint` | hosted | `GATE_STEPS=lint` (fmt, clippy with `--all-features` and without; one cargo job: 3.5 GB anonymous instead of 6.9 GB with two) and `cargo deny --locked check` (`deny.toml`: licenses, RustSec advisories, yanked and unmaintained crates, sources) |
-| `wheels` | self-hosted | `wheels.yml`: the manylinux_2_28 wheels, the sdist, the gate's wheel, the smoke |
+| `stack-depth` | hosted | `cargo test -p protocore --test ports_stack_depth` (debug: a document 100 000 deep on a 256 KiB thread, what the ingresses admit on a 2 MiB worker stack, the scan for unguarded recursion) |
+| `miri` | hosted | `cargo miri test -p protocore --lib` on the pinned nightly (`GATE_NIGHTLY`), the subset of `docs/native/integration.md` (json_utils, locks, stack switching, snapshot, stemmers, ask_user, history, types, evidence, run state, clock; the four tests that do not end under the interpreter skipped by name) |
+| `fuzz` | hosted | every target of `fuzz/` (`cargo fuzz list`) for 60 s, `-rss_limit_mb=4096 -timeout=30`, cargo-fuzz 0.13.2 on the pinned nightly; a crash, leak, OOM or timeout fails the job, the input is kept as an artifact |
+| `pr-review`, `approve` | hosted | pull requests only: see below |
+| `wheels` | self-hosted | `wheels.yml`: the manylinux_2_28 wheels, the sdist, the gate's wheel, their manifest, the smoke |
 | `gate` | self-hosted | the whole of `scripts/gate.sh` on `python`, on the wheels of `wheels` |
 | `matrix` (3.13.12, 3.14.3) | self-hosted | `scripts/gate_matrix.sh <version>` (the binding's tests and the pin's suite), on the same wheels |
+| `debug` | self-hosted | `scripts/gate_debug.sh`: the areas `stream`, `dispatch` (with `test_deep_nesting_guard.py` and the cancellation tests) and `integration` and `tests/scenarios/test_stop.py` of the pin on debug wheels (`GATE_WHEEL_PROFILE=debug`: both wheels without `--release`, debug assertions on). A `debug_assert!` that a race trips (a panic) is an open failure of its node: the job is red until it is fixed, never hidden |
 
-No job runs for a pull request from a fork (`if:` on every job; the runner
-must not run code the repository's members did not push). Every gate job runs
-`scripts/gate_ci.sh <groups>` (or `--matrix <version>`): the gate's output in
-`target/gate-run-<name>.log`, its block in the job's summary, and the exit
-status mapped as the gate defines it - 0 PASS; 3 RED, honest: a green job with
-a warning and the RED block; anything else fails the job. Nothing is
-`continue-on-error`. A self-hosted job keeps `target/` between runs (checkout
-with `clean: false`, then `git clean -ffd`, which leaves ignored files): cargo's
-builds, the containers' caches and the gate's reference cache are reused; the
-runner's job-completed hook removes every `target/` when `.ci-runner/` grows
-over 60 GB.
+Every gate job runs `scripts/gate_ci.sh <groups>` (or `--matrix <version>`,
+`--debug`): the gate's output in `target/gate-run-<name>.log`, its block in
+the job's summary, and the exit status mapped as the gate defines it - 0 PASS;
+3 RED: a green job with a warning and the RED block, and 3 now means only the
+accepted states (`ACCEPTED_RED` upstream, a deferred check, a benchmark target
+not native yet; see "What may be RED and what fails" above); anything else
+fails the job - a new open failure or a regression of the upstream suite is a
+FAIL. Nothing is `continue-on-error`.
 
 `GATE_STEPS` (see the head of `scripts/gate.sh`) runs some groups of the
 gate's steps; a run of some groups says which in its block.
 
+### CI: who runs what where (the trust model)
+
+The self-hosted runner is a developer's machine, so the line is drawn by what
+runs where:
+
+- **What runs on the machine itself** is the runner, the pinned actions
+  (checkout, artifacts) and the workflow's own steps, which only start
+  containers: `scripts/gate_container.sh`, `scripts/gate_manylinux.sh` and
+  `scripts/gate_wheel_smoke.sh` (they read `scripts/gate_pins.sh`). The runner
+  needs docker, which is root on the machine; so these files and
+  `.github/**` are trusted code, and a pull request that changes them is read
+  before it is approved (below).
+- **Everything the repository's code does** - cargo, `build.rs`, proc
+  macros, maturin, the tests, the gate's Python, the binding, the pin's suite
+  on the wheel - runs in a container (`scripts/gate_container.sh`): an image
+  by digest (`GATE_IMAGE_X86_64`, the cross image for aarch64); the checkout,
+  the upstream checkout, the job's inputs read-only and its outputs; a `HOME`
+  of its own, empty, made for the command and removed after it; run as the
+  user, `--cap-drop=ALL`, `no-new-privileges`, a pid limit, memory and CPU
+  limits of its own (`GATE_DOCKER_ARGS`). **No docker socket and no `HOME` of
+  the machine** inside. That is why the jobs do not use `container:`: the
+  runner mounts `/var/run/docker.sock` into a job container. The aarch64 smoke
+  runs QEMU user mode inside such a container too (only the image's root
+  filesystem is unpacked on the machine, from the image by digest).
+  `check_workflow.py` refuses a self-hosted step that starts cargo, rustup,
+  Python, uv, maturin, pytest or a gate script outside `gate_container.sh`,
+  and any `container:`/`services:` on a self-hosted job.
+- **Caches by trust class.** `GATE_CI_CLASS` is `pr` for a pull request and
+  `trusted` for a push to main and a tag; each class has its own directory
+  under `GATE_CI_CACHE_ROOT/<class>` (the runner's unit sets the root): cargo
+  and rustup homes, uv's cache and interpreters, checked downloads, and a
+  `target/` per job slot (cargo's builds, the gate's venvs and reference
+  cache). A trusted build never reads what a pull request could have written.
+  The checkout itself is fresh for every job (no `clean: false`). The
+  job-completed hook removes containers a cancelled job left and keeps the
+  runner's directory under 60 GB (the `pr` cache goes first).
+- **Pull requests.** No job runs for a pull request from a fork. For a pull
+  request of the repository, the hosted `pr-review` job lists in its summary
+  the files of the pull request that run on the machine (`.github/**` and the
+  scripts above), and every self-hosted job waits for `approve`, a job of the
+  environment `self-hosted-pr`: a reviewer of that environment approves the
+  run on its page after reading them. `approve` fails closed: when the
+  environment has no required reviewers (GitHub makes a missing environment
+  without any rule) it fails, and no self-hosted job runs.
+  The environment is configured in the repository's settings (Settings →
+  Environments → New environment `self-hosted-pr` → Required reviewers, with
+  "Prevent self-review"; no deployment branch rule is needed).
+- **What this does not cover.** An approved pull request that changes the
+  host-side files above runs them on the machine as the runner's user: the
+  review is the boundary for those. The pull requests' cache is shared by all
+  pull requests (an approved one could leave something for the next one, never
+  for main). The hosted jobs are fresh machines; the hosted `lint` job's cargo
+  cache is saved from main only.
+
+### CI: pins and the manifest
+
+- **Pins** (`scripts/gate_pins.sh`, one `KEY=value` per line): the three
+  images by digest; uv (`reference_env.toml`'s version), rustup-init, PyYAML
+  (by `--require-hashes`) and qemu-aarch64-static by sha256; a dated nightly;
+  maturin and auditwheel by version. `scripts/gate_tools.sh` fetches each once
+  into the class's download cache, checks the sha256 before every use, and
+  refuses a mismatch; a rustup in `CARGO_HOME` (and every proxy beside it)
+  must be the pinned rustup-init byte for byte or it is installed again, and
+  self-update is off. Every container prints the image it ran and the tools
+  their versions (`container ...`, `tool ...` lines), and every build writes
+  `build-info.json` (image, glibc, rustc, cargo, rustup, maturin, auditwheel,
+  uv, features). To move a pin: the new digest
+  (`docker buildx imagetools inspect <image>:<tag>`) or the release's
+  `.sha256`, one line.
+- **Manifest** (`export/scripts/gate_manifest.py`): the wheels job writes,
+  per architecture, `manifest.json` (the commit; per file its kind,
+  architecture, features, size, sha256 and the build-info of its build) and
+  `SHA256SUMS`. Every consumer verifies both before it uses a file: both
+  present and naming the same digests, every file those bytes, no wheel or
+  sdist the manifest does not list, the commit the tree's. `GATE_WHEELS_FROM`
+  (`_given_wheels` of `run_upstream_tests.py`) refuses anything else, never
+  falling back to a build; the smoke verifies in the container that installs
+  the wheel; the release verifies each build and writes one manifest and
+  `SHA256SUMS` of its own. The manifest is the producer's statement, kept with
+  the artifacts of the same run: it catches a file changed or swapped on the
+  way, not a dishonest producer (that would need an attestation of a trusted
+  builder).
+
+### CI: wheels and release
+
 **Wheels** (`wheels.yml`, called by `gate.yml` and by `release.yml`, on the
 self-hosted runner). `scripts/gate_manylinux.sh [--arch x86_64|aarch64]
-[--features gate]`: maturin 1.15.0 in docker, in the manylinux_2_28 container
-(glibc 2.28), abi3 for CPython 3.12 and later, fat LTO - x86_64 in
+[--features gate] [--sdist]`: maturin in the manylinux_2_28 container (glibc
+2.28), abi3 for CPython 3.12 and later, fat LTO - x86_64 in
 `quay.io/pypa/manylinux_2_28_x86_64`, aarch64 cross-compiled in
-`ghcr.io/rust-cross/manylinux_2_28-cross:aarch64` (the image maturin-action
-uses). `auditwheel show` must call each wheel `manylinux_2_28_<arch>`. The
-containers run under dockerd, outside the runner's limits, so the job gives
-them `--memory=16g --cpus=6` (`GATE_DOCKER_ARGS`). The sdist must carry the
-manifests, the lock, `rust-toolchain.toml`, the licences and the Python
-package. With `gate-wheel` the job also builds the gate's wheel (feature
-`gate`) and writes `source.json` (`{"head": <sha>, "features": {...}}`).
-`scripts/gate_wheel_smoke.sh <arch> <cp312|cp313|cp314> <wheel>` installs a
-release wheel with its dependencies only and runs
-`export/scripts/gate_wheel_smoke.py` on the manylinux_2_28 image's CPython:
-`protocore` and `protocore._rs` come from where the wheel was installed, the
-extension is its one abi3 object, and a text turn on `InMemoryLLMProvider`
-streams its deltas and is one native drive. x86_64 runs in a fresh venv in the
-container; aarch64 runs under QEMU user mode without touching the host's
-binfmt_misc: the image's root filesystem is unpacked into `target/qemu/`, uv
-installs the wheel and its aarch64 dependencies into a fresh directory, and
-`qemu-aarch64-static -L <rootfs>` (multiarch/qemu-user-static v7.2.0-1, checked
-by sha256) runs the image's python on it.
+`ghcr.io/rust-cross/manylinux_2_28-cross` (the image maturin-action uses),
+both by digest, through `gate_container.sh` (slot `wheels`). `auditwheel
+show` must call each wheel `manylinux_2_28_<arch>`. The containers run under
+dockerd, outside the runner's limits, so the job gives them `--memory=16g
+--cpus=6` (`GATE_DOCKER_ARGS`; the gate's jobs 20 GB and 8 CPUs). The sdist
+must carry the manifests, the lock, `rust-toolchain.toml`, the licences and
+the Python package. With `gate-wheel` the job also builds the gate's wheel
+(feature `gate`). `scripts/gate_wheel_smoke.sh <arch> <cp312|cp313|cp314>
+<build dir>` verifies the build's manifest, installs its release wheel with its
+dependencies only and runs `export/scripts/gate_wheel_smoke.py` on the
+manylinux_2_28 image's CPython: `protocore` and `protocore._rs` come from
+where the wheel was installed, the extension is its one abi3 object, and a
+text turn on `InMemoryLLMProvider` streams its deltas and is one native drive.
+x86_64 runs in a fresh venv in a container that sees only the build
+directory; aarch64 runs under QEMU user mode without touching the host's
+binfmt_misc, in a container that sees the image's root filesystem read-only:
+uv installs the wheel and its aarch64 dependencies into a fresh directory, and
+`qemu-aarch64-static -L <rootfs>` (multiarch/qemu-user-static v7.2.0-1, by
+sha256) runs the image's python on it.
 
 The `gate` and `matrix` jobs do not build wheels: `GATE_WHEELS_FROM=<dir>`
-makes `run_upstream_tests.py` take `<dir>/gate/*.whl` and
-`<dir>/release/*.whl` instead of building them, and only when `source.json`
-names this commit, the features are the gate's and the tree is its commit
-(`_given_wheels`); any other case is a refusal, never a fallback to a build.
-So the suite, the binding's tests, the release checks and the benchmark run on
-the very wheel a release ships, on every interpreter.
+(`/w/in/wheels`, the artifact handed to the container read-only) makes
+`run_upstream_tests.py` take `<dir>/gate/*.whl` and `<dir>/release/*.whl`
+instead of building them, after the manifest check above, and only when the
+features are the gate's and the tree is its commit; any other case is a
+refusal. So the suite, the binding's tests, the release checks and the
+benchmark run on the very wheel a release ships, on every interpreter.
 
-**Release** (`release.yml`): a tag `v<version>` (it must be `pyproject.toml`'s
-version) runs `wheels.yml` and keeps `release-<tag>`: both wheels, the sdist
-and `SHA256SUMS`, as the run's artifacts. It publishes nothing: no package
-index, no GitHub release, `contents: read`.
+**Release** (`release.yml`): a tag `v<version>` (it must be
+`pyproject.toml`'s version) runs `wheels.yml` and keeps `release-<tag>`: both
+wheels and the sdist under `<arch>/<kind>/` with their build-info, one
+`manifest.json` and `SHA256SUMS`, as the run's artifacts. It publishes
+nothing: no package index, no GitHub release, `contents: read`.
 
 `export/scripts/check_workflow.py` (a `gate.d/gate.toml` check, `workflow`)
-reads the four files (the workflows and `.github/actions/setup`) and checks:
-triggers and `contents: read`; no `continue-on-error` on a job or a step,
-`fail-fast: false`, a timeout on every job; every outside action pinned to a
-commit; the fork guard on every job; `lint` hosted, the rest on the
-self-hosted labels; `gate` runs every group of `ALL_STEPS` through
-`gate_ci.sh`, which maps 0 / 3 / anything else, `matrix` is
-`reference_env.toml`'s `matrix`; both wait for the wheels and run on them; the
-gate job's interpreters and `cargo fetch`; `cargo deny` on `deny.toml`; the
-self-hosted checkouts; the upstream checkout beside the repository with its
-history; the scripts and files the steps name exist; one maturin version;
-x86_64 + aarch64 + the gate's wheel through `gate_manylinux.sh`, the sdist,
-the containers' limits, the smoke on two architectures and three interpreters;
-and that nothing publishes. On the CI (`CI` set) a missing PyYAML is a
-failure, not a skip. `crates/protocore-py/tests/test_gate_workflow.py` runs it
-against the real files and 31 ways of drifting, and runs `gate_ci.sh` on a
-gate that exits 0, 3, 1 and 2; `crates/protocore-py/tests/test_gate_ci_split.py`
-holds `GATE_STEPS` and `GATE_WHEELS_FROM`. `actionlint` 1.7.12 (with
-shellcheck 0.11.0; `.github/actionlint.yaml` names the runner's label) passes
-on all three workflows.
-
-What only GitHub can show: the jobs as the runner runs them (the checkouts, the
-artifacts passed between jobs, the hosted lint job's time), the cache's effect.
+reads the four files (the workflows and `.github/actions/setup`, which only
+the hosted jobs use) and checks: triggers and `contents: read` (only
+`approve` adds `actions: read`, to read its environment's rules); no
+`continue-on-error` on a job or a step, `fail-fast: false`, a timeout on every
+job; every outside action pinned to a commit; each job's `if:` (the fork
+guard, the pull-request jobs, the approval for every self-hosted job);
+`approve` in `self-hosted-pr`, failing closed; `GATE_CI_CLASS`; the
+self-hosted jobs run the repository's code in containers only (above), with
+limits, on a fresh checkout; `gate` runs every group of `ALL_STEPS` through
+`gate_ci.sh`, which maps 0 / 3 / anything else, and the upstream verdict is
+`upstream_verdict`; `matrix` is `reference_env.toml`'s `matrix`; both take the
+wheels job's wheels through `GATE_WHEELS_FROM`, verified against the manifest;
+the gate job's interpreters and `cargo fetch`; `cargo deny`; the hardening
+jobs' commands; the debug job; the pins (digests, sha256s, uv's version, a
+dated nightly) and no unpinned download or image by tag; the upstream checkout
+beside the repository with its history; the scripts and files the steps name
+exist; x86_64 + aarch64 + the gate's wheel through `gate_manylinux.sh`, the
+sdist, the manifest written and verified by the smoke and the release, the
+smoke on two architectures and three interpreters; and that nothing
+publishes. On the CI (`CI` set) a missing PyYAML is a failure, not a skip.
+`crates/protocore-py/tests/test_gate_workflow.py` runs it against the real
+files and the ways of drifting (including a step that runs cargo or a gate
+script on the machine, a `container:` job, a self-hosted job that does not
+wait for the approval, an approval that does not fail closed, an image by tag,
+a pin that moved), and runs `gate_ci.sh` on a gate that exits 0, 3, 1 and 2;
+`crates/protocore-py/tests/test_gate_ci_split.py` holds `GATE_STEPS`,
+`GATE_WHEELS_FROM` and the manifest (a replaced byte, other checksums, a stray
+wheel, another commit: refused); `crates/protocore-py/tests/test_gate_verdict.py`
+the verdict.
 
 ## Patches the tests make: `scan_monkeypatch.py`
 

@@ -4,12 +4,14 @@
 # file, You can obtain one at https://mozilla.org/MPL/2.0/.
 #
 # One job of .github/workflows/gate.yml: a group of scripts/gate.sh's steps, or
-# one interpreter of scripts/gate_matrix.sh, with its exit status mapped the way
-# the gate defines it and its block in the job's summary.
+# one interpreter of scripts/gate_matrix.sh, or scripts/gate_debug.sh, with
+# its exit status mapped the way the gate defines it and its block in the
+# job's summary.
 #
 #   scripts/gate_ci.sh lint                # GATE_STEPS=lint scripts/gate.sh
 #   scripts/gate_ci.sh upstream            # (also rust, checks, bench, or a comma list)
 #   scripts/gate_ci.sh --matrix 3.13.12    # scripts/gate_matrix.sh 3.13.12
+#   scripts/gate_ci.sh --debug             # scripts/gate_debug.sh (a part of the suite on debug wheels)
 #
 # The full output goes to target/gate-run-<name>.log and the logs of the steps
 # to target/gate/ (GATE_LOG_DIR); the job prints the last lines.
@@ -32,6 +34,12 @@ if [ "${1:-}" = "--matrix" ] && [ -n "${2:-}" ]; then
     log="target/gate-run-$name.log"
     GATE_LOG_DIR=target/gate scripts/gate_matrix.sh "$2" > "$log" 2>&1
     rc=$?
+elif [ "${1:-}" = "--debug" ] && [ $# -eq 1 ]; then
+    name="debug"
+    block='^== gate debug ==$'
+    log="target/gate-run-$name.log"
+    GATE_LOG_DIR=target/gate scripts/gate_debug.sh > "$log" 2>&1
+    rc=$?
 elif [ $# -eq 1 ] && [ -n "$1" ] && [ "${1#-}" = "$1" ]; then
     name=${1//,/-}
     block='^== gate ==$'
@@ -39,7 +47,7 @@ elif [ $# -eq 1 ] && [ -n "$1" ] && [ "${1#-}" = "$1" ]; then
     GATE_STEPS=$1 GATE_LOG_DIR=target/gate scripts/gate.sh > "$log" 2>&1
     rc=$?
 else
-    echo "usage: scripts/gate_ci.sh <steps> | --matrix <version>" >&2
+    echo "usage: scripts/gate_ci.sh <steps> | --matrix <version> | --debug" >&2
     exit 1
 fi
 

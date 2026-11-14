@@ -15,28 +15,49 @@ the composite action ``.github/actions/setup``. Static checks:
 * nothing may fail softly: no ``continue-on-error`` on a job or a step, every
   matrix is ``fail-fast: false``, every job has a ``timeout-minutes``;
 * every action outside the repository is pinned to a commit (40 hex digits);
-* the gate's jobs: ``lint`` on a hosted runner (``scripts/gate_ci.sh lint``
-  and ``cargo deny`` on ``deny.toml``), ``wheels`` (wheels.yml with the gate's
-  wheel), ``gate`` (every group of ``scripts/gate.sh``'s ``ALL_STEPS`` on
-  ``reference_env.toml``'s ``python``) and ``matrix`` (``gate_ci.sh --matrix``
-  on each ``matrix`` version) on the self-hosted runner, none for a pull
-  request from a fork; ``gate_ci.sh`` maps the exit status 0 / 3 / anything
-  else as the gate defines it;
+* the gate's jobs: on hosted runners ``lint`` (``scripts/gate_ci.sh lint``
+  and ``cargo deny`` on ``deny.toml``), ``stack-depth``
+  (``ports_stack_depth``), ``miri`` (a subset of the runtime crate) and
+  ``fuzz`` (every target, 60 s); on the self-hosted runner ``wheels``
+  (wheels.yml with the gate's wheel), ``gate`` (every group of
+  ``scripts/gate.sh``'s ``ALL_STEPS`` on ``reference_env.toml``'s ``python``),
+  ``matrix`` (``gate_ci.sh --matrix`` on each ``matrix`` version) and
+  ``debug`` (``gate_ci.sh --debug``: a part of the pin's suite on debug
+  wheels); none for a pull request from a fork, and for a pull request of the
+  repository the self-hosted ones only after ``approve`` - the environment
+  ``self-hosted-pr``, failing closed without required reviewers - which waits
+  for ``pr-review``; ``gate_ci.sh`` maps the exit status 0 / 3 / anything
+  else as the gate defines it, and the upstream verdict is
+  ``upstream_verdict`` (RED only for ``ACCEPTED_RED``);
+* a self-hosted job runs the repository's code only through
+  ``scripts/gate_container.sh`` (directly or in ``gate_manylinux.sh`` /
+  ``gate_wheel_smoke.sh``): no ``container:`` or ``services:`` (the runner
+  would mount the docker socket into them), no tools installed on the machine,
+  no ``cargo``/``python``/``uv``/gate script started outside the container, a
+  fresh checkout; the container runs as the user, without capabilities, with a
+  HOME of its own and the cache of the trust class ``GATE_CI_CLASS`` (``pr``
+  or ``trusted``), with memory limits of its own;
 * ``gate`` and ``matrix`` take the wheels job's wheels (``needs: wheels``,
-  ``GATE_WHEELS_FROM``); the gate job installs every interpreter the golden
-  checks answer on and fetches the crates ``third_party`` reads offline; a
-  self-hosted job keeps ``target/`` (``clean: false``) and removes untracked
-  files itself (``git clean -ffd``);
+  ``GATE_WHEELS_FROM=/w/in/wheels``, the artifact read-only), which
+  ``run_upstream_tests.py`` verifies against their manifest; the gate job
+  installs every interpreter the golden checks answer on and fetches the
+  crates ``third_party`` reads offline;
+* pins (``scripts/gate_pins.sh``): images by digest, uv, rustup-init, PyYAML
+  and qemu by sha256, uv at ``reference_env.toml``'s version, a dated
+  nightly, maturin at one version; no ``sh.rustup.rs``, uv install script or
+  image by tag anywhere the CI reads;
 * the upstream core is checked out at ``protocore`` with its history, where
   ``export/UPSTREAM``'s path expects it; the files, keys and scripts the steps
-  name exist (and the scripts are executable); maturin is one fixed version in
-  the action, wheels.yml and ``scripts/gate_manylinux.sh``;
+  name exist (and the scripts are executable);
 * wheels.yml builds, on the self-hosted runner, manylinux_2_28 wheels for
   x86_64 and aarch64 and the gate's wheel with ``scripts/gate_manylinux.sh``,
-  the sdist, gives the containers limits of their own, and smoke-tests every
-  release wheel on cp312, cp313 and cp314 with ``scripts/gate_wheel_smoke.sh``;
-* the release builds and keeps artifacts and publishes nothing (no package
-  index upload, no ``maturin publish``, no write permission).
+  the sdist, writes their manifest (``gate_manifest.py write``), gives the
+  containers limits of their own, and smoke-tests every release wheel on
+  cp312, cp313 and cp314 with ``scripts/gate_wheel_smoke.sh``, which verifies
+  the manifest first;
+* the release verifies each build's manifest, builds and keeps artifacts and
+  publishes nothing (no package index upload, no ``maturin publish``, no
+  write permission).
 
 Without PyYAML the check says so; it passes on a developer's machine, but on
 the CI (``CI`` set) a check that cannot run is a failure.
@@ -58,10 +79,40 @@ SETUP = Path(".github") / "actions" / "setup" / "action.yml"
 FILES = (WORKFLOW, WHEELS, RELEASE, SETUP)
 
 #: The jobs of gate.yml and what each must run.
-GATE_JOBS = ("lint", "wheels", "gate", "matrix")
+GATE_JOBS = ("lint", "stack-depth", "miri", "fuzz", "pr-review", "approve", "wheels", "gate", "matrix", "debug")
+#: The jobs of gate.yml on a hosted runner (fresh per job) that run the repository's code.
+HOSTED_JOBS = ("lint", "stack-depth", "miri", "fuzz")
 #: The jobs of gate.yml on the self-hosted runner, and its labels.
-SELF_HOSTED_JOBS = ("gate", "matrix")
+SELF_HOSTED_JOBS = ("gate", "matrix", "debug")
 SELF_HOSTED = ["self-hosted", "linux", "x64", "protocore-rust"]
+#: The hardening jobs and a command each must run.
+HARDENING = {"stack-depth": "cargo test --locked -p protocore --test ports_stack_depth",
+             "miri": 'miri test --locked -p protocore --lib',
+             "fuzz": "-max_total_time=60"}
+#: The environment whose reviewers let a pull request onto the self-hosted runner.
+ENVIRONMENT = "self-hosted-pr"
+FORK_GUARD = ("github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == "
+              "github.repository")
+PR_ONLY = ("github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == "
+           "github.repository")
+APPROVED = ("!cancelled() && (github.event_name != 'pull_request' && needs.approve.result == 'skipped' "
+            "|| github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == "
+            "github.repository && needs.approve.result == 'success')")
+AFTER_WHEELS = "!cancelled() && needs.wheels.result == 'success'"
+#: The trust class of a run: its own cache on the self-hosted runner.
+CLASS = "${{ github.event_name == 'pull_request' && 'pr' || 'trusted' }}"
+#: A command of the repository's code (or a tool that builds or runs it) in a self-hosted step, outside
+#: scripts/gate_container.sh.
+_ON_THE_MACHINE = re.compile(r"(^|[\s;&|(`])(cargo|rustup|rustc|python3?|uv|uvx|maturin|pip3?|pytest|"
+                             r"scripts/gate(?:_ci|_matrix|_debug|_tools)?\.sh|export/scripts/\S+)(?=[\s;&|)]|$)", re.M)
+#: A download or an image the pins do not hold.
+_UNPINNED = re.compile(r"https://sh\.rustup\.rs|astral\.sh/uv/[^\s\"']*install\.sh|"
+                       r"(?:quay\.io|ghcr\.io|docker\.io)/[a-z0-9./_-]+:(?:latest|aarch64|x86_64)\b")
+
+
+def _pins(text: str) -> dict[str, str]:
+    """``KEY=value`` lines of scripts/gate_pins.sh."""
+    return dict(line.split("=", 1) for line in text.splitlines() if re.match(r"^[A-Z0-9_]+=", line))
 _PINNED = re.compile(r"^[A-Za-z0-9_.-]+/[A-Za-z0-9_./-]+@[0-9a-f]{40}$")
 _PUBLISH = re.compile(r"pypa/gh-action-pypi-publish|twine|maturin publish|maturin upload|command:\s*(publish|upload)"
                       r"|PYPI_|action-gh-release|gh release (create|upload)", re.I)
@@ -127,6 +178,10 @@ def check(texts: dict[Path, str], root: Path = REPO_ROOT) -> list[str]:
             where = f"{path.name}: job {name}"
             if "continue-on-error" in job:
                 problems.append(f"{where} may fail without failing the workflow")
+            allowed = {"contents": "read", "actions": "read"} if (path, name) == (WORKFLOW, "approve") else None
+            if "permissions" in job and job["permissions"] != allowed:
+                problems.append(f"{where} has permissions of its own {job['permissions']} (only gate.yml's approve "
+                                "job reads actions, to see the environment's rules)")
             strategy = job.get("strategy")
             if strategy is not None and strategy.get("fail-fast") is not False:
                 problems.append(f"{where}: strategy.fail-fast is not false: one leg would hide the others")
@@ -160,16 +215,30 @@ def check(texts: dict[Path, str], root: Path = REPO_ROOT) -> list[str]:
     if missing:
         problems.append(f"gate.yml: no job {', '.join(missing)}")
         return problems
-    guard = "github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository"
     for name, job in jobs.items():
-        if job.get("if") != guard:
-            problems.append(f"gate.yml: the {name} job may run for a pull request from a fork (if: {guard})")
+        want = {**{j: FORK_GUARD for j in HOSTED_JOBS}, **{j: PR_ONLY for j in ("pr-review", "approve")},
+                **{j: APPROVED for j in ("wheels", "debug")}, **{j: AFTER_WHEELS for j in ("gate", "matrix")}}
+        if job.get("if") != want.get(name, FORK_GUARD):
+            problems.append(f"gate.yml: the {name} job's if: is not {want.get(name, FORK_GUARD)!r} (a pull request "
+                            "from a fork, or one nobody approved, would run it)")
     for name in SELF_HOSTED_JOBS:
         if jobs[name].get("runs-on") != SELF_HOSTED:
             problems.append(f"gate.yml: the {name} job does not run on the self-hosted runner {SELF_HOSTED}")
-    if str(jobs["lint"].get("runs-on", "")).startswith("ubuntu-") is False:
-        problems.append("gate.yml: the lint job is not on a hosted runner (it must be seen when the self-hosted one "
-                        "is down)")
+    for name in HOSTED_JOBS + ("pr-review", "approve"):
+        if not str(jobs[name].get("runs-on", "")).startswith("ubuntu-"):
+            problems.append(f"gate.yml: the {name} job is not on a hosted runner")
+    approve = jobs["approve"]
+    if approve.get("environment") != ENVIRONMENT or approve.get("needs") != "pr-review" \
+            or "required_reviewers" not in _commands(approve):
+        problems.append(f"gate.yml: the approve job does not wait for a reviewer of the environment {ENVIRONMENT} "
+                        "after pr-review, failing closed when the environment has no required reviewers")
+    for name in ("wheels", "debug", "gate", "matrix"):
+        needs = jobs[name].get("needs")
+        if "approve" not in (needs if isinstance(needs, list) else [needs]):
+            problems.append(f"gate.yml: the {name} job does not wait for the approve job")
+    if (gate.get("env") or {}).get("GATE_CI_CLASS") != CLASS or (wheels.get("env") or {}).get("GATE_CI_CLASS") != CLASS:
+        problems.append(f"gate.yml and wheels.yml do not set GATE_CI_CLASS: {CLASS} (a pull request's cache would "
+                        "be a trusted build's)")
     gate_sh, ci_sh = read("scripts/gate.sh"), read("scripts/gate_ci.sh")
     all_steps_line = re.search(r'^ALL_STEPS="([a-z,]+)"$', gate_sh, re.M)
     groups = all_steps_line.group(1).split(",") if all_steps_line else []
@@ -183,12 +252,25 @@ def check(texts: dict[Path, str], root: Path = REPO_ROOT) -> list[str]:
         problems.append("gate.yml: the lint job does not run the gate's lint steps (scripts/gate_ci.sh lint)")
     if 'scripts/gate_ci.sh --matrix "$PYTHON"' not in _commands(jobs["matrix"]):
         problems.append("gate.yml: the matrix job does not run scripts/gate_ci.sh --matrix")
+    if "scripts/gate_ci.sh --debug" not in _commands(jobs["debug"]) or "--debug" not in ci_sh \
+            or "GATE_WHEEL_PROFILE=debug" not in read("scripts/gate_debug.sh") \
+            or 'PROFILE_ENV = "GATE_WHEEL_PROFILE"' not in read("export/scripts/run_upstream_tests.py"):
+        problems.append("gate.yml: the debug job does not run the pin's suite on debug wheels "
+                        "(scripts/gate_ci.sh --debug, GATE_WHEEL_PROFILE=debug)")
+    for name, needed in HARDENING.items():
+        if needed not in _commands(jobs[name]):
+            problems.append(f"gate.yml: the {name} job does not run {needed!r}")
     for code, line in (("0", r'echo "gate PASS"'), ("3", r'echo "::warning::gate RED'),
                        ("*", r'echo "::error::gate FAIL')):
         if not re.search(rf"^\s+{re.escape(code)}\) {line}", ci_sh, re.M):
             problems.append(f"scripts/gate_ci.sh: the exit status {code} is not mapped as the gate defines it")
     if not re.search(r"^\s+3\) echo [^\n]*;;$", ci_sh, re.M) or not re.search(r"^exit 0$", ci_sh, re.M):
         problems.append("scripts/gate_ci.sh: a RED run does not end the job green")
+    runner = read("export/scripts/run_upstream_tests.py")
+    if "ACCEPTED_RED = {" not in runner or "def upstream_verdict(" not in runner \
+            or "status, failing, accepted = upstream_verdict(" not in runner:
+        problems.append("run_upstream_tests.py: the whole run's verdict is not upstream_verdict (RED only for "
+                        "ACCEPTED_RED, every other state short of a pass a FAIL)")
     for status in ("exit 0", "exit 1", "exit 3"):
         if status not in gate_sh:
             problems.append(f"scripts/gate.sh has no {status}")
@@ -200,8 +282,10 @@ def check(texts: dict[Path, str], root: Path = REPO_ROOT) -> list[str]:
         problems.append("scripts/gate_ci.sh cuts a block the gate scripts do not print")
     if (gate.get("env") or {}).get("GIT_NO_REPLACE_OBJECTS") != "1" or "GIT_NO_REPLACE_OBJECTS" not in gate_sh:
         problems.append("GIT_NO_REPLACE_OBJECTS is not set where the gate reads it")
-    if "sed -n '/^== bench ==$/,$p' target/gate/bench.log" not in _commands(jobs["gate"]) or "run bench " not in gate_sh \
-            or '"$LOG_DIR/bench.json"' not in gate_sh or 'print("\\n== bench ==")' not in read("bench/bench_gate.py"):
+    if """sed -n '/^== bench ==$/,$p' "$GATE_CI_TARGET/gate/bench.log\"""" not in _commands(jobs["gate"]) \
+            or "run bench " not in gate_sh or '"$LOG_DIR/bench.json"' not in gate_sh \
+            or 'print("\\n== bench ==")' not in read("bench/bench_gate.py") \
+            or "GATE_CI_TARGET=" not in read("scripts/gate_container.sh"):
         problems.append("gate.yml: the bench summary reads a log or block the gate does not write")
 
     env = tomllib.loads(read("export/gate/reference_env.toml"))
@@ -215,39 +299,84 @@ def check(texts: dict[Path, str], root: Path = REPO_ROOT) -> list[str]:
         needs = job.get("needs")
         if (needs if isinstance(needs, list) else [needs]).count("wheels") != 1:
             problems.append(f"gate.yml: the {name} job does not wait for the wheels job")
-        if (job.get("env") or {}).get("GATE_WHEELS_FROM") is None or "GATE_WHEELS_FROM" not in \
-                read("export/scripts/run_upstream_tests.py"):
-            problems.append(f"gate.yml: the {name} job does not run on the wheels job's wheels (GATE_WHEELS_FROM)")
+        if (job.get("env") or {}).get("GATE_WHEELS_FROM") != "/w/in/wheels" \
+                or '--in wheels="$RUNNER_TEMP/ci-wheels"' not in _commands(job) or "GATE_WHEELS_FROM" not in runner:
+            problems.append(f"gate.yml: the {name} job does not run on the wheels job's wheels (GATE_WHEELS_FROM "
+                            "/w/in/wheels, the artifact given to the container read-only)")
         if not any(str(s.get("uses", "")).startswith("actions/download-artifact")
                    and (s.get("with") or {}).get("name") == "wheels-x86_64" for s in _steps(job)):
             problems.append(f"gate.yml: the {name} job does not download wheels-x86_64")
+    if "gate_manifest.verify(folder, head)" not in runner:
+        problems.append("run_upstream_tests.py does not verify GATE_WHEELS_FROM against its manifest")
     if (jobs["wheels"].get("with") or {}).get("gate-wheel") is not True \
             or jobs["wheels"].get("uses") != "./.github/workflows/wheels.yml":
         problems.append("gate.yml: the wheels job is not wheels.yml with the gate's wheel")
-    setup_with = {name: next((s.get("with") or {} for s in _steps(job)
-                              if s.get("uses") == "./protocore-rust/.github/actions/setup"), None)
-                  for name, job in jobs.items() if name != "wheels"}
-    for name, given in setup_with.items():
-        if given is None:
+    for name in HOSTED_JOBS:
+        if not any(s.get("uses") == "./protocore-rust/.github/actions/setup" for s in _steps(jobs[name])):
             problems.append(f"gate.yml: the {name} job does not install the gate's tools (.github/actions/setup)")
-    gate_pythons = str((setup_with.get("gate") or {}).get("pythons", "")).split()
+    pythons = re.search(r'--pythons "([0-9. ]+)"', _commands(jobs["gate"]))
+    gate_pythons = pythons.group(1).split() if pythons else []
     if sorted(gate_pythons) != sorted([env["python"], *env["matrix"]]):
         problems.append(f"gate.yml: the gate job installs {gate_pythons}, the golden checks answer on "
                         f"{[env['python'], *env['matrix']]}")
-    if not re.search(r"^\s*cargo fetch --locked\s*$", _commands(jobs["gate"]), re.M):
+    if "cargo fetch --locked" not in _commands(jobs["gate"]):
         problems.append("gate.yml: the gate job does not fetch the crates (third_party reads them offline)")
     if not re.search(r"^\s*cargo deny --locked check\s*$", _commands(jobs["lint"]), re.M) \
             or not (root / "deny.toml").is_file():
         problems.append("gate.yml: the lint job does not run cargo deny on deny.toml")
+
+    # --- the self-hosted jobs run the repository's code in containers only ------------
+    container_sh = read("scripts/gate_container.sh")
+    for needed in ("--cap-drop=ALL", "--security-opt=no-new-privileges", '--user "$(id -u):$(id -g)"',
+                   "$cache_root/$class", "-v \"$job/home:/home/ci\""):
+        if needed not in container_sh:
+            problems.append(f"scripts/gate_container.sh does not run its container with {needed}")
+    if re.search(r"docker\.sock|-v \"?\$HOME|--privileged", container_sh + read("scripts/gate_manylinux.sh")
+                 + read("scripts/gate_wheel_smoke.sh")):
+        problems.append("a container of the CI sees the docker socket or the machine's HOME, or is privileged")
     for path, doc in ((WORKFLOW, gate), (WHEELS, wheels)):
         for name, job in (doc.get("jobs") or {}).items():
             if job.get("runs-on") != SELF_HOSTED:
                 continue
-            checkout = next((s for s in _steps(job) if s.get("name") == "Checkout"), None)
-            cleaned = any(re.search(r"^git clean -ffd\b", s.get("run", "")) for s in _steps(job))
-            if checkout is None or (checkout.get("with") or {}).get("clean") is not False or not cleaned:
-                problems.append(f"{path.name}: the self-hosted job {name} does not keep target/ and remove "
-                                "untracked files (checkout clean: false, then git clean -ffd)")
+            where = f"{path.name}: the self-hosted job {name}"
+            if "container" in job or "services" in job:
+                problems.append(f"{where} uses container:/services: (the runner mounts the docker socket into it); "
+                                "its commands go through scripts/gate_container.sh")
+            for step in _steps(job):
+                if step.get("uses") == "./protocore-rust/.github/actions/setup":
+                    problems.append(f"{where} installs tools on the machine (.github/actions/setup)")
+                if step.get("name") == "Checkout" and (step.get("with") or {}).get("clean") is False:
+                    problems.append(f"{where} keeps the files of an earlier job in its checkout (clean: false)")
+                command = step.get("run", "")
+                host = command.split("scripts/gate_container.sh", 1)[0]
+                found = _ON_THE_MACHINE.search(host)
+                if found:
+                    problems.append(f"{where}: step {step.get('name', '?')!r} runs {found.group(2)!r} on the machine, "
+                                    "not in a container (scripts/gate_container.sh)")
+
+    # --- pins -------------------------------------------------------------------------
+    pins = _pins(read("scripts/gate_pins.sh"))
+    for key in ("GATE_IMAGE_X86_64", "GATE_IMAGE_AARCH64", "GATE_IMAGE_AARCH64_CROSS"):
+        if not re.fullmatch(r"[a-z0-9./_-]+@sha256:[0-9a-f]{64}", pins.get(key, "")):
+            problems.append(f"scripts/gate_pins.sh: {key} is not an image by digest")
+    for key in ("GATE_UV_SHA256_X86_64", "GATE_RUSTUP_SHA256_X86_64", "GATE_PYYAML_SHA256", "GATE_QEMU_SHA256"):
+        if not re.fullmatch(r"[0-9a-f]{64}", pins.get(key, "")):
+            problems.append(f"scripts/gate_pins.sh: {key} is not a sha256")
+    if pins.get("GATE_UV_VERSION") != env.get("uv"):
+        problems.append(f"scripts/gate_pins.sh: uv {pins.get('GATE_UV_VERSION')} is not reference_env.toml's "
+                        f"{env.get('uv')}")
+    if not re.fullmatch(r"nightly-\d{4}-\d{2}-\d{2}", pins.get("GATE_NIGHTLY", "")):
+        problems.append("scripts/gate_pins.sh: GATE_NIGHTLY is not a dated nightly")
+    scripts_text = "\n".join(read(f) for f in ("scripts/gate_tools.sh", "scripts/gate_container.sh",
+                                               "scripts/gate_manylinux.sh", "scripts/gate_wheel_smoke.sh"))
+    for path in FILES:
+        scripts_text += "\n" + texts[path]
+    for found in _UNPINNED.finditer(scripts_text):
+        problems.append(f"an unpinned download or image: {found.group(0)!r} (scripts/gate_pins.sh pins them)")
+    tools_sh = read("scripts/gate_tools.sh")
+    for needed in ("GATE_UV_SHA256_X86_64", "GATE_RUSTUP_SHA256_X86_64", "--require-hashes", "sha256sum"):
+        if needed not in tools_sh:
+            problems.append(f"scripts/gate_tools.sh does not check what it installs ({needed})")
 
     # --- files, keys and scripts the steps name --------------------------------------
     commands = "\n".join(step.get("run", "") for _, step in all_steps)
@@ -259,7 +388,8 @@ def check(texts: dict[Path, str], root: Path = REPO_ROOT) -> list[str]:
         path = root / script
         if not path.is_file():
             problems.append(f"{script} is run by a step and does not exist")
-        elif script.endswith(".sh") and not os.access(path, os.X_OK):
+        elif script.endswith(".sh") and not os.access(path, os.X_OK) \
+                and not re.search(rf"(^|\s)\.\s+(\.\./)?{re.escape(script)}\b", commands, re.M):
             problems.append(f"{script} is run directly and is not executable")
     for relative in ("export/UPSTREAM", "rust-toolchain.toml", "Cargo.lock", "pyproject.toml"):
         if not (root / relative).is_file():
@@ -277,12 +407,6 @@ def check(texts: dict[Path, str], root: Path = REPO_ROOT) -> list[str]:
                             "beside the repository, as export/UPSTREAM's path expects")
         elif checkout["with"].get("fetch-depth") != 0:
             problems.append(f"gate.yml: the {name} job's upstream checkout is shallow: the pin is a commit, not a tip")
-    versions = set(re.findall(r'maturin==([0-9.]+)"', texts[SETUP]))
-    wheels_maturin = (wheels.get("env") or {}).get("MATURIN_VERSION")
-    if len(versions) != 1 or wheels_maturin not in versions:
-        problems.append(f"maturin is not installed at one fixed version (setup: {sorted(versions)}, "
-                        f"wheels.yml: {wheels_maturin})")
-
     # --- the wheels ---------------------------------------------------------------------
     build = (wheels.get("jobs") or {}).get("build") or {}
     smoke = (wheels.get("jobs") or {}).get("smoke") or {}
@@ -295,22 +419,33 @@ def check(texts: dict[Path, str], root: Path = REPO_ROOT) -> list[str]:
             problems.append(f"wheels.yml: the build job does not run scripts/gate_manylinux.sh --arch {arch}{extra}")
     manylinux = read("scripts/gate_manylinux.sh")
     if "--compatibility manylinux_2_28" not in manylinux or "--locked" not in manylinux \
-            or "auditwheel" not in manylinux:
-        problems.append("scripts/gate_manylinux.sh does not build a locked manylinux_2_28 wheel and check it")
-    if "maturin sdist" not in built or "rust-toolchain.toml" not in built:
+            or "auditwheel" not in manylinux or "scripts/gate_container.sh" not in manylinux:
+        problems.append("scripts/gate_manylinux.sh does not build a locked manylinux_2_28 wheel in the CI's "
+                        "container and check it")
+    if "scripts/gate_manylinux.sh --sdist" not in built or "maturin sdist" not in manylinux \
+            or "rust-toolchain.toml" not in built:
         problems.append("wheels.yml: no sdist is built and checked")
+    if "export/scripts/gate_manifest.py write /w/out/dist/x86_64 /w/out/dist/aarch64" not in built or "gate_manifest.py verify" not in \
+            read("scripts/gate_wheel_smoke.sh") or 'gate_manifest.py verify "built/wheels-$arch"' not in texts[RELEASE]:
+        problems.append("wheels.yml: the builds are not written into a manifest, or the smoke or the release does "
+                        "not verify it before it uses a file")
     if not re.search(r"--memory=\d", str((wheels.get("env") or {}).get("GATE_DOCKER_ARGS", ""))) \
-            or "GATE_DOCKER_ARGS" not in manylinux or "GATE_DOCKER_ARGS" not in read("scripts/gate_wheel_smoke.sh"):
-        problems.append("wheels.yml: the containers run without limits of their own (GATE_DOCKER_ARGS --memory)")
+            or "GATE_DOCKER_ARGS" not in container_sh or "GATE_DOCKER_ARGS" not in read("scripts/gate_wheel_smoke.sh") \
+            or any(not re.search(r"--memory=\d", str((jobs[n].get("env") or {}).get("GATE_DOCKER_ARGS", "")))
+                   for n in ("gate", "matrix", "debug")):
+        problems.append("the containers of the self-hosted jobs run without limits of their own "
+                        "(GATE_DOCKER_ARGS --memory)")
     smoke_matrix = (smoke.get("strategy") or {}).get("matrix", {})
     if smoke_matrix.get("python") != ["cp312", "cp313", "cp314"] or smoke_matrix.get("arch") != ["x86_64", "aarch64"] \
             or "scripts/gate_wheel_smoke.sh" not in _commands(smoke) or smoke.get("needs") != "build" \
             or "export/scripts/gate_wheel_smoke.py" not in read("scripts/gate_wheel_smoke.sh"):
         problems.append("wheels.yml: the smoke job does not run gate_wheel_smoke.sh on x86_64 and aarch64, "
                         "cp312, cp313 and cp314")
-    if "maturin==" + str((wheels.get("env") or {}).get("MATURIN_VERSION")) not in texts[SETUP] \
-            or f'maturin_version={(wheels.get("env") or {}).get("MATURIN_VERSION")}' not in manylinux:
-        problems.append("maturin is not one fixed version in the setup action, wheels.yml and gate_manylinux.sh")
+    if not re.fullmatch(r"\d+\.\d+\.\d+", pins.get("GATE_MATURIN_VERSION", "")) \
+            or 'uv tool install -q --force "maturin==$GATE_MATURIN_VERSION"' not in tools_sh \
+            or re.search(r"maturin==[0-9]", "\n".join(texts[p] for p in FILES)):
+        problems.append("maturin is not one fixed version (GATE_MATURIN_VERSION of scripts/gate_pins.sh, "
+                        "installed by scripts/gate_tools.sh)")
     if "pyo3/extension-module" not in read("pyproject.toml") or 'abi3-py312' not in \
             read("crates/protocore-py/Cargo.toml"):
         problems.append("the wheel is not an abi3 (cp312) extension module")
@@ -345,8 +480,8 @@ def main() -> int:
     if problems:
         return 1
     print(f"workflow: {', '.join(p.name for p in FILES)} parse; the jobs run every group of scripts/gate.sh, "
-          "pinned actions, nothing soft, wheels manylinux_2_28 x86_64+aarch64 with smoke, the release publishes "
-          "nothing")
+          "self-hosted code in containers only and after approval, pinned actions, images and tools, nothing soft, "
+          "wheels manylinux_2_28 x86_64+aarch64 with manifest and smoke, the release publishes nothing")
     return 0
 
 
