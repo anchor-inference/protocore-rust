@@ -71,42 +71,59 @@ fn replace(path: &str, value: &Value) -> Vec<Patch> {
 /// Python sets there, whose order is the hash's, and this walks the
 /// documents' own order.
 pub fn json_diff(old: &Value, new: &Value, path: &str) -> Vec<Patch> {
+    let mut patches = Vec::new();
+    let mut at = path.to_string();
+    diff_into(old, new, &mut at, &mut patches);
+    patches
+}
+
+/// [`json_diff`] under the pointer `path`, into `patches`. One buffer holds
+/// the pointer of the level being walked: a level appends its key and
+/// truncates it back, so a walk keeps one pointer, not one per level (a
+/// document nested `n` deep would otherwise hold `n` pointers of up to `n`
+/// tokens, quadratic in its depth).
+fn diff_into(old: &Value, new: &Value, path: &mut String, patches: &mut Vec<Patch>) {
     crate::exec::stack::deep(|| {
         if std::mem::discriminant(old) != std::mem::discriminant(new) {
-            return replace(path, new);
+            patches.extend(replace(path, new));
+            return;
         }
         match (old, new) {
             (Value::Dict(before), Value::Dict(after)) => {
-                let mut patches = Vec::new();
+                let at = path.len();
                 for key in before.keys().filter(|key| !after.contains_key(*key)) {
+                    path.push('/');
+                    path.push_str(&key_token(key));
                     patches.push(Patch {
                         op: PatchOp::Remove,
-                        path: format!("{path}/{}", key_token(key)),
+                        path: path.clone(),
                         value: None,
                     });
+                    path.truncate(at);
                 }
                 for (key, value) in after.iter().filter(|(key, _)| !before.contains_key(*key)) {
+                    path.push('/');
+                    path.push_str(&key_token(key));
                     patches.push(Patch {
                         op: PatchOp::Add,
-                        path: format!("{path}/{}", key_token(key)),
+                        path: path.clone(),
                         value: Some(value.clone()),
                     });
+                    path.truncate(at);
                 }
                 for (key, value) in before {
                     if let Some(other) = after.get(key) {
-                        patches.extend(json_diff(
-                            value,
-                            other,
-                            &format!("{path}/{}", key_token(key)),
-                        ));
+                        path.push('/');
+                        path.push_str(&key_token(key));
+                        diff_into(value, other, path, patches);
+                        path.truncate(at);
                     }
                 }
-                patches
             }
-            _ if old != new => replace(path, new),
-            _ => Vec::new(),
+            _ if old != new => patches.extend(replace(path, new)),
+            _ => {}
         }
-    })
+    });
 }
 
 /// The prompt suffix without a schema.
