@@ -98,9 +98,12 @@ fn bind_args(
         for (key, value) in kwargs.iter() {
             let name: String = key.extract()?;
             let Some(at) = fields.iter().position(|(n, _, _)| *n == name) else {
-                return Err(PyTypeError::new_err(format!(
-                    "{class}.__init__() got an unexpected keyword argument '{name}'"
-                )));
+                return Err(crate::types::interpreter::unexpected_keyword(
+                    py,
+                    &format!("{class}.__init__"),
+                    std::iter::once("self").chain(fields.iter().map(|(n, _, _)| *n)),
+                    &name,
+                ));
             };
             if values[at].is_some() {
                 return Err(PyTypeError::new_err(format!(
@@ -173,16 +176,10 @@ fn shape(py: Python<'_>, class: &Bound<'_, PyType>, fields: &[FieldSpec]) -> PyR
     Ok(())
 }
 
-/// `FrozenInstanceError` of an assignment to or a deletion of a field.
-fn frozen_error(py: Python<'_>, name: &str, fields: &[FieldSpec], delete: bool) -> PyErr {
-    if !fields.iter().any(|(n, _, _)| *n == name) {
-        // Not a field: a frozen dataclass's `__setattr__` falls through to
-        // `object.__setattr__`, which has no slot (and no `__dict__`) to take it.
-        return PyAttributeError::new_err(format!(
-            "'{}' object has no attribute '{name}' and no __dict__ for setting new attributes",
-            "record"
-        ));
-    }
+/// What the generated `__setattr__` / `__delattr__` of a frozen dataclass
+/// without slots raises for every name, a field or not: the instance's class
+/// is the one the method names.
+fn frozen_error(py: Python<'_>, name: &str, delete: bool) -> PyErr {
     let verb = if delete { "delete" } else { "assign to" };
     match py
         .import("dataclasses")
@@ -259,11 +256,11 @@ macro_rules! record {
             }
 
             fn __setattr__(&self, py: Python<'_>, name: &str, _value: Bound<'_, PyAny>) -> PyResult<()> {
-                Err(frozen_error(py, name, &$fields, false))
+                Err(frozen_error(py, name, false))
             }
 
             fn __delattr__(&self, py: Python<'_>, name: &str) -> PyResult<()> {
-                Err(frozen_error(py, name, &$fields, true))
+                Err(frozen_error(py, name, true))
             }
 
             fn __richcmp__(
