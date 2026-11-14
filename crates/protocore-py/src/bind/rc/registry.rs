@@ -26,6 +26,7 @@ use protocore::contracts::config::{python_str_repr, validate_group};
 use super::config::{
     MODULE, contract_error, group_invariant_class, invariant_shape, logger, spec_class, spec_data,
 };
+use crate::types::model::ModelInput;
 use crate::types::pydantic::{json_from_py, json_to_py, pydantic_validation_error};
 
 const TITLE: &str = "ConstantGroup";
@@ -40,6 +41,18 @@ const FIELDS: [&str; 6] = [
 
 fn invalid(py: Python<'_>, message: String) -> PyErr {
     pydantic_validation_error(py, TITLE, &message)
+}
+
+/// A refusal of the group's own reading, worded as the pin words it (one
+/// line per field, see `types::model::reworded_refusal`).
+fn reworded(
+    py: Python<'_>,
+    called: &Bound<'_, PyType>,
+    input: ModelInput<'_, '_>,
+    err: PyErr,
+) -> PyErr {
+    let native = py.get_type::<PyConstantGroup>();
+    crate::types::model::reworded_refusal(py, &native, called, input, err)
 }
 
 #[pyclass(
@@ -254,8 +267,16 @@ impl PyConstantGroup {
             TITLE,
             given,
             false,
-        )?;
-        Self::read(py, given)
+        )
+        .and_then(|()| Self::read(py, given))
+        .map_err(|err| {
+            reworded(
+                py,
+                &py.get_type::<Self>(),
+                ModelInput::Python(Some(given)),
+                err,
+            )
+        })
     }
 
     #[getter]
@@ -426,20 +447,23 @@ impl PyConstantGroup {
         if obj.is_instance(cls)? {
             return Ok(obj.clone().unbind());
         }
-        crate::types::model_input::require_mapping(
+        let read = crate::types::model_input::require_mapping(
             py,
             crate::types::model_input::Title::Class(cls),
             obj,
             false,
-        )?;
-        crate::types::model_input::check_nested(
-            py,
-            crate::types::model_input::Title::Class(cls),
-            TITLE,
-            obj,
-            false,
-        )?;
-        let read = Self::read(py, obj)?;
+        )
+        .and_then(|()| {
+            crate::types::model_input::check_nested(
+                py,
+                crate::types::model_input::Title::Class(cls),
+                TITLE,
+                obj,
+                false,
+            )
+        })
+        .and_then(|()| Self::read(py, obj))
+        .map_err(|err| reworded(py, cls, ModelInput::Python(Some(obj)), err))?;
         Ok(Bound::new(py, read)?.into_any().unbind())
     }
 
@@ -458,23 +482,26 @@ impl PyConstantGroup {
             }
             _ => json_data.extract()?,
         };
-        let document: Value = serde_json::from_str(&text)
-            .map_err(|error| invalid(py, format!("Invalid JSON: {error}")))?;
-        let mapping = json_to_py(py, &document)?;
-        crate::types::model_input::require_mapping(
-            py,
-            crate::types::model_input::Title::Class(cls),
-            mapping.bind(py),
-            true,
-        )?;
-        crate::types::model_input::check_nested(
-            py,
-            crate::types::model_input::Title::Class(cls),
-            TITLE,
-            mapping.bind(py),
-            true,
-        )?;
-        let read = Self::read(py, mapping.bind(py))?;
+        let read = (|| -> PyResult<Self> {
+            let document: Value = serde_json::from_str(&text)
+                .map_err(|error| invalid(py, format!("Invalid JSON: {error}")))?;
+            let mapping = json_to_py(py, &document)?;
+            crate::types::model_input::require_mapping(
+                py,
+                crate::types::model_input::Title::Class(cls),
+                mapping.bind(py),
+                true,
+            )?;
+            crate::types::model_input::check_nested(
+                py,
+                crate::types::model_input::Title::Class(cls),
+                TITLE,
+                mapping.bind(py),
+                true,
+            )?;
+            Self::read(py, mapping.bind(py))
+        })()
+        .map_err(|err| reworded(py, cls, ModelInput::Json(&text), err))?;
         Ok(Bound::new(py, read)?.into_any().unbind())
     }
 
