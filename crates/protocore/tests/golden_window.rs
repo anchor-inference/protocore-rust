@@ -263,7 +263,7 @@ fn manifest(input: &Value) -> Value {
             return Some((bytes.as_str().unwrap().as_bytes().to_vec(), None));
         }
         let decoded = protocore::json_utils::loads(&given.to_string().as_str().into()).unwrap();
-        let PyValue::List(items) = decoded else {
+        let Ok(items) = decoded.into_list() else {
             panic!("a list")
         };
         Some((Vec::new(), Some(items)))
