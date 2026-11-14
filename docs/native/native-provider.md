@@ -116,7 +116,9 @@ resolver and compares the decisions.
 wheel, with `pin_plugin.py`: every provider a test builds is a
 `NativeOpenAICompatibleProvider`, in two runs - over a `SocketFakeServer` (a
 real socket that serves the test's own `FakeServer`: its `httpx.Response`
-chunk by chunk, `ConnectError` as a closed socket, `ReadTimeout` as silence)
+chunk by chunk, `ConnectError` as a closed socket, `ReadTimeout` as silence;
+connections are kept alive, so the provider's pool takes them out again, and
+the run fails when no request reused one - `PIN_KEEP_ALIVE=0` closes each)
 and through the test's own `httpx.AsyncClient` (`client=`). Nodes that cannot
 answer for the native provider are in `pin_exceptions.toml` with their
 reasons, at most a tenth; nodes whose test needs another area's unbuilt port

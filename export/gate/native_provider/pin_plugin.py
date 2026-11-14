@@ -19,7 +19,11 @@ chunk by chunk:
 * a handler that raises ``httpx.ConnectError``, ``RemoteProtocolError`` or
   ``ReadError`` closes the socket before any response; ``httpx.ReadTimeout``
   (any ``httpx.TimeoutException``) says nothing and keeps the socket open;
-* any other exception is kept in ``server.failures`` and the socket is closed.
+* any other exception is kept in ``server.failures`` and the socket is closed;
+* a connection is kept alive and serves the next request after a response
+  sent whole (unless the request asks ``connection: close``, or
+  ``PIN_KEEP_ALIVE=0``), so the provider's pool reuses its connections as it
+  does against a model server.
 
 The request the handler sees has the URL of the endpoint the test configured
 (host and port included), not the loopback port.
@@ -56,6 +60,13 @@ Handler = Callable[[httpx.Request], Awaitable[httpx.Response]]
 
 #: ``socket`` (the default) or ``client``.
 MODE = os.environ.get("PIN_MODE", "socket")
+#: Whether a socket serves the next request after a response
+#: (``PIN_KEEP_ALIVE=0``: one request per connection, ``connection: close``).
+KEEP_ALIVE = os.environ.get("PIN_KEEP_ALIVE", "1") != "0"
+
+#: Requests served, connections accepted, and requests that came on a
+#: connection which had served one before: written beside ``PIN_REPORT``.
+CONNECTIONS = {"requests": 0, "connections": 0, "reused": 0}
 
 #: Every server of the running test; closed after it.
 _SERVERS: list[SocketFakeServer] = []
@@ -129,25 +140,36 @@ class SocketFakeServer:
 
     async def _serve(self, reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> None:
         self._writers.add(writer)
+        CONNECTIONS["connections"] += 1
+        served = 0
         try:
-            request = await self._read_request(reader)
-            if request is None:
-                return
-            try:
-                response = await self.handler(request)
-            except (httpx.ConnectError, httpx.RemoteProtocolError, httpx.ReadError, httpx.WriteError):
-                writer.transport.abort()
-                return
-            except httpx.TimeoutException:
-                await reader.read()  # says nothing until the client gives up
-                return
-            except asyncio.CancelledError:
-                raise
-            except BaseException as exc:  # noqa: BLE001
-                self.failures.append(exc)
-                writer.transport.abort()
-                return
-            await self._write_response(writer, response)
+            # One request after another on the connection while both sides
+            # keep it alive (KEEP_ALIVE), as a model server does: the provider's
+            # pool then reuses it, which is the path a run takes in production.
+            while True:
+                request = await self._read_request(reader)
+                if request is None:
+                    return
+                CONNECTIONS["requests"] += 1
+                CONNECTIONS["reused"] += served > 0
+                served += 1
+                try:
+                    response = await self.handler(request)
+                except (httpx.ConnectError, httpx.RemoteProtocolError, httpx.ReadError, httpx.WriteError):
+                    writer.transport.abort()
+                    return
+                except httpx.TimeoutException:
+                    await reader.read()  # says nothing until the client gives up
+                    return
+                except asyncio.CancelledError:
+                    raise
+                except BaseException as exc:  # noqa: BLE001
+                    self.failures.append(exc)
+                    writer.transport.abort()
+                    return
+                keep = KEEP_ALIVE and request.headers.get("connection", "").lower() != "close"
+                if not await self._write_response(writer, response, keep=keep) or not keep:
+                    return
         except (ConnectionError, asyncio.IncompleteReadError):
             pass
         finally:
@@ -185,7 +207,8 @@ class SocketFakeServer:
         parts = urlsplit(url)
         return httpx.Request(method, url, headers=[("host", parts.netloc), *keep], content=body)
 
-    async def _write_response(self, writer: asyncio.StreamWriter, response: httpx.Response) -> None:
+    async def _write_response(self, writer: asyncio.StreamWriter, response: httpx.Response, *, keep: bool) -> bool:
+        """Send ``response``; ``True`` when it went out whole (the connection may serve the next request)."""
         sized = "content-length" in response.headers
         head = [f"HTTP/1.1 {response.status_code} {response.reason_phrase or 'X'}"]
         for name, value in response.headers.multi_items():
@@ -194,7 +217,7 @@ class SocketFakeServer:
             head.append(f"{name}: {value}")
         if not sized:
             head.append("transfer-encoding: chunked")
-        head.append("connection: close")
+        head.append("connection: keep-alive" if keep else "connection: close")
         writer.write(("\r\n".join(head) + "\r\n\r\n").encode("latin-1"))
         await writer.drain()
         try:
@@ -205,13 +228,14 @@ class SocketFakeServer:
                 await writer.drain()
         except (httpx.ReadError, httpx.RemoteProtocolError, httpx.ConnectError):
             writer.transport.abort()
-            return
+            return False
         except httpx.TimeoutException:
             await asyncio.sleep(3600)
-            return
+            return False
         if not sized:
             writer.write(b"0\r\n\r\n")
         await writer.drain()
+        return True
 
 
 async def _body(response: httpx.Response) -> Any:
@@ -320,3 +344,5 @@ def pytest_sessionfinish(session: pytest.Session) -> None:
     if target:
         with open(target, "w", encoding="utf-8") as handle:
             json.dump(_OUTCOMES, handle)
+        with open(target + ".connections.json", "w", encoding="utf-8") as handle:
+            json.dump({**CONNECTIONS, "keep_alive": KEEP_ALIVE}, handle)

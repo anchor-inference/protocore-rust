@@ -10,6 +10,8 @@ the wheel built from this tree, with ``pin_plugin.py`` in front: every
 provider the tests build is a ``NativeOpenAICompatibleProvider`` talking to a
 ``SocketFakeServer`` that serves the test's own ``FakeServer`` handler (see
 the plugin for what a handler's answer or exception becomes on the socket).
+Its connections are kept alive; the socket run fails when no request came on
+a connection that had served one before (the provider's pool unexercised).
 
 A node that passes is evidence the native provider does what the reference
 does under that test. A node that does not is one of
@@ -102,6 +104,13 @@ def run_pytest(py: Path, tree: Path, mode: str) -> dict[str, tuple[str, str]]:
         nodes = {node: (status, message) for node, (status, message) in json.loads(report.read_text()).items()}
     (REPO / "target" / "native-provider" / f"pin-tests-{mode}.log").write_text(run.stdout, encoding="utf-8")
     print(run.stdout.splitlines()[-1] if run.stdout.strip() else "(no output)")
+    counts = Path(str(report) + ".connections.json")
+    if mode == "socket" and counts.exists():
+        seen = json.loads(counts.read_text(encoding="utf-8"))
+        print(f"socket: {seen['requests']} requests over {seen['connections']} connections, "
+              f"{seen['reused']} on a reused one (keep-alive {'on' if seen['keep_alive'] else 'off'})")
+        if seen["keep_alive"] and not seen["reused"]:
+            nodes["<keep-alive>"] = ("FAILED", "no request reused a kept-alive connection: the pool is not exercised")
     if not nodes:
         sys.stdout.write(run.stdout[-3000:])
     return nodes
