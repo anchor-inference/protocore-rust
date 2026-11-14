@@ -167,15 +167,7 @@ fn generic_setattr(
     name: &Bound<'_, PyAny>,
     value: Option<&Bound<'_, PyAny>>,
 ) -> PyResult<()> {
-    let value = value.map_or(std::ptr::null_mut(), Bound::as_ptr);
-    // SAFETY: both pointers are live objects (or NULL for a deletion) held
-    // by the caller for the duration of the call, with the GIL held.
-    let rc = unsafe { pyo3::ffi::PyObject_GenericSetAttr(obj.as_ptr(), name.as_ptr(), value) };
-    if rc == 0 {
-        Ok(())
-    } else {
-        Err(PyErr::fetch(obj.py()))
-    }
+    crate::rt::pyobj::generic_setattr(obj, name, value)
 }
 
 static TRANSPORT_CLASS: NativeClass = NativeClass {
