@@ -165,10 +165,28 @@ pub(crate) struct PyHistoryPersister;
 
 #[pymethods]
 impl PyHistoryPersister {
+    /// The pin's class defines no `__init__`: arguments are refused unless
+    /// a subclass's `__init__` takes them.
     #[new]
-    #[pyo3(signature = (*_args, **_kwargs))]
-    fn new(_args: &Bound<'_, PyTuple>, _kwargs: Option<&Bound<'_, PyDict>>) -> Self {
-        Self
+    #[classmethod]
+    #[pyo3(signature = (*args, **kwargs))]
+    fn new(
+        cls: &Bound<'_, pyo3::types::PyType>,
+        args: &Bound<'_, PyTuple>,
+        kwargs: Option<&Bound<'_, PyDict>>,
+    ) -> PyResult<Self> {
+        if (!args.is_empty() || kwargs.is_some_and(|kw| !kw.is_empty()))
+            && crate::types::interpreter::takes_objects_init(cls)?
+            && let Some(error) = crate::types::interpreter::no_arguments(
+                cls.py(),
+                &cls.name()?.to_string(),
+                args,
+                kwargs,
+            )
+        {
+            return Err(error);
+        }
+        Ok(Self)
     }
 
     /// Write the engine's working history out in full.

@@ -35,6 +35,40 @@ def _own_annotations(cls: type) -> dict[str, Any]:
             for name, hint in stated.items()}
 
 
+def _defining_locals() -> dict[str, Any]:
+    """The local names of the code that is making the class, as Pydantic takes them.
+
+    Pydantic resolves a model's string annotations (``from __future__ import
+    annotations``) in its module's globals and the namespace of the frame the
+    class statement runs in, so a class made in a function can name the
+    function's local types. That frame is the first one outside this module
+    and the ``__init_subclass__`` chain of the bases; at a module's top level
+    its locals are the globals, and nothing is added.
+    """
+    frame = sys._getframe(1)
+    while frame is not None and (frame.f_globals is globals() or frame.f_code.co_name == "__init_subclass__"):
+        frame = frame.f_back
+    if frame is None or frame.f_locals is frame.f_globals:
+        return {}
+    return dict(frame.f_locals)
+
+
+#: The names a subclass's fields model was made with, while a name its
+#: annotations state is not defined yet.
+_DEFERRED: dict[type, dict[str, Any]] = {}
+
+
+def _complete(shadow: type) -> None:
+    """Make a fields model not fully defined again with the caller's names, as Pydantic
+    rebuilds a model on its first use with the namespace of the frame that uses it."""
+    namespace = _DEFERRED.get(shadow)
+    if namespace is None or shadow.__pydantic_complete__:
+        return
+    shadow.model_rebuild(_types_namespace={**namespace, **_defining_locals()}, raise_errors=False)
+    if shadow.__pydantic_complete__:
+        del _DEFERRED[shadow]
+
+
 def install(cls: type, native: type) -> None:
     import pydantic
     from pydantic.fields import FieldInfo
@@ -53,18 +87,29 @@ def install(cls: type, native: type) -> None:
     if not own and not parents:
         return
     module = __import__(cls.__module__, fromlist=["_"])
-    namespace = dict(vars(module))
+    namespace = {**vars(module), **_defining_locals()}
     definitions: dict[str, Any] = {}
+    deferred = False
     for name, hint in own.items():
         if isinstance(hint, str):
-            hint = eval(hint, namespace)  # noqa: S307 - the subclass's own annotation
+            try:
+                hint = eval(hint, namespace)  # noqa: S307 - the subclass's own annotation
+            except NameError:
+                # A name defined after the class: Pydantic leaves the model
+                # not fully defined, to fail when it is used.
+                deferred = True
         default = cls.__dict__.get(name, ...)
         if name in cls.__dict__:
             delattr(cls, name)
         definitions[name] = (hint, default if isinstance(default, FieldInfo) else pydantic.Field(default))
+    # Named as the class, so the errors it raises (a refusal of a value, a
+    # model not fully defined) name the class, as Pydantic's would.
     shadow = pydantic.create_model(
-        f"{cls.__name__}Fields", __base__=parents[0] if parents else None, __module__=cls.__module__,
+        cls.__name__, __base__=parents[0] if parents else None, __module__=cls.__module__,
         **definitions)
+    if deferred:
+        _DEFERRED[shadow] = namespace
+        shadow.model_rebuild(_types_namespace=namespace, raise_errors=False)
     cls.__protocore_fields__ = shadow
     _wire(cls, native, shadow)
 
@@ -91,6 +136,7 @@ def _wire(cls: type, native: type, shadow: type) -> None:
 
     def make(kind: type, data: Any) -> Any:
         mine, rest = _split(shadow, _as_mapping(data))
+        _complete(shadow)
         extra = shadow(**mine)
         made = native.__new__(kind, **rest)
         held = made.__dict__

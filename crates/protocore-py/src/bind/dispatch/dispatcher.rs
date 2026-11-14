@@ -912,48 +912,16 @@ impl PyToolDispatcher {
     ) -> PyResult<Self> {
         let py = cls.py();
         let exact = cls.is(py.get_type::<PyToolDispatcher>());
-        const KNOWN: [&str; 7] = [
-            "registry",
-            "permission_gate",
-            "hook_manager",
-            "tool_error_counter",
-            "roles",
-            "resilience_classifier",
-            "blob_store",
-        ];
         if exact {
-            if !args.is_empty() {
-                return Err(PyTypeError::new_err(format!(
-                    "ToolDispatcher.__init__() takes 1 positional argument but {} were given",
-                    args.len() + 1
-                )));
-            }
-            if let Some(kwargs) = kwargs {
-                for key in kwargs.keys() {
-                    let key: String = key.extract()?;
-                    if !KNOWN.contains(&key.as_str()) {
-                        return Err(crate::types::interpreter::unexpected_keyword(
-                            py,
-                            "ToolDispatcher.__init__",
-                            std::iter::once("self").chain(KNOWN.iter().copied()),
-                            &key,
-                        ));
-                    }
-                }
-            }
-            let missing: Vec<&str> = ["registry", "permission_gate"]
-                .into_iter()
-                .filter(|k| !kwargs.is_some_and(|kw| kw.contains(*k).unwrap_or(false)))
-                .collect();
-            if !missing.is_empty() {
-                let names: Vec<String> = missing.iter().map(|m| format!("'{m}'")).collect();
-                return Err(PyTypeError::new_err(format!(
-                    "ToolDispatcher.__init__() missing {} required keyword-only argument{}: {}",
-                    missing.len(),
-                    if missing.len() == 1 { "" } else { "s" },
-                    names.join(" and ")
-                )));
-            }
+            // Bound as the pin's signature binds it, before anything is read.
+            crate::types::interpreter::check_method_call(
+                py,
+                "ToolDispatcher.__init__",
+                "self, *, registry, permission_gate, hook_manager=None, tool_error_counter=None, \
+                 roles=None, resilience_classifier=None, blob_store=None",
+                args,
+                kwargs,
+            )?;
         }
         let get = |name: &str| -> PyResult<Option<Py<PyAny>>> {
             Ok(match kwargs {
@@ -1099,43 +1067,27 @@ impl PyToolDispatcher {
     }
 
     /// Drive one dispatch lifecycle: the events, then the outcome.
-    #[pyo3(signature = (**kwargs))]
-    fn dispatch(slf: &Bound<'_, Self>, kwargs: Option<&Bound<'_, PyDict>>) -> PyResult<Py<PyAny>> {
+    #[pyo3(signature = (*args, **kwargs))]
+    fn dispatch(
+        slf: &Bound<'_, Self>,
+        args: &Bound<'_, PyTuple>,
+        kwargs: Option<&Bound<'_, PyDict>>,
+    ) -> PyResult<Py<PyAny>> {
         let py = slf.py();
+        let given = kwargs;
         let kwargs = match kwargs {
             Some(k) => k.copy()?,
             None => PyDict::new(py),
         };
-        const KNOWN: [&str; 10] = [
-            "tool_call",
-            "ctx",
-            "visibility_policy",
-            "timeout_seconds",
-            "subagent_whitelist",
-            "child_run",
-            "preapproved_tool_call_id",
-            "admit_evidence",
-            "on_dispatch_start",
-            "lifecycle",
-        ];
-        for key in kwargs.keys() {
-            let key: String = key.extract()?;
-            if !KNOWN.contains(&key.as_str()) {
-                return Err(crate::types::interpreter::unexpected_keyword(
-                    py,
-                    "ToolDispatcher.dispatch",
-                    std::iter::once("self").chain(KNOWN.iter().copied()),
-                    &key,
-                ));
-            }
-        }
-        for required in ["tool_call", "ctx", "visibility_policy", "timeout_seconds"] {
-            if !kwargs.contains(required)? {
-                return Err(PyTypeError::new_err(format!(
-                    "ToolDispatcher.dispatch() missing 1 required keyword-only argument: '{required}'"
-                )));
-            }
-        }
+        crate::types::interpreter::check_method_call(
+            py,
+            "ToolDispatcher.dispatch",
+            "self, *, tool_call, ctx, visibility_policy, timeout_seconds, subagent_whitelist=None, \
+             child_run=None, preapproved_tool_call_id=None, admit_evidence=None, \
+             on_dispatch_start=None, lifecycle=None",
+            args,
+            given,
+        )?;
         let start = slf.getattr("_native_dispatch")?;
         Ok(items_generator(py)?.call1((start, kwargs))?.unbind())
     }

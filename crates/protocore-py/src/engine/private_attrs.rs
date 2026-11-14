@@ -470,6 +470,9 @@ fn get_manifest(engine: &QueryEngine, py: Python<'_>) -> PyResult<Py<PyAny>> {
 }
 
 fn set_manifest(engine: &QueryEngine, value: &Bound<'_, PyAny>) -> PyResult<()> {
+    // `value` is the interpreter's operand, borrowed through `__setattr__`.
+    let kept = value.is_exact_instance_of::<PyDict>()
+        && !crate::surface::unbuilt::is_callers_temporary(value);
     let manifest = if value.is_none() {
         None
     } else {
@@ -482,7 +485,7 @@ fn set_manifest(engine: &QueryEngine, value: &Bound<'_, PyAny>) -> PyResult<()> 
         )
     };
     engine.with_state_host(|s| s.last_request_manifest = manifest);
-    if value.is_exact_instance_of::<PyDict>() {
+    if kept {
         crate::surface::unbuilt::warn_copied(
             value.py(),
             "the dict assigned to engine._last_request_manifest",
