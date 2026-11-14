@@ -168,20 +168,22 @@ pub fn require_nonempty_identifier(value: &str, field_name: &str) -> Result<(), 
 /// A JSON value with every object's keys sorted, recursively: what the
 /// reference's `json.loads(json.dumps(value, sort_keys=True))` gives back.
 pub fn sorted_json(value: &Value) -> Value {
-    match value {
+    crate::exec::stack::deep(|| match value {
         Value::Object(map) => Value::Object(canonical_json_object(map)),
         Value::Array(items) => Value::Array(items.iter().map(sorted_json).collect()),
         other => other.clone(),
-    }
+    })
 }
 
 /// `canonical_frozen_object` of a JSON object: its keys sorted, recursively.
 pub fn canonical_json_object(value: &Map<String, Value>) -> Map<String, Value> {
-    let mut keys: Vec<&String> = value.keys().collect();
-    keys.sort();
-    keys.into_iter()
-        .map(|key| (key.clone(), sorted_json(&value[key])))
-        .collect()
+    crate::exec::stack::deep(|| {
+        let mut keys: Vec<&String> = value.keys().collect();
+        keys.sort();
+        keys.into_iter()
+            .map(|key| (key.clone(), sorted_json(&value[key])))
+            .collect()
+    })
 }
 
 fn canonical_object_field<'de, D: serde::Deserializer<'de>>(
@@ -806,7 +808,7 @@ impl ContractModel for CandidateReleasedProjection {
 /// A model dump with `exclude_none=True`: every `null` field of every
 /// object left out (list items are kept).
 pub fn exclude_none(value: &Value) -> Value {
-    match value {
+    crate::exec::stack::deep(|| match value {
         Value::Object(map) => Value::Object(
             map.iter()
                 .filter(|(_, item)| !item.is_null())
@@ -815,7 +817,7 @@ pub fn exclude_none(value: &Value) -> Value {
         ),
         Value::Array(items) => Value::Array(items.iter().map(exclude_none).collect()),
         other => other.clone(),
-    }
+    })
 }
 
 /// The single typed snapshot payload of the optional verification runtime state.

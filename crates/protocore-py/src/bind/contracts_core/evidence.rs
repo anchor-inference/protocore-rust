@@ -244,6 +244,7 @@ fn _utcnow(py: Python<'_>) -> PyResult<Bound<'_, PyAny>> {
 }
 
 fn freeze<'py>(value: &Bound<'py, PyAny>, budget: i64) -> PyResult<Bound<'py, PyAny>> {
+    let _level = crate::rt::depth::Level::enter(value.py(), c" while freezing a value")?;
     use pyo3::types::{PyDict, PyList, PyTuple};
     let py = value.py();
     if value.is_instance_of::<PyDict>() {
