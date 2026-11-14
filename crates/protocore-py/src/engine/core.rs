@@ -1625,7 +1625,7 @@ impl QueryEngineCore {
     fn __setattr__(
         slf: &Bound<'_, Self>,
         name: Bound<'_, PyString>,
-        value: Bound<'_, PyAny>,
+        value: &Bound<'_, PyAny>,
     ) -> PyResult<()> {
         let py = slf.py();
         let this = slf.get();
@@ -1633,14 +1633,14 @@ impl QueryEngineCore {
             // The pin's attribute takes any value; one the native state
             // cannot hold is held as it is (`held`).
             let engine = this.engine_unheld(slot.name)?;
-            if STABLE.contains(&slot.name) && this.memo_is(py, slot.name, &value)? {
+            if STABLE.contains(&slot.name) && this.memo_is(py, slot.name, value)? {
                 // The object the attribute reads as, assigned back.
                 return Ok(());
             }
             this.unhold(py, slot.name)?;
             this.forget(py, slot.name)?;
             let before = (slot.get)(engine, py).ok();
-            match (slot.set)(engine, &value) {
+            match (slot.set)(engine, value) {
                 Ok(()) => {
                     // A slot that took a value for its truth keeps a `bool`
                     // where the pin keeps the object: the object is held,
@@ -1652,7 +1652,7 @@ impl QueryEngineCore {
                         if let Some(before) = before {
                             (slot.set)(engine, before.bind(py))?;
                         }
-                        this.hold(py, slot.name, &value)?;
+                        this.hold(py, slot.name, value)?;
                     } else if ASSIGNED_IS_READ.contains(&slot.name) {
                         // The engine holds the object assigned to it: it is
                         // what the attribute reads as while it stands for
@@ -1661,12 +1661,12 @@ impl QueryEngineCore {
                     }
                     return Ok(());
                 }
-                Err(_) => return this.hold(py, slot.name, &value),
+                Err(_) => return this.hold(py, slot.name, value),
             }
         }
         if unbuilt_member(slf, name.to_str()?) {
             // A pin attribute the native engine does not model: held.
-            return this.hold(py, name.to_str()?, &value);
+            return this.hold(py, name.to_str()?, value);
         }
         // The two names of [`NATIVE_UNREAD`] take any value on the instance:
         // `_tool_dispatcher` is read below, when it is assigned, and the
@@ -1693,17 +1693,17 @@ impl QueryEngineCore {
         if name.to_str()? == TOOL_DISPATCHER {
             // Refused (a class whose cap the turn would skip) before the
             // attribute changes.
-            this.put_tool_dispatcher(py, Some(&value))?;
+            this.put_tool_dispatcher(py, Some(value))?;
         }
         let overlaid = this.is_built() && HELD_PROPERTIES.contains(&name.to_str()?);
         if overlaid {
             this.unhold(py, name.to_str()?)?;
         }
-        if let Err(err) = generic_setattr(slf.as_any(), &name, Some(&value)) {
+        if let Err(err) = generic_setattr(slf.as_any(), &name, Some(value)) {
             // A property whose getter answers what is held: the value is
             // held as a slot's would be.
             if overlaid {
-                return this.hold(py, name.to_str()?, &value);
+                return this.hold(py, name.to_str()?, value);
             }
             // A typed property of the engine (`turn_count`, …) given a value
             // the pin's attribute takes and the state cannot: a gap of the
