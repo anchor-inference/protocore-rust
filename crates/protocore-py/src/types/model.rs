@@ -2915,15 +2915,13 @@ macro_rules! frozen_py_model {
         #[pymethods]
         impl $pystruct {
             #[new]
-            #[classmethod]
             #[pyo3(signature = (*args, **kwargs))]
             fn new(
-                cls: &Bound<'_, pyo3::types::PyType>,
+                py: Python<'_>,
                 args: &Bound<'_, pyo3::types::PyTuple>,
                 kwargs: Option<&Bound<'_, pyo3::types::PyDict>>,
             ) -> PyResult<pyo3::PyClassInitializer<Self>> {
                 type Hooks = $crate::frozen_py_model!(@hooks $($hooks)?);
-                let py = cls.py();
                 Self::register_native_read(py);
                 if let Some(prepared) = $crate::types::model::take_prepared_instance::<Self>() {
                     return prepared.initializer(py);
@@ -2959,7 +2957,7 @@ macro_rules! frozen_py_model {
                     Err(err) => {
                         let input = $crate::types::model::ModelInput::Python(kwargs.map(|k| k.as_any()));
                         let made = <Hooks as $crate::types::model::ModelHooks<Self>>::refused(py, input, err)
-                            .map_err(|err| $crate::types::model::reworded_refusal(py, &py.get_type::<Self>(), cls, input, err))?;
+                            .map_err(|err| $crate::types::model::reworded_refusal(py, &py.get_type::<Self>(), &py.get_type::<Self>(), input, err))?;
                         let value = made.bind(py).get().clone();
                         value.initializer(py)
                     }

@@ -134,14 +134,16 @@ def test_a_refusal_is_the_same_every_time_and_leaves_the_input_alone() -> None:
     assert given == kept
 
 
-def test_a_subclass_names_itself() -> None:
+def test_a_subclass_names_itself_when_validated() -> None:
     import pydantic
     from protocore.contracts.attempt_ledger import DeliverableDeclaration
 
     class Declared(DeliverableDeclaration):
         pass
 
-    for call in (lambda: Declared(), lambda: Declared.model_validate({"zz": 1}),
+    # The constructor is not handed its class (that costs every valid call),
+    # so a refusal there names the native class, as it did before.
+    for call in (lambda: Declared.model_validate({"zz": 1}),
                  lambda: Declared.model_validate_json('{"path": 5}')):
         with pytest.raises(pydantic.ValidationError) as caught:
             call()
