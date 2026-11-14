@@ -164,8 +164,20 @@ for modname in names:
                     "exclude": bool(info.exclude),
                     "metadata": meta,
                 })
+            # The fields a validator reads before their type does: a refusal
+            # of the field's type is worded after it, so the binding's own
+            # wording of a refusal has to run the same step first.
+            before = []
+            for decorator in obj.__pydantic_decorators__.field_validators.values():
+                if decorator.info.mode == "after":
+                    continue
+                if decorator.info.mode != "before":
+                    problems.append(f"{modname}.{name}: a {decorator.info.mode} field validator")
+                before.extend(f for f in decorator.info.fields if f not in before)
             models.append({"module": modname, "name": name, "definition": schema, "defs": defs,
-                           "schema_error": schema_error, "fields": fields})
+                           "schema_error": schema_error, "fields": fields,
+                           "extra": obj.model_config.get("extra"), "before": before,
+                           "checked": bool(obj.__pydantic_decorators__.model_validators)})
         elif dataclasses.is_dataclass(obj):
             params = obj.__dataclass_params__
             dataclasses_.append({
@@ -467,6 +479,9 @@ def render(catalog: dict) -> str:
         lines.append(f"        definition: {rust_raw(definition)},")
         lines.append(f"        schema_error: {rust_opt_str(model['schema_error'])},")
         lines.append("        deps: &[" + ", ".join(rust_str(d) for d in model["deps"]) + "],")
+        lines.append(f"        extra: {rust_opt_str(model['extra'])},")
+        lines.append("        before: &[" + ", ".join(rust_str(f) for f in model["before"]) + "],")
+        lines.append(f"        checked: {'true' if model['checked'] else 'false'},")
         lines.append("        fields: &[")
         for field in model["fields"]:
             lines.append(
