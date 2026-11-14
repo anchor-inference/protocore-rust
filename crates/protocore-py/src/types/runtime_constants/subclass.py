@@ -44,6 +44,8 @@ _BODIES: dict[type, dict[str, Any]] = {}
 _MODELS: dict[type, type[BaseModel]] = {}
 #: The keywords a subclass's ``class`` statement passed (Pydantic's config).
 _KEYWORDS: dict[type, dict[str, Any]] = {}
+#: The local names of the code that made each subclass (``_defining_locals``).
+_LOCALS: dict[type, dict[str, Any]] = {}
 _LOCK = threading.RLock()
 
 #: Names ``class`` puts in a namespace that are not part of the body.
@@ -91,6 +93,14 @@ def model_of(cls: type) -> type[BaseModel]:
     with _LOCK:
         model = _MODELS.get(cls)
         if model is not None:
+            if not model.__pydantic_complete__ and cls in _LOCALS:
+                # Not fully defined when it was made: rebuilt, as Pydantic
+                # rebuilds a model on its use, with the names of the frame
+                # that uses it.
+                module = sys.modules.get(cls.__module__)
+                model.model_rebuild(_types_namespace={**(vars(module) if module else {}),
+                                                      **_LOCALS[cls], **_defining_locals()},
+                                    raise_errors=False)
             return model
         if cls is _NATIVE:
             model = _base_model()
@@ -103,7 +113,11 @@ def model_of(cls: type) -> type[BaseModel]:
             model = type(bases[0])(cls.__name__, bases, namespace, **_KEYWORDS.get(cls, {}))
             module = sys.modules.get(cls.__module__)
             if module is not None:
-                model.model_rebuild(_types_namespace=dict(vars(module)))
+                # Not fully defined (a name defined after the class) stays
+                # so, to fail when the model is used, as Pydantic's would.
+                model.model_rebuild(_types_namespace={**vars(module), **_LOCALS.get(cls, {}),
+                                                      **_defining_locals()},
+                                    raise_errors=False)
         _MODELS[cls] = model
         return model
 
@@ -188,6 +202,24 @@ def _own_annotations(cls: type) -> dict[str, Any]:
             for name, hint in stated.items()}
 
 
+def _defining_locals() -> dict[str, Any]:
+    """The local names of the code that is making the class, as Pydantic takes them.
+
+    Pydantic resolves a model's string annotations (``from __future__ import
+    annotations``) in its module's globals and the namespace of the frame the
+    class statement runs in, so a class made in a function can name the
+    function's local types. That frame is the first one outside this module
+    and the ``__init_subclass__`` chain of the bases; at a module's top level
+    its locals are the globals, and nothing is added.
+    """
+    frame = sys._getframe(1)
+    while frame is not None and (frame.f_globals is globals() or frame.f_code.co_name == "__init_subclass__"):
+        frame = frame.f_back
+    if frame is None or frame.f_locals is frame.f_globals:
+        return {}
+    return dict(frame.f_locals)
+
+
 def init_subclass(cls: type, **kwargs: Any) -> None:
     """Take a new subclass's body off it and give it the model's protocol."""
     body = {name: value for name, value in vars(cls).items() if name not in _NOT_BODY}
@@ -198,6 +230,7 @@ def init_subclass(cls: type, **kwargs: Any) -> None:
     with _LOCK:
         _BODIES[cls] = body
         _KEYWORDS[cls] = kwargs
+        _LOCALS[cls] = _defining_locals()
         _MODELS.pop(cls, None)
     # What Pydantic takes off a model class: the field defaults and the
     # validator declarations, which live on in the model.
