@@ -20,8 +20,11 @@
 #   /home/ci               HOME: empty, made for this command, thrown away after
 #                          it (under RUNNER_TEMP, which the runner empties too)
 #   /cache                 the cache of the trust class: CARGO_HOME, RUSTUP_HOME,
-#                          uv's cache and interpreters, checked downloads, the
-#                          slots' target directories
+#                          uv's interpreters, checked downloads, the slots'
+#                          target directories, and uv's cache per image (uv
+#                          keeps what it learnt of an interpreter - the glibc
+#                          among it - by the interpreter's path, which every
+#                          image shares)
 # No docker socket, no HOME of the machine. The container runs as the calling
 # user, with no capabilities, no-new-privileges, a pid limit, and the
 # memory/CPU limits of GATE_DOCKER_ARGS.
@@ -65,6 +68,7 @@ if [ "${1:-}" = "--cache-dir" ]; then
 fi
 
 image=$GATE_IMAGE_GATE
+image_key=gate
 slot=default
 tools=""
 pythons=""
@@ -76,6 +80,9 @@ while [ $# -gt 0 ]; do
                 gate) image=$GATE_IMAGE_GATE ;;
                 x86_64) image=$GATE_IMAGE_X86_64 ;;
                 aarch64-cross) image=$GATE_IMAGE_AARCH64_CROSS ;;
+            esac
+            case "${2:-}" in
+                gate|x86_64|aarch64-cross) image_key=$2 ;;
                 *) echo "gate_container: no image ${2:-} (gate, x86_64, aarch64-cross)" >&2; exit 2 ;;
             esac
             shift 2 ;;
@@ -104,7 +111,8 @@ done
 job=${RUNNER_TEMP:-$PWD/target/ci-job}/gate-container-$slot
 target=$cache/target-$slot
 rm -rf "$job"
-mkdir -p "$job/home" "$cache/cargo" "$cache/rustup" "$cache/uv" "$cache/uv-python" "$cache/downloads" "$target" target
+mkdir -p "$job/home" "$cache/cargo" "$cache/rustup" "$cache/uv/$image_key" "$cache/uv-python" "$cache/downloads" "$target" \
+    target
 # What the steps after this one upload is this run's, not an earlier run's.
 rm -rf "$target"/gate-run-*.log "$target"/gate/*.log "$target"/gate/bench.json \
     "$target"/upstream-gate*/comparison.json "$target"/upstream-gate*/gate-trace.jsonl
@@ -114,7 +122,7 @@ if [ -d ../protocore/.git ]; then
     mounts+=(-v "$(cd ../protocore && pwd):/w/protocore")
 fi
 envs=(-e HOME=/home/ci -e USER=ci -e LOGNAME=ci -e CARGO_HOME=/cache/cargo -e RUSTUP_HOME=/cache/rustup
-      -e UV_CACHE_DIR=/cache/uv -e UV_PYTHON_INSTALL_DIR=/cache/uv-python -e GATE_TOOLS_DOWNLOADS=/cache/downloads
+      -e UV_CACHE_DIR="/cache/uv/$image_key" -e UV_PYTHON_INSTALL_DIR=/cache/uv-python -e GATE_TOOLS_DOWNLOADS=/cache/downloads
       -e GATE_TOOLS="$tools" -e GATE_TOOLS_PYTHONS="$pythons" -e GATE_CI_CLASS="$class")
 if [ -n "${GITHUB_STEP_SUMMARY:-}" ] && [ -f "$GITHUB_STEP_SUMMARY" ]; then
     mounts+=(-v "$GITHUB_STEP_SUMMARY:/w/summary.md")
