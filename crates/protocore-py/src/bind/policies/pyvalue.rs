@@ -74,6 +74,7 @@ fn key_of(key: &Bound<'_, PyAny>) -> PyResult<Key> {
 
 /// The value of `object`, as `json.dumps` reads it.
 pub(super) fn value_of(object: &Bound<'_, PyAny>) -> PyResult<Value> {
+    let _level = crate::rt::depth::Level::enter(object.py(), c" while encoding a JSON object")?;
     if let Ok(text) = object.cast::<PyString>() {
         return Ok(Value::Str(text_of(text)?));
     }
