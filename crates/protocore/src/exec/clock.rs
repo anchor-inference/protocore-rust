@@ -42,6 +42,7 @@ impl Clock for SystemClock {
     /// `time.monotonic()` reads on unix: a reading the host stamps on a run
     /// (`_run_started_monotonic`) and one the turn takes are on one base.
     #[cfg(unix)]
+    #[allow(unsafe_code, reason = "the one libc call of the crate")]
     fn monotonic(&self) -> f64 {
         let mut now = libc::timespec {
             tv_sec: 0,
