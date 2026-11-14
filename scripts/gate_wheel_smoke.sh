@@ -57,11 +57,15 @@ aarch64)
     digest=$(docker image inspect --format '{{.Id}}' "$image" | cut -d: -f2 | cut -c1-16)
     rootfs=target/qemu/rootfs-$digest
     if [ ! -f "$rootfs/.complete" ]; then
+        # The image's directories are read-only to their owner (/usr/lib64 is 0555): made writable, so that
+        # rm -rf target (git clean, the runner's cleanup) can remove the tree again.
+        [ ! -d target/qemu ] || chmod -R u+rwX target/qemu
         rm -rf target/qemu
         mkdir -p "$rootfs"
         cid=$(docker create --platform linux/arm64 --label protocore-rust-ci "$image" true)
         docker export "$cid" | tar -x -C "$rootfs" --exclude='dev/*'
         docker rm "$cid" > /dev/null
+        chmod -R u+rwX "$rootfs"
         touch "$rootfs/.complete"
     fi
     version=$(sed -E 's/^cp3([0-9]+)$/3.\1/' <<< "$py")
