@@ -756,6 +756,18 @@ impl QueryEngineCore {
 
     /// What tells, without the GIL, whether [`Self::sync_history`] has
     /// anything to look at.
+    /// The engine's `engine.history` object when Python has read it once,
+    /// `None` otherwise (nothing of the host holds a message object then).
+    pub(crate) fn history_if_made<'py>(
+        &self,
+        py: Python<'py>,
+    ) -> PyResult<Option<Bound<'py, EngineHistory>>> {
+        match self.objects.bind(py).get_item(HISTORY)? {
+            Some(found) => Ok(Some(found.cast_into::<EngineHistory>()?)),
+            None => Ok(None),
+        }
+    }
+
     pub(crate) fn history_watch(&self) -> Option<Arc<super::history::Watch>> {
         self.built.get().map(|b| b.watch.clone())
     }

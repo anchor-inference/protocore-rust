@@ -376,7 +376,7 @@ impl InMemoryLLMProvider {
 /// item is asked for.
 struct ScriptedStream {
     provider: InMemoryLLMProvider,
-    request: Option<LLMRequest>,
+    request: Option<Arc<LLMRequest>>,
     events: VecDeque<LLMStreamEvent>,
     closed: bool,
 }
@@ -389,7 +389,7 @@ impl PortStream<StreamItem> for ScriptedStream {
         if let Some(request) = self.request.take() {
             self.events = self
                 .provider
-                .open_stream(RecordedCall::Native(Arc::new(request)))
+                .open_stream(RecordedCall::Native(request))
                 .into();
         }
         let item = self.events.pop_front().map(StreamItem::Event);
@@ -410,8 +410,16 @@ impl PortStream<StreamItem> for ScriptedStream {
 impl LlmProvider for InMemoryLLMProvider {
     fn stream_with_tools<'a>(
         &'a self,
-        _cx: &CallCx,
+        cx: &CallCx,
         request: LLMRequest,
+    ) -> PortFuture<'a, ProviderStream> {
+        self.stream_with_tools_shared(cx, Arc::new(request))
+    }
+
+    fn stream_with_tools_shared<'a>(
+        &'a self,
+        _cx: &CallCx,
+        request: Arc<LLMRequest>,
     ) -> PortFuture<'a, ProviderStream> {
         let stream: ProviderStream = Box::new(ScriptedStream {
             provider: self.clone(),
