@@ -64,11 +64,16 @@ from this tree and nothing else of protocore.
 
 The block at the end says ``PASS`` when every node the reference passes passes
 on the wheel, the 139 nodes the reference skips for want of the native
-extension pass too, and no stand-in is left; ``RED`` when the wheel does not
-pass yet but the run is honest - reference reproduced, every module imports,
-nothing missing or extra, every collection error an ``UnbuiltError``, the
-checkout untouched, the wheel built from a committed tree with nothing
-untracked; ``FAIL`` otherwise. Exit codes: 0 PASS, 3 RED, 1 FAIL.
+extension pass too, and no stand-in is left; ``RED`` when the run is honest -
+reference reproduced, every module imports, nothing missing or extra, every
+collection error an ``UnbuiltError``, the checkout untouched, the wheel built
+from a committed tree with nothing untracked - and the only nodes short of a
+pass are of the kinds ``ACCEPTED_RED`` lists: ``source_shape`` passes and
+failures a native exception's ``expect`` names; ``FAIL`` otherwise, which
+includes every open failure, a node the reference passes that does not pass
+(a ``stub`` node too), a must-run node that does not pass, a node skipped
+where the reference ran it, a stand-in left in the facade
+(``upstream_verdict``). Exit codes: 0 PASS, 3 RED, 1 FAIL.
 
 ``PROTOCORE_UPSTREAM_REV`` runs the same suite against another commit; such
 a run is not a gate, says so, and exits 2.
@@ -1077,6 +1082,67 @@ def _judge_failures(wheel: dict, exceptions: dict) -> dict[str, list[str]]:
     return classes
 
 
+#: What may keep a whole run short of a pass and still be RED (exit 3) rather
+#: than a FAIL. Each is a state the gate has accepted in a ledger of its own,
+#: node by node; anything else that is not a pass fails the run (exit 1).
+ACCEPTED_RED = {
+    "source_shape": "a pass that read the pin's or the facade's sources (export/source_shape_exceptions.toml "
+                    "names every such test; one whose native substitute is not written or not clean yet stays here)",
+    "failed_excepted": "a failure that a native exception expects (export/gate/native_exceptions.d: its `expect` "
+                       "text is in the failure, and the crate or binding test it names holds the property)",
+}
+
+
+def upstream_verdict(*, honest_problems: list[str], result: dict[str, str], reference_outcomes: dict[str, str],
+                     must_run: list[str], failure_class: dict[str, str], facade_stubs: list[str]
+                     ) -> tuple[int, list[str], list[str]]:
+    """The verdict of a whole run (not an area's): ``(exit status, what fails, what is accepted)``.
+
+    0 PASS: every node passed as on the reference. 3 RED: nothing fails, and
+    what is short of a pass is only of the kinds ``ACCEPTED_RED`` lists. 1 FAIL:
+    a problem of the run (``honest_problems``), or any node outside those
+    kinds - a failure or an error no native exception expects (``open``), a
+    node the reference passed that does not pass and is not accepted (a
+    regression: ``stub``, ``spawned_python``, ...), a must-run node that did not
+    pass, a node skipped where the reference ran it, or a stand-in left in the
+    facade.
+    """
+    failing = list(honest_problems)
+    accepted: Counter = Counter()
+    open_nodes, regressions, stub_nodes, skipped = [], [], [], []
+    for nodeid, outcome in sorted(result.items()):
+        expected = reference_outcomes.get(nodeid)
+        if outcome in ("failed", "error"):
+            if failure_class.get(nodeid) == "excepted":
+                accepted["failed_excepted"] += 1
+            else:
+                open_nodes.append(nodeid)
+        elif outcome == "source_shape":
+            accepted["source_shape"] += 1
+        elif outcome == "stub":
+            stub_nodes.append(nodeid)
+        elif outcome == "skipped":
+            if expected != "skipped":
+                skipped.append(nodeid)
+        elif outcome != "passed" and outcome != "missing" and expected == "passed":
+            # missing is a problem of the run already (honest_problems).
+            regressions.append(f"{nodeid} ({outcome})")
+    unmet = [n for n in must_run if result.get(n) != "passed"]
+    for count, what, nodes in ((len(open_nodes), "failed or errors no native exception expects (open)", open_nodes),
+                               (len(regressions), "nodes the reference passes do not pass", regressions),
+                               (len(stub_nodes), "stub nodes (they ran into a stand-in)", stub_nodes),
+                               (len(skipped), "nodes skipped where the reference ran them", skipped),
+                               (len(unmet), f"must-run nodes did not pass ({MUST_RUN_FILE})", unmet)):
+        if count:
+            failing.append(f"{count} {what}: " + " ".join(nodes[:5]) + (" ..." if count > 5 else ""))
+    if facade_stubs:
+        failing.append(f"{len(facade_stubs)} stand-ins left in the facade")
+    shown = [f"{n} {kind}" for kind, n in sorted(accepted.items())]
+    if failing:
+        return 1, failing, shown
+    return (3 if accepted else 0), [], shown
+
+
 def _unit_verdict(area: str, *, result: dict[str, str], extra: list[str], reference: dict, wheel: dict,
                   facts: dict, honest_problems: list[str], must_run: list[str],
                   failure_class: dict[str, str], exceptions: dict, areas_of_module: dict[str, str], tests: list[str],
@@ -1618,8 +1684,6 @@ def main() -> int:
         honest_problems.append(f"export/source_shape_exceptions.toml is not the reference's reads ({len(shape_unnamed)} "
                                f"nodes read sources unnamed, {len(shape_stale)} named functions read none): "
                                "check_source_shape.py --write")
-    passing = (not honest_problems and not regressions and must_run_passed == len(must_run)
-               and not facts["stubs"] and not skipped_not_ref and counts["failed"] == counts["error"] == 0)
 
     for line in wheel["problems"]:
         log(f"loaded package: {line}")
@@ -1748,13 +1812,18 @@ def main() -> int:
                              failure_class=failure_class, exceptions=subsets.exceptions, areas_of_module=areas_of_module, tests=tests,
                              native_path=native_path, waits_on=subsets.waits_on.get(args.area),
                              binding_failing=(binding_failing, release.get("binding_failing", [])))
-    verdict = "PASS" if passing else ("RED (honest: " + "the wheel does not pass the reference yet" + ")"
-                                      if not honest_problems else "FAIL (" + "; ".join(honest_problems) + ")")
+    status, failing, accepted = upstream_verdict(
+        honest_problems=honest_problems, result=result, reference_outcomes=reference["outcomes"], must_run=must_run,
+        failure_class=failure_class, facade_stubs=facts["stubs"])
+    for line in failing:
+        log(f"FAIL        {line}")
+    verdict = {0: "PASS", 3: "RED (accepted only: " + ", ".join(accepted) + ")"}.get(
+        status, "FAIL (" + "; ".join(failing) + ")")
     if not at_pin:
         log(f"result      NOT A GATE ({verdict} at {sha[:12]}, not the pin)")
         return 2
     log(f"result      {verdict}")
-    return 0 if passing else (3 if not honest_problems else 1)
+    return status
 
 
 if __name__ == "__main__":

@@ -31,9 +31,11 @@
 # of those groups only.
 #
 # Exit status: 0 when every step passes; 3 when the only things that do not
-# pass are that the wheel does not pass the upstream suite yet and the run says
-# so honestly (see export/scripts/run_upstream_tests.py), with the checks of
-# generated files that wait for their module's port listed as deferred, and
+# pass are states the gate has accepted, each in a ledger of its own: upstream
+# nodes that read sources (source_shape) and failures a native exception
+# expects (ACCEPTED_RED of export/scripts/run_upstream_tests.py; an open
+# failure, a regression, a stub node or a must-run node that does not pass is
+# a FAIL), checks that wait for their module's port (listed as deferred), and
 # benchmark targets whose turn is not native yet; 1 otherwise.
 set -u
 
@@ -240,7 +242,7 @@ upstream_block=$(sed -n '/^== upstream gate ==$/,$p' "$LOG_DIR/upstream.log")
 failed_split=$(grep -E '^failed +[0-9]+ = excepted' "$LOG_DIR/upstream.log" | tail -n 1 | sed -E 's/^failed +([0-9]+) = excepted ([0-9]+) \+ open ([0-9]+).*/failed \1 (excepted \2, open \3)/')
 case "$upstream_rc" in
     0) note "upstream tests" "PASS${failed_split:+ ($failed_split)}" ;;
-    3) note "upstream tests" "RED, honest (the wheel does not pass the reference yet${failed_split:+; $failed_split})"; red=1 ;;
+    3) note "upstream tests" "RED, accepted (source_shape and excepted failures only${failed_split:+; $failed_split})"; red=1 ;;
     *) note "upstream tests" "FAIL (exit $upstream_rc${failed_split:+; $failed_split}, see $LOG_DIR/upstream.log)"; failed=1 ;;
 esac
 
@@ -285,7 +287,7 @@ if [ "$failed" -ne 0 ]; then
     echo "gate             FAIL"
     exit 1
 elif [ "$red" -ne 0 ]; then
-    echo "gate             RED (honest: nothing is broken; the port has not landed yet)"
+    echo "gate             RED (honest: nothing fails; only accepted states are short of a pass)"
     exit 3
 fi
 echo "gate             PASS"

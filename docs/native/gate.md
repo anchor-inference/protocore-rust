@@ -9,9 +9,31 @@ Written by this area only (`export/owners.d/gate.toml`); the shared index is
 
 - `scripts/gate.sh` runs the upstream suite on the pinned package and on the
   wheel and prints, per area of the port, how many nodes pass, fail, error, hit
-  a stand-in or are missing; until the port lands it reports RED, which says
-  the run itself is honest. `export/scripts/run_upstream_tests.py` says what
+  a stand-in or are missing. `export/scripts/run_upstream_tests.py` says what
   each outcome means.
+- **What may be RED and what fails.** A whole upstream run exits 3 (RED; the
+  CI job stays green with a warning and the RED block) only when the run is
+  honest and every node short of a pass is of a kind `ACCEPTED_RED` of
+  `run_upstream_tests.py` lists - each kept node by node in a ledger of its
+  own:
+  - `source_shape`: a pass that read the pin's or the facade's sources;
+    `export/source_shape_exceptions.toml` names every such test (a node it does
+    not name fails the run), with its native substitute where one is written;
+  - `failed_excepted`: a failure whose text holds the `expect` of the node's
+    native exception (`export/gate/native_exceptions.d`).
+
+  Everything else that is not a pass is a FAIL (exit 1, a red job):
+  an open failure or error, a node the reference passes that does not pass on
+  the wheel (a regression - `stub` and `spawned_python` nodes are ones), a
+  must-run node that does not pass, a node skipped where the reference ran it,
+  a stand-in left in the facade, and every problem of the run itself
+  (`upstream_verdict`). Outside the upstream step only two more things are
+  RED: a check of `gate.d` that is `deferred` (it waits for a port), and a
+  benchmark target whose turn is not native yet. Tests:
+  `crates/protocore-py/tests/test_gate_verdict.py` (each kind, and the real
+  `gate.sh` + `gate_ci.sh` on a run with a new open failure, a regression, a
+  stub node and an unmet must-run node: a red job; on accepted states only: a
+  green job with the RED block).
 - What a pass must not have done to count as `passed` (`stub_reasons` in
   `target/upstream-gate/comparison.json`): use a stand-in (hits less the
   import base), reach one (`sys.monitoring`, `_gate_child.Reach`), receive one
@@ -48,8 +70,8 @@ Written by this area only (`export/owners.d/gate.toml`); the shared index is
     reason than the one the exception was written for, or no longer fails the
     way it did). `failed_open`. This is a defect of the wheel or of the test.
   The run prints `failed      N = excepted X + open Y` (and `scripts/gate.sh`
-  copies it into its own "upstream tests" line: `RED, honest (...; failed 38
-  (excepted 13, open 25))`) and lists the open nodes
+  copies it into its own "upstream tests" line: `RED, accepted (...; failed 7
+  (excepted 7, open 0))`) and lists the open nodes
   with their reasons; every `failed=` / `error=` count in a row is written
   `failed=23(excepted=17 open=6)`. The command, its exit codes and the block
   are otherwise unchanged. The unit gate fails an area for every `open` node.

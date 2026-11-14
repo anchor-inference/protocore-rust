@@ -15,10 +15,12 @@
 # to target/gate/ (GATE_LOG_DIR); the job prints the last lines.
 #
 # Exit status: 0 when the gate says PASS (0) and when it says RED (3) - the
-# only things short of a pass are that the wheel does not pass the upstream
-# suite yet, checks that wait for their module's port, and benchmark targets
-# whose turn is not native yet, and the run says so honestly: a green job with
-# a warning and the RED block in the summary. 1 for anything else (a FAIL, a
+# only things short of a pass are states the gate accepts by name (upstream
+# nodes that read sources and failures a native exception expects:
+# ACCEPTED_RED of export/scripts/run_upstream_tests.py; checks that wait for
+# their module's port; benchmark targets whose turn is not native yet): a green
+# job with a warning and the RED block in the summary. 1 for anything else (a
+# FAIL - an open failure or a regression of the upstream suite is one -, a
 # refusal, a crash): the job fails. Nothing is allowed to fail softly.
 set -u
 
@@ -52,7 +54,7 @@ fi
 tail -n 80 "$log"
 case "$rc" in
     0) echo "gate PASS" ;;
-    3) echo "::warning::gate RED, honest ($name): nothing is broken, the port has not landed yet (see the block)" ;;
+    3) echo "::warning::gate RED, honest ($name): only accepted states are short of a pass (see the block)" ;;
     *) echo "::error::gate FAIL ($name, exit $rc)"; exit 1 ;;
 esac
 exit 0
