@@ -657,7 +657,7 @@ impl<F: Future> Future for Scoped<F> {
 /// `rt-testing`).
 #[cfg(feature = "rt-testing")]
 pub(crate) mod testing {
-    use std::sync::{Arc, Mutex};
+    use std::sync::Arc;
     use std::time::{Duration, Instant};
 
     use protocore::ports::PortError;
@@ -677,9 +677,6 @@ pub(crate) mod testing {
     /// is joined with the GIL released either way, and what it queued is
     /// delivered before the call returns.
     #[pyfunction]
-    // A foreign crate's mutex is what the test stands for: a LevelLock would
-    // be seen by `locks_held()` and never reach the path under test.
-    #[allow(clippy::disallowed_methods)]
     #[pyo3(signature = (logger, own, wait_seconds, count=1))]
     pub(crate) fn _log_under_foreign_lock(
         py: Python<'_>,
@@ -688,14 +685,16 @@ pub(crate) mod testing {
         wait_seconds: f64,
         count: usize,
     ) -> bool {
-        let pool = Arc::new(Mutex::new(()));
+        // The foreign crate's mutex, as a flag the writer holds while it
+        // writes: a LevelLock would be seen by `locks_held()` and never
+        // reach the path under test, and what is under test is only whether
+        // the writer gets to let go while this thread holds the GIL.
+        let pool = Arc::new(std::sync::atomic::AtomicBool::new(false));
         let (taken_tx, taken_rx) = std::sync::mpsc::channel::<()>();
         let writer = {
             let pool = Arc::clone(&pool);
             std::thread::spawn(move || {
-                let _held = pool
-                    .lock()
-                    .unwrap_or_else(std::sync::PoisonError::into_inner);
+                pool.store(true, std::sync::atomic::Ordering::Release);
                 let _ = taken_tx.send(());
                 for index in 0..count {
                     if own {
@@ -711,12 +710,13 @@ pub(crate) mod testing {
                         );
                     }
                 }
+                pool.store(false, std::sync::atomic::Ordering::Release);
             })
         };
         let _ = py.detach(move || taken_rx.recv());
         let deadline = Instant::now() + Duration::from_secs_f64(wait_seconds.max(0.0));
         let got = loop {
-            if pool.try_lock().is_ok() {
+            if !pool.load(std::sync::atomic::Ordering::Acquire) {
                 break true;
             }
             if Instant::now() >= deadline {
