@@ -22,3 +22,33 @@ f637cc0910ac2b7fa821be1f2954f8a2f0da0c16
 d743eba8ea0662a8c375311ac6c2b0820ddef66c
 # builds again at 107153b (EngineState gained fields that the re-arm inventory test did not list)
 36a31973e88672f31c0ddf98bde5470f4df60362
+
+# Range 7b0c172..454db06: every new non-merge commit of each merged branch was checked, plus merge 73ac84b.
+# builds again at 20d856ee (series: a merge that defined a getter twice)
+73ac84badbc766e89a1e14449a7b0b0af3d8696e
+# builds again at a62d8327 (series: the reader envelope of a gated run, asking the user and typed evidence)
+631dc1c132111d1c8efebc93bf074baf9f6282d9
+1e797942239dc9e343ea4e408d06408ebd3c6a5a
+49681fa0aab8d2017b31c10bcc36dcb99a482009
+acd655abfc2a073a3f0f4fb59cbaee4f4bac3bc2
+bf341072348f4536ad61dbebd4b2f1a5557a6a15
+3df6cad392558e4f9ae0cb615789eb7efd3be462
+492faae9efb2211aa2a3516c58bb28b576450026
+59e369984191a4273c1b24ea53c83ba6505d0a72
+ac23fd87f16fbe1bdcc25bc9194dc60d97df7916
+faaef691b696bbb2e48f216c0086d7c1ec913a12
+202072b2dbde3199494488fc46c70c67ef07167b
+fd3eece3441dda541a415f94c995790fd34a8ee7
+25ece24305deea171fb898f361c71d8c2692a7b3
+d7383691c21368b814a779229ff0d793a0ff1496
+759ab504f5e6aa9df81ca58e6e9c89f4bc1da5b9
+d7fa7c7686ac8c9f637f1817d80a368ac762dd33
+b8966a20def923834fb79eac3796d0601a41ca8d
+6af610359dc6fe211490a534b2ca81c14893bd0f
+d800614b7b34ede98345093f2d523c75a6b3b4e1
+c3874b90f6ae0787a5193ecf50fa2cbe8705cab4
+c26cda681bf04616d1b24aa68eabbd64ddeb1b30
+25ae8759441666b8a05f300773e07c08fddbeaf1
+5cb1787943a301fa5a08667ee63a8927098c81bc
+# builds again at e415a446 (series: a host manager's methods replaced on the engine)
+a5296705c1bee46a3f9c6b6be3999577006699d8
