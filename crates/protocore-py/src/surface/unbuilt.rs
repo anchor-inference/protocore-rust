@@ -58,6 +58,70 @@ pub(crate) fn warn_copied(py: Python<'_>, what: &str, instead: &str) -> PyResult
     PyErr::warn(py, &py.get_type::<CopiedContainerWarning>(), &message, 1)
 }
 
+/// Whether `value`, a builtin container the caller hands the engine, is the
+/// caller's temporary: an object nothing but the operation refers to, so
+/// that no change can be made to it after the engine took its items, and
+/// copying it loses nothing.
+///
+/// `value` must reach here as the native call received it, every frame in
+/// between borrowing it (`&Bound` arguments, no clone): then the one
+/// reference a temporary has is the interpreter's operand of the call
+/// (`engine.x = [...]`, `setattr(engine, "x", list(q))`,
+/// `engine.profile_audit.append({...})`), and a count of 1 says that.
+/// Before 3.14 an operand loaded from a variable is a reference of its own,
+/// so a list the caller keeps counts 2. From 3.14 on the interpreter may
+/// borrow a variable's reference for the operand (`LOAD_FAST_BORROW`), and
+/// a count of 1 is a variable's list too; the interpreter's own test of a
+/// temporary on the calling frame's stack decides then.
+pub(crate) fn is_callers_temporary(value: &Bound<'_, PyAny>) -> bool {
+    if crate::rt::pyobj::refcnt(value) != 1 {
+        return false;
+    }
+    if value.py().version_info() < (3, 14) {
+        return true;
+    }
+    unique_temporary(value)
+}
+
+/// `PyUnstable_Object_IsUniqueReferencedTemporary` (3.14+, outside the
+/// stable ABI, so looked up in the running interpreter): 1 when `value` is
+/// referred to only by a strong reference on the stack of the frame being
+/// executed. Where it cannot be found the container is taken as kept, which
+/// warns rather than stays silent.
+#[cfg(target_os = "linux")]
+fn unique_temporary(value: &Bound<'_, PyAny>) -> bool {
+    type Check = unsafe extern "C" fn(*mut pyo3::ffi::PyObject) -> std::ffi::c_int;
+    static CHECK: PyOnceLock<Option<Check>> = PyOnceLock::new();
+    let found = *CHECK.get_or_init(value.py(), || {
+        // SAFETY: `dlsym` is given the pseudo-handle of the global symbol
+        // scope and a NUL-terminated name; it only looks the name up.
+        let address = unsafe {
+            libc::dlsym(
+                libc::RTLD_DEFAULT,
+                c"PyUnstable_Object_IsUniqueReferencedTemporary".as_ptr(),
+            )
+        };
+        if address.is_null() {
+            return None;
+        }
+        // SAFETY: the address is the interpreter's exported function of that
+        // name, whose C signature is `int (PyObject *)`.
+        Some(unsafe { std::mem::transmute::<*mut std::ffi::c_void, Check>(address) })
+    });
+    let Some(check) = found else {
+        return false;
+    };
+    // SAFETY: `value` is a live object (the `Bound` holds a reference and
+    // proves the thread is attached); the function reads its count and the
+    // current frame's stack and writes nothing.
+    unsafe { check(value.as_ptr()) == 1 }
+}
+
+#[cfg(not(target_os = "linux"))]
+fn unique_temporary(_value: &Bound<'_, PyAny>) -> bool {
+    false
+}
+
 /// Every stand-in the facade made, in the order it made them. A Python list
 /// written with the GIL held, so no native lock is involved.
 static NAMES: PyOnceLock<Py<PyList>> = PyOnceLock::new();

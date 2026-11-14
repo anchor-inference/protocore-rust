@@ -82,6 +82,21 @@ fn bind_args(
     args: &Bound<'_, PyTuple>,
     kwargs: Option<&Bound<'_, PyDict>>,
 ) -> PyResult<Vec<Py<PyAny>>> {
+    let mut signature = String::from("self");
+    for (name, _, default) in fields {
+        signature.push_str(", ");
+        signature.push_str(name);
+        if !matches!(default, Def::Required) {
+            signature.push_str("=None");
+        }
+    }
+    crate::types::interpreter::check_method_call(
+        py,
+        &format!("{class}.__init__"),
+        &signature,
+        args,
+        kwargs,
+    )?;
     if args.len() > fields.len() {
         return Err(PyTypeError::new_err(format!(
             "{class}.__init__() takes {} positional argument{} but {} were given",

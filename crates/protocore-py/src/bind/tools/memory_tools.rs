@@ -508,6 +508,23 @@ fn parse_init<'py>(
     kwargs: Option<&Bound<'py, PyDict>>,
     names: &[&str],
 ) -> PyResult<InitArgs<'py>> {
+    // `__init__(self, store, *, <names>)`, each keyword with its default.
+    let mut signature = String::from("self, store");
+    if !names.is_empty() {
+        signature.push_str(", *");
+        for name in names {
+            signature.push_str(", ");
+            signature.push_str(name);
+            signature.push_str("=None");
+        }
+    }
+    crate::types::interpreter::check_method_call(
+        args.py(),
+        &format!("{class}.__init__"),
+        &signature,
+        args,
+        kwargs,
+    )?;
     if args.len() > 1 {
         return Err(PyTypeError::new_err(format!(
             "{class}.__init__() takes 2 positional arguments but {} were given",

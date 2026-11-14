@@ -198,6 +198,8 @@ impl QueryEngineCore {
         value: &Bound<'_, PyAny>,
     ) -> PyResult<()> {
         let name = field.name();
+        // Read before anything here takes a reference to `value`.
+        let copied = state_list::copied_on_assignment(field, value)?;
         let engine = self.engine_unheld(name)?;
         // The sequence handed out so far: the attribute's list until now.
         let objects = self.objects.bind(py);
@@ -217,12 +219,8 @@ impl QueryEngineCore {
         if state_list::assign(engine, field, value)? {
             // The snapshot carries the state's list.
             self.cell.note_record_state(name, false);
-            if value.is_exact_instance_of::<pyo3::types::PyList>() {
-                crate::surface::unbuilt::warn_copied(
-                    py,
-                    &format!("the list assigned to engine.{name}"),
-                    &format!("change engine.{name} itself, or assign the list again"),
-                )?;
+            if let Some(copied) = copied {
+                copied.warn(py, name)?;
             }
         } else {
             self.hold(py, name, value)?;
@@ -256,14 +254,16 @@ macro_rules! list_attribute {
             }
 
             #[setter($name)]
-            fn $setter(slf: &Bound<'_, Self>, value: Bound<'_, PyAny>) -> PyResult<()> {
+            fn $setter(slf: &Bound<'_, Self>, value: &Bound<'_, PyAny>) -> PyResult<()> {
                 if !slf.get().is_built() {
                     return slf
                         .as_any()
                         .getattr("__dict__")?
                         .set_item(stringify!($name), value);
                 }
-                slf.get().assign_list(slf.py(), ListField::$field, &value)
+                // `value` is borrowed all the way from the interpreter's
+                // operand: `assign_list` reads its count.
+                slf.get().assign_list(slf.py(), ListField::$field, value)
             }
         }
     };
