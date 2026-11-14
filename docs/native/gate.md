@@ -20,13 +20,16 @@ Written by this area only (`export/owners.d/gate.toml`); the shared index is
     `export/source_shape_exceptions.toml` names every such test (a node it does
     not name fails the run), with its native substitute where one is written;
   - `failed_excepted`: a failure whose text holds the `expect` of the node's
-    native exception (`export/gate/native_exceptions.d`).
+    native exception (`export/gate/native_exceptions.d`);
+  - `facade_stand_ins`: a stand-in the facade still holds for a name not
+    ported yet (listed by area as `stubs_by_area`), that no node of the run
+    ran into - a node that runs into one is a `stub` node and fails the run.
 
   Everything else that is not a pass is a FAIL (exit 1, a red job):
   an open failure or error, a node the reference passes that does not pass on
   the wheel (a regression - `stub` and `spawned_python` nodes are ones), a
   must-run node that does not pass, a node skipped where the reference ran it,
-  a stand-in left in the facade, and every problem of the run itself
+  and every problem of the run itself
   (`upstream_verdict`). Outside the upstream step only two more things are
   RED: a check of `gate.d` that is `deferred` (it waits for a port), and a
   benchmark target whose turn is not native yet. Tests:
@@ -476,7 +479,10 @@ runs where:
 - **Everything the repository's code does** - cargo, `build.rs`, proc
   macros, maturin, the tests, the gate's Python, the binding, the pin's suite
   on the wheel - runs in a container (`scripts/gate_container.sh`): an image
-  by digest (`GATE_IMAGE_X86_64`, the cross image for aarch64); the checkout,
+  by digest (`GATE_IMAGE_GATE`, Debian 12 with git, gcc and python3 in
+  `/usr/bin`, for the gate, matrix, debug and stack-depth jobs and the aarch64
+  smoke; the manylinux_2_28 image for the x86_64 build, the sdist and the
+  x86_64 smoke; the cross image for the aarch64 build); the checkout,
   the upstream checkout, the job's inputs read-only and its outputs; a `HOME`
   of its own, empty, made for the command and removed after it; run as the
   user, `--cap-drop=ALL`, `no-new-privileges`, a pid limit, memory and CPU
@@ -531,7 +537,7 @@ runs where:
 
 ### CI: pins and the manifest
 
-- **Pins** (`scripts/gate_pins.sh`, one `KEY=value` per line): the three
+- **Pins** (`scripts/gate_pins.sh`, one `KEY=value` per line): the four
   images by digest; uv (`reference_env.toml`'s version), rustup-init, PyYAML
   (by `--require-hashes`) and qemu-aarch64-static by sha256; a dated nightly;
   maturin and auditwheel by version. `scripts/gate_tools.sh` fetches each once

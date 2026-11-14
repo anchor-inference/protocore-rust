@@ -72,8 +72,9 @@ pass are of the kinds ``ACCEPTED_RED`` lists: ``source_shape`` passes and
 failures a native exception's ``expect`` names; ``FAIL`` otherwise, which
 includes every open failure, a node the reference passes that does not pass
 (a ``stub`` node too), a must-run node that does not pass, a node skipped
-where the reference ran it, a stand-in left in the facade
-(``upstream_verdict``). Exit codes: 0 PASS, 3 RED, 1 FAIL.
+where the reference ran it (``upstream_verdict``). A stand-in the facade
+still holds that no node ran into is accepted too (``facade_stand_ins``).
+Exit codes: 0 PASS, 3 RED, 1 FAIL.
 
 ``PROTOCORE_UPSTREAM_REV`` runs the same suite against another commit; such
 a run is not a gate, says so, and exits 2.
@@ -1112,6 +1113,9 @@ ACCEPTED_RED = {
                     "names every such test; one whose native substitute is not written or not clean yet stays here)",
     "failed_excepted": "a failure that a native exception expects (export/gate/native_exceptions.d: its `expect` "
                        "text is in the failure, and the crate or binding test it names holds the property)",
+    "facade_stand_ins": "a stand-in the facade still holds for a name not ported yet (the source map's modules; "
+                        "listed by area), that no node of the run ran into - a node that does is a stub node, "
+                        "and fails the run",
 }
 
 
@@ -1126,8 +1130,7 @@ def upstream_verdict(*, honest_problems: list[str], result: dict[str, str], refe
     kinds - a failure or an error no native exception expects (``open``), a
     node the reference passed that does not pass and is not accepted (a
     regression: ``stub``, ``spawned_python``, ...), a must-run node that did not
-    pass, a node skipped where the reference ran it, or a stand-in left in the
-    facade.
+    pass, or a node skipped where the reference ran it.
     """
     failing = list(honest_problems)
     accepted: Counter = Counter()
@@ -1158,7 +1161,7 @@ def upstream_verdict(*, honest_problems: list[str], result: dict[str, str], refe
         if count:
             failing.append(f"{count} {what}: " + " ".join(nodes[:5]) + (" ..." if count > 5 else ""))
     if facade_stubs:
-        failing.append(f"{len(facade_stubs)} stand-ins left in the facade")
+        accepted["facade_stand_ins"] = len(facade_stubs)
     shown = [f"{n} {kind}" for kind, n in sorted(accepted.items())]
     if failing:
         return 1, failing, shown

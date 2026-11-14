@@ -120,7 +120,8 @@ fi
 if want yaml; then
     uv venv -q --allow-existing --python "$(command -v python3)" "$HOME/.local/gate-python"
     requirement=$HOME/.local/gate-python/requirements.txt
-    echo "pyyaml==$GATE_PYYAML_VERSION --hash=sha256:$GATE_PYYAML_SHA256" > "$requirement"
+    echo "pyyaml==$GATE_PYYAML_VERSION --hash=sha256:$GATE_PYYAML_SHA256 --hash=sha256:$GATE_PYYAML_SHA256_CP312" \
+        > "$requirement"
     uv pip install -q --python "$HOME/.local/gate-python/bin/python" --only-binary :all: --require-hashes -r "$requirement"
     echo "tool python3 $("$HOME/.local/gate-python/bin/python3" -c 'import sys, yaml; print(sys.version.split()[0], "PyYAML", yaml.__version__)')"
 fi

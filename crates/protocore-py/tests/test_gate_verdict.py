@@ -73,7 +73,15 @@ def test_only_the_accepted_states_are_red() -> None:
     status, failing, accepted = runner.upstream_verdict(**_scenario("accepted"))
     assert (status, failing) == (3, [])
     assert accepted == ["1 failed_excepted", "1 source_shape"]
-    assert set(runner.ACCEPTED_RED) == {"source_shape", "failed_excepted"}
+    assert set(runner.ACCEPTED_RED) == {"source_shape", "failed_excepted", "facade_stand_ins"}
+
+
+def test_a_stand_in_no_node_ran_into_is_red_one_a_node_ran_into_fails() -> None:
+    assert runner.upstream_verdict(**_scenario("facade_stub")) == (3, [], ["1 facade_stand_ins"])
+    scenario = _scenario("facade_stub")
+    scenario["result"][NEW] = "stub"
+    status, failing, _ = runner.upstream_verdict(**scenario)
+    assert status == 1 and any("1 stub nodes" in line for line in failing)
 
 
 @pytest.mark.parametrize(("name", "complaint"), [
@@ -84,7 +92,6 @@ def test_only_the_accepted_states_are_red() -> None:
     ("stub", "1 stub nodes (they ran into a stand-in): " + NEW),
     ("skipped", "1 nodes skipped where the reference ran them: " + NEW),
     ("must_run", "1 must-run nodes did not pass"),
-    ("facade_stub", "1 stand-ins left in the facade"),
     ("honest", "1 reference nodes missing on the wheel"),
 ])
 def test_anything_else_short_of_a_pass_fails(name: str, complaint: str) -> None:

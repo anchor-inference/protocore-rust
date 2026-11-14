@@ -15,8 +15,11 @@
 # (docker buildx imagetools inspect <image>:<tag>), or the new release's
 # .sha256 file, and change the line; the CI reports both in its log.
 
+# buildpack-deps:bookworm (Debian 12: gcc, git and python3 3.11 in /usr/bin): the container of the jobs that run
+# the gate, the matrix, the debug wheels, the stack-depth test and the aarch64 smoke.
+GATE_IMAGE_GATE=buildpack-deps@sha256:f53cd4c58cdb96a467b98696cd510a949ef4ccd7d23e07b75107de754773007a
 # quay.io/pypa/manylinux_2_28_x86_64 (AlmaLinux 8, glibc 2.28, CPython 3.9-3.15 in /opt/python):
-# the x86_64 build, every self-hosted job's container, the x86_64 smoke.
+# the x86_64 build and the sdist, the manifest, the x86_64 smoke.
 GATE_IMAGE_X86_64=quay.io/pypa/manylinux_2_28_x86_64@sha256:15b2f7023f20045b764d4d2afbcfae92a198ef6fb8706c6fa3f7c9adc08d0c5f
 # quay.io/pypa/manylinux_2_28_aarch64: only its root filesystem, for the aarch64 smoke under QEMU user mode.
 GATE_IMAGE_AARCH64=quay.io/pypa/manylinux_2_28_aarch64@sha256:42248b7127c8a2fefd5d9ccb7ee80e70b7708c889208e86c78514f04d1279e69
@@ -31,9 +34,11 @@ GATE_RUSTUP_VERSION=1.29.3
 GATE_RUSTUP_SHA256_X86_64=b1c8cb14e30889e7e2999e6b69e62d9e9b9ffc0f4df8180564d306d9680e6c55
 # The nightly Miri and cargo-fuzz run on (hosted jobs).
 GATE_NIGHTLY=nightly-2026-11-12
-# PyYAML for check_workflow.py in the gate job's container: the cp312 manylinux x86_64 wheel.
+# PyYAML for check_workflow.py in the gate job's container: the manylinux x86_64 wheels for CPython 3.11 (the
+# gate image's python3) and 3.12 (the manylinux image's).
 GATE_PYYAML_VERSION=6.0.3
-GATE_PYYAML_SHA256=ba1cc08a7ccde2d2ec775841541641e4548226580ab850948cbfda66a1befcdc
+GATE_PYYAML_SHA256=b8bb0864c5a28024fac8a632c443c87c5aa6f215c0b126c449ae1a150412f31d
+GATE_PYYAML_SHA256_CP312=ba1cc08a7ccde2d2ec775841541641e4548226580ab850948cbfda66a1befcdc
 # qemu-aarch64-static (multiarch/qemu-user-static v7.2.0-1) for the aarch64 smoke.
 GATE_QEMU_URL=https://github.com/multiarch/qemu-user-static/releases/download/v7.2.0-1/qemu-aarch64-static
 GATE_QEMU_SHA256=dce64b2dc6b005485c7aa735a7ea39cb0006bf7e5badc28b324b2cd0c73d883f

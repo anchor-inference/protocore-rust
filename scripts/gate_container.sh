@@ -7,7 +7,7 @@
 # the repository's code runs (cargo, build.rs, maturin, the tests, the gate)
 # runs here and not on the runner's machine.
 #
-#   scripts/gate_container.sh [--image x86_64|aarch64-cross] [--slot <name>] [--tools "<GATE_TOOLS>"]
+#   scripts/gate_container.sh [--image gate|x86_64|aarch64-cross] [--slot <name>] [--tools "<GATE_TOOLS>"]
 #       [--pythons "<versions>"] [--in <name>=<dir>]... [--out <name>=<dir>]... -- <command> [<argument>...]
 #   scripts/gate_container.sh --cache-dir      # print the trust class's cache directory
 #
@@ -25,6 +25,11 @@
 # No docker socket, no HOME of the machine. The container runs as the calling
 # user, with no capabilities, no-new-privileges, a pid limit, and the
 # memory/CPU limits of GATE_DOCKER_ARGS.
+#
+# The image (scripts/gate_pins.sh, by digest): `gate` (the default,
+# GATE_IMAGE_GATE, Debian with git, gcc and python3 in /usr/bin - the binding's
+# tests run git with PATH=/usr/bin:/bin), `x86_64` (the manylinux_2_28 image)
+# or `aarch64-cross` (the cross image of the aarch64 build).
 #
 # The trust class is GATE_CI_CLASS: `trusted` (a push to main, a tag: code
 # already merged), `pr` (a pull request someone approved) or `local` (the
@@ -59,7 +64,7 @@ if [ "${1:-}" = "--cache-dir" ]; then
     exit 0
 fi
 
-image=$GATE_IMAGE_X86_64
+image=$GATE_IMAGE_GATE
 slot=default
 tools=""
 pythons=""
@@ -68,9 +73,10 @@ while [ $# -gt 0 ]; do
     case "$1" in
         --image)
             case "${2:-}" in
+                gate) image=$GATE_IMAGE_GATE ;;
                 x86_64) image=$GATE_IMAGE_X86_64 ;;
                 aarch64-cross) image=$GATE_IMAGE_AARCH64_CROSS ;;
-                *) echo "gate_container: no image ${2:-} (x86_64, aarch64-cross)" >&2; exit 2 ;;
+                *) echo "gate_container: no image ${2:-} (gate, x86_64, aarch64-cross)" >&2; exit 2 ;;
             esac
             shift 2 ;;
         --slot) slot=${2:?}; shift 2 ;;
