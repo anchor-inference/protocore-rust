@@ -13,38 +13,43 @@ generated facade `python/protocore` over the extension `protocore._rs`.
 
 ## Where the port stands
 
-Measured by the upstream step of `scripts/gate.sh` on `main` `f3ead28` (wave 4,
-partway) with the gate's own change, against the pin `5e0f073` (2.0.0a26): of
-the 4 915 nodes of the upstream suite the wheel runs, **4 055 pass**, 793 are
-`stub` (they reach a part that is not built and stop on a loud
-`UnbuiltError`), 29 are `source_shape` (they read the pin's source text, each
-named in `export/source_shape_exceptions.toml`) and 38 fail:
-**13 excepted** (a native exception with a substitute test, whose `expect` is
-in the failure) and **25 open** (nothing excuses them). At wave 3's end
-(`e68ccca`) the figures were 3 735 / 1 128 / 29 / 23; the gate then forgave any
-failure of a node that had touched a stand-in, so the open ones were hidden in
-`stub` or in the 17 "excepted": since wave 4 it looks at what the failure says
-([`native/gate.md`](native/gate.md)). The 139 must-run nodes pass. A wave moves
-nodes from `stub` to `passed`; a node that passed does not go back.
+Measured by the upstream step of `scripts/gate.sh` on `main` `454259bd`, against
+the pin `5e0f073` (2.0.0a26): of the 4 915 nodes of the upstream suite, the wheel
+**passes 4 878** (including the 139 the reference skips and the wheel must run),
+29 are `source_shape` (they read the pin's source text; each is named in
+`export/source_shape_exceptions.toml`; 21 have a substitute that checks the same
+property, the 8 of two files in the `integration` area have none yet and keep the
+gate's `source_shape` check red), 7 fail as **excepted** (a native exception with a substitute test,
+whose `expect` is in the failure), 1 reaches a stand-in (`stub`: it monkeypatches
+`QueryEngine._tool_dispatcher`), and **0 are open**. The reference itself passes
+4 776 and skips 139. Every one of the 942 nodes that run a turn passes on the
+native engine (`native_path`). The 37 nodes that do not pass as written are
+the classes of "Deviations from the pin that are accepted" below and of the
+gate's exceptions ([`native/gate.md`](native/gate.md)).
 
-| | native today | not native yet (stands behind a loud `UnbuiltError`) |
-|---|---|---|
-| data and values | contracts (core, stores), `types` (models, dataclasses), constants and `LoopConstants`, JSON helpers, token estimates, budgets, events, prompts and templates, snapshots and their migration | - |
-| context | window, compaction and request building, the context manager and session compaction, wire format | the parts of `runtime/context` the turn's recovery calls (112 stand-ins) |
-| tools and hooks | registry, retrieval, surface, deferral, the built-in and memory tools, hooks, safety, ingress, the in-memory adapters | `tool_dispatch` remainder (48) |
-| providers | pure providers, the provider chain, the native OpenAI-compatible provider, adapters of host objects to the ports | - |
-| the turn | the loop's skeleton (`runtime/query`): text turns and turns with tools, the stream with every kind of delta, dispatch, terminal handling, recovery after failures, compaction rounds; resume from a snapshot (`from_snapshot`, background, skills, live control) | what the turn still reaches in `runtime/query` (about 300 stand-ins at wave 3's end: mostly stream, dispatch, terminal and resume branches), `turn_policies` (24), `query_engine` (10), `loop_strategies`, `result_eviction`, `tool_image_retention`, `execution_profile`, `correctness_bind` |
-| around the turn | `bench/` (turn, loop lag, snapshot, memory), the gate and its scanners, CI | the owner's benchmark targets are measured and reported, not met yet ([`native/gate.md`](native/gate.md#benchmarks-bench)) |
+| | native |
+|---|---|
+| data and values | contracts (core, stores), `types` (models, dataclasses), constants and `LoopConstants`, JSON helpers, token estimates, budgets, events, prompts and templates, snapshots and their migration |
+| context | window, compaction (all tiers, the proactive pass, session compaction) and request building, the context manager, wire format |
+| tools and hooks | registry, retrieval, surface, deferral, the built-in and memory tools, hooks, safety, ingress, the in-memory adapters |
+| providers | pure providers, the provider chain, the native OpenAI-compatible provider ([`native/native-provider.md`](native/native-provider.md)), adapters of host objects to the ports |
+| the turn | the loop (`runtime/query`): text turns and turns with tools, the stream with every kind of delta, dispatch, terminal handling, recovery after failures, the turn policies; resume from a snapshot (`from_snapshot`, background, skills, live control) |
+| the bridge | one tokio runtime per process; host calls run in the task that consumes the turn ([`native/bridge.md`](native/bridge.md)) |
+| around the turn | `bench/` (turn, loop lag, snapshot, memory; all four owner targets pass), the gate and its scanners, CI |
 
-Per area, passed of the nodes its files hold at that run: dispatch 445 of
-764, stream 450 of 571, terminal 203 of 351, resume 175 of 295, policies
-220 of 255, integration 182 of 237, engine-surface 95 of 132; every other
-area has no `stub` node (types 637, rc 427, tools 364, context-manager 213,
-providers 153, hooks 123, window 58, snapshot 48, ...). A wave-4 area page
-says what it moved.
+What does not exist natively: 394 names of the pin (internal helpers and the
+turn-policy classes the native turn applies itself). They are importable and
+raise `UnbuiltError` on use (`protocore._rs.unbuilt_names()`). A turn runs on
+worker threads of the runtime and a worker never takes the GIL (asserted by the
+binding's tests with the `count-gil` counter); what the turn needs from Python
+objects, it asks of the task that consumes the turn.
+
+Per area, passed of the nodes its files hold, and what is left in each, are on
+the area's page under [`native/`](native/).
 
 What the drop-in owes `import protocore`, the compatibility lane for plain
 Python collaborators and the ABI are in [`substitution.md`](substitution.md).
+How to move a host over and back: [`migration.md`](migration.md).
 
 ## Deviations from the pin that are accepted
 

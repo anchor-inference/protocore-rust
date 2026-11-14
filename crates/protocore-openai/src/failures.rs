@@ -68,9 +68,13 @@ const MODEL_MARKERS: &[&str] = &[
 /// say.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct ErrorBody {
+    /// The error's `type` field.
     pub r#type: String,
+    /// The error's `code` field (a string, or a number read as one).
     pub code: String,
+    /// The human-readable `message`.
     pub message: String,
+    /// The rest of the error object, when the body carries one.
     pub fields: Option<Map<String, Value>>,
 }
 
@@ -163,8 +167,11 @@ fn number(captures: &Captures<'_, str>, group: usize) -> i64 {
 /// `LLMContextWindowExceeded`.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct OverflowSizes {
+    /// The model's context window, in tokens, when the refusal states it.
     pub context_window: Option<i64>,
+    /// The prompt's size in tokens, when the refusal states it.
     pub input_tokens: Option<i64>,
+    /// The output the request asked for, in tokens, when the refusal states it.
     pub requested_output_tokens: Option<i64>,
 }
 

@@ -27,22 +27,42 @@ use crate::spec::EndpointSpec;
 #[derive(Debug, thiserror::Error)]
 pub enum ClientError {
     #[error("ca_file {path:?} could not be read: {source}")]
+    /// The `ca_file` could not be read.
     CaFile {
+        /// The path that was given.
         path: String,
+        /// The I/O error.
         source: std::io::Error,
     },
     #[error("ca_file {path:?} holds no usable certificate: {source}")]
+    /// The `ca_file` was read but holds no certificate the client can use.
     CaCertificate {
+        /// The path that was given.
         path: String,
+        /// The client's error.
         source: reqwest::Error,
     },
     #[error("proxy {url:?} is not usable: {source}")]
-    Proxy { url: String, source: reqwest::Error },
+    /// An explicit `proxy` URL is not usable.
+    Proxy {
+        /// The URL that was given.
+        url: String,
+        /// The client's error.
+        source: reqwest::Error,
+    },
     #[error("{0}")]
+    /// The proxy settings of the environment could not be read.
     Environment(#[from] crate::proxy::ProxyError),
     #[error("SSL_CERT_FILE {path:?} could not be used: {detail}")]
-    CertFile { path: String, detail: String },
+    /// `SSL_CERT_FILE` names a file the client cannot use.
+    CertFile {
+        /// The path the variable names.
+        path: String,
+        /// Why it was refused.
+        detail: String,
+    },
     #[error("the HTTP client could not be built: {0}")]
+    /// The client could not be built for any other reason.
     Build(#[from] reqwest::Error),
 }
 

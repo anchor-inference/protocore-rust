@@ -30,15 +30,19 @@ use crate::provider::ProviderError;
 /// A whole answer: `client.post(...)`.
 #[derive(Debug, Clone)]
 pub struct Posted {
+    /// The HTTP status.
     pub status: u16,
     /// Names and values in the order they came, a repeated name repeated.
     pub headers: Vec<(String, String)>,
+    /// The body.
     pub body: Bytes,
 }
 
 /// A response opened for streaming: `client.send(request, stream=True)`.
 pub trait Opened: Send + Sync {
+    /// The HTTP status.
     fn status(&self) -> u16;
+    /// Names and values in the order they came, a repeated name repeated.
     fn headers(&self) -> Vec<(String, String)>;
     /// The next line of the body (`aiter_lines`), `None` when it is over.
     fn line(&self, host: &Host) -> PortFuture<'static, Option<String>>;
@@ -50,6 +54,7 @@ pub trait Opened: Send + Sync {
 
 /// The host's client.
 pub trait Transport: Send + Sync {
+    /// `client.post(url, content=body, headers=headers)`.
     fn post(
         &self,
         host: &Host,
@@ -57,6 +62,7 @@ pub trait Transport: Send + Sync {
         body: Bytes,
         headers: &[(String, String)],
     ) -> PortFuture<'static, Posted>;
+    /// `client.send(request, stream=True)`.
     fn open(
         &self,
         host: &Host,

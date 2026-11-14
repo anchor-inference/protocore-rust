@@ -1,30 +1,149 @@
 # Changelog
 
-## Unreleased
+## 2.0.0a26
 
-### Laid out for 2.0.0a26
+Native implementation of the upstream core at `2.0.0a26` (commit `5e0f073`). The
+package is `protocore-rust`, the import name `protocore`; the extension module is
+`protocore._rs`. Compatibility at the end of this release, measured by running the
+unchanged upstream suite against the wheel: 4 878 of 4 915 nodes pass, 29 read the
+pin's source text (`source_shape`), 7 fail on an accepted deviation (`excepted`), 1
+stops on a stand-in, none fail for no known reason. See
+[`docs/native.md`](docs/native.md) and [`docs/migration.md`](docs/migration.md).
 
-- Pinned to the upstream core at `5e0f073` (package `2.0.0a26`), read from a
-  git checkout of that commit; the crate reports that version.
-- The 2.0.0a3 translation moved out of the build into `crates/*/legacy-a3/`,
-  with an inventory of every file and the area that ports it. The crate has
-  one (mostly empty) module per upstream module it translates, plus `ports`
-  and `exec`; the binding is laid out as `rt`, `compat`, `types`, `bind`,
-  `engine` and `surface`; `crates/protocore-openai` joins the workspace.
-- The Python facade is generated from the pin (`gen_facade.py`): every module
-  and `__all__`, with stand-ins raising `protocore._rs.UnbuiltError` for what
-  is not built yet. `SOURCE_MAP.toml` freezes the kind of every module.
-- The gate runs the suite on the pinned package and on the wheel and compares
-  them node by node, per area (`export/gate/subsets.d`).
-- `cargo fmt` is enforced; `clippy.toml` refuses taking the GIL or locking a
-  `parking_lot` mutex outside their one place.
+### Native turn
 
-### Extension module renamed
+- The agent turn runs in Rust: text turns and turns with tools, streaming with every
+  kind of delta, tool dispatch (serial, parallel-safe, delegation under the tree-wide
+  permit, approval parking, per-tool soft caps, blocking of repeated identical calls),
+  terminal handling, and the recovery paths: output-cap recovery, truncated tool
+  calls, a context-window rejection answered with a smaller cap or one reactive
+  compaction, the length-cut reasoning ladder, the plain-stop answer floor.
+- Compaction is native end to end: masking, summarising, folding and the floor, the
+  proactive pass, session compaction and the compaction ledger.
+- The turn policies (terminal nudge, per-iteration compaction, long-file convergence
+  with its forced round, answer floor and the rest of the core set) are applied by
+  the native turn; a host can still consult them and replace the parts the turn
+  reaches through the host's objects.
+- The request the model is asked with is built from a view over the history that is
+  not rebuilt each turn, repairs the pairing of tool calls and results as the
+  pin does, and is checked against the pin's request after tool rounds.
+- `QueryEngine` keeps its state as typed values behind the attributes the pin has.
+  Lists the host is handed (`open_intents`, usage rows, continuity
+  records) are live, a name the state cannot hold is refused with `UnbuiltError`, and
+  every attribute of the pin's re-arm and snapshot lists is classified, both ways,
+  against lists recorded from the pin.
+- Names of the pin that have no native translation (internal helpers, turn-policy
+  classes the native turn applies itself) stay importable and raise
+  `protocore._rs.UnbuiltError` on use; `unbuilt_names()` and `unbuilt_hits()` report them.
 
-- The extension is `protocore._rs`. The stub package `python/protocore/_native/`
-  and its generator are gone, and no `_native*.so` is built or kept in the
-  source tree; `protocore._native` is the facade module the pinned upstream
-  declares for its optional accelerator.
+### Bridge to Python
+
+- One tokio runtime per process, built at the first turn and rebuilt in a child after
+  `fork()`; `PROTOCORE_TOKIO_WORKERS` sets its workers (default `min(CPUs, 4)`).
+- A turn never runs Python on a worker thread. What the turn needs from the host
+  (an event, a tool, a hook, a store, a sync method of a port) is a request that the
+  task consuming the turn runs itself, on the loop's thread, in its own context.
+  The hand-off uses an `eventfd` wake-up and a short spin (`PROTOCORE_RT_SPIN_US`,
+  default 50 µs); a turn with fewer than `PROTOCORE_RT_INLINE_MAX_HISTORY` messages
+  (default 3 072) is polled by the consumer's task in its own step, a longer one by
+  the runtime only.
+- Cancellation, nested awaits, work that outlives its turn, a child run retiring its
+  background work, and a loop that is closed or gone end the turn rather than hang it;
+  a watchdog finds a closed loop that was never run again.
+- Objects marked `protocore.native.thread_safe` may be called on a worker thread.
+- Native `tracing` records reach Python `logging` in order, before the event that
+  follows them. `protocore._rs.runtime_info()` returns process counters of the bridge.
+- Python-by-design modules stay Python: the hook dispatcher, the prompt template
+  provider, the `@tool` decorator, the MCP client and the `httpx` OpenAI adapter.
+
+### Native OpenAI-compatible provider
+
+- New crate `protocore-openai` and `protocore.native.openai.NativeOpenAICompatibleProvider`,
+  chosen explicitly; the Python adapter is unchanged. Same `EndpointSpec`, same
+  arguments, same `LLMResponse`, deltas and errors; the HTTP client (`reqwest`) and
+  the SSE reading run on the runtime without the interpreter.
+- Parity with the pinned adapter: 206 scenarios against one fake server, all equal;
+  the pin's own provider tests pass on it (188 of 189 nodes, one excepted).
+- The callbacks (`image_loader`, `on_usage`, `on_failure`, `admission`, `pricing`)
+  are awaited in the task that awaits the provider; a reservation is settled or
+  released exactly once on every way out, including cancellation and an abandoned
+  stream. A host-supplied `httpx.AsyncClient` can be passed as `client=`.
+- Proxy and TLS roots are read from the environment as `httpx` reads them
+  (`HttpOptions.trust_env`, `proxy`, `ca_file`, `http2`); `socks5` is not supported.
+- Counting routes for vLLM and llama.cpp; thinking dialects and effort names;
+  `text_tool_calls` (DSML) held back from the reply.
+
+### Snapshot and resume
+
+- `snapshot()` of a live engine and `resume`, `resume_from_snapshot`, `answer_pending`,
+  `resume_approved_tool`, `resume_interrupts`, background-wake checks and live
+  control are native. Older snapshots (versions 1 and 10) migrate to the current version, 11.
+- A snapshot carries the run's continuity records, the live thinking choice, the
+  verification lifecycle, the prose-gate latches and identical-call counts, the
+  circuit breaker and self-verify state, the request-manifest reference and the
+  pinned and stale-trimmed tool results. A snapshot written by `protocore` resumes
+  here and the other way round, with the same next request.
+- What the native queue or slot cannot hold is refused when it is used
+  (`UnbuiltError`, `TypeError`, `OverflowError` or `SnapshotError`, naming the
+  field) instead of being dropped.
+- Held to the pin: 1 544 recorded snapshot cases, a corpus of 148 payloads, and a
+  golden resume file recorded from the pin.
+
+### Compatibility gate
+
+- `scripts/gate.sh` runs the unchanged upstream suite on the pinned package and on
+  the wheel and compares them node by node, per area. A pass counts only if it did not
+  touch a stand-in (re-run with every stand-in removed), did not read the pin's
+  sources, did not start a Python that reported nothing back, and, for a node that
+  runs a turn, the native engine drove it (942 of 942 turn nodes).
+- Failures are judged by what they say: `excepted` needs the exception's own text
+  and a substitute test in the crate or the binding, anything else is `open`.
+- The wheel a release ships is built without test features and checked separately;
+  its binding tests and the 139 must-run nodes pass.
+- Golden files recorded from the pin hold the pure parts: prompts and templates,
+  snapshots, window and budgets, tool retrieval and deferral, terminal gates, the
+  model catalogue (110 models), Unicode case tables, runtime constants.
+- Python 3.13 and 3.14 run through `scripts/gate_matrix.sh`.
+- Tests that read the pin's source text and the inventory tests that call
+  `inspect.getsource` on engine methods have substitutes that assert the same
+  property on the crate (21 of 29 `source_shape` nodes and all 7 `excepted`); the 8
+  `source_shape` nodes of two files in the `integration` area have none yet. The
+  lists are in `export/source_shape_exceptions.toml` and
+  `export/gate/native_exceptions.d/`.
+
+### Performance
+
+- Judged by four approved targets on in-memory adapters (`bench/baseline.json`):
+  a 3 000-message text turn takes 2.58 ms against 442.7 ms for the pinned core; the
+  longest hold of the event loop is 0.99 ms against 386.7 ms; a repeated snapshot
+  4.62 ms against 21.3 ms; anonymous memory grows 5.2 % over 20 runs against 484 %.
+  All four targets pass. Source: the gate run at `454259bd`.
+- Turn time no longer depends on the length of the history; the request view, the
+  facts kept with a history and the snapshot of a shared history are not rebuilt.
+- The release profile is tuned for the extension (fat LTO, one codegen unit,
+  overflow checks on, `panic = "unwind"`).
+
+### Layout
+
+- Pinned to the upstream core at `5e0f073`, read from a git checkout of that commit.
+  The 2.0.0a3 translation moved to `crates/*/legacy-a3/` with an inventory of every
+  file and the area that ports it.
+- The workspace has three crates: `protocore`, `protocore-openai` and `protocore-py`.
+  The binding is laid out as `rt`, `compat`, `types`, `bind`, `engine` and `surface`.
+- The Python facade is generated from the pin (`gen_facade.py`): every module and
+  `__all__`; `SOURCE_MAP.toml` freezes the kind of every module.
+- The extension is `protocore._rs`. The stub package `python/protocore/_native/` is
+  gone; `protocore._native` is the facade module the pin declares for its optional
+  accelerator.
+- `cargo fmt` is enforced, `clippy.toml` refuses taking the GIL or locking a
+  `parking_lot` mutex outside their one place, Rust is pinned to 1.98 (edition 2024).
+- Documentation: `README.md`, `README.en.md`, `docs/migration.md`; rustdoc of the crates
+  builds without warnings, and `protocore-openai` documents every public item.
+
+## Translation of 2.0.0a3 (retired)
+
+Notes of the first translation, at the upstream pin `c326b1a` (package `2.0.0a3`).
+That translation is kept under `crates/*/legacy-a3/` for reference and is not built.
 
 ### Scaffold
 

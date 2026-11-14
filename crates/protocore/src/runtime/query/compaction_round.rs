@@ -189,7 +189,7 @@ fn proactive_pass_is_idle(
     })
 }
 
-/// [`proactive_pass_is_idle`] with the host's `has_proactive_work` asked
+/// `proactive_pass_is_idle` with the host's `has_proactive_work` asked
 /// through `host_probe` when the turn reaches compaction through the host's
 /// manager (`EngineHost::host_manager`).
 pub fn proactive_pass_is_idle_by(
