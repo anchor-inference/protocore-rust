@@ -101,10 +101,7 @@ pub fn decode_bodies(bodies: MessageBodies<'_>) -> Result<Option<Vec<Value>>, Lo
         MessageBodies::Decoded(items) => Ok(Some(items)),
         MessageBodies::Json(text) => {
             let text = text.strip_prefix(UTF8_BOM).unwrap_or(text);
-            Ok(match loads_bytes(text)? {
-                Value::List(items) => Some(items),
-                _ => None,
-            })
+            Ok(loads_bytes(text)?.into_list().ok())
         }
     }
 }
@@ -122,7 +119,7 @@ pub fn volatile_suffix(manifest: &RequestManifest) -> Result<i64, LoadsError> {
     let Some(text) = manifest.extra.inline.as_deref() else {
         return Ok(0);
     };
-    let Value::Dict(extra) = loads_bytes(text.as_bytes())? else {
+    let Ok(extra) = loads_bytes(text.as_bytes())?.into_dict() else {
         return Ok(0);
     };
     let key = Key::Str(VOLATILE_SUFFIX_MESSAGES_EXTRA_KEY.into());

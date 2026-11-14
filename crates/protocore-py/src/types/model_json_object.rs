@@ -37,6 +37,7 @@ pub(crate) fn too_deep() -> PyErr {
 
 /// Ordinary JSON-compatible containers from frozen data.
 pub(crate) fn thaw<'py>(value: &Bound<'py, PyAny>, budget: i64) -> PyResult<Bound<'py, PyAny>> {
+    let _level = crate::rt::depth::Level::enter(value.py(), c" while copying a value")?;
     let py = value.py();
     let mapping = py.import("collections.abc")?.getattr("Mapping")?;
     if value.is_instance(&mapping)? {

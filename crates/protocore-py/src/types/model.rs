@@ -141,6 +141,9 @@ pub fn existing_instance_dict<'py, T: pyo3::PyTypeInfo>(
 /// anything: `false` for anything else (a tuple, bytes, a set, an object),
 /// which the caller then reads the full way.
 pub fn holds_exactly(obj: &Bound<'_, PyAny>, value: &Value) -> bool {
+    if !protocore::exec::stack::room() {
+        return false;
+    }
     use pyo3::types::{PyBool, PyFloat, PyInt, PyList, PyString};
     match value {
         Value::Null => obj.is_none(),
@@ -193,6 +196,7 @@ pub fn holds_map_exactly(dict: &Bound<'_, PyDict>, map: &serde_json::Map<String,
 }
 
 pub fn may_have_changed(value: &Bound<'_, PyAny>, depth: usize) -> PyResult<bool> {
+    let _level = crate::rt::depth::Level::enter(value.py(), c" while reading a field")?;
     use pyo3::types::{PyBool, PyByteArray, PyFloat, PyInt, PyList, PySet, PyString, PyTuple};
     if value.is_none()
         || value.is_exact_instance_of::<PyString>()
@@ -446,6 +450,7 @@ impl Private {
 /// `tuple` of frozen values; anything else (a tuple included) is returned as it
 /// is.
 pub fn freeze_json<'py>(py: Python<'py>, value: Bound<'py, PyAny>) -> PyResult<Bound<'py, PyAny>> {
+    let _level = crate::rt::depth::Level::enter(py, c" while freezing a value")?;
     static PROXY: pyo3::sync::PyOnceLock<Py<PyAny>> = pyo3::sync::PyOnceLock::new();
     if let Ok(dict) = value.cast::<PyDict>() {
         let frozen = PyDict::new(py);
@@ -537,36 +542,20 @@ pub fn generic_setattr(
     name: &str,
     value: &Bound<'_, PyAny>,
 ) -> PyResult<()> {
-    let py = obj.py();
-    let name = PyString::new(py, name);
-    // SAFETY: all three are live objects for the call; the function neither
-    // steals a reference nor keeps a pointer, and returns -1 with an
-    // exception set on failure.
-    let status =
-        unsafe { pyo3::ffi::PyObject_GenericSetAttr(obj.as_ptr(), name.as_ptr(), value.as_ptr()) };
-    match status {
-        0 => Ok(()),
-        _ => Err(PyErr::fetch(py)),
-    }
+    let name = PyString::new(obj.py(), name);
+    crate::rt::pyobj::generic_setattr(obj, name.as_any(), Some(value))
 }
 
 /// `object.__delattr__(obj, name)`, its `AttributeError` titled with the class.
 pub fn generic_delattr(obj: &Bound<'_, PyAny>, title: &str, name: &str) -> PyResult<()> {
     let py = obj.py();
     let key = PyString::new(py, name);
-    // SAFETY: as in `generic_setattr`; a null value deletes.
-    let status = unsafe {
-        pyo3::ffi::PyObject_GenericSetAttr(obj.as_ptr(), key.as_ptr(), std::ptr::null_mut())
-    };
-    match status {
-        0 => Ok(()),
-        _ => {
-            let error = PyErr::fetch(py);
-            match error.is_instance_of::<pyo3::exceptions::PyAttributeError>(py) {
-                true => Err(missing_private(title, name)),
-                false => Err(error),
-            }
-        }
+    match crate::rt::pyobj::generic_setattr(obj, key.as_any(), None) {
+        Ok(()) => Ok(()),
+        Err(error) => match error.is_instance_of::<pyo3::exceptions::PyAttributeError>(py) {
+            true => Err(missing_private(title, name)),
+            false => Err(error),
+        },
     }
 }
 
@@ -863,6 +852,7 @@ fn held_as_declared<'py>(
 /// `dict` with text keys, `list`, `str`, `int`, a finite `float`, `bool`, `None`): a
 /// tuple, bytes, a set, a member of an enumeration, any other object.
 fn holds_more_than_data(value: &Bound<'_, PyAny>, depth: usize) -> PyResult<bool> {
+    let _level = crate::rt::depth::Level::enter(value.py(), c" while reading a field")?;
     use pyo3::types::{PyBool, PyFloat, PyInt, PyList, PyString};
     // A float that is not finite is more than the document holds: JSON has
     // `null` for it, the reference keeps it.
@@ -1711,6 +1701,7 @@ pub fn plain_dump(
 }
 
 fn plain_copy<'py>(value: &Bound<'py, PyAny>, depth: usize) -> PyResult<Option<Bound<'py, PyAny>>> {
+    let _level = crate::rt::depth::Level::enter(value.py(), c" while copying a field")?;
     use pyo3::types::{PyBool, PyBytes, PyDate, PyDelta, PyFloat, PyInt, PyList, PyTime, PyTuple};
     if value.is_none()
         || value.is_instance_of::<PyString>()

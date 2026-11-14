@@ -7,6 +7,8 @@
 //! `protocore.providers.openai_compat`, which the facade keeps as is.
 
 #![warn(missing_docs)]
+// Nothing here needs unsafe code: the HTTP client and the parsers are safe Rust.
+#![forbid(unsafe_code)]
 
 // `LlmError` is the contract's error value, large by its fields; it is
 // returned by value as the reference raises it.

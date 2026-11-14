@@ -463,8 +463,13 @@ fn quickly_fine(plan: &Plan, entries: &Bound<'_, PyDict>, json: bool) -> bool {
     let tuple_type = std::ptr::addr_of_mut!(ffi::PyTuple_Type).cast::<ffi::PyTypeObject>();
     let str_type = std::ptr::addr_of_mut!(ffi::PyUnicode_Type).cast::<ffi::PyTypeObject>();
 
-    // SAFETY: `ptr` is a live object (a borrowed reference out of a container
-    // that nothing here mutates, the GIL held throughout).
+    /// Whether the value at `ptr` meets `shape`, read through borrowed
+    /// references alone.
+    ///
+    /// # Safety
+    /// `ptr` is a live object (a borrowed reference out of a container that
+    /// nothing here mutates), the thread is attached to the interpreter
+    /// throughout, and the four type pointers are the interpreter's own.
     unsafe fn fine(
         shape: &Shape,
         ptr: *mut ffi::PyObject,
@@ -472,6 +477,10 @@ fn quickly_fine(plan: &Plan, entries: &Bound<'_, PyDict>, json: bool) -> bool {
         list_type: *mut ffi::PyTypeObject,
         tuple_type: *mut ffi::PyTypeObject,
     ) -> bool {
+        // SAFETY: the caller's: `ptr` is live and nothing runs Python code,
+        // so every item read here is a borrowed reference of a live
+        // container and stays live for the step that reads it; the
+        // recursion follows the shape, which the annotation bounds.
         unsafe {
             let kind = ffi::Py_TYPE(ptr);
             match shape {

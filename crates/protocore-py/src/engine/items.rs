@@ -48,16 +48,14 @@ static ENTRIES: LevelLock<Vec<Entry>> = LevelLock::new(Level::Cell, Vec::new());
 
 /// Let go of the objects only the table holds; the caller drops what is
 /// returned after the lock.
-fn prune(all: &mut Vec<Entry>) -> Vec<Entry> {
+fn prune(py: Python<'_>, all: &mut Vec<Entry>) -> Vec<Entry> {
     let mut counts: std::collections::HashMap<usize, isize> = std::collections::HashMap::new();
     for entry in all.iter() {
         *counts.entry(entry.object.as_ptr() as usize).or_default() += 1;
     }
-    // SAFETY: the caller holds the GIL, and each object is alive (the table
-    // holds a reference to it).
     let (gone, kept): (Vec<_>, Vec<_>) = std::mem::take(all).into_iter().partition(|entry| {
         let held = counts[&(entry.object.as_ptr() as usize)];
-        (unsafe { pyo3::ffi::Py_REFCNT(entry.object.as_ptr()) }) <= held
+        crate::rt::pyobj::refcnt(entry.object.bind(py)) <= held
     });
     *all = kept;
     gone
@@ -130,10 +128,9 @@ pub(crate) fn place_all(
                 });
             }
         }
-        gone.extend(prune(all));
+        gone.extend(prune(py, all));
         gone
     });
-    let _ = py;
     drop(gone);
 }
 
@@ -160,10 +157,9 @@ pub(crate) fn place(
             field,
             index,
         });
-        gone.extend(prune(all));
+        gone.extend(prune(py, all));
         gone
     });
-    let _ = py;
     drop(gone);
 }
 

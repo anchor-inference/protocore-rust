@@ -71,40 +71,42 @@ fn replace(path: &str, value: &Value) -> Vec<Patch> {
 /// Python sets there, whose order is the hash's, and this walks the
 /// documents' own order.
 pub fn json_diff(old: &Value, new: &Value, path: &str) -> Vec<Patch> {
-    if std::mem::discriminant(old) != std::mem::discriminant(new) {
-        return replace(path, new);
-    }
-    match (old, new) {
-        (Value::Dict(before), Value::Dict(after)) => {
-            let mut patches = Vec::new();
-            for key in before.keys().filter(|key| !after.contains_key(*key)) {
-                patches.push(Patch {
-                    op: PatchOp::Remove,
-                    path: format!("{path}/{}", key_token(key)),
-                    value: None,
-                });
-            }
-            for (key, value) in after.iter().filter(|(key, _)| !before.contains_key(*key)) {
-                patches.push(Patch {
-                    op: PatchOp::Add,
-                    path: format!("{path}/{}", key_token(key)),
-                    value: Some(value.clone()),
-                });
-            }
-            for (key, value) in before {
-                if let Some(other) = after.get(key) {
-                    patches.extend(json_diff(
-                        value,
-                        other,
-                        &format!("{path}/{}", key_token(key)),
-                    ));
-                }
-            }
-            patches
+    crate::exec::stack::deep(|| {
+        if std::mem::discriminant(old) != std::mem::discriminant(new) {
+            return replace(path, new);
         }
-        _ if old != new => replace(path, new),
-        _ => Vec::new(),
-    }
+        match (old, new) {
+            (Value::Dict(before), Value::Dict(after)) => {
+                let mut patches = Vec::new();
+                for key in before.keys().filter(|key| !after.contains_key(*key)) {
+                    patches.push(Patch {
+                        op: PatchOp::Remove,
+                        path: format!("{path}/{}", key_token(key)),
+                        value: None,
+                    });
+                }
+                for (key, value) in after.iter().filter(|(key, _)| !before.contains_key(*key)) {
+                    patches.push(Patch {
+                        op: PatchOp::Add,
+                        path: format!("{path}/{}", key_token(key)),
+                        value: Some(value.clone()),
+                    });
+                }
+                for (key, value) in before {
+                    if let Some(other) = after.get(key) {
+                        patches.extend(json_diff(
+                            value,
+                            other,
+                            &format!("{path}/{}", key_token(key)),
+                        ));
+                    }
+                }
+                patches
+            }
+            _ if old != new => replace(path, new),
+            _ => Vec::new(),
+        }
+    })
 }
 
 /// The prompt suffix without a schema.

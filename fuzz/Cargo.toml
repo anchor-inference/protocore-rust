@@ -1,0 +1,60 @@
+# This Source Code Form is subject to the terms of the Mozilla Public
+# License, v. 2.0. If a copy of the MPL was not distributed with this
+# file, You can obtain one at https://mozilla.org/MPL/2.0/.
+#
+# Fuzz targets for the parsers of untrusted input: `cargo +nightly fuzz run
+# <target>` from the repository root (see fuzz/README.md). A workspace of its
+# own, so the main build, its lock and its checks never see libfuzzer.
+
+[package]
+name = "protocore-fuzz"
+version = "0.0.0"
+edition = "2024"
+license = "MPL-2.0"
+publish = false
+
+[package.metadata]
+cargo-fuzz = true
+
+[dependencies]
+libfuzzer-sys = "0.4.12"
+protocore = { path = "../crates/protocore" }
+protocore-openai = { path = "../crates/protocore-openai" }
+serde_json = { version = "1.0.151", features = ["preserve_order", "unbounded_depth", "float_roundtrip"] }
+tokio = { version = "1.53.1", default-features = false, features = ["rt", "macros"] }
+
+[workspace]
+members = ["."]
+
+[profile.release]
+debug = 1
+overflow-checks = true
+debug-assertions = true
+
+[[bin]]
+name = "json_stream"
+path = "fuzz_targets/json_stream.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "template_render"
+path = "fuzz_targets/template_render.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "snapshot_resume"
+path = "fuzz_targets/snapshot_resume.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "sse_stream"
+path = "fuzz_targets/sse_stream.rs"
+test = false
+doc = false
+bench = false

@@ -236,7 +236,7 @@ pub(crate) fn model_name(name: &str) -> Option<&'static str> {
 /// sequence the field types as a tuple comes back as a tuple and the three
 /// spellings JSON and Python disagree on come back in Python's.
 pub(crate) fn python_literal(value: &Value, as_tuple: bool) -> String {
-    match value {
+    protocore::exec::stack::deep(|| match value {
         Value::Null => "None".to_string(),
         Value::Bool(true) => "True".to_string(),
         Value::Bool(false) => "False".to_string(),
@@ -267,7 +267,7 @@ pub(crate) fn python_literal(value: &Value, as_tuple: bool) -> String {
                 .collect();
             format!("{{{}}}", inner.join(", "))
         }
-    }
+    })
 }
 
 /// The schema of a model with every reference written out where it is used.

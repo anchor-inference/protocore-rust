@@ -241,11 +241,11 @@ pub fn stem_russian(word: &str) -> String {
 
 /// `_is_consonant(word, index)`.
 pub fn is_consonant(word: &[char], index: usize) -> bool {
-    match word[index] {
+    crate::exec::stack::deep(|| match word[index] {
         'a' | 'e' | 'i' | 'o' | 'u' => false,
         'y' => index == 0 || !is_consonant(word, index - 1),
         _ => true,
-    }
+    })
 }
 
 /// Porter's *m*: the number of vowel-consonant sequences in `word` (`_measure`).

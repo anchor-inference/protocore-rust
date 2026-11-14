@@ -38,6 +38,7 @@ files = [
     "SECURITY.md",
     "THIRD_PARTY_LICENSES",
     "scripts/gen_third_party_licenses.py",
+    "fuzz/**",
     "scripts/third_party/**",
     "export/facade/native.d/integration.toml",
     "export/gate/subsets.d/integration.toml",

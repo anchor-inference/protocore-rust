@@ -339,6 +339,7 @@ pub fn copied_containers<'py>(
     py: Python<'py>,
     obj: &Bound<'py, PyAny>,
 ) -> PyResult<Bound<'py, PyAny>> {
+    let _level = crate::rt::depth::Level::enter(py, c" while copying a value")?;
     if let Ok(dict) = obj.cast::<PyDict>() {
         let out = PyDict::new(py);
         for (key, value) in dict.iter() {
@@ -792,6 +793,7 @@ impl std::fmt::Display for Path<'_> {
 }
 
 fn py_to_value_at(obj: &Bound<'_, PyAny>, path: &Path<'_>, depth: usize) -> PyResult<Value> {
+    let _level = crate::rt::depth::Level::enter(obj.py(), c" while encoding a JSON object")?;
     if obj.is_none() {
         return Ok(Value::Null);
     }
@@ -1359,7 +1361,7 @@ enum SelKey {
 }
 
 fn merge_sel(a: Option<Sel>, b: Option<Sel>) -> Option<Sel> {
-    match (a, b) {
+    protocore::exec::stack::deep(|| match (a, b) {
         (None, other) | (other, None) => other,
         (Some(Sel::All), _) | (_, Some(Sel::All)) => Some(Sel::All),
         (Some(Sel::Keys(mut left)), Some(Sel::Keys(right))) => {
@@ -1374,7 +1376,7 @@ fn merge_sel(a: Option<Sel>, b: Option<Sel>) -> Option<Sel> {
             }
             Some(Sel::Keys(left))
         }
-    }
+    })
 }
 
 impl Sel {
@@ -1498,6 +1500,7 @@ fn parse_selector(label: &str, obj: &Bound<'_, PyAny>) -> PyResult<Option<Sel>> 
 }
 
 fn parse_selection(label: &str, obj: &Bound<'_, PyAny>) -> PyResult<Sel> {
+    let _level = crate::rt::depth::Level::enter(obj.py(), c" while reading a selection")?;
     let py = obj.py();
     if let Ok(dict) = obj.cast::<PyDict>() {
         let mut entries = Vec::new();
@@ -1948,6 +1951,16 @@ fn unset_only(py: Python<'_>) -> PyResult<&Bound<'_, PyDict>> {
 
 /// Read the record a Python value makes of what was supplied under it.
 fn shape_of_py(obj: &Bound<'_, PyAny>) -> PyResult<Value> {
+    shape_of_py_at(obj, 0)
+}
+
+/// [`shape_of_py`] `depth` containers down. Below
+/// [`MAX_DATA_NESTING_DEPTH`] containers the record says the value was
+/// supplied whole: the walk is the first thing a constructor does with what
+/// it was handed, before any validator could refuse a payload nested past
+/// the bound by name, and a record that deep would only ever be read for a
+/// model nested inside it.
+fn shape_of_py_at(obj: &Bound<'_, PyAny>, depth: usize) -> PyResult<Value> {
     // A scalar has nothing under it, and is much the commonest thing a caller
     // hands over, so it is answered before anything is looked up on it.
     if obj.is_none()
@@ -1958,12 +1971,16 @@ fn shape_of_py(obj: &Bound<'_, PyAny>) -> PyResult<Value> {
     {
         return Ok(Value::Bool(true));
     }
+    if depth >= MAX_DATA_NESTING_DEPTH {
+        return Ok(Value::Bool(true));
+    }
+    let _level = crate::rt::depth::Level::enter(obj.py(), c" while reading what was supplied")?;
     if let Ok(dict) = obj.cast::<PyDict>() {
         let mut map = serde_json::Map::new();
         for (key, value) in dict.iter() {
             map.insert(
                 key.str()?.to_string_lossy().into_owned(),
-                shape_of_py(&value)?,
+                shape_of_py_at(&value, depth + 1)?,
             );
         }
         return Ok(Value::Object(map));
@@ -1971,7 +1988,7 @@ fn shape_of_py(obj: &Bound<'_, PyAny>) -> PyResult<Value> {
     if obj.is_instance_of::<PyList>() || obj.is_instance_of::<PyTuple>() {
         let mut items = Vec::new();
         for item in obj.try_iter()? {
-            items.push(shape_of_py(&item?)?);
+            items.push(shape_of_py_at(&item?, depth + 1)?);
         }
         return Ok(Value::Array(items));
     }
@@ -1985,7 +2002,7 @@ fn shape_of_py(obj: &Bound<'_, PyAny>) -> PyResult<Value> {
     if obj.hasattr("model_dump")? {
         let kwargs = unset_only(obj.py())?;
         return while_reading_back(|| match obj.call_method("model_dump", (), Some(kwargs)) {
-            Ok(dumped) => shape_of_py(&dumped),
+            Ok(dumped) => shape_of_py_at(&dumped, depth + 1),
             Err(_) => Ok(Value::Null),
         });
     }
@@ -2086,7 +2103,7 @@ pub fn given_positional(
 }
 
 fn shape_of_value(value: &Value) -> Value {
-    match value {
+    protocore::exec::stack::deep(|| match value {
         Value::Object(map) => Value::Object(
             map.iter()
                 .map(|(k, v)| (k.clone(), shape_of_value(v)))
@@ -2094,7 +2111,7 @@ fn shape_of_value(value: &Value) -> Value {
         ),
         Value::Array(items) => Value::Array(items.iter().map(shape_of_value).collect()),
         _ => Value::Bool(true),
-    }
+    })
 }
 
 fn unrecorded_error() -> PyErr {
@@ -2328,7 +2345,7 @@ impl<T: Serialize + DeserializeOwned> DefaultProbe<T> {
 
 /// The dump a tree holds, as plain JSON.
 fn node_value(node: &Node) -> Value {
-    match node {
+    protocore::exec::stack::deep(|| match node {
         Node::Leaf(value) => value.clone(),
         Node::Seq(items) => Value::Array(items.iter().map(node_value).collect()),
         Node::Map(entries) | Node::Struct(_, entries) => Value::Object(
@@ -2337,7 +2354,7 @@ fn node_value(node: &Node) -> Value {
                 .map(|(key, child)| (key.clone(), node_value(child)))
                 .collect(),
         ),
-    }
+    })
 }
 
 /// A selection that reaches no further is no restriction on what is under it.
@@ -2378,6 +2395,7 @@ fn build_plan<T: Serialize + DeserializeOwned>(
     exclude: Option<&Sel>,
     given: Option<&Value>,
 ) -> PyResult<DumpPlan> {
+    crate::rt::depth::room(c" while planning a dump")?;
     let mut plan = DumpPlan::default();
     match node {
         Node::Leaf(_) => Ok(plan),
@@ -2529,6 +2547,7 @@ fn build_plan<T: Serialize + DeserializeOwned>(
 // ---- carrying the deletions out -----------------------------------------
 
 fn apply_plan_py(py: Python<'_>, obj: Py<PyAny>, plan: &DumpPlan) -> PyResult<Py<PyAny>> {
+    let _level = crate::rt::depth::Level::enter(py, c" while writing a dump")?;
     if plan.is_empty() {
         return Ok(obj);
     }
@@ -2564,39 +2583,41 @@ fn apply_plan_py(py: Python<'_>, obj: Py<PyAny>, plan: &DumpPlan) -> PyResult<Py
 }
 
 fn apply_plan_value(value: Value, plan: &DumpPlan) -> Value {
-    if plan.is_empty() {
-        return value;
-    }
-    match value {
-        Value::Object(map) => {
-            let mut kept = serde_json::Map::new();
-            for (key, child) in map {
-                if plan.drop_keys.contains(&key) {
-                    continue;
-                }
-                let child = match plan.keys.iter().find(|(name, _)| *name == key) {
-                    Some((_, sub)) => apply_plan_value(child, sub),
-                    None => child,
-                };
-                kept.insert(key, child);
-            }
-            Value::Object(kept)
+    protocore::exec::stack::deep(|| {
+        if plan.is_empty() {
+            return value;
         }
-        Value::Array(items) => Value::Array(
-            items
-                .into_iter()
-                .enumerate()
-                .filter(|(index, _)| !plan.drop_indices.contains(index))
-                .map(
-                    |(index, item)| match plan.indices.iter().find(|(i, _)| *i == index) {
-                        Some((_, sub)) => apply_plan_value(item, sub),
-                        None => item,
-                    },
-                )
-                .collect(),
-        ),
-        other => other,
-    }
+        match value {
+            Value::Object(map) => {
+                let mut kept = serde_json::Map::new();
+                for (key, child) in map {
+                    if plan.drop_keys.contains(&key) {
+                        continue;
+                    }
+                    let child = match plan.keys.iter().find(|(name, _)| *name == key) {
+                        Some((_, sub)) => apply_plan_value(child, sub),
+                        None => child,
+                    };
+                    kept.insert(key, child);
+                }
+                Value::Object(kept)
+            }
+            Value::Array(items) => Value::Array(
+                items
+                    .into_iter()
+                    .enumerate()
+                    .filter(|(index, _)| !plan.drop_indices.contains(index))
+                    .map(
+                        |(index, item)| match plan.indices.iter().find(|(i, _)| *i == index) {
+                            Some((_, sub)) => apply_plan_value(item, sub),
+                            None => item,
+                        },
+                    )
+                    .collect(),
+            ),
+            other => other,
+        }
+    })
 }
 
 // ---- what a class written in Python says about a field ------------------

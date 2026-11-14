@@ -759,106 +759,114 @@ impl Parser<'_> {
     }
 
     fn expression(&mut self) -> Result<Node, LiteralError> {
-        let left = self.unary()?;
-        let sign = match self.peek() {
-            Token::Op('+') => Sign::Plus,
-            Token::Op('-') => Sign::Minus,
-            _ => return Ok(left),
-        };
-        self.pos += 1;
-        let right = self.unary()?;
-        if self.is_op('+') || self.is_op('-') {
-            // A longer sum is a tree of sums: never a literal.
-            return Err(malformed());
-        }
-        Ok(Node::Binary(Box::new(left), sign, Box::new(right)))
+        crate::exec::stack::deep(|| {
+            let left = self.unary()?;
+            let sign = match self.peek() {
+                Token::Op('+') => Sign::Plus,
+                Token::Op('-') => Sign::Minus,
+                _ => return Ok(left),
+            };
+            self.pos += 1;
+            let right = self.unary()?;
+            if self.is_op('+') || self.is_op('-') {
+                // A longer sum is a tree of sums: never a literal.
+                return Err(malformed());
+            }
+            Ok(Node::Binary(Box::new(left), sign, Box::new(right)))
+        })
     }
 
     fn unary(&mut self) -> Result<Node, LiteralError> {
-        let sign = match self.peek() {
-            Token::Op('+') => Sign::Plus,
-            Token::Op('-') => Sign::Minus,
-            _ => return self.primary(),
-        };
-        self.pos += 1;
-        if self.is_op('+') || self.is_op('-') {
-            return Err(malformed());
-        }
-        Ok(Node::Unary(sign, Box::new(self.primary()?)))
+        crate::exec::stack::deep(|| {
+            let sign = match self.peek() {
+                Token::Op('+') => Sign::Plus,
+                Token::Op('-') => Sign::Minus,
+                _ => return self.primary(),
+            };
+            self.pos += 1;
+            if self.is_op('+') || self.is_op('-') {
+                return Err(malformed());
+            }
+            Ok(Node::Unary(sign, Box::new(self.primary()?)))
+        })
     }
 
     fn sequence(&mut self, close: char) -> Result<Vec<Node>, LiteralError> {
-        let mut items = Vec::new();
-        while !self.is_op(close) {
-            items.push(self.expression()?);
-            if self.is_op(',') {
-                self.pos += 1;
-            } else if !self.is_op(close) {
-                return Err(syntax("invalid syntax"));
+        crate::exec::stack::deep(|| {
+            let mut items = Vec::new();
+            while !self.is_op(close) {
+                items.push(self.expression()?);
+                if self.is_op(',') {
+                    self.pos += 1;
+                } else if !self.is_op(close) {
+                    return Err(syntax("invalid syntax"));
+                }
             }
-        }
-        self.pos += 1;
-        Ok(items)
+            self.pos += 1;
+            Ok(items)
+        })
     }
 
     fn primary(&mut self) -> Result<Node, LiteralError> {
-        let token = self.peek().clone();
-        self.pos += 1;
-        match token {
-            Token::Int(int) => Ok(Node::Constant(Literal::Int(int))),
-            Token::Float(value) => Ok(Node::Constant(Literal::Float(value))),
-            Token::Imaginary(value) => Ok(Node::Constant(Literal::Complex(0.0, value))),
-            Token::Ellipsis => Ok(Node::Constant(Literal::Ellipsis)),
-            Token::Str { kind, text, bytes } => self.strings(kind, text, bytes),
-            Token::Name(name) => self.name(&name),
-            Token::Op('(') => {
-                if self.is_op(')') {
-                    self.pos += 1;
-                    return Ok(Node::Tuple(Vec::new()));
+        crate::exec::stack::deep(|| {
+            let token = self.peek().clone();
+            self.pos += 1;
+            match token {
+                Token::Int(int) => Ok(Node::Constant(Literal::Int(int))),
+                Token::Float(value) => Ok(Node::Constant(Literal::Float(value))),
+                Token::Imaginary(value) => Ok(Node::Constant(Literal::Complex(0.0, value))),
+                Token::Ellipsis => Ok(Node::Constant(Literal::Ellipsis)),
+                Token::Str { kind, text, bytes } => self.strings(kind, text, bytes),
+                Token::Name(name) => self.name(&name),
+                Token::Op('(') => {
+                    if self.is_op(')') {
+                        self.pos += 1;
+                        return Ok(Node::Tuple(Vec::new()));
+                    }
+                    let inner = self.expressions()?;
+                    self.expect(')')?;
+                    Ok(inner)
                 }
-                let inner = self.expressions()?;
-                self.expect(')')?;
-                Ok(inner)
-            }
-            Token::Op('[') => Ok(Node::List(self.sequence(']')?)),
-            Token::Op('{') => {
-                if self.is_op('}') {
-                    self.pos += 1;
-                    return Ok(Node::Dict(Vec::new()));
-                }
-                let first = self.expression()?;
-                if self.is_op(':') {
-                    self.pos += 1;
-                    let mut pairs = vec![(first, self.expression()?)];
+                Token::Op('[') => Ok(Node::List(self.sequence(']')?)),
+                Token::Op('{') => {
+                    if self.is_op('}') {
+                        self.pos += 1;
+                        return Ok(Node::Dict(Vec::new()));
+                    }
+                    let first = self.expression()?;
+                    if self.is_op(':') {
+                        self.pos += 1;
+                        let mut pairs = vec![(first, self.expression()?)];
+                        loop {
+                            if self.is_op('}') {
+                                self.pos += 1;
+                                return Ok(Node::Dict(pairs));
+                            }
+                            self.expect(',')?;
+                            if self.is_op('}') {
+                                continue;
+                            }
+                            let key = self.expression()?;
+                            self.expect(':')?;
+                            pairs.push((key, self.expression()?));
+                        }
+                    }
+                    let mut items = vec![first];
                     loop {
                         if self.is_op('}') {
                             self.pos += 1;
-                            return Ok(Node::Dict(pairs));
+                            return Ok(Node::Set(items));
                         }
                         self.expect(',')?;
                         if self.is_op('}') {
                             continue;
                         }
-                        let key = self.expression()?;
-                        self.expect(':')?;
-                        pairs.push((key, self.expression()?));
+                        items.push(self.expression()?);
                     }
                 }
-                let mut items = vec![first];
-                loop {
-                    if self.is_op('}') {
-                        self.pos += 1;
-                        return Ok(Node::Set(items));
-                    }
-                    self.expect(',')?;
-                    if self.is_op('}') {
-                        continue;
-                    }
-                    items.push(self.expression()?);
-                }
+                _ => Err(syntax("invalid syntax")),
             }
-            _ => Err(syntax("invalid syntax")),
-        }
+        })
     }
 
     /// Adjacent string literals: one constant.
@@ -963,56 +971,61 @@ fn int_as_float(int: &Int) -> Result<f64, LiteralError> {
 }
 
 fn convert(node: &Node) -> Result<Literal, LiteralError> {
-    match node {
-        Node::Constant(literal) => Ok(literal.clone()),
-        Node::Tuple(items) => Ok(Literal::Tuple(
-            items.iter().map(convert).collect::<Result<_, _>>()?,
-        )),
-        Node::List(items) => Ok(Literal::List(
-            items.iter().map(convert).collect::<Result<_, _>>()?,
-        )),
-        Node::Set(items) => {
-            for item in items {
-                to_key(&convert(item)?)?;
-            }
-            Ok(Literal::Set(items.len()))
-        }
-        Node::EmptySetCall => Ok(Literal::Set(0)),
-        Node::Dict(pairs) => {
-            let mut converted = IndexMap::with_capacity(pairs.len());
-            for (key, value) in pairs {
-                let key = to_key(&convert(key)?)?;
-                converted.insert(key, convert(value)?);
-            }
-            Ok(Literal::Dict(converted))
-        }
-        Node::Binary(left, sign, right) => {
-            let left_value = convert_signed_num(left)?;
-            let right_value = convert_num(right)?;
-            if let Literal::Complex(real, imag) = right_value {
-                let left_real = match &left_value {
-                    Literal::Int(int) => Some(int_as_float(int)?),
-                    Literal::Float(float) => Some(*float),
-                    _ => None,
-                };
-                if let Some(left_real) = left_real {
-                    // From 3.14 a real number has no imaginary part to add or
-                    // subtract; before, it was the complex `left + 0j`.
-                    let (left_imag, mixed) = (0.0, host::python_at_least(MIXED_MODE_COMPLEX_MINOR));
-                    return Ok(match (sign, mixed) {
-                        (Sign::Plus, true) => Literal::Complex(left_real + real, imag),
-                        (Sign::Minus, true) => Literal::Complex(left_real - real, -imag),
-                        (Sign::Plus, false) => Literal::Complex(left_real + real, left_imag + imag),
-                        (Sign::Minus, false) => {
-                            Literal::Complex(left_real - real, left_imag - imag)
-                        }
-                    });
+    crate::exec::stack::deep(|| {
+        match node {
+            Node::Constant(literal) => Ok(literal.clone()),
+            Node::Tuple(items) => Ok(Literal::Tuple(
+                items.iter().map(convert).collect::<Result<_, _>>()?,
+            )),
+            Node::List(items) => Ok(Literal::List(
+                items.iter().map(convert).collect::<Result<_, _>>()?,
+            )),
+            Node::Set(items) => {
+                for item in items {
+                    to_key(&convert(item)?)?;
                 }
+                Ok(Literal::Set(items.len()))
             }
-            Err(malformed())
+            Node::EmptySetCall => Ok(Literal::Set(0)),
+            Node::Dict(pairs) => {
+                let mut converted = IndexMap::with_capacity(pairs.len());
+                for (key, value) in pairs {
+                    let key = to_key(&convert(key)?)?;
+                    converted.insert(key, convert(value)?);
+                }
+                Ok(Literal::Dict(converted))
+            }
+            Node::Binary(left, sign, right) => {
+                let left_value = convert_signed_num(left)?;
+                let right_value = convert_num(right)?;
+                if let Literal::Complex(real, imag) = right_value {
+                    let left_real = match &left_value {
+                        Literal::Int(int) => Some(int_as_float(int)?),
+                        Literal::Float(float) => Some(*float),
+                        _ => None,
+                    };
+                    if let Some(left_real) = left_real {
+                        // From 3.14 a real number has no imaginary part to add or
+                        // subtract; before, it was the complex `left + 0j`.
+                        let (left_imag, mixed) =
+                            (0.0, host::python_at_least(MIXED_MODE_COMPLEX_MINOR));
+                        return Ok(match (sign, mixed) {
+                            (Sign::Plus, true) => Literal::Complex(left_real + real, imag),
+                            (Sign::Minus, true) => Literal::Complex(left_real - real, -imag),
+                            (Sign::Plus, false) => {
+                                Literal::Complex(left_real + real, left_imag + imag)
+                            }
+                            (Sign::Minus, false) => {
+                                Literal::Complex(left_real - real, left_imag - imag)
+                            }
+                        });
+                    }
+                }
+                Err(malformed())
+            }
+            Node::Unary(..) | Node::Other => convert_signed_num(node),
         }
-        Node::Unary(..) | Node::Other => convert_signed_num(node),
-    }
+    })
 }
 
 /// The dictionary key of a value; a list, dict or set is unhashable.
@@ -1106,26 +1119,28 @@ pub fn literal_eval(source: &[u8]) -> Result<Literal, LiteralError> {
 /// (set, bytes, complex, `Ellipsis`) anywhere in the value is refused
 /// (`None`). Keys are kept as they are.
 pub fn normalise(literal: Literal) -> Option<Value> {
-    Some(match literal {
-        Literal::None => Value::None,
-        Literal::Bool(value) => Value::Bool(value),
-        Literal::Int(int) => Value::Int(int),
-        Literal::Float(value) => Value::Float(value),
-        Literal::Str(text) => Value::Str(text),
-        Literal::Tuple(items) | Literal::List(items) => {
-            Value::List(items.into_iter().map(normalise).collect::<Option<_>>()?)
-        }
-        Literal::Dict(pairs) => {
-            let mut dict = Dict::new();
-            for (key, value) in pairs {
-                let value = normalise(value)?;
-                dict.insert(key, value);
+    crate::exec::stack::deep(|| {
+        Some(match literal {
+            Literal::None => Value::None,
+            Literal::Bool(value) => Value::Bool(value),
+            Literal::Int(int) => Value::Int(int),
+            Literal::Float(value) => Value::Float(value),
+            Literal::Str(text) => Value::Str(text),
+            Literal::Tuple(items) | Literal::List(items) => {
+                Value::List(items.into_iter().map(normalise).collect::<Option<_>>()?)
             }
-            Value::Dict(dict)
-        }
-        Literal::Complex(..) | Literal::Bytes(_) | Literal::Ellipsis | Literal::Set(_) => {
-            return None;
-        }
+            Literal::Dict(pairs) => {
+                let mut dict = Dict::new();
+                for (key, value) in pairs {
+                    let value = normalise(value)?;
+                    dict.insert(key, value);
+                }
+                Value::Dict(dict)
+            }
+            Literal::Complex(..) | Literal::Bytes(_) | Literal::Ellipsis | Literal::Set(_) => {
+                return None;
+            }
+        })
     })
 }
 

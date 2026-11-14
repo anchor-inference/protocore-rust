@@ -321,7 +321,7 @@ mod tests {
         assert!(Int::Small(0).equals_f64(-0.0));
         assert!(!Int::Small(1).equals_f64(f64::NAN));
         assert_eq!(
-            Int::from_integral_f64(2f64.powi(70)).map(|int| int.to_string()),
+            Int::from_integral_f64((1u128 << 70) as f64).map(|int| int.to_string()),
             Some("1180591620717411303424".to_string())
         );
     }

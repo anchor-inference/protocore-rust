@@ -242,67 +242,71 @@ impl Writer {
     }
 
     fn value(&mut self, value: &Value, level: usize) -> Result<(), EncodeError> {
-        match value {
-            Value::None => self.out.push_str("null"),
-            Value::Bool(true) => self.out.push_str("true"),
-            Value::Bool(false) => self.out.push_str("false"),
-            Value::Int(int) => {
-                let text = int_text(int)?;
-                self.out.push_str(&text);
-            }
-            Value::Float(float) => self.out.push_str(&float_text(*float)),
-            Value::Str(text) => {
-                write_string(&mut self.out, text.as_bytes(), self.options.ensure_ascii)
-            }
-            Value::List(items) => {
-                if items.is_empty() {
-                    self.out.push_str("[]");
-                    return Ok(());
+        crate::exec::stack::deep(|| {
+            match value {
+                Value::None => self.out.push_str("null"),
+                Value::Bool(true) => self.out.push_str("true"),
+                Value::Bool(false) => self.out.push_str("false"),
+                Value::Int(int) => {
+                    let text = int_text(int)?;
+                    self.out.push_str(&text);
                 }
-                self.out.push('[');
-                for (index, item) in items.iter().enumerate() {
-                    if index > 0 {
-                        self.item_separator();
+                Value::Float(float) => self.out.push_str(&float_text(*float)),
+                Value::Str(text) => {
+                    write_string(&mut self.out, text.as_bytes(), self.options.ensure_ascii)
+                }
+                Value::List(items) => {
+                    if items.is_empty() {
+                        self.out.push_str("[]");
+                        return Ok(());
                     }
-                    self.newline(level + 1);
-                    self.value(item, level + 1)?;
-                }
-                self.newline(level);
-                self.out.push(']');
-            }
-            Value::Dict(dict) => {
-                if dict.is_empty() {
-                    self.out.push_str("{}");
-                    return Ok(());
-                }
-                self.out.push('{');
-                let items: Vec<(&Key, &Value)> = if self.options.sort_keys {
-                    sorted_items(dict)?
-                } else {
-                    dict.iter().collect()
-                };
-                for (index, (key, item)) in items.into_iter().enumerate() {
-                    if index > 0 {
-                        self.item_separator();
-                    }
-                    self.newline(level + 1);
-                    match key_text(key)? {
-                        Some(text) => {
-                            write_string(&mut self.out, text.as_bytes(), self.options.ensure_ascii)
+                    self.out.push('[');
+                    for (index, item) in items.iter().enumerate() {
+                        if index > 0 {
+                            self.item_separator();
                         }
-                        None => {
-                            let text = key.as_pystr().map_or(&[][..], PyStr::as_bytes);
-                            write_string(&mut self.out, text, self.options.ensure_ascii);
-                        }
+                        self.newline(level + 1);
+                        self.value(item, level + 1)?;
                     }
-                    self.out.push_str(self.options.key_separator());
-                    self.value(item, level + 1)?;
+                    self.newline(level);
+                    self.out.push(']');
                 }
-                self.newline(level);
-                self.out.push('}');
+                Value::Dict(dict) => {
+                    if dict.is_empty() {
+                        self.out.push_str("{}");
+                        return Ok(());
+                    }
+                    self.out.push('{');
+                    let items: Vec<(&Key, &Value)> = if self.options.sort_keys {
+                        sorted_items(dict)?
+                    } else {
+                        dict.iter().collect()
+                    };
+                    for (index, (key, item)) in items.into_iter().enumerate() {
+                        if index > 0 {
+                            self.item_separator();
+                        }
+                        self.newline(level + 1);
+                        match key_text(key)? {
+                            Some(text) => write_string(
+                                &mut self.out,
+                                text.as_bytes(),
+                                self.options.ensure_ascii,
+                            ),
+                            None => {
+                                let text = key.as_pystr().map_or(&[][..], PyStr::as_bytes);
+                                write_string(&mut self.out, text, self.options.ensure_ascii);
+                            }
+                        }
+                        self.out.push_str(self.options.key_separator());
+                        self.value(item, level + 1)?;
+                    }
+                    self.newline(level);
+                    self.out.push('}');
+                }
             }
-        }
-        Ok(())
+            Ok(())
+        })
     }
 }
 
