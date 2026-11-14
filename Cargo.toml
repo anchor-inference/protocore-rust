@@ -71,6 +71,15 @@ proc-macro2 = { version = "1.0.107", features = ["span-locations"] }
 # discipline of the turn (clippy.toml) is an error, not a warning.
 [workspace.lints.clippy]
 disallowed_methods = "deny"
+# Every unsafe block says why it is sound, and every unsafe function what
+# its caller must uphold.
+undocumented_unsafe_blocks = "deny"
+missing_safety_doc = "deny"
+
+# An unsafe function's body is not one big unsafe block: each operation
+# that needs one is marked, and so documented, on its own.
+[workspace.lints.rust]
+unsafe_op_in_unsafe_fn = "deny"
 
 # The shipped artefact is the extension module, so the release profile is
 # tuned for it. Fat LTO costs no more build time than thin LTO once codegen

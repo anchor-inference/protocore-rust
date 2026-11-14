@@ -14,6 +14,10 @@
 //! it must not move the loop here. Module layout follows
 //! `export/SOURCE_MAP.toml`.
 
+// One call needs unsafe code (the monotonic clock, `exec::clock`); it is
+// allowed where it is made and nowhere else.
+#![deny(unsafe_code)]
+
 pub mod constants;
 pub mod contracts;
 pub mod events;
