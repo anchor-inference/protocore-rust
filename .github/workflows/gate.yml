@@ -251,7 +251,7 @@ jobs:
           echo "self-hosted-pr protection rules: ${rules:-none}"
           case ",$rules," in
               *,required_reviewers,*) echo "the self-hosted jobs of this pull request were approved by a reviewer" ;;
-              *) echo "::error::the environment self-hosted-pr has no required reviewers (Settings > Environments); the self-hosted jobs do not run unapproved"; exit 1 ;;
+              *) echo "::error::the environment self-hosted-pr has no required reviewers (Settings > Environments; a private repository needs GitHub Enterprise for them); the self-hosted jobs of this pull request do not run unapproved"; exit 1 ;;
           esac
 
   wheels:

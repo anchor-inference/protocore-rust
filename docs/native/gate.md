@@ -507,7 +507,10 @@ runs where:
   without any rule) it fails, and no self-hosted job runs.
   The environment is configured in the repository's settings (Settings →
   Environments → New environment `self-hosted-pr` → Required reviewers, with
-  "Prevent self-review"; no deployment branch rule is needed).
+  "Prevent self-review"; no deployment branch rule is needed). GitHub offers
+  required reviewers on a private repository only on GitHub Enterprise; on
+  another plan `approve` stays red and a pull request gets the hosted jobs
+  only - its self-hosted jobs run after the merge, on main.
 - **What this does not cover.** An approved pull request that changes the
   host-side files above runs them on the machine as the runner's user: the
   review is the boundary for those. The pull requests' cache is shared by all
