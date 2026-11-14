@@ -195,7 +195,7 @@ exhausted and short refusals, the permit across the join, a background call
 keeping its slot, a foreign permit refused loudly, a fanned-out pair charged
 and two delegations of one message overlapping.
 
-## Built in wave 5
+## Built since 2.0.0a26 was pinned
 
 - **Query helpers over the reference's duck-typed engine**
   (`bind/dispatch/history_calls.rs`, `parked_call.rs`): `_tool_name_for_call_id`,

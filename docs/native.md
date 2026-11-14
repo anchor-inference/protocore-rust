@@ -276,7 +276,7 @@ in the page of the area that has them under "Known differences".
     ([`native/bridge.md`](native/bridge.md), "A call of the host that waits
     for the turn").
 
-Removed since wave 5, so as not to be looked for here: a `ToolDispatcher`
+No longer a deviation, so as not to be looked for here: a `ToolDispatcher`
 the host puts at `engine._tool_dispatcher` is the one the turn dispatches
 through ([`native/dispatch.md`](native/dispatch.md)); a replaced reactive
 compaction pass is called with the pin's keywords only (`reactive=True`, no
