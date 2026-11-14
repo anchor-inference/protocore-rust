@@ -3116,10 +3116,10 @@ macro_rules! frozen_py_model {
             /// that is not frozen has none.
             fn __hash__(slf: &Bound<'_, Self>) -> PyResult<isize> {
                 if Self::MUTABLE {
-                    return Err(pyo3::exceptions::PyTypeError::new_err(format!(
-                        "unhashable type: '{}'",
-                        slf.get_type().name()?
-                    )));
+                    return Err($crate::types::interpreter::unhashable(
+                        slf.py(),
+                        &slf.get_type().name()?.to_cow()?,
+                    ));
                 }
                 let dict = Self::materialized(slf)?;
                 $crate::types::model::fields_hash($pyname, &dict)

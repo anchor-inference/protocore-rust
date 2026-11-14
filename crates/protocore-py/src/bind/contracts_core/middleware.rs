@@ -183,9 +183,12 @@ impl PyLifecycleDisposer {
                     "owner" => owner = Some(value),
                     "point" => point = Some(value),
                     other => {
-                        return Err(fail(format!(
-                            "got an unexpected keyword argument '{other}'"
-                        )));
+                        return Err(crate::types::interpreter::unexpected_keyword(
+                            key.py(),
+                            "LifecycleDisposer.__init__",
+                            ["self", "remove", "owner", "point"],
+                            other,
+                        ));
                     }
                 }
             }

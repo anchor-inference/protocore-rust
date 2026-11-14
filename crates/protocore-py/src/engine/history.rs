@@ -546,6 +546,17 @@ impl EngineHistory {
         Ok(made)
     }
 
+    /// The Python object this history already has for `message`, without
+    /// making one: what a request built over the history hands the host for
+    /// it (`[system, *engine.history]` holds the history's own objects).
+    pub(crate) fn known_object<'py>(
+        &self,
+        py: Python<'py>,
+        message: &Arc<Message>,
+    ) -> PyResult<Option<Bound<'py, PyAny>>> {
+        self.objects.bind(py).get_item(key(message))
+    }
+
     /// The crate's message of a Python one, remembered as its object.
     fn message_of(&self, obj: &Bound<'_, PyAny>) -> PyResult<Arc<Message>> {
         let message = match shared_message(obj) {

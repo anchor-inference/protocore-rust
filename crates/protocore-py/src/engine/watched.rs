@@ -57,6 +57,14 @@ impl LlmProvider for WatchedLlm {
         self.pick().stream_with_tools(cx, request)
     }
 
+    fn stream_with_tools_shared<'a>(
+        &'a self,
+        cx: &CallCx,
+        request: std::sync::Arc<LLMRequest>,
+    ) -> PortFuture<'a, ProviderStream> {
+        self.pick().stream_with_tools_shared(cx, request)
+    }
+
     fn complete_structured<'a>(
         &'a self,
         cx: &CallCx,

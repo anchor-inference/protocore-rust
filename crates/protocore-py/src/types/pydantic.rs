@@ -1628,10 +1628,13 @@ pub struct DumpOptions {
     asked: Option<Py<PyDict>>,
 }
 
-fn unexpected_keyword(method: &str, name: &str) -> PyErr {
-    pyo3::exceptions::PyTypeError::new_err(format!(
-        "BaseModel.{method}() got an unexpected keyword argument '{name}'"
-    ))
+fn unexpected_keyword(py: Python<'_>, method: &str, accepted: &[&str], name: &str) -> PyErr {
+    crate::types::interpreter::unexpected_keyword(
+        py,
+        &format!("BaseModel.{method}"),
+        std::iter::once("self").chain(accepted.iter().copied()),
+        name,
+    )
 }
 
 fn no_positional(method: &str, count: usize) -> PyErr {
@@ -1672,7 +1675,7 @@ impl DumpOptions {
         for (key, value) in kwargs.iter() {
             let name: String = key.extract()?;
             if !accepted.iter().any(|a| *a == name) {
-                return Err(unexpected_keyword(method, &name));
+                return Err(unexpected_keyword(key.py(), method, accepted, &name));
             }
             match name.as_str() {
                 "mode" => opts.mode = value.extract::<Option<String>>()?,

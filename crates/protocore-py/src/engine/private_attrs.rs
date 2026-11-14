@@ -482,6 +482,13 @@ fn set_manifest(engine: &QueryEngine, value: &Bound<'_, PyAny>) -> PyResult<()> 
         )
     };
     engine.with_state_host(|s| s.last_request_manifest = manifest);
+    if value.is_exact_instance_of::<PyDict>() {
+        crate::surface::unbuilt::warn_copied(
+            value.py(),
+            "the dict assigned to engine._last_request_manifest",
+            "assign a changed dict again",
+        )?;
+    }
     Ok(())
 }
 

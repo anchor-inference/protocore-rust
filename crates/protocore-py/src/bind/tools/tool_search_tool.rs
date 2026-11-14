@@ -175,10 +175,12 @@ fn init<'py>(
     if let Some(kwargs) = kwargs {
         for (key, value) in kwargs.iter() {
             if text_of(&key)? != "registry" {
-                return Err(PyTypeError::new_err(format!(
-                    "ToolSearchTool.__init__() got an unexpected keyword argument '{}'",
-                    text_of(&key)?
-                )));
+                return Err(crate::types::interpreter::unexpected_keyword(
+                    py,
+                    "ToolSearchTool.__init__",
+                    ["self", "registry"],
+                    &text_of(&key)?,
+                ));
             }
             if registry.is_some() {
                 return Err(PyTypeError::new_err(

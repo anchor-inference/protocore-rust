@@ -50,7 +50,7 @@ use crate::runtime::query_engine::{QueryEngine, TurnError};
 use crate::runtime::tool_deferral::{SurfaceEngine, hold_call_for_rules, tools_loaded_this_step};
 use crate::runtime::tool_dispatch::{
     DISPATCH_STRUCTURED_ERROR_METADATA_KEY, DispatchArgs, DispatchOutcome, ErrorCounter,
-    ToolDispatcher,
+    HostDispatchCall, HostDispatchStart, HostToolDispatcher, ToolDispatcher,
 };
 use crate::runtime::tool_permission::ToolPermissionGate;
 use crate::runtime::tool_preconditions::record_satisfaction;
@@ -750,10 +750,24 @@ pub(super) fn assert_pause_envelope_matches_intent(
 }
 
 /// The dispatcher `_ensure_tool_dispatcher(engine)` builds (`:13564`).
+///
+/// With a host's dispatcher on the engine (`Ports::tool_dispatcher`) the
+/// dispatches go through that object ([`host_dispatch`]); the native one
+/// made here then answers only the consecutive-error cap, with the host
+/// object's roles and classifier, as `self._apply_consecutive_error_cap`
+/// reads them.
 pub(super) fn tool_dispatcher(engine: &QueryEngine, cx: &CallCx) -> ToolDispatcher {
     let config = engine.config();
     let ports = cx.ports();
-    let roles = std::sync::Arc::new(config.tool_roles.clone());
+    let host = ports.tool_dispatcher.clone();
+    let roles = match &host {
+        Some(host) => host.roles(),
+        None => std::sync::Arc::new(config.tool_roles.clone()),
+    };
+    let classifier = match &host {
+        Some(host) => host.classifier(),
+        None => config.resilience_classifier.clone(),
+    };
     ToolDispatcher {
         registry: ports.tools.clone(),
         gate: std::sync::Arc::new(ToolPermissionGate::for_ports(
@@ -764,7 +778,7 @@ pub(super) fn tool_dispatcher(engine: &QueryEngine, cx: &CallCx) -> ToolDispatch
         hooks: Some(ports.hooks.clone()),
         tool_error_counter: ErrorCounter::OfRunState,
         roles,
-        classifier: config.resilience_classifier.clone(),
+        classifier,
         blob_store: Some(ports.blobs.clone()),
         lifecycle: ports
             .lifecycle_hooks
@@ -772,6 +786,35 @@ pub(super) fn tool_dispatcher(engine: &QueryEngine, cx: &CallCx) -> ToolDispatch
             .filter(|_| config.rc.typed_hooks_enabled),
         rc: config.rc.clone(),
         timer: engine.timer(),
+    }
+}
+
+/// `_lifecycle_registry(engine)` (`correctness_bind.py:55`): whether the
+/// engine's registry is there and the run has the seam switched on.
+pub(super) fn lifecycle_is_live(engine: &QueryEngine, cx: &CallCx) -> bool {
+    cx.ports().lifecycle_hooks.is_some() && engine.config().rc.typed_hooks_enabled
+}
+
+/// `async for item in dispatcher.dispatch(...)` over the host's
+/// `ToolDispatcher` (`_ensure_tool_dispatcher` found one): the events it
+/// yielded and the outcome that stopped the loop. What the host's code
+/// wrote into the run's state object is read back into the crate's state
+/// on every way out.
+pub(super) async fn host_dispatch(
+    engine: &QueryEngine,
+    cx: &CallCx,
+    host: &std::sync::Arc<dyn HostToolDispatcher>,
+    call: HostDispatchCall,
+) -> Result<(Vec<TurnEvent>, DispatchOutcome), TurnError> {
+    let dispatched = host.dispatch(cx, call).await;
+    engine.run_state().pull_from_host(cx)?;
+    let dispatched = dispatched?;
+    match dispatched.outcome {
+        Some(outcome) => Ok((dispatched.events, outcome)),
+        None => Err(TurnError::unbuilt(
+            super::AREA,
+            "a host ToolDispatcher.dispatch that ends without a DispatchOutcome",
+        )),
     }
 }
 
@@ -1359,9 +1402,40 @@ async fn dispatch_tool_in_step(
             visibility_policy_object: None,
             admit_evidence: Some(&admit),
         };
+        // `engine._tool_dispatcher`, the host's own (`:13582`).
+        let host = cx.ports().tool_dispatcher.clone().map(|host| {
+            let start = (!intent_record.repeat_is_safe()).then(|| {
+                let engine = engine.clone();
+                let tool_call = tool_call.clone();
+                let operation_id = intent_record.operation_id.clone();
+                Box::new(move |scope, drive| {
+                    let cx = engine.call_cx(scope, drive);
+                    Box::pin(async move {
+                        durable_dispatch_start(engine, &cx, tool_call, operation_id).await
+                    })
+                        as futures::future::BoxFuture<'static, Result<(), TurnError>>
+                }) as HostDispatchStart
+            });
+            let call = HostDispatchCall {
+                tool_call: tool_call.clone(),
+                ctx: ctx.clone(),
+                visibility_policy: policy.clone(),
+                timeout_seconds: rc.tool_timeout_seconds,
+                subagent_whitelist: allowlist.clone(),
+                child_run: config.parent_run_id.is_some(),
+                preapproved_tool_call_id: preapproved.then(|| tool_call.id.clone()),
+                on_dispatch_start: start,
+                admit_evidence: true,
+                lifecycle: lifecycle_is_live(engine, cx),
+            };
+            (host, call)
+        });
         let ctx = ctx.clone();
         let dispatcher = &dispatcher;
         async move {
+            if let Some((host, call)) = host {
+                return host_dispatch(engine, cx, &host, call).await;
+            }
             let mut events = Vec::new();
             let outcome = dispatcher
                 .dispatch(cx, tool_call, ctx, args, &mut events)

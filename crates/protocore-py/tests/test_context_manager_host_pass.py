@@ -122,3 +122,60 @@ async def test_a_replaced_tier_reaches_a_turns_pass(monkeypatch: pytest.MonkeyPa
     engine.context_manager.has_proactive_work = lambda *_a, **_k: True  # type: ignore[method-assign]
     [e async for e in _run_compaction(engine, force=True)]
     assert called == ["tier1"]
+
+
+@pytest.mark.asyncio
+async def test_the_reactive_pass_is_called_with_the_pins_keywords() -> None:
+    # `_handle_context_window_exceeded` (`query.py:6074-6086`) hands
+    # `reactive=True` and none of the turn pass's `protect_tail_from_index`,
+    # `record_request` and `llm_tiers`: a replacement that takes exactly
+    # those keywords is called.
+    from protocore.contracts.llm import LLMContextWindowExceeded
+
+    class _OverflowOnce(InMemoryLLMProvider):
+        refused = False
+
+        async def stream_with_tools(self, request: Any) -> Any:
+            if not self.refused:
+                self.refused = True
+                raise LLMContextWindowExceeded("too long", context_window=65_536)
+            async for event in super().stream_with_tools(request):
+                yield event
+
+    provider = _OverflowOnce()
+    provider.queue_response(text="answered")
+    engine = QueryEngine(
+        config=QueryEngineConfig(
+            run_id="run-1", tenant_id="t", session_id="s", model_name="m",
+            rc=LoopConstants(model_context_window=65_536),
+        ),
+        llm_provider=provider,
+        tool_registry=InMemoryToolRegistry(),
+        event_stream=InMemoryEventStream(),
+        hook_manager=InMemoryHookManager(),
+        skill_store=InMemorySkillStore(),
+        blob_store=InMemoryBlobStore(),
+        compaction_provider=InMemoryLLMProvider(),
+    )
+    seen: list[bool] = []
+
+    async def _force(
+        *,
+        history: Any,
+        compaction_state: Any,
+        tenant_id: str,
+        model_name: str,
+        observability: Any = None,
+        reactive: bool = False,
+        overhead_tokens: int = 0,
+    ) -> CompactionAttempt:
+        # The signature is the check: a keyword the reference does not hand
+        # is a TypeError here.
+        seen.append(reactive)
+        return CompactionAttempt(tokens_before=10, tokens_after=4)
+
+    engine.context_manager.force_compaction = _force  # type: ignore[method-assign]
+    message = Message(role=MessageRole.user, content_blocks=[TextBlock(text="go")])
+    events = [e async for e in engine.run(message)]
+    assert seen == [True], [e.type for e in events]
+    assert events[-1].payload["outcome"] == "completed"

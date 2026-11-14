@@ -303,13 +303,14 @@ impl PyToolRoleMap {
 
     /// Unhashable, like the reference: a frozen dataclass hashes its fields,
     /// and a mapping proxy hashes the dict it shows, which has no hash.
-    fn __hash__(&self) -> PyResult<isize> {
-        Err(PyTypeError::new_err("unhashable type: 'dict'"))
+    fn __hash__(&self, py: Python<'_>) -> PyResult<isize> {
+        Err(crate::types::interpreter::unhashable_dict(py))
     }
 
     fn __setattr__(&self, py: Python<'_>, name: &str, _value: Bound<'_, PyAny>) -> PyResult<()> {
         Err(crate::bind::leaves::slotted_frozen_error(
             py,
+            "ToolRoleMap",
             name,
             &ROLE_MAP_FIELDS,
             false,
@@ -319,6 +320,7 @@ impl PyToolRoleMap {
     fn __delattr__(&self, py: Python<'_>, name: &str) -> PyResult<()> {
         Err(crate::bind::leaves::slotted_frozen_error(
             py,
+            "ToolRoleMap",
             name,
             &ROLE_MAP_FIELDS,
             true,

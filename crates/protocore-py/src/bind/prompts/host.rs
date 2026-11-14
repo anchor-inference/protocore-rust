@@ -104,6 +104,10 @@ const STRUCTURAL_NAMES: &[&str] = &[
     "__orig_bases__",
     "__annotations__",
     "__annotate__",
+    // From 3.14 on (PEP 649) the body keeps the function that evaluates its
+    // annotations, and the class caches what it returned.
+    "__annotate_func__",
+    "__annotations_cache__",
     "__type_params__",
 ];
 

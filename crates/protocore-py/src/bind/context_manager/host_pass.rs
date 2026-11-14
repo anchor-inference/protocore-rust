@@ -77,18 +77,20 @@ pub(crate) fn start(
             None => py.None(),
         },
     )?;
-    kwargs.set_item("protect_tail_from_index", call.protect_tail_from_index)?;
-    // The reactive pass hands no `record_request` (`query.py:6074-6086`),
-    // the turn's pass its recorder (`:3000`).
+    // The reactive pass hands `reactive=True` and none of the turn pass's
+    // `protect_tail_from_index`, `record_request` and `llm_tiers`
+    // (`query.py:6074-6086`): a replacement is called with exactly the
+    // reference's keywords. The turn's pass hands all three (`:2946-2970`).
     if call.reactive {
         kwargs.set_item("reactive", true)?;
     } else {
+        kwargs.set_item("protect_tail_from_index", call.protect_tail_from_index)?;
         kwargs.set_item(
             "record_request",
             helper_module(py)?.getattr("_record_summariser_request")?,
         )?;
+        kwargs.set_item("llm_tiers", call.llm_tiers)?;
     }
-    kwargs.set_item("llm_tiers", call.llm_tiers)?;
     kwargs.set_item("overhead_tokens", call.overhead_tokens)?;
     let exhausted = facade_attr(py, COMPACTION, "CompactionExhaustedError")?;
     Ok(helper(py)?.call1((method, kwargs, exhausted))?.unbind())

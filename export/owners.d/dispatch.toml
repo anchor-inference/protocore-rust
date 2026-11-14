@@ -27,6 +27,7 @@ files = [
     "crates/protocore/src/runtime/run_tool_preconditions.rs",
     "crates/protocore/src/runtime/tool_dispatch.rs",
     "crates/protocore/src/runtime/tool_dispatch/dispatcher.rs",
+    "crates/protocore/src/runtime/tool_dispatch/host.rs",
     "crates/protocore/src/runtime/tool_dispatch/near_names.rs",
     "crates/protocore/src/runtime/tool_outcomes.rs",
     "crates/protocore/src/runtime/tool_permission.rs",

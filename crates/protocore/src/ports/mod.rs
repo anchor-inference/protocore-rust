@@ -346,6 +346,9 @@ pub struct Ports {
     pub compaction_providers: Arc<[llm::Summariser]>,
     pub tool_outcome_store: Option<Arc<dyn tools::ToolOutcomeStore>>,
     pub turn_policies: Arc<[Arc<dyn policy::TurnPolicy>]>,
+    /// `engine._tool_dispatcher` when the host put a `ToolDispatcher` there
+    /// (`runtime/query.py:13582`): the dispatches of the turn go through it.
+    pub tool_dispatcher: Option<Arc<dyn crate::runtime::tool_dispatch::HostToolDispatcher>>,
 }
 
 impl Ports {
@@ -374,6 +377,7 @@ impl Ports {
             compaction_providers: Arc::from(Vec::new()),
             tool_outcome_store: None,
             turn_policies: Arc::from(Vec::new()),
+            tool_dispatcher: None,
         }
     }
 

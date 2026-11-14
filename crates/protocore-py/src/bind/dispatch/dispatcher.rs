@@ -768,7 +768,7 @@ impl TurnBody for DispatchCall {
     }
 }
 
-fn failure_of(error: TurnError) -> TurnFailure {
+pub(super) fn failure_of(error: TurnError) -> TurnFailure {
     match error {
         TurnError::Port(err) => TurnFailure::Port(err),
         TurnError::Cancelled => TurnFailure::Cancelled,
@@ -870,6 +870,26 @@ pub(crate) struct PyToolDispatcher {
     blob_store: Py<PyAny>,
 }
 
+/// What the consecutive-error cap reads off a dispatcher: its roles and its
+/// classifier.
+pub(super) type CapInputs = (
+    Arc<ToolRoleMap>,
+    Option<Arc<dyn protocore::ports::policy::ResilienceClassifier>>,
+);
+
+impl PyToolDispatcher {
+    /// `self._roles` and `self._resilience_classifier`, what
+    /// `_apply_consecutive_error_cap` reads off the object
+    /// (`tool_dispatch.py:1146-1152`).
+    pub(super) fn cap_inputs(&self, py: Python<'_>) -> PyResult<CapInputs> {
+        let classifier = self.classifier.bind(py);
+        Ok((
+            roles_of(self.roles.bind(py))?,
+            (!classifier.is_none()).then(|| detect::resilience_classifier(classifier)),
+        ))
+    }
+}
+
 #[pymethods]
 impl PyToolDispatcher {
     /// `ToolDispatcher(*, registry, permission_gate, hook_manager=None,
@@ -906,9 +926,12 @@ impl PyToolDispatcher {
                 for key in kwargs.keys() {
                     let key: String = key.extract()?;
                     if !KNOWN.contains(&key.as_str()) {
-                        return Err(PyTypeError::new_err(format!(
-                            "ToolDispatcher.__init__() got an unexpected keyword argument '{key}'"
-                        )));
+                        return Err(crate::types::interpreter::unexpected_keyword(
+                            py,
+                            "ToolDispatcher.__init__",
+                            std::iter::once("self").chain(KNOWN.iter().copied()),
+                            &key,
+                        ));
                     }
                 }
             }
@@ -1092,9 +1115,12 @@ impl PyToolDispatcher {
         for key in kwargs.keys() {
             let key: String = key.extract()?;
             if !KNOWN.contains(&key.as_str()) {
-                return Err(PyTypeError::new_err(format!(
-                    "ToolDispatcher.dispatch() got an unexpected keyword argument '{key}'"
-                )));
+                return Err(crate::types::interpreter::unexpected_keyword(
+                    py,
+                    "ToolDispatcher.dispatch",
+                    std::iter::once("self").chain(KNOWN.iter().copied()),
+                    &key,
+                ));
             }
         }
         for required in ["tool_call", "ctx", "visibility_policy", "timeout_seconds"] {

@@ -617,6 +617,25 @@ pub(crate) fn message_given(
     PyMessage::own_given(message)
 }
 
+/// A `Message` over the allocation `message`, without a copy: the native
+/// value as the extension's object, `given` its record of supplied fields.
+pub(crate) fn message_over(
+    py: Python<'_>,
+    message: std::sync::Arc<core::Message>,
+    kwargs: &Bound<'_, pyo3::types::PyDict>,
+    given: crate::types::pydantic::GivenFields,
+) -> PyResult<Py<PyAny>> {
+    Ok(PyMessage::from_native(py, message, kwargs, given, false)?.into_any())
+}
+
+/// A `ToolDefinition` as the extension's object.
+pub(crate) fn tool_definition_to_py(
+    py: Python<'_>,
+    definition: core::ToolDefinition,
+) -> PyResult<Py<PyAny>> {
+    Ok(PyToolDefinition::wrap(py, definition)?.into_any())
+}
+
 /// The crate's own allocation behind a native `Message` as it stands now
 /// (shared, not copied); `None` for any other object. Its address is the
 /// message's identity for as long as the object, or anything sharing the

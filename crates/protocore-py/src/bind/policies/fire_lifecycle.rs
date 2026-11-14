@@ -76,6 +76,50 @@ impl TurnBody for Fire {
     }
 }
 
+/// `fire_lifecycle` of the reference (`correctness_bind.py:69-106`) for an
+/// engine that is not the wheel's: the registry and the switch are read off
+/// that engine as `lifecycle_registry` reads them (`:55-66`), a coordinate nobody registered
+/// for is the payload back with no event, and a registry's dispatch is
+/// awaited as the reference awaits it.
+fn other_engine(py: Python<'_>) -> PyResult<Bound<'_, PyAny>> {
+    static CELL: pyo3::sync::PyOnceLock<Py<PyAny>> = pyo3::sync::PyOnceLock::new();
+    let made = CELL.get_or_try_init(py, || -> PyResult<Py<PyAny>> {
+        let code = c"async def _fire_lifecycle_other(engine, point, payload):
+    from protocore.contracts.middleware import LifecycleContext, LifecycleOutcome, LifecycleVerdict
+    from protocore.runtime.events import EventType, TurnEvent
+
+    registry = getattr(engine, 'lifecycle_hooks', None)
+    if registry is None or not engine.config.rc.typed_hooks_enabled:
+        return LifecycleOutcome(payload=dict(payload)), None
+    if not registry.registrations(point):
+        return LifecycleOutcome(payload=dict(payload)), None
+    outcome = await registry.dispatch(
+        LifecycleContext(
+            point=point,
+            run_id=engine.config.run_id,
+            session_id=str(getattr(engine.config, 'session_id', '') or ''),
+            tenant_id=str(getattr(engine.config, 'tenant_id', '') or ''),
+            payload=dict(payload),
+        )
+    )
+    event_payload = {'hook': point.value, 'decision': outcome.verdict.value}
+    if outcome.verdict is not LifecycleVerdict.allow:
+        event_payload['reason'] = outcome.reason
+        event_payload['decided_by'] = outcome.decided_by
+    if outcome.failures:
+        event_payload['failures'] = [item.error for item in outcome.failures]
+    evt = TurnEvent(type=EventType.HOOK_FIRED, run_id=engine.config.run_id, payload=event_payload)
+    return outcome, evt
+";
+        let file: String = py.import("protocore._rs")?.getattr("__file__")?.extract()?;
+        let file = std::ffi::CString::new(file)
+            .map_err(|e| pyo3::exceptions::PyValueError::new_err(e.to_string()))?;
+        let module = PyModule::from_code(py, code, &file, c"protocore._rs._fire_lifecycle_other")?;
+        Ok(module.getattr("_fire_lifecycle_other")?.unbind())
+    })?;
+    Ok(made.bind(py).clone())
+}
+
 #[pyfunction]
 fn fire_lifecycle(
     engine: &Bound<'_, PyAny>,
@@ -83,15 +127,10 @@ fn fire_lifecycle(
     payload: &Bound<'_, PyAny>,
 ) -> PyResult<Py<PyAny>> {
     let py = engine.py();
-    // The reference takes any engine (`engine: Any`); the dispatch here is
-    // the crate's, over the wheel's engine only.
+    // The reference takes any engine (`engine: Any`): another engine is read
+    // the way the reference reads it, through its own attributes.
     let Ok(core) = engine.cast::<QueryEngineCore>() else {
-        crate::surface::unbuilt::note_unbuilt_hit();
-        return Err(crate::surface::unbuilt::UnbuiltError::new_err(format!(
-            "{MODULE}.fire_lifecycle on an engine that is not the native QueryEngine ({}) is \
-             not built yet: the native dispatch reads the native engine's registrations",
-            engine.get_type()
-        )));
+        return Ok(other_engine(py)?.call1((engine, point, payload))?.unbind());
     };
     let native = core.get().engine("fire_lifecycle")?.clone();
     let point: String = point

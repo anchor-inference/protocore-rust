@@ -140,9 +140,12 @@ impl PyTokenBudgets {
             for (key, value) in kwargs.iter() {
                 let name: String = key.extract()?;
                 let Some(index) = FIELDS.iter().position(|field| *field == name) else {
-                    return Err(pyo3::exceptions::PyTypeError::new_err(format!(
-                        "TokenBudgets.__init__() got an unexpected keyword argument '{name}'"
-                    )));
+                    return Err(crate::types::interpreter::unexpected_keyword(
+                        key.py(),
+                        "TokenBudgets.__init__",
+                        std::iter::once("self").chain(FIELDS.iter().copied()),
+                        &name,
+                    ));
                 };
                 if given[index].is_some() {
                     return Err(pyo3::exceptions::PyTypeError::new_err(format!(
@@ -250,11 +253,23 @@ impl PyTokenBudgets {
     }
 
     fn __setattr__(&self, py: Python<'_>, name: &str, _value: Bound<'_, PyAny>) -> PyResult<()> {
-        Err(slotted_frozen_error(py, name, &FIELDS, false))
+        Err(slotted_frozen_error(
+            py,
+            "TokenBudgets",
+            name,
+            &FIELDS,
+            false,
+        ))
     }
 
     fn __delattr__(&self, py: Python<'_>, name: &str) -> PyResult<()> {
-        Err(slotted_frozen_error(py, name, &FIELDS, true))
+        Err(slotted_frozen_error(
+            py,
+            "TokenBudgets",
+            name,
+            &FIELDS,
+            true,
+        ))
     }
 
     fn __eq__(&self, py: Python<'_>, other: &Bound<'_, PyAny>) -> PyResult<Py<PyAny>> {

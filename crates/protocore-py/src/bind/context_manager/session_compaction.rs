@@ -544,9 +544,12 @@ fn compact_session(
     for key in args.keys() {
         let key: String = key.extract()?;
         if !known.contains(&key.as_str()) {
-            return Err(PyTypeError::new_err(format!(
-                "compact_session() got an unexpected keyword argument '{key}'"
-            )));
+            return Err(crate::types::interpreter::unexpected_keyword(
+                py,
+                "compact_session",
+                std::iter::once("history").chain(known.iter().copied()),
+                &key,
+            ));
         }
     }
     let Some(summarisers) = args.get_item("summarisers")? else {

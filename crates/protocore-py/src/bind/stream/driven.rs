@@ -15,7 +15,7 @@
 //! where the reference's does and nowhere else - every step runs in the
 //! awaiting task, on the loop's thread.
 
-use pyo3::exceptions::{PyRuntimeError, PyStopIteration, PyTypeError};
+use pyo3::exceptions::{PyRuntimeError, PyStopIteration};
 use pyo3::prelude::*;
 
 use crate::bind::leaves::coro::{Body, Input, NativeCoroutine, Step};
@@ -42,16 +42,7 @@ pub(crate) trait Machine: Send + Sync + 'static {
 fn await_iter<'py>(obj: &Bound<'py, PyAny>) -> PyResult<Bound<'py, PyAny>> {
     match obj.get_type().getattr("__await__") {
         Ok(method) => method.call1((obj,)),
-        Err(_) => {
-            let name = obj.get_type().name()?;
-            // The interpreter's wording, which 3.14 changed.
-            let message = if obj.py().version_info() >= (3, 14) {
-                format!("'{name}' object can't be awaited")
-            } else {
-                format!("object {name} can't be used in 'await' expression")
-            };
-            Err(PyTypeError::new_err(message))
-        }
+        Err(_) => Err(crate::types::interpreter::await_error(obj)),
     }
 }
 
