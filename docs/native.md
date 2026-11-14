@@ -50,10 +50,13 @@ Python collaborators and the ABI are in [`substitution.md`](substitution.md).
 
 A deviation is *accepted* when it cannot be removed without giving up what the
 native turn exists for, or the owner decided it; every other difference from
-the pin is a defect to close. Accepted ones are loud where they can be
-(`UnbuiltError`, `TypeError`, `ValueError` naming the call) and listed in the
-page of the area that has them under "Known differences". The ones that shape
-how the wheel is used:
+the pin is a defect to close. The list below holds only loud ones: the
+difference shows itself at the call that meets it (`UnbuiltError`,
+`TypeError`, `ValueError`, a `CopiedContainerWarning` naming the attribute),
+and each says why it is not removed. Differences that cannot be made loud
+(an order, a thread, a type of a value) are not here: they are the owner's
+list after it, "Observable differences that are not loud". Both are detailed
+in the page of the area that has them under "Known differences".
 
 1. **Visibility of engine state to concurrent code** (owner's decision,
    `mem-000612`; [`native/design.md`](native/design.md)). The native turn runs
@@ -83,10 +86,11 @@ how the wheel is used:
    look (release wheel, `bench/turn_bench.py --only held`, load about 3:
    loop hold 0.6-0.9 ms at 3 000 messages, 0.5 ms at 10 000); a host that
    keeps an alias of every one pays it at each read of the turn (hold
-   1.5-2.5 ms at 3 000, 6.7-6.9 ms at 10 000, over the 2 ms target). A list read off a native slot is a new list
-   (`engine._steer_queue.append(x)` does not reach the engine, an assignment
-   does); a name the native state cannot hold is refused with `UnbuiltError`
-   naming the slot, not stored.
+   1.5-2.5 ms at 3 000, 6.7-6.9 ms at 10 000, over the 2 ms target). The list
+   attributes are live sequences over the state (`engine._steer_queue.append(x)`
+   reaches the engine; see 10 for a builtin list the host keeps); a value the
+   native state cannot hold is refused with `UnbuiltError` naming the slot,
+   not stored.
 2. **`PartialRefusal`: the order of a native refusal** ([`native/stream.md`](native/stream.md)).
    A `TurnCallback` returns a `Result`: a host's `record_partial_attempt`
    that raises makes the policy that called it raise, at the call, as in the
@@ -197,15 +201,22 @@ how the wheel is used:
      place raises `UnbuiltError` naming it; a changed copy assigned is
      written. (The turn replaces the manifest with every request, so no view
      of it could be the pin's dict either.)
-   - a builtin `list` or `dict` the host keeps an alias of *after* handing it
-     to the engine (`rows = []; engine.profile_audit = rows; rows.append(x)`,
-     a dict appended to `profile_audit` and changed afterwards, the dict
-     assigned to `_last_request_manifest`, the `file_op_facts` list of a
-     checkpoint taken before the checkpoint was assigned) is the host's own:
-     the engine took its items, and a later change to it does not reach the
-     engine, silently, because a builtin container cannot be watched. The
-     pin's own code assigns fresh lists and appends fresh rows and does not
-     do this.
+   - a builtin `list` or `dict` handed to the engine (`engine.profile_audit =
+     rows`, any list attribute given a builtin list, a builtin dict put into
+     `profile_audit`, the dict assigned to `_last_request_manifest`) is copied
+     into the typed state, and the copy is announced: the assignment raises a
+     `protocore._rs.CopiedContainerWarning` naming the attribute. On the pin
+     the attribute would be that very object, so `rows.append(x)` afterwards
+     would be the engine's; here it is not. Why not removed: keeping the
+     host's object as the attribute means a second, untyped copy of the state
+     the turn reads, synced on every read of the turn (a builtin container
+     cannot be watched for a change), which is what the native state exists
+     to avoid. What the engine hands out - its live lists, the read-only
+     copies of its rows - is taken back without a warning. The pin's own code
+     assigns fresh lists and appends fresh rows, and is not warned about.
+     Still silent: the `file_op_facts` list of a `CompactCheckpoint` the host
+     made and kept before assigning the checkpoint (a field of a model, not
+     an attribute of the engine).
    - an `IntentRecord` another engine's `open_intents` holds is refused
      (`UnbuiltError`) instead of being shared: each engine's turn changes
      its records natively, and two typed copies would part.
@@ -216,8 +227,8 @@ how the wheel is used:
      objects of the state's values each time (`engine.discovered_rules[0] is
      engine.discovered_rules[0]` is false).
 
-10. **Smaller differences of the dispatch, the retrieval and the policy
-    consultation** (owner's decisions):
+11. **Smaller differences of the dispatch and the retrieval** (owner's
+    decisions):
     - The per-tool soft cap counts under the run state's native lock instead
       of awaiting the host's `cap_state.lock`; where the pin would mint a fresh
       `asyncio.Lock`, `cap_state.lock` stays `None`. Counts are serialised
@@ -231,15 +242,7 @@ how the wheel is used:
     - A replaced `AnalyzedCatalogue` / `ToolIndex` the registry builds through
       is handed the documents in name order, not in registration order
       ([`native/tools.md`](native/tools.md)).
-    - A consultation of the turn policies the host makes itself
-      (`_CORE_TURN_POLICIES.apply`, a native policy's `apply`) writes the flags
-      and the outcome back onto the host's `TurnContext` once, when the
-      consultation ends, where the pin's policies change them in place as
-      they go. A consumer that closes the generator before its end (`aclose`,
-      a `break` out of `async for`) gets no write-back at all: the flags and
-      the outcome stay as they were before the consultation, while the pin
-      would already have changed them up to the step it was closed at.
-11. **Work a turn leaves running, after the turn's end**
+12. **Work a turn leaves running, after the turn's end**
     ([`native/bridge.md`](native/bridge.md), "Work a turn leaves running").
     While the turn lives, the branches a fail-fast `gather` leaves and the
     task `shield` keeps are polled with the turn and interleave with it at
@@ -256,8 +259,10 @@ how the wheel is used:
     consumer's task, not the branch's, so the task is not the pin's either
     way. A Rust host's drive keeps no work: it is a task of the runtime from
     the start, and outside a runtime it is lost loudly (ERROR, a panic in a
-    debug build).
-12. **`next_` of an around handler awaited from another task.** The pin runs
+    debug build). This one is not loud: it is listed here because it is the
+    owner's decision and shapes how the wheel is used, and again in the list
+    below.
+13. **`next_` of an around handler awaited from another task.** The pin runs
     the wrapped call in the task that awaits `next_`; here the turn's
     consumer is inside the handler and cannot make the call for another
     task. Such an await - `asyncio.create_task(next_(ctx))` in an async
@@ -265,6 +270,46 @@ how the wheel is used:
     raises `UnbuiltError` at its first step instead of waiting for ever
     ([`native/bridge.md`](native/bridge.md), "A call of the host that waits
     for the turn").
+
+Removed since wave 5, so as not to be looked for here: a `ToolDispatcher`
+the host puts at `engine._tool_dispatcher` is the one the turn dispatches
+through ([`native/dispatch.md`](native/dispatch.md)); a replaced reactive
+compaction pass is called with the pin's keywords only (`reactive=True`, no
+`protect_tail_from_index`, `record_request` or `llm_tiers`);
+`correctness_bind.fire_lifecycle` on an engine that is not the wheel's reads
+it as the pin does; `build_llm_request(messages=[dict])` validates the dicts
+into messages; a Python provider is handed the request over the turn's own
+value, its messages the objects `engine.history` has for them.
+
+### Observable differences that are not loud (the owner's list)
+
+These cannot be turned into an error at the call that meets them, because
+nothing the host calls is refused: what differs is an order, a thread, a
+type or a moment. Each is the owner's to accept or to order removed.
+
+- **Concurrency** (1, 12): a task of the loop can see the engine's state
+  before the current native stretch while the stretch runs; work a turn
+  leaves running goes on, after the turn's end, on a worker beside the next
+  turn of the same engine.
+- **Order and threads of host calls** (4): branches of a `gather` reach the
+  host in a different interleaving; `current_task()` differs between two
+  calls of one branch; a `thread_safe` object's sync method may run on a
+  worker.
+- **Value types** (5, 6): sets reach a tool's metadata as sorted lists; the
+  live sets are not `set` instances; Rust's Unicode tables for case folding
+  and `\s`.
+- **Policy consultations driven by the host** (`_CORE_TURN_POLICIES.apply`, a
+  native policy's `apply`): the flags and the outcome are written back onto
+  the host's `TurnContext` when the consultation's drive ends - at its end,
+  or when a consumer that closed the generator early (`aclose`, `break`) had
+  it cancelled - not as each policy goes. A consumer that stops after an
+  event the drive has already gone past gets the state the drive reached,
+  which can be further than the pin's step.
+- **The user message a turn admits** is a new object in `engine.history` and
+  in the provider's request, not the object passed to `run()`; a change the
+  provider makes to it in place reaches neither.
+- **A `CompactCheckpoint`'s `file_op_facts`** list kept by the host before
+  the checkpoint was assigned (10).
 
 Not deviations but still open, so as not to be read as accepted: the owner's
 benchmark targets (turn <= 5 ms at any history length, a callback holds the
