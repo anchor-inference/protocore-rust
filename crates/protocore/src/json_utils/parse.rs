@@ -274,9 +274,9 @@ pub fn parse_complete_json(text: &PyStr, max_depth: i64) -> Result<Dict, ParseEr
         }
         Err(error) => return Err(uncaught(&error).unwrap_or(ParseError::Value(error.to_string()))),
     };
-    match value {
-        Value::Dict(dict) => Ok(dict),
-        other => Err(ParseError::output(
+    match value.into_dict() {
+        Ok(dict) => Ok(dict),
+        Err(other) => Err(ParseError::output(
             format!("expected JSON object, got {}", other.type_name()),
             Cause::None,
         )),
@@ -339,9 +339,9 @@ pub fn structured_json_candidates(text: &PyStr) -> Result<Vec<Dict>, ParseError>
                     if exceeds_nesting_depth(fragment, DEFAULT_MAX_DEPTH) {
                         continue;
                     }
-                    match loads_bytes(fragment) {
-                        Ok(Value::Dict(dict)) => candidates.push(dict),
-                        Ok(_) => {}
+                    match loads_bytes(fragment).map(Value::into_dict) {
+                        Ok(Ok(dict)) => candidates.push(dict),
+                        Ok(Err(_)) => {}
                         Err(error) => {
                             if let Some(error) = uncaught(&error) {
                                 return Err(error);

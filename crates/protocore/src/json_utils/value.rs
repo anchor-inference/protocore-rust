@@ -417,3 +417,21 @@ mod tests {
         );
     }
 }
+
+impl Value {
+    /// The dict this value is, taken out of it, or the value itself.
+    pub fn into_dict(self) -> Result<Dict, Value> {
+        match self {
+            Self::Dict(dict) => Ok(dict),
+            other => Err(other),
+        }
+    }
+
+    /// The list this value is, taken out of it, or the value itself.
+    pub fn into_list(self) -> Result<Vec<Value>, Value> {
+        match self {
+            Self::List(items) => Ok(items),
+            other => Err(other),
+        }
+    }
+}
