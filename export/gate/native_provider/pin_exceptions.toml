@@ -23,7 +23,3 @@ reason = "The handler raises httpx.DecodingError, an error of httpx's own decode
 tests = ["tests/unit/providers/test_openai_provider.py::test_an_owned_client_is_closed_and_a_borrowed_one_is_not"]
 reason = "Asserts on provider._client.is_closed, the httpx.AsyncClient the Python adapter owns. The native provider has no httpx client; its connections are closed when a stream is closed or dropped, which tests/test_native_provider_openai.py and the Rust test a_stream_dropped_without_aclose_closes_its_connection check, and a borrowed client (client=) is never closed, which test_native_provider_client.py checks."
 
-[[blocked]]
-tests = ["tests/scenarios/test_openai_compat_run.py::test_a_fallback_too_small_for_the_prompt_is_passed_over"]
-waits_on = "engine-surface"
-reason = "QueryEngine.prompt_tokens_now"
