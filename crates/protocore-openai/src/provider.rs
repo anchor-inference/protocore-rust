@@ -1411,12 +1411,58 @@ impl Reading {
         }
     }
 
+    /// The stream is over at `[DONE]`; the body may not be. A native body is
+    /// read to its end on `runtime`, so that its connection goes back to the
+    /// pool: hyper keeps a connection whose body was dropped only when the
+    /// rest of it is already there, and a server sends the end of the body
+    /// after `[DONE]`, often in a write of its own. The stream does not wait
+    /// for it: a server that holds the body open after `[DONE]` ends the
+    /// stream there all the same. A host response is closed.
+    async fn finish_after_done(
+        mut self,
+        host: &Host,
+        runtime: Option<tokio::runtime::Handle>,
+    ) -> Result<(), PortError> {
+        match std::mem::replace(&mut self.source, Source::Closed) {
+            Source::Native(body) if !body.eof => {
+                if let Some(runtime) =
+                    runtime.or_else(|| tokio::runtime::Handle::try_current().ok())
+                {
+                    runtime.spawn(drain_body(body.response));
+                }
+                Ok(())
+            }
+            source => {
+                self.source = source;
+                self.close(host).await
+            }
+        }
+    }
+
     /// `await response.aclose()`: a native response closes with its drop.
     async fn close(&mut self, host: &Host) -> Result<(), PortError> {
         match std::mem::replace(&mut self.source, Source::Closed) {
             Source::Host(opened) => host.call(opened.close(host)).await,
             _ => Ok(()),
         }
+    }
+}
+
+/// How much a body may still carry after `[DONE]` and be read to its end for
+/// its connection; past it the response is dropped and the connection closed.
+const DRAINED_AFTER_DONE_BYTES: usize = 64 * 1024;
+
+/// Read what is left of a body after `[DONE]` and drop it at its end: the
+/// connection is then idle and goes back to the pool. An error, or more than
+/// [`DRAINED_AFTER_DONE_BYTES`], drops it on the way, which closes the
+/// connection; the client's read timeout bounds a body that never ends.
+async fn drain_body(mut response: reqwest::Response) {
+    let mut left = DRAINED_AFTER_DONE_BYTES;
+    while let Ok(Some(chunk)) = response.chunk().await {
+        let Some(rest) = left.checked_sub(chunk.len()) else {
+            return;
+        };
+        left = rest;
     }
 }
 
@@ -1812,7 +1858,11 @@ impl OpenAiStream {
         };
         if protocore::providers::text_tool_calls::py_strip(&data) == "[DONE]" {
             self.ended_cleanly = true;
-            self.end_reading(host).await?;
+            if let Some(reading) = self.reading.take() {
+                reading
+                    .finish_after_done(host, self.runtime.clone())
+                    .await?;
+            }
             self.phase = Phase::Tail;
             return Ok(());
         }
