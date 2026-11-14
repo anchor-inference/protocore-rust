@@ -24,6 +24,9 @@ mod types;
 
 #[pymodule]
 fn _rs(m: &Bound<'_, PyModule>) -> PyResult<()> {
+    // First: a panic of anything registered after this is a RuntimeError
+    // that says where it happened.
+    rt::panic::register(m)?;
     surface::namespace::publish(m, "protocore", "__version__", protocore::VERSION)?;
     m.add("UPSTREAM_COMMIT", protocore::UPSTREAM_COMMIT)?;
     surface::register(m)?;

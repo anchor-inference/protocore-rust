@@ -4,9 +4,11 @@
 """A panic in native code ends the turn it happened in, and nothing else.
 
 A panic never crosses into the interpreter as an unwind: the turn's future is
-run under ``catch_unwind``, so the consumer gets ``PanicException`` (PyO3's,
-a ``BaseException`` because a panic is a bug, not an error to handle) and the
-loop, the runtime's workers and the process carry on. These tests panic on
+run under ``catch_unwind``, so the consumer gets ``PanicException`` and the
+loop, the runtime's workers and the process carry on. ``PanicException`` is a
+``RuntimeError`` (a host's ``except Exception`` catches it) whose message
+says where the panic happened, at every entry point of the extension. These
+tests panic on
 both ways a turn is polled (the consumer's step, the runtime alone), inside
 the work a turn left running, inside a branch of a gather, while a native
 lock is held, and in a turn many at once, and then run ordinary turns on the
@@ -26,7 +28,12 @@ from conftest import collect
 
 
 def _is_panic(caught: pytest.ExceptionInfo[BaseException]) -> bool:
-    return type(caught.value).__name__ == "PanicException"
+    return type(caught.value).__name__ == "PanicException" and isinstance(caught.value, RuntimeError)
+
+
+def _says_where(error: BaseException, message: str) -> bool:
+    text = str(error)
+    return text.startswith(message + " (panicked at ") and ".rs:" in text
 
 
 async def _until(predicate, timeout: float = 5.0) -> bool:
@@ -125,3 +132,37 @@ def test_a_panic_does_not_take_the_process_down():
     proc = subprocess.run([sys.executable, "-c", script], capture_output=True, text=True, timeout=120)
     assert proc.returncode == 0, proc.stderr
     assert proc.stdout.strip().endswith("survived")
+
+
+async def test_a_panic_of_a_turn_is_caught_by_except_exception_and_says_where(scripted):
+    try:
+        await collect(scripted([("emit", 1), ("panic", "caught")]))
+    except Exception as exc:  # noqa: BLE001 - what a host's guard does
+        caught = exc
+    else:
+        pytest.fail("the turn did not raise")
+    assert type(caught).__name__ == "PanicException"
+    assert isinstance(caught, RuntimeError)
+    assert _says_where(caught, "caught"), str(caught)
+
+
+@pytest.mark.turn_paths("consumer")
+def test_a_panic_at_any_entry_point_is_a_runtime_error_that_says_where():
+    from protocore._rs import native
+
+    state = native._TestState()
+    entries = [
+        (lambda: state.panic("a method panicked"), "a method panicked"),
+        (lambda: state.panicking, "a getter panicked"),
+        (lambda: state[7], "a slot panicked at 7"),
+        (lambda: native._panic("a function panicked"), "a function panicked"),
+    ]
+    for call, message in entries:
+        try:
+            call()
+        except Exception as exc:  # noqa: BLE001 - what a host's guard does
+            assert type(exc).__name__ == "PanicException", exc
+            assert isinstance(exc, RuntimeError)
+            assert _says_where(exc, message), str(exc)
+        else:
+            pytest.fail(f"{message!r} did not raise")

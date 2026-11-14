@@ -159,6 +159,29 @@ impl TestState {
     }
 }
 
+/// Entry points that panic, one of each kind PyO3 makes (a method, a
+/// getter, a slot, a function): what a panic of native code is in Python.
+#[pymethods]
+impl TestState {
+    fn panic(&self, message: String) {
+        panic!("{message}");
+    }
+
+    #[getter]
+    fn panicking(&self) -> i64 {
+        panic!("a getter panicked");
+    }
+
+    fn __getitem__(&self, index: i64) -> i64 {
+        panic!("a slot panicked at {index}");
+    }
+}
+
+#[pyfunction]
+pub(crate) fn _panic(message: String) {
+    panic!("{message}");
+}
+
 enum Step {
     Emit(Shared),
     EmitRange(i64),

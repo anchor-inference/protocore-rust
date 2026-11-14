@@ -1406,13 +1406,11 @@ pub(crate) trait TurnBody: Send + 'static {
 }
 
 fn panic_message(payload: Box<dyn Any + Send>) -> String {
-    if let Some(s) = payload.downcast_ref::<&str>() {
-        (*s).to_string()
-    } else if let Some(s) = payload.downcast_ref::<String>() {
-        s.clone()
-    } else {
-        "the native turn panicked".to_string()
-    }
+    // Read on the thread that panicked, where the place of the panic is.
+    super::panic::message(
+        super::panic::payload_message(&*payload)
+            .unwrap_or_else(|| "the native turn panicked".to_string()),
+    )
 }
 
 pub(crate) static TURNS_STARTED: AtomicU64 = AtomicU64::new(0);
