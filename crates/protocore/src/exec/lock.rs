@@ -47,6 +47,44 @@ pub enum Level {
 thread_local! {
     /// Bit `n` is set while the thread holds a lock of level `n`.
     static HELD: Cell<u8> = const { Cell::new(0) };
+    /// Something waits for this thread to hold no native lock
+    /// ([`after_last_unlock`]).
+    static AWAITED: Cell<bool> = const { Cell::new(false) };
+    /// [`without_unlock_hook`] runs: the hook waits for a later release.
+    static QUIET: Cell<bool> = const { Cell::new(false) };
+}
+
+/// Run `f` with the function of [`set_on_last_unlock`] held back: a lock
+/// released inside does not run it (it runs at the next release after).
+/// For code that may not call out at all, such as a garbage-collector
+/// traversal of the binding.
+pub fn without_unlock_hook<R>(f: impl FnOnce() -> R) -> R {
+    struct Restore(bool);
+    impl Drop for Restore {
+        fn drop(&mut self) {
+            QUIET.with(|q| q.set(self.0));
+        }
+    }
+    let _restore = Restore(QUIET.with(|q| q.replace(true)));
+    f()
+}
+
+/// What runs on a thread when it lets go of its last native lock after
+/// [`after_last_unlock`] asked for it (set once per process).
+static ON_LAST_UNLOCK: std::sync::OnceLock<fn()> = std::sync::OnceLock::new();
+
+/// Set what runs on a thread when it lets go of its last native lock, once
+/// [`after_last_unlock`] asked for it on that thread. The first call wins.
+pub fn set_on_last_unlock(f: fn()) {
+    let _ = ON_LAST_UNLOCK.set(f);
+}
+
+/// Run the function of [`set_on_last_unlock`] when this thread next holds no
+/// native lock: something was put aside because a lock was held (a log
+/// record that may not be delivered under a lock). One thread-local flag; the
+/// release that takes the thread to no lock reads it.
+pub fn after_last_unlock() {
+    AWAITED.with(|a| a.set(true));
 }
 
 /// How many native locks the current thread holds.
@@ -74,7 +112,21 @@ impl Held {
 
 impl Drop for Held {
     fn drop(&mut self) {
-        HELD.with(|held| held.set(held.get() & !(1u8 << self.0 as u8)));
+        let now = HELD.with(|held| {
+            let now = held.get() & !(1u8 << self.0 as u8);
+            held.set(now);
+            now
+        });
+        // The lock itself is released by now (its guard goes first).
+        // Not while unwinding: what waits is run by the next release.
+        if now == 0
+            && !std::thread::panicking()
+            && !QUIET.with(Cell::get)
+            && AWAITED.with(|a| a.replace(false))
+            && let Some(f) = ON_LAST_UNLOCK.get()
+        {
+            f();
+        }
     }
 }
 

@@ -138,7 +138,9 @@ impl HostObj {
     /// Wrap `obj`; whether it is thread-safe is read now.
     pub(crate) fn new(obj: &Bound<'_, PyAny>) -> Self {
         Self {
-            obj: Arc::new(obj.clone().unbind()),
+            // Noted in the engine whose ports are being built, for its
+            // traversal by the collector (`crate::gc`).
+            obj: crate::gc::host_ref(obj),
             thread_safe: is_thread_safe(obj),
         }
     }

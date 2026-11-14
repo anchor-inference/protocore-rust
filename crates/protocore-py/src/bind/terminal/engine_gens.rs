@@ -158,6 +158,8 @@ struct Opener {
     after: Option<After>,
 }
 
+crate::gc::gc_class!(Opener { traverse: [owner] });
+
 #[pymethods]
 impl Opener {
     fn finish(&mut self, py: Python<'_>) -> PyResult<()> {

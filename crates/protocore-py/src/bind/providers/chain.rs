@@ -38,6 +38,8 @@ pub(crate) struct PyChainRung {
     given: [Py<PyAny>; 6],
 }
 
+crate::gc::gc_class!(PyChainRung { traverse: [given] });
+
 impl PyChainRung {
     fn fields<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyTuple>> {
         PyTuple::new(py, self.given.iter().map(|v| v.clone_ref(py)))
@@ -196,6 +198,10 @@ pub(crate) struct PyListProviderChain {
     window_of: Option<Py<PyAny>>,
     advance_lock: Py<PyAny>,
 }
+
+crate::gc::gc_class!(PyListProviderChain {
+    traverse: [rungs, prompt_tokens, resting, window_of, advance_lock]
+});
 
 impl PyListProviderChain {
     fn rung<'py>(&self, py: Python<'py>, index: usize) -> PyResult<Bound<'py, PyAny>> {

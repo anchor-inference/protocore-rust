@@ -37,6 +37,10 @@ pub(crate) struct PyTextToolCall {
     arguments: Py<PyAny>,
 }
 
+crate::gc::gc_class!(PyTextToolCall {
+    traverse: [name, arguments]
+});
+
 impl PyTextToolCall {
     fn of(py: Python<'_>, call: &TextToolCall) -> PyResult<Py<Self>> {
         let arguments = PyDict::new(py);

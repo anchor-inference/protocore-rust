@@ -26,9 +26,11 @@
 //! Both are [`Interruptible`]: `exec::cancel::cancellable_task`,
 //! `exec::timeout::timeout_task` and `exec::join` cancel *and wait* for them,
 //! and a value the host returns after swallowing the cancellation is the
-//! outcome, as in asyncio. Dropping a call that has not ended cancels it
-//! without waiting; outside unwinding that is a mistake of the caller, which
-//! a debug build asserts.
+//! outcome, as in asyncio. A call made inside a `exec::cancel::Native`
+//! (a native branch of a gather) registers with it, so cancelling the branch
+//! asks the call to stop and waits for it too. Dropping a call that has not
+//! ended cancels it without waiting; outside unwinding that is a mistake of
+//! the caller, which a debug build asserts.
 
 use std::future::Future;
 use std::pin::Pin;
@@ -60,34 +62,35 @@ pub(crate) struct HostCall<T> {
     drive: Drive,
     ctl: Arc<CallCtl>,
     rx: handoff::Receiver<Result<T, PortError>>,
-    kind: CallKind,
     start: Option<Start>,
+    /// What asks the host's code to stop, made when the call starts and
+    /// registered with the native future around it, if any
+    /// (`exec::cancel::register_leaf`): a [`Native`] branch of a gather that
+    /// is cancelled asks this call to stop and waits for it.
+    ///
+    /// [`Native`]: protocore::exec::cancel::Native
+    leaf: Option<Arc<CallLeaf>>,
     /// Made at the first poll on a worker: a call polled by the consumer
     /// itself needs no look at whether the consumer is still there.
     watchdog: Option<Pin<Box<tokio::time::Sleep>>>,
     done: bool,
 }
 
-impl<T> HostCall<T> {
-    pub(crate) fn new(
-        drive: Drive,
-        ctl: Arc<CallCtl>,
-        rx: handoff::Receiver<Result<T, PortError>>,
-        start: Start,
-    ) -> Self {
-        Self {
-            drive,
-            ctl,
-            rx,
-            kind: CallKind::Inline,
-            start: Some(start),
-            watchdog: None,
-            done: false,
-        }
-    }
+/// The cancellation of one started call: one `CancelledError` into the
+/// host's code, however many ask for it.
+pub(crate) struct CallLeaf {
+    drive: Drive,
+    ctl: Arc<CallCtl>,
+    kind: CallKind,
+    delivered: std::sync::atomic::AtomicBool,
+}
 
+impl CallLeaf {
     /// Ask the host's code to stop: one `CancelledError` into it.
     fn deliver_cancel(&self) {
+        if self.delivered.swap(true, Ordering::AcqRel) {
+            return;
+        }
         self.ctl.cancel_requested.store(true, Ordering::Release);
         let ctl = self.ctl.clone();
         match self.kind {
@@ -123,6 +126,37 @@ impl<T> HostCall<T> {
     }
 }
 
+impl protocore::exec::cancel::InterruptLeaf for CallLeaf {
+    fn interrupt_leaf(&self) {
+        self.deliver_cancel();
+    }
+}
+
+impl<T> HostCall<T> {
+    pub(crate) fn new(
+        drive: Drive,
+        ctl: Arc<CallCtl>,
+        rx: handoff::Receiver<Result<T, PortError>>,
+        start: Start,
+    ) -> Self {
+        Self {
+            drive,
+            ctl,
+            rx,
+            start: Some(start),
+            leaf: None,
+            watchdog: None,
+            done: false,
+        }
+    }
+
+    fn deliver_cancel(&self) {
+        if let Some(leaf) = &self.leaf {
+            leaf.deliver_cancel();
+        }
+    }
+}
+
 impl<T> Future for HostCall<T> {
     type Output = Result<T, PortError>;
 
@@ -132,7 +166,17 @@ impl<T> Future for HostCall<T> {
             return Poll::Ready(Err(this.drive.gone().into_port()));
         }
         if let Some(start) = this.start.take() {
-            this.kind = start(protocore::exec::join::current_branch());
+            let kind = start(protocore::exec::join::current_branch());
+            let leaf = Arc::new(CallLeaf {
+                drive: this.drive.clone(),
+                ctl: this.ctl.clone(),
+                kind,
+                delivered: std::sync::atomic::AtomicBool::new(false),
+            });
+            let weak: std::sync::Weak<dyn protocore::exec::cancel::InterruptLeaf> =
+                Arc::downgrade(&leaf) as _;
+            protocore::exec::cancel::register_leaf(weak);
+            this.leaf = Some(leaf);
         }
         if let Poll::Ready(answer) = Pin::new(&mut this.rx).poll(cx) {
             this.done = true;

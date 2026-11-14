@@ -36,6 +36,8 @@ pub(crate) struct PyCarrier {
     values: [Py<PyAny>; 7],
 }
 
+crate::gc::gc_class!(PyCarrier { traverse: [values] });
+
 impl PyCarrier {
     fn from_core(py: Python<'_>, carrier: core::Carrier) -> PyResult<Py<Self>> {
         let sections = PyTuple::new(py, &carrier.sections)?.into_any().unbind();

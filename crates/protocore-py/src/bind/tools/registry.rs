@@ -192,6 +192,19 @@ struct PyToolRegistry {
     catalogue_view: LevelLock<Option<CatalogueView>>,
 }
 
+/// The tools, groups, retriever and lexicon the registry holds, for the
+/// collector (`crate::gc`).
+#[pymethods]
+impl PyToolRegistry {
+    fn __traverse__(&self, visit: pyo3::PyVisit<'_>) -> Result<(), pyo3::PyTraverseError> {
+        use crate::gc::Trace;
+        crate::gc::traverse_locked(|| self.core.try_each_tool(|tool| tool.trace(&visit)))?;
+        self.groups.trace(&visit)?;
+        self.retriever.trace(&visit)?;
+        self.lexicon.trace(&visit)
+    }
+}
+
 /// What `_catalogue` showed for one cached catalogue.
 struct CatalogueView {
     generation: u64,

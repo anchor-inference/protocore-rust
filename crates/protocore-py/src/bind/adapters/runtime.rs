@@ -43,6 +43,11 @@ pub(crate) struct PyInMemoryRuntime {
     values: Vec<Py<PyAny>>,
 }
 
+crate::gc::gc_class!(PyInMemoryRuntime {
+    traverse: [values],
+    clear: [values]
+});
+
 impl PyInMemoryRuntime {
     fn index(name: &str) -> Option<usize> {
         FIELDS.iter().position(|(field, _)| *field == name)

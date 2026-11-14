@@ -37,6 +37,10 @@ pub(crate) struct PyCommandSegment {
     leading_op: Py<PyAny>,
 }
 
+crate::gc::gc_class!(PyCommandSegment {
+    traverse: [raw, substitutions, leading_op]
+});
+
 impl PyCommandSegment {
     fn fields<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyTuple>> {
         PyTuple::new(

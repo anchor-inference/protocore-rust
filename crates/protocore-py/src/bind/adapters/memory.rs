@@ -68,6 +68,8 @@ struct Store {
     counter: u64,
 }
 
+crate::gc::trace_fields!(Store { records });
+
 /// `InMemoryMemory()`.
 #[pyclass(
     module = "protocore.tests_support.adapters",
@@ -80,6 +82,11 @@ struct Store {
 pub(crate) struct PyInMemoryMemory {
     store: LevelLock<Store>,
 }
+
+crate::gc::gc_class!(PyInMemoryMemory {
+    traverse: [store],
+    clear_shared: [store]
+});
 
 fn s(record: &Bound<'_, PyAny>, field: &str) -> PyResult<String> {
     record.getattr(field)?.extract()

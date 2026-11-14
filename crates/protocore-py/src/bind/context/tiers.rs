@@ -1509,6 +1509,10 @@ pub(crate) struct PySummarisationUnit {
     indices: Py<PyAny>,
 }
 
+crate::gc::gc_class!(PySummarisationUnit {
+    traverse: [anchor_idx, indices]
+});
+
 #[pymethods]
 impl PySummarisationUnit {
     #[new]

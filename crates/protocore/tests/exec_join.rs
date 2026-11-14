@@ -288,3 +288,67 @@ fn work_left_running_outside_a_runtime_is_not_dropped_silently() {
     let (drive, _pull) = protocore::ports::drive::NativeDrive::open();
     drive.detach(Box::pin(async {}));
 }
+
+/// An operation of the host a native branch awaits: started at its first
+/// poll (registered with the branch), it ends once it is asked to stop.
+struct HostOperation {
+    leaf: std::sync::Arc<StopAsked>,
+}
+
+struct StopAsked(std::sync::atomic::AtomicBool);
+
+impl protocore::exec::cancel::InterruptLeaf for StopAsked {
+    fn interrupt_leaf(&self) {
+        self.0.store(true, Ordering::SeqCst);
+    }
+}
+
+impl std::future::Future for HostOperation {
+    type Output = Result<i32, &'static str>;
+
+    fn poll(
+        self: std::pin::Pin<&mut Self>,
+        _cx: &mut std::task::Context<'_>,
+    ) -> Poll<Self::Output> {
+        let leaf: std::sync::Arc<dyn protocore::exec::cancel::InterruptLeaf> = self.leaf.clone();
+        protocore::exec::cancel::register_leaf(std::sync::Arc::downgrade(&leaf));
+        if self.leaf.0.load(Ordering::SeqCst) {
+            Poll::Ready(Err("cancelled by the host"))
+        } else {
+            Poll::Pending
+        }
+    }
+}
+
+#[test]
+fn a_cancelled_native_branch_asks_the_host_operation_it_awaits_to_stop_and_waits_for_it() {
+    let sig = CancelSignal::new();
+    let leaf = std::sync::Arc::new(StopAsked(std::sync::atomic::AtomicBool::new(false)));
+    let operation = HostOperation { leaf: leaf.clone() };
+    let ended = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let branch = {
+        let ended = ended.clone();
+        Native::new(Box::pin(async move {
+            let out = operation.await;
+            // What follows the host's await runs, as the code after an
+            // await that raised CancelledError does.
+            ended.store(true, Ordering::SeqCst);
+            out
+        }) as BoxFuture<'static, Result<i32, &'static str>>)
+    };
+    let mut waiting = Box::pin(gather(&sig, vec![branch]));
+    assert!(poll_once(&mut waiting).is_pending());
+    sig.request();
+    assert!(matches!(
+        poll_once(&mut waiting),
+        Poll::Ready(Err(Cancelled))
+    ));
+    assert!(
+        leaf.0.load(Ordering::SeqCst),
+        "the host's operation was never asked to stop"
+    );
+    assert!(
+        ended.load(Ordering::SeqCst),
+        "the branch was dropped, not awaited to its end"
+    );
+}

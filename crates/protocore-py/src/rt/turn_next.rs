@@ -28,6 +28,8 @@ pub(crate) struct TurnNext {
     finished: bool,
 }
 
+crate::gc::gc_class!(TurnNext { traverse: [stream] });
+
 impl TurnNext {
     pub(crate) fn make(stream: &Bound<'_, TurnStream>, mode: Mode) -> PyResult<Py<TurnNext>> {
         Py::new(

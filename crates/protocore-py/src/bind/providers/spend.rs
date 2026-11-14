@@ -112,6 +112,8 @@ pub(crate) struct PyModelPricing {
     pricing: ModelPricing,
 }
 
+crate::gc::gc_class!(PyModelPricing { traverse: [given] });
+
 impl PyModelPricing {
     fn fields<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyTuple>> {
         PyTuple::new(py, self.given.iter().map(|v| v.clone_ref(py)))
