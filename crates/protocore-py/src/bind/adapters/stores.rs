@@ -532,10 +532,7 @@ impl Body for SubscriptionNext {
             // Wait: a loop future completed, through the loop, when the
             // store is emitted to.
             let (future, event_loop) = loop_future(py)?;
-            let waker = std::task::Waker::from(Arc::new(FutureWaker {
-                future: future.clone_ref(py),
-                event_loop,
-            }));
+            let waker = FutureWaker::waker(py, &future, event_loop)?;
             let mut cx = std::task::Context::from_waker(&waker);
             if std::future::Future::poll(notified.as_mut(), &mut cx).is_ready() {
                 continue;

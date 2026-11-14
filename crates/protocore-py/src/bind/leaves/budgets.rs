@@ -15,7 +15,6 @@
 //! what `dataclasses` reads off a dataclass is the types area's emulation.
 
 use std::sync::Arc;
-use std::task::Waker;
 
 use protocore::runtime::run_work_budget::{
     self as work, ChildRunGrant, RUN_TREE_TOKEN_BUDGET_EXHAUSTED, RunWorkLedger,
@@ -629,10 +628,7 @@ impl Acquire {
 
     fn suspend(&mut self, py: Python<'_>, id: u64) -> PyResult<Step> {
         let (future, event_loop) = loop_future(py)?;
-        let waker = Waker::from(Arc::new(FutureWaker {
-            future: future.clone_ref(py),
-            event_loop,
-        }));
+        let waker = FutureWaker::waker(py, &future, event_loop)?;
         if self.budget.poll_wait(id, Some(&waker)) {
             return self.finish(py);
         }
