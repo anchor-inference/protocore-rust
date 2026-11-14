@@ -1,7 +1,10 @@
 # A tag v<version> builds what a release ships and keeps it as the run's
 # artifacts: the manylinux_2_28 wheels for x86_64 and aarch64 (abi3, CPython
-# 3.12 and later), the sdist and their SHA256SUMS, each wheel smoke-tested on
-# 3.12 / 3.13 / 3.14 (wheels.yml). The tag must name the version of
+# 3.12 and later) and the sdist, each wheel smoke-tested on 3.12 / 3.13 / 3.14
+# (wheels.yml); each build is verified against its manifest, and the release
+# gets one manifest.json (commit, per file its sha256, features and the
+# build's image, toolchain and tools) and SHA256SUMS of its own
+# (export/scripts/gate_manifest.py). The tag must name the version of
 # pyproject.toml. Nothing is uploaded anywhere else: putting the files on a
 # package index is a step a person takes, with these artifacts.
 
@@ -47,22 +50,38 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          path: protocore-rust
       - name: Download
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           pattern: wheels-*
           path: built
-      - name: One directory and its checksums
+      - name: Verify each build against its manifest
+        run: |
+          set -euo pipefail
+          for arch in x86_64 aarch64; do
+              python3 protocore-rust/export/scripts/gate_manifest.py verify "built/wheels-$arch" --commit "$GITHUB_SHA"
+          done
+      - name: One directory, its manifest and its checksums
         run: |
           set -euo pipefail
           mkdir release
-          find built \( -path '*/release/*.whl' -o -path '*/sdist/*.tar.gz' \) -exec cp {} release/ \;
-          ls -l release
+          for file in built/wheels-x86_64/release/*.whl built/wheels-aarch64/release/*.whl \
+                      built/wheels-x86_64/sdist/*.tar.gz; do
+              arch_dir=${file#built/wheels-}
+              mkdir -p "release/${arch_dir%/*}"
+              cp "$file" "$(dirname "$file")/build-info.json" "release/${arch_dir%/*}/"
+          done
           for pattern in '*-cp312-abi3-manylinux_2_28_x86_64.whl' '*-cp312-abi3-manylinux_2_28_aarch64.whl' '*.tar.gz'; do
-              count=$(find release -maxdepth 1 -name "$pattern" | wc -l)
+              count=$(find release -name "$pattern" | wc -l)
               [ "$count" -eq 1 ] || { echo "::error::release/ holds $count files $pattern, one expected"; exit 1; }
           done
-          (cd release && sha256sum -- * > SHA256SUMS && cat SHA256SUMS)
+          python3 protocore-rust/export/scripts/gate_manifest.py write release --commit "$GITHUB_SHA"
+          python3 protocore-rust/export/scripts/gate_manifest.py verify release --commit "$GITHUB_SHA"
+          (cd release && sha256sum -c SHA256SUMS)
       - name: Upload
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:

@@ -35,6 +35,9 @@ def test_the_workflows_call_what_the_repository_has() -> None:
     assert check_workflow.check(TEXTS) == []
 
 
+SELF = "    runs-on: [self-hosted, linux, x64, protocore-rust]\n"
+
+
 @pytest.mark.parametrize(("path", "old", "new", "complaint"), [
     (GATE, 'scripts/gate_ci.sh --matrix "$PYTHON"', 'scripts/gate_cix.sh --matrix "$PYTHON"', "--matrix"),
     (GATE, 'python: ["3.13.12", "3.14.3"]', 'python: ["3.13.12"]', "reference_env.toml's matrix"),
@@ -42,15 +45,13 @@ def test_the_workflows_call_what_the_repository_has() -> None:
     (GATE, "scripts/gate_ci.sh lint,rust,checks,upstream,bench", "scripts/gate_ci.sh lint,rust,upstream,bench",
      "every group"),
     (GATE, "run: scripts/gate_ci.sh lint\n", "run: scripts/gate_ci.sh rust\n", "lint steps"),
-    (GATE, "    needs: wheels\n    if: github.event_name != 'pull_request' || github.event.pull_request.head.repo"
-           ".full_name == github.repository\n    runs-on: [self-hosted, linux, x64, protocore-rust]\n"
-           "    timeout-minutes: 90",
-     "    if: github.event_name != 'pull_request' || github.event.pull_request.head.repo"
-     ".full_name == github.repository\n    runs-on: [self-hosted, linux, x64, protocore-rust]\n"
-     "    timeout-minutes: 90", "matrix job does not wait"),
-    (GATE, "      GATE_WHEELS_FROM: target/ci-wheels\n    steps:", "    steps:", "GATE_WHEELS_FROM"),
-    (GATE, 'pythons: "3.12.13 3.13.12 3.14.3"', 'pythons: "3.12.13"', "golden checks"),
-    (GATE, "run: cargo fetch --locked", "run: cargo fetch", "fetch the crates"),
+    (GATE, "scripts/gate_ci.sh --debug", "scripts/gate_ci.sh lint", "debug wheels"),
+    (GATE, "    needs: [approve, wheels]\n    if: \"!cancelled() && needs.wheels.result == 'success'\"\n" + SELF
+     + "    timeout-minutes: 90", "    needs: [approve]\n    if: \"!cancelled() && needs.wheels.result == "
+     "'success'\"\n" + SELF + "    timeout-minutes: 90", "matrix job does not wait for the wheels"),
+    (GATE, "      GATE_WHEELS_FROM: /w/in/wheels\n", "", "GATE_WHEELS_FROM"),
+    (GATE, '--pythons "3.12.13 3.13.12 3.14.3"', '--pythons "3.12.13"', "golden checks"),
+    (GATE, "cargo fetch --locked &&", "cargo fetch &&", "fetch the crates"),
     (GATE, "run: cargo deny --locked check", "run: cargo deny check licenses", "cargo deny"),
     (GATE, "          path: protocore\n          fetch-depth: 0", "          path: protocore\n          fetch-depth: 1",
      "shallow"),
@@ -66,17 +67,50 @@ def test_the_workflows_call_what_the_repository_has() -> None:
     (GATE, "    runs-on: ubuntu-24.04", "    runs-on: [self-hosted, linux, x64, protocore-rust]", "hosted runner"),
     (GATE, "    timeout-minutes: 150\n    env:", "    timeout-minutes: 150\n    runs-on: ubuntu-24.04\n    env:",
      "self-hosted runner"),
-    (GATE, "          fetch-depth: 0\n          clean: false", "          fetch-depth: 0", "clean: false"),
-    (GATE, "$p' target/gate/bench.log", "$p' target/gate/benchmark.log", "bench summary"),
+    (GATE, "$p' \"$GATE_CI_TARGET/gate/bench.log\"", "$p' \"$GATE_CI_TARGET/gate/benchmark.log\"", "bench summary"),
+    # The self-hosted runner: approval, isolation, the trust class.
+    (GATE, "    environment: self-hosted-pr\n", "", "reviewer of the environment self-hosted-pr"),
+    (GATE, "*,required_reviewers,*)", "*,branch_policy,*)", "failing closed"),
+    (GATE, "      && needs.approve.result == 'success')\n    uses:", "      || true)\n    uses:", "nobody approved"),
+    (GATE, "  debug:\n    name: debug wheels (a part of the pin's suite)\n    needs: approve\n",
+     "  debug:\n    name: debug wheels (a part of the pin's suite)\n    needs: pr-review\n", "wait for the approve"),
+    (GATE, "GATE_CI_CLASS: ${{ github.event_name == 'pull_request' && 'pr' || 'trusted' }}",
+     "GATE_CI_CLASS: trusted", "GATE_CI_CLASS"),
+    (GATE, "    timeout-minutes: 150\n    env:\n      CARGO_BUILD_JOBS: \"4\"\n      GATE_WHEELS_FROM",
+     "    timeout-minutes: 150\n    container: quay.io/pypa/manylinux_2_28_x86_64\n    env:\n"
+     "      CARGO_BUILD_JOBS: \"4\"\n      GATE_WHEELS_FROM", "uses container:"),
+    (GATE, "        run: >-\n          scripts/gate_container.sh --slot gate",
+     "        run: >-\n          cargo fetch --locked; scripts/gate_container.sh --slot gate", "runs 'cargo' on the machine"),
+    (GATE, "          scripts/gate_container.sh --slot matrix --tools \"uv python\" --pythons \"$PYTHON\"\n"
+           "          --in wheels=\"$RUNNER_TEMP/ci-wheels\" -- scripts/gate_ci.sh --matrix \"$PYTHON\"",
+     "          scripts/gate_ci.sh --matrix \"$PYTHON\" --in wheels=\"$RUNNER_TEMP/ci-wheels\"",
+     "runs 'scripts/gate_ci.sh' on the machine"),
+    (GATE, "          path: protocore-rust\n          fetch-depth: 0\n      - name: Checkout the upstream core\n"
+           "        # export/UPSTREAM",
+     "          path: protocore-rust\n          fetch-depth: 0\n          clean: false\n"
+     "      - name: Checkout the upstream core\n        # export/UPSTREAM", "clean: false"),
+    (GATE, "GATE_DOCKER_ARGS: --memory=20g --memory-swap=20g --cpus=8", "GATE_DOCKER_ARGS: --cpus=8",
+     "limits of their own"),
+    (WHEELS, "        run: GATE_MANYLINUX_OUT=\"$RUNNER_TEMP/dist/x86_64/release\" scripts/gate_manylinux.sh --arch x86_64",
+     "        run: maturin build --release", "runs 'maturin' on the machine"),
+    (WHEELS, "      - name: Release wheel x86_64\n", "      - name: Tools\n        uses: ./protocore-rust/.github/"
+     "actions/setup\n      - name: Release wheel x86_64\n", "installs tools on the machine"),
+    (WHEELS, "gate_manifest.py write /w/out/dist/x86_64", "gate_manifest.py verify /w/out/dist/x86_64", "manifest"),
     (WHEELS, "scripts/gate_manylinux.sh --arch aarch64", "scripts/gate_manylinux.sh --arch x86_64", "--arch aarch64"),
     (WHEELS, "python: [cp312, cp313, cp314]", "python: [cp312]", "cp312, cp313 and cp314"),
-    (WHEELS, "maturin sdist --out", "true --out", "no sdist"),
-    (WHEELS, 'MATURIN_VERSION: "1.15.0"', 'MATURIN_VERSION: "1.14.0"', "one fixed version"),
+    (WHEELS, "scripts/gate_manylinux.sh --sdist", "true --sdist", "no sdist"),
     (WHEELS, "GATE_DOCKER_ARGS: --memory=16g", "GATE_DOCKER_ARGS: --cpus=1 --x=16g", "limits of their own"),
+    (WHEELS, "GATE_CI_CLASS: ${{ github.event_name == 'pull_request' && 'pr' || 'trusted' }}",
+     "GATE_CI_CLASS: pr", "GATE_CI_CLASS"),
     (RELEASE, "tags: [\"v*\"]", "branches: [main]", "tag v*"),
     (RELEASE, "    steps:\n", "    steps:\n      - name: Publish\n        run: twine upload release/*\n", "publishes"),
     (RELEASE, "permissions:\n  contents: read", "permissions:\n  contents: write", "permissions"),
-    (SETUP, '"maturin==1.15.0"', '"maturin"', "one fixed version"),
+    (RELEASE, "python3 protocore-rust/export/scripts/gate_manifest.py verify \"built/wheels-$arch\"",
+     "true \"built/wheels-$arch\"", "manifest"),
+    (SETUP, "GATE_TOOLS=\"$tools\" scripts/gate_tools.sh",
+     "GATE_TOOLS=\"$tools\" scripts/gate_tools.sh\n        uv tool install \"maturin==1.14.0\"", "one fixed version"),
+    (SETUP, "GATE_TOOLS=\"$tools\" scripts/gate_tools.sh",
+     "curl -sSf https://sh.rustup.rs | sh -s -- -y", "unpinned download"),
 ])
 def test_the_check_finds_a_workflow_that_drifted(path: Path, old: str, new: str, complaint: str) -> None:
     problems = _drift(path, old, new)
@@ -86,6 +120,8 @@ def test_the_check_finds_a_workflow_that_drifted(path: Path, old: str, new: str,
 def test_a_script_that_cannot_run_is_found(tmp_path: Path) -> None:
     for relative in ("scripts/gate.sh", "scripts/gate_ci.sh", "scripts/gate_matrix.sh", "scripts/gate_manylinux.sh",
                      "scripts/gate_wheel_smoke.sh", "export/scripts/gate_wheel_smoke.py", "bench/bench_gate.py",
+                     "scripts/gate_container.sh", "scripts/gate_tools.sh", "scripts/gate_pins.sh",
+                     "scripts/gate_debug.sh", "export/scripts/gate_manifest.py",
                      "export/scripts/run_upstream_tests.py", "export/UPSTREAM", "rust-toolchain.toml", "Cargo.lock",
                      "pyproject.toml", "deny.toml", "crates/protocore-py/Cargo.toml",
                      "export/gate/reference_env.toml"):
@@ -97,6 +133,27 @@ def test_a_script_that_cannot_run_is_found(tmp_path: Path) -> None:
     assert any("not executable" in p for p in check_workflow.check(TEXTS, tmp_path))
     (tmp_path / "deny.toml").unlink()
     assert any("cargo deny" in p for p in check_workflow.check(TEXTS, tmp_path))
+
+
+@pytest.mark.parametrize(("old", "new", "complaint"), [
+    ("GATE_IMAGE_X86_64=quay.io/pypa/manylinux_2_28_x86_64@sha256:", "GATE_IMAGE_X86_64=quay.io/pypa/"
+     "manylinux_2_28_x86_64:latest #", "GATE_IMAGE_X86_64 is not an image by digest"),
+    ("GATE_UV_VERSION=", "GATE_UV_VERSION=9", "is not reference_env.toml's"),
+    ("GATE_RUSTUP_SHA256_X86_64=", "GATE_RUSTUP_SHA256_X86_64=x", "GATE_RUSTUP_SHA256_X86_64 is not a sha256"),
+    ("GATE_NIGHTLY=nightly-", "GATE_NIGHTLY=nightly #", "dated nightly"),
+])
+def test_the_check_finds_a_pin_that_moved(tmp_path: Path, old: str, new: str, complaint: str) -> None:
+    shutil.copytree(ROOT, tmp_path / "repo", ignore=shutil.ignore_patterns("target", ".git", "export/pinned",
+                                                                             "__pycache__", "fuzz", "crates"))
+    for relative in ("crates/protocore-py/Cargo.toml",):
+        (tmp_path / "repo" / relative).parent.mkdir(parents=True, exist_ok=True)
+        shutil.copy2(ROOT / relative, tmp_path / "repo" / relative)
+    pins = tmp_path / "repo" / "scripts" / "gate_pins.sh"
+    text = pins.read_text(encoding="utf-8")
+    assert old in text
+    pins.write_text(text.replace(old, new, 1), encoding="utf-8")
+    problems = check_workflow.check(TEXTS, tmp_path / "repo")
+    assert any(complaint in p for p in problems), problems
 
 
 def _gate_ci(tmp_path: Path, exit_status: int) -> subprocess.CompletedProcess:

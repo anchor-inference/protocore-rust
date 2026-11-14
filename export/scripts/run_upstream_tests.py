@@ -64,11 +64,17 @@ from this tree and nothing else of protocore.
 
 The block at the end says ``PASS`` when every node the reference passes passes
 on the wheel, the 139 nodes the reference skips for want of the native
-extension pass too, and no stand-in is left; ``RED`` when the wheel does not
-pass yet but the run is honest - reference reproduced, every module imports,
-nothing missing or extra, every collection error an ``UnbuiltError``, the
-checkout untouched, the wheel built from a committed tree with nothing
-untracked; ``FAIL`` otherwise. Exit codes: 0 PASS, 3 RED, 1 FAIL.
+extension pass too, and no stand-in is left; ``RED`` when the run is honest -
+reference reproduced, every module imports, nothing missing or extra, every
+collection error an ``UnbuiltError``, the checkout untouched, the wheel built
+from a committed tree with nothing untracked - and the only nodes short of a
+pass are of the kinds ``ACCEPTED_RED`` lists: ``source_shape`` passes and
+failures a native exception's ``expect`` names; ``FAIL`` otherwise, which
+includes every open failure, a node the reference passes that does not pass
+(a ``stub`` node too), a must-run node that does not pass, a node skipped
+where the reference ran it (``upstream_verdict``). A stand-in the facade
+still holds that no node ran into is accepted too (``facade_stand_ins``).
+Exit codes: 0 PASS, 3 RED, 1 FAIL.
 
 ``PROTOCORE_UPSTREAM_REV`` runs the same suite against another commit; such
 a run is not a gate, says so, and exits 2.
@@ -531,7 +537,8 @@ _PRINT = threading.Lock()
 def _build_wheel(py: Path, env: dict[str, str], features: str | None = GATE_WHEEL_FEATURES,
                  out_dir: Path | None = None, target_dir: Path | None = None, jobs: int | None = None,
                  label: str = "wheel") -> Path:
-    """``maturin build --release`` in a cargo target directory of its own.
+    """``maturin build --release`` (without ``--release`` for ``GATE_WHEEL_PROFILE=debug``) in a cargo target
+    directory of its own.
 
     The compiler's output is kept and printed in one piece when the build ends,
     so two builds that go together do not interleave their lines.
@@ -550,7 +557,8 @@ def _build_wheel(py: Path, env: dict[str, str], features: str | None = GATE_WHEE
     # The binding's own tests need the bridge's test aids (the scripted turn,
     # the GIL counter, the forced fallback wake-up): feature `gate` of
     # protocore-py. A release wheel is built without them.
-    cmd = [maturin, "build", "--release", *(["--features", features] if features else []),
+    profile = ["--release"] if _wheel_profile() == "release" else []
+    cmd = [maturin, "build", *profile, *(["--features", features] if features else []),
            "-i", str(py), "-o", str(out_dir)]
     started = time.monotonic()
     proc = subprocess.run(cmd, cwd=REPO_ROOT, env=build_env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
@@ -566,6 +574,18 @@ def _build_wheel(py: Path, env: dict[str, str], features: str | None = GATE_WHEE
     if len(wheels) != 1:
         raise SystemExit(f"maturin left {len(wheels)} wheels in {out_dir}")
     return wheels[0]
+
+
+#: ``debug`` builds both wheels without ``--release`` (debug assertions on; venvs, wheels and results get
+#: ``-debug`` as a suffix); the default is ``release``. The CI's ``debug`` job runs a part of the suite so.
+PROFILE_ENV = "GATE_WHEEL_PROFILE"
+
+
+def _wheel_profile() -> str:
+    profile = os.environ.get(PROFILE_ENV, "release")
+    if profile not in ("release", "debug"):
+        raise SystemExit(f"{PROFILE_ENV}={profile!r}: release or debug")
+    return profile
 
 
 def _jobs() -> int:
@@ -592,36 +612,44 @@ def _obtain_wheel(kind: str, python: str, suffix: str, features: str | None, job
 
 #: Wheels built elsewhere for this commit (the CI's ``wheels`` job builds them once, in the manylinux container,
 #: and every job that runs the suite or the benchmark takes them): ``<dir>/gate/*.whl``, ``<dir>/release/*.whl``
-#: and ``<dir>/source.json`` (``{"head": <sha>, "features": {"gate": "gate", "release": null}}``).
+#: and the build's ``manifest.json`` and ``SHA256SUMS`` (``export/scripts/gate_manifest.py``).
 WHEELS_FROM_ENV = "GATE_WHEELS_FROM"
 
 
 def _given_wheels() -> dict[str, tuple[Path, str]] | None:
-    """The wheels ``GATE_WHEELS_FROM`` names, checked to be this commit's and of the right features; else ``None``."""
+    """The wheels ``GATE_WHEELS_FROM`` names, checked against their manifest; else ``None``.
+
+    Taken only when every file of the directory has the bytes ``manifest.json``
+    and ``SHA256SUMS`` name, the manifest is this commit's, the tree is its
+    commit, and each kind is one wheel of the features the gate needs; any
+    other case is a refusal, never a fallback to a build.
+    """
     given = os.environ.get(WHEELS_FROM_ENV)
     if not given:
         return None
+    import gate_manifest
+
     folder = Path(given).expanduser().resolve()
-    try:
-        source = json.loads((folder / "source.json").read_text(encoding="utf-8"))
-    except (OSError, ValueError) as error:
-        raise SystemExit(f"{WHEELS_FROM_ENV}={given}: no readable source.json ({error})")
     head, dirty = _tree_state()
-    if source.get("head") != head:
-        raise SystemExit(f"{WHEELS_FROM_ENV}={given}: the wheels were built at {source.get('head')}, this tree is {head}")
+    try:
+        manifest = gate_manifest.verify(folder, head)
+    except gate_manifest.Refused as error:
+        raise SystemExit(f"{WHEELS_FROM_ENV}={given}: {error}") from None
     if dirty:
         raise SystemExit(f"{WHEELS_FROM_ENV}={given}: the tree is not its commit ({dirty[0]}); the wheels answer for "
                          "the commit only")
     expected = {"gate": GATE_WHEEL_FEATURES, "release": None}
-    if source.get("features") != expected:
-        raise SystemExit(f"{WHEELS_FROM_ENV}={given}: built with features {source.get('features')}, the gate "
-                         f"needs {expected}")
     wheels = {}
-    for kind in expected:
-        found = sorted((folder / kind).glob("*.whl"))
+    for kind, features in expected.items():
+        found = sorted(r for r, e in manifest["files"].items() if e["kind"] == kind and r.endswith(".whl"))
         if len(found) != 1:
             raise SystemExit(f"{WHEELS_FROM_ENV}={given}: {len(found)} wheels in {kind}/, one expected")
-        wheels[kind] = (found[0], f"given by {WHEELS_FROM_ENV}, built at {head[:12]}")
+        entry = manifest["files"][found[0]]
+        if entry["features"] != features:
+            raise SystemExit(f"{WHEELS_FROM_ENV}={given}: {found[0]} is built with features {entry['features']}, "
+                             f"the gate needs {features}")
+        wheels[kind] = (folder / found[0], f"given by {WHEELS_FROM_ENV}, built at {head[:12]}, "
+                                           f"sha256 {entry['sha256'][:16]} as its manifest says")
     return wheels
 
 
@@ -1077,6 +1105,79 @@ def _judge_failures(wheel: dict, exceptions: dict) -> dict[str, list[str]]:
     return classes
 
 
+#: What may keep a whole run short of a pass and still be RED (exit 3) rather
+#: than a FAIL. Each is a state the gate has accepted in a ledger of its own,
+#: node by node; anything else that is not a pass fails the run (exit 1).
+ACCEPTED_RED = {
+    "source_shape": "a pass that read the pin's or the facade's sources (export/source_shape_exceptions.toml "
+                    "names every such test; one whose native substitute is not written or not clean yet stays here)",
+    "failed_excepted": "a failure that a native exception expects (export/gate/native_exceptions.d: its `expect` "
+                       "text is in the failure, and the crate or binding test it names holds the property)",
+    "facade_stand_ins": "a stand-in the facade still holds for a name not ported yet (the source map's modules; "
+                        "listed by area), that no node of the run ran into - a node that does is a stub node, "
+                        "and fails the run",
+}
+
+
+#: The stand-ins the facade may hold (``facade_stand_ins``): more fails the run, so a new stand-in is never let
+#: through quietly. Lower it when a port removes some; the run says when the count is under it.
+FACADE_STAND_IN_CEILING = 394
+
+
+def upstream_verdict(*, honest_problems: list[str], result: dict[str, str], reference_outcomes: dict[str, str],
+                     must_run: list[str], failure_class: dict[str, str], facade_stubs: list[str]
+                     ) -> tuple[int, list[str], list[str]]:
+    """The verdict of a whole run (not an area's): ``(exit status, what fails, what is accepted)``.
+
+    0 PASS: every node passed as on the reference. 3 RED: nothing fails, and
+    what is short of a pass is only of the kinds ``ACCEPTED_RED`` lists. 1 FAIL:
+    a problem of the run (``honest_problems``), or any node outside those
+    kinds - a failure or an error no native exception expects (``open``), a
+    node the reference passed that does not pass and is not accepted (a
+    regression: ``stub``, ``spawned_python``, ...), a must-run node that did not
+    pass, a node skipped where the reference ran it, or more stand-ins in the
+    facade than ``FACADE_STAND_IN_CEILING``.
+    """
+    failing = list(honest_problems)
+    accepted: Counter = Counter()
+    open_nodes, regressions, stub_nodes, skipped = [], [], [], []
+    for nodeid, outcome in sorted(result.items()):
+        expected = reference_outcomes.get(nodeid)
+        if outcome in ("failed", "error"):
+            if failure_class.get(nodeid) == "excepted":
+                accepted["failed_excepted"] += 1
+            else:
+                open_nodes.append(nodeid)
+        elif outcome == "source_shape":
+            accepted["source_shape"] += 1
+        elif outcome == "stub":
+            stub_nodes.append(nodeid)
+        elif outcome == "skipped":
+            if expected != "skipped":
+                skipped.append(nodeid)
+        elif outcome != "passed" and outcome != "missing" and expected == "passed":
+            # missing is a problem of the run already (honest_problems).
+            regressions.append(f"{nodeid} ({outcome})")
+    unmet = [n for n in must_run if result.get(n) != "passed"]
+    for count, what, nodes in ((len(open_nodes), "failed or errors no native exception expects (open)", open_nodes),
+                               (len(regressions), "nodes the reference passes do not pass", regressions),
+                               (len(stub_nodes), "stub nodes (they ran into a stand-in)", stub_nodes),
+                               (len(skipped), "nodes skipped where the reference ran them", skipped),
+                               (len(unmet), f"must-run nodes did not pass ({MUST_RUN_FILE})", unmet)):
+        if count:
+            failing.append(f"{count} {what}: " + " ".join(nodes[:5]) + (" ..." if count > 5 else ""))
+    if len(facade_stubs) > FACADE_STAND_IN_CEILING:
+        failing.append(f"{len(facade_stubs)} stand-ins in the facade, more than FACADE_STAND_IN_CEILING "
+                       f"{FACADE_STAND_IN_CEILING}: a new stand-in is not accepted")
+    elif facade_stubs:
+        accepted["facade_stand_ins"] = len(facade_stubs)
+    shown = [f"{n} {kind}" + (f" (ceiling {FACADE_STAND_IN_CEILING})" if kind == "facade_stand_ins" else "")
+             for kind, n in sorted(accepted.items())]
+    if failing:
+        return 1, failing, shown
+    return (3 if accepted else 0), [], shown
+
+
 def _unit_verdict(area: str, *, result: dict[str, str], extra: list[str], reference: dict, wheel: dict,
                   facts: dict, honest_problems: list[str], must_run: list[str],
                   failure_class: dict[str, str], exceptions: dict, areas_of_module: dict[str, str], tests: list[str],
@@ -1407,10 +1508,15 @@ def main() -> int:
         if args.python != env_spec["python"]:
             suffix = f"-{args.python}"
             env_spec["python"] = args.python
-            global GATE_DIR
-            GATE_DIR = REPO_ROOT / "target" / f"upstream-gate{suffix}"
+    if _wheel_profile() == "debug":
+        if os.environ.get(WHEELS_FROM_ENV):
+            raise SystemExit(f"{PROFILE_ENV}=debug builds its wheels; {WHEELS_FROM_ENV} names release builds")
+        suffix += "-debug"
+    global GATE_DIR
+    GATE_DIR = REPO_ROOT / "target" / f"upstream-gate{suffix}"
     shown = f"area {args.area}: {len(tests)} files" if args.area else " ".join(tests)
-    log(f"config: pin {sha}  python {env_spec['python']}  lock {env_spec['lock_sha256'][:16]}  tests {shown}")
+    log(f"config: pin {sha}  python {env_spec['python']}  lock {env_spec['lock_sha256'][:16]}  "
+        f"wheels {_wheel_profile()}  tests {shown}")
 
     # 1. reference -----------------------------------------------------------
     ref_venv = REPO_ROOT / "target" / "gate" / f"venv-reference{suffix}"
@@ -1618,8 +1724,6 @@ def main() -> int:
         honest_problems.append(f"export/source_shape_exceptions.toml is not the reference's reads ({len(shape_unnamed)} "
                                f"nodes read sources unnamed, {len(shape_stale)} named functions read none): "
                                "check_source_shape.py --write")
-    passing = (not honest_problems and not regressions and must_run_passed == len(must_run)
-               and not facts["stubs"] and not skipped_not_ref and counts["failed"] == counts["error"] == 0)
 
     for line in wheel["problems"]:
         log(f"loaded package: {line}")
@@ -1748,13 +1852,20 @@ def main() -> int:
                              failure_class=failure_class, exceptions=subsets.exceptions, areas_of_module=areas_of_module, tests=tests,
                              native_path=native_path, waits_on=subsets.waits_on.get(args.area),
                              binding_failing=(binding_failing, release.get("binding_failing", [])))
-    verdict = "PASS" if passing else ("RED (honest: " + "the wheel does not pass the reference yet" + ")"
-                                      if not honest_problems else "FAIL (" + "; ".join(honest_problems) + ")")
+    status, failing, accepted = upstream_verdict(
+        honest_problems=honest_problems, result=result, reference_outcomes=reference["outcomes"], must_run=must_run,
+        failure_class=failure_class, facade_stubs=facts["stubs"])
+    for line in failing:
+        log(f"FAIL        {line}")
+    log(f"stand-ins   {len(facts['stubs'])} in the facade, ceiling {FACADE_STAND_IN_CEILING}"
+        + (": lower FACADE_STAND_IN_CEILING" if len(facts["stubs"]) < FACADE_STAND_IN_CEILING else ""))
+    verdict = {0: "PASS", 3: "RED (accepted only: " + ", ".join(accepted) + ")"}.get(
+        status, "FAIL (" + "; ".join(failing) + ")")
     if not at_pin:
         log(f"result      NOT A GATE ({verdict} at {sha[:12]}, not the pin)")
         return 2
     log(f"result      {verdict}")
-    return 0 if passing else (3 if not honest_problems else 1)
+    return status
 
 
 if __name__ == "__main__":

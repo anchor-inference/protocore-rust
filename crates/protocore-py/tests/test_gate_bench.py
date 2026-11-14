@@ -163,7 +163,8 @@ def test_the_gate_runs_the_bench_smoke_after_the_upstream_step():
     assert step in text
     assert text.index("\nrun upstream ") < text.index(step) < text.index('echo "== gate =="')
     workflow = (ROOT / ".github" / "workflows" / "gate.yml").read_text(encoding="utf-8")
-    assert "target/gate/bench.log" in workflow and "target/gate/bench.json" in workflow
+    # The self-hosted job's target/ is its trust class's (scripts/gate_container.sh names it GATE_CI_TARGET).
+    assert "$GATE_CI_TARGET/gate/bench.log" in workflow and "GATE_CI_TARGET }}/gate/bench.json" in workflow
 
 
 def test_a_part_is_named_slower_only_beyond_the_noise():

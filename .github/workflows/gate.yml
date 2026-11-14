@@ -1,27 +1,40 @@
 # The gate of this repository on every push to main and every pull request.
 #
-#   lint     on a hosted runner: fmt, clippy with and without features
-#            (scripts/gate.sh's `lint` steps) and cargo deny (deny.toml) - seen
-#            even when the self-hosted runner is down
-#   wheels   on the self-hosted runner: the manylinux_2_28 wheels (x86_64,
-#            aarch64), the sdist and the gate's wheel, each release wheel
-#            smoke-tested on 3.12 / 3.13 / 3.14 (wheels.yml)
-#   gate     on the self-hosted runner: the whole of scripts/gate.sh on
-#            reference_env.toml's `python`, on the wheels the wheels job built
-#   matrix   on the self-hosted runner: scripts/gate_matrix.sh on each
-#            `matrix` version (the binding's tests and the pin's suite), on the
-#            same wheels
+# Hosted runners (ephemeral; seen even when the self-hosted runner is down):
+#   lint         fmt, clippy with and without features (scripts/gate.sh's
+#                `lint` steps) and cargo deny (deny.toml)
+#   miri         a subset of the runtime crate's tests under Miri (nightly)
+#   fuzz         every target of fuzz/ for 60 s (nightly, cargo-fuzz)
+# The self-hosted runner (labels self-hosted, linux, x64, protocore-rust):
+#   wheels       the manylinux_2_28 wheels (x86_64, aarch64), the sdist and the
+#                gate's wheel, each release wheel smoke-tested on 3.12 / 3.13 /
+#                3.14 (wheels.yml)
+#   gate         the whole of scripts/gate.sh on reference_env.toml's `python`,
+#                on the wheels the wheels job built
+#   matrix       scripts/gate_matrix.sh on each `matrix` version, same wheels
+#   stack-depth  cargo test -p protocore --test ports_stack_depth (debug; one of
+#                its tests holds 10 GB, more than a hosted runner has)
+#   debug        a part of the pin's suite on debug wheels (scripts/gate_debug.sh)
 #
-# The self-hosted runner (labels self-hosted, linux, x64, protocore-rust) runs
-# one job at a time under the limits of its systemd unit; the jobs do not run
-# for a pull request from a fork. Every gate job runs scripts/gate_ci.sh, which
-# maps the gate's exit status: 0 PASS; 3 RED, honest - only that the wheel does
-# not pass the upstream suite yet, checks that wait for a port, targets not
-# native yet, and the run says so: a green job with a warning and the RED block
-# in the summary; anything else fails the job. Nothing here is
-# continue-on-error: a broken check, a dishonest run or a reference that does
-# not reproduce stops the pipeline. export/scripts/check_workflow.py checks
-# this file against the scripts.
+# Trust (docs/native/gate.md, "CI: who runs what where"): a job of the
+# self-hosted runner runs the repository's code only inside a container
+# (scripts/gate_container.sh, gate_manylinux.sh, gate_wheel_smoke.sh: images
+# by digest, no docker socket, no HOME of the machine, a HOME of its own per
+# job, a cache per trust class - GATE_CI_CLASS `pr` for a pull request,
+# `trusted` for main - so a pull request never writes what a trusted build
+# reads). Not `container:` - the runner would mount the docker socket into it.
+# No job runs for a pull request from a fork, and for a pull request of the
+# repository the self-hosted jobs wait for the `approve` job, which waits for
+# a reviewer of the environment `self-hosted-pr`; `pr-review` lists, in its
+# summary, the files of the pull request that run on the machine itself.
+#
+# Every gate job runs scripts/gate_ci.sh, which maps the gate's exit status:
+# 0 PASS; 3 RED - only states the gate accepts by name (ACCEPTED_RED of
+# export/scripts/run_upstream_tests.py, deferred checks, benchmark targets not
+# native yet): a green job with a warning and the RED block in the summary;
+# anything else, an open failure or a regression of the upstream suite among
+# them, fails the job. Nothing here is continue-on-error.
+# export/scripts/check_workflow.py checks this file against the scripts.
 
 name: gate
 
@@ -42,6 +55,7 @@ env:
   CARGO_INCREMENTAL: "0"
   PYTHONDONTWRITEBYTECODE: "1"
   GIT_NO_REPLACE_OBJECTS: "1"
+  GATE_CI_CLASS: ${{ github.event_name == 'pull_request' && 'pr' || 'trusted' }}
 
 jobs:
   lint:
@@ -85,32 +99,170 @@ jobs:
             protocore-rust/target/gate/*.log
           retention-days: 14
 
+  miri:
+    name: miri (runtime crate subset)
+    if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    env:
+      CARGO_BUILD_JOBS: "2"
+      MIRIFLAGS: -Zmiri-disable-isolation
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          path: protocore-rust
+      - name: Tools
+        uses: ./protocore-rust/.github/actions/setup
+        with:
+          rust: "false"
+          nightly: "true"
+      - name: Miri
+        # The tests that hold the unsafe code and the hand-written Clone/Drop/stack switching; the ones that do not
+        # end under the interpreter in reasonable time are skipped by name (docs/native/integration.md).
+        working-directory: protocore-rust
+        run: |
+          set -euo pipefail
+          . scripts/gate_pins.sh
+          cargo "+$GATE_NIGHTLY" miri setup
+          cargo "+$GATE_NIGHTLY" miri test --locked -p protocore --lib -- \
+              json_utils:: exec::lock exec::stack contracts::snapshot runtime::stemmers tools::ask_user \
+              ports::history contracts::types contracts::evidence contracts::run_state exec::clock \
+              --skip emissions_match_the_repair_path --skip deep_documents_are_refused \
+              --skip brackets_nest_at_most --skip every_length_reads_back
+
+  fuzz:
+    name: fuzz smoke (60 s per target)
+    if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    env:
+      CARGO_BUILD_JOBS: "2"
+      CARGO_FUZZ_VERSION: "0.13.2"
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          path: protocore-rust
+      - name: Tools
+        uses: ./protocore-rust/.github/actions/setup
+        with:
+          rust: "false"
+          nightly: "true"
+      - name: cargo-fuzz
+        working-directory: protocore-rust
+        run: |
+          set -euo pipefail
+          . scripts/gate_pins.sh
+          cargo "+$GATE_NIGHTLY" install --locked "cargo-fuzz@$CARGO_FUZZ_VERSION"
+      - name: Fuzz
+        # A crash, a leak, an out-of-memory or a timeout of any target fails the job; its input is in the logs.
+        working-directory: protocore-rust/fuzz
+        run: |
+          set -euo pipefail
+          . ../scripts/gate_pins.sh
+          cargo "+$GATE_NIGHTLY" fuzz build -O
+          for target in $(cargo "+$GATE_NIGHTLY" fuzz list); do
+              echo "== $target"
+              cargo "+$GATE_NIGHTLY" fuzz run -O "$target" -- -max_total_time=60 -rss_limit_mb=4096 -timeout=30
+          done
+      - name: Logs
+        if: failure()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: fuzz-artifacts
+          path: protocore-rust/fuzz/artifacts/
+          retention-days: 14
+
+  pr-review:
+    name: pull request - what runs on the self-hosted machine
+    if: github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          path: protocore-rust
+          fetch-depth: 0
+      - name: The files that run on the machine, not in a container
+        # The reviewer of self-hosted-pr reads these before approving: the workflows and the scripts the runner
+        # starts on the machine itself. Everything else runs in a container.
+        working-directory: protocore-rust
+        env:
+          BASE: ${{ github.event.pull_request.base.sha }}
+        run: |
+          set -euo pipefail
+          changed=$(git diff --name-only "$BASE" HEAD -- .github scripts/gate_container.sh scripts/gate_manylinux.sh \
+                    scripts/gate_wheel_smoke.sh scripts/gate_pins.sh scripts/gate_tools.sh)
+          {
+            echo "## files of this pull request that run on the self-hosted machine"
+            if [ -n "$changed" ]; then
+                echo "Read them before approving self-hosted-pr:"
+                echo '```'
+                echo "$changed"
+                echo '```'
+            else
+                echo "none: the self-hosted jobs run this pull request's code in containers only."
+            fi
+          } >> "$GITHUB_STEP_SUMMARY"
+          [ -z "$changed" ] || echo "::warning::this pull request changes files that run on the self-hosted machine: ${changed//$'\n'/ }"
+
+  approve:
+    name: approve the self-hosted jobs (self-hosted-pr)
+    needs: pr-review
+    if: github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    environment: self-hosted-pr
+    permissions:
+      contents: read
+      # Read the environment's protection rules.
+      actions: read
+    steps:
+      - name: The environment asks a reviewer
+        # GitHub makes an environment that does not exist yet without any rule, and its job then runs at once:
+        # fail closed unless self-hosted-pr has required reviewers.
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPOSITORY: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          rules=$(gh api "repos/$REPOSITORY/environments/self-hosted-pr" --jq '[.protection_rules[]?.type] | join(",")')
+          echo "self-hosted-pr protection rules: ${rules:-none}"
+          case ",$rules," in
+              *,required_reviewers,*) echo "the self-hosted jobs of this pull request were approved by a reviewer" ;;
+              *) echo "::error::the environment self-hosted-pr has no required reviewers (Settings > Environments; a private repository needs GitHub Enterprise for them); the self-hosted jobs of this pull request do not run unapproved"; exit 1 ;;
+          esac
+
   wheels:
     name: wheels
-    if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
+    needs: approve
+    if: >-
+      !cancelled() && (github.event_name != 'pull_request' && needs.approve.result == 'skipped'
+      || github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository
+      && needs.approve.result == 'success')
     uses: ./.github/workflows/wheels.yml
     with:
       gate-wheel: true
 
   gate:
     name: gate (python 3.12.13, scripts/gate.sh)
-    needs: wheels
-    if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
+    needs: [approve, wheels]
+    if: "!cancelled() && needs.wheels.result == 'success'"
     runs-on: [self-hosted, linux, x64, protocore-rust]
     timeout-minutes: 150
     env:
       CARGO_BUILD_JOBS: "4"
-      GATE_WHEELS_FROM: target/ci-wheels
+      GATE_WHEELS_FROM: /w/in/wheels
+      # The container runs under dockerd, outside the runner's systemd limits.
+      GATE_DOCKER_ARGS: --memory=20g --memory-swap=20g --cpus=8
     steps:
       - name: Checkout
-        # The runner keeps target/ between jobs (cargo's builds, the gate's
-        # cache of reference results); untracked files that are not ignored
-        # are removed below, and the gate fails a tree that is not its commit.
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           path: protocore-rust
           fetch-depth: 0
-          clean: false
       - name: Checkout the upstream core
         # export/UPSTREAM: path=../protocore, relative to the main checkout.
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -118,33 +270,27 @@ jobs:
           repository: anchor-inference/protocore
           path: protocore
           fetch-depth: 0
-      - name: Clean the tree
-        working-directory: protocore-rust
-        run: git clean -ffd && rm -rf target/ci-wheels
-      - name: Tools
-        # The golden checks answer on every interpreter of reference_env.toml.
-        uses: ./protocore-rust/.github/actions/setup
-        with:
-          pythons: "3.12.13 3.13.12 3.14.3"
-          maturin: "true"
-      - name: Fetch the crates
-        # third_party reads `cargo metadata --offline --locked`.
-        working-directory: protocore-rust
-        run: cargo fetch --locked
       - name: The wheels of this commit
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: wheels-x86_64
-          path: protocore-rust/target/ci-wheels
+          path: ${{ runner.temp }}/ci-wheels
       - name: Gate
+        # The golden checks answer on every interpreter of reference_env.toml; third_party reads
+        # `cargo metadata --offline --locked`.
         working-directory: protocore-rust
+        run: >-
+          scripts/gate_container.sh --slot gate --tools "uv rust maturin python" --pythons "3.12.13 3.13.12 3.14.3"
+          --in wheels="$RUNNER_TEMP/ci-wheels" --
+          bash -euc 'cargo fetch --locked && scripts/gate_ci.sh lint,rust,checks,upstream,bench'
+      - name: Bench summary
+        if: always()
         run: |
-          scripts/gate_ci.sh lint,rust,checks,upstream,bench
-          if [ -f target/gate/bench.log ]; then
+          if [ -f "$GATE_CI_TARGET/gate/bench.log" ]; then
               {
                 echo "## bench"
                 echo '```'
-                sed -n '/^== bench ==$/,$p' target/gate/bench.log
+                sed -n '/^== bench ==$/,$p' "$GATE_CI_TARGET/gate/bench.log"
                 echo '```'
               } >> "$GITHUB_STEP_SUMMARY"
           fi
@@ -154,17 +300,17 @@ jobs:
         with:
           name: gate-3.12.13
           path: |
-            protocore-rust/target/gate-run-*.log
-            protocore-rust/target/gate/*.log
-            protocore-rust/target/gate/bench.json
-            protocore-rust/target/upstream-gate*/comparison.json
-            protocore-rust/target/upstream-gate*/gate-trace.jsonl
+            ${{ env.GATE_CI_TARGET }}/gate-run-*.log
+            ${{ env.GATE_CI_TARGET }}/gate/*.log
+            ${{ env.GATE_CI_TARGET }}/gate/bench.json
+            ${{ env.GATE_CI_TARGET }}/upstream-gate*/comparison.json
+            ${{ env.GATE_CI_TARGET }}/upstream-gate*/gate-trace.jsonl
           retention-days: 14
 
   matrix:
     name: matrix (python ${{ matrix.python }})
-    needs: wheels
-    if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
+    needs: [approve, wheels]
+    if: "!cancelled() && needs.wheels.result == 'success'"
     runs-on: [self-hosted, linux, x64, protocore-rust]
     timeout-minutes: 90
     strategy:
@@ -175,46 +321,108 @@ jobs:
         python: ["3.13.12", "3.14.3"]
     env:
       CARGO_BUILD_JOBS: "4"
-      GATE_WHEELS_FROM: target/ci-wheels
+      GATE_WHEELS_FROM: /w/in/wheels
+      GATE_DOCKER_ARGS: --memory=20g --memory-swap=20g --cpus=8
     steps:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           path: protocore-rust
           fetch-depth: 0
-          clean: false
       - name: Checkout the upstream core
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           repository: anchor-inference/protocore
           path: protocore
           fetch-depth: 0
-      - name: Clean the tree
-        working-directory: protocore-rust
-        run: git clean -ffd && rm -rf target/ci-wheels
-      - name: Tools
-        uses: ./protocore-rust/.github/actions/setup
-        with:
-          pythons: ${{ matrix.python }}
-          rust: "false"
       - name: The wheels of this commit
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: wheels-x86_64
-          path: protocore-rust/target/ci-wheels
+          path: ${{ runner.temp }}/ci-wheels
       - name: Gate matrix
         working-directory: protocore-rust
         env:
           PYTHON: ${{ matrix.python }}
-        run: scripts/gate_ci.sh --matrix "$PYTHON"
+        run: >-
+          scripts/gate_container.sh --slot matrix --tools "uv python" --pythons "$PYTHON"
+          --in wheels="$RUNNER_TEMP/ci-wheels" -- scripts/gate_ci.sh --matrix "$PYTHON"
       - name: Logs
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: gate-${{ matrix.python }}
           path: |
-            protocore-rust/target/gate-run-*.log
-            protocore-rust/target/gate/matrix-*.log
-            protocore-rust/target/upstream-gate*/comparison.json
-            protocore-rust/target/upstream-gate*/gate-trace.jsonl
+            ${{ env.GATE_CI_TARGET }}/gate-run-*.log
+            ${{ env.GATE_CI_TARGET }}/gate/matrix-*.log
+            ${{ env.GATE_CI_TARGET }}/upstream-gate*/comparison.json
+            ${{ env.GATE_CI_TARGET }}/upstream-gate*/gate-trace.jsonl
+          retention-days: 14
+
+  stack-depth:
+    name: stack depth (debug)
+    needs: approve
+    if: >-
+      !cancelled() && (github.event_name != 'pull_request' && needs.approve.result == 'skipped'
+      || github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository
+      && needs.approve.result == 'success')
+    # Not hosted: json_values_nested_past_the_stack_are_walked_whole holds 10 GB in a debug build.
+    runs-on: [self-hosted, linux, x64, protocore-rust]
+    timeout-minutes: 60
+    env:
+      CARGO_BUILD_JOBS: "4"
+      GATE_DOCKER_ARGS: --memory=16g --memory-swap=16g --cpus=4
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          path: protocore-rust
+      - name: Stack depth
+        # A document 100 000 deep on a 256 KiB thread; what the ingresses admit on a worker's 2 MiB; the scan for
+        # self-recursive functions without a guard.
+        working-directory: protocore-rust
+        run: >-
+          scripts/gate_container.sh --slot stack-depth --tools "rust" --
+          cargo test --locked -p protocore --test ports_stack_depth
+
+  debug:
+    name: debug wheels (a part of the pin's suite)
+    needs: approve
+    if: >-
+      !cancelled() && (github.event_name != 'pull_request' && needs.approve.result == 'skipped'
+      || github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository
+      && needs.approve.result == 'success')
+    runs-on: [self-hosted, linux, x64, protocore-rust]
+    timeout-minutes: 150
+    env:
+      CARGO_BUILD_JOBS: "4"
+      GATE_DOCKER_ARGS: --memory=20g --memory-swap=20g --cpus=8
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          path: protocore-rust
+          fetch-depth: 0
+      - name: Checkout the upstream core
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: anchor-inference/protocore
+          path: protocore
+          fetch-depth: 0
+      - name: Gate debug
+        # Builds both wheels without --release (debug assertions) and runs the areas stream, dispatch and
+        # integration (test_deep_nesting_guard.py among them) and test_stop.py of the pin on them.
+        working-directory: protocore-rust
+        run: >-
+          scripts/gate_container.sh --slot debug --tools "uv rust maturin python" --pythons "3.12.13" --
+          scripts/gate_ci.sh --debug
+      - name: Logs
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: gate-debug
+          path: |
+            ${{ env.GATE_CI_TARGET }}/gate-run-*.log
+            ${{ env.GATE_CI_TARGET }}/gate/debug.log
+            ${{ env.GATE_CI_TARGET }}/upstream-gate*/comparison.json
           retention-days: 14

@@ -451,4 +451,4 @@ def test_the_gate_summary_line_carries_the_failed_split(tmp_path):
     out = subprocess.run(["bash", "-c", f'LOG_DIR={tmp_path}; {snippet}; echo "[${{failed_split:+; $failed_split}}]"'],
                          capture_output=True, text=True, check=True).stdout
     assert out.strip() == "[]"
-    assert 'note "upstream tests" "RED, honest (the wheel does not pass the reference yet${failed_split:+; $failed_split})"' in text
+    assert 'note "upstream tests" "RED, accepted (source_shape and excepted failures only${failed_split:+; $failed_split})"' in text
