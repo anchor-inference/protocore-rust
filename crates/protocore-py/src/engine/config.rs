@@ -54,6 +54,11 @@ pub(crate) struct QueryEngineConfig {
     values: LevelLock<Vec<Py<PyAny>>>,
 }
 
+crate::gc::gc_class!(QueryEngineConfig {
+    traverse: [values],
+    clear_shared: [values]
+});
+
 fn spec() -> &'static DataclassSpec {
     dataclass::spec(MODULE, "QueryEngineConfig").expect("the catalog declares QueryEngineConfig")
 }

@@ -65,6 +65,8 @@ def _engine(provider: _Provider) -> QueryEngine:
 
 
 async def _turn(engine: QueryEngine, text: str) -> None:
+    if engine.is_terminal:
+        engine.rearm()
     message = Message(role=MessageRole.user, content_blocks=[TextBlock(text=text)])
     async for _ in engine.run(message):
         pass
@@ -125,3 +127,46 @@ async def test_a_message_changed_in_place_through_the_request_reaches_the_histor
     engine.history.append(Message(role=MessageRole.user, content_blocks=[TextBlock(text="first")]))
     await _turn(engine, "second")
     assert engine.history[0].metadata.get("seen_by_provider") is True
+
+
+class _Counting(_Provider):
+    """Marks every message of each request in place, as a cache-annotating
+    provider does, after reading ``engine.history`` when told to."""
+
+    def __init__(self, read_history: bool) -> None:
+        super().__init__()
+        self.read_history = read_history
+        self.engine: QueryEngine | None = None
+        self.identity: list[list[bool]] = []
+
+    async def stream_with_tools(self, request):  # type: ignore[no-untyped-def]
+        if self.read_history and self.engine is not None:
+            held = list(self.engine.history)
+            self.identity.append(
+                [any(m is h for h in held) for m in request.messages if m.role != MessageRole.system]
+            )
+        for message in request.messages:
+            message.metadata["seen"] = message.metadata.get("seen", 0) + 1
+        async for event in super().stream_with_tools(request):
+            yield event
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("touch", ["never", "before_the_turns", "in_the_provider"])
+async def test_the_history_sees_what_each_request_changed_whoever_read_it(touch: str) -> None:
+    # The reference: three turns, every message of each request marked in
+    # place, give [3, 2, 2, 1, 1, None] in the history, whether or not the
+    # host read engine.history before or while the provider runs.
+    provider = _Counting(read_history=touch == "in_the_provider")
+    engine = _engine(provider)
+    provider.engine = engine
+    if touch == "before_the_turns":
+        _ = engine.history
+    for i in range(3):
+        await _turn(engine, f"q{i}")
+    assert [m.metadata.get("seen") for m in engine.history_snapshot()] == [3, 2, 2, 1, 1, None]
+    assert [m.metadata.get("seen") for m in engine.history] == [3, 2, 2, 1, 1, None]
+    if touch == "in_the_provider":
+        # Every message of the request but the system one is the history's
+        # own object.
+        assert provider.identity == [[True], [True] * 3, [True] * 5]

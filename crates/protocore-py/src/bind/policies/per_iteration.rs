@@ -208,6 +208,10 @@ pub(crate) struct PyPerIterationCompactionPolicy {
     prompt_tokens: Arc<Py<PyAny>>,
 }
 
+crate::gc::gc_class!(PyPerIterationCompactionPolicy {
+    traverse: [compact, protect_index, prompt_tokens]
+});
+
 #[pymethods]
 impl PyPerIterationCompactionPolicy {
     #[new]

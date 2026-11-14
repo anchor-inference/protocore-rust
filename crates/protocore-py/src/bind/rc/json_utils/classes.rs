@@ -165,6 +165,10 @@ pub(super) struct PyAtom {
     closed: Py<PyAny>,
 }
 
+crate::gc::gc_class!(PyAtom {
+    traverse: [kind, text, closed]
+});
+
 impl PyAtom {
     pub(super) fn build(py: Python<'_>, kind: &str, text: &PyStr, closed: bool) -> PyResult<Self> {
         Ok(Self {
@@ -208,6 +212,10 @@ pub(super) struct PyFrame {
     #[pyo3(get, set)]
     slot: Py<PyAny>,
 }
+
+crate::gc::gc_class!(PyFrame {
+    traverse: [container, is_object, key, slot]
+});
 
 #[pymethods]
 impl PyFrame {
@@ -521,6 +529,10 @@ pub(super) struct PyRobustStreamingJSONParser {
     state: RobustState<Py<PyAny>>,
 }
 
+crate::gc::gc_class!(PyRobustStreamingJSONParser {
+    traverse: [streaming, partial, _view]
+});
+
 impl PyRobustStreamingJSONParser {
     pub(super) fn build(py: Python<'_>, max_depth: i64) -> PyResult<Self> {
         Ok(Self {
@@ -672,6 +684,10 @@ pub(super) struct PyJsonOutputParser {
     #[pyo3(get, set)]
     partial_parser: Py<PyPartialJSONParser>,
 }
+
+crate::gc::gc_class!(PyJsonOutputParser {
+    traverse: [pydantic_object, partial_parser]
+});
 
 fn validation_error_class(py: Python<'_>) -> PyResult<Bound<'_, PyAny>> {
     let class = VALIDATION_ERROR.get_or_try_init(py, || -> PyResult<Py<PyAny>> {
@@ -887,6 +903,11 @@ pub(super) struct PyJsonOutputStream {
     previous: Option<Py<PyAny>>,
     finished: bool,
 }
+
+crate::gc::gc_class!(PyJsonOutputStream {
+    traverse: [parser, chunks, previous],
+    clear: [previous, running]
+});
 
 impl PyJsonOutputStream {
     fn step(&mut self, py: Python<'_>) -> PyResult<Option<Py<PyAny>>> {

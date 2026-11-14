@@ -26,6 +26,8 @@ struct Registry {
     groups: IndexMap<String, Py<PyAny>>,
 }
 
+crate::gc::trace_fields!(Registry { tools, groups });
+
 #[pyclass(
     module = "protocore.tests_support.adapters",
     name = "InMemoryToolRegistry",
@@ -37,6 +39,11 @@ struct Registry {
 pub(crate) struct PyInMemoryToolRegistry {
     state: LevelLock<Registry>,
 }
+
+crate::gc::gc_class!(PyInMemoryToolRegistry {
+    traverse: [state],
+    clear_shared: [state]
+});
 
 fn name_of(tool: &Bound<'_, PyAny>) -> PyResult<String> {
     tool.getattr("name")?.extract()

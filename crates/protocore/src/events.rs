@@ -424,6 +424,20 @@ impl<H> EventBus<H> {
     pub fn subscriber_count(&self, name: &str) -> usize {
         self.table.with(|table| table.subscriber_count(name))
     }
+
+    /// `f` on every handler of every name, for a caller that may not wait
+    /// (a garbage-collector traversal of a binding): `None`, and nothing
+    /// done, when the table is held at the moment. The caller holds no
+    /// native lock.
+    pub fn try_each<E>(&self, mut f: impl FnMut(&H) -> Result<(), E>) -> Option<Result<(), E>> {
+        self.table.try_with(|table| {
+            table
+                .subs
+                .values()
+                .flatten()
+                .try_for_each(|entry| f(&entry.handler))
+        })
+    }
 }
 
 impl<H: Clone> EventBus<H> {

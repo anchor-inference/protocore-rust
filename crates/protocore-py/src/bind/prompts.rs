@@ -201,6 +201,10 @@ struct Reading {
     uptodate: Vec<Py<PyAny>>,
 }
 
+crate::gc::gc_class!(Reading {
+    traverse: [uptodate]
+});
+
 /// Readings a provider keeps before it forgets them all.
 const READINGS_LIMIT: usize = 256;
 
@@ -383,6 +387,10 @@ pub(crate) struct PyJinjaPromptTemplateProvider {
     readings: Py<PyDict>,
 }
 
+crate::gc::gc_class!(PyJinjaPromptTemplateProvider {
+    traverse: [template_dir, registry, readings]
+});
+
 /// The Python half of `_env` (`prompts/environment.py`).
 const ENVIRONMENT_SOURCE: &str = include_str!("prompts/environment.py");
 
@@ -421,6 +429,10 @@ struct BodyRenderer {
     /// The provider's readings ([`reading`]).
     readings: Py<PyDict>,
 }
+
+crate::gc::gc_class!(BodyRenderer {
+    traverse: [readings]
+});
 
 #[pymethods]
 impl BodyRenderer {
@@ -691,6 +703,10 @@ pub(crate) struct PyAllowlistedLoader {
     #[pyo3(get, name = "_changed")]
     changed: bool,
 }
+
+crate::gc::gc_class!(PyAllowlistedLoader {
+    traverse: [allowed_for_include, entry_point_names]
+});
 
 #[pymethods]
 impl PyAllowlistedLoader {

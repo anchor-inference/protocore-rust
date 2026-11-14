@@ -50,6 +50,10 @@ pub(crate) struct PyTurnPolicyRegistry {
     by_coordinate: Py<PyDict>,
 }
 
+crate::gc::gc_class!(PyTurnPolicyRegistry {
+    traverse: [policies, by_coordinate]
+});
+
 impl PyTurnPolicyRegistry {
     fn build(policies: &Bound<'_, PyAny>) -> PyResult<Self> {
         let py = policies.py();

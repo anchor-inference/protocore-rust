@@ -406,7 +406,7 @@ pub async fn drive_one_stream(
     cx: &mut CallCx,
     context: &RoundContext,
     result: &mut impl AttemptAccumulator,
-    _previous_tool_results_ready_at: Option<f64>,
+    previous_tool_results_ready_at: Option<f64>,
 ) -> Result<AttemptEnd, TurnError> {
     let config = engine.config();
     let rc = engine.rc();
@@ -495,6 +495,7 @@ pub async fn drive_one_stream(
     let (messages, volatile_suffix) =
         crate::runtime::turn_policies::turn_context::with_turn_context(engine, cx, messages)
             .await?;
+    let context_messages = messages.len();
     // The forced-tool slot (`query.py:5057-5205`): a precondition, a
     // forced terminal call, a convergence hint or a read-back gate may
     // claim it, and each may only name a tool this request advertises.
@@ -633,6 +634,23 @@ pub async fn drive_one_stream(
     // first block index is taken before the provider is asked, whether or
     // not a block ever opens on it.
     let mut blocks = Blocks::new(engine.with_state(cx, |s| s.next_block_idx()));
+    // The time from the previous round's tool results to this request
+    // (`query.py:5306-5318`), on every round that follows a tool round.
+    if let Some(ready_at) = previous_tool_results_ready_at {
+        let gap_ms = (engine.timer().now().as_secs_f64() - ready_at) * 1000.0;
+        tracing::warn!(
+            target: "protocore.runtime.query",
+            "DIAG query.internal_turn_gap run={} tenant={} turn={} gap_ms={:.1} \
+             context_messages={} context_tools={} history_messages={}",
+            config.run_id,
+            config.tenant_id,
+            engine.turn_id(),
+            gap_ms,
+            context_messages,
+            context.tools.len(),
+            engine.history_len(),
+        );
+    }
     // `_manifest_request(engine, request, call_purpose="run")` (`query.py:5319`).
     manifest_request(engine, cx, &request, "run").await?;
     // `_record_step_settings` (`query.py:5323`), after the fit and the manifest.

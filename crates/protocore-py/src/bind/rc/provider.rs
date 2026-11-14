@@ -71,6 +71,11 @@ struct Ready {
     value: Option<Py<PyAny>>,
 }
 
+crate::gc::gc_class!(Ready {
+    traverse: [value],
+    clear: [value]
+});
+
 impl Ready {
     fn finish(&mut self) -> PyErr {
         // Taken once: a second step of the same awaitable is an exhausted one.

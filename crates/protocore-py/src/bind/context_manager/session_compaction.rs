@@ -649,6 +649,10 @@ pub(crate) struct PySummariserLadder {
     per_call_timeout_seconds: Py<PyAny>,
 }
 
+crate::gc::gc_class!(PySummariserLadder {
+    traverse: [rungs, fallback, per_call_timeout_seconds]
+});
+
 #[pymethods]
 impl PySummariserLadder {
     #[new]
@@ -827,6 +831,8 @@ impl IntoPy for Response {
 struct WeakFallback {
     engine: Py<PyAny>,
 }
+
+crate::gc::gc_class!(WeakFallback { traverse: [engine] });
 
 #[pymethods]
 impl WeakFallback {

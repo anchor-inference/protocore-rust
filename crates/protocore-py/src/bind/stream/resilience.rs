@@ -451,6 +451,10 @@ pub(crate) struct PyTokenBucketRetryBudget {
     buckets: Py<PyAny>,
 }
 
+crate::gc::gc_class!(PyTokenBucketRetryBudget {
+    traverse: [max_tokens, token_ratio, suppress_below_ratio, lock, buckets]
+});
+
 /// What one locked operation of the budget does.
 #[derive(Clone, Copy)]
 enum BucketOp {

@@ -203,6 +203,10 @@ pub(crate) struct BoundAsyncMethod {
     instance: Py<PyAny>,
 }
 
+crate::gc::gc_class!(BoundAsyncMethod {
+    traverse: [method, instance]
+});
+
 #[pymethods]
 impl BoundAsyncMethod {
     #[pyo3(signature = (*args, **kwargs))]

@@ -423,6 +423,10 @@ pub(crate) struct PyContextWindowResolver {
     locks: LevelLock<HashMap<String, Py<PyAny>>>,
 }
 
+crate::gc::gc_class!(PyContextWindowResolver {
+    traverse: [probe, catalogue, table, clock, locks]
+});
+
 impl PyContextWindowResolver {
     fn now(&self, py: Python<'_>) -> PyResult<f64> {
         self.clock.bind(py).call0()?.extract()
