@@ -23,17 +23,17 @@ repeatable pipeline with four outputs:
 
 1. **A pure Rust crate** (`crates/protocore`) that is to run a turn
    **without CPython**: no GIL, no GC pauses, no Pydantic, no asyncio.
-   That is the goal of the mirror — see [`native.md`](native.md). Today
-   the crate holds the types, the contracts and the pure decisions a turn
-   calls, and does not depend on PyO3; the turn itself runs in
-   `crates/protocore-py` over Python objects with the GIL held, so a Rust
-   host cannot yet run a turn on this crate alone.
+   That is the goal of the mirror — see [`native.md`](native.md). The crate
+   holds the types, the contracts and the turn (`runtime/query`) over ports
+   it does not implement, and does not depend on PyO3; the binding supplies
+   the tokio runtime and the Python-side ports, and a worker thread of that
+   runtime never takes the GIL.
 2. **A PyO3 extension** (`crates/protocore-py`, module `protocore._rs`)
    plus a Python facade (`python/protocore/`) that is a **drop-in** for the
    upstream import graph. A Python host substitutes the framework by
    installing this wheel instead of the upstream wheel. Default
    collaborators are native types exported as Python classes; the turn
-   they take part in holds the GIL until it moves into `crates/protocore`.
+   they take part in runs in `crates/protocore`.
    Details:
    [`substitution.md`](substitution.md) and [`native.md`](native.md).
 3. **A source map** that says, for every upstream file, where its Rust,
@@ -65,8 +65,8 @@ adapters under the GIL is not the goal.
   a rename that makes an upstream hunk unrecognisable is not.
 - **No PyO3 in the runtime crate; a GIL-free inner loop as the goal.**
   `crates/protocore` never depends on PyO3 (`cargo tree -p protocore`,
-  checked by `scripts/gate.sh`). The turn is to run there without the
-  GIL; today it runs in `crates/protocore-py` with the GIL held. Default
+  checked by `scripts/gate.sh`). The turn runs there without the
+  GIL, on the runtime the binding owns. Default
   collaborators are native trait impls. A Python Protocol object is an
   opt-in compatibility lane in `protocore-py` only, and its calls hold
   the GIL in the target design too. See [`native.md`](native.md).
@@ -208,34 +208,29 @@ affect export:
   the load-bearing surface. If those imports resolve and behave, a host
   does not need to know the loop is native.
 - Default collaborators are **native types exported as PyO3 classes**.
-  A plain Python Protocol object is the compatibility lane only. Today the
-  turn itself runs in `crates/protocore-py` over Python objects and calls
-  into Python on its way (the provider stream is a Python async iterator,
-  loop logging is the Python `logging_utils`); in the target design it does
-  not call back into Python with native collaborators.
-- Today the whole turn holds the GIL, not only the yields. In the target
-  design Python iterating `TurnEvent`s takes the GIL at each *yield* and
-  releases it, and nothing holds it across LLM I/O, compaction, or native
-  tool dispatch. A change that moves work into `crates/protocore` must not
+  A plain Python Protocol object is the compatibility lane only. With native
+  collaborators the turn does not call back into Python (native `tracing`
+  records reach Python `logging` through the loop's queue); with a plain Python
+  object it calls into it, in the task that consumes the turn.
+- Python iterating `TurnEvent`s takes the GIL at each *yield* and releases
+  it, and nothing holds it across LLM I/O, compaction, or native tool
+  dispatch. A change that moves work into `crates/protocore` must not
   bring the GIL with it.
-- Waiting is asyncio today: the binding's own coroutine bridge
-  (`crates/protocore-py/src/coroutine.rs`) polls the Rust futures on the
-  event-loop thread, and there is no tokio runtime in either crate. In the
-  target design a Python provider is still a compatibility lane whose calls
-  take the GIL; do not design the native loop around it.
+- The turn waits on a tokio runtime that the binding owns
+  (`crates/protocore-py/src/rt/runtime.rs`); `crates/protocore` creates none.
+  A Python provider is a compatibility lane whose calls run Python; do not
+  design the native loop around it.
 - `engine.history` must support `engine.history.append(Message(...))`
-  and later reads of the same object. Today the turn reads it back through
-  its Python proxy; in the target design it is a native `Vec` behind that
-  proxy, and storing a `PyList` and walking it from the loop is a GIL
+  and later reads of the same object. In the design it is a native `Vec` behind a
+  Python proxy (see [`native/design.md`](native/design.md)), and storing a `PyList` and walking it from the loop is a GIL
   regression. A copied `Vec` that is not written back breaks the documented
   README and the tests.
 - `engine.drive()` does not exist. `query()` / `run()` are the drop-in
   iterators; an entry point that runs a turn without paying the GIL per
-  event belongs to the target design ([`native.md`](native.md)).
+  event is not provided ([`native.md`](native.md)).
 - Callable config hooks (`pre_terminal_self_verify_trigger`,
   `pre_dispatch_terminal_verify_trigger`, `cache_observer`) default to
-  native/`None`. A Python callable is compatibility-lane; in the target
-  design it takes the GIL at that hook only.
+  native/`None`. A Python callable is compatibility-lane; it takes the GIL at that hook only.
 
 ---
 
