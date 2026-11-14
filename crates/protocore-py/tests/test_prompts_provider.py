@@ -423,6 +423,28 @@ def test_enum_members_and_str_subclasses_render_as_jinja2_where_present_or_print
     assert _outcome(lambda: native.render(name, context)) == _outcome(lambda: reference.render(name, context))
 
 
+#: Classes with annotations in the body and nothing else of their own. Up to
+#: 3.13 such a class keeps `__annotations__`; from 3.14 on (PEP 649) it keeps
+#: the function that evaluates them (`__annotate_func__`), unless the module
+#: says `from __future__ import annotations`, as this one does - so they are
+#: made by a body compiled without it. Neither changes an instance.
+_ANNOTATED: dict = {"enum": enum}
+exec(compile("class AnnotatedStr(str):\n    label: str\n\n"
+             "class AnnotatedColor(enum.StrEnum):\n    label: str\n    RED = 'red'\n",
+             "<annotated>", "exec", dont_inherit=True), _ANNOTATED)
+AnnotatedStr, AnnotatedColor = _ANNOTATED["AnnotatedStr"], _ANNOTATED["AnnotatedColor"]
+
+
+@pytest.mark.parametrize("value", [AnnotatedStr("x"), AnnotatedColor.RED], ids=["str", "enum"])
+def test_a_class_with_annotations_in_its_body_renders_as_one_without(value, tmp_path):
+    source = "{{ c }}|{{ c == 'x' }}|{{ c|upper }}|{{ c ~ '!' }}|{{ [c]|length }}|{% if c %}t{% endif %}"
+    _write(tmp_path, {"t.j2": source})
+    native = JinjaPromptTemplateProvider(template_dir=tmp_path, registry={"t": "t.j2"}, inject_current_date=False)
+    reference = _Reference(tmp_path, {"t": "t.j2"})
+    context = {"c": value}
+    assert _outcome(lambda: native.render("t", context)) == _outcome(lambda: reference.render("t", context))
+
+
 @pytest.mark.parametrize("source", [
     "{{ color.value }}{{ color == 'red' }}",
     "{% set x = holder.v %}{{ x.value|default('D') }}{{ x == 'red' }}",
