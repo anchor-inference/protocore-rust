@@ -131,6 +131,12 @@ impl QueueCore {
         }
     }
 
+    /// Whether the queue was marked gone (its loop closed, or it belongs to
+    /// the parent of a `fork()`); reads a flag only.
+    pub(crate) fn is_gone(&self) -> bool {
+        self.gone.load(Ordering::Acquire) || self.pid != std::process::id()
+    }
+
     /// Wake the loop for jobs pushed without a wake-up, when the step that
     /// was to run them cannot.
     pub(crate) fn wake_for_pushed(&self) {

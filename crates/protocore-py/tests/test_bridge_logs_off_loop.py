@@ -67,3 +67,42 @@ def test_records_past_the_queue_are_counted_and_reported_once(caplog):
     [dropped] = [r for r in caplog.records if r.name == "protocore.native" and "dropped" in r.getMessage()]
     assert dropped.getMessage().startswith("10 log record(s) written on native threads were dropped")
     assert dropped.levelno == logging.WARNING
+
+
+async def test_a_record_written_between_turns_reaches_logging_without_a_next_turn(scripted, caplog):
+    """Native work that outlives its turn logs, and nobody steps a turn again.
+
+    The record is queued on the native thread; the queue asks the loop that
+    last launched native work to empty it, woken by its file descriptor.
+    """
+    import asyncio
+
+    from protocore.native import run_generator
+
+    caplog.set_level(logging.WARNING, logger=LOGGER)
+    async for _ in run_generator(None, scripted([("emit", 1)])):
+        pass
+    _native._log_from_native_thread(LOGGER, "after the turn")
+    for _ in range(200):
+        if any(r.name == LOGGER for r in caplog.records):
+            break
+        await asyncio.sleep(0.01)
+    assert [r.getMessage() for r in caplog.records if r.name == LOGGER] == ["after the turn"]
+
+
+async def test_a_logger_named_by_its_record_does_not_set_the_threshold_of_the_target(scripted, caplog):
+    """Records of one target reach many loggers (``py_logger``): the level of
+    the logger that has the target's name must not decide which records of
+    the target are built for the others."""
+    from protocore.native import run_generator
+
+    named = LOGGER + ".debug"
+    caplog.set_level(logging.WARNING, logger="protocore.native")
+    caplog.set_level(logging.DEBUG, logger=named)
+    # A WARNING record for the logger whose name is the target.
+    async for _ in run_generator(None, scripted([("log", "protocore.native", 30, "to the target's logger"), ("emit", 1)])):
+        pass
+    # A DEBUG record of the same target for a logger that takes DEBUG.
+    async for _ in run_generator(None, scripted([("log", named, 10, "shown"), ("emit", 1)])):
+        pass
+    assert [r.getMessage() for r in caplog.records if r.name == named] == ["shown"]
