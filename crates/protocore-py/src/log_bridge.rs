@@ -8,11 +8,13 @@
 //! of the reference module (`protocore.runtime.query`, ...), so `caplog`
 //! filters by the same names. This layer is the bridge to `logging`:
 //!
-//! * **Filter without the GIL.** A table `target -> effective level` decides
+//! * **Filter without the GIL.** A table `target -> threshold` decides
 //!   in `enabled()` whether a record is built at all; a record below its
 //!   logger's level costs one hash lookup and no allocation. A target the
 //!   table does not know yet is let through once and learnt when its record
-//!   is delivered. The table is refreshed from
+//!   is delivered; a target that wrote to a logger other than the one of its
+//!   name (`py_logger`, the fallback) is never filtered here, since the level
+//!   of one of its loggers says nothing of the others. The table is refreshed from
 //!   `protocore.logging_utils.get_logger(name).getEffectiveLevel()` - which
 //!   keeps the reference's WARNING default - on every step of a turn's
 //!   consumer, so `caplog.set_level` between two events is seen by the next
@@ -29,6 +31,30 @@
 //!   lock is released (at the thread's next record, or when the turn's poll
 //!   returns), so a `logging.Handler` that reads the engine never waits for
 //!   a lock its own thread holds.
+//!
+//! * **Never the GIL on a thread Python does not know.** A thread of the
+//!   runtime (or any other native thread) that writes a record outside a
+//!   turn does not take the GIL for it: it may be inside code that holds a
+//!   lock of its own - a crate the extension links, a waker, a callback - and
+//!   the thread holding the GIL may be waiting for that lock. The record goes
+//!   to a bounded queue ([`OFF_LOOP_CAPACITY`]; what does not fit is counted
+//!   and reported by one record) that a thread with the GIL empties: every
+//!   step of a native awaitable on the loop's thread (the last step of a
+//!   turn included), every record written on a thread of Python (before that
+//!   record, so a thread's records keep their order), `_log_levels_changed()`
+//!   and `_shutdown()`; and a record that finds the queue without a drain on
+//!   its way schedules one on the loop that last launched native work, woken
+//!   by its file descriptor, so work that outlives its turn (a release of a
+//!   dropped stream, the connection pool) is logged without a next turn. A thread of
+//!   Python delivers its own records at once, as before.
+//! * **Only the extension's own records.** A record of a crate the
+//!   extension links (`hyper`, `reqwest`, `rustls`, `tokio`, ...) is never
+//!   built: those crates write records while they hold locks of their own -
+//!   the connection pool of `hyper` puts a connection back under its mutex
+//!   and logs there - and taking the GIL under such a lock deadlocks against
+//!   the loop's thread, which holds the GIL while it polls a turn that checks
+//!   a connection out of the same pool. [`own_target`] names the targets that
+//!   are delivered; the reference does not log through these crates either.
 //!
 //! A record's logger can be named by a `py_logger` field instead of its
 //! target (the binding's own tests do this), `exc` carries the text a
@@ -52,10 +78,11 @@
 //! only when none is installed yet.
 
 use std::cell::RefCell;
-use std::collections::HashMap;
+use std::collections::{HashMap, VecDeque};
 use std::future::Future;
 use std::pin::Pin;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::task::{Context, Poll};
 
 use arc_swap::ArcSwapOption;
@@ -66,6 +93,7 @@ use tracing::subscriber::Interest;
 use tracing::{Event, Level, Metadata};
 use tracing_subscriber::layer::{Context as LayerContext, Layer};
 
+use protocore::exec::lock::{Level as LockLevel, LevelLock};
 use protocore::ports::PortError;
 
 use crate::rt::gil::py_enter;
@@ -84,6 +112,15 @@ const PY_TRACE: u8 = 5;
 /// The logger a record goes to when its target is not a Python name.
 const FALLBACK_LOGGER: &str = "protocore";
 
+/// Whether `target` is a record of the extension itself: a Python logger name
+/// of the reference (`protocore.runtime.query`) or a module path of one of
+/// the extension's crates (`protocore::...`, `protocore_openai::...`,
+/// `_rs::...`). Every other target is a crate the extension links, and its
+/// records do not reach `logging` (see the module documentation).
+fn own_target(target: &str) -> bool {
+    target.starts_with(FALLBACK_LOGGER) || target == "_rs" || target.starts_with("_rs::")
+}
+
 fn py_level(level: &Level) -> u8 {
     match *level {
         Level::ERROR => PY_ERROR,
@@ -94,13 +131,27 @@ fn py_level(level: &Level) -> u8 {
     }
 }
 
-/// `target -> effective level` of the loggers records have gone to.
+/// `target -> threshold`: the effective level of the logger of the target's
+/// name, or `0` once the target wrote to another logger (`route_level`).
 /// Empty until the first record is delivered.
 static LEVELS: ArcSwapOption<HashMap<String, u8>> = ArcSwapOption::const_empty();
+/// `target -> logger -> effective level`, what [`LEVELS`] is made from.
+static ROUTES: ArcSwapOption<HashMap<String, HashMap<String, u8>>> = ArcSwapOption::const_empty();
+
+fn thresholds(routes: &HashMap<String, HashMap<String, u8>>) -> HashMap<String, u8> {
+    routes
+        .iter()
+        .filter_map(|(target, loggers)| loggers.values().min().map(|low| (target.clone(), *low)))
+        .collect()
+}
 
 /// One record on its way to `logging`.
 pub(crate) struct LogRecordBuf {
     logger: String,
+    /// The `tracing` target the record was written with (empty for a record
+    /// the bridge makes itself): its logger's level goes into the threshold
+    /// of the target.
+    target: String,
     level: u8,
     msg: String,
     exc: Option<String>,
@@ -108,6 +159,121 @@ pub(crate) struct LogRecordBuf {
 }
 
 static GET_LOGGER: PyOnceLock<Py<PyAny>> = PyOnceLock::new();
+
+/// How many records written on native threads outside a turn wait for a
+/// thread with the GIL at most; the ones past it are dropped and counted.
+pub(crate) const OFF_LOOP_CAPACITY: usize = 4096;
+
+/// Records written on native threads outside a turn, in the order they were
+/// written, and how many did not fit.
+struct OffLoop {
+    records: VecDeque<LogRecordBuf>,
+    dropped: u64,
+}
+
+static OFF_LOOP: LevelLock<OffLoop> = LevelLock::new(
+    LockLevel::Cell,
+    OffLoop {
+        records: VecDeque::new(),
+        dropped: 0,
+    },
+);
+
+/// Whether the current thread is one of Python's: it has a thread state
+/// (whether it holds the GIL now or released it around native code). A
+/// thread of the runtime that entered the interpreter has one only while it
+/// holds the GIL (`PyGILState_Ensure` makes it, `PyGILState_Release` drops
+/// it), so `false` means a native thread that does not hold the GIL.
+fn python_thread() -> bool {
+    // SAFETY: `PyGILState_GetThisThreadState` may be called from any thread
+    // with or without the GIL (it reads the thread-local state of the
+    // gilstate API and touches no object); the pointer is only compared to
+    // NULL, never dereferenced.
+    !unsafe { pyo3::ffi::PyGILState_GetThisThreadState() }.is_null()
+}
+
+/// The queue of the loop that last launched native work: where a drain of
+/// [`OFF_LOOP`] is scheduled when records arrive between two turns.
+static HOME: ArcSwapOption<QueueCore> = ArcSwapOption::const_empty();
+/// A drain is queued on [`HOME`] and has not started yet.
+static DRAIN_SCHEDULED: AtomicBool = AtomicBool::new(false);
+
+/// `queue` is the loop native work was just launched on (`rt::drive::launch`).
+pub(crate) fn home(queue: &Arc<QueueCore>) {
+    let same = HOME
+        .load()
+        .as_ref()
+        .is_some_and(|current| Arc::ptr_eq(current, queue));
+    if !same {
+        HOME.store(Some(queue.clone()));
+    }
+}
+
+fn queue_off_loop(record: LogRecordBuf) {
+    OFF_LOOP.with(|q| {
+        if q.records.len() >= OFF_LOOP_CAPACITY {
+            q.dropped += 1;
+        } else {
+            q.records.push_back(record);
+        }
+    });
+    schedule_drain();
+}
+
+/// Have the home loop empty [`OFF_LOOP`] soon, without the GIL here: a job of
+/// its queue, which wakes it by its file descriptor (eventfd or socket). A
+/// loop woken only with the GIL (`call_soon_threadsafe`) is not woken from
+/// here; its records wait for its next step, as do the records of a process
+/// whose loops have all gone.
+fn schedule_drain() {
+    let Some(queue) = HOME.load_full() else {
+        return;
+    };
+    if queue.is_gone() || queue.wakeup_kind() == "threadsafe" {
+        return;
+    }
+    if DRAIN_SCHEDULED.swap(true, Ordering::AcqRel) {
+        return;
+    }
+    queue.push(LoopJob::Run(Box::new(drain_off_loop)));
+}
+
+/// Deliver the records native threads wrote outside a turn, on a thread
+/// with the GIL that holds no native lock.
+pub(crate) fn drain_off_loop(py: Python<'_>) {
+    if protocore::exec::lock::locks_held() > 0 {
+        return;
+    }
+    // Records that arrive from now on schedule a drain of their own.
+    DRAIN_SCHEDULED.store(false, Ordering::Release);
+    loop {
+        let (records, dropped) = OFF_LOOP.with(|q| {
+            (
+                std::mem::take(&mut q.records),
+                std::mem::take(&mut q.dropped),
+            )
+        });
+        if records.is_empty() && dropped == 0 {
+            return;
+        }
+        for record in records {
+            record.deliver(py);
+        }
+        if dropped > 0 {
+            LogRecordBuf {
+                logger: "protocore.native".to_string(),
+                target: String::new(),
+                level: PY_WARNING,
+                msg: format!(
+                    "{dropped} log record(s) written on native threads were dropped: more than {OFF_LOOP_CAPACITY} were waiting for the GIL"
+                ),
+                exc: None,
+                exc_info: None,
+            }
+            .deliver(py);
+        }
+    }
+}
 
 /// `protocore.logging_utils.get_logger`, or `logging.getLogger` when the
 /// package is not importable.
@@ -121,15 +287,40 @@ fn get_logger<'py>(py: Python<'py>, name: &str) -> PyResult<Bound<'py, PyAny>> {
     factory.bind(py).call1((name,))
 }
 
-fn learn(name: &str, level: u8) {
-    if LEVELS.load().as_ref().and_then(|m| m.get(name)) == Some(&level) {
+/// The level a delivered record teaches the threshold of its target: its
+/// logger's, when the logger is the target; none (`0`, build every record)
+/// when the target writes to other loggers too - a logger named by
+/// `py_logger` or the fallback - since a logger the target has not written
+/// to yet may take what this one would not.
+fn route_level(target: &str, logger: &str, effective: u8) -> u8 {
+    if logger == target { effective } else { 0 }
+}
+
+fn learn(target: &str, logger: &str, effective: u8) {
+    if target.is_empty() {
         return;
     }
-    LEVELS.rcu(|map| {
+    let level = route_level(target, logger, effective);
+    let known = ROUTES
+        .load()
+        .as_ref()
+        .and_then(|m| m.get(target))
+        .and_then(|m| m.get(logger))
+        .copied();
+    if known == Some(level) {
+        return;
+    }
+    let routes = ROUTES.rcu(|map| {
         let mut map = map.as_deref().cloned().unwrap_or_default();
-        map.insert(name.to_string(), level);
+        map.entry(target.to_string())
+            .or_default()
+            .insert(logger.to_string(), level);
         Some(Arc::new(map))
     });
+    drop(routes);
+    if let Some(routes) = ROUTES.load_full() {
+        LEVELS.store(Some(Arc::new(thresholds(&routes))));
+    }
 }
 
 impl LogRecordBuf {
@@ -138,7 +329,7 @@ impl LogRecordBuf {
         let result = (|| -> PyResult<()> {
             let logger = get_logger(py, &self.logger)?;
             let effective: u8 = logger.call_method0("getEffectiveLevel")?.extract()?;
-            learn(&self.logger, effective);
+            learn(&self.target, &self.logger, effective);
             if !logger
                 .call_method1("isEnabledFor", (self.level,))?
                 .is_truthy()?
@@ -189,19 +380,25 @@ fn exc_info_tuple(py: Python<'_>, err: &PortError) -> PyResult<Py<PyAny>> {
 /// none has: the table holds only loggers that were written to.
 pub(crate) fn refresh_levels(py: Python<'_>) {
     flush_pending();
-    let Some(known) = LEVELS.load_full() else {
+    drain_off_loop(py);
+    let Some(known) = ROUTES.load_full() else {
         return;
     };
     let mut fresh = HashMap::with_capacity(known.len());
-    for name in known.keys() {
-        let level = get_logger(py, name)
-            .and_then(|l| l.call_method0("getEffectiveLevel"))
-            .and_then(|v| v.extract::<u8>())
-            .unwrap_or(PY_WARNING);
-        fresh.insert(name.clone(), level);
+    for (target, loggers) in known.iter() {
+        let mut levels = HashMap::with_capacity(loggers.len());
+        for name in loggers.keys() {
+            let effective = get_logger(py, name)
+                .and_then(|l| l.call_method0("getEffectiveLevel"))
+                .and_then(|v| v.extract::<u8>())
+                .unwrap_or(PY_WARNING);
+            levels.insert(name.clone(), route_level(target, name, effective));
+        }
+        fresh.insert(target.clone(), levels);
     }
     if *known != fresh {
-        LEVELS.store(Some(Arc::new(fresh)));
+        LEVELS.store(Some(Arc::new(thresholds(&fresh))));
+        ROUTES.store(Some(Arc::new(fresh)));
     }
 }
 
@@ -228,8 +425,17 @@ fn send(record: LogRecordBuf) {
         }
         None => Some(record),
     });
-    if let Some(record) = queued {
-        py_enter(|py| record.deliver(py));
+    let Some(record) = queued else {
+        return;
+    };
+    if python_thread() {
+        py_enter(|py| {
+            // What native threads wrote before this record goes first.
+            drain_off_loop(py);
+            record.deliver(py);
+        });
+    } else {
+        queue_off_loop(record);
     }
 }
 
@@ -326,13 +532,16 @@ impl Visit for Fields {
 pub(crate) struct LogBridge;
 
 impl<S: tracing::Subscriber> Layer<S> for LogBridge {
-    fn register_callsite(&self, _metadata: &'static Metadata<'static>) -> Interest {
+    fn register_callsite(&self, metadata: &'static Metadata<'static>) -> Interest {
+        if !own_target(metadata.target()) {
+            return Interest::never();
+        }
         // Levels change at run time (`caplog.set_level`): ask every time.
         Interest::sometimes()
     }
 
     fn enabled(&self, metadata: &Metadata<'_>, _ctx: LayerContext<'_, S>) -> bool {
-        if !metadata.is_event() {
+        if !metadata.is_event() || !own_target(metadata.target()) {
             return false;
         }
         match LEVELS
@@ -358,6 +567,7 @@ impl<S: tracing::Subscriber> Layer<S> for LogBridge {
             }
         });
         let record = LogRecordBuf {
+            target: target.to_string(),
             logger,
             level: fields
                 .py_level
@@ -422,10 +632,89 @@ impl<F: Future> Future for Scoped<F> {
 /// `rt-testing`).
 #[cfg(feature = "rt-testing")]
 pub(crate) mod testing {
+    use std::sync::{Arc, Mutex};
+    use std::time::{Duration, Instant};
+
     use protocore::ports::PortError;
     use pyo3::prelude::*;
 
     use crate::rt::host_error::port_error_from_py;
+
+    /// `_log_under_foreign_lock(logger, own, wait_seconds, count=1) -> bool`: what the
+    /// connection pool of `hyper` does to the loop's thread. A native thread
+    /// takes a mutex that is not a native lock of the extension and, holding
+    /// it, writes `count` WARNING records (`written under a foreign lock <i>`): with `own`, a record of the extension
+    /// (target `protocore.native`, logger `logger`), otherwise one of a linked
+    /// crate (target `hyper_util::client::legacy::pool`). This thread, the
+    /// GIL held, waits up to `wait_seconds` for the same mutex. `True` when it
+    /// got it - writing the record did not take the GIL - and `False` when the
+    /// writer still held it, waiting for the GIL this thread holds. The writer
+    /// is joined with the GIL released either way, and what it queued is
+    /// delivered before the call returns.
+    #[pyfunction]
+    // A foreign crate's mutex is what the test stands for: a LevelLock would
+    // be seen by `locks_held()` and never reach the path under test.
+    #[allow(clippy::disallowed_methods)]
+    #[pyo3(signature = (logger, own, wait_seconds, count=1))]
+    pub(crate) fn _log_under_foreign_lock(
+        py: Python<'_>,
+        logger: String,
+        own: bool,
+        wait_seconds: f64,
+        count: usize,
+    ) -> bool {
+        let pool = Arc::new(Mutex::new(()));
+        let (taken_tx, taken_rx) = std::sync::mpsc::channel::<()>();
+        let writer = {
+            let pool = Arc::clone(&pool);
+            std::thread::spawn(move || {
+                let _held = pool
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner);
+                let _ = taken_tx.send(());
+                for index in 0..count {
+                    if own {
+                        tracing::warn!(
+                            target: "protocore.native",
+                            py_logger = logger.as_str(),
+                            "written under a foreign lock {index}"
+                        );
+                    } else {
+                        tracing::warn!(
+                            target: "hyper_util::client::legacy::pool",
+                            "pooling idle connection for (\"http\", 127.0.0.1:{index})"
+                        );
+                    }
+                }
+            })
+        };
+        let _ = py.detach(move || taken_rx.recv());
+        let deadline = Instant::now() + Duration::from_secs_f64(wait_seconds.max(0.0));
+        let got = loop {
+            if pool.try_lock().is_ok() {
+                break true;
+            }
+            if Instant::now() >= deadline {
+                break false;
+            }
+            std::thread::sleep(Duration::from_millis(1));
+        };
+        let _ = py.detach(|| writer.join());
+        super::drain_off_loop(py);
+        got
+    }
+
+    /// `_log_from_native_thread(logger, msg)`: a WARNING record for `logger`
+    /// written on a native thread that is joined before the call returns,
+    /// with nothing delivered here: what reaches `logging` afterwards came
+    /// through the queue of native threads' records and its drain.
+    #[pyfunction]
+    pub(crate) fn _log_from_native_thread(py: Python<'_>, logger: String, msg: String) {
+        let writer = std::thread::spawn(move || {
+            tracing::warn!(target: "protocore.native", py_logger = logger.as_str(), "{msg}");
+        });
+        let _ = py.detach(move || writer.join());
+    }
 
     /// `_log_exc_info(logger, msg, exc, native)`: a WARNING record for
     /// `logger` with `exc` as its `exc_info` - the host's exception itself,

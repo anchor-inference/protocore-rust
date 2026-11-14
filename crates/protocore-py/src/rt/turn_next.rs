@@ -51,6 +51,9 @@ impl TurnNext {
         self.started = true;
         let stream = self.stream.bind(py).clone();
         let outcome = step(&stream, self.mode, first, how);
+        // Records native threads wrote outside a turn reach `logging` here,
+        // on the loop's thread, before what the step hands the task.
+        crate::log_bridge::drain_off_loop(py);
         match outcome {
             Outcome::Yield(fut) => Ok(fut),
             Outcome::Item(value) => {

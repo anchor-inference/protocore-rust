@@ -95,6 +95,7 @@ where
 #[pyo3(name = "_shutdown")]
 pub(crate) fn shutdown(py: Python<'_>) {
     SHUTTING_DOWN.store(true, Ordering::SeqCst);
+    crate::log_bridge::drain_off_loop(py);
     py.detach(|| {
         let start = Instant::now();
         while ENTERING.load(Ordering::SeqCst) > 0 && start.elapsed() < SHUTDOWN_WAIT {

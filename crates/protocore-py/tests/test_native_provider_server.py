@@ -11,6 +11,11 @@ Replies are scripted per request, in order, the last one repeating:
 * ``("sse-abort", [event, ...])``: the events, then the connection is cut mid-body
 * ``("slow", seconds, body)``: a JSON answer after a pause
 * ``("silent",)``: the request is read and never answered
+
+A connection is kept alive after a reply sent whole and serves the next
+request (``make(..., keep_alive=False)``: one request per connection, as
+``connection: close``), so the provider's pool reuses connections as it does
+against a model server. ``connections`` counts the connections accepted.
 """
 from __future__ import annotations
 
@@ -25,8 +30,10 @@ REQUEST = LLMRequest.model_validate({"model": "m", "messages": [{"role": "user",
 
 
 class Server:
-    def __init__(self, replies: list[Any]) -> None:
+    def __init__(self, replies: list[Any], *, keep_alive: bool = True) -> None:
         self.replies = replies
+        self.keep_alive = keep_alive
+        self.connections = 0
         self.seen: list[dict[str, str]] = []
         self.open = 0
         self.closed = asyncio.Event()
@@ -40,45 +47,10 @@ class Server:
 
     async def handle(self, reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> None:
         self.open += 1
+        self.connections += 1
         try:
-            head = await reader.readuntil(b"\r\n\r\n")
-            length = int([h.split(b":")[1] for h in head.split(b"\r\n") if h.lower().startswith(b"content-length")][0])
-            body = await reader.readexactly(length)
-            self.seen.append(json.loads(body))
-            reply = self.replies[min(len(self.seen) - 1, len(self.replies) - 1)]
-            kind = reply[0]
-            if kind == "json":
-                raw = reply[2].encode()
-                extra = "".join(f"{k}: {v}\r\n" for k, v in reply[3].items()) if len(reply) > 3 else ""
-                writer.write(f"HTTP/1.1 {reply[1]} X\r\ncontent-length: {len(raw)}\r\n{extra}connection: close\r\n\r\n".encode() + raw)
-            elif kind == "sse-hang":
-                writer.write(b"HTTP/1.1 200 OK\r\ncontent-type: text/event-stream\r\ntransfer-encoding: chunked\r\n\r\n")
-                for event in reply[1]:
-                    raw = f"data: {event}\n\n".encode()
-                    writer.write(f"{len(raw):x}\r\n".encode() + raw + b"\r\n")
-                await writer.drain()
-                await reader.read()
-            elif kind == "sse":
-                writer.write(b"HTTP/1.1 200 OK\r\ncontent-type: text/event-stream\r\ntransfer-encoding: chunked\r\n\r\n")
-                for event in [*reply[1], "[DONE]"]:
-                    raw = f"data: {event}\n\n".encode()
-                    writer.write(f"{len(raw):x}\r\n".encode() + raw + b"\r\n")
-                writer.write(b"0\r\n\r\n")
-            elif kind == "sse-abort":
-                writer.write(b"HTTP/1.1 200 OK\r\ncontent-type: text/event-stream\r\ntransfer-encoding: chunked\r\n\r\n")
-                for event in reply[1]:
-                    raw = f"data: {event}\n\n".encode()
-                    writer.write(f"{len(raw):x}\r\n".encode() + raw + b"\r\n")
-                await writer.drain()
-                writer.transport.abort()
-                return
-            elif kind == "silent":
-                await reader.read()
-            elif kind == "slow":
-                await asyncio.sleep(reply[1])
-                raw = reply[2].encode()
-                writer.write(f"HTTP/1.1 200 X\r\ncontent-length: {len(raw)}\r\nconnection: close\r\n\r\n".encode() + raw)
-            await writer.drain()
+            while await self._one(reader, writer) and self.keep_alive:
+                pass
         except (asyncio.IncompleteReadError, ConnectionError):
             pass
         finally:
@@ -86,9 +58,54 @@ class Server:
             self.open -= 1
             self.closed.set()
 
+    async def _one(self, reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> bool:
+        """Serve one request; ``True`` when the connection may serve another."""
+        head = await reader.readuntil(b"\r\n\r\n")
+        length = int([h.split(b":")[1] for h in head.split(b"\r\n") if h.lower().startswith(b"content-length")][0])
+        body = await reader.readexactly(length)
+        self.seen.append(json.loads(body))
+        reply = self.replies[min(len(self.seen) - 1, len(self.replies) - 1)]
+        kind = reply[0]
+        connection = "keep-alive" if self.keep_alive else "close"
+        if kind == "json":
+            raw = reply[2].encode()
+            extra = "".join(f"{k}: {v}\r\n" for k, v in reply[3].items()) if len(reply) > 3 else ""
+            writer.write(f"HTTP/1.1 {reply[1]} X\r\ncontent-length: {len(raw)}\r\n{extra}connection: {connection}\r\n\r\n".encode() + raw)
+        elif kind == "sse-hang":
+            writer.write(b"HTTP/1.1 200 OK\r\ncontent-type: text/event-stream\r\ntransfer-encoding: chunked\r\n\r\n")
+            for event in reply[1]:
+                raw = f"data: {event}\n\n".encode()
+                writer.write(f"{len(raw):x}\r\n".encode() + raw + b"\r\n")
+            await writer.drain()
+            await reader.read()
+            return False
+        elif kind == "sse":
+            writer.write(f"HTTP/1.1 200 OK\r\ncontent-type: text/event-stream\r\ntransfer-encoding: chunked\r\nconnection: {connection}\r\n\r\n".encode())
+            for event in [*reply[1], "[DONE]"]:
+                raw = f"data: {event}\n\n".encode()
+                writer.write(f"{len(raw):x}\r\n".encode() + raw + b"\r\n")
+            writer.write(b"0\r\n\r\n")
+        elif kind == "sse-abort":
+            writer.write(b"HTTP/1.1 200 OK\r\ncontent-type: text/event-stream\r\ntransfer-encoding: chunked\r\n\r\n")
+            for event in reply[1]:
+                raw = f"data: {event}\n\n".encode()
+                writer.write(f"{len(raw):x}\r\n".encode() + raw + b"\r\n")
+            await writer.drain()
+            writer.transport.abort()
+            return False
+        elif kind == "silent":
+            await reader.read()
+            return False
+        elif kind == "slow":
+            await asyncio.sleep(reply[1])
+            raw = reply[2].encode()
+            writer.write(f"HTTP/1.1 200 X\r\ncontent-length: {len(raw)}\r\nconnection: {connection}\r\n\r\n".encode() + raw)
+        await writer.drain()
+        return True
 
-async def make(replies: list[Any]) -> Server:
-    server = Server(replies)
+
+async def make(replies: list[Any], *, keep_alive: bool = True) -> Server:
+    server = Server(replies, keep_alive=keep_alive)
     await server.start()
     return server
 

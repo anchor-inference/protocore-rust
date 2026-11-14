@@ -1,0 +1,9 @@
+# Upstream test files at the pin whose results answer for the e2e area.
+# Every test file of the pin is in exactly one fragment of this directory;
+# the gate merges them and fails on a file listed twice or not at all.
+#
+# The area's scenarios are its own (tests/e2e/) and run on both the pin and
+# the wheel; no upstream test file answers for it.
+
+area = "e2e"
+files = []

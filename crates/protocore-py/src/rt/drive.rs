@@ -1457,6 +1457,7 @@ pub(crate) fn launch(py: Python<'_>, body: Box<dyn TurnBody>, drive: Drive) -> P
         turn: Some(turn),
         kept: None,
     };
+    crate::log_bridge::home(&queue);
     let whole = crate::log_bridge::scoped(queue, CURRENT.scope(current, whole));
     let task = TurnTask::new(Box::pin(whole), runtime, remote_only);
     if holder.task.set(task.clone()).is_err() {

@@ -156,6 +156,14 @@ pub(crate) fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
             crate::log_bridge::testing::_log_exc_info,
             &ns
         )?)?;
+        ns.add_function(wrap_pyfunction!(
+            crate::log_bridge::testing::_log_under_foreign_lock,
+            &ns
+        )?)?;
+        ns.add_function(wrap_pyfunction!(
+            crate::log_bridge::testing::_log_from_native_thread,
+            &ns
+        )?)?;
         ns.add_function(wrap_pyfunction!(callable::testing::_bridge_call, &ns)?)?;
         ns.add_function(wrap_pyfunction!(callable::testing::_bridge_call_here, &ns)?)?;
         ns.add_function(wrap_pyfunction!(
