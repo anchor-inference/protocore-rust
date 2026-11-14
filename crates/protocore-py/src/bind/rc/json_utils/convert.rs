@@ -11,7 +11,6 @@ use std::sync::OnceLock;
 use pyo3::exceptions::{
     PyOverflowError, PyRecursionError, PySyntaxError, PyTypeError, PyValueError,
 };
-use pyo3::ffi;
 use pyo3::prelude::*;
 use pyo3::sync::PyOnceLock;
 use pyo3::types::{PyBool, PyBytes, PyComplex, PyDict, PyFloat, PyList, PyString, PyTuple};
@@ -89,25 +88,7 @@ pub(super) fn py_text<'py>(py: Python<'py>, text: &PyStr) -> PyResult<Bound<'py,
 
 /// Enter one level of a recursive walk the way a C extension does, so a
 /// deep value is Python's `RecursionError`, not a native stack overflow.
-pub(super) struct Recursion;
-
-impl Recursion {
-    pub(super) fn enter(py: Python<'_>, where_: &'static std::ffi::CStr) -> PyResult<Self> {
-        // SAFETY: the GIL is held (the token proves it); the call only
-        // counts the depth and sets RecursionError past the limit.
-        if unsafe { ffi::Py_EnterRecursiveCall(where_.as_ptr()) } != 0 {
-            return Err(PyErr::fetch(py));
-        }
-        Ok(Self)
-    }
-}
-
-impl Drop for Recursion {
-    fn drop(&mut self) {
-        // SAFETY: paired with the successful enter above, GIL still held.
-        unsafe { ffi::Py_LeaveRecursiveCall() };
-    }
-}
+pub(super) use crate::rt::depth::Level as Recursion;
 
 fn py_int<'py>(py: Python<'py>, int: &Int) -> PyResult<Bound<'py, PyAny>> {
     if let Some(small) = int.as_i64() {
@@ -125,6 +106,7 @@ fn py_int<'py>(py: Python<'py>, int: &Int) -> PyResult<Bound<'py, PyAny>> {
 }
 
 pub(super) fn py_key<'py>(py: Python<'py>, key: &Key) -> PyResult<Bound<'py, PyAny>> {
+    let _level = Recursion::enter(py, c" while converting a JSON key")?;
     Ok(match key {
         Key::None => py.None().into_bound(py),
         Key::Bool(flag) => PyBool::new(py, *flag).to_owned().into_any(),

@@ -29,7 +29,12 @@ use crate::contracts::config::python_float_repr;
 pub type Dict = IndexMap<Key, Value>;
 
 /// A JSON-shaped Python value.
-#[derive(Clone, Debug)]
+///
+/// A value is as deep as the document it was read from (up to
+/// [`super::decode::NATIVE_NESTING_LIMIT`]), so it is copied on a stack
+/// [`crate::exec::stack::deep`] keeps room on, and taken apart without
+/// recursion when it is dropped.
+#[derive(Debug)]
 pub enum Value {
     None,
     Bool(bool),
@@ -137,28 +142,30 @@ impl Eq for Key {}
 
 impl Hash for Key {
     fn hash<H: Hasher>(&self, state: &mut H) {
-        if let Some(number) = self.number() {
-            0u8.hash(state);
-            number.hash(state);
-            return;
-        }
-        match self {
-            Self::None => 1u8.hash(state),
-            Self::Ellipsis => 2u8.hash(state),
-            Self::Str(text) => {
-                3u8.hash(state);
-                text.hash(state);
+        crate::exec::stack::deep(|| {
+            if let Some(number) = self.number() {
+                0u8.hash(state);
+                number.hash(state);
+                return;
             }
-            Self::Bytes(bytes) => {
-                4u8.hash(state);
-                bytes.hash(state);
+            match self {
+                Self::None => 1u8.hash(state),
+                Self::Ellipsis => 2u8.hash(state),
+                Self::Str(text) => {
+                    3u8.hash(state);
+                    text.hash(state);
+                }
+                Self::Bytes(bytes) => {
+                    4u8.hash(state);
+                    bytes.hash(state);
+                }
+                Self::Tuple(items) => {
+                    5u8.hash(state);
+                    items.hash(state);
+                }
+                Self::Bool(_) | Self::Int(_) | Self::Float(_) | Self::Complex(..) => {}
             }
-            Self::Tuple(items) => {
-                5u8.hash(state);
-                items.hash(state);
-            }
-            Self::Bool(_) | Self::Int(_) | Self::Float(_) | Self::Complex(..) => {}
-        }
+        })
     }
 }
 
@@ -231,7 +238,7 @@ impl Value {
     /// string the text `json.dumps` writes for it (`1`, `1.5`, `true`,
     /// `null`) or, for the kinds it refuses, the key's `repr`.
     pub fn to_serde_lossy(&self) -> serde_json::Value {
-        match self {
+        crate::exec::stack::deep(|| match self {
             Self::None => serde_json::Value::Null,
             Self::Bool(value) => serde_json::Value::Bool(*value),
             Self::Int(Int::Small(value)) => serde_json::Value::from(*value),
@@ -250,12 +257,12 @@ impl Value {
                     .map(|(key, value)| (key_text_lossy(key), value.to_serde_lossy()))
                     .collect(),
             ),
-        }
+        })
     }
 
     /// The value of a `serde_json` value.
     pub fn from_serde(value: &serde_json::Value) -> Self {
-        match value {
+        crate::exec::stack::deep(|| match value {
             serde_json::Value::Null => Self::None,
             serde_json::Value::Bool(flag) => Self::Bool(*flag),
             serde_json::Value::Number(number) => {
@@ -276,7 +283,7 @@ impl Value {
                     .map(|(key, value)| (Key::str(key), Self::from_serde(value)))
                     .collect(),
             ),
-        }
+        })
     }
 }
 
@@ -333,10 +340,10 @@ fn reals_equal(left: &RealRef<'_>, right: &RealRef<'_>) -> bool {
 /// An item of a container against another: the identity shortcut first,
 /// which for the shared `NaN` makes it equal to itself.
 fn items_equal(left: &Value, right: &Value) -> bool {
-    match (left, right) {
+    crate::exec::stack::deep(|| match (left, right) {
         (Value::Float(a), Value::Float(b)) if a.is_nan() && b.is_nan() => true,
         _ => left == right,
-    }
+    })
 }
 
 impl PartialEq for Value {
@@ -366,6 +373,86 @@ impl PartialEq for Value {
 impl From<&str> for Value {
     fn from(text: &str) -> Self {
         Self::str(text)
+    }
+}
+
+impl Clone for Value {
+    fn clone(&self) -> Self {
+        crate::exec::stack::deep(|| match self {
+            Self::None => Self::None,
+            Self::Bool(flag) => Self::Bool(*flag),
+            Self::Int(int) => Self::Int(int.clone()),
+            Self::Float(value) => Self::Float(*value),
+            Self::Str(text) => Self::Str(text.clone()),
+            Self::List(items) => Self::List(items.clone()),
+            Self::Dict(dict) => Self::Dict(dict.clone()),
+        })
+    }
+}
+
+impl Value {
+    /// The dict this value is, taken out of it, or the value itself.
+    pub fn into_dict(mut self) -> Result<Dict, Value> {
+        match &mut self {
+            Self::Dict(dict) => Ok(std::mem::take(dict)),
+            _ => Err(self),
+        }
+    }
+
+    /// The list this value is, taken out of it, or the value itself.
+    pub fn into_list(mut self) -> Result<Vec<Value>, Value> {
+        match &mut self {
+            Self::List(items) => Ok(std::mem::take(items)),
+            _ => Err(self),
+        }
+    }
+
+    /// A container that holds a container: the only kind whose drop would
+    /// recurse.
+    fn nests(&self) -> bool {
+        match self {
+            Self::List(items) => items.iter().any(Self::is_container),
+            Self::Dict(dict) => dict.values().any(Self::is_container),
+            _ => false,
+        }
+    }
+
+    fn is_container(&self) -> bool {
+        match self {
+            Self::List(items) => !items.is_empty(),
+            Self::Dict(dict) => !dict.is_empty(),
+            _ => false,
+        }
+    }
+
+    /// Move the containers under `self` onto `pending`, leaving `None` in
+    /// their place.
+    fn take_nested(&mut self, pending: &mut Vec<Value>) {
+        let children: &mut dyn Iterator<Item = &mut Value> = match self {
+            Self::List(items) => &mut items.iter_mut(),
+            Self::Dict(dict) => &mut dict.values_mut(),
+            _ => return,
+        };
+        for child in children {
+            if child.is_container() {
+                pending.push(std::mem::replace(child, Self::None));
+            }
+        }
+    }
+}
+
+impl Drop for Value {
+    fn drop(&mut self) {
+        // A flat container (the common value) drops as it is; a nested one
+        // is emptied level by level, so no drop goes deeper than one level.
+        if !self.nests() {
+            return;
+        }
+        let mut pending = Vec::new();
+        self.take_nested(&mut pending);
+        while let Some(mut value) = pending.pop() {
+            value.take_nested(&mut pending);
+        }
     }
 }
 
@@ -415,23 +502,5 @@ mod tests {
             value.to_serde_lossy(),
             serde_json::json!(["x\u{FFFD}", null])
         );
-    }
-}
-
-impl Value {
-    /// The dict this value is, taken out of it, or the value itself.
-    pub fn into_dict(self) -> Result<Dict, Value> {
-        match self {
-            Self::Dict(dict) => Ok(dict),
-            other => Err(other),
-        }
-    }
-
-    /// The list this value is, taken out of it, or the value itself.
-    pub fn into_list(self) -> Result<Vec<Value>, Value> {
-        match self {
-            Self::List(items) => Ok(items),
-            other => Err(other),
-        }
     }
 }
