@@ -106,3 +106,51 @@ async def test_a_logger_named_by_its_record_does_not_set_the_threshold_of_the_ta
     async for _ in run_generator(None, scripted([("log", named, 10, "shown"), ("emit", 1)])):
         pass
     assert [r.getMessage() for r in caplog.records if r.name == named] == ["shown"]
+
+
+@pytest.mark.turn_paths("consumer")
+def test_a_record_written_under_a_native_lock_is_delivered_when_the_lock_goes(caplog):
+    """No later record of the thread, no step of a turn: the release of the
+    thread's last native lock delivers what waited under it."""
+    caplog.set_level(logging.WARNING, logger=LOGGER)
+
+    _native._log_under_native_lock(LOGGER, "under a native lock")
+
+    assert [r.getMessage() for r in caplog.records if r.name == LOGGER] == ["under a native lock"]
+
+
+@pytest.mark.turn_paths("consumer")
+def test_a_drain_dropped_with_its_loop_does_not_hold_up_the_next(scripted, caplog):
+    """A drain queued on a loop that goes before it runs is dropped with the
+    loop's queue; the next record of a native thread schedules its own."""
+    import asyncio
+    import gc
+
+    from protocore.native import run_generator
+
+    async def turn():
+        async for _ in run_generator(None, scripted([("emit", 1)])):
+            pass
+
+    caplog.set_level(logging.WARNING, logger=LOGGER)
+    first = asyncio.new_event_loop()
+    first.run_until_complete(turn())
+    # The loop is not running: the drain waits in its queue.
+    _native._log_from_native_thread(LOGGER, "queued on a loop that stopped")
+    assert _native._drain_scheduled()
+    first.close()
+    del first
+    gc.collect()
+    assert not _native._drain_scheduled()
+
+    async def later():
+        await turn()
+        _native._log_from_native_thread(LOGGER, "after the next turn")
+        for _ in range(200):
+            if any(r.getMessage() == "after the next turn" for r in caplog.records):
+                break
+            await asyncio.sleep(0.01)
+
+    asyncio.run(later())
+    messages = [r.getMessage() for r in caplog.records if r.name == LOGGER]
+    assert messages == ["queued on a loop that stopped", "after the next turn"]

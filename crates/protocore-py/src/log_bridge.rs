@@ -82,7 +82,7 @@ use std::collections::{HashMap, VecDeque};
 use std::future::Future;
 use std::pin::Pin;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::task::{Context, Poll};
 
 use arc_swap::ArcSwapOption;
@@ -195,8 +195,20 @@ fn python_thread() -> bool {
 /// The queue of the loop that last launched native work: where a drain of
 /// [`OFF_LOOP`] is scheduled when records arrive between two turns.
 static HOME: ArcSwapOption<QueueCore> = ArcSwapOption::const_empty();
-/// A drain is queued on [`HOME`] and has not started yet.
-static DRAIN_SCHEDULED: AtomicBool = AtomicBool::new(false);
+/// The queue (its address) a drain is queued on that has not started yet;
+/// `0` for none. A drain dropped without running (its loop went) clears it,
+/// and a queue that is not the home one any more does not hold it up.
+static DRAIN_SCHEDULED: AtomicUsize = AtomicUsize::new(0);
+
+/// Clears [`DRAIN_SCHEDULED`] for its queue when the job that holds it runs
+/// or is dropped unrun.
+struct DrainScheduled(usize);
+
+impl Drop for DrainScheduled {
+    fn drop(&mut self) {
+        let _ = DRAIN_SCHEDULED.compare_exchange(self.0, 0, Ordering::AcqRel, Ordering::Acquire);
+    }
+}
 
 /// `queue` is the loop native work was just launched on (`rt::drive::launch`).
 pub(crate) fn home(queue: &Arc<QueueCore>) {
@@ -232,20 +244,27 @@ fn schedule_drain() {
     if queue.is_gone() || queue.wakeup_kind() == "threadsafe" {
         return;
     }
-    if DRAIN_SCHEDULED.swap(true, Ordering::AcqRel) {
+    let at = Arc::as_ptr(&queue) as usize;
+    if DRAIN_SCHEDULED.swap(at, Ordering::AcqRel) == at {
         return;
     }
-    queue.push(LoopJob::Run(Box::new(drain_off_loop)));
+    let scheduled = DrainScheduled(at);
+    queue.push(LoopJob::Run(Box::new(move |py| {
+        // Cleared before the drain: a record that arrives while it runs
+        // schedules a drain of its own.
+        drop(scheduled);
+        drain_off_loop(py);
+    })));
 }
 
 /// Deliver the records native threads wrote outside a turn, on a thread
 /// with the GIL that holds no native lock.
 pub(crate) fn drain_off_loop(py: Python<'_>) {
     if protocore::exec::lock::locks_held() > 0 {
+        // Not here: the records stay for the next drain, which the next
+        // record (or the next step of a turn) makes.
         return;
     }
-    // Records that arrive from now on schedule a drain of their own.
-    DRAIN_SCHEDULED.store(false, Ordering::Release);
     loop {
         let (records, dropped) = OFF_LOOP.with(|q| {
             (
@@ -579,6 +598,9 @@ impl<S: tracing::Subscriber> Layer<S> for LogBridge {
         };
         if protocore::exec::lock::locks_held() > 0 {
             PENDING.with(|p| p.borrow_mut().push(record));
+            // Delivered when the thread lets go of its last native lock, not
+            // at its next record, which may never come.
+            protocore::exec::lock::after_last_unlock();
             return;
         }
         flush_pending();
@@ -589,6 +611,9 @@ impl<S: tracing::Subscriber> Layer<S> for LogBridge {
 /// Install the layer as the global subscriber unless the process has one.
 pub(crate) fn install(py: Python<'_>) {
     use tracing_subscriber::layer::SubscriberExt;
+    // What a thread buffered under a native lock goes when it lets go of
+    // the last one.
+    protocore::exec::lock::set_on_last_unlock(flush_pending);
     let subscriber = tracing_subscriber::registry().with(LogBridge);
     if tracing::subscriber::set_global_default(subscriber).is_err()
         && let Ok(logger) = get_logger(py, "protocore.native")
@@ -714,6 +739,27 @@ pub(crate) mod testing {
             tracing::warn!(target: "protocore.native", py_logger = logger.as_str(), "{msg}");
         });
         let _ = py.detach(move || writer.join());
+    }
+
+    /// `_drain_scheduled() -> bool`: a drain of the records of native threads
+    /// is queued on a loop and has not started.
+    #[pyfunction]
+    pub(crate) fn _drain_scheduled() -> bool {
+        super::DRAIN_SCHEDULED.load(std::sync::atomic::Ordering::Acquire) != 0
+    }
+
+    /// `_log_under_native_lock(logger, msg)`: a WARNING record for `logger`
+    /// written on this thread while it holds a native lock, and nothing
+    /// written after it: the record may not be delivered under the lock,
+    /// and is when the lock is let go.
+    #[pyfunction]
+    pub(crate) fn _log_under_native_lock(py: Python<'_>, logger: String, msg: String) {
+        let lock = protocore::exec::lock::LevelLock::new(protocore::exec::lock::Level::Engine, ());
+        py.detach(|| {
+            lock.with(|()| {
+                tracing::warn!(target: "protocore.native", py_logger = logger.as_str(), "{msg}");
+            });
+        });
     }
 
     /// `_log_exc_info(logger, msg, exc, native)`: a WARNING record for
