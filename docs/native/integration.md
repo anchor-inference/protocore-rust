@@ -45,6 +45,34 @@ for it), `export/gate/native_exceptions.d/integration.toml`, `export/gate/log_me
 `export/gate/gate.d/integration.toml` (its checks) and `export/facade/native.d/integration.toml` (the
 names the extension builds for its modules).
 
+## Unsafe code, dependencies, fuzzing
+
+* **Unsafe code.** The workspace denies `unsafe_op_in_unsafe_fn` and clippy's
+  `undocumented_unsafe_blocks` and `missing_safety_doc`
+  (`[workspace.lints]`): every unsafe block carries a `// SAFETY:` comment with
+  the invariant it rests on, every unsafe function a `# Safety` section.
+  `protocore-openai` forbids unsafe code; `protocore` denies it, with one
+  allowed call (`clock_gettime`, `exec::clock`). In the binding, the calls into
+  the interpreter PyO3 has no safe form of are behind safe functions of
+  `rt::pyobj` (`generic_setattr`, `refcnt`) and `rt::depth` (`Level`).
+* **Panics.** `panic = "unwind"` in every profile. A turn's future, and the
+  work it leaves running, run under `catch_unwind` (`rt/drive.rs`): a panic
+  ends that turn with `PanicException` and nothing else
+  (`crates/protocore-py/tests/test_rt_panic.py`); a `#[pyfunction]` or a
+  method panics into `PanicException` through PyO3; the wake-up relay thread
+  catches a job's panic. No `extern "C"` function is written by hand.
+* **Dependencies.** `deny.toml`: `cargo deny --locked check advisories
+  licenses bans sources` (RustSec advisories, unmaintained and yanked crates
+  are errors; licenses from the list there; crates.io only).
+* **Fuzzing.** `fuzz/` is a cargo-fuzz workspace of its own, outside the
+  main build: `json_stream` (every `json_utils` parser, whole and in chunks,
+  repair and the literal reader), `template_render` (bundled templates and
+  filter bodies over a context from the input), `snapshot_resume`
+  (`migrate_snapshot` and a resume of a fresh engine from a patched real
+  snapshot) and `sse_stream` (a provider's body through lines, SSE, JSON
+  chunks and the stream assembler). `cargo +nightly fuzz run -O <target>`
+  from `fuzz/`; a crash found is fixed with its input as a test of the area.
+
 ## Seams of the turn
 
 `runtime/query/mod.rs` carries the orchestration of `query.py` step by step:
