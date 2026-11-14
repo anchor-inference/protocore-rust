@@ -57,6 +57,8 @@ files = [
     "docs/substitution.md",
     "README.md",
     "README.en.md",
+    "docs/migration.md",
+    "scripts/check_doc_links.py",
     "export/facade/native.d/gate.toml",
     "export/gate/subsets.d/gate.toml",
     "export/gate/native_exceptions.d/gate.toml",

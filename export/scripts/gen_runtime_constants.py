@@ -186,8 +186,23 @@ def doc(text: str, indent: str) -> list[str]:
             lines.append(f"{indent}///")
         # One line per paragraph: a wrapped line that happens to start with
         # "- " or "1." would read as a Markdown list item.
-        lines.append(f"{indent}/// {' '.join(paragraph.split())}")
+        lines.append(f"{indent}/// {escape_tags(' '.join(paragraph.split()))}")
     return lines
+
+
+_TAG = re.compile(r"<(?=/?[A-Za-z])")
+
+
+def escape_tags(line: str) -> str:
+    """Escape the ``<`` that opens something HTML-like, outside code spans.
+
+    A description that names ``<path>`` in prose would otherwise be read by
+    rustdoc as an unclosed HTML tag.
+    """
+    parts = line.split("`")
+    for i in range(0, len(parts), 2):
+        parts[i] = _TAG.sub(r"\\<", parts[i])
+    return "`".join(parts)
 
 
 def render(catalog: dict) -> str:

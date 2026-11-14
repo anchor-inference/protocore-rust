@@ -42,6 +42,7 @@ pub struct TokenizeCounter {
 }
 
 impl TokenizeCounter {
+    /// A counter for the route at `root`, sending through `transport` when the host has its own client.
     pub fn new(
         client: reqwest::Client,
         transport: Option<Arc<dyn Transport>>,

@@ -22,9 +22,11 @@ stretches that call a port between taking their inputs and writing their
 result are listed in `docs/substitution.md`, as the scanner of the lock
 discipline finds them.
 
-A GIL-free turn is the goal this document describes, not a property of the
-current code. Everything below is written as the design to reach; read
-"the crate does not take the GIL" and the rules of §7 as targets.
+The turn this document describes is the one in `crates/protocore`: a worker
+thread of the runtime never takes the GIL, and what the turn needs from Python
+objects it asks of the task that consumes it (see [`bridge.md`](bridge.md)). The
+text below is the design as first written; where it says a thing is a target,
+"Where the port stands" in [`../native.md`](../native.md) says how far it got.
 
 ---
 
