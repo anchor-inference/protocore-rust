@@ -44,6 +44,10 @@ minijinja = { version = "3.0.5", features = ["preserve_order"] }
 crossbeam-queue = "0.3.14"
 # eventfd(2), the binding's wake-up of the host's loop on Linux.
 libc = "0.2.191"
+# Stack room for walks whose depth the data chooses: a walk takes a fresh
+# segment from the heap when the thread's stack runs low, so the depth a
+# model or a caller nests to does not decide whether the process survives.
+stacker = "0.1.25"
 
 # The binding.
 pyo3 = { version = "0.29.2", default-features = false, features = ["macros"] }
