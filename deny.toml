@@ -9,6 +9,15 @@
 
 [graph]
 all-features = true
+# Every platform a wheel is built for (and the ones a developer builds on), so
+# a crate only one of them links is checked too.
+targets = [
+    "x86_64-unknown-linux-gnu",
+    "aarch64-unknown-linux-gnu",
+    "x86_64-apple-darwin",
+    "aarch64-apple-darwin",
+    "x86_64-pc-windows-msvc",
+]
 
 [advisories]
 # A crate with a published vulnerability fails the job; so does one the
@@ -35,14 +44,20 @@ allow = [
     "Unicode-3.0",
     "Unlicense",
     "Zlib",
+    # The workspace's own crates, checked too (below).
+    "MPL-2.0",
 ]
 
 [licenses.private]
-# The workspace's own crates are not published (publish = false).
-ignore = true
+# The workspace's own crates are not published (publish = false), and their
+# license is checked all the same: a crate of the workspace that lost its
+# `license = "MPL-2.0"` would ship unlicensed.
+ignore = false
 
 [bans]
-multiple-versions = "allow"
+# Two versions of one crate are listed (the ecosystem has a few), not refused.
+multiple-versions = "warn"
+highlight = "all"
 wildcards = "deny"
 allow-wildcard-paths = true
 
@@ -50,3 +65,5 @@ allow-wildcard-paths = true
 unknown-registry = "deny"
 unknown-git = "deny"
 allow-registry = ["https://github.com/rust-lang/crates.io-index"]
+# No crate from a git repository.
+allow-git = []
