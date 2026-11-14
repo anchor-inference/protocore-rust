@@ -344,9 +344,12 @@ impl PyTokenUsage {
         for key in given.keys() {
             let name: String = key.extract()?;
             if !NAMES.contains(&name.as_str()) {
-                return Err(pyo3::exceptions::PyTypeError::new_err(format!(
-                    "TokenUsage.add() got an unexpected keyword argument '{name}'"
-                )));
+                return Err(crate::types::interpreter::unexpected_keyword(
+                    py,
+                    "TokenUsage.add",
+                    std::iter::once("self").chain(NAMES.iter().copied()),
+                    &name,
+                ));
             }
         }
         let mut counts = Vec::with_capacity(4);
