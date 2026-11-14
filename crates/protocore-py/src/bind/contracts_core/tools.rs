@@ -44,7 +44,20 @@ pub struct ToolContextDoc {
     pub metadata: Map<String, Value>,
 }
 
-impl ContractModel for ToolContextDoc {}
+impl ContractModel for ToolContextDoc {
+    /// The evidence provenance is a model of the pin's with checks of its own
+    /// (a root origin at depth 0, a producer binding that names itself).
+    fn validate(&self) -> Result<(), String> {
+        match &self.evidence {
+            Some(evidence) => evidence.validate(),
+            None => Ok(()),
+        }
+    }
+}
+
+fn checked(value: &ToolContextDoc) -> Result<(), String> {
+    value.validate()
+}
 
 frozen_py_model!(
     PyToolContext,
@@ -53,6 +66,7 @@ frozen_py_model!(
     ToolContextDoc,
     interned = [],
     host = ["run_state"],
+    validate = checked,
     hooks = ToolContextHooks,
     mirror = ["metadata"],
 );
