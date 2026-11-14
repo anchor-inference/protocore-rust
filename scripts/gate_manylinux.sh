@@ -67,7 +67,8 @@ docker run --rm --label protocore-rust-ci ${GATE_DOCKER_ARGS:-} --user "$(id -u)
         fi
         rustup toolchain install "$TOOLCHAIN" --profile minimal >/dev/null
         [ -z "$TARGET_ARGS" ] || rustup target add --toolchain "$TOOLCHAIN" aarch64-unknown-linux-gnu >/dev/null
-        if [ -x /opt/python/cp312-cp312/bin/python ]; then py=/opt/python/cp312-cp312/bin/python; else py=python3.12; fi
+        # CPython 3.12 of the build machine runs maturin and auditwheel (/opt/python of the cross image is aarch64).
+        if [ -z "$TARGET_ARGS" ]; then py=/opt/python/cp312-cp312/bin/python; else py=python3.12; fi
         if [ "$(maturin --version 2>/dev/null)" != "maturin $MATURIN_VERSION" ] \
                 || [ "$("$py" -m auditwheel --version 2>/dev/null | cut -d" " -f2)" != "$AUDITWHEEL_VERSION" ]; then
             "$py" -m pip install -q --user "maturin==$MATURIN_VERSION" "auditwheel==$AUDITWHEEL_VERSION"
