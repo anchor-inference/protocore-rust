@@ -106,6 +106,8 @@ struct Store {
     counter: u64,
 }
 
+crate::gc::trace_fields!(Store { units });
+
 /// `InMemoryWorkspace()`.
 #[pyclass(
     module = "protocore.tests_support.adapters",
@@ -118,6 +120,11 @@ struct Store {
 pub(crate) struct PyInMemoryWorkspace {
     store: LevelLock<Store>,
 }
+
+crate::gc::gc_class!(PyInMemoryWorkspace {
+    traverse: [store],
+    clear_shared: [store]
+});
 
 fn s(unit: &Bound<'_, PyAny>, field: &str) -> PyResult<String> {
     unit.getattr(field)?.extract()

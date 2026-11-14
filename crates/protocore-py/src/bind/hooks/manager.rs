@@ -592,12 +592,16 @@ struct Kept {
     scope: Option<Py<PyAny>>,
 }
 
+crate::gc::trace_fields!(Kept { handler, scope });
+
 /// The core's lifecycle registry and dispatcher.
 #[pyclass(subclass, name = "HookManager", module = "protocore.hooks.manager")]
 pub(crate) struct PyHookManager {
     inner: HookManager,
     kept: Arc<LevelLock<HashMap<i64, Kept>>>,
 }
+
+crate::gc::gc_class!(PyHookManager { traverse: [kept] });
 
 impl PyHookManager {
     fn prune(&self) {

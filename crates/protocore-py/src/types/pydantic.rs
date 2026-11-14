@@ -2693,6 +2693,10 @@ struct WrittenBy {
     json: bool,
 }
 
+crate::gc::gc_class!(WrittenBy {
+    traverse: [value, written]
+});
+
 #[pymethods]
 impl WrittenBy {
     fn __call__(&self, py: Python<'_>, value: &Bound<'_, PyAny>) -> PyResult<Py<PyAny>> {
@@ -2725,6 +2729,8 @@ struct AskedFor {
     exclude_none: bool,
     asked: Option<Py<PyDict>>,
 }
+
+crate::gc::gc_class!(AskedFor { traverse: [asked] });
 
 #[pymethods]
 impl AskedFor {

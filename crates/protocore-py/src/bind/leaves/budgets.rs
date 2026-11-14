@@ -15,7 +15,6 @@
 //! what `dataclasses` reads off a dataclass is the types area's emulation.
 
 use std::sync::Arc;
-use std::task::Waker;
 
 use protocore::runtime::run_work_budget::{
     self as work, ChildRunGrant, RUN_TREE_TOKEN_BUDGET_EXHAUSTED, RunWorkLedger,
@@ -59,6 +58,10 @@ pub(crate) struct PyChildRunGrant {
     reason: Py<PyAny>,
     remaining: Py<PyAny>,
 }
+
+crate::gc::gc_class!(PyChildRunGrant {
+    traverse: [requested, granted, reason, remaining]
+});
 
 impl PyChildRunGrant {
     fn from_core(py: Python<'_>, grant: ChildRunGrant) -> PyResult<Py<Self>> {
@@ -462,6 +465,8 @@ pub(crate) struct PySubagentTreeBudget {
     cap: Py<PyAny>,
 }
 
+crate::gc::gc_class!(PySubagentTreeBudget { traverse: [cap] });
+
 /// The reference's `_semaphore`, read-only: `locked()` and `_value`.
 #[pyclass(
     frozen,
@@ -629,10 +634,7 @@ impl Acquire {
 
     fn suspend(&mut self, py: Python<'_>, id: u64) -> PyResult<Step> {
         let (future, event_loop) = loop_future(py)?;
-        let waker = Waker::from(Arc::new(FutureWaker {
-            future: future.clone_ref(py),
-            event_loop,
-        }));
+        let waker = FutureWaker::waker(py, &future, event_loop)?;
         if self.budget.poll_wait(id, Some(&waker)) {
             return self.finish(py);
         }
@@ -702,6 +704,8 @@ pub(crate) struct PySubagentTreePermit {
     budget: Py<PySubagentTreeBudget>,
     permit: Arc<SharedSubagentTreePermit>,
 }
+
+crate::gc::gc_class!(PySubagentTreePermit { traverse: [budget] });
 
 /// The host's object over a permit the crate holds (one it minted for a
 /// child it dispatches): a fresh `SubagentTreePermit` over the same shared

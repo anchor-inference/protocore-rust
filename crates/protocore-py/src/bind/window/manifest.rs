@@ -47,6 +47,10 @@ pub(crate) struct PyManifestDiff {
     history_known: Py<PyAny>,
 }
 
+crate::gc::gc_class!(PyManifestDiff {
+    traverse: [changed, prefix_break, first_changed_message, history_known]
+});
+
 impl PyManifestDiff {
     fn fields<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyTuple>> {
         PyTuple::new(

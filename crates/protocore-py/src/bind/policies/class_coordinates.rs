@@ -31,6 +31,8 @@ struct ClassCoordinates {
     members: &'static [&'static str],
 }
 
+crate::gc::gc_class!(ClassCoordinates { traverse: [owner] });
+
 #[pymethods]
 impl ClassCoordinates {
     fn __get__(

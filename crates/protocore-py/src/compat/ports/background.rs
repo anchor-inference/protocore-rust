@@ -8,14 +8,11 @@
 use std::sync::Arc;
 
 use protocore::contracts::background::{AgentRef, BackgroundTaskView};
-use protocore::ports::background::{
-    BackgroundTaskPool, StartWork, TerminalObserver, Unsubscribe, WorkHandle, WorkPool,
-};
+use protocore::ports::background::{BackgroundTaskPool, StartWork, WorkHandle, WorkPool};
 use protocore::ports::contract::{TaskRecord, TaskView, WorkSpec};
 use protocore::ports::drive::CallCx;
 use protocore::ports::{HostValue, PortError, PortFuture, ready};
 use pyo3::prelude::*;
-use pyo3::types::{PyCFunction, PyTuple};
 
 use crate::compat::convert::{Args, FromHost, enum_value, waits_for_types};
 use crate::compat::host::{HostObj, Shape, shape};
@@ -83,13 +80,6 @@ const WP_STOP_SESSION: Shape = shape!(
     "stop_session",
     Async,
     ["scope", "grace_seconds"],
-    []
-);
-const WP_SUBSCRIBE: Shape = shape!(
-    "protocore.contracts.background.IWorkPool",
-    "subscribe",
-    Sync,
-    ["on_terminal"],
     []
 );
 const WH_IDENTITY: Shape = shape!(
@@ -275,54 +265,6 @@ impl WorkPool for PyWorkPool {
             Args::new().pos(scope.to_owned()).pos(grace_seconds),
         )
     }
-    fn subscribe(
-        &self,
-        cx: &CallCx,
-        on_terminal: TerminalObserver,
-    ) -> Result<Unsubscribe, PortError> {
-        let unsubscribe: Unsubscriber =
-            self.0
-                .call_sync(cx, &WP_SUBSCRIBE, Args::new().pos(Observer(on_terminal)))?;
-        Ok(Box::new(move || {
-            let _ = py_try_enter(|py| {
-                if let Err(err) = unsubscribe.0.bind(py).call0() {
-                    err.write_unraisable(py, None);
-                }
-            });
-        }))
-    }
-}
-
-/// The crate's terminal observer as the Python callable the pool calls with
-/// each terminal `TaskRecord`.
-struct Observer(TerminalObserver);
-
-impl crate::compat::convert::ToHost for Observer {
-    fn to_host(self, py: Python<'_>) -> PyResult<Py<PyAny>> {
-        let observer = self.0;
-        let f = PyCFunction::new_closure(
-            py,
-            None,
-            None,
-            move |args: &Bound<'_, PyTuple>, _kw| -> PyResult<()> {
-                let record = TaskRecord::from_host(&args.get_item(0)?)?;
-                let observer = observer.clone();
-                // The observer is native code: let go of the GIL while it runs.
-                args.py().detach(move || observer(record));
-                Ok(())
-            },
-        )?;
-        Ok(f.into_any().unbind())
-    }
-}
-
-/// What `subscribe` returned: the callable that unsubscribes.
-struct Unsubscriber(Py<PyAny>);
-
-impl FromHost for Unsubscriber {
-    fn from_host(value: &Bound<'_, PyAny>) -> PyResult<Self> {
-        Ok(Unsubscriber(value.clone().unbind()))
-    }
 }
 
 /// A `WorkHandle` of the host.
@@ -357,7 +299,6 @@ pub(crate) const SHAPES: &[Shape] = &[
     WP_HANDLE,
     WP_STOP,
     WP_STOP_SESSION,
-    WP_SUBSCRIBE,
     WH_IDENTITY,
     WH_WAIT,
     WH_STOP,

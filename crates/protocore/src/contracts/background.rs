@@ -13,7 +13,7 @@
 //! through ([`BackgroundTaskView`]), and the one line a finished task is
 //! described by ([`describe_finished_task`]). The pool itself
 //! (`IBackgroundTaskPool`, `IWorkPool`) and the handle over launched work
-//! (`WorkHandle`, `StartWork`, `TerminalObserver`) are ports
+//! (`WorkHandle`, `StartWork`) are ports
 //! (`crate::ports`).
 
 use serde::{Serialize, Serializer};

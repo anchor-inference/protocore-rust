@@ -762,6 +762,10 @@ pub(crate) struct PyToolIndex {
     lexicon: Option<Py<PyLexicon>>,
 }
 
+crate::gc::gc_class!(PyToolIndex {
+    traverse: [catalogue, settings, lexicon]
+});
+
 impl PyToolIndex {
     pub(crate) fn wrap(
         py: Python<'_>,

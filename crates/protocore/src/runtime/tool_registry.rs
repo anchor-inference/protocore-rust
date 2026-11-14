@@ -136,6 +136,20 @@ fn sorted_by_name<T>(mut tools: Vec<(String, T)>) -> Vec<(String, T)> {
     tools
 }
 
+impl<T> RegistryCore<T> {
+    /// `f` on every registered tool, for a caller that may not wait (a
+    /// garbage-collector traversal of a binding): `None`, and nothing done,
+    /// when the catalogue is held at the moment. The caller holds no native
+    /// lock.
+    pub fn try_each_tool<E>(
+        &self,
+        mut f: impl FnMut(&T) -> Result<(), E>,
+    ) -> Option<Result<(), E>> {
+        self.state
+            .try_with(|state| state.tools.values().try_for_each(&mut f))
+    }
+}
+
 impl<T: Clone> RegistryCore<T> {
     pub fn new(lexicon: LexiconChoice) -> Self {
         let index = IndexCache {

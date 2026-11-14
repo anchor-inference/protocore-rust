@@ -33,6 +33,10 @@ pub(crate) struct PyResultProjection {
     dropped_chars: Py<PyAny>,
 }
 
+crate::gc::gc_class!(PyResultProjection {
+    traverse: [content, dropped_chars]
+});
+
 impl PyResultProjection {
     fn fields<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyTuple>> {
         PyTuple::new(py, [self.content.bind(py), self.dropped_chars.bind(py)])

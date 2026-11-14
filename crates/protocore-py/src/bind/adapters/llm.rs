@@ -116,6 +116,10 @@ pub(crate) struct PyInMemoryLLMProvider {
     mirrored: std::sync::atomic::AtomicUsize,
 }
 
+crate::gc::gc_class!(PyInMemoryLLMProvider {
+    traverse: [calls_list]
+});
+
 /// The private attributes the reference's in-memory adapter of `class`
 /// sets in its `__init__` (`tests_support/adapters.py`), which the native
 /// adapter keeps as its own state instead: reading one is `UnbuiltError`
@@ -398,6 +402,11 @@ struct EventStream {
     events: VecDeque<LLMStreamEvent>,
     finished: bool,
 }
+
+crate::gc::gc_class!(EventStream {
+    traverse: [request],
+    clear: [request]
+});
 
 impl EventStream {
     fn step(&mut self, py: Python<'_>) -> PyResult<Option<Py<PyAny>>> {

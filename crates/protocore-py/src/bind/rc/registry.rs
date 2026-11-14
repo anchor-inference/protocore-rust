@@ -70,6 +70,10 @@ pub(crate) struct PyConstantGroup {
     provisional: bool,
 }
 
+crate::gc::gc_class!(PyConstantGroup {
+    traverse: [specs, invariants]
+});
+
 fn text_field(py: Python<'_>, name: &str, value: &Bound<'_, PyAny>) -> PyResult<String> {
     if !value.is_instance_of::<PyString>() {
         return Err(invalid(

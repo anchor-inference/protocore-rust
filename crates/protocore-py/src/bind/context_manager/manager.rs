@@ -77,6 +77,17 @@ pub(crate) struct PyContextManager {
     engine_held: AtomicBool,
 }
 
+crate::gc::gc_class!(PyContextManager {
+    traverse: [
+        rc,
+        blob_store,
+        compaction_llm,
+        prompts,
+        tool_roles,
+        token_estimator
+    ]
+});
+
 fn prompts_of(obj: &Bound<'_, PyAny>) -> Option<Arc<dyn PromptTemplateProvider>> {
     if obj.is_none() {
         None
@@ -743,6 +754,16 @@ pub(crate) struct PyContextBundle {
     #[pyo3(get)]
     budgets: Py<PyAny>,
 }
+
+crate::gc::gc_class!(PyContextBundle {
+    traverse: [
+        system_prompt_sections,
+        tools,
+        messages,
+        active_language,
+        budgets
+    ]
+});
 
 impl PyContextBundle {
     fn fields(&self, py: Python<'_>) -> Vec<Py<PyAny>> {
