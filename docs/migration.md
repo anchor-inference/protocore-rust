@@ -5,7 +5,34 @@ version (`2.0.0a26`). A host changes the distribution it installs, not its
 imports. This page says what to expect, how to check your own code before you
 switch, and how to go back.
 
+## 0. Installing the wheel
+
+`protocore-rust` is not on PyPI and will not be published there. A plain
+`pip install protocore-rust` finds nothing (or a package that is not this one), so the
+wheel comes as a file: from the artifacts of a release, or built locally. The
+commands are in the "Install" section of [`../README.en.md`](../README.en.md); the
+short form:
+
+```bash
+# the artifact of the release workflow for the tag v2.0.0a26: two wheels,
+# the source archive and SHA256SUMS
+gh run download <run-id> --repo <owner>/protocore-rust -n release-v2.0.0a26 -D release
+(cd release && sha256sum --ignore-missing -c SHA256SUMS)   # OK for every file you keep
+pip install release/protocore_rust-2.0.0a26-cp312-abi3-manylinux_2_28_x86_64.whl
+
+# or build the release wheel yourself (Docker; --arch aarch64 cross-compiles)
+scripts/gate_manylinux.sh   # -> target/manylinux/wheels/x86_64/release/
+```
+
+Check the sums on the machine that installs, before `pip install`; a file whose line
+says `FAILED` or is missing from `SHA256SUMS` is not installed. The wheels are
+`abi3` (CPython 3.12, 3.13 and 3.14), `manylinux_2_28`, for x86_64 and aarch64. The
+source archive needs Rust 1.98 and `maturin`. Install the wheel into the environment
+that has no `protocore`, or after `pip uninstall protocore`.
+
 ## 1. What stays the same
+
+<!-- bench:final -->
 
 - Every module of the pin imports: 170 of 170 (the pin's 169 and
   `protocore._native`). `from protocore.runtime.query_engine import QueryEngine`,
@@ -22,6 +49,22 @@ switch, and how to go back.
   in what is time- or random-valued (timestamps, ids).
 - Pydantic stays a dependency; `model_dump`, `model_validate`, `model_copy` and
   the JSON schema of the types work as on the pin.
+- A wrong value in a native model raises `pydantic.ValidationError` with one error
+  per field, as on the pin: `errors()` has `type` (`missing`, `extra_forbidden`,
+  `string_type`, ...), `loc`, `msg`, `input`, `ctx` and `url`, in the pin's order, so a
+  host that builds an HTTP 422 from `errors()` gets the same body. The constructor,
+  `model_validate` and `model_validate_json` agree. A valid input pays nothing for
+  this.
+- A wrong argument of a native function, method or constructor (too many positional
+  arguments, a missing one, an unknown keyword) raises `TypeError` before the call does
+  anything, with the interpreter's text where the call takes the pin's signature. The
+  few places where PyO3 words the message itself are listed in [`native.md`](native.md),
+  "Silent differences the owner decides on".
+- The engine and the objects it holds take part in the cyclic garbage collector, as
+  Python objects do: an engine that refers to a provider, a tool or a dispatcher which
+  refers back to the engine is collected when the last outside reference goes, not
+  kept for the life of the process. An engine is never collected under its own running
+  turn.
 - Python `ILLMProvider` implementations, tools, hooks, stores and policies you
   wrote keep working. They run on the event loop's thread, in the task that
   consumes the turn. A provider written in Python is the compatibility lane:
@@ -33,8 +76,12 @@ event loop released between events. See [`../README.en.md`](../README.en.md),
 
 ## 2. What refuses loudly
 
-A difference is either gone (fixed to match the pin) or accepted and loud. Nothing
-is meant to differ silently; if you find a silent difference, it is a defect.
+<!-- bench:final -->
+
+A difference is gone (fixed to match the pin), accepted and loud (the table
+below), or silent and listed for the owner in [`native.md`](native.md), "Silent
+differences the owner decides on"; a silent difference that is not on that list is a
+defect.
 
 | You do | You get |
 |---|---|
@@ -46,6 +93,8 @@ is meant to differ silently; if you find a silent difference, it is a defect.
 | put a value into a snapshot that JSON or the pin's schema cannot take (a float outside the finite set, an integer beyond `i64`) | `TypeError`, `OverflowError` or `SnapshotError`, naming the field ([`native/snapshot.md`](native/snapshot.md)) |
 | use `socks5` proxies with `NativeOpenAICompatibleProvider` | the request fails; use the Python provider for such a proxy |
 | call `inspect.getsource` on a native method of the engine | `TypeError`: a native method has no Python source |
+| hand the engine a builtin `list` or `dict` that something else still refers to (`engine._steer_queue = rows` while `rows` is a variable; a dict put into `profile_audit`; `_last_request_manifest = manifest`) | `protocore._rs.CopiedContainerWarning`, naming the attribute. The engine keeps a typed copy, so a later `rows.append(x)` no longer reaches it, as it would on the pin. A temporary (`engine._steer_queue = [*queue, item]`, `list(...)`, a row written in the call) is taken without a word. To silence it: assign a copy and drop your alias, or `warnings.filterwarnings("ignore", category=protocore._rs.CopiedContainerWarning)`. To make it an error: `-W error::protocore._rs.CopiedContainerWarning`. |
+| meet a bug of the native code that panics (a Rust `panic!`) | `pyo3_runtime.PanicException`, a subclass of `RuntimeError`, so `except Exception` catches it; its text ends with where it happened (`panicked at file:line:col`). A panic in a turn ends that turn with it; the loop, the runtime and the process keep serving. Report it with the text. |
 
 ## 3. Accepted deviations
 
@@ -90,8 +139,8 @@ compare the results.
 ```bash
 # the reference
 uv venv .venv-ref && uv pip install -p .venv-ref protocore==2.0.0a26 pytest pytest-asyncio
-# the wheel
-uv venv .venv-rust && uv pip install -p .venv-rust protocore-rust pytest pytest-asyncio
+# the wheel (a file from section 0, checked against SHA256SUMS; not on PyPI)
+uv venv .venv-rust && uv pip install -p .venv-rust release/protocore_rust-2.0.0a26-*.whl pytest pytest-asyncio
 # add your own dependencies to both, then
 .venv-ref/bin/python  -m pytest your_tests -q   > ref.log  2>&1
 .venv-rust/bin/python -m pytest your_tests -q   > rust.log 2>&1

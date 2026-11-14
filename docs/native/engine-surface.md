@@ -397,7 +397,7 @@ a dictionary without a call the extension sees. So:
   turn and twenty times a turn with a tool call; `bench/turn_bench.py
   --only held` measures that and the host that reads every metadata and
   lets it go, with the longest hold of the loop (the numbers are in
-  `docs/native.md`, "Deviations from the pin that are accepted"). A
+  `docs/native.md`, "Silent differences the owner decides on", item 1). A
   changed message costs the fold of the history's facts once more. A look made in the turn's poll is
   part of the consumer's step and is counted against the step's budget
   like any other work of the poll.

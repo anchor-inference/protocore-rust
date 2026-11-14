@@ -17,6 +17,8 @@ owned by the extension, not in the interpreter. Python code that works against
 
 ## Status
 
+<!-- bench:final -->
+
 Alpha (`Development Status :: 3 - Alpha`), version `2.0.0a26`, licence MPL-2.0.
 
 Compatibility is measured, not claimed: the gate runs the **unchanged upstream
@@ -39,6 +41,7 @@ commit is still `RED (honest)` for exactly these classes: it does not call the w
 equal to the reference while an excepted, stub or substitute-less node remains. Source:
 the upstream block of the gate log at `454259bd`.
 
+<!-- bench:final -->
 Names of the pin that have no native translation (internal helpers and the turn
 policy classes the native turn applies itself; 394 once all 170 modules are imported) are importable but
 raise `protocore._rs.UnbuiltError` on use, so a gap is a loud error and never a
@@ -56,20 +59,40 @@ silent difference. `protocore._rs.unbuilt_names()` lists them,
 
 ## Install
 
-Only one of the two distributions may be installed in an environment: both own
-the top-level package `protocore`.
+`protocore-rust` is **not on PyPI** and is not going to be: `pip install
+protocore-rust` finds nothing, or someone else's package of that name. You install
+a wheel file, either from the artifacts of a release or built locally. Only one of
+the two distributions may be installed in an environment: both own the top-level
+package `protocore`.
+
+**From a release.** A tag `v<version>` starts the `release` workflow, which keeps
+as the run's artifact `release-v<version>` (90 days): the wheels
+`protocore_rust-<version>-cp312-abi3-manylinux_2_28_x86_64.whl` and
+`...-manylinux_2_28_aarch64.whl`, the source archive `protocore_rust-<version>.tar.gz`
+and `SHA256SUMS`. You need read access to the repository.
 
 ```bash
-pip uninstall protocore
-pip install protocore-rust
+gh run download <run-id> --repo <owner>/protocore-rust -n release-v2.0.0a26 -D release   # or take the zip from the run's page
+cd release
+sha256sum --ignore-missing -c SHA256SUMS     # every file you kept must say OK; stop on anything else
+cd .. && pip uninstall protocore
+pip install release/protocore_rust-2.0.0a26-cp312-abi3-manylinux_2_28_x86_64.whl
 ```
 
-From a wheel file or from source (Rust 1.98 from `rust-toolchain.toml`, and `maturin`):
+Check the sums before the first `pip install`, on the machine that installs: a wheel
+whose line in `SHA256SUMS` says `FAILED`, or that has no line, is not installed.
+
+**Built locally.** `scripts/gate_manylinux.sh` builds the same wheel the release
+ships (Docker; `--arch aarch64` cross-compiles) and leaves it in
+`target/manylinux/wheels/<arch>/release/`. Without Docker, `maturin build --release`
+(Rust 1.98 from `rust-toolchain.toml`, and `maturin`) builds a wheel for this
+machine; its platform tag is the machine's glibc, not `manylinux_2_28`. Record
+`sha256sum` of a wheel you copy to another machine and check it there.
 
 ```bash
-pip install dist/protocore_rust-2.0.0a26-*.whl
-# or
-pip install maturin && maturin build --release && pip install target/wheels/protocore_rust-*.whl
+scripts/gate_manylinux.sh
+pip uninstall protocore
+pip install target/manylinux/wheels/x86_64/release/protocore_rust-2.0.0a26-*.whl
 ```
 
 Check what you got:
@@ -253,6 +276,8 @@ feature (the gate's test wheel). A release wheel does not read it.
 (`drives_native`, `drives_total`, `inline_host_calls`, ...).
 
 ## Performance
+
+<!-- bench:final -->
 
 Measured by `bench/turn_bench.py` and judged by `bench/bench_gate.py` against
 four approved targets. Setup: in-memory adapters, a synthetic history of
