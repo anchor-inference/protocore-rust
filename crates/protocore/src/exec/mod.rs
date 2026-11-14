@@ -10,4 +10,5 @@ pub mod clock;
 pub mod emitter;
 pub mod join;
 pub mod lock;
+pub mod stack;
 pub mod timeout;
