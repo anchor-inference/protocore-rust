@@ -81,32 +81,34 @@ fn int_eq_float(int: i128, float: f64) -> bool {
 
 /// `a == b` of the values `json.loads` gives.
 fn py_eq(a: &Value, b: &Value) -> bool {
-    if let (Some(x), Some(y)) = (as_number(a), as_number(b)) {
-        return match (x, y) {
-            (PyNumber::Int(x), PyNumber::Int(y)) => x == y,
-            (PyNumber::Float(x), PyNumber::Float(y)) => x == y,
-            (PyNumber::Int(x), PyNumber::Float(y)) | (PyNumber::Float(y), PyNumber::Int(x)) => {
-                int_eq_float(x, y)
+    crate::exec::stack::deep(|| {
+        if let (Some(x), Some(y)) = (as_number(a), as_number(b)) {
+            return match (x, y) {
+                (PyNumber::Int(x), PyNumber::Int(y)) => x == y,
+                (PyNumber::Float(x), PyNumber::Float(y)) => x == y,
+                (PyNumber::Int(x), PyNumber::Float(y)) | (PyNumber::Float(y), PyNumber::Int(x)) => {
+                    int_eq_float(x, y)
+                }
+            };
+        }
+        match (a, b) {
+            (Value::Null, Value::Null) => true,
+            (Value::String(x), Value::String(y)) => x == y,
+            (Value::Array(x), Value::Array(y)) => {
+                x.len() == y.len() && x.iter().zip(y).all(|(x, y)| py_eq(x, y))
             }
-        };
-    }
-    match (a, b) {
-        (Value::Null, Value::Null) => true,
-        (Value::String(x), Value::String(y)) => x == y,
-        (Value::Array(x), Value::Array(y)) => {
-            x.len() == y.len() && x.iter().zip(y).all(|(x, y)| py_eq(x, y))
+            (Value::Object(x), Value::Object(y)) => {
+                x.len() == y.len()
+                    && x.iter()
+                        .all(|(key, x)| y.get(key).is_some_and(|y| py_eq(x, y)))
+            }
+            _ => false,
         }
-        (Value::Object(x), Value::Object(y)) => {
-            x.len() == y.len()
-                && x.iter()
-                    .all(|(key, x)| y.get(key).is_some_and(|y| py_eq(x, y)))
-        }
-        _ => false,
-    }
+    })
 }
 
 fn truthy(value: &Value) -> bool {
-    match value {
+    crate::exec::stack::deep(|| match value {
         Value::Null => false,
         Value::Bool(flag) => *flag,
         Value::Number(number) => match number_value(number) {
@@ -116,7 +118,7 @@ fn truthy(value: &Value) -> bool {
         Value::String(text) => !text.is_empty(),
         Value::Array(items) => !items.is_empty(),
         Value::Object(entries) => !entries.is_empty(),
-    }
+    })
 }
 
 impl JsonPayload {

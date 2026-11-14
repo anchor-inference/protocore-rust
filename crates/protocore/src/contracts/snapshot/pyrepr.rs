@@ -48,36 +48,38 @@ pub(super) fn py_repr(value: &Value) -> Result<String, Unrenderable> {
 }
 
 fn write_repr(value: &Value, out: &mut String) -> Result<(), Unrenderable> {
-    match value {
-        Value::Null => out.push_str("None"),
-        Value::Bool(true) => out.push_str("True"),
-        Value::Bool(false) => out.push_str("False"),
-        Value::Number(number) => out.push_str(&number_repr(number)),
-        Value::String(text) => out.push_str(&string_repr(text)?),
-        Value::Array(items) => {
-            out.push('[');
-            for (index, item) in items.iter().enumerate() {
-                if index > 0 {
-                    out.push_str(", ");
+    crate::exec::stack::deep(|| {
+        match value {
+            Value::Null => out.push_str("None"),
+            Value::Bool(true) => out.push_str("True"),
+            Value::Bool(false) => out.push_str("False"),
+            Value::Number(number) => out.push_str(&number_repr(number)),
+            Value::String(text) => out.push_str(&string_repr(text)?),
+            Value::Array(items) => {
+                out.push('[');
+                for (index, item) in items.iter().enumerate() {
+                    if index > 0 {
+                        out.push_str(", ");
+                    }
+                    write_repr(item, out)?;
                 }
-                write_repr(item, out)?;
+                out.push(']');
             }
-            out.push(']');
-        }
-        Value::Object(entries) => {
-            out.push('{');
-            for (index, (key, item)) in entries.iter().enumerate() {
-                if index > 0 {
-                    out.push_str(", ");
+            Value::Object(entries) => {
+                out.push('{');
+                for (index, (key, item)) in entries.iter().enumerate() {
+                    if index > 0 {
+                        out.push_str(", ");
+                    }
+                    out.push_str(&string_repr(key)?);
+                    out.push_str(": ");
+                    write_repr(item, out)?;
                 }
-                out.push_str(&string_repr(key)?);
-                out.push_str(": ");
-                write_repr(item, out)?;
+                out.push('}');
             }
-            out.push('}');
         }
-    }
-    Ok(())
+        Ok(())
+    })
 }
 
 /// `repr(number)` of the `int` or `float` `json.loads` gives.
@@ -183,7 +185,7 @@ pub fn python_compact_json(value: &Value) -> String {
 }
 
 fn write_json(value: &Value, out: &mut String) {
-    match value {
+    crate::exec::stack::deep(|| match value {
         Value::Null => out.push_str("null"),
         Value::Bool(true) => out.push_str("true"),
         Value::Bool(false) => out.push_str("false"),
@@ -211,7 +213,7 @@ fn write_json(value: &Value, out: &mut String) {
             }
             out.push('}');
         }
-    }
+    })
 }
 
 fn write_json_string(text: &str, out: &mut String) {
