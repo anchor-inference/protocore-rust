@@ -1,0 +1,5 @@
+# actionlint (https://github.com/rhysd/actionlint): the labels of the
+# self-hosted runner the gate's heavy jobs run on.
+self-hosted-runner:
+  labels:
+    - protocore-rust

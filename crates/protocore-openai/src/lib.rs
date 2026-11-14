@@ -6,6 +6,7 @@
 //! server-sent events, the counterpart of the Python adapter in
 //! `protocore.providers.openai_compat`, which the facade keeps as is.
 
+#![warn(missing_docs)]
 // Nothing here needs unsafe code: the HTTP client and the parsers are safe Rust.
 #![forbid(unsafe_code)]
 

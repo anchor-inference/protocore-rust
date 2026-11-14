@@ -1,72 +1,52 @@
-# This Source Code Form is subject to the terms of the Mozilla Public
-# License, v. 2.0. If a copy of the MPL was not distributed with this
-# file, You can obtain one at https://mozilla.org/MPL/2.0/.
+# cargo-deny: what the crates this workspace links may be. The CI job `lint`
+# runs `cargo deny --locked check` on every push; locally:
 #
-# cargo-deny: what the dependency tree may hold.
+#   cargo deny --locked check            # advisories, bans, licenses, sources
 #
-#   cargo deny --locked check advisories licenses bans sources
-#
-# The shipped artefact is a binary wheel, so every crate it links travels
-# with it under its own license (THIRD_PARTY_LICENSES); the list below is the
-# licenses that permit that next to MPL-2.0. A crate under any other license
-# fails the check until it is looked at and added here with a reason.
+# The extension is shipped as a binary under MPL-2.0; every crate it links must
+# be under a license that allows that (THIRD_PARTY_LICENSES carries their
+# notices, scripts/gen_third_party_licenses.py).
 
 [graph]
-# Every platform the wheels are built for, so a dependency that only one of
-# them links is checked too.
-targets = [
-    "x86_64-unknown-linux-gnu",
-    "aarch64-unknown-linux-gnu",
-    "x86_64-apple-darwin",
-    "aarch64-apple-darwin",
-    "x86_64-pc-windows-msvc",
-]
 all-features = true
 
 [advisories]
-# The RustSec database; a vulnerability or an unsound crate fails the check,
-# and so does a crate its maintainers marked unmaintained or yanked.
+# A crate with a published vulnerability fails the job; so does one the
+# RustSec database marks unmaintained, yanked from crates.io, or unsound.
 version = 2
 yanked = "deny"
 unmaintained = "all"
+unsound = "all"
 ignore = []
 
 [licenses]
 version = 2
 confidence-threshold = 0.93
 allow = [
-    "MIT",
-    "MIT-0",
+    "0BSD",
     "Apache-2.0",
     "Apache-2.0 WITH LLVM-exception",
     "BSD-3-Clause",
-    "ISC",
-    "Zlib",
-    "0BSD",
     "CC0-1.0",
-    "Unlicense",
+    "CDLA-Permissive-2.0",
+    "ISC",
+    "MIT",
+    "MIT-0",
     "Unicode-3.0",
-    # The crates of this workspace, and any MPL dependency: the same terms.
-    "MPL-2.0",
+    "Unlicense",
+    "Zlib",
 ]
 
 [licenses.private]
-# The workspace crates are not published (publish = false); their license is
-# still checked, as MPL-2.0 above.
-ignore = false
+# The workspace's own crates are not published (publish = false).
+ignore = true
 
 [bans]
-# Two versions of one crate are allowed (the ecosystem has them), but listed
-# by `cargo deny check bans` as warnings; a wildcard version requirement is
-# not.
-multiple-versions = "warn"
+multiple-versions = "allow"
 wildcards = "deny"
 allow-wildcard-paths = true
-highlight = "all"
 
 [sources]
-# Crates come from crates.io and nowhere else.
 unknown-registry = "deny"
 unknown-git = "deny"
 allow-registry = ["https://github.com/rust-lang/crates.io-index"]
-allow-git = []

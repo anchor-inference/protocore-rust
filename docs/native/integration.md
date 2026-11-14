@@ -61,9 +61,9 @@ names the extension builds for its modules).
   (`crates/protocore-py/tests/test_rt_panic.py`); a `#[pyfunction]` or a
   method panics into `PanicException` through PyO3; the wake-up relay thread
   catches a job's panic. No `extern "C"` function is written by hand.
-* **Dependencies.** `deny.toml`: `cargo deny --locked check advisories
-  licenses bans sources` (RustSec advisories, unmaintained and yanked crates
-  are errors; licenses from the list there; crates.io only).
+* **Dependencies.** `deny.toml` (the gate's; the CI job `lint` runs
+  `cargo deny --locked check`). `stacker` (with `psm`) is the one dependency
+  this hardening added; its licenses are in `THIRD_PARTY_LICENSES`.
 * **Fuzzing.** `fuzz/` is a cargo-fuzz workspace of its own, outside the
   main build: `json_stream` (every `json_utils` parser, whole and in chunks,
   repair and the literal reader), `template_render` (bundled templates and

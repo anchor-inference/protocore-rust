@@ -25,10 +25,10 @@ use crate::host::Host;
 use crate::spec::{ProviderCapabilities, ReasoningReplay, ThinkingDialect};
 use crate::util::{as_int, truthy};
 
-/// The `format` of the record kept on an assistant message for the
-/// `reasoning_details` its stream carried.
 const LOGGER: &str = "protocore.providers.openai_compat.wire";
 
+/// The `format` of the record kept on an assistant message for the
+/// `reasoning_details` its stream carried.
 pub const REASONING_ENVELOPE: &str = "openai_compat.reasoning_details";
 
 /// What a tool call with no result is answered with when the pairing is
@@ -83,7 +83,9 @@ pub fn tools_to_wire(tools: &[ToolDefinition], capabilities: &ProviderCapabiliti
 /// `i` produced, or `-1` when it produced none.
 #[derive(Clone, Debug, PartialEq)]
 pub struct WireMessages {
+    /// The wire entries, in order.
     pub entries: Vec<Entry>,
+    /// For each core message, the position of the last entry it produced, or `-1`.
     pub index_map: Vec<i64>,
 }
 

@@ -52,8 +52,11 @@ impl ThinkingDialect {
 #[serde(rename_all = "snake_case")]
 pub enum ReasoningReplay {
     #[default]
+    /// Never send reasoning back.
     Never,
+    /// Send the reasoning of the assistant turns that have some.
     WhenPresent,
+    /// While thinking is on, every assistant turn carries a reasoning field (empty when it has none).
     Required,
 }
 
@@ -61,8 +64,11 @@ pub enum ReasoningReplay {
 #[derive(Clone, Debug, Default, PartialEq, Eq, Deserialize)]
 #[serde(default)]
 pub struct ImageLimits {
+    /// How many images one request may carry; the most recent are kept.
     pub max_images: Option<i64>,
+    /// The largest image, in bytes, as loaded.
     pub max_bytes: Option<i64>,
+    /// The media types accepted.
     pub mime_types: Option<BTreeSet<String>>,
 }
 
@@ -70,6 +76,7 @@ pub struct ImageLimits {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum TextGrammar {
+    /// The DSML markup (DeepSeek models).
     Dsml,
 }
 
@@ -78,23 +85,41 @@ pub enum TextGrammar {
 #[derive(Clone, Debug, PartialEq, Deserialize)]
 #[serde(default)]
 pub struct ProviderCapabilities {
+    /// How thinking is switched on and off.
     pub thinking: ThinkingDialect,
+    /// The endpoint's names for the core's effort levels; empty takes the dialect's defaults.
     pub effort_names: BTreeMap<String, String>,
+    /// The `reasoning_effort` that means "off" under the `openai` dialect; `None` leaves thinking at the model's default.
     pub reasoning_off_effort: Option<String>,
+    /// Whether reasoning text goes back on later assistant turns.
     pub reasoning_replay: ReasoningReplay,
+    /// Keep the opaque `reasoning_details` of a stream and send them back to the same endpoint and model.
     pub replay_reasoning_details: bool,
+    /// Whether `tool_choice` may name one function.
     pub forced_tool_choice: bool,
+    /// Whether `tool_choice` may be `"required"`.
     pub tool_choice_required: bool,
+    /// Whether a tool schema's `additionalProperties` reaches the wire.
     pub schema_additional_properties: bool,
+    /// Repair the pairing of tool calls and results before sending.
     pub repair_tool_pairs: bool,
+    /// Image input; `None` means the endpoint takes none.
     pub images: Option<ImageLimits>,
+    /// Put the images a tool returned inside its `tool` message.
     pub tool_result_images: bool,
+    /// Translate the core's cache breakpoints into `cache_control` markers.
     pub cache_control: bool,
+    /// Send `cache_prompt: true` (llama.cpp server).
     pub cache_prompt: bool,
+    /// Ask for the usage chunk at the end of a stream (`stream_options.include_usage`).
     pub stream_usage: bool,
+    /// The body field the output cap is sent in (`max_tokens` or `max_completion_tokens`).
     pub max_tokens_field: String,
+    /// Ask structured output for `json_schema`; off sends `json_object`.
     pub json_schema_response: bool,
+    /// Repair a tool call's arguments cut short by the output cap into the object they began.
     pub repair_partial_arguments: bool,
+    /// The markups in which the endpoint's models write a tool call as reply text.
     pub text_tool_calls: Vec<TextGrammar>,
 }
 
@@ -139,7 +164,9 @@ impl ProviderCapabilities {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum TokenizeDialect {
+    /// `POST /tokenize` with the chat messages and tools (vLLM).
     Vllm,
+    /// `POST /apply-template`, then `POST /tokenize` (llama.cpp server).
     LlamaCpp,
 }
 
@@ -149,14 +176,17 @@ pub enum TokenizeDialect {
 pub struct ApiKey(String);
 
 impl ApiKey {
+    /// Wraps a key.
     pub fn new(key: impl Into<String>) -> Self {
         Self(key.into())
     }
 
+    /// The key itself, for the `Authorization` header.
     pub fn expose(&self) -> &str {
         &self.0
     }
 
+    /// Whether no key was set.
     pub fn is_empty(&self) -> bool {
         self.0.is_empty()
     }
@@ -205,24 +235,39 @@ impl Default for HttpOptions {
 #[derive(Clone, Debug, PartialEq, Deserialize)]
 #[serde(default)]
 pub struct EndpointSpec {
+    /// The label errors, logs and observations name the endpoint by.
     pub name: String,
+    /// The API root, usually ending in `/v1`.
     pub base_url: String,
+    /// Sent as a bearer token, never printed.
     pub api_key: ApiKey,
+    /// Headers sent on every request, after the adapter's own.
     pub headers: BTreeMap<String, String>,
+    /// What the endpoint supports.
     pub capabilities: ProviderCapabilities,
     /// The read timeout of the HTTP client: the longest wait for the next
     /// piece of a response (`httpx.Timeout(timeout_seconds, ...)` is per
     /// operation, not a deadline on the whole request).
     pub timeout_seconds: f64,
+    /// The longest wait for a connection, in seconds.
     pub connect_timeout_seconds: f64,
+    /// How long a streamed request may get no line back before it is sent again; `0` turns the watchdog off.
     pub first_byte_timeout_seconds: f64,
+    /// How many times such a request is sent again (0 to 3).
     pub first_byte_retries: i64,
+    /// The body field carrying the prompt-cache routing key; `None` sends none.
     pub cache_key_field: Option<String>,
+    /// The header carrying the routing key; `None` sends none.
     pub cache_key_header: Option<String>,
+    /// A temperature every request to this endpoint uses; `None` takes the request's own.
     pub temperature: Option<f64>,
+    /// Fields added to every request body; the adapter's own fields win.
     pub extra_body: Map<String, Value>,
+    /// The counting route the endpoint exposes; `None` counts nothing.
     pub tokenize: Option<TokenizeDialect>,
+    /// Where the counting route lives; `None` takes `base_url` without a trailing `/v1`.
     pub tokenize_url: Option<String>,
+    /// How the native HTTP client is built.
     pub http: HttpOptions,
 }
 
@@ -255,6 +300,7 @@ impl Default for EndpointSpec {
 pub struct SpecError(pub String);
 
 impl EndpointSpec {
+    /// A spec for `name` at `base_url` with every other field at its default.
     pub fn new(name: impl Into<String>, base_url: impl Into<String>) -> Self {
         Self {
             name: name.into(),
