@@ -57,7 +57,7 @@ fn repr_str(text: &str) -> String {
 
 /// `repr(x)` of a value parsed from JSON.
 pub fn py_repr(value: &Value) -> String {
-    match value {
+    protocore::exec::stack::deep(|| match value {
         Value::Null => "None".into(),
         Value::Bool(true) => "True".into(),
         Value::Bool(false) => "False".into(),
@@ -74,7 +74,7 @@ pub fn py_repr(value: &Value) -> String {
                 .collect();
             format!("{{{}}}", parts.join(", "))
         }
-    }
+    })
 }
 
 /// `str(x)` of a value parsed from JSON.
