@@ -79,14 +79,16 @@ SETUP = Path(".github") / "actions" / "setup" / "action.yml"
 FILES = (WORKFLOW, WHEELS, RELEASE, SETUP)
 
 #: The jobs of gate.yml and what each must run.
-GATE_JOBS = ("lint", "stack-depth", "miri", "fuzz", "pr-review", "approve", "wheels", "gate", "matrix", "debug")
+GATE_JOBS = ("lint", "miri", "fuzz", "pr-review", "approve", "wheels", "gate", "matrix", "debug", "stack-depth")
 #: The jobs of gate.yml on a hosted runner (fresh per job) that run the repository's code.
-HOSTED_JOBS = ("lint", "stack-depth", "miri", "fuzz")
-#: The jobs of gate.yml on the self-hosted runner, and its labels.
+HOSTED_JOBS = ("lint", "miri", "fuzz")
+#: The jobs of gate.yml on the self-hosted runner that run the pin's suite, and the runner's labels.
 SELF_HOSTED_JOBS = ("gate", "matrix", "debug")
+#: Every job of gate.yml on the self-hosted runner (``wheels`` calls wheels.yml there).
+ON_THE_RUNNER = ("wheels", "gate", "matrix", "debug", "stack-depth")
 SELF_HOSTED = ["self-hosted", "linux", "x64", "protocore-rust"]
 #: The hardening jobs and a command each must run.
-HARDENING = {"stack-depth": "cargo test --locked -p protocore --test ports_stack_depth",
+HARDENING = {"stack-depth": "-- cargo test --locked -p protocore --test ports_stack_depth",
              "miri": 'miri test --locked -p protocore --lib',
              "fuzz": "-max_total_time=60"}
 #: The environment whose reviewers let a pull request onto the self-hosted runner.
@@ -217,11 +219,11 @@ def check(texts: dict[Path, str], root: Path = REPO_ROOT) -> list[str]:
         return problems
     for name, job in jobs.items():
         want = {**{j: FORK_GUARD for j in HOSTED_JOBS}, **{j: PR_ONLY for j in ("pr-review", "approve")},
-                **{j: APPROVED for j in ("wheels", "debug")}, **{j: AFTER_WHEELS for j in ("gate", "matrix")}}
+                **{j: APPROVED for j in ("wheels", "debug", "stack-depth")}, **{j: AFTER_WHEELS for j in ("gate", "matrix")}}
         if job.get("if") != want.get(name, FORK_GUARD):
             problems.append(f"gate.yml: the {name} job's if: is not {want.get(name, FORK_GUARD)!r} (a pull request "
                             "from a fork, or one nobody approved, would run it)")
-    for name in SELF_HOSTED_JOBS:
+    for name in SELF_HOSTED_JOBS + ("stack-depth",):
         if jobs[name].get("runs-on") != SELF_HOSTED:
             problems.append(f"gate.yml: the {name} job does not run on the self-hosted runner {SELF_HOSTED}")
     for name in HOSTED_JOBS + ("pr-review", "approve"):
@@ -232,7 +234,7 @@ def check(texts: dict[Path, str], root: Path = REPO_ROOT) -> list[str]:
             or "required_reviewers" not in _commands(approve):
         problems.append(f"gate.yml: the approve job does not wait for a reviewer of the environment {ENVIRONMENT} "
                         "after pr-review, failing closed when the environment has no required reviewers")
-    for name in ("wheels", "debug", "gate", "matrix"):
+    for name in ON_THE_RUNNER:
         needs = jobs[name].get("needs")
         if "approve" not in (needs if isinstance(needs, list) else [needs]):
             problems.append(f"gate.yml: the {name} job does not wait for the approve job")
@@ -432,7 +434,7 @@ def check(texts: dict[Path, str], root: Path = REPO_ROOT) -> list[str]:
     if not re.search(r"--memory=\d", str((wheels.get("env") or {}).get("GATE_DOCKER_ARGS", ""))) \
             or "GATE_DOCKER_ARGS" not in container_sh or "GATE_DOCKER_ARGS" not in read("scripts/gate_wheel_smoke.sh") \
             or any(not re.search(r"--memory=\d", str((jobs[n].get("env") or {}).get("GATE_DOCKER_ARGS", "")))
-                   for n in ("gate", "matrix", "debug")):
+                   for n in ("gate", "matrix", "debug", "stack-depth")):
         problems.append("the containers of the self-hosted jobs run without limits of their own "
                         "(GATE_DOCKER_ARGS --memory)")
     smoke_matrix = (smoke.get("strategy") or {}).get("matrix", {})

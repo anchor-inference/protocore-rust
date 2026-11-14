@@ -440,10 +440,10 @@ self-hosted runner is down:
 | job | runner | what it runs |
 |---|---|---|
 | `lint` | hosted | `GATE_STEPS=lint` (fmt, clippy with `--all-features` and without; one cargo job: 3.5 GB anonymous instead of 6.9 GB with two) and `cargo deny --locked check` (`deny.toml`: licenses, RustSec advisories, yanked and unmaintained crates, sources) |
-| `stack-depth` | hosted | `cargo test -p protocore --test ports_stack_depth` (debug: a document 100 000 deep on a 256 KiB thread, what the ingresses admit on a 2 MiB worker stack, the scan for unguarded recursion) |
+| `stack-depth` | self-hosted | `cargo test -p protocore --test ports_stack_depth` (debug: a document 100 000 deep on a 256 KiB thread, what the ingresses admit on a 2 MiB worker stack, the scan for unguarded recursion). Not hosted: `json_values_nested_past_the_stack_are_walked_whole` alone holds 10 GB in a debug build (cgroup peak), more than the hosted runner's 8 GB |
 | `miri` | hosted | `cargo miri test -p protocore --lib` on the pinned nightly (`GATE_NIGHTLY`), the subset of `docs/native/integration.md` (json_utils, locks, stack switching, snapshot, stemmers, ask_user, history, types, evidence, run state, clock; the four tests that do not end under the interpreter skipped by name) |
 | `fuzz` | hosted | every target of `fuzz/` (`cargo fuzz list`) for 60 s, `-rss_limit_mb=4096 -timeout=30`, cargo-fuzz 0.13.2 on the pinned nightly; a crash, leak, OOM or timeout fails the job, the input is kept as an artifact |
-| `pr-review`, `approve` | hosted | pull requests only: see below |
+| `pr-review`, `approve` | hosted | pull requests only: see "who runs what where" |
 | `wheels` | self-hosted | `wheels.yml`: the manylinux_2_28 wheels, the sdist, the gate's wheel, their manifest, the smoke |
 | `gate` | self-hosted | the whole of `scripts/gate.sh` on `python`, on the wheels of `wheels` |
 | `matrix` (3.13.12, 3.14.3) | self-hosted | `scripts/gate_matrix.sh <version>` (the binding's tests and the pin's suite), on the same wheels |
@@ -497,6 +497,18 @@ runs where:
   The checkout itself is fresh for every job (no `clean: false`). The
   job-completed hook removes containers a cancelled job left and keeps the
   runner's directory under 60 GB (the `pr` cache goes first).
+- **The model in force.** The repository is private on a plan without
+  required reviewers for private repositories, so `self-hosted-pr` cannot
+  have any: `approve` fails closed on every pull request, and **a pull
+  request gets the hosted jobs only** (`lint`, `miri`, `fuzz`). The
+  self-hosted jobs (`wheels`, `gate`, `matrix`, `debug`, `stack-depth`) run
+  on a push to main and on a tag (`release.yml`), which are trusted - the
+  work lands on main directly, so the cost is that a pull request's gate is
+  seen after its merge. Self-hosted jobs for pull requests can be switched on
+  when the repository is on GitHub Enterprise or public: create the
+  environment `self-hosted-pr` with required reviewers as below, and
+  `approve` lets an approved pull request through; nothing in the workflows
+  changes.
 - **Pull requests.** No job runs for a pull request from a fork. For a pull
   request of the repository, the hosted `pr-review` job lists in its summary
   the files of the pull request that run on the machine (`.github/**` and the
@@ -508,9 +520,8 @@ runs where:
   The environment is configured in the repository's settings (Settings →
   Environments → New environment `self-hosted-pr` → Required reviewers, with
   "Prevent self-review"; no deployment branch rule is needed). GitHub offers
-  required reviewers on a private repository only on GitHub Enterprise; on
-  another plan `approve` stays red and a pull request gets the hosted jobs
-  only - its self-hosted jobs run after the merge, on main.
+  required reviewers on a private repository only on GitHub Enterprise (on
+  Free, Pro and Team for public repositories only).
 - **What this does not cover.** An approved pull request that changes the
   host-side files above runs them on the machine as the runner's user: the
   review is the boundary for those. The pull requests' cache is shared by all
