@@ -6,6 +6,7 @@ from __future__ import annotations
 
 import importlib.util
 import json
+import mmap
 import os
 import sys
 from pathlib import Path
@@ -241,15 +242,31 @@ def test_the_memory_figure_is_rssanon_of_proc_status(tmp_path):
     assert fields["anon"] not in (fields["rss"], 90000 * 1024)
 
 
+def _hold_freed_pages() -> bytearray:
+    """Leave the allocator's heap holding about 100 MiB that was touched and freed: chunks below the mmap
+    threshold, freed behind a chunk that stays, so the heap is not trimmed and keeps the pages resident. A
+    malloc of 64 MiB is then served from them, and the process's anonymous memory does not grow by it -
+    the state a process is in after a few thousand tests. Returns the chunk that keeps them, to hold."""
+    chunks = [bytearray(100 * 1024) for _ in range(1000)]
+    keep = bytearray(100 * 1024)
+    del chunks
+    return keep
+
+
 @pytest.mark.skipif(not os.path.exists("/proc/self/status"), reason="needs Linux")
-def test_on_linux_the_figure_is_what_this_process_holds_in_anonymous_pages():
+@pytest.mark.parametrize("heap", ["as-it-is", "holding-freed-pages"])
+def test_on_linux_the_figure_is_what_this_process_holds_in_anonymous_pages(heap):
     bench = _turn_bench()
+    keep = _hold_freed_pages() if heap == "holding-freed-pages" else None
     before = bench.memory_fields()
-    ballast = bytearray(64 * 2**20)  # touched pages: anonymous memory
-    ballast[::4096] = b"x" * len(ballast[::4096])
+    # Pages new to the process, whatever its allocator holds: a private anonymous mapping, each page touched.
+    ballast = mmap.mmap(-1, 64 * 2**20, flags=mmap.MAP_PRIVATE, prot=mmap.PROT_READ | mmap.PROT_WRITE)
+    for offset in range(0, len(ballast), mmap.PAGESIZE):
+        ballast[offset] = 1
     after = bench.memory_fields()
     assert after["anon"] - before["anon"] >= 60 * 2**20
-    del ballast
+    ballast.close()
+    del keep
 
 
 @pytest.mark.parametrize("text, complaint", [
