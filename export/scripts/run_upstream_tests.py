@@ -1119,6 +1119,11 @@ ACCEPTED_RED = {
 }
 
 
+#: The stand-ins the facade may hold (``facade_stand_ins``): more fails the run, so a new stand-in is never let
+#: through quietly. Lower it when a port removes some; the run says when the count is under it.
+FACADE_STAND_IN_CEILING = 394
+
+
 def upstream_verdict(*, honest_problems: list[str], result: dict[str, str], reference_outcomes: dict[str, str],
                      must_run: list[str], failure_class: dict[str, str], facade_stubs: list[str]
                      ) -> tuple[int, list[str], list[str]]:
@@ -1130,7 +1135,8 @@ def upstream_verdict(*, honest_problems: list[str], result: dict[str, str], refe
     kinds - a failure or an error no native exception expects (``open``), a
     node the reference passed that does not pass and is not accepted (a
     regression: ``stub``, ``spawned_python``, ...), a must-run node that did not
-    pass, or a node skipped where the reference ran it.
+    pass, a node skipped where the reference ran it, or more stand-ins in the
+    facade than ``FACADE_STAND_IN_CEILING``.
     """
     failing = list(honest_problems)
     accepted: Counter = Counter()
@@ -1160,9 +1166,13 @@ def upstream_verdict(*, honest_problems: list[str], result: dict[str, str], refe
                                (len(unmet), f"must-run nodes did not pass ({MUST_RUN_FILE})", unmet)):
         if count:
             failing.append(f"{count} {what}: " + " ".join(nodes[:5]) + (" ..." if count > 5 else ""))
-    if facade_stubs:
+    if len(facade_stubs) > FACADE_STAND_IN_CEILING:
+        failing.append(f"{len(facade_stubs)} stand-ins in the facade, more than FACADE_STAND_IN_CEILING "
+                       f"{FACADE_STAND_IN_CEILING}: a new stand-in is not accepted")
+    elif facade_stubs:
         accepted["facade_stand_ins"] = len(facade_stubs)
-    shown = [f"{n} {kind}" for kind, n in sorted(accepted.items())]
+    shown = [f"{n} {kind}" + (f" (ceiling {FACADE_STAND_IN_CEILING})" if kind == "facade_stand_ins" else "")
+             for kind, n in sorted(accepted.items())]
     if failing:
         return 1, failing, shown
     return (3 if accepted else 0), [], shown
@@ -1847,6 +1857,8 @@ def main() -> int:
         failure_class=failure_class, facade_stubs=facts["stubs"])
     for line in failing:
         log(f"FAIL        {line}")
+    log(f"stand-ins   {len(facts['stubs'])} in the facade, ceiling {FACADE_STAND_IN_CEILING}"
+        + (": lower FACADE_STAND_IN_CEILING" if len(facts["stubs"]) < FACADE_STAND_IN_CEILING else ""))
     verdict = {0: "PASS", 3: "RED (accepted only: " + ", ".join(accepted) + ")"}.get(
         status, "FAIL (" + "; ".join(failing) + ")")
     if not at_pin:
