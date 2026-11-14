@@ -64,7 +64,7 @@ impl ForcedRole {
 }
 
 /// The forced-tool hint (`_longfile_force_next_tool`). A host may set any
-/// value there; only a string is a hint ([`peek_force_next_tool`]).
+/// value there; only a string is a hint (`peek_force_next_tool`).
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub enum ForceHint {
     /// Unset or `None`.
