@@ -96,7 +96,15 @@ fn _inline_json_schema<'py>(schema: &Bound<'py, PyAny>) -> PyResult<Py<PyAny>> {
     let Value::Object(map) = json_from_py(schema)? else {
         return Ok(PyDict::new(py).into_any().unbind());
     };
-    json_to_py(py, &Value::Object(core::inline_json_schema(&map)))
+    // The reference's walk is one frame a level, so it stops where the
+    // interpreter's recursion limit says.
+    let limit: usize = py
+        .import("sys")?
+        .call_method0("getrecursionlimit")?
+        .extract()?;
+    let inlined = core::inline_json_schema(&map, limit)
+        .map_err(|too_deep| pyo3::exceptions::PyRecursionError::new_err(too_deep.to_string()))?;
+    json_to_py(py, &Value::Object(inlined))
 }
 
 /// `ToolDefinition(name=, description=, parameters=ToolParameterSchema(properties=, required=))`

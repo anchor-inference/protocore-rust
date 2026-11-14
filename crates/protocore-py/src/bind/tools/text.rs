@@ -66,18 +66,21 @@ fn position(word: &[char], index: isize) -> PyResult<usize> {
 
 /// The reference's recursion, on Python's indexing (a negative index
 /// counts from the end; walking past the start is an `IndexError`).
-fn is_consonant_at(word: &[char], index: isize) -> PyResult<bool> {
+fn is_consonant_at(py: Python<'_>, word: &[char], index: isize) -> PyResult<bool> {
+    // One level of the reference's recursion each: a run of `y` long enough
+    // is its `RecursionError`.
+    let _level = crate::rt::depth::Level::enter(py, c" in _is_consonant")?;
     let letter = word[position(word, index)?];
     Ok(match letter {
         'a' | 'e' | 'i' | 'o' | 'u' => false,
-        'y' => index == 0 || !is_consonant_at(word, index - 1)?,
+        'y' => index == 0 || !is_consonant_at(py, word, index - 1)?,
         _ => true,
     })
 }
 
 #[pyfunction]
-fn _is_consonant(word: &str, index: isize) -> PyResult<bool> {
-    is_consonant_at(&chars(word), index)
+fn _is_consonant(py: Python<'_>, word: &str, index: isize) -> PyResult<bool> {
+    is_consonant_at(py, &chars(word), index)
 }
 
 /// Porter's *m*: the number of vowel-consonant sequences in ``word``.

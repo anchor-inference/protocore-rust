@@ -222,7 +222,15 @@ pub fn check_output(output: &AskUserOutput) -> Result<(), String> {
 /// reference replaced by the definition it names (resolved in turn), the
 /// keys written beside a reference kept on the resolved object, and every
 /// `$defs` map dropped.
-pub fn inline_json_schema(schema: &Map<String, Value>) -> Map<String, Value> {
+///
+/// A definition that refers to itself expands without end; the reference's
+/// walk stops with `RecursionError` when it is `max_depth` frames deep (its
+/// interpreter's recursion limit), and so does this one, with
+/// [`SchemaTooDeep`].
+pub fn inline_json_schema(
+    schema: &Map<String, Value>,
+    max_depth: usize,
+) -> Result<Map<String, Value>, SchemaTooDeep> {
     let empty = Map::new();
     let defs = match schema.get("$defs") {
         Some(Value::Object(defs)) => defs,
@@ -233,42 +241,71 @@ pub fn inline_json_schema(schema: &Map<String, Value>) -> Map<String, Value> {
         .filter(|(key, _)| key.as_str() != "$defs")
         .map(|(key, value)| (key.clone(), value.clone()))
         .collect();
-    match resolve(&Value::Object(top), defs) {
+    Ok(match resolve(&Value::Object(top), defs, max_depth)? {
         Value::Object(resolved) => resolved,
         _ => Map::new(),
+    })
+}
+
+/// [`inline_json_schema`] went past its depth: a definition refers to
+/// itself.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct SchemaTooDeep;
+
+impl std::fmt::Display for SchemaTooDeep {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(crate::exec::stack::TOO_DEEP)
     }
 }
 
-fn resolve(node: &Value, defs: &Map<String, Value>) -> Value {
-    match node {
+impl std::error::Error for SchemaTooDeep {}
+
+fn resolve(node: &Value, defs: &Map<String, Value>, budget: usize) -> Result<Value, SchemaTooDeep> {
+    let Some(budget) = budget.checked_sub(1) else {
+        return Err(SchemaTooDeep);
+    };
+    crate::exec::stack::deep(|| resolve_level(node, defs, budget))
+}
+
+fn resolve_level(
+    node: &Value,
+    defs: &Map<String, Value>,
+    budget: usize,
+) -> Result<Value, SchemaTooDeep> {
+    Ok(match node {
         Value::Object(object) => {
             if let Some(Value::String(reference)) = object.get("$ref")
                 && reference.starts_with("#/$defs/")
                 && let Some(target @ Value::Object(_)) =
                     defs.get(reference.rsplit('/').next().unwrap_or(reference))
             {
-                let mut merged = match resolve(target, defs) {
+                let mut merged = match resolve(target, defs, budget)? {
                     Value::Object(merged) => merged,
                     _ => Map::new(),
                 };
                 for (key, value) in object {
                     if key != "$ref" {
-                        merged.insert(key.clone(), resolve(value, defs));
+                        merged.insert(key.clone(), resolve(value, defs, budget)?);
                     }
                 }
-                return Value::Object(merged);
+                return Ok(Value::Object(merged));
             }
             Value::Object(
                 object
                     .iter()
                     .filter(|(key, _)| key.as_str() != "$defs")
-                    .map(|(key, value)| (key.clone(), resolve(value, defs)))
-                    .collect(),
+                    .map(|(key, value)| Ok((key.clone(), resolve(value, defs, budget)?)))
+                    .collect::<Result<_, SchemaTooDeep>>()?,
             )
         }
-        Value::Array(items) => Value::Array(items.iter().map(|item| resolve(item, defs)).collect()),
+        Value::Array(items) => Value::Array(
+            items
+                .iter()
+                .map(|item| resolve(item, defs, budget))
+                .collect::<Result<_, _>>()?,
+        ),
         other => other.clone(),
-    }
+    })
 }
 
 #[cfg(test)]
@@ -319,12 +356,29 @@ mod tests {
     }
 
     #[test]
+    #[cfg_attr(miri, ignore = "a stack switch is inline assembly")]
+    fn a_definition_that_refers_to_itself_stops_at_the_depth_limit() {
+        let schema = json!({
+            "$defs": {"Node": {"type": "object", "properties": {"next": {"$ref": "#/$defs/Node"}}}},
+            "properties": {"head": {"$ref": "#/$defs/Node"}},
+        });
+        // On a thread with little stack: the limit is the error, not the stack.
+        let outcome = std::thread::Builder::new()
+            .stack_size(256 * 1024)
+            .spawn(move || inline_json_schema(schema.as_object().unwrap(), 100_000))
+            .unwrap()
+            .join()
+            .expect("no stack overflow");
+        assert_eq!(outcome, Err(SchemaTooDeep));
+    }
+
+    #[test]
     fn references_are_inlined_with_their_siblings() {
         let schema = json!({
             "$defs": {"Opt": {"type": "object", "properties": {"label": {"type": "string"}}}},
             "properties": {"o": {"$ref": "#/$defs/Opt", "description": "an option"}},
         });
-        let inlined = inline_json_schema(schema.as_object().unwrap());
+        let inlined = inline_json_schema(schema.as_object().unwrap(), 1000).unwrap();
         assert_eq!(
             Value::Object(inlined),
             json!({"properties": {"o": {
