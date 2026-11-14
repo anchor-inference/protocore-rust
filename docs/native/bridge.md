@@ -75,7 +75,7 @@ Files (`crates/protocore-py/src/`):
 | `rt/callable.rs` | `HostFn`: a Python callable as native code calls it (sync: the returned value as it is; `call_async`: awaited when awaitable) - through the trampoline on a worker, right on the worker for a `thread_safe` callable, on the calling thread off the runtime; a primitive without a `CallCx` finds its drive by `current_drive()` (a task-local set by `launch`). Builders of the crate's primitives: `run_fn`, `maybe_str_fn`, `state_change_emitter`, `nullary`; `event_source` (a host async generator function as an `EventSource`: one `__anext__` per event, `aclose` when the sink closes, an unchanged event reaches the consumer as the host's own object); `native_events` (a native body over an `EventSink` as a Python async iterator, a `TurnStream`); `no_ports`, `turn_event_from_py` |
 | `rt/spin.rs` | the spin each side of a drive's handshake makes before it sleeps (see below) |
 | `rt/testing.rs` | `_TestTurn` / `_TestState`: a scripted turn without an engine (feature `rt-testing`) |
-| `log_bridge.rs` | `tracing` -> `logging`: thresholds without the GIL, records in queue order before the next event, nothing delivered under a native lock |
+| `log_bridge.rs` | `tracing` -> `logging`: thresholds without the GIL, records in queue order before the next event, nothing delivered under a native lock; a native thread never takes the GIL for a record (a bounded queue a thread with the GIL empties); records of linked crates (`hyper`, `reqwest`, ...) are not bridged |
 
 `python/protocore/native/`: `run_generator` (what `engine.run` returns: a real
 async generator, `finally: await turn.close()`), `run_coroutine`,
@@ -400,6 +400,11 @@ the next request with a step made to wait for the turn every time
 (`test_bridge_spin.py`), shutdown with runtime threads asking for the GIL
 in an `atexit` hook and with the threadsafe wake-up (`test_bridge_shutdown.py`,
 subprocesses), `exc_info` outside and inside a turn (`test_bridge_logs.py`),
+a record written on a native thread under a mutex that is not a native lock
+not waiting for the GIL, in order, the queue's overflow reported once, records
+of linked crates not delivered (`test_bridge_logs_off_loop.py`), fifty tool
+turns of an engine on the native provider over one pooled keep-alive
+connection of a real socket, under a watchdog (`test_bridge_native_provider_turn.py`),
 the wait of a foreign verdict (`test_bridge_host_error.py`), the native
 monotonic clock on `time.monotonic()`'s base: the run start a turn stamps
 and a start the host stamped long ago against the deadline

@@ -111,14 +111,30 @@ impl QueueCore {
             drop(job);
             return;
         }
+        // A log record does not wake a loop that is woken with the GIL
+        // (`call_soon_threadsafe`): the thread writing it may hold a lock of
+        // a crate the extension links, and the loop's thread may be waiting
+        // for that lock with the GIL held. The record waits for the next job
+        // that wakes the loop, which every turn pushes before its end.
+        let quiet = matches!(job, LoopJob::Log(_))
+            && matches!(self.waker.get(), Some(Waker::Threadsafe { .. }));
         self.jobs.push(job);
         STATS.jobs.fetch_add(1, Ordering::Relaxed);
+        if quiet {
+            return;
+        }
         // A job the turn pushes while the consumer of this very loop polls
         // it needs no wake-up: that step runs the queue's jobs before it
         // takes a request, calls the host or leaves.
         if !self.armed.swap(true, Ordering::AcqRel) && !super::turn_task::serves(self) {
             self.wake();
         }
+    }
+
+    /// Whether the queue was marked gone (its loop closed, or it belongs to
+    /// the parent of a `fork()`); reads a flag only.
+    pub(crate) fn is_gone(&self) -> bool {
+        self.gone.load(Ordering::Acquire) || self.pid != std::process::id()
     }
 
     /// Wake the loop for jobs pushed without a wake-up, when the step that
