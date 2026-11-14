@@ -223,6 +223,7 @@ fn holds_floats(annotation: &str) -> Option<bool> {
 }
 
 fn contains_non_finite(value: &Bound<'_, PyAny>, depth: usize) -> PyResult<bool> {
+    let _level = crate::rt::depth::Level::enter(value.py(), c" while reading a value")?;
     if depth >= protocore::constants::MAX_DATA_NESTING_DEPTH {
         return Ok(false);
     }
@@ -256,6 +257,7 @@ fn finite_copy<'py>(
     numbers: bool,
     depth: usize,
 ) -> PyResult<Bound<'py, PyAny>> {
+    let _level = crate::rt::depth::Level::enter(py, c" while copying a value")?;
     if depth >= protocore::constants::MAX_DATA_NESTING_DEPTH {
         return Ok(value.clone());
     }

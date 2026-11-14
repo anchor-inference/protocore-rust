@@ -252,6 +252,7 @@ pub(crate) fn only_field<T>(name: &str, read: impl FnOnce() -> PyResult<T>) -> P
 /// or a tuple holding one. Until it is handed out, nobody can have changed
 /// it, and the model's dumps read the Rust value alone.
 pub(crate) fn held_back(value: &Bound<'_, PyAny>) -> PyResult<bool> {
+    let _level = crate::rt::depth::Level::enter(value.py(), c" while reading a field")?;
     use pyo3::types::{PyBool, PyByteArray, PyInt, PySet, PyTuple};
     if value.is_none()
         || value.is_exact_instance_of::<PyString>()
@@ -332,6 +333,7 @@ pub(crate) fn as_json_reads<'py>(
     py: Python<'py>,
     value: Bound<'py, PyAny>,
 ) -> PyResult<Bound<'py, PyAny>> {
+    let _level = crate::rt::depth::Level::enter(py, c" while reading a field")?;
     if let Ok(number) = value.cast::<PyFloat>() {
         return Ok(match number.value().is_finite() {
             true => value,
@@ -437,6 +439,7 @@ pub(crate) fn pristine_values(
 
 /// Whether nobody can change `value` in place.
 fn immutable(value: &Bound<'_, PyAny>) -> PyResult<bool> {
+    let _level = crate::rt::depth::Level::enter(value.py(), c" while reading a field")?;
     use pyo3::types::{PyBool, PyFrozenSet, PyInt, PyTuple};
     if value.is_none()
         || value.is_exact_instance_of::<PyBool>()

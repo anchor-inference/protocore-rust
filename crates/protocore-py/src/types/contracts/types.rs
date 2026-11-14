@@ -763,11 +763,9 @@ fn blocks_reached_through_alone(blocks: &Bound<'_, PyAny>) -> PyResult<bool> {
         return Ok(false);
     };
     for at in 0..blocks.len() {
-        // SAFETY: a borrowed item of a live tuple, read under the GIL; its
-        // count is read before any reference to it is taken here.
-        let held = unsafe {
-            pyo3::ffi::Py_REFCNT(pyo3::ffi::PyTuple_GetItem(blocks.as_ptr(), at as isize))
-        };
+        // A borrowed item: its count is read before any reference to it is
+        // taken here.
+        let held = crate::rt::pyobj::refcnt(&blocks.get_borrowed_item(at)?.to_owned()) - 1;
         if held != 1 {
             return Ok(false);
         }
@@ -818,8 +816,7 @@ pub(crate) fn rest_message(message: &Bound<'_, PyAny>) -> PyResult<bool> {
     };
     let py = message.py();
     // The object's slot and `dict` here.
-    // SAFETY: a live object, read under the GIL.
-    if unsafe { pyo3::ffi::Py_REFCNT(dict.as_ptr()) } != 2 {
+    if crate::rt::pyobj::refcnt(dict.as_any()) != 2 {
         return Ok(false);
     }
     let host = &native.get().host;
