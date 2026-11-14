@@ -157,6 +157,10 @@ struct PyLifecycleDisposer {
     point: Py<PyAny>,
 }
 
+crate::gc::gc_class!(PyLifecycleDisposer {
+    traverse: [remove, owner, point]
+});
+
 #[pymethods]
 impl PyLifecycleDisposer {
     #[new]

@@ -44,6 +44,8 @@ pub(crate) struct PyCandidateDeliveryGate {
     gate: CandidateDeliveryGate,
 }
 
+crate::gc::gc_class!(PyCandidateDeliveryGate { traverse: [values] });
+
 /// The `VerificationDelivery` member `value` is, or `None` (the pin compares
 /// with `is`, so only the enum's own members count).
 fn delivery_of(value: &Bound<'_, PyAny>) -> PyResult<Option<VerificationDelivery>> {

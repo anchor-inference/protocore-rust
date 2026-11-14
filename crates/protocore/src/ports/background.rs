@@ -46,20 +46,15 @@ pub trait BackgroundTaskPool: Send + Sync {
     }
 }
 
-/// `TerminalObserver = Callable[[TaskRecord], None]` (`contracts/background.py:229`): called with the record of
-/// a task that reached a terminal state.
-pub type TerminalObserver = Arc<dyn Fn(TaskRecord) + Send + Sync>;
-
 /// `StartWork = Callable[[str], Awaitable[WorkHandle[object]]]`
 /// (`contracts/background.py:226`): starts the work under the task id it is
 /// given.
 pub type StartWork =
     Arc<dyn Fn(String) -> BoxFuture<'static, Result<Arc<dyn WorkHandle>, PortError>> + Send + Sync>;
 
-/// What `IWorkPool.subscribe` returns: calling it unsubscribes.
-pub type Unsubscribe = Box<dyn FnOnce() + Send>;
-
-/// `IWorkPool` (`contracts/background.py:314`).
+/// `IWorkPool` (`contracts/background.py:314`). `subscribe(on_terminal)`
+/// (`:358`) is not a method of the port: the native turn never subscribes
+/// to a pool, so there is nothing to call it.
 pub trait WorkPool: Send + Sync {
     /// `async def launch(spec, start) -> TaskRecord` (`:324`).
     fn launch<'a>(
@@ -85,12 +80,6 @@ pub trait WorkPool: Send + Sync {
         scope: &str,
         grace_seconds: f64,
     ) -> PortFuture<'a, Vec<TaskRecord>>;
-    /// `subscribe(on_terminal) -> Callable[[], None]` (`:358`) — sync.
-    fn subscribe(
-        &self,
-        cx: &CallCx,
-        on_terminal: TerminalObserver,
-    ) -> Result<Unsubscribe, PortError>;
 }
 
 /// `WorkHandle[WorkResultT]` (`contracts/background.py:203`); the result is

@@ -484,6 +484,9 @@ pub(crate) struct QueryEngineCore {
     /// The values the host set that the engine's state cannot hold
     /// (`held`).
     pub(crate) held: Arc<super::held::Held>,
+    /// The host objects the engine's ports hold, for the collector
+    /// (`crate::gc::HostRefs`).
+    host_refs: Arc<crate::gc::HostRefs>,
 }
 
 /// The key of `objects` under which the objects the slots last read as are
@@ -758,14 +761,20 @@ impl QueryEngineCore {
     /// anything to look at.
     /// The engine's `engine.history` object when Python has read it once,
     /// `None` otherwise (nothing of the host holds a message object then).
-    pub(crate) fn history_if_made<'py>(
+    /// The engine's `engine.history` object, made when nothing asked for it
+    /// yet; `None` on an engine `__init__` never built.
+    pub(crate) fn history_object<'py>(
         &self,
         py: Python<'py>,
     ) -> PyResult<Option<Bound<'py, EngineHistory>>> {
-        match self.objects.bind(py).get_item(HISTORY)? {
-            Some(found) => Ok(Some(found.cast_into::<EngineHistory>()?)),
-            None => Ok(None),
+        if self.built.get().is_none() {
+            return Ok(None);
         }
+        Ok(Some(
+            self.history(py)?
+                .into_bound(py)
+                .cast_into::<EngineHistory>()?,
+        ))
     }
 
     pub(crate) fn history_watch(&self) -> Option<Arc<super::history::Watch>> {
@@ -913,6 +922,7 @@ impl QueryEngineCore {
         let Some(built) = self.built.get() else {
             return Ok(());
         };
+        let _adopt = crate::gc::Adopt::enter(&self.host_refs);
         let port = match value.filter(|v| !v.is_none()) {
             Some(value) => crate::bind::dispatch::host_dispatcher(value, built.weak.bind(py))?,
             None => None,
@@ -933,6 +943,7 @@ impl QueryEngineCore {
     /// Put `obj` in `slot`: classify it into its port and swap it in.
     fn put(&self, slot: &str, obj: &Bound<'_, PyAny>) -> PyResult<()> {
         let py = obj.py();
+        let _adopt = crate::gc::Adopt::enter(&self.host_refs);
         if self.built.get().is_none() {
             return Err(PyRuntimeError::new_err(format!(
                 "QueryEngine.{slot} cannot be set on an engine __init__ did not build: the \
@@ -1034,6 +1045,44 @@ impl QueryEngineCore {
     }
 }
 
+/// What the collector sees of an engine: the objects of its slots, the
+/// values the host set that the state cannot hold, its stop event and weak
+/// reference, and - while no drive runs on it - the host objects only its
+/// ports hold (`crate::gc`). A turn under way holds the engine and its ports
+/// from outside, so the engine is not collected under it.
+#[pymethods]
+impl QueryEngineCore {
+    fn __traverse__(&self, visit: pyo3::PyVisit<'_>) -> Result<(), pyo3::PyTraverseError> {
+        use crate::gc::Trace;
+        self.objects.trace(&visit)?;
+        if Arc::strong_count(&self.held) == 1 {
+            self.held.values().trace(&visit)?;
+        }
+        if let Some(built) = self.built.get() {
+            built.stop_event.trace(&visit)?;
+            built.weak.trace(&visit)?;
+            if !built.engine.drive_active() {
+                self.host_refs.trace(&visit)?;
+            }
+        }
+        Ok(())
+    }
+
+    /// The objects of the slots and the held values go: the crate's engine
+    /// (frozen with the object) stays, holding its ports, and a cycle
+    /// through a port is broken by the host object's own clear (its
+    /// `__dict__`) once nothing of the engine keeps the engine.
+    fn __clear__(&self, py: Python<'_>) {
+        if protocore::exec::lock::locks_held() > 0 {
+            return;
+        }
+        self.objects.bind(py).clear();
+        if Arc::strong_count(&self.held) == 1 {
+            self.held.values().bind(py).clear();
+        }
+    }
+}
+
 /// `object.__setattr__(obj, name, value)` (`value` `None`: `__delattr__`).
 fn generic_setattr(
     obj: &Bound<'_, PyAny>,
@@ -1107,6 +1156,7 @@ impl QueryEngineCore {
             }),
             objects: PyDict::new(py).unbind(),
             held: Arc::new(super::held::Held::new(py)),
+            host_refs: crate::gc::HostRefs::new(),
         }
     }
 
@@ -1153,6 +1203,7 @@ impl QueryEngineCore {
     ) -> PyResult<()> {
         let py = slf.py();
         let engine = slf.get();
+        let _adopt = crate::gc::Adopt::enter(&engine.host_refs);
         if engine.built.get().is_some() {
             return Err(PyRuntimeError::new_err(
                 "QueryEngine.__init__ on an engine already built: the native engine is built \

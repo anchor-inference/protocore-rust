@@ -146,6 +146,11 @@ pub(crate) struct PyDeltaStream {
     done: bool,
 }
 
+crate::gc::gc_class!(PyDeltaStream {
+    traverse: [upstream, iterator],
+    clear: [iterator]
+});
+
 /// One `__anext__`: await upstream items until one yields a delta.
 struct NextDelta {
     stream: Py<PyDeltaStream>,

@@ -24,6 +24,10 @@ pub(crate) struct StopEvent {
     waiters: Py<PyList>,
 }
 
+crate::gc::gc_class!(StopEvent {
+    traverse: [waiters]
+});
+
 impl StopEvent {
     pub(crate) fn new(py: Python<'_>, engine: QueryEngine) -> Self {
         Self {

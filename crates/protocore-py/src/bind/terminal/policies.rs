@@ -388,6 +388,10 @@ struct PyTerminalNudgePolicy {
     forced: Py<PyAny>,
 }
 
+crate::gc::gc_class!(PyTerminalNudgePolicy {
+    traverse: [required, append, state_change, forced]
+});
+
 /// `forced.complete(engine, reason)` for each reason the policy completes
 /// with, as the crate's `complete`.
 fn complete_source(

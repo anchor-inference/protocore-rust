@@ -870,6 +870,12 @@ pub(crate) struct PyToolDispatcher {
     blob_store: Py<PyAny>,
 }
 
+crate::gc::gc_class!(PyToolDispatcher {
+    traverse: [
+        registry, gate, hooks, counter, roles, classifier, blob_store
+    ]
+});
+
 /// What the consecutive-error cap reads off a dispatcher: its roles and its
 /// classifier.
 pub(super) type CapInputs = (

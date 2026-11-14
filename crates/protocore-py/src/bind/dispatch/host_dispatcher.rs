@@ -88,7 +88,7 @@ pub(crate) fn host_dispatcher(
     }
     let (roles, classifier) = native.borrow().cap_inputs(py)?;
     Ok(Some(Arc::new(PyHostDispatcher {
-        dispatcher: Arc::new(value.clone().unbind()),
+        dispatcher: crate::gc::host_ref(value),
         engine: Arc::new(engine.clone().unbind()),
         roles,
         classifier,

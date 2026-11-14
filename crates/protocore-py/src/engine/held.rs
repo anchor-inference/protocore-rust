@@ -64,6 +64,11 @@ impl Held {
         }
     }
 
+    /// The values by attribute name (for the collector).
+    pub(crate) fn values(&self) -> &Py<PyDict> {
+        &self.values
+    }
+
     /// Whether the use `entry` of the engine is refused.
     pub(crate) fn refuses(&self, entry: &str) -> bool {
         self.turn.load(Ordering::Acquire) != 0

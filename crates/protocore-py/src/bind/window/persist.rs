@@ -213,6 +213,12 @@ struct Refs {
     error: Option<Py<PyAny>>,
 }
 
+crate::gc::trace_fields!(Refs {
+    tail,
+    repair,
+    error
+});
+
 /// A store's write deferred off the loop, in order, with a flush.
 #[pyclass(
     name = "OrderedHistoryPersister",
@@ -228,6 +234,11 @@ pub(crate) struct PyOrderedHistoryPersister {
     chain: WriteChain,
     refs: LevelLock<Refs>,
 }
+
+crate::gc::gc_class!(PyOrderedHistoryPersister {
+    traverse: [write, name, tasks, refs],
+    clear_shared: [refs]
+});
 
 fn clone_opt(py: Python<'_>, value: &Option<Py<PyAny>>) -> Option<Py<PyAny>> {
     value.as_ref().map(|v| v.clone_ref(py))

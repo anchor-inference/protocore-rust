@@ -221,9 +221,63 @@ fn _resolve_future(future: &Bound<'_, PyAny>) -> PyResult<()> {
 }
 
 /// Completes a loop future when a native wait is woken.
+///
+/// A wake on the loop's own thread (the thread that made the future) with no
+/// native lock held completes the future at once, as asyncio's semaphore
+/// does. Any other thread - a worker of the runtime, a host thread, a thread
+/// under a native lock - never takes the GIL for it: the completion is a job
+/// of the loop's queue, which wakes the loop through its eventfd (or socket)
+/// and runs on the loop's thread. (A loop that watches no descriptor is
+/// woken with `call_soon_threadsafe`, which takes the GIL; the default loops
+/// watch one.)
 pub(crate) struct FutureWaker {
-    pub(crate) future: Py<PyAny>,
-    pub(crate) event_loop: Py<PyAny>,
+    future: Py<PyAny>,
+    event_loop: Py<PyAny>,
+    queue: Arc<crate::rt::loop_queue::QueueCore>,
+    /// The thread the future was made on: the loop's, running it.
+    loop_thread: std::thread::ThreadId,
+}
+
+impl FutureWaker {
+    /// The waker of `future`, a future of `event_loop` (both from
+    /// [`loop_future`]).
+    pub(crate) fn waker(
+        py: Python<'_>,
+        future: &Py<PyAny>,
+        event_loop: Py<PyAny>,
+    ) -> PyResult<std::task::Waker> {
+        let queue = crate::rt::loop_queue::queue_for(py, event_loop.bind(py))?;
+        Ok(std::task::Waker::from(Arc::new(Self {
+            future: future.clone_ref(py),
+            event_loop,
+            queue,
+            loop_thread: std::thread::current().id(),
+        })))
+    }
+
+    /// Complete the future on the loop's thread.
+    fn wake_on_loop_thread(&self, py: Python<'_>) {
+        let done = (|| -> PyResult<()> {
+            let future = self.future.bind(py);
+            let running = py.import("asyncio")?.call_method0("_get_running_loop")?;
+            if running.is(self.event_loop.bind(py)) {
+                // On the loop's own thread a release completes the
+                // waiter's future at once, as asyncio's semaphore does.
+                return _resolve_future(future);
+            }
+            let resolve = RESOLVE.get_or_try_init(py, || -> PyResult<Py<PyAny>> {
+                Ok(wrap_pyfunction!(_resolve_future, py)?.into_any().unbind())
+            })?;
+            self.event_loop
+                .bind(py)
+                .call_method1("call_soon_threadsafe", (resolve.bind(py), future))?;
+            Ok(())
+        })();
+        // A loop that closed under a waiter has nobody left to wake.
+        if let Err(error) = done {
+            error.write_unraisable(py, None);
+        }
+    }
 }
 
 impl Wake for FutureWaker {
@@ -232,28 +286,22 @@ impl Wake for FutureWaker {
     }
 
     fn wake_by_ref(self: &Arc<Self>) {
-        crate::rt::gil::py_enter(|py| {
-            let done = (|| -> PyResult<()> {
-                let future = self.future.bind(py);
-                let running = py.import("asyncio")?.call_method0("_get_running_loop")?;
-                if running.is(self.event_loop.bind(py)) {
-                    // On the loop's own thread a release completes the
-                    // waiter's future at once, as asyncio's semaphore does.
-                    return _resolve_future(future);
+        if std::thread::current().id() == self.loop_thread
+            && !crate::rt::runtime::on_runtime_thread()
+            && protocore::exec::lock::locks_held() == 0
+        {
+            crate::rt::gil::py_enter(|py| self.wake_on_loop_thread(py));
+            return;
+        }
+        let this = self.clone();
+        // A gone queue (the loop closed) drops the job: nobody is left to
+        // wake.
+        self.queue
+            .push(crate::rt::loop_queue::LoopJob::Run(Box::new(move |py| {
+                if let Err(error) = _resolve_future(this.future.bind(py)) {
+                    error.write_unraisable(py, None);
                 }
-                let resolve = RESOLVE.get_or_try_init(py, || -> PyResult<Py<PyAny>> {
-                    Ok(wrap_pyfunction!(_resolve_future, py)?.into_any().unbind())
-                })?;
-                self.event_loop
-                    .bind(py)
-                    .call_method1("call_soon_threadsafe", (resolve.bind(py), future))?;
-                Ok(())
-            })();
-            // A loop that closed under a waiter has nobody left to wake.
-            if let Err(error) = done {
-                error.write_unraisable(py, None);
-            }
-        });
+            })));
     }
 }
 

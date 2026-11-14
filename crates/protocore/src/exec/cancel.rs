@@ -264,16 +264,86 @@ impl<T> CancelOutcome for Settled<T> {
     }
 }
 
-/// A native future as an [`Interruptible`]: interrupting drops it, and the
-/// next poll reports [`Settled::Cancelled`].
+/// What a [`Native`] that is interrupted asks to stop: an operation of the
+/// host it awaits (a call into the host), or a [`Native`] nested in it.
+pub trait InterruptLeaf: Send + Sync {
+    /// Ask it to stop, once, without waiting.
+    fn interrupt_leaf(&self);
+}
+
+/// The operations of the host a [`Native`] is waiting on right now.
+pub struct NativeScope {
+    leaves: crate::exec::lock::LevelLock<Vec<std::sync::Weak<dyn InterruptLeaf>>>,
+}
+
+impl NativeScope {
+    fn new() -> std::sync::Arc<Self> {
+        std::sync::Arc::new(Self {
+            leaves: crate::exec::lock::LevelLock::new(crate::exec::lock::Level::Cell, Vec::new()),
+        })
+    }
+
+    fn add(&self, leaf: std::sync::Weak<dyn InterruptLeaf>) {
+        self.leaves.with(|leaves| {
+            leaves.retain(|l| l.strong_count() > 0);
+            if !leaves
+                .iter()
+                .any(|l| std::ptr::addr_eq(l.as_ptr(), leaf.as_ptr()))
+            {
+                leaves.push(leaf);
+            }
+        });
+    }
+
+    /// The leaves still alive, taken out: each is asked to stop once.
+    fn take_live(&self) -> Vec<std::sync::Arc<dyn InterruptLeaf>> {
+        self.leaves
+            .with(std::mem::take)
+            .into_iter()
+            .filter_map(|l| l.upgrade())
+            .collect()
+    }
+}
+
+impl InterruptLeaf for NativeScope {
+    fn interrupt_leaf(&self) {
+        for leaf in self.take_live() {
+            leaf.interrupt_leaf();
+        }
+    }
+}
+
+tokio::task_local! {
+    /// The innermost [`Native`] being polled.
+    static NATIVE_SCOPE: std::sync::Arc<NativeScope>;
+}
+
+/// Register `leaf`, an operation of the host that has just started, with
+/// the innermost [`Native`] being polled, if any: interrupting that
+/// [`Native`] asks the operation to stop, and the [`Native`] waits for it.
+/// The scope keeps `leaf` weakly; whoever started it holds it.
+pub fn register_leaf(leaf: std::sync::Weak<dyn InterruptLeaf>) {
+    let _ = NATIVE_SCOPE.try_with(|scope| scope.add(leaf));
+}
+
+/// A native future as an [`Interruptible`]: interrupting asks every operation
+/// of the host it is waiting on to stop and keeps polling it until it ends,
+/// as `task.cancel()` throws `CancelledError` into the awaits of a task and
+/// the task unwinds on its own; the next poll after its end reports
+/// [`Settled::Cancelled`]. A future that waits on no operation of the host is
+/// dropped at once (nothing of it runs elsewhere).
 pub struct Native<F> {
     inner: Option<Pin<Box<F>>>,
+    scope: std::sync::Arc<NativeScope>,
+    interrupted: bool,
 }
 
 impl<F: Future> Native<F> {
     pub fn new(f: F) -> Self {
         Self {
             inner: Some(Box::pin(f)),
+            scope: NativeScope::new(),
+            interrupted: false,
         }
     }
 }
@@ -282,12 +352,22 @@ impl<F: Future> Future for Native<F> {
     type Output = Settled<F::Output>;
 
     fn poll(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Self::Output> {
-        match self.inner.as_mut() {
+        let this = &mut *self;
+        let scope = this.scope.clone();
+        // A native nested in another is interrupted with it.
+        let as_leaf: std::sync::Arc<dyn InterruptLeaf> = scope.clone();
+        register_leaf(std::sync::Arc::downgrade(&as_leaf));
+        let interrupted = this.interrupted;
+        match this.inner.as_mut() {
             None => Poll::Ready(Settled::Cancelled),
-            Some(f) => match f.as_mut().poll(cx) {
+            Some(f) => match NATIVE_SCOPE.sync_scope(scope, || f.as_mut().poll(cx)) {
                 Poll::Ready(v) => {
-                    self.inner = None;
-                    Poll::Ready(Settled::Done(v))
+                    this.inner = None;
+                    Poll::Ready(if interrupted {
+                        Settled::Cancelled
+                    } else {
+                        Settled::Done(v)
+                    })
                 }
                 Poll::Pending => Poll::Pending,
             },
@@ -297,7 +377,15 @@ impl<F: Future> Future for Native<F> {
 
 impl<F: Future> Interruptible for Native<F> {
     fn interrupt(mut self: Pin<&mut Self>) {
-        self.inner = None;
+        let live = self.scope.take_live();
+        if live.is_empty() {
+            self.inner = None;
+            return;
+        }
+        self.interrupted = true;
+        for leaf in live {
+            leaf.interrupt_leaf();
+        }
     }
 }
 

@@ -36,6 +36,10 @@ pub(crate) struct PyRuleFile {
     origin: Py<PyAny>,
 }
 
+crate::gc::gc_class!(PyRuleFile {
+    traverse: [path, body, origin]
+});
+
 impl PyRuleFile {
     fn fields<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyTuple>> {
         PyTuple::new(

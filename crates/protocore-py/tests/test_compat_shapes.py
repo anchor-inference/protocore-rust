@@ -26,6 +26,8 @@ SHAPES = compat.call_shapes()
 NOT_CALLED = {
     ("protocore.contracts.background.IWorkPool", "launch"):
         "start(task_id) needs a native WorkHandle as a Python object",
+    ("protocore.contracts.background.IWorkPool", "subscribe"):
+        "the native turn never subscribes to a pool",
     ("protocore.contracts.middleware.ILifecycleRegistry", "register"):
         "the handler needs a native handler as a Python callable",
     ("protocore.contracts.tools.Tool", "always_load"): None,
