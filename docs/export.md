@@ -42,10 +42,11 @@ repeatable pipeline with four outputs:
 4. **A replay playbook** so a later upstream commit is classified and
    applied in minutes, not re-designed.
 
-In the target design PyO3 exists so a Python host can *drive* the native
-crate, not to put Python on the inner loop. Today the loop lives in the
-binding and runs under the GIL; moving it into `crates/protocore` is the
-open work this design describes. A rewrite that only wraps upstream
+PyO3 exists so a Python host can *drive* the native crate, not to put Python
+on the inner loop. The loop lives in `crates/protocore` (`runtime/query`) and
+the binding runs it on worker threads that never take the GIL; what it needs
+from Python objects it asks of the task that consumes the turn
+([`native/bridge.md`](native/bridge.md)). A rewrite that only wraps upstream
 adapters under the GIL is not the goal.
 
 ---

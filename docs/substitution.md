@@ -9,11 +9,13 @@ owes Python. The translation mechanics live in [`export.md`](export.md).
 observable commitments, checked by running the upstream test suite
 against the wheel.
 
-The turn behind those imports is meant to be GIL-free when collaborators
-are the native classes this wheel exports; today it is not — it runs in
-`crates/protocore-py` under the GIL (see "Current state" in §7 and in
-[`native.md`](native.md)). Passing a plain Python Protocol object is
-allowed and is a **compatibility lane**.
+The turn behind those imports runs in Rust, on the worker threads of a tokio
+runtime the extension owns; a worker never takes the GIL (see "Where the port
+stands" in [`native.md`](native.md)). What the turn needs from plain Python
+objects (tools, hooks, a Python `ILLMProvider`) it asks of the task that consumes
+the turn, which runs it on the event loop's thread. Passing a plain Python
+Protocol object is allowed and is a **compatibility lane**: each call into it is
+Python work.
 
 ---
 
@@ -23,8 +25,8 @@ allowed and is a **compatibility lane**.
 |---|---|---|
 | Distribution name | `protocore` | `protocore-rust` |
 | Import name | `protocore` | `protocore` |
-| Version | `2.0.0a3` (pyproject) | same, plus a local identifier `+native.<sha>` while the pin moves |
-| Wheel tag | `py3-none-any` | `cp312` (abi3-py312) |
+| Version | `2.0.0a26` (pyproject) | same (`2.0.0a26`) |
+| Wheel tag | `py3-none-any` | `cp312-abi3`, `manylinux_2_28` on x86_64 and aarch64 |
 
 Only one of the two distributions may be installed in an environment.
 They both own the top-level package `protocore`. Last writer would win
@@ -121,8 +123,7 @@ iterates it would observe the previous turn’s latches.
 iterates the private generator.
 
 `engine.drive()` does not exist today; `query()` / `run()` are the only
-ways to drive a turn, and the turn holds the GIL throughout
-([`native.md`](native.md)). In the target design,
+ways to drive a turn ([`native.md`](native.md)). In the target design,
 `await engine.drive()` is the **production** Python entry for a GIL-free
 turn: same admission as `run()`, events go to the native
 `IEventStream` (projected public events and snapshots), nothing is
@@ -207,10 +208,10 @@ second snapshot dialect.
 
 ## 3. What the native loop calls back into Python
 
-This section is the target design. Today the turn runs in
-`crates/protocore-py` over Python objects with the GIL held, the provider
-stream is always a Python async iterator, and waiting is asyncio through the
-binding's own coroutine bridge ([`native.md`](native.md), "Current state").
+This section is the design. With the native provider or the in-memory adapters
+the turn waits on tokio work and takes no GIL itself; the Python objects it
+calls run in the task that consumes the turn; a Python provider's stream is a Python async iterator, called once per
+delta ([`native.md`](native.md), [`native/bridge.md`](native/bridge.md)).
 
 **On the native lane: nothing inside the turn.** In-memory adapters are
 Rust. LLM streaming, compaction, permission, snapshot, native tools —
@@ -527,12 +528,9 @@ several are reachable from a test.
 ### Current state
 
 What is declared below is behavioural substitution: the same imports, the
-same results, the upstream suite green. It says nothing about where the turn
-runs. Today the turn is executed in `crates/protocore-py`, over Python
-objects and with the GIL held; `crates/protocore` contains the types,
-contracts and pure decisions the turn calls, and cannot run a turn on its
-own. A GIL-free turn is a goal, not a fact of this wheel
-([`native.md`](native.md), "Current state").
+same results, the upstream suite passing. The turn itself runs in Rust
+(`crates/protocore`, `runtime/query`), driven by the binding on a tokio
+runtime; see "Where the port stands" in [`native.md`](native.md).
 
 ### Criteria
 
@@ -549,22 +547,24 @@ The wheel is a drop-in when:
    the native engine and reproduces the next turn’s `LLMRequest`
    messages.
 
-All four hold at the `c326b1a` pin:
+At the `5e0f073` pin (2.0.0a26), `main` `454259bd`:
 
-1. `export/scripts/run_upstream_tests.py tests` — 2,960 passed, 16
-   deselected by exact location, nothing failed, nothing errored, no test
-   file or test the wheel cannot load.
-2. `export/source_shape_exceptions.toml` names all sixteen, and
-   `export/scripts/check_source_shape.py` answers four of the files while
-   the fifth is a crate test; the one test with no substitute here says
-   why. The substitutes fail when the property does:
-   hiding one classified attribute makes the inventory report it by name.
-3. The example is extracted from the reference README and run unmodified;
-   its output is byte-identical to the reference's.
-4. `export/analysis/snapshot_abi.py next-turn` resumes the OTHER
-   implementation's snapshot, drives one turn, and writes out every message
-   the provider was asked with. Byte-identical in both directions, as is
-   the state each side resumes to.
+1. `export/scripts/run_upstream_tests.py` - 4 878 of 4 915 nodes pass; the
+   other 37 are classes, not failures nobody has explained: 29 `source_shape`,
+   7 `excepted`, 1 `stub`, 0 `open`. No test file the wheel cannot load.
+2. `export/source_shape_exceptions.toml` names the source-shape nodes (10
+   entries, 29 nodes) and `export/gate/native_exceptions.d/` the 7 native
+   exceptions. The 7 and 21 of the 29 have a substitute that asserts the same
+   property on the crate or the installed package, and the gate holds each
+   exception to the text it fails with. The remaining 8 (two files of the
+   `integration` area) have no substitute yet, so this criterion is not met in
+   full.
+3. The README example (see [`../README.en.md`](../README.en.md)) runs on the wheel
+   and prints the same event sequence as on the reference, also with a tool call.
+4. A snapshot written by the wheel resumes on the reference and the other way
+   round, and the next request to the model carries the same messages. The gate
+   holds it with 1 544 recorded snapshot cases and a corpus of 148 payloads from
+   the pin; both directions were also checked by hand for a short run.
 
 An earlier draft of this list also asked for `await engine.drive()` to
 complete a turn without converting events to Python. There is no such
@@ -572,5 +572,4 @@ method — not here and not in the reference — so there is nothing to run: a
 turn is driven through `query()` or `run()`, which is what criterion 3
 exercises. The line is dropped rather than left as a bar nobody can clear.
 
-`python/protocore/__init__.py` therefore says what the package is. The
-package is still local and is not published.
+`python/protocore/__init__.py` therefore says what the package is.
