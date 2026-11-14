@@ -1962,9 +1962,12 @@ impl ToolDispatcher {
         })
         .await;
         if let Some(out) = first {
-            // The watcher is torn down with the race.
+            // The watcher is cancelled and awaited (`cancel_task.cancel()`,
+            // then `await cancel_task` with its `CancelledError`
+            // suppressed): a call into the host is never left behind
+            // half-way.
             waiter.as_mut().interrupt();
-            drop(waiter);
+            let _ = waiter.as_mut().await;
             return Ok(out);
         }
         drop(waiter);
