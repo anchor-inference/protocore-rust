@@ -564,6 +564,15 @@ state's values. A list operation whose
 result holds an item of another type makes that list the attribute's held
 value (above).
 
+A builtin `list` assigned to one of these attributes, a builtin `dict` put
+into `profile_audit` and a builtin `dict` assigned to
+`_last_request_manifest` are copied into the state: the pin's attribute
+would be that object, so a change the host made to it afterwards would be the
+engine's. The copy is announced with `protocore._rs.CopiedContainerWarning`
+naming the attribute (`surface::unbuilt::warn_copied`), at the assignment;
+what the engine handed out (a live list, a read-only row) is taken back
+without one.
+
 The weak references to the history the pin keeps (`_dispatched_history`,
 `_persisted_history`, `_prompt_anchor`) read as `None` while the crate holds
 none; a reference the native engine recorded is not handed out
