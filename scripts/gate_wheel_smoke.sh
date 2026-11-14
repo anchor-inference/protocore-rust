@@ -44,7 +44,11 @@ commit=${GITHUB_SHA:-$(git rev-parse HEAD)}
 
 case "$arch" in
 x86_64)
-    stage=$(mktemp -d "$PWD/target/smoke-XXXXXX")
+    # The two scripts the container sees, staged where scripts/gate_container.sh keeps a job's own files: under
+    # RUNNER_TEMP, which the runner empties after the job (a checkout of the smoke job has no target/).
+    scratch=${RUNNER_TEMP:-$PWD/target/ci-job}
+    mkdir -p "$scratch"
+    stage=$(mktemp -d "$scratch/smoke-XXXXXX")
     trap 'rm -rf "$stage"' EXIT
     cp export/scripts/gate_wheel_smoke.py export/scripts/gate_manifest.py "$stage/"
     docker image inspect "$GATE_IMAGE_X86_64" > /dev/null 2>&1 || docker pull -q "$GATE_IMAGE_X86_64" > /dev/null

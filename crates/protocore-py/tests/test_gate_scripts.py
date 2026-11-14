@@ -452,3 +452,49 @@ def test_the_gate_summary_line_carries_the_failed_split(tmp_path):
                          capture_output=True, text=True, check=True).stdout
     assert out.strip() == "[]"
     assert 'note "upstream tests" "RED, accepted (source_shape and excepted failures only${failed_split:+; $failed_split})"' in text
+
+
+def _smoke_checkout(tmp_path: Path) -> Path:
+    """What the smoke job has: a fresh checkout of the files the x86_64 smoke reads, and no ``target/``."""
+    checkout = tmp_path / "checkout"
+    for relative in ("scripts/gate_wheel_smoke.sh", "scripts/gate_pins.sh",
+                     "export/scripts/gate_wheel_smoke.py", "export/scripts/gate_manifest.py"):
+        (checkout / relative).parent.mkdir(parents=True, exist_ok=True)
+        (checkout / relative).write_bytes((ROOT / relative).read_bytes())
+    (checkout / "scripts" / "gate_wheel_smoke.sh").chmod(0o755)
+    return checkout
+
+
+@pytest.mark.parametrize("runner_temp", [True, False], ids=["runner-temp", "no-runner-temp"])
+def test_the_x86_64_smoke_runs_in_a_checkout_without_target(tmp_path, runner_temp):
+    """The smoke job downloads the build and runs no cargo, so its checkout has no ``target/``: the scripts the
+    container reads are staged under RUNNER_TEMP (``target/ci-job`` off CI), and removed after the run."""
+    checkout = _smoke_checkout(tmp_path)
+    dist = tmp_path / "dist"
+    (dist / "release").mkdir(parents=True)
+    (dist / "release" / "protocore_rust-0-cp312-abi3-manylinux_2_28_x86_64.whl").write_bytes(b"")
+    bin_dir = tmp_path / "bin"
+    bin_dir.mkdir()
+    seen = tmp_path / "docker-run"
+    # A docker that answers `image inspect` and, for `run`, records what its /io mount held.
+    (bin_dir / "docker").write_text(
+        "#!/usr/bin/env bash\n"
+        "[ \"$1\" = run ] || exit 0\n"
+        "while [ $# -gt 0 ]; do\n"
+        "    case \"$1\" in -v) case \"$2\" in *:/io:ro) ls \"${2%:/io:ro}\" > \"$SMOKE_SEEN\" ;; esac; shift ;; esac\n"
+        "    shift\n"
+        "done\n", encoding="utf-8")
+    (bin_dir / "docker").chmod(0o755)
+    env = {"PATH": f"{bin_dir}:/usr/bin:/bin", "HOME": str(tmp_path), "GITHUB_SHA": "0" * 40, "SMOKE_SEEN": str(seen)}
+    scratch = tmp_path / "runner-temp" if runner_temp else checkout / "target" / "ci-job"
+    if runner_temp:
+        scratch.mkdir()
+        env["RUNNER_TEMP"] = str(scratch)
+    proc = subprocess.run([str(checkout / "scripts" / "gate_wheel_smoke.sh"), "x86_64", "cp312", str(dist)],
+                          capture_output=True, text=True, env=env)
+    assert proc.returncode == 0, proc.stdout + proc.stderr
+    assert seen.read_text(encoding="utf-8").split() == ["gate_manifest.py", "gate_wheel_smoke.py"]
+    assert scratch.is_dir() and list(scratch.iterdir()) == []
+    if runner_temp:
+        assert not (checkout / "target").exists()
+
