@@ -590,12 +590,51 @@ def _obtain_wheel(kind: str, python: str, suffix: str, features: str | None, job
     return _gate_build.obtain(f"{kind}{suffix}", features, python, build, say)
 
 
+#: Wheels built elsewhere for this commit (the CI's ``wheels`` job builds them once, in the manylinux container,
+#: and every job that runs the suite or the benchmark takes them): ``<dir>/gate/*.whl``, ``<dir>/release/*.whl``
+#: and ``<dir>/source.json`` (``{"head": <sha>, "features": {"gate": "gate", "release": null}}``).
+WHEELS_FROM_ENV = "GATE_WHEELS_FROM"
+
+
+def _given_wheels() -> dict[str, tuple[Path, str]] | None:
+    """The wheels ``GATE_WHEELS_FROM`` names, checked to be this commit's and of the right features; else ``None``."""
+    given = os.environ.get(WHEELS_FROM_ENV)
+    if not given:
+        return None
+    folder = Path(given).expanduser().resolve()
+    try:
+        source = json.loads((folder / "source.json").read_text(encoding="utf-8"))
+    except (OSError, ValueError) as error:
+        raise SystemExit(f"{WHEELS_FROM_ENV}={given}: no readable source.json ({error})")
+    head, dirty = _tree_state()
+    if source.get("head") != head:
+        raise SystemExit(f"{WHEELS_FROM_ENV}={given}: the wheels were built at {source.get('head')}, this tree is {head}")
+    if dirty:
+        raise SystemExit(f"{WHEELS_FROM_ENV}={given}: the tree is not its commit ({dirty[0]}); the wheels answer for "
+                         "the commit only")
+    expected = {"gate": GATE_WHEEL_FEATURES, "release": None}
+    if source.get("features") != expected:
+        raise SystemExit(f"{WHEELS_FROM_ENV}={given}: built with features {source.get('features')}, the gate "
+                         f"needs {expected}")
+    wheels = {}
+    for kind in expected:
+        found = sorted((folder / kind).glob("*.whl"))
+        if len(found) != 1:
+            raise SystemExit(f"{WHEELS_FROM_ENV}={given}: {len(found)} wheels in {kind}/, one expected")
+        wheels[kind] = (found[0], f"given by {WHEELS_FROM_ENV}, built at {head[:12]}")
+    return wheels
+
+
 def _obtain_wheels(python: str, suffix: str) -> dict[str, tuple[Path, str]]:
     """Both wheels, each in its own cargo target directory and both at once.
 
     A wheel that is kept for this tree is reused; one that is not is built, and
-    the two builds share the machine (half the cargo jobs each).
+    the two builds share the machine (half the cargo jobs each). Wheels that
+    ``GATE_WHEELS_FROM`` names for this commit are taken as they are.
     """
+    given = _given_wheels()
+    if given is not None:
+        return given
     kinds = {"gate": GATE_WHEEL_FEATURES, "release": None}
     with concurrent.futures.ThreadPoolExecutor(max_workers=2) as pool:
         futures = {k: pool.submit(_obtain_wheel, k, python, suffix, f, _jobs()) for k, f in kinds.items()}

@@ -35,6 +35,29 @@ pyo3::create_exception!(
     "A name of the package whose native translation is not in this build."
 );
 
+pyo3::create_exception!(
+    protocore._rs,
+    CopiedContainerWarning,
+    pyo3::exceptions::PyUserWarning,
+    "A builtin list or dict handed to the engine was copied: a change made to it afterwards does \
+     not reach the engine."
+);
+
+/// Warn that the engine took the items of a builtin container the caller
+/// handed it (`what`, e.g. `the list assigned to engine.profile_audit`):
+/// the pin's attribute would be that very object, so a change the caller
+/// makes to it afterwards would be the engine's; here it is not, and a
+/// builtin container cannot be watched for it.
+pub(crate) fn warn_copied(py: Python<'_>, what: &str, instead: &str) -> PyResult<()> {
+    let message = format!(
+        "{what} was copied into the native engine: the object stays the caller's, and a change \
+         made to it afterwards does not reach the engine; {instead}"
+    );
+    let message = std::ffi::CString::new(message)
+        .map_err(|e| pyo3::exceptions::PyValueError::new_err(e.to_string()))?;
+    PyErr::warn(py, &py.get_type::<CopiedContainerWarning>(), &message, 1)
+}
+
 /// Every stand-in the facade made, in the order it made them. A Python list
 /// written with the GIL held, so no native lock is involved.
 static NAMES: PyOnceLock<Py<PyList>> = PyOnceLock::new();
@@ -400,6 +423,10 @@ fn unbuilt_hits() -> u64 {
 pub(crate) fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_class::<Unbuilt>()?;
     m.add("UnbuiltError", m.py().get_type::<UnbuiltError>())?;
+    m.add(
+        "CopiedContainerWarning",
+        m.py().get_type::<CopiedContainerWarning>(),
+    )?;
     m.add_function(wrap_pyfunction!(unbuilt_names, m)?)?;
     m.add_function(wrap_pyfunction!(unbuilt_hits, m)?)?;
     Ok(())

@@ -1,0 +1,274 @@
+# This Source Code Form is subject to the terms of the Mozilla Public
+# License, v. 2.0. If a copy of the MPL was not distributed with this
+# file, You can obtain one at https://mozilla.org/MPL/2.0/.
+"""A ``ToolDispatcher`` the host puts on the engine is the one the turn uses.
+
+``_ensure_tool_dispatcher(engine)`` (``runtime/query.py:13582``) reuses the
+object at ``engine._tool_dispatcher`` when it is a ``ToolDispatcher``, a
+subclass included: the serial dispatch, the deferred drain of a fanned-out
+batch and the replay's consecutive-error cap go through it. Anything else
+there is passed over, and a re-arm or ``del`` puts the engine's own back.
+"""
+from __future__ import annotations
+
+from collections.abc import AsyncIterator
+from typing import Any
+
+import pytest
+
+from protocore._rs import UnbuiltError
+from protocore.contracts.llm import LLMRequest, LLMStreamEvent
+from protocore.contracts.runtime_constants import LoopConstants
+from protocore.contracts.tools import Tool, ToolContext
+from protocore.contracts.types import (
+    Message,
+    MessageRole,
+    TextBlock,
+    ToolDefinition,
+    ToolParameterSchema,
+    ToolResult,
+    ToolResultBlock,
+)
+from protocore.runtime.events import EventType, TurnEvent
+from protocore.runtime.query_engine import QueryEngine, QueryEngineConfig
+from protocore.runtime.tool_dispatch import DispatchOutcome, ToolDispatcher
+from protocore.tests_support.adapters import (
+    InMemoryBlobStore,
+    InMemoryEventStream,
+    InMemoryHookManager,
+    InMemorySkillStore,
+    InMemoryToolRegistry,
+)
+
+
+class _ReadTool(Tool):
+    is_concurrent_safe = True
+    is_destructive = False
+    tool_name = "Read"
+
+    def __init__(self) -> None:
+        self.calls: list[dict[str, Any]] = []
+
+    @property
+    def name(self) -> str:
+        return self.tool_name
+
+    @property
+    def definition(self) -> ToolDefinition:
+        return ToolDefinition(
+            name=self.tool_name,
+            description="a file",
+            parameters=ToolParameterSchema(properties={"path": {"type": "string"}}, required=[]),
+        )
+
+    async def invoke(self, context: ToolContext, arguments: dict[str, Any]) -> ToolResult:
+        self.calls.append(dict(arguments))
+        return ToolResult(tool_call_id="tc", content=f"native {arguments.get('path')}")
+
+
+class _RecordingDispatcher(ToolDispatcher):
+    """Answers every call itself, as the pin's test double does."""
+
+    def __init__(self) -> None:
+        self.calls: list[str] = []
+        self.policies: list[Any] = []
+        self.started: list[str] = []
+        self.intent_states: list[list[str]] = []
+        self.engine: QueryEngine | None = None
+
+    async def dispatch(self, *, tool_call, ctx, visibility_policy, timeout_seconds, **rest):  # type: ignore[no-untyped-def]
+        self.calls.append(tool_call.id)
+        self.policies.append(visibility_policy)
+        start = rest.get("on_dispatch_start")
+        if start is not None:
+            await start(tool_call)
+            self.started.append(tool_call.id)
+            if self.engine is not None:
+                self.intent_states.append([i.state for i in self.engine.open_intents])
+        yield TurnEvent(
+            type=EventType.TOOL_RESULT,
+            run_id=ctx.run_id,
+            payload={
+                "tool_call_id": tool_call.id,
+                "success": True,
+                "content_blocks": [{"type": "text", "text": "host"}],
+            },
+        )
+        yield DispatchOutcome(
+            tool_call=tool_call,
+            success=True,
+            content=f"host {tool_call.arguments.get('path')}",
+            is_error=False,
+            approval_required=False,
+        )
+
+
+class _WriteTool(_ReadTool):
+    """Not safe to repeat: the serial dispatch makes its record durable first."""
+
+    is_concurrent_safe = False
+    is_destructive = True
+    tool_name = "Write"
+
+
+def _tool_calls(*calls: tuple[str, str], tool: str = "Read") -> list[LLMStreamEvent]:
+    events = [LLMStreamEvent(name="message_start", payload={})]
+    for call_id, path in calls:
+        events += [
+            LLMStreamEvent(name="tool_use_start", payload={"tool_call_id": call_id, "tool_name": tool}),
+            LLMStreamEvent(name="tool_use_stop", payload={"tool_call_id": call_id, "final_input": {"path": path}}),
+        ]
+    events.append(LLMStreamEvent(name="message_stop", payload={"stop_reason": "tool_use"}))
+    return events
+
+
+def _prose(text: str) -> list[LLMStreamEvent]:
+    return [
+        LLMStreamEvent(name="message_start", payload={}),
+        LLMStreamEvent(name="content_block_start", payload={"kind": "text"}),
+        LLMStreamEvent(name="content_block_delta", payload={"text": text}),
+        LLMStreamEvent(name="content_block_stop", payload={}),
+        LLMStreamEvent(name="message_stop", payload={"stop_reason": "end_turn"}),
+    ]
+
+
+class _ScriptedLLM:
+    def __init__(self, scripts: list[list[LLMStreamEvent]]) -> None:
+        self._scripts = scripts
+        self._idx = 0
+
+    async def stream_with_tools(self, request: LLMRequest) -> AsyncIterator[LLMStreamEvent]:  # noqa: ARG002
+        idx = min(self._idx, len(self._scripts) - 1)
+        self._idx += 1
+        for ev in self._scripts[idx]:
+            yield ev
+
+    def count_tokens(self, text, model=None) -> int:  # type: ignore[no-untyped-def]  # noqa: ARG002
+        return max(1, len(text) // 4)
+
+
+def _engine(llm: _ScriptedLLM, tool: Tool) -> QueryEngine:
+    registry = InMemoryToolRegistry()
+    registry.register(tool)
+    return QueryEngine(
+        config=QueryEngineConfig(
+            run_id="run-host-dispatcher",
+            tenant_id="tenant-test",
+            session_id="sess",
+            model_name="m",
+            rc=LoopConstants(
+                model_context_window=8_192,
+                tool_surface_forced_pins=("Read",),
+            ),
+        ),
+        llm_provider=llm,  # type: ignore[arg-type]
+        tool_registry=registry,
+        event_stream=InMemoryEventStream(),
+        hook_manager=InMemoryHookManager(),
+        skill_store=InMemorySkillStore(),
+        blob_store=InMemoryBlobStore(),
+    )
+
+
+async def _run(engine: QueryEngine, text: str) -> list[Any]:
+    message = Message(role=MessageRole.user, content_blocks=[TextBlock(text=text)])
+    return [evt async for evt in engine.run(message)]
+
+
+def _results(engine: QueryEngine) -> list[tuple[str, str]]:
+    return [
+        (block.tool_call_id, block.content)
+        for message in engine.history
+        for block in message.content_blocks
+        if isinstance(block, ToolResultBlock)
+    ]
+
+
+@pytest.mark.asyncio
+async def test_the_serial_dispatch_of_a_turn_goes_through_the_hosts_dispatcher() -> None:
+    tool = _WriteTool()
+    engine = _engine(_ScriptedLLM([_tool_calls(("c-1", "a"), tool="Write"), _prose("done")]), tool)
+    dispatcher = _RecordingDispatcher()
+    dispatcher.engine = engine
+    engine._tool_dispatcher = dispatcher
+    assert engine._tool_dispatcher is dispatcher
+    await _run(engine, "read a")
+    assert tool.calls == []
+    assert dispatcher.calls == ["c-1"]
+    # `on_dispatch_start` was the turn's own step (`_durable_dispatch_start`
+    # of a call not safe to repeat): the record is in flight when it returns.
+    assert dispatcher.started == ["c-1"]
+    assert dispatcher.intent_states == [["DISPATCHED"]]
+    # The effective policy, the floor merged in.
+    assert "Read" in dispatcher.policies[0].forced_pinned
+    assert dispatcher.policies[0].forced_pinned != engine.config.tool_visibility_policy.forced_pinned
+    assert _results(engine) == [("c-1", "host a")]
+    assert engine.open_intents == []
+
+
+@pytest.mark.asyncio
+async def test_every_call_of_a_fanned_out_batch_goes_through_the_hosts_dispatcher() -> None:
+    tool = _ReadTool()
+    engine = _engine(_ScriptedLLM([_tool_calls(("c-1", "a"), ("c-2", "b")), _prose("done")]), tool)
+    dispatcher = _RecordingDispatcher()
+    dispatcher.engine = engine
+    engine._tool_dispatcher = dispatcher
+    await _run(engine, "read a and b")
+    assert tool.calls == []
+    assert sorted(dispatcher.calls) == ["c-1", "c-2"]
+    # `_mark_in_flight` of the drain: every call's record is in flight.
+    assert sorted(dispatcher.started) == ["c-1", "c-2"]
+    # The batch was made durable first (both reserved); each start moves its
+    # own record on.
+    assert dispatcher.intent_states == [["DISPATCHED", "RESERVED"], ["DISPATCHED", "DISPATCHED"]]
+    assert _results(engine) == [("c-1", "host a"), ("c-2", "host b")]
+    assert engine.open_intents == []
+
+
+@pytest.mark.asyncio
+async def test_anything_but_a_tool_dispatcher_is_passed_over_and_del_restores_the_engines_own() -> None:
+    tool = _ReadTool()
+    engine = _engine(
+        _ScriptedLLM([_tool_calls(("c-1", "a")), _prose("done"), _tool_calls(("c-2", "b")), _prose("done")]),
+        tool,
+    )
+    poison = object()
+    engine._tool_dispatcher = poison
+    await _run(engine, "read a")
+    assert tool.calls == [{"path": "a"}]
+    dispatcher = _RecordingDispatcher()
+    engine._tool_dispatcher = dispatcher
+    del engine._tool_dispatcher
+    engine.rearm()
+    await _run(engine, "read b")
+    assert dispatcher.calls == []
+    assert tool.calls == [{"path": "a"}, {"path": "b"}]
+
+
+@pytest.mark.asyncio
+async def test_a_rearm_drops_the_hosts_dispatcher() -> None:
+    tool = _ReadTool()
+    engine = _engine(
+        _ScriptedLLM([_tool_calls(("c-1", "a")), _prose("done"), _tool_calls(("c-2", "b")), _prose("done")]),
+        tool,
+    )
+    dispatcher = _RecordingDispatcher()
+    engine._tool_dispatcher = dispatcher
+    await _run(engine, "read a")
+    assert dispatcher.calls == ["c-1"]
+    engine.rearm()
+    assert not hasattr(engine, "_tool_dispatcher")
+    await _run(engine, "read b")
+    assert dispatcher.calls == ["c-1"]
+    assert tool.calls == [{"path": "b"}]
+
+
+def test_a_dispatcher_whose_class_has_its_own_cap_is_refused() -> None:
+    class _OwnCap(_RecordingDispatcher):
+        def _apply_consecutive_error_cap(self, *args, **kwargs):  # type: ignore[no-untyped-def]
+            raise AssertionError("never called")
+
+    engine = _engine(_ScriptedLLM([_prose("done")]), _ReadTool())
+    with pytest.raises(UnbuiltError, match=r"_apply_consecutive_error_cap"):
+        engine._tool_dispatcher = _OwnCap()
+    assert not hasattr(engine, "_tool_dispatcher")

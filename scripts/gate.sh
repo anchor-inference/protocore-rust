@@ -18,6 +18,17 @@
 #                                       # lock, interpreter, plugin, files) are reused
 #   GATE_FRESH=1 scripts/gate.sh        # ask the pin for all of them again
 #   GATE_FMT=report scripts/gate.sh     # report rustfmt differences, do not fail
+#   GATE_STEPS=lint,rust scripts/gate.sh  # only these groups of steps (default: all)
+#
+# Groups of steps (GATE_STEPS, comma-separated; the CI runs a group as a job
+# where a runner cannot hold them all, .github/workflows/gate.yml's hosted
+# `lint` job): lint (fmt, clippy with and without features), rust (cargo
+# check, cargo test, the runtime crate's boundary), checks (the areas' checks
+# of export/gate/gate.d), upstream (the upstream suite on the reference and on
+# the wheel), bench (the owner's benchmark targets on the wheel the upstream
+# step leaves). The stale-extension sweep and the tree check run with every
+# selection. A run of some groups says which in its block; its PASS is a PASS
+# of those groups only.
 #
 # Exit status: 0 when every step passes; 3 when the only things that do not
 # pass are that the wheel does not pass the upstream suite yet and the run says
@@ -36,6 +47,16 @@ unset PYTHONPYCACHEPREFIX
 export GIT_NO_REPLACE_OBJECTS=1
 LOG_DIR=${GATE_LOG_DIR:-target/gate}
 mkdir -p "$LOG_DIR"
+
+ALL_STEPS="lint,rust,checks,upstream,bench"
+STEPS=${GATE_STEPS:-$ALL_STEPS}
+for step in ${STEPS//,/ }; do
+    case ",$ALL_STEPS," in
+        *",$step,"*) ;;
+        *) echo "gate refused: GATE_STEPS names $step; the groups are $ALL_STEPS"; echo "gate             FAIL"; exit 2 ;;
+    esac
+done
+want() { case ",$STEPS," in *",$1,"*) return 0 ;; esac; return 1; }
 
 # The gate answers for the pin and nothing else. PROTOCORE_UPSTREAM_REV points
 # every export script at another commit, so a gate run with it set would
@@ -92,12 +113,13 @@ grep '^removed stale extension ' "$LOG_DIR/stale_ext.log"
 # makes neither again. A run with GATE_FRESH=1 asks for everything again and
 # makes it where it is needed.
 prepare_pid=""
-if [ -z "${GATE_FRESH:-}" ] && [ -z "${GATE_NO_PREPARE:-}" ]; then
+if want upstream && [ -z "${GATE_FRESH:-}" ] && [ -z "${GATE_NO_PREPARE:-}" ]; then
     env -u VIRTUAL_ENV python3 export/scripts/run_upstream_tests.py --prepare > "$LOG_DIR/prepare.log" 2>&1 &
     prepare_pid=$!
     trap '[ -z "$prepare_pid" ] || kill "$prepare_pid" 2>/dev/null' EXIT
 fi
 
+if want lint; then
 # --- rustfmt --------------------------------------------------------------
 run fmt cargo fmt --all --check
 fmt_rc=$?
@@ -143,6 +165,9 @@ else
     note "clippy release" "PASS (0 errors, $clippy_release_warnings warnings, ceiling $CLIPPY_WARNING_CEILING)"
 fi
 
+fi
+
+if want rust; then
 # --- cargo check / test ---------------------------------------------------
 run check cargo check --workspace --all-targets
 check_rc=$?
@@ -179,6 +204,9 @@ else
     note "boundary" "PASS (no pyo3, no reqwest in cargo tree -p protocore)"
 fi
 
+fi
+
+if want checks; then
 # --- the areas' checks ------------------------------------------------------
 # Every area adds the checks of its own files (the facade and the source map,
 # the gate fragments and the ownership table, the legacy inventory, generated
@@ -195,6 +223,10 @@ case "$checks_rc" in
     *) failed=1 ;;
 esac
 
+fi
+
+upstream_block=""
+if want upstream; then
 # --- the upstream suite at the pin ----------------------------------------
 if [ -n "$prepare_pid" ]; then
     wait "$prepare_pid"
@@ -212,6 +244,9 @@ case "$upstream_rc" in
     *) note "upstream tests" "FAIL (exit $upstream_rc${failed_split:+; $failed_split}, see $LOG_DIR/upstream.log)"; failed=1 ;;
 esac
 
+fi
+
+if want bench; then
 # --- the owner's benchmark targets: a smoke on the wheel the upstream step built
 # bench/bench_gate.py --quick (under a minute) runs bench/turn_bench.py on the
 # wheel and judges it by the targets of bench/baseline.json: a target is judged
@@ -228,6 +263,8 @@ case "$bench_rc" in
     *) note "bench" "FAIL (exit $bench_rc: ${bench_line:-see $LOG_DIR/bench.log})"; failed=1 ;;
 esac
 
+fi
+
 echo "== gate =="
 dirty_paths=$(git status --porcelain=v1 --untracked-files=all | wc -l)
 if [ "$dirty_paths" -ne 0 ]; then
@@ -236,6 +273,7 @@ if [ "$dirty_paths" -ne 0 ]; then
 fi
 echo "head             $(git rev-parse --short HEAD)$( [ "$dirty_paths" -eq 0 ] || echo " (NOT CLEAN: $dirty_paths uncommitted or untracked paths)")"
 echo "pin              $pin_sha"
+[ "$STEPS" = "$ALL_STEPS" ] || echo "steps            $STEPS (GATE_STEPS; the other groups did not run)"
 printf '%s\n' "${summary[@]}"
 echo "logs             $LOG_DIR/"
 if [ -n "$upstream_block" ]; then

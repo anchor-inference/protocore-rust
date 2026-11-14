@@ -92,6 +92,16 @@ impl LlmProvider for Routed<dyn LlmProvider, lm::PyLlmProvider> {
             Pick::Host(h) => h.stream_with_tools(cx, request),
         }
     }
+    fn stream_with_tools_shared<'a>(
+        &'a self,
+        cx: &protocore::ports::drive::CallCx,
+        request: std::sync::Arc<protocore::ports::contract::LLMRequest>,
+    ) -> protocore::ports::PortFuture<'a, protocore::ports::llm::ProviderStream> {
+        match self.pick(0) {
+            Pick::Native(p) => p.stream_with_tools_shared(cx, request),
+            Pick::Host(h) => h.stream_with_tools_shared(cx, request),
+        }
+    }
     fn complete_structured<'a>(
         &'a self,
         cx: &protocore::ports::drive::CallCx,

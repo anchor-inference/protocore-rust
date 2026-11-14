@@ -50,6 +50,8 @@ manifest-path = "crates/protocore-py/Cargo.toml"
 python-source = "python"
 module-name = "protocore._rs"
 features = ["pyo3/extension-module"]
+# The sdist builds with the toolchain the wheels are built with.
+include = [{ path = "rust-toolchain.toml", format = "sdist" }]
 
 [tool.pytest.ini_options]
 asyncio_mode = "auto"

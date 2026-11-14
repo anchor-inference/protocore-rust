@@ -6,7 +6,7 @@
 //!
 //! The compaction tiers: masking (tier 1, [`run_tier1_truncation`]),
 //! summarising (tier 2, [`tier2::run_tier2_summarisation`]), folding (tier 2b,
-//! [`tier3::run_tier3_fold`]) and the floor ([`floor::run_floor`]). Every tier
+//! [`fold::run_tier3_fold`]) and the floor ([`floor::run_floor`]). Every tier
 //! records what it removes in the compaction ledger before it removes it.
 //!
 //! A tier works on a [`CompactionHistory`]: the engine's messages as a list of

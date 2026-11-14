@@ -656,10 +656,16 @@ pub async fn drive_one_stream(
         s.dispatched_history = Some(dispatched);
         s.request_overhead_tokens_raw = overhead;
     });
-    let calibration_request = request.clone();
+    // The request the stream is opened with, read again for the usage's
+    // calibration below: shared with the provider, not copied for it.
+    let calibration_request = Arc::new(request);
 
     let llm = cx.ports().llm.clone();
-    let mut stream = match cancellable_task(cx.cancel(), llm.stream_with_tools(cx, request)).await?
+    let mut stream = match cancellable_task(
+        cx.cancel(),
+        llm.stream_with_tools_shared(cx, calibration_request.clone()),
+    )
+    .await?
     {
         Ok(stream) => stream,
         // `except Exception` (`query.py:3792`); an `UnbuiltError` leaves.

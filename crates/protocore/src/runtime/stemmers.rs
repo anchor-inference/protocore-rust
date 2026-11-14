@@ -13,7 +13,7 @@
 //! the end (`(...)$`, `re.sub(count=1)`): the leftmost match wins, which for
 //! a set of literal suffixes is the longest one present, and an alternative
 //! written `(?<=[ая])...` also needs the letter before it, inside RV, to be
-//! `а` or `я`. That is what [`strip_suffix`] does, on characters.
+//! `а` or `я`. That is what `strip_suffix` does, on characters.
 
 /// Tokens shorter than this are never stemmed.
 pub const MIN_STEM_LENGTH: usize = 3;
