@@ -768,7 +768,7 @@ impl TurnBody for DispatchCall {
     }
 }
 
-fn failure_of(error: TurnError) -> TurnFailure {
+pub(super) fn failure_of(error: TurnError) -> TurnFailure {
     match error {
         TurnError::Port(err) => TurnFailure::Port(err),
         TurnError::Cancelled => TurnFailure::Cancelled,
@@ -868,6 +868,26 @@ pub(crate) struct PyToolDispatcher {
     roles: Py<PyAny>,
     classifier: Py<PyAny>,
     blob_store: Py<PyAny>,
+}
+
+/// What the consecutive-error cap reads off a dispatcher: its roles and its
+/// classifier.
+pub(super) type CapInputs = (
+    Arc<ToolRoleMap>,
+    Option<Arc<dyn protocore::ports::policy::ResilienceClassifier>>,
+);
+
+impl PyToolDispatcher {
+    /// `self._roles` and `self._resilience_classifier`, what
+    /// `_apply_consecutive_error_cap` reads off the object
+    /// (`tool_dispatch.py:1146-1152`).
+    pub(super) fn cap_inputs(&self, py: Python<'_>) -> PyResult<CapInputs> {
+        let classifier = self.classifier.bind(py);
+        Ok((
+            roles_of(self.roles.bind(py))?,
+            (!classifier.is_none()).then(|| detect::resilience_classifier(classifier)),
+        ))
+    }
 }
 
 #[pymethods]

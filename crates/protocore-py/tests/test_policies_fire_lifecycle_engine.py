@@ -1,29 +1,68 @@
 # This Source Code Form is subject to the terms of the Mozilla Public
 # License, v. 2.0. If a copy of the MPL was not distributed with this
 # file, You can obtain one at https://mozilla.org/MPL/2.0/.
-"""``correctness_bind.fire_lifecycle`` on an engine that is not the wheel's.
+"""``correctness_bind.fire_lifecycle`` takes any engine, as the reference does.
 
-The reference takes any engine; the native dispatch reads the native
-engine's registrations, so another object is a loud ``UnbuiltError`` naming
-the function, not a ``TypeError`` about a class the host never heard of.
+The reference's function reads the engine through its own attributes
+(``lifecycle_hooks``, ``config.rc.typed_hooks_enabled``,
+``correctness_bind.py:55-106``): with nothing registered for the coordinate
+the payload comes back with no event, and a registry's dispatch is awaited.
+An engine that is not the wheel's is read the same way.
 """
 from __future__ import annotations
 
+from types import SimpleNamespace
+from typing import Any
+
 import pytest
 
-from protocore._rs import UnbuiltError
-from protocore.contracts.runtime_constants import LoopConstants
+from protocore.contracts.middleware import LifecycleOutcome, LifecycleVerdict
 from protocore.contracts.types import HookEvent
-from protocore.runtime import correctness_bind
+from protocore.runtime.correctness_bind import fire_lifecycle
+from protocore.runtime.events import EventType
 
 
-def test_another_engine_is_a_loud_refusal() -> None:
-    class Config:
-        run_id = "r"
-        session_id = "s"
-        tenant_id = "t"
-        rc = LoopConstants()
+def _engine(registry: Any, enabled: bool = True) -> Any:
+    return SimpleNamespace(
+        lifecycle_hooks=registry,
+        config=SimpleNamespace(
+            run_id="r", session_id="s", tenant_id="t", rc=SimpleNamespace(typed_hooks_enabled=enabled)
+        ),
+    )
 
-    duck = type("E", (), {"config": Config(), "lifecycle_hooks": None})()
-    with pytest.raises(UnbuiltError, match="fire_lifecycle"):
-        correctness_bind.fire_lifecycle(duck, HookEvent.run_start, {"a": 1})
+
+class _Registry:
+    def __init__(self, registered: bool) -> None:
+        self.registered = registered
+        self.contexts: list[Any] = []
+
+    def registrations(self, point: Any) -> list[Any]:
+        return [object()] if self.registered else []
+
+    async def dispatch(self, ctx: Any) -> LifecycleOutcome:
+        self.contexts.append(ctx)
+        return LifecycleOutcome(verdict=LifecycleVerdict.deny, reason="no", decided_by="owner", payload=ctx.payload)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "engine",
+    [_engine(None), _engine(_Registry(True), enabled=False), _engine(_Registry(False))],
+    ids=["no-registry", "seam-off", "nothing-registered"],
+)
+async def test_a_coordinate_nobody_listens_to_is_the_payload_back(engine: Any) -> None:
+    outcome, event = await fire_lifecycle(engine, HookEvent.pre_tool_use, {"a": 1})
+    assert isinstance(outcome, LifecycleOutcome)
+    assert outcome.allowed and outcome.payload == {"a": 1}
+    assert event is None
+
+
+@pytest.mark.asyncio
+async def test_a_registry_of_another_engine_is_dispatched_to() -> None:
+    registry = _Registry(True)
+    outcome, event = await fire_lifecycle(_engine(registry), HookEvent.pre_tool_use, {"a": 1})
+    assert outcome.verdict is LifecycleVerdict.deny
+    (ctx,) = registry.contexts
+    assert (ctx.run_id, ctx.session_id, ctx.tenant_id, ctx.payload) == ("r", "s", "t", {"a": 1})
+    assert event.type is EventType.HOOK_FIRED
+    assert event.payload == {"hook": "pre_tool_use", "decision": "deny", "reason": "no", "decided_by": "owner"}

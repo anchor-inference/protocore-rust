@@ -49,6 +49,20 @@ pub trait LlmProvider: Send + Sync {
         request: LLMRequest,
     ) -> PortFuture<'a, ProviderStream>;
 
+    /// [`stream_with_tools`](Self::stream_with_tools) of a request the
+    /// caller keeps reading after the call (the turn's calibration and usage
+    /// read the request the stream was opened with). A provider that can
+    /// take the request shared answers here without a copy; by default the
+    /// request is taken out of the `Arc`, copied when the caller holds it
+    /// too.
+    fn stream_with_tools_shared<'a>(
+        &'a self,
+        cx: &CallCx,
+        request: std::sync::Arc<LLMRequest>,
+    ) -> PortFuture<'a, ProviderStream> {
+        self.stream_with_tools(cx, std::sync::Arc::unwrap_or_clone(request))
+    }
+
     /// `async def complete_structured(request, response_schema)` (`:605`).
     fn complete_structured<'a>(
         &'a self,

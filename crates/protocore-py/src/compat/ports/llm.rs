@@ -117,6 +117,50 @@ impl PyLlmProvider {
     }
 }
 
+/// A request of a drive, handed to the host's provider: the messages the
+/// engine's `engine.history` already has objects for are those objects, as
+/// the reference's request holds the history's own messages
+/// (`messages=[system, *history]`); nothing is dumped and parsed
+/// ([`llm_request_to_host`](crate::compat::convert::llm_request_to_host)).
+struct TurnRequest {
+    request: Arc<LLMRequest>,
+    drive: protocore::ports::drive::DriveId,
+}
+
+impl TurnRequest {
+    fn new(cx: &CallCx, request: LLMRequest) -> Self {
+        Self::shared(cx, Arc::new(request))
+    }
+
+    fn shared(cx: &CallCx, request: Arc<LLMRequest>) -> Self {
+        Self {
+            request,
+            drive: cx.drive(),
+        }
+    }
+}
+
+impl crate::compat::convert::ToHost for TurnRequest {
+    fn to_host(self, py: Python<'_>) -> PyResult<Py<PyAny>> {
+        let history = match crate::bind::policies::turn_engine::engine_of(py, self.drive)? {
+            Some(engine) => match engine.cast::<crate::engine::core::QueryEngineCore>() {
+                Ok(core) => core.get().history_if_made(py)?,
+                Err(_) => None,
+            },
+            None => None,
+        };
+        let known =
+            |py: Python<'_>, message: &Arc<protocore::contracts::types::Message>| match &history {
+                Some(history) => Ok(history
+                    .borrow()
+                    .known_object(py, message)?
+                    .map(Bound::unbind)),
+                None => Ok(None),
+            };
+        crate::compat::convert::llm_request_to_host(py, self.request, &known)
+    }
+}
+
 impl LlmProvider for PyLlmProvider {
     fn host_object(&self) -> Option<protocore::ports::HostValue> {
         Some(protocore::ports::HostValue::new(
@@ -130,8 +174,22 @@ impl LlmProvider for PyLlmProvider {
     ) -> PortFuture<'a, ProviderStream> {
         // A coroutine the call returns is awaited in the consumer's task
         // (`query.py:13639-13640`); an async iterator is the stream itself.
-        self.host
-            .call_async(cx, &LP_STREAM, Args::new().pos(request))
+        self.host.call_async(
+            cx,
+            &LP_STREAM,
+            Args::new().pos(TurnRequest::new(cx, request)),
+        )
+    }
+    fn stream_with_tools_shared<'a>(
+        &'a self,
+        cx: &CallCx,
+        request: Arc<LLMRequest>,
+    ) -> PortFuture<'a, ProviderStream> {
+        self.host.call_async(
+            cx,
+            &LP_STREAM,
+            Args::new().pos(TurnRequest::shared(cx, request)),
+        )
     }
     fn complete_structured<'a>(
         &'a self,
@@ -142,7 +200,9 @@ impl LlmProvider for PyLlmProvider {
         self.host.call_async(
             cx,
             &LP_STRUCTURED,
-            Args::new().pos(request).pos(response_schema),
+            Args::new()
+                .pos(TurnRequest::new(cx, request))
+                .pos(response_schema),
         )
     }
     fn complete_text<'a>(
@@ -150,7 +210,8 @@ impl LlmProvider for PyLlmProvider {
         cx: &CallCx,
         request: LLMRequest,
     ) -> PortFuture<'a, LLMResponse> {
-        self.host.call_async(cx, &LP_TEXT, Args::new().pos(request))
+        self.host
+            .call_async(cx, &LP_TEXT, Args::new().pos(TurnRequest::new(cx, request)))
     }
     fn count_tokens(&self, cx: &CallCx, text: &str, model: Option<&str>) -> Result<i64, PortError> {
         self.host.call_sync(

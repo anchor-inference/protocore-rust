@@ -49,6 +49,7 @@ use crate::runtime::subagent_budget::{SharedSubagentTreePermit, SubagentTreeBudg
 use crate::runtime::tool_dispatch::{
     DISPATCH_POST_TOOL_OUTPUT_MODIFIED_METADATA_KEY, DISPATCH_REPLAY_ERROR_KIND_METADATA_KEY,
     DISPATCH_REPLAY_ERROR_MESSAGE_METADATA_KEY, DispatchArgs, DispatchErrorKind, DispatchOutcome,
+    HostDispatchCall, HostDispatchStart,
 };
 use crate::runtime::tool_preconditions::record_satisfaction;
 
@@ -91,6 +92,37 @@ pub async fn record_batch_tool_intents(
     });
     if recorded {
         persist_snapshot(engine, cx).await?;
+    }
+    Ok(())
+}
+
+/// `_mark_in_flight(call)` of `_drain_dispatch_tool_deferred`
+/// (`query.py:6948-6969`): the call's record past every gate, in memory
+/// only; the outcome store is told this call's own record.
+async fn mark_in_flight(
+    engine: &QueryEngine,
+    cx: &CallCx,
+    tool_call: &ToolCall,
+    started: &intent::IntentRecord,
+) -> Result<(), TurnError> {
+    engine.with_state_host(|s| {
+        if let Some(at) = s
+            .open_intents
+            .iter()
+            .position(|i| i.operation_id == started.operation_id)
+        {
+            intent::mark_dispatched(&mut s.open_intents[at]);
+        }
+    });
+    if let Some(store) = cx.ports().tool_outcome_store.clone()
+        && !started.repeat_is_safe()
+    {
+        store
+            .record_started(
+                cx,
+                serial::invocation_record(engine, tool_call, started, None),
+            )
+            .await?;
     }
     Ok(())
 }
@@ -185,7 +217,6 @@ pub async fn drain_deferred(
         metadata,
     };
 
-    let dispatcher = serial::tool_dispatcher(engine, cx);
     let record = engine.with_state_host(|s| {
         if let Some(at) = intent::find_intent(&s.open_intents, &tool_call.id) {
             return s.open_intents[at].clone();
@@ -201,53 +232,56 @@ pub async fn drain_deferred(
         s.open_intents.push(made.clone());
         made
     });
-    // `_mark_in_flight`: past every gate, in memory only; the outcome store
-    // is told this call's own record.
-    let mark_in_flight = {
-        let operation_id = record.operation_id.clone();
-        let started = record.clone();
-        async move {
-            engine.with_state_host(|s| {
-                if let Some(at) = s
-                    .open_intents
-                    .iter()
-                    .position(|i| i.operation_id == operation_id)
-                {
-                    intent::mark_dispatched(&mut s.open_intents[at]);
-                }
-            });
-            if let Some(store) = cx.ports().tool_outcome_store.clone()
-                && !started.repeat_is_safe()
-            {
-                store
-                    .record_started(
-                        cx,
-                        serial::invocation_record(engine, tool_call, &started, None),
-                    )
-                    .await?;
-            }
-            Ok::<(), TurnError>(())
-        }
-    };
     let policy = engine.effective_tool_policy();
     let allowlist = engine.effective_subagent_tool_allowlist();
-    let args = DispatchArgs {
-        visibility_policy: &policy,
-        timeout_seconds: rc.tool_timeout_seconds,
-        subagent_whitelist: allowlist.as_deref(),
-        child_run: config.parent_run_id.is_some(),
-        preapproved_tool_call_id: None,
-        on_dispatch_start: Some(Box::pin(mark_in_flight)),
-        constants: None,
-        argument_refusal: None,
-        visibility_policy_object: None,
-        // A gathered call defers its admission to the replay.
-        admit_evidence: None,
+    let host = cx.ports().tool_dispatcher.clone();
+    let (events, outcome) = match host {
+        // `engine._tool_dispatcher`, the host's own (`:13582`).
+        Some(host) => {
+            let start: HostDispatchStart = {
+                let engine = engine.clone();
+                let tool_call = tool_call.clone();
+                let record = record.clone();
+                Box::new(move |scope, drive| {
+                    let cx = engine.call_cx(scope, drive);
+                    Box::pin(async move { mark_in_flight(&engine, &cx, &tool_call, &record).await })
+                })
+            };
+            let call = HostDispatchCall {
+                tool_call: tool_call.clone(),
+                ctx,
+                visibility_policy: policy,
+                timeout_seconds: rc.tool_timeout_seconds,
+                subagent_whitelist: allowlist,
+                child_run: config.parent_run_id.is_some(),
+                preapproved_tool_call_id: None,
+                on_dispatch_start: Some(start),
+                admit_evidence: true,
+                lifecycle: serial::lifecycle_is_live(engine, cx),
+            };
+            serial::host_dispatch(engine, cx, &host, call).await?
+        }
+        None => {
+            let args = DispatchArgs {
+                visibility_policy: &policy,
+                timeout_seconds: rc.tool_timeout_seconds,
+                subagent_whitelist: allowlist.as_deref(),
+                child_run: config.parent_run_id.is_some(),
+                preapproved_tool_call_id: None,
+                on_dispatch_start: Some(Box::pin(mark_in_flight(engine, cx, tool_call, &record))),
+                constants: None,
+                argument_refusal: None,
+                visibility_policy_object: None,
+                // A gathered call defers its admission to the replay.
+                admit_evidence: None,
+            };
+            let mut events = Vec::new();
+            let outcome = serial::tool_dispatcher(engine, cx)
+                .dispatch(cx, tool_call, ctx, args, &mut events)
+                .await?;
+            (events, outcome)
+        }
     };
-    let mut events = Vec::new();
-    let outcome = dispatcher
-        .dispatch(cx, tool_call, ctx, args, &mut events)
-        .await?;
     let outcome = serial::admit_fresh_result(engine, cx, outcome).await?;
     if outcome.ask_user_required {
         return Err(TurnError::unbuilt(

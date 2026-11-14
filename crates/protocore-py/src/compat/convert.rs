@@ -38,6 +38,7 @@ use serde::de::DeserializeOwned;
 use serde_json::{Map, Value};
 
 use crate::surface::unbuilt::UnbuiltError;
+use crate::types::pydantic::json_to_py;
 
 /// A Python object of the host carried as a [`HostValue`].
 pub(crate) struct PyHost(pub(crate) Arc<Py<PyAny>>);
@@ -393,31 +394,130 @@ macro_rules! model {
 /// reference puts there (`query.py:1757`), not the dicts they serialise to.
 impl ToHost for c::LLMRequest {
     fn to_host(self, py: Python<'_>) -> PyResult<Py<PyAny>> {
-        llm_request_to_host(py, &self)
+        llm_request_to_host(py, Arc::new(self), &|_, _| Ok(None))
     }
 }
 
-/// An `LLMRequest` as the host's model, its `cache_breakpoints` hints as
-/// `CacheBreakpoint` dataclasses.
-pub(crate) fn llm_request_to_host(py: Python<'_>, request: &c::LLMRequest) -> PyResult<Py<PyAny>> {
+/// The Python object a caller already has for a message of a request
+/// (`engine.history`'s own), `None` for one to make.
+pub(crate) type KnownMessage<'f> =
+    dyn Fn(Python<'_>, &Arc<c::Message>) -> PyResult<Option<Py<PyAny>>> + 'f;
+
+/// An `LLMRequest` as the host's model over the crate's value, nothing of it
+/// dumped and parsed again: the request is the extension's `LLMRequest` over
+/// `request` itself, its messages the objects `known` has for them or new
+/// `Message` objects over the same allocations, its tools the extension's
+/// `ToolDefinition` objects, its `cache_breakpoints` hints `CacheBreakpoint`
+/// dataclasses. What the model records as supplied is what a request read
+/// back from its dump records (every field of the request and of each
+/// message the dump writes), as the conversion through JSON recorded it.
+pub(crate) fn llm_request_to_host(
+    py: Python<'_>,
+    request: Arc<c::LLMRequest>,
+    known: &KnownMessage<'_>,
+) -> PyResult<Py<PyAny>> {
+    use crate::types::contracts::{llm, types};
+    use crate::types::pydantic::GivenFields;
+    use std::borrow::Cow;
+    // The facade's class read at each call, as the other models are: a class
+    // the host put in its place is made from the request's dump.
+    let class = facade_class(py, "protocore.contracts.llm.LLMRequest")?;
+    if !llm::is_llm_request_class(&class) {
+        return llm_request_from_dump(py, &request);
+    }
+    let empty = PyDict::new(py);
+    let messages = PyList::empty(py);
+    for message in &request.messages {
+        match known(py, message)? {
+            Some(object) => messages.append(object)?,
+            None => {
+                let mut names: Vec<Cow<'static, str>> =
+                    MESSAGE_DUMPED.iter().map(|n| Cow::Borrowed(*n)).collect();
+                if message.reasoning_items.is_some() {
+                    names.push(Cow::Borrowed("reasoning_items"));
+                }
+                messages.append(types::message_over(
+                    py,
+                    message.clone(),
+                    &empty,
+                    GivenFields::flat(names),
+                )?)?;
+            }
+        }
+    }
+    let tools = PyList::empty(py);
+    for tool in &request.tools {
+        tools.append(types::tool_definition_to_py(py, tool.clone())?)?;
+    }
+    let extra = PyDict::new(py);
+    for (key, value) in &request.extra {
+        let value = match (key.as_str(), value) {
+            ("cache_breakpoints", Value::Array(hints)) => {
+                let class = py
+                    .import("protocore.contracts.llm")?
+                    .getattr("CacheBreakpoint")?;
+                let mut built = Vec::with_capacity(hints.len());
+                for hint in hints {
+                    let kwargs = json_to_py(py, hint)?;
+                    built.push(class.call((), Some(kwargs.bind(py).cast::<PyDict>()?))?);
+                }
+                PyList::new(py, built)?.into_any().unbind()
+            }
+            _ => json_to_py(py, value)?,
+        };
+        extra.set_item(key, value)?;
+    }
+    let kwargs = PyDict::new(py);
+    kwargs.set_item("messages", messages)?;
+    kwargs.set_item("tools", tools)?;
+    kwargs.set_item("extra", extra)?;
+    let given = GivenFields::flat(REQUEST_DUMPED.iter().map(|n| Cow::Borrowed(*n)).collect());
+    llm::llm_request_over(py, request, &kwargs, given)
+}
+
+/// An `LLMRequest` of a class the host put in the facade's place: made from
+/// the request's dump, its `cache_breakpoints` hints as `CacheBreakpoint`
+/// dataclasses.
+fn llm_request_from_dump(py: Python<'_>, request: &c::LLMRequest) -> PyResult<Py<PyAny>> {
     let request = model_to_host(py, "protocore.contracts.llm.LLMRequest", request)?;
     let extra = request.bind(py).getattr("extra")?;
-    if let Ok(extra) = extra.cast::<pyo3::types::PyDict>()
+    if let Ok(extra) = extra.cast::<PyDict>()
         && let Some(hints) = extra.get_item("cache_breakpoints")?
-        && let Ok(hints) = hints.cast::<pyo3::types::PyList>()
+        && let Ok(hints) = hints.cast::<PyList>()
     {
         let class = py
             .import("protocore.contracts.llm")?
             .getattr("CacheBreakpoint")?;
         let mut built = Vec::with_capacity(hints.len());
         for hint in hints.iter() {
-            let kwargs = hint.cast::<pyo3::types::PyDict>()?;
+            let kwargs = hint.cast::<PyDict>()?;
             built.push(class.call((), Some(kwargs))?);
         }
-        extra.set_item("cache_breakpoints", pyo3::types::PyList::new(py, built)?)?;
+        extra.set_item("cache_breakpoints", PyList::new(py, built)?)?;
     }
     Ok(request)
 }
+
+/// The fields an `LLMRequest`'s dump writes: all of them.
+const REQUEST_DUMPED: [&str; 7] = [
+    "model",
+    "messages",
+    "tools",
+    "max_tokens",
+    "temperature",
+    "extra",
+    "observability",
+];
+
+/// The fields a `Message`'s dump writes; `reasoning_items` only when it
+/// holds some.
+const MESSAGE_DUMPED: [&str; 5] = [
+    "role",
+    "content_blocks",
+    "reasoning_content",
+    "created_at",
+    "metadata",
+];
 
 impl FromHost for c::LLMRequest {
     fn from_host(value: &Bound<'_, PyAny>) -> PyResult<Self> {

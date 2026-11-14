@@ -119,6 +119,23 @@ in the three modules.
   result, the replay metadata, the untrusted mark and the inline images
   moved to the blob store. The events are collected into the caller's list
   (every serial caller of the pin buffers them until the outcome).
+- **A dispatcher of the host** (`tool_dispatch/host.rs`,
+  `protocore-py/src/bind/dispatch/host_dispatcher.rs`). A `ToolDispatcher`
+  the host put at `engine._tool_dispatcher` is the engine's
+  `Ports::tool_dispatcher`, made when the attribute is assigned. The serial
+  dispatch and the deferred drain then make one call into the host: a
+  coroutine of the extension's that runs `async for item in
+  dispatcher.dispatch(...)` with the pin's keyword arguments (the effective
+  policy, `admit_evidence` over `engine.append_tool_evidence`,
+  `lifecycle` when the registry is live) and stops at the outcome.
+  `on_dispatch_start` is a callable whose awaitable runs the crate's step
+  (`_mark_in_flight` of the drain, `_durable_dispatch_start` of the serial
+  path) on a drive of its own in the task of the host's code that awaits it.
+  The replay's consecutive-error cap stays the crate's, with the object's
+  `_roles` and `_resilience_classifier`; a class that defines its own
+  `_apply_consecutive_error_cap` or `_error_signature` is refused at the
+  assignment. A generator that ends without a `DispatchOutcome` is
+  `UnbuiltError`.
 - **The round** (`query/dispatch.rs`, `query/dispatch/serial.rs`).
   `dispatch_tool_calls` is the inline block of
   `_stream_one_assistant_message` (`query.py:4151-4797`): the per-message
