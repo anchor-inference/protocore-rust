@@ -446,3 +446,57 @@ async def test_an_exception_of_the_hosts_record_partial_attempt_leaves_the_polic
     # Raised before the policy went on: no resume prompt, no restart.
     assert list(engine.history) == before
     assert turn.outcome.directive is TurnDirective.proceed
+
+
+async def test_a_consultation_closed_after_its_first_event_leaves_what_it_wrote() -> None:
+    # The reference's policy sets the outcome before it yields the first
+    # event (`terminal_nudge.py:143-147`): a consumer that stops there reads
+    # the policy's outcome, as on the pin.
+    from protocore.contracts.turn_policy import TurnCoordinate, TurnDirective, TurnFlags
+    from protocore.runtime.events import EventType, TurnEvent
+    from protocore.runtime.query import _turn_at
+    from protocore.runtime.turn_policies.terminal_nudge import (
+        ForcedTerminalCall,
+        TerminalNudgePolicy,
+    )
+
+    import asyncio
+
+    async def complete(_engine: Any, reason: str) -> Any:
+        yield TurnEvent(type=EventType.STATE_CHANGED, run_id="r", payload={"reason": reason})
+        # The consultation is still running when the consumer stops.
+        await asyncio.Event().wait()
+        yield TurnEvent(type=EventType.STATE_CHANGED, run_id="r", payload={"reason": "second"})
+
+    forced = ForcedTerminalCall(
+        answer_delivered=lambda _e: True,
+        tool_registered=lambda _e: True,
+        arm=lambda _e: True,
+        armed=lambda _e: True,
+        release=lambda _e: None,
+        question_pending=lambda _e: False,
+        working_again=lambda _e: False,
+        work_requested=lambda _e: False,
+        write_first_before_sealing=lambda _e: False,
+        slot_taken=lambda _e: False,
+        charge=lambda _e: 1,
+        set_mode=lambda _e, _mode: None,
+        exhausted=lambda _e: True,
+        complete=complete,
+    )
+    policy = TerminalNudgePolicy(
+        required=lambda _e: True,
+        append=lambda _e: None,
+        state_change=lambda _e, _r: TurnEvent(type=EventType.STATE_CHANGED, run_id="r", payload={}),
+        forced=forced,
+    )
+    turn = _turn_at(_engine(), TurnFlags(), TurnCoordinate.turn_start, turn_budget=10)
+    outcome = turn.outcome
+    events = policy.apply(turn)
+    async for event in events:
+        assert event.payload["reason"] == "terminal_tool_forced_exhausted"
+        break
+    await events.aclose()
+    assert turn.outcome is outcome
+    assert outcome.directive is TurnDirective.end_turn
+    assert outcome.reason == "terminal_tool_forced_exhausted"

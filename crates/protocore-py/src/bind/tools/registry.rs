@@ -349,9 +349,12 @@ impl PyToolRegistry {
                     "lexicon" => lexicon = Some(value),
                     "retriever" => retriever = Some(value),
                     other => {
-                        return Err(PyTypeError::new_err(format!(
-                            "ToolRegistry.__init__() got an unexpected keyword argument '{other}'"
-                        )));
+                        return Err(crate::types::interpreter::unexpected_keyword(
+                            key.py(),
+                            "ToolRegistry.__init__",
+                            ["self", "tools", "lexicon", "retriever"],
+                            other,
+                        ));
                     }
                 }
             }

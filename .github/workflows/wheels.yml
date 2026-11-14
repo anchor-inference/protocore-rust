@@ -1,0 +1,151 @@
+# The wheels a release ships, built and smoke-tested on the self-hosted
+# runner (docker on the host); called by gate.yml (every push and pull
+# request, with the gate's own wheel too) and by release.yml (a tag).
+#
+# build: scripts/gate_manylinux.sh - maturin in the manylinux_2_28 container
+# (glibc 2.28), abi3 for CPython 3.12 and later, fat LTO: x86_64 natively,
+# aarch64 cross-compiled (ghcr.io/rust-cross/manylinux_2_28-cross). `auditwheel
+# show` must call each wheel manylinux_2_28_<arch>. Also the sdist and, with
+# `gate-wheel`, the gate's wheel (feature `gate`, the bridge's test aids) the
+# gate jobs run on (GATE_WHEELS_FROM, source.json names the commit).
+# smoke: scripts/gate_wheel_smoke.sh - each release wheel with only its
+# dependencies, in the manylinux_2_28 image of its architecture (aarch64 under
+# QEMU user mode), on 3.12, 3.13 and 3.14: export/scripts/gate_wheel_smoke.py
+# imports it from where it was installed and drives one native text turn.
+#
+# Artifacts: wheels-x86_64 (release/, gate/, sdist/, source.json, SHA256SUMS)
+# and wheels-aarch64 (release/, SHA256SUMS). Nothing is published from here.
+
+name: wheels
+
+on:
+  workflow_call:
+    inputs:
+      gate-wheel:
+        description: also build the gate's wheel (feature gate) for the gate jobs of gate.yml
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: never
+  CARGO_BUILD_JOBS: "6"
+  PYTHONDONTWRITEBYTECODE: "1"
+  # The containers run under dockerd, outside the runner's systemd limits.
+  GATE_DOCKER_ARGS: --memory=16g --memory-swap=16g --cpus=6
+  MATURIN_VERSION: "1.15.0"
+
+jobs:
+  build:
+    name: wheel build (x86_64, aarch64, sdist)
+    runs-on: [self-hosted, linux, x64, protocore-rust]
+    timeout-minutes: 120
+    steps:
+      - name: Checkout
+        # The runner keeps target/ between jobs (the containers' cargo caches
+        # live there); untracked files that are not ignored are removed below.
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          path: protocore-rust
+          clean: false
+      - name: Clean the tree
+        working-directory: protocore-rust
+        run: git clean -ffd && rm -rf target/dist
+      - name: Tools
+        uses: ./protocore-rust/.github/actions/setup
+        with:
+          maturin: "true"
+      - name: Release wheel x86_64
+        working-directory: protocore-rust
+        run: GATE_MANYLINUX_OUT=target/dist/x86_64/release scripts/gate_manylinux.sh --arch x86_64
+      - name: Gate wheel x86_64
+        if: inputs.gate-wheel
+        working-directory: protocore-rust
+        run: GATE_MANYLINUX_OUT=target/dist/x86_64/gate scripts/gate_manylinux.sh --arch x86_64 --features gate
+      - name: Release wheel aarch64
+        working-directory: protocore-rust
+        run: GATE_MANYLINUX_OUT=target/dist/aarch64/release scripts/gate_manylinux.sh --arch aarch64
+      - name: Sdist
+        working-directory: protocore-rust
+        run: |
+          set -euo pipefail
+          maturin sdist --out target/dist/x86_64/sdist
+          sdists=(target/dist/x86_64/sdist/*.tar.gz)
+          [ "${#sdists[@]}" -eq 1 ] || { echo "::error::the sdist directory holds ${#sdists[@]} archives"; exit 1; }
+          listing=$(tar tzf "${sdists[0]}")
+          for needed in pyproject.toml Cargo.toml Cargo.lock rust-toolchain.toml LICENSE NOTICE THIRD_PARTY_LICENSES \
+                        crates/protocore/Cargo.toml crates/protocore-py/Cargo.toml crates/protocore-openai/Cargo.toml \
+                        python/protocore/__init__.py; do
+              grep -qE "^[^/]+/$needed\$" <<< "$listing" || { echo "::error::the sdist has no $needed"; exit 1; }
+          done
+      - name: Checksums
+        working-directory: protocore-rust
+        env:
+          SHA: ${{ github.sha }}
+          GATE_WHEEL: ${{ inputs.gate-wheel }}
+        run: |
+          set -euo pipefail
+          if [ "$GATE_WHEEL" = "true" ]; then
+              # What run_upstream_tests.py checks before it takes these wheels (GATE_WHEELS_FROM).
+              printf '{"head": "%s", "features": {"gate": "gate", "release": null}}\n' "$SHA" \
+                  > target/dist/x86_64/source.json
+          fi
+          for arch in x86_64 aarch64; do
+              (cd "target/dist/$arch" && find . \( -name '*.whl' -o -name '*.tar.gz' \) | sort | xargs sha256sum \
+                  > SHA256SUMS && cat SHA256SUMS)
+          done
+      - name: Upload x86_64
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: wheels-x86_64
+          path: protocore-rust/target/dist/x86_64/
+          if-no-files-found: error
+          retention-days: 14
+      - name: Upload aarch64
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: wheels-aarch64
+          path: protocore-rust/target/dist/aarch64/
+          if-no-files-found: error
+          retention-days: 14
+
+  smoke:
+    name: wheel smoke (${{ matrix.arch }}, ${{ matrix.python }})
+    needs: build
+    runs-on: [self-hosted, linux, x64, protocore-rust]
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        arch: [x86_64, aarch64]
+        python: [cp312, cp313, cp314]
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          path: protocore-rust
+          clean: false
+      - name: Clean the tree
+        working-directory: protocore-rust
+        run: git clean -ffd && rm -rf target/smoke-dist
+      - name: Tools
+        uses: ./protocore-rust/.github/actions/setup
+        with:
+          rust: "false"
+      - name: Download
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: wheels-${{ matrix.arch }}
+          path: protocore-rust/target/smoke-dist
+      - name: Install with its dependencies only and drive a native turn
+        working-directory: protocore-rust
+        env:
+          ARCH: ${{ matrix.arch }}
+          PY: ${{ matrix.python }}
+        run: |
+          set -euo pipefail
+          wheels=(target/smoke-dist/release/*.whl)
+          [ "${#wheels[@]}" -eq 1 ] || { echo "::error::wheels-$ARCH holds ${#wheels[@]} release wheels"; exit 1; }
+          scripts/gate_wheel_smoke.sh "$ARCH" "$PY" "${wheels[0]}"

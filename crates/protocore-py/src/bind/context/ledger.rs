@@ -13,7 +13,6 @@
 use std::collections::HashMap;
 use std::sync::Arc;
 
-use pyo3::exceptions::{PyAttributeError, PyTypeError};
 use pyo3::prelude::*;
 use pyo3::pyclass::CompareOp;
 use pyo3::types::{PyBool, PyDict, PyList, PyTuple, PyType};
@@ -44,11 +43,9 @@ const LEDGER_FIELDS: &[&str] = &[
     "compacted_messages",
 ];
 
-fn frozen_error(py: Python<'_>, name: &str, fields: &[&str], delete: bool) -> PyErr {
+fn frozen_error(py: Python<'_>, class: &str, name: &str, fields: &[&str], delete: bool) -> PyErr {
     if !fields.contains(&name) {
-        return PyTypeError::new_err(
-            "super(type, obj): obj must be an instance or subtype of type",
-        );
+        return crate::types::interpreter::super_error(py, class, class);
     }
     let verb = if delete { "delete" } else { "assign to" };
     match py
@@ -129,11 +126,11 @@ impl PyOperatorQuote {
     }
 
     fn __setattr__(&self, py: Python<'_>, name: &str, _value: Bound<'_, PyAny>) -> PyResult<()> {
-        Err(frozen_error(py, name, QUOTE_FIELDS, false))
+        Err(frozen_error(py, "OperatorQuote", name, QUOTE_FIELDS, false))
     }
 
     fn __delattr__(&self, py: Python<'_>, name: &str) -> PyResult<()> {
-        Err(frozen_error(py, name, QUOTE_FIELDS, true))
+        Err(frozen_error(py, "OperatorQuote", name, QUOTE_FIELDS, true))
     }
 
     fn __reduce__<'py>(
@@ -453,9 +450,9 @@ impl PyLedger {
 
     fn assign(&mut self, py: Python<'_>, name: &str, value: &Bound<'_, PyAny>) -> PyResult<()> {
         if !LEDGER_FIELDS.contains(&name) {
-            return Err(PyAttributeError::new_err(format!(
-                "'Ledger' object has no attribute '{name}'"
-            )));
+            return Err(crate::types::interpreter::slots_setattr_error(
+                py, "Ledger", name, false,
+            ));
         }
         let mut state = self.inner.to_dict();
         let json = if name == "operator" {

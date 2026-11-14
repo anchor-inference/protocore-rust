@@ -23,6 +23,7 @@ mod delegation;
 mod dispatcher;
 mod engine_calls;
 mod history_calls;
+mod host_dispatcher;
 mod intent;
 mod outcomes;
 mod pairing;
@@ -36,6 +37,7 @@ mod run_preconditions;
 mod semaphore;
 mod widen;
 
+pub(crate) use host_dispatcher::host_dispatcher;
 #[allow(
     unused_imports,
     reason = "installed by the engine area, which may land after this"

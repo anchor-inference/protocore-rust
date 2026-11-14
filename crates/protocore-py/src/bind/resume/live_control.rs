@@ -356,11 +356,23 @@ impl PyQueueMerge {
     }
 
     fn __setattr__(&self, py: Python<'_>, name: &str, _value: Bound<'_, PyAny>) -> PyResult<()> {
-        Err(slotted_frozen_error(py, name, MERGE_FIELDS, false))
+        Err(slotted_frozen_error(
+            py,
+            "QueueMerge",
+            name,
+            MERGE_FIELDS,
+            false,
+        ))
     }
 
     fn __delattr__(&self, py: Python<'_>, name: &str) -> PyResult<()> {
-        Err(slotted_frozen_error(py, name, MERGE_FIELDS, true))
+        Err(slotted_frozen_error(
+            py,
+            "QueueMerge",
+            name,
+            MERGE_FIELDS,
+            true,
+        ))
     }
 
     fn __eq__(slf: &Bound<'_, Self>, other: &Bound<'_, PyAny>) -> PyResult<Py<PyAny>> {

@@ -49,6 +49,9 @@ class _LoopHold:
 
     def __init__(self) -> None:
         self.holds: list[tuple[int, int]] = []
+        #: Beside each hold: the thread's own CPU time in it and the
+        #: voluntary context switches it made (what the hold was made of).
+        self.made_of: list[tuple[int, int]] = []
         self._fd = os.open("/proc/thread-self/schedstat", os.O_RDONLY)
         # The callback that leaves the block is still being timed after
         # __exit__: the file closes when the last timed call lets go of it.
@@ -60,7 +63,7 @@ class _LoopHold:
         return int(os.read(self._fd, 128).split()[1])
 
     def __enter__(self) -> "_LoopHold":
-        run, queued, holds = self._run, self._queued_ns, self.holds
+        run, queued, holds, made_of = self._run, self._queued_ns, self.holds, self.made_of
         usage, thread = resource.getrusage, resource.RUSAGE_THREAD
 
         cpu = time.thread_time_ns
@@ -82,6 +85,7 @@ class _LoopHold:
                     # involuntary switch and no CPU time of the thread).
                     held = min(held, ran)
                 holds.append((held, after.ru_minflt - before.ru_minflt + after.ru_majflt - before.ru_majflt))
+                made_of.append((ran, after.ru_nvcsw - before.ru_nvcsw))
 
         asyncio.events.Handle._run = timed
         return self
@@ -115,8 +119,10 @@ async def _turn_holds(scripted, block=None) -> tuple[list[tuple[int, int]], list
     assert len(events) == EVENTS
     assert hold.holds, "no callback ran on the loop"
     lags.sort()
-    worst = max(hold.holds)
+    at = max(range(len(hold.holds)), key=lambda i: hold.holds[i])
+    worst, (ran, slept) = hold.holds[at], hold.made_of[at]
     print(f"callbacks={len(hold.holds)} max_hold_ms={worst[0] / 1e6:.3f} faults_in_it={worst[1]} "
+          f"cpu_in_it_ms={ran / 1e6:.3f} sleeps_in_it={slept} "
           f"ticks={len(lags)} p50_lag_ms={lags[len(lags) // 2] * 1000:.3f} max_lag_ms={lags[-1] * 1000:.3f}")
     return hold.holds, lags
 
@@ -150,6 +156,40 @@ def _missed(turns: list[list[tuple[int, int]]]) -> str:
     return ""
 
 
+#: Independent measurements of the same turns a verdict is taken over.
+ATTEMPTS = 3
+
+
+async def _verdict(scripted, blocks=()) -> tuple[str, list[float]]:
+    """What :func:`_missed` says of the turns, as most of ATTEMPTS
+    independent measurements of them say it, and the lateness of the ticker
+    in the measurement that gave it.
+
+    The bound is the same in every measurement; what the vote takes out is
+    a hold the turns do not make again. On a loaded host the loop's thread
+    is now and then put to sleep inside the kernel for a few milliseconds
+    with no page fault of its own (a lock of the address space that a
+    neighbour's fault or the kernel's compaction holds), in a turn in some
+    tens; such a sleep lands in one measurement, not in two of three. A
+    hold the turns make - a blocking of the bridge, a lock, the GIL - comes
+    back in every measurement and decides the vote, and so does an
+    injected one: the control below is judged the same way. Two
+    measurements that agree end the vote."""
+    seen: dict[str, int] = {}
+    lags_of: dict[str, list[float]] = {}
+    for attempt in range(ATTEMPTS):
+        turns, lags = await _measured_turns(scripted, blocks)
+        missed = _missed(turns)
+        print(f"attempt {attempt}: {missed or 'kept the bound'}")
+        seen[missed] = seen.get(missed, 0) + 1
+        lags_of.setdefault(missed, lags)
+        if seen[missed] * 2 > ATTEMPTS:
+            return missed, lags_of[missed]
+    # No majority (three different answers): the first is reported.
+    missed = next(iter(seen))
+    return missed, lags_of[missed]
+
+
 async def _measured_turns(scripted, blocks=()) -> tuple[list[list[tuple[int, int]]], list[float]]:
     # A warm-up turn first, not measured: the first turn of a process builds
     # the runtime and starts its threads, once; the bound is for the turns.
@@ -181,8 +221,7 @@ async def test_the_loop_is_never_blocked_for_more_than_2_ms_by_a_turn_of_ten_tho
     # whose memory is being compacted (parallel builds) happens in a turn in
     # thirty or so. Such a callback took page faults; one turn of TURNS may
     # have it. A callback without a fault over the bound fails at once.
-    turns, lags = await _measured_turns(scripted)
-    missed = _missed(turns)
+    missed, lags = await _verdict(scripted)
     assert not missed, missed
     # The loop kept serving other tasks while the turns ran: the ticker woke
     # throughout them, and the median of its lateness is the loop's own (a
@@ -208,16 +247,16 @@ async def test_a_hold_in_every_second_turn_misses_the_bound(scripted):
     # The control of the scheme above: a 6 ms wait on the loop in every
     # second turn is a blocking of the loop, not noise, and is not forgiven.
     hold = _sleep_block(3 * MAX_LAG_SECONDS)
-    turns, _ = await _measured_turns(scripted, [None, hold] * (TURNS // 2))
-    assert "without a page fault" in _missed(turns)
+    missed, _ = await _verdict(scripted, [None, hold] * (TURNS // 2))
+    assert "without a page fault" in missed
     # Even when the waiting callback takes page faults of its own, a hold
     # that comes back turn after turn is the turn's.
     faulting = _sleep_block(3 * MAX_LAG_SECONDS, pages=64)
-    turns, _ = await _measured_turns(scripted, [faulting, None] * (TURNS // 2))
-    assert "each with page faults" in _missed(turns)
+    missed, _ = await _verdict(scripted, [faulting, None] * (TURNS // 2))
+    assert "each with page faults" in missed
     # One such turn of TURNS is what the kernel's compaction looks like.
-    turns, _ = await _measured_turns(scripted, [faulting])
-    assert _missed(turns) == ""
+    missed, _ = await _verdict(scripted, [faulting])
+    assert missed == ""
 
 
 @pytest.mark.skipif(not os.path.exists("/proc/thread-self/schedstat"), reason="needs Linux schedstat")
@@ -245,3 +284,30 @@ async def test_the_hold_measure_sees_a_callback_that_blocks_the_loop():
         await done
     # A callback that touches fresh pages is seen taking the faults.
     assert max(faults for _, faults in hold.holds) >= 64
+
+
+async def test_a_hold_in_one_measurement_of_three_does_not_decide_the_verdict(monkeypatch):
+    # The vote of `_verdict`, on measurements made up: a 2.6 ms hold without
+    # a fault that one measurement of three sees is not the turns'; one that
+    # every measurement sees is, and so is one two of three see.
+    import test_rt_gil as me
+
+    quiet = [[(500_000, 0)] for _ in range(TURNS)]
+    noisy = [[(500_000, 0)], [(2_600_000, 0)]] + [[(500_000, 0)] for _ in range(TURNS - 2)]
+
+    def measurements(*answers):
+        given = iter(answers)
+
+        async def measured(_scripted, _blocks=()):
+            return next(given), [0.0001]
+
+        return measured
+
+    monkeypatch.setattr(me, "_measured_turns", measurements(noisy, quiet, quiet))
+    assert (await me._verdict(None))[0] == ""
+    monkeypatch.setattr(me, "_measured_turns", measurements(quiet, noisy, quiet))
+    assert (await me._verdict(None))[0] == ""
+    monkeypatch.setattr(me, "_measured_turns", measurements(noisy, quiet, noisy))
+    assert "without a page fault" in (await me._verdict(None))[0]
+    monkeypatch.setattr(me, "_measured_turns", measurements(noisy, noisy))
+    assert "without a page fault" in (await me._verdict(None))[0]

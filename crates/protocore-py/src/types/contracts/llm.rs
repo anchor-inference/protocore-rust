@@ -159,6 +159,23 @@ pub(crate) fn llm_request_from_native(
     )
 }
 
+/// Whether `class` is the extension's own `LLMRequest`.
+pub(crate) fn is_llm_request_class(class: &Bound<'_, PyAny>) -> bool {
+    class.is(class.py().get_type::<PyLLMRequest>())
+}
+
+/// An `LLMRequest` over `request` itself, as native code built it: the
+/// mirrored fields read back the objects of `kwargs`, `given` is its record
+/// of supplied fields.
+pub(crate) fn llm_request_over(
+    py: Python<'_>,
+    request: std::sync::Arc<LLMRequest>,
+    kwargs: &Bound<'_, pyo3::types::PyDict>,
+    given: crate::types::pydantic::GivenFields,
+) -> PyResult<Py<PyAny>> {
+    Ok(PyLLMRequest::from_native(py, request, kwargs, given, false)?.into_any())
+}
+
 frozen_py_model!(
     PyLLMResponse,
     "LLMResponse",

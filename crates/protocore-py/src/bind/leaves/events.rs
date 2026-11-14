@@ -38,7 +38,8 @@ const MEMORY: &str = "protocore.runtime.events.memory";
 
 /// The key a name is filed under.
 fn key_of(name: &Bound<'_, PyAny>) -> PyResult<String> {
-    name.hash()?;
+    // The reference files subscribers in a dict by the name.
+    crate::types::interpreter::hash_as_dict_key(name)?;
     match name.cast::<PyString>() {
         Ok(text) => Ok(text.to_str()?.to_owned()),
         Err(_) => Err(PyTypeError::new_err(format!(

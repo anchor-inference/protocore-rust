@@ -331,9 +331,13 @@ pub(crate) fn bind_init(
         for (key, value) in kwargs.iter() {
             let key: String = key.extract()?;
             let Some(index) = spec.fields.iter().position(|f| f.init && f.name == key) else {
-                return Err(PyTypeError::new_err(format!(
-                    "{name}.__init__() got an unexpected keyword argument '{key}'"
-                )));
+                return Err(crate::types::interpreter::unexpected_keyword(
+                    py,
+                    &format!("{name}.__init__"),
+                    std::iter::once("self")
+                        .chain(spec.fields.iter().filter(|f| f.init).map(|f| f.name)),
+                    &key,
+                ));
             };
             if values[index].is_some() {
                 return Err(PyTypeError::new_err(format!(
@@ -652,9 +656,7 @@ pub(crate) fn frozen_error(
     delete: bool,
 ) -> PyErr {
     if spec.slots && !spec.fields.iter().any(|f| f.name == name) {
-        return pyo3::exceptions::PyTypeError::new_err(
-            "super(type, obj): obj must be an instance or subtype of type",
-        );
+        return crate::types::interpreter::super_error(py, spec.name, spec.name);
     }
     let verb = if delete { "delete" } else { "assign to" };
     match py

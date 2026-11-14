@@ -1327,7 +1327,15 @@ state_list_spec!(
         )
     },
     |item: &Bound<'_, PyAny>| -> PyResult<serde_json::Map<String, serde_json::Value>> {
-        json_map("profile_audit", item, item)
+        let row = json_map("profile_audit", item, item)?;
+        if item.is_exact_instance_of::<PyDict>() {
+            crate::surface::unbuilt::warn_copied(
+                item.py(),
+                "a dict put into engine.profile_audit",
+                "put the changed row into engine.profile_audit in its place",
+            )?;
+        }
+        Ok(row)
     }
 );
 

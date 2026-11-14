@@ -14,8 +14,25 @@ from __future__ import annotations
 
 import collections.abc
 import inspect
+import sys
 import typing
 from typing import Any
+
+
+def _own_annotations(cls: type) -> dict[str, Any]:
+    """The annotations ``cls``'s own body states, a name unresolved as its text.
+
+    Up to 3.13 the body leaves them in the class dictionary; from 3.14 on
+    (PEP 649) it leaves the function that evaluates them, which
+    ``annotationlib`` calls.
+    """
+    if sys.version_info < (3, 14):
+        return dict(cls.__dict__.get("__annotations__", {}))
+    import annotationlib
+
+    stated = annotationlib.get_annotations(cls, format=annotationlib.Format.FORWARDREF)
+    return {name: hint.__forward_arg__ if isinstance(hint, annotationlib.ForwardRef) else hint
+            for name, hint in stated.items()}
 
 
 def install(cls: type, native: type) -> None:
@@ -27,7 +44,7 @@ def install(cls: type, native: type) -> None:
         shadow = base.__dict__.get("__protocore_fields__")
         if shadow is not None:
             inherited.update(shadow.model_fields)
-    stated = cls.__dict__.get("__annotations__", {})
+    stated = _own_annotations(cls)
     own = {name: hint for name, hint in stated.items()
            if name not in native.model_fields and not name.startswith("_")
            and typing.get_origin(hint) is not typing.ClassVar and not str(hint).startswith("ClassVar")}
