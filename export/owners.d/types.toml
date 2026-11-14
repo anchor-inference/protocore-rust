@@ -14,6 +14,7 @@ role = "the binding's types: model base, Pydantic emulation, catalog, dataclass 
 files = [
     "crates/protocore-py/src/types/mod.rs",
     "crates/protocore-py/src/types/tool_roles.rs",
+    "crates/protocore-py/src/types/interpreter.rs",
     "crates/protocore-py/src/types/contracts/**",
     "export/scripts/gen_model_meta.py",
     "crates/protocore-py/tests/test_model_base.py",

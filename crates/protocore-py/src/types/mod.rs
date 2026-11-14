@@ -13,6 +13,7 @@ use pyo3::prelude::*;
 
 pub mod contracts;
 pub mod dataclass;
+pub mod interpreter;
 // The model base: the models of the areas use it as they land, and until
 // then most of it has no caller in this crate.
 #[allow(dead_code)]

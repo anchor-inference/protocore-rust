@@ -89,9 +89,17 @@ fn restore_deadline_clock<'py>(
             name.as_str(),
             "persisted_epoch" | "persisted_elapsed" | "now_wall" | "now_monotonic"
         ) {
-            return Err(PyTypeError::new_err(format!(
-                "restore_deadline_clock() got an unexpected keyword argument '{name}'"
-            )));
+            return Err(crate::types::interpreter::unexpected_keyword(
+                py,
+                "restore_deadline_clock",
+                [
+                    "persisted_epoch",
+                    "persisted_elapsed",
+                    "now_wall",
+                    "now_monotonic",
+                ],
+                &name,
+            ));
         }
     }
     let required = |name: &str| -> PyResult<f64> {

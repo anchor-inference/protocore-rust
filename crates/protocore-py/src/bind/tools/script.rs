@@ -13,7 +13,7 @@
 //! `__await__` iterator is sent to, thrown into and closed, and what it
 //! yields is handed to the task that awaits the coroutine.
 
-use pyo3::exceptions::{PyStopIteration, PyTypeError};
+use pyo3::exceptions::PyStopIteration;
 use pyo3::prelude::*;
 
 use crate::bind::leaves::coro::{Body, Input, NativeCoroutine, Step};
@@ -45,10 +45,7 @@ impl Awaiting {
     fn start(awaitable: &Bound<'_, PyAny>) -> PyResult<(Self, Resumed)> {
         let py = awaitable.py();
         if !awaitable.hasattr("__await__")? {
-            return Err(PyTypeError::new_err(format!(
-                "object {} can't be used in 'await' expression",
-                awaitable.get_type().name()?
-            )));
+            return Err(crate::types::interpreter::await_error(awaitable));
         }
         let this = Self(awaitable.call_method0("__await__")?.unbind());
         let first = this.resume(py, Input::Send(py.None().into_bound(py)))?;

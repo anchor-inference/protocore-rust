@@ -359,13 +359,18 @@ pub(crate) fn other_attr(
                 .map(|n| n == "getset_descriptor" || n == "property")
         })
         .unwrap_or(false);
-    let message = if is_property {
-        let what = if value.is_some() { "setter" } else { "deleter" };
-        format!("property '{name}' of '{class}' object has no {what}")
-    } else {
-        format!("'{class}' object has no attribute '{name}'")
-    };
-    Err(pyo3::exceptions::PyAttributeError::new_err(message))
+    if !is_property {
+        return Err(crate::types::interpreter::slots_setattr_error(
+            instance.py(),
+            class,
+            name,
+            value.is_none(),
+        ));
+    }
+    let what = if value.is_some() { "setter" } else { "deleter" };
+    Err(pyo3::exceptions::PyAttributeError::new_err(format!(
+        "property '{name}' of '{class}' object has no {what}"
+    )))
 }
 
 /// A property for each field on the class, so a field is found where Python

@@ -85,11 +85,11 @@ impl PyRuleFile {
     }
 
     fn __setattr__(&self, py: Python<'_>, name: &str, _value: Bound<'_, PyAny>) -> PyResult<()> {
-        Err(slotted_frozen_error(py, name, FIELDS, false))
+        Err(slotted_frozen_error(py, "RuleFile", name, FIELDS, false))
     }
 
     fn __delattr__(&self, py: Python<'_>, name: &str) -> PyResult<()> {
-        Err(slotted_frozen_error(py, name, FIELDS, true))
+        Err(slotted_frozen_error(py, "RuleFile", name, FIELDS, true))
     }
 
     fn __eq__(slf: &Bound<'_, Self>, other: &Bound<'_, PyAny>) -> PyResult<Py<PyAny>> {

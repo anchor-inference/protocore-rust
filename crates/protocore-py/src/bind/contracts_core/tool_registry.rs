@@ -7,7 +7,7 @@
 
 use protocore::contracts::tool_registry::{TOOL_GROUP_LOADS, ToolGroup, ToolVisibilityPolicy};
 use protocore::contracts::types::ContractModel;
-use pyo3::exceptions::{PyTypeError, PyValueError};
+use pyo3::exceptions::PyValueError;
 use pyo3::prelude::*;
 use pyo3::types::{PyBool, PyDict, PyString, PyTuple};
 use pyo3::wrap_pyfunction;
@@ -89,9 +89,19 @@ fn make_tool_group<'py>(
                 "load" => load = Some(value),
                 "instructions" => instructions = Some(value),
                 other => {
-                    return Err(PyTypeError::new_err(format!(
-                        "make_tool_group() got an unexpected keyword argument '{other}'"
-                    )));
+                    return Err(crate::types::interpreter::unexpected_keyword(
+                        py,
+                        "make_tool_group",
+                        [
+                            "name",
+                            "description",
+                            "dynamic",
+                            "prefix",
+                            "load",
+                            "instructions",
+                        ],
+                        other,
+                    ));
                 }
             }
         }

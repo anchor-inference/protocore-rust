@@ -399,8 +399,18 @@ async def test_a_callback_that_returns_a_plain_value_fails_as_await_does() -> No
     ledger = Ledger()
     ledger.reserve = lambda estimate: None  # type: ignore[method-assign]
     provider = NativeOpenAICompatibleProvider(server.spec(), admission=ledger)
-    with pytest.raises(TypeError, match="can't be used in 'await' expression"):
+    with pytest.raises(TypeError) as caught:
         await provider.complete_text(REQUEST)
+    assert str(caught.value) == await _await_error(None)
+
+
+async def _await_error(value: Any) -> str:
+    """The text of the `TypeError` this interpreter raises for `await value`."""
+    try:
+        await value
+    except TypeError as error:
+        return str(error)
+    raise AssertionError(f"{value!r} is awaitable")
 
 
 # pricing ----------------------------------------------------------------------

@@ -145,11 +145,23 @@ impl PyChildRunGrant {
     }
 
     fn __setattr__(&self, py: Python<'_>, name: &str, _value: Bound<'_, PyAny>) -> PyResult<()> {
-        Err(slotted_frozen_error(py, name, GRANT_FIELDS, false))
+        Err(slotted_frozen_error(
+            py,
+            "ChildRunGrant",
+            name,
+            GRANT_FIELDS,
+            false,
+        ))
     }
 
     fn __delattr__(&self, py: Python<'_>, name: &str) -> PyResult<()> {
-        Err(slotted_frozen_error(py, name, GRANT_FIELDS, true))
+        Err(slotted_frozen_error(
+            py,
+            "ChildRunGrant",
+            name,
+            GRANT_FIELDS,
+            true,
+        ))
     }
 
     /// Rebuilt from its fields, as `pickle` and `copy` rebuild the slotted
@@ -290,7 +302,8 @@ impl PyRunWorkLedger {
     }
 
     fn has_charged(&self, call_id: &Bound<'_, PyAny>) -> PyResult<bool> {
-        call_id.hash()?;
+        // `call_id in set` hashes it first.
+        crate::types::interpreter::hash_as_set_element(call_id)?;
         let Ok(text) = call_id.cast::<PyString>() else {
             return Ok(false);
         };
