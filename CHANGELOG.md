@@ -1,5 +1,83 @@
 # Changelog
 
+## Unreleased
+
+Changes after the figures of 2.0.0a26 below were taken. Those figures are re-measured
+on the commit that is tagged; the places that carry them are marked in the sources.
+
+### Install
+
+- `protocore-rust` is not published on PyPI. A release is a tag `v<version>`: the
+  `release` workflow builds the `manylinux_2_28` wheels for x86_64 and aarch64
+  (`abi3`, CPython 3.12 and later) and the source archive, and keeps them as the
+  run's artifact together with `SHA256SUMS`. The README and `docs/migration.md`
+  describe installing from that file or from a locally built wheel
+  (`scripts/gate_manylinux.sh`) and checking it against `SHA256SUMS` first.
+
+### Python versions
+
+- The wheel behaves the same on CPython 3.12, 3.13 and 3.14: the text of errors the
+  interpreter words (unexpected keyword with the 3.13 hint, `__slots__` assignment,
+  unhashable keys), class annotations on 3.14, and the binding tests run on all three.
+
+### Errors
+
+- A panic of native code is raised as `RuntimeError` (it was a `BaseException` that
+  `except Exception` did not catch). Its text ends with the place of the panic.
+- `ValidationError` of a native model is split by field, as Pydantic's is: `missing`,
+  `extra_forbidden`, `string_type`, ... with `loc`, `input`, `ctx`, `url`, in the
+  pin's order, from the constructor, `model_validate` and `model_validate_json`
+  alike. About 75 models used to raise one `value_error` without a location, which
+  broke a host that builds an HTTP 422 from `errors()`. Host-typed fields
+  (`TurnEvent.payload`, `ToolResult.evidence_records`, ...) are now checked against
+  the pin's annotation.
+- `TypeError` for a wrong number of positional arguments, a missing argument or an
+  unknown keyword is raised as the interpreter words it for the pin's signature;
+  the places where the text is still PyO3's are listed in `docs/native.md`.
+- A subclass of a native model defined inside a function under
+  `from __future__ import annotations` no longer fails with `NameError`.
+- `CopiedContainerWarning` is issued only when a builtin list or dict assigned to an
+  engine attribute is still referred to elsewhere; a temporary container is taken
+  silently. The pin's suite with the warning made an error fails the same nodes as
+  without it.
+- The turn writes the warning `DIAG query.internal_turn_gap` after a tool round, as
+  the pin does.
+
+### Memory and safety of the bridge
+
+- Engines are collected by the cyclic garbage collector: native classes that hold
+  Python objects report them to it. A cycle engine - provider, tool or dispatcher -
+  engine is freed (200 engines no longer leave about 200 MiB behind). An engine under
+  a running turn is not collected.
+- A message handed to a provider keeps its identity in the history whether or not the
+  host read `engine.history` before.
+- No thread of the runtime takes the interpreter's lock to wake a stream
+  subscriber; the loop's own queue does it.
+- A tool that races with a cancel is asked to stop and waited for instead of being
+  dropped in flight (this panicked a debug build).
+- Log records written under a native lock are delivered when the lock goes, and a
+  drain scheduled on a loop that is gone no longer holds up the next one.
+- The structural diff of deeply nested JSON no longer needs memory quadratic in the
+  depth.
+
+### Gate and CI
+
+- The gate fails on an open failure, on a regression against the reference, on a
+  `must_run` node that did not pass and on a skip the reference does not have; it
+  reports RED only for the accepted classes.
+- Checks added to CI: dependency audit, a Miri subset, stack-depth, a short fuzz run
+  per target, the deep-nesting test on a debug wheel, the pin's suite on a debug wheel.
+- Jobs that run repository code on the self-hosted machine run in a container without
+  the host's home or the Docker socket, with caches kept apart by trust class; the
+  images and tools are pinned by digest and checked.
+- Wheels, the source archive and `SHA256SUMS` are verified together before a smoke
+  test or a release.
+
+### Documentation
+
+- `docs/native.md`: the accepted deviations are only the loud ones; every difference
+  the host is not told about is in "Silent differences the owner decides on".
+
 ## 2.0.0a26
 
 Native implementation of the upstream core at `2.0.0a26` (commit `5e0f073`). The
