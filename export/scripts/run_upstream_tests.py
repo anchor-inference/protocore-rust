@@ -536,7 +536,8 @@ _PRINT = threading.Lock()
 def _build_wheel(py: Path, env: dict[str, str], features: str | None = GATE_WHEEL_FEATURES,
                  out_dir: Path | None = None, target_dir: Path | None = None, jobs: int | None = None,
                  label: str = "wheel") -> Path:
-    """``maturin build --release`` in a cargo target directory of its own.
+    """``maturin build --release`` (without ``--release`` for ``GATE_WHEEL_PROFILE=debug``) in a cargo target
+    directory of its own.
 
     The compiler's output is kept and printed in one piece when the build ends,
     so two builds that go together do not interleave their lines.
@@ -555,7 +556,8 @@ def _build_wheel(py: Path, env: dict[str, str], features: str | None = GATE_WHEE
     # The binding's own tests need the bridge's test aids (the scripted turn,
     # the GIL counter, the forced fallback wake-up): feature `gate` of
     # protocore-py. A release wheel is built without them.
-    cmd = [maturin, "build", "--release", *(["--features", features] if features else []),
+    profile = ["--release"] if _wheel_profile() == "release" else []
+    cmd = [maturin, "build", *profile, *(["--features", features] if features else []),
            "-i", str(py), "-o", str(out_dir)]
     started = time.monotonic()
     proc = subprocess.run(cmd, cwd=REPO_ROOT, env=build_env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
@@ -571,6 +573,18 @@ def _build_wheel(py: Path, env: dict[str, str], features: str | None = GATE_WHEE
     if len(wheels) != 1:
         raise SystemExit(f"maturin left {len(wheels)} wheels in {out_dir}")
     return wheels[0]
+
+
+#: ``debug`` builds both wheels without ``--release`` (debug assertions on; venvs, wheels and results get
+#: ``-debug`` as a suffix); the default is ``release``. The CI's ``debug`` job runs a part of the suite so.
+PROFILE_ENV = "GATE_WHEEL_PROFILE"
+
+
+def _wheel_profile() -> str:
+    profile = os.environ.get(PROFILE_ENV, "release")
+    if profile not in ("release", "debug"):
+        raise SystemExit(f"{PROFILE_ENV}={profile!r}: release or debug")
+    return profile
 
 
 def _jobs() -> int:
@@ -597,36 +611,44 @@ def _obtain_wheel(kind: str, python: str, suffix: str, features: str | None, job
 
 #: Wheels built elsewhere for this commit (the CI's ``wheels`` job builds them once, in the manylinux container,
 #: and every job that runs the suite or the benchmark takes them): ``<dir>/gate/*.whl``, ``<dir>/release/*.whl``
-#: and ``<dir>/source.json`` (``{"head": <sha>, "features": {"gate": "gate", "release": null}}``).
+#: and the build's ``manifest.json`` and ``SHA256SUMS`` (``export/scripts/gate_manifest.py``).
 WHEELS_FROM_ENV = "GATE_WHEELS_FROM"
 
 
 def _given_wheels() -> dict[str, tuple[Path, str]] | None:
-    """The wheels ``GATE_WHEELS_FROM`` names, checked to be this commit's and of the right features; else ``None``."""
+    """The wheels ``GATE_WHEELS_FROM`` names, checked against their manifest; else ``None``.
+
+    Taken only when every file of the directory has the bytes ``manifest.json``
+    and ``SHA256SUMS`` name, the manifest is this commit's, the tree is its
+    commit, and each kind is one wheel of the features the gate needs; any
+    other case is a refusal, never a fallback to a build.
+    """
     given = os.environ.get(WHEELS_FROM_ENV)
     if not given:
         return None
+    import gate_manifest
+
     folder = Path(given).expanduser().resolve()
-    try:
-        source = json.loads((folder / "source.json").read_text(encoding="utf-8"))
-    except (OSError, ValueError) as error:
-        raise SystemExit(f"{WHEELS_FROM_ENV}={given}: no readable source.json ({error})")
     head, dirty = _tree_state()
-    if source.get("head") != head:
-        raise SystemExit(f"{WHEELS_FROM_ENV}={given}: the wheels were built at {source.get('head')}, this tree is {head}")
+    try:
+        manifest = gate_manifest.verify(folder, head)
+    except gate_manifest.Refused as error:
+        raise SystemExit(f"{WHEELS_FROM_ENV}={given}: {error}") from None
     if dirty:
         raise SystemExit(f"{WHEELS_FROM_ENV}={given}: the tree is not its commit ({dirty[0]}); the wheels answer for "
                          "the commit only")
     expected = {"gate": GATE_WHEEL_FEATURES, "release": None}
-    if source.get("features") != expected:
-        raise SystemExit(f"{WHEELS_FROM_ENV}={given}: built with features {source.get('features')}, the gate "
-                         f"needs {expected}")
     wheels = {}
-    for kind in expected:
-        found = sorted((folder / kind).glob("*.whl"))
+    for kind, features in expected.items():
+        found = sorted(r for r, e in manifest["files"].items() if e["kind"] == kind and r.endswith(".whl"))
         if len(found) != 1:
             raise SystemExit(f"{WHEELS_FROM_ENV}={given}: {len(found)} wheels in {kind}/, one expected")
-        wheels[kind] = (found[0], f"given by {WHEELS_FROM_ENV}, built at {head[:12]}")
+        entry = manifest["files"][found[0]]
+        if entry["features"] != features:
+            raise SystemExit(f"{WHEELS_FROM_ENV}={given}: {found[0]} is built with features {entry['features']}, "
+                             f"the gate needs {features}")
+        wheels[kind] = (folder / found[0], f"given by {WHEELS_FROM_ENV}, built at {head[:12]}, "
+                                           f"sha256 {entry['sha256'][:16]} as its manifest says")
     return wheels
 
 
@@ -1473,10 +1495,15 @@ def main() -> int:
         if args.python != env_spec["python"]:
             suffix = f"-{args.python}"
             env_spec["python"] = args.python
-            global GATE_DIR
-            GATE_DIR = REPO_ROOT / "target" / f"upstream-gate{suffix}"
+    if _wheel_profile() == "debug":
+        if os.environ.get(WHEELS_FROM_ENV):
+            raise SystemExit(f"{PROFILE_ENV}=debug builds its wheels; {WHEELS_FROM_ENV} names release builds")
+        suffix += "-debug"
+    global GATE_DIR
+    GATE_DIR = REPO_ROOT / "target" / f"upstream-gate{suffix}"
     shown = f"area {args.area}: {len(tests)} files" if args.area else " ".join(tests)
-    log(f"config: pin {sha}  python {env_spec['python']}  lock {env_spec['lock_sha256'][:16]}  tests {shown}")
+    log(f"config: pin {sha}  python {env_spec['python']}  lock {env_spec['lock_sha256'][:16]}  "
+        f"wheels {_wheel_profile()}  tests {shown}")
 
     # 1. reference -----------------------------------------------------------
     ref_venv = REPO_ROOT / "target" / "gate" / f"venv-reference{suffix}"
