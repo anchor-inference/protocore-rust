@@ -46,10 +46,6 @@ pub(crate) struct AsyncMethod {
     body: Body,
 }
 
-crate::gc::gc_class!(AsyncMethod {
-    traverse: [code, defaults, kwdefaults, signature, bound_signature]
-});
-
 /// The stub a declaration compiles to: `async def name(params): ...`.
 fn stub<'py>(py: Python<'py>, name: &str, params: &str, kind: Kind) -> PyResult<Bound<'py, PyAny>> {
     let body = match kind {

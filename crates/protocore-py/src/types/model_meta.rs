@@ -410,10 +410,6 @@ pub(crate) struct PyFieldInfo {
     made_by: OnceLock<Py<PyAny>>,
 }
 
-crate::gc::gc_class!(PyFieldInfo {
-    traverse: [resolved, rebuilt, fallback, made_by]
-});
-
 /// Whether `factory` takes the validated data, as the installed Pydantic
 /// decides it (one parameter without a default); a Pydantic too old to pass
 /// data to a factory never does.

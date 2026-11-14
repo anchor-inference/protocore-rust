@@ -30,6 +30,15 @@
 //! Leaving a reference out is always safe (the collector keeps the cycle);
 //! visiting one too many is not. When in doubt a field is left out.
 //!
+//! **Not traversed on purpose.** The objects a class body makes once and
+//! keeps for the class's life - a field's descriptor and `FieldInfo`, a
+//! stand-in of an unbuilt name (`_Unbuilt`), a native `async def`
+//! (`async_method`) - hold the class's own metadata. Hundreds of them exist
+//! from import on; tracked, they would only make every full collection
+//! longer and move when one runs, and a cycle through one is the class's
+//! own, freed with it or never. (A traversal makes a class's instances
+//! containers of the collector for good.)
+//!
 //! **`__clear__` and the runtime's threads.** A traversal and a clear run with
 //! the GIL, on the thread that collects. Nothing a worker of the runtime reads
 //! is reached through a pointer into a Python object's memory: a worker holds
