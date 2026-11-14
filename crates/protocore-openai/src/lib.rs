@@ -6,6 +6,8 @@
 //! server-sent events, the counterpart of the Python adapter in
 //! `protocore.providers.openai_compat`, which the facade keeps as is.
 
+#![warn(missing_docs)]
+
 // `LlmError` is the contract's error value, large by its fields; it is
 // returned by value as the reference raises it.
 

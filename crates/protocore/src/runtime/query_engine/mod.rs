@@ -236,7 +236,7 @@ pub trait EngineHost: Send + Sync {
         false
     }
 
-    /// `await engine.<name>(*args)` of an attribute [`has_attr`] reported.
+    /// `await engine.<name>(*args)` of an attribute `has_attr` reported.
     /// The arguments are JSON values; the result is the host's object.
     fn call_attr<'a>(
         &'a self,
@@ -251,7 +251,7 @@ pub trait EngineHost: Send + Sync {
         )))
     }
 
-    /// `await engine.<name>(engine)` of an attribute [`has_attr`] reported:
+    /// `await engine.<name>(engine)` of an attribute `has_attr` reported:
     /// a seam the host put on the instance that takes the engine itself
     /// (`reload_live_control`, `persist_live_control`, `query.py:1585-1600`).
     fn call_attr_with_engine<'a>(&'a self, cx: &CallCx, name: &str) -> PortFuture<'a, HostValue> {
@@ -262,7 +262,7 @@ pub trait EngineHost: Send + Sync {
         )))
     }
 
-    /// `bool(engine.<name>())` of a sync method [`has_attr`] reported: a seam
+    /// `bool(engine.<name>())` of a sync method `has_attr` reported: a seam
     /// the pin's turn calls on the instance (`engine.needs_compaction()`,
     /// `query.py:2531-2533`).
     fn call_attr_truthy(&self, cx: &CallCx, name: &str) -> Result<bool, PortError> {
@@ -273,7 +273,7 @@ pub trait EngineHost: Send + Sync {
         ))
     }
 
-    /// `engine.<name>(engine)` of a sync method [`has_attr`] reported, its
+    /// `engine.<name>(engine)` of a sync method `has_attr` reported, its
     /// return value dropped (`persist_correctness`, `correctness_bind.py:16`).
     fn call_with_engine_sync(&self, cx: &CallCx, name: &str) -> Result<(), PortError> {
         let _ = cx;
@@ -392,7 +392,7 @@ pub trait EngineHost: Send + Sync {
 
     /// `persist_history(engine)` (`runtime/history_persist.py:309`) when the
     /// host attached a session history store (`persist_history_delta` or
-    /// `persist_session_history` on the engine, [`has_attr`]): the host
+    /// `persist_session_history` on the engine, `has_attr`): the host
     /// compares its message objects against the marker and hands the store
     /// the delta. `None` when the host has no such store.
     fn persist_history(&self, cx: &CallCx) -> Option<Result<(), PortError>> {
@@ -1315,7 +1315,7 @@ impl QueryEngine {
     /// `engine.recovery_budget` (`:2583`): minted from the rc's bounds on
     /// first use, on the run state.
     /// The values are read off where the budget lives
-    /// ([`RunScopedData::recovery_budget_slot`]), after the run state's lock
+    /// (`RunScopedData::recovery_budget_slot`), after the run state's lock
     /// is let go.
     /// What the host's budget raises is the error.
     pub fn ensure_recovery_budget(

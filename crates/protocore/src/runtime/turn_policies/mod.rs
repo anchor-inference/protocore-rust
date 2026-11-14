@@ -163,7 +163,7 @@ pub async fn await_port<T: Send>(cx: &CallCx, call: PortFuture<'_, T>) -> Result
     }
 }
 
-/// An [`LlmError`] as the exception a port raises: its class chain, its message
+/// An [`LlmError`](crate::contracts::llm::LlmError) as the exception a port raises: its class chain, its message
 /// and the error itself as the origin, so a reader that wants the native value
 /// finds it (`LLMProviderError(detail)`, `MaxOutputTokensExhausted(message)`).
 pub fn llm_port_error(error: crate::contracts::llm::LlmError) -> PortError {
