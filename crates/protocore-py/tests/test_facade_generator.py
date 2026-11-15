@@ -133,3 +133,71 @@ def test_the_installed_stub_types_the_stand_in() -> None:
     tree = ast.parse(stub.read_text(encoding="utf-8"))
     declared = {n.name for n in tree.body if isinstance(n, (ast.ClassDef, ast.FunctionDef))}
     assert {"_Unbuilt", "UnbuiltError", "unbuilt_names", "unbuilt_hits", "__getattr__"} <= declared
+
+
+QUERY_NAME = "protocore.runtime.query._logger"
+
+
+class _OwnersWithFragment:
+    """The real owners, plus a fragment outside the repository owned by ``area``."""
+
+    def __init__(self, fragment: Path, area: str) -> None:
+        self._real = load_owners()
+        self._fragment = str(fragment)
+        self._area = area
+        self.areas = self._real.areas
+
+    def owner_of(self, path: str) -> str | None:
+        return self._area if path == self._fragment else self._real.owner_of(path)
+
+
+def _part_fragment(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, *, module_area: str | None, owned: bool) -> None:
+    lines = ['area = "part"', f'names = ["{QUERY_NAME}"]']
+    if module_area is not None:
+        lines.insert(1, f'module_area = "{module_area}"')
+    fragment = tmp_path / "part.toml"
+    fragment.write_text("\n".join(lines) + "\n", encoding="utf-8")
+    monkeypatch.setattr(gen_facade, "NATIVE_FRAGMENTS", tmp_path)
+    if owned:
+        monkeypatch.setattr(gen_facade, "load_owners", lambda: _OwnersWithFragment(fragment, "part"))
+
+
+def test_a_fragment_with_module_area_builds_names_of_that_areas_module(
+    modules: dict[str, gen_facade.Module], tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    owner = _area_of(QUERY_NAME)
+    _part_fragment(tmp_path, monkeypatch, module_area=owner, owned=True)
+    built, _ = gen_facade.load_fragments(modules)
+    assert built == {"runtime/query": {"_logger"}}
+
+
+def test_a_fragment_without_module_area_is_refused_as_before(
+    modules: dict[str, gen_facade.Module], tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    owner = _area_of(QUERY_NAME)
+    _part_fragment(tmp_path, monkeypatch, module_area=None, owned=True)
+    with pytest.raises(SystemExit):
+        gen_facade.load_fragments(modules)
+    err = capsys.readouterr().err
+    assert f"belongs to area {owner}, not part" in err and "export/owners.d/" in err
+
+
+def test_a_fragment_with_module_area_must_be_owned_by_its_own_area(
+    modules: dict[str, gen_facade.Module], tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    _part_fragment(tmp_path, monkeypatch, module_area=_area_of(QUERY_NAME), owned=False)
+    with pytest.raises(SystemExit):
+        gen_facade.load_fragments(modules)
+    assert "must be owned by area part" in capsys.readouterr().err
+
+
+def test_a_fragment_cannot_name_an_unknown_module_area(
+    modules: dict[str, gen_facade.Module], tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    _part_fragment(tmp_path, monkeypatch, module_area="no-such-area", owned=True)
+    with pytest.raises(SystemExit):
+        gen_facade.load_fragments(modules)
+    assert "is not an area of export/owners.d/" in capsys.readouterr().err
