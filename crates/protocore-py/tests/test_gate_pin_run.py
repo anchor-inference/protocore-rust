@@ -1,7 +1,8 @@
 # This Source Code Form is subject to the terms of the Mozilla Public
 # License, v. 2.0. If a copy of the MPL was not distributed with this
 # file, You can obtain one at https://mozilla.org/MPL/2.0/.
-"""A node of the pin that starts a child interpreter runs, and passes, on the installed wheel.
+"""A node of the pin that starts a child interpreter runs, and passes, on the installed wheel;
+a requirement on ``protocore`` is met by the installed wheel.
 
 ``test_token_counting_parity.py::test_the_native_estimator_can_be_switched_off_from_the_environment``
 starts ``python -c "import protocore.runtime.token_counting ..."``. From the
@@ -72,3 +73,22 @@ def test_the_child_interpreter_of_the_parity_node_imports_the_wheel_and_the_node
     leftovers = sorted(p.name for p in venv.rglob("*") if "gate_child" in p.name or p.name == "protocore-gate.json")
     assert leftovers == [], leftovers
 
+
+
+def test_a_requirement_on_the_distribution_protocore_is_met_by_the_installed_wheel(tmp_path: Path) -> None:
+    """What a host's ``protocore==X`` meets once the wheel is installed first: nothing to fetch.
+
+    ``--offline`` makes a resolver that wants the index fail, so a pass means
+    the requirement was satisfied by the record the wheel installed.
+    """
+    uv = shutil.which("uv")
+    assert uv, "uv is not on PATH (scripts/gate_binding_env.sh and the gate both need it)"
+    venv = _venv_with_the_installed_wheel(tmp_path)
+    version = protocore.__version__
+    base = [uv, "pip", "install", "--offline", "--no-cache", "--python", str(venv / "bin" / "python"), "--dry-run", "--no-deps"]
+    met = subprocess.run([*base, f"protocore=={version}"], capture_output=True, text=True)
+    assert met.returncode == 0, met.stderr
+    assert "Would install" not in met.stderr + met.stdout
+    # Another version is not met, and offline it cannot be fetched: the wheel is not silently replaced.
+    other = subprocess.run([*base, "protocore==0.0.1"], capture_output=True, text=True)
+    assert other.returncode != 0
