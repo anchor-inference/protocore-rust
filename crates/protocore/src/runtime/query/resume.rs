@@ -587,7 +587,8 @@ pub struct RestoredQueue {
 /// steer and follow-up queues drained, each item whole, steers first;
 /// `_restored_queue_text(items)` (`query.py:1601`) beside them.
 pub fn restore_queued_items(engine: &QueryEngine) -> Result<RestoredQueue, TurnError> {
-    let items = engine.with_state_host(|s| s.live_queues.restore());
+    // `engine._steer_queue = []; engine._follow_up_queue = []`.
+    let items = engine.replace_live_queues(|_| true, |q| q.restore());
     let text = items
         .iter()
         .map(|item| item.stripped())
@@ -646,7 +647,7 @@ fn inject_queue_into_history(
     };
     let enabled = rc.steer_follow_up_enabled;
     let placed = engine.with_state_host(
-        |s| -> Result<Option<(Vec<QueuedPrompt>, usize)>, TurnError> {
+        |s| -> Result<Option<(Vec<QueuedPrompt>, usize, Vec<QueueEntry>)>, TurnError> {
             let queue = if kind == KIND_STEER {
                 &mut s.live_queues.steer
             } else {
@@ -678,13 +679,21 @@ fn inject_queue_into_history(
                 .map(|item| QueueEntry::Dict(item.to_dict()))
                 .collect();
             let left = remaining.len();
-            *queue = remaining;
-            Ok(Some((items[..count].to_vec(), left)))
+            // `engine._steer_queue = remaining_dicts` (or the follow-up's).
+            let old = std::mem::replace(queue, remaining);
+            Ok(Some((items[..count].to_vec(), left, old)))
         },
     )?;
-    let Some((placed, remaining)) = placed else {
+    let Some((placed, remaining, old)) = placed else {
         return Ok(None);
     };
+    engine.replaced_lists(|r| {
+        if kind == KIND_STEER {
+            r.steer_queue.note(|| old);
+        } else {
+            r.follow_up_queue.note(|| old);
+        }
+    });
     let mut payload = Map::new();
     payload.insert(
         "placed".into(),

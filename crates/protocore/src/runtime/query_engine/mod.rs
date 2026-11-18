@@ -543,6 +543,53 @@ pub struct EngineShared {
     active: LevelLock<Option<ActiveDrive>>,
     /// `self.context_manager` (`query_engine.py:1838`).
     context_manager: ArcSwap<ContextManager>,
+    /// The lists the turn assigns afresh, for a host that holds the old one.
+    replaced: LevelLock<ReplacedLists>,
+}
+
+/// One list the reference's turn assigns afresh rather than changes in
+/// place (`engine.usage_rows = append_usage(...)`, `correctness_bind.py:35`;
+/// `engine._steer_queue = remaining_dicts`, `query.py:1621`, and the
+/// live-control functions). A host that holds the old list keeps a list the
+/// engine no longer has: `watched` says a binding handed such a list out,
+/// and the first replacement after that keeps the old items in `before`
+/// for it and moves `epoch`.
+#[derive(Debug)]
+pub struct Replaced<T> {
+    pub watched: bool,
+    pub epoch: u64,
+    pub before: Option<Vec<T>>,
+}
+
+impl<T> Default for Replaced<T> {
+    fn default() -> Self {
+        Self {
+            watched: false,
+            epoch: 0,
+            before: None,
+        }
+    }
+}
+
+impl<T> Replaced<T> {
+    /// The list was assigned afresh; `old` is what it held.
+    pub fn note(&mut self, old: impl FnOnce() -> Vec<T>) {
+        if self.watched {
+            self.watched = false;
+            self.epoch += 1;
+            if self.before.is_none() {
+                self.before = Some(old());
+            }
+        }
+    }
+}
+
+/// The lists the turn assigns afresh ([`Replaced`]).
+#[derive(Debug, Default)]
+pub struct ReplacedLists {
+    pub usage_rows: Replaced<crate::runtime::usage_ledger::UsageRow>,
+    pub steer_queue: Replaced<crate::runtime::live_control::QueueEntry>,
+    pub follow_up_queue: Replaced<crate::runtime::live_control::QueueEntry>,
 }
 
 /// `QueryEngine` (`query_engine.py:907`): a handle; clones are the same
@@ -606,7 +653,50 @@ impl QueryEngine {
             clock: ArcSwap::from_pointee(Box::new(crate::exec::clock::SystemClock)),
             timer: timers,
             active: LevelLock::new(Level::Cell, None),
+            replaced: LevelLock::new(Level::Cell, ReplacedLists::default()),
         })))
+    }
+
+    /// The record of the lists the turn assigns afresh ([`ReplacedLists`]).
+    /// Never taken under the engine's state lock.
+    pub fn replaced_lists<R>(&self, f: impl FnOnce(&mut ReplacedLists) -> R) -> R {
+        self.0.replaced.with(f)
+    }
+
+    /// `engine.usage_rows = rows`: the list assigned afresh.
+    pub fn replace_usage_rows(&self, rows: Vec<crate::runtime::usage_ledger::UsageRow>) {
+        let old = self.with_state_host(|s| std::mem::replace(&mut s.usage_rows, rows));
+        self.replaced_lists(|r| r.usage_rows.note(|| old));
+    }
+
+    /// The live-control queues after `f` changed them, each one `f`
+    /// changed (or both, when `both` says so of what `f` answered) noted
+    /// as assigned afresh, as the reference's functions assign
+    /// `engine._steer_queue` and `engine._follow_up_queue`.
+    pub fn replace_live_queues<R>(
+        &self,
+        both: impl FnOnce(&R) -> bool,
+        f: impl FnOnce(&mut crate::runtime::live_control::LiveQueues) -> R,
+    ) -> R {
+        let (out, steer, follow_up) = self.with_state_host(|s| {
+            let (steer, follow_up) = (s.live_queues.steer.clone(), s.live_queues.follow_up.clone());
+            let out = f(&mut s.live_queues);
+            let always = both(&out);
+            let steer = (always || s.live_queues.steer != steer).then_some(steer);
+            let follow_up = (always || s.live_queues.follow_up != follow_up).then_some(follow_up);
+            (out, steer, follow_up)
+        });
+        if steer.is_some() || follow_up.is_some() {
+            self.replaced_lists(|r| {
+                if let Some(old) = steer {
+                    r.steer_queue.note(|| old);
+                }
+                if let Some(old) = follow_up {
+                    r.follow_up_queue.note(|| old);
+                }
+            });
+        }
+        out
     }
 
     /// `engine.context_manager`: the run's manager, its discovered tools and
@@ -931,6 +1021,17 @@ impl QueryEngine {
     /// caller's thread: the continuation check, the append, the turn count,
     /// the per-turn reset with the carried forcing, the run clock.
     pub fn admit(&self, initial_message: Option<Message>) -> Result<Admitted, AdmissionError> {
+        self.admit_shared(initial_message.map(Arc::new))
+    }
+
+    /// [`admit`](Self::admit) of a message the caller shares: the history
+    /// holds that very allocation (`self.history.append(initial_message)`
+    /// appends the caller's object), so a host that keeps the message
+    /// reads the one the history and the provider's request hold.
+    pub fn admit_shared(
+        &self,
+        initial_message: Option<Arc<Message>>,
+    ) -> Result<Admitted, AdmissionError> {
         // Read before the state lock: a clock may read the host's
         // `time.monotonic()` / `time.time()`, which takes the GIL.
         let clock = self.clock();

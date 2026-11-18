@@ -418,6 +418,66 @@ pub(crate) struct EngineStateList {
     /// The list this sequence became when the attribute was given another
     /// one: from then on the sequence is that plain list.
     own: pyo3::sync::PyOnceLock<Py<PyList>>,
+    /// For a list the turn assigns afresh ([`replaced_epoch`]): the epoch
+    /// of the engine's list this sequence stands for.
+    epoch: u64,
+}
+
+/// For a list the reference's turn assigns afresh (`usage_rows`, the
+/// live-control queues: `QueryEngine::replaced_lists`), its epoch now, the
+/// list marked as handed out; `None` for any other list.
+fn replaced_epoch(engine: &QueryEngine, field: ListField) -> Option<u64> {
+    engine.replaced_lists(|r| {
+        Some(match field {
+            ListField::UsageRows => {
+                r.usage_rows.watched = true;
+                r.usage_rows.epoch
+            }
+            ListField::SteerQueue => {
+                r.steer_queue.watched = true;
+                r.steer_queue.epoch
+            }
+            ListField::FollowUpQueue => {
+                r.follow_up_queue.watched = true;
+                r.follow_up_queue.epoch
+            }
+            _ => return None,
+        })
+    })
+}
+
+/// The epoch of `field`'s list now, when the turn assigned it afresh since
+/// `epoch`, with the items the list held then (taken: one sequence stands
+/// for the old list).
+fn replaced_since<'py>(
+    py: Python<'py>,
+    engine: &QueryEngine,
+    field: ListField,
+    epoch: u64,
+) -> PyResult<Option<Bound<'py, PyList>>> {
+    macro_rules! taken {
+        ($slot:ident, $spec:ty) => {{
+            let Some(before) = engine.replaced_lists(|r| {
+                (r.$slot.epoch != epoch).then(|| r.$slot.before.take().unwrap_or_default())
+            }) else {
+                return Ok(None);
+            };
+            // The objects of the old list are the new list's at the same
+            // places (`[*rows, row]` shares them), as on the pin.
+            let objects = before
+                .iter()
+                .enumerate()
+                .map(|(index, item)| <$spec>::host_object(py, engine, index, item))
+                .collect::<PyResult<Vec<_>>>()?;
+            Ok(Some(PyList::new(py, objects)?))
+        }};
+    }
+    match field {
+        ListField::UsageRows => taken!(usage_rows, UsageRows),
+        ListField::SteerQueue => taken!(steer_queue, SteerQueue),
+        ListField::FollowUpQueue => taken!(follow_up_queue, FollowUpQueue),
+        _ => Ok(None),
+    }
 }
 
 impl EngineStateList {
@@ -427,12 +487,31 @@ impl EngineStateList {
         held: Arc<Held>,
         cell: Arc<EngineCell>,
     ) -> Self {
+        let epoch = replaced_epoch(&engine, field).unwrap_or(0);
         Self {
             engine,
             field,
             held,
             cell,
             own: pyo3::sync::PyOnceLock::new(),
+            epoch,
+        }
+    }
+
+    /// The turn assigned the list afresh since this sequence was handed
+    /// out (`engine.usage_rows = append_usage(...)` on the pin): the
+    /// sequence is the old list from now on, the engine's no more, as the
+    /// host's old list is on the pin. Whether it is.
+    pub(crate) fn settle_replaced(&self, py: Python<'_>) -> PyResult<bool> {
+        if self.own.get(py).is_some() {
+            return Ok(true);
+        }
+        match replaced_since(py, &self.engine, self.field, self.epoch)? {
+            Some(old) => {
+                self.let_go(py, old);
+                Ok(true)
+            }
+            None => Ok(false),
         }
     }
 
@@ -449,6 +528,7 @@ impl EngineStateList {
     }
 
     fn list<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyList>> {
+        self.settle_replaced(py)?;
         if let Some(own) = self.own.get(py) {
             return Ok(own.bind(py).clone());
         }
@@ -478,6 +558,7 @@ impl EngineStateList {
         op: &dyn Fn(&Bound<'py, PyList>) -> PyResult<R>,
     ) -> PyResult<R> {
         let name = self.field.name();
+        self.settle_replaced(py)?;
         if let Some(own) = self.own.get(py) {
             return op(own.bind(py));
         }
@@ -507,7 +588,7 @@ impl EngineStateList {
 #[pymethods]
 impl EngineStateList {
     fn __len__(&self, py: Python<'_>) -> PyResult<usize> {
-        if self.own.get(py).is_some() || self.held.holds(py, self.field.name())? {
+        if self.settle_replaced(py)? || self.held.holds(py, self.field.name())? {
             return Ok(self.list(py)?.len());
         }
         Ok(with_spec!(self.field, S => S::load(&self.engine).len()))
@@ -1309,6 +1390,26 @@ macro_rules! state_list_spec {
             }
         });
     };
+    ($spec:ident, $item:ty, $to:expr, $from:expr, remembered) => {
+        state_list_spec!(@impl $spec, $item, $to, $from, {
+            fn host_object<'py>(
+                py: Python<'py>,
+                engine: &QueryEngine,
+                index: usize,
+                item: &$item,
+            ) -> PyResult<Bound<'py, PyAny>> {
+                remembered_object::<Self>(py, engine, ListField::$spec, index, item)
+            }
+            fn after_write(
+                py: Python<'_>,
+                engine: &QueryEngine,
+                objects: &[Bound<'_, PyAny>],
+            ) -> PyResult<()> {
+                remember_all(py, engine, ListField::$spec, objects);
+                Ok(())
+            }
+        });
+    };
     (@impl $spec:ident, $item:ty, $to:expr, $from:expr, { $($extra:tt)* }) => {
         impl ListSpec for $spec {
             type Item = $item;
@@ -1383,7 +1484,8 @@ state_list_spec!(
             Ok(text) => Ok(text.to_str()?.to_owned()),
             Err(_) => Err(cannot_hold("active_rule_paths", item, "not a str")),
         }
-    }
+    },
+    remembered
 );
 
 state_field_spec!(DiscoveredRules, RuleFile, discovered_rules);
@@ -1405,7 +1507,8 @@ state_list_spec!(
             body: attr_str(LIST, item, "body")?,
             origin: attr_str(LIST, item, "origin")?,
         })
-    }
+    },
+    remembered
 );
 
 state_field_spec!(SessionGrants, CommandGrant, session_grants);
@@ -1425,7 +1528,8 @@ state_list_spec!(
             attr_str(LIST, item, "kind")?,
             attr_str(LIST, item, "value")?,
         ))
-    }
+    },
+    remembered
 );
 
 state_field_spec!(ProfileAudit, serde_json::Map<String, serde_json::Value>, profile_audit);
@@ -1536,6 +1640,42 @@ state_list_spec!(
     },
     attached
 );
+
+// --- the frozen items read as the same object ---------------------------------
+
+/// The object read for `item` at `index` before, while it still stands for
+/// `item`; otherwise a new one, remembered there. The pin's list holds its
+/// objects, so `engine.discovered_rules[0] is engine.discovered_rules[0]`
+/// and an item put in is the item read back; a frozen item cannot change,
+/// so the object stands for the state's value as long as they are equal.
+fn remembered_object<'py, S: ListSpec>(
+    py: Python<'py>,
+    engine: &QueryEngine,
+    field: ListField,
+    index: usize,
+    item: &S::Item,
+) -> PyResult<Bound<'py, PyAny>>
+{
+    if let Some(object) = super::items::object_at(py, engine, field, index)
+        && S::from_host(&object).is_ok_and(|held| &held == item)
+    {
+        return Ok(object);
+    }
+    let made = S::to_host(py, engine, item)?;
+    super::items::place(py, engine, field, index, &made);
+    Ok(made)
+}
+
+/// `objects` are the list now: each is remembered at its place.
+fn remember_all(
+    py: Python<'_>,
+    engine: &QueryEngine,
+    field: ListField,
+    objects: &[Bound<'_, PyAny>],
+) {
+    let placed: Vec<Option<Bound<'_, PyAny>>> = objects.iter().cloned().map(Some).collect();
+    super::items::place_all(py, engine, field, &placed);
+}
 
 // --- the records that stand for the state's ----------------------------------
 
