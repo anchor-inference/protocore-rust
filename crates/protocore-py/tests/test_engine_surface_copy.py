@@ -74,3 +74,23 @@ def test_the_original_runs_after_a_copy_as_one_never_copied() -> None:
     engine = _engine()
     copy.copy(engine)
     assert _drive(engine) == _drive(_engine())
+
+
+def test_pickling_a_config_fails_on_its_mappingproxy_as_the_reference_does() -> None:
+    # The reference pickles the config by its fields and stops at the
+    # read-only mapping of `tool_group_loads`: TypeError "cannot pickle
+    # 'mappingproxy' object", for every protocol and for a deep copy. The
+    # rebuild function travels by reference, so pickling gets as far.
+    import pickle
+
+    import pytest
+
+    config = QueryEngineConfig(run_id="r", tenant_id="t", session_id="s", model_name="m")
+    for protocol in range(pickle.HIGHEST_PROTOCOL + 1):
+        with pytest.raises(TypeError) as raised:
+            pickle.dumps(config, protocol=protocol)
+        assert type(raised.value) is TypeError
+        assert str(raised.value) == "cannot pickle 'mappingproxy' object"
+    with pytest.raises(TypeError) as raised:
+        copy.deepcopy(config)
+    assert str(raised.value) == "cannot pickle 'mappingproxy' object"
