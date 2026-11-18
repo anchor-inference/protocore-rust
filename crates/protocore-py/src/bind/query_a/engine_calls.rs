@@ -38,19 +38,19 @@ fn tool_calls(calls: &Bound<'_, PyAny>) -> PyResult<Vec<ToolCall>> {
 fn llm_error(exc: &Bound<'_, PyAny>) -> PyResult<LlmError> {
     let py = exc.py();
     let err = crate::rt::host_error::port_error_from_py(py, PyErr::from_value(exc.clone()));
-    err.raised()
+    let found: Option<&LlmError> = err
+        .raised()
         .native()
-        .and_then(|n| n.downcast_ref::<LlmError>())
-        .map(LlmError::clone)
-        .ok_or_else(|| {
-            pyo3::exceptions::PyTypeError::new_err(format!(
-                "expected an LLMError, got {}",
-                exc.get_type()
-                    .name()
-                    .map(|n| n.to_string())
-                    .unwrap_or_default()
-            ))
-        })
+        .and_then(|n| n.downcast_ref::<LlmError>());
+    found.cloned().ok_or_else(|| {
+        pyo3::exceptions::PyTypeError::new_err(format!(
+            "expected an LLMError, got {}",
+            exc.get_type()
+                .name()
+                .map(|n| n.to_string())
+                .unwrap_or_default()
+        ))
+    })
 }
 
 // ---- counters of the run and the turn -------------------------------------

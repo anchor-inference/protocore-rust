@@ -222,11 +222,10 @@ fn _apply_context_transform(
             .try_iter()?
             .map(|item| {
                 let item = item?;
-                Ok(item
-                    .cast::<PyString>()
+                item.cast::<PyString>()
                     .ok()
                     .map(|s| s.to_str().map(str::to_owned))
-                    .transpose()?)
+                    .transpose()
             })
             .collect::<PyResult<Option<Vec<String>>>>()?
     } else {
