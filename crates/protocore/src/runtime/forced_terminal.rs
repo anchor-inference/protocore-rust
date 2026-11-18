@@ -40,6 +40,7 @@ pub const REASON_RELEASED: &str = "terminal_tool_forced_released";
 /// `ValueError` of [`set_request_mode`].
 #[derive(Clone, Debug, PartialEq, Eq, thiserror::Error)]
 #[error("unknown forced terminal mode: {0}")]
+#[non_exhaustive]
 pub struct UnknownMode(pub String);
 
 /// Whether `mode` is one of [`MODES`].

@@ -37,6 +37,7 @@ pub const LOGGER: &str = "protocore.runtime.pending_reads";
 
 /// The engine's read-back state (`query_engine.py:1692-1695`).
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
 pub struct PendingReadsState {
     /// `_pending_read_paths`: declaration order.
     pub paths: Vec<String>,
@@ -51,6 +52,7 @@ pub struct PendingReadsState {
 /// What the decisions read of the engine besides the state: `config.run_id`,
 /// `config.rc`, `config.tool_roles`.
 #[derive(Clone, Copy)]
+#[non_exhaustive]
 pub struct PendingReadsCx<'a> {
     pub run_id: &'a str,
     pub rc: &'a LoopConstants,

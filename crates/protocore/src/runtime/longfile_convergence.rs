@@ -49,6 +49,7 @@ pub const UNBOUND_PATH_DISPLAY: &str = "the target file";
 
 /// The two decisions the driver can reach (`ForcedRole`): roles, not names.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[non_exhaustive]
 pub enum ForcedRole {
     AppendsPath,
     FinalizesPath,
@@ -112,6 +113,7 @@ pub struct LongfileState {
 
 /// The engine state's stall clock.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct StallClock {
     /// `_turns_since_last_byte_adding_mutation`.
     pub turns_since_last_byte_adding_mutation: i64,
@@ -121,6 +123,7 @@ pub struct StallClock {
 
 /// What the decisions read of the engine's configuration.
 #[derive(Clone, Copy)]
+#[non_exhaustive]
 pub struct LongfileCx<'a> {
     pub run_id: &'a str,
     pub rc: &'a LoopConstants,
@@ -640,6 +643,7 @@ fn py_tail(text: &str, chars: i64) -> String {
 
 /// A value of the continue message's mapping.
 #[derive(Clone, Copy, Debug)]
+#[non_exhaustive]
 pub enum FormatValue<'a> {
     Str(&'a str),
     Int(i64),
@@ -650,6 +654,7 @@ pub enum FormatValue<'a> {
 /// than rendered differently.
 #[derive(Clone, Debug, PartialEq, Eq, thiserror::Error)]
 #[error("{0}")]
+#[non_exhaustive]
 pub struct FormatError(pub String);
 
 /// `template.format_map(_SafeFormatDict(fields))`: an unknown name renders
@@ -666,6 +671,7 @@ pub fn format_map(
 
 /// What `str.format(**fields)` raises.
 #[derive(Clone, Debug, PartialEq, Eq, thiserror::Error)]
+#[non_exhaustive]
 pub enum StrictFormatError {
     /// `ValueError`.
     #[error("{0}")]

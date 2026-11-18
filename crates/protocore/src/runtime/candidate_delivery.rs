@@ -25,6 +25,7 @@ pub const HELD_CANDIDATE_EVENT_TYPES: [EventType; 3] = [
 /// `ValueError` of the gate: its message is the reference's.
 #[derive(Clone, Debug, PartialEq, Eq, thiserror::Error)]
 #[error("{0}")]
+#[non_exhaustive]
 pub struct CandidateDeliveryError(pub String);
 
 fn error(text: &str) -> CandidateDeliveryError {

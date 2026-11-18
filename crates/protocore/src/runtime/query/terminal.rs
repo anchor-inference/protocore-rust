@@ -428,6 +428,7 @@ pub fn prose_after_work_by_pass(
 
 /// What the forced-tool slot of one request came to (`query.py:5057-5205`).
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct ForcedToolSlot {
     /// `forced_tool_choice`: the one tool the request names.
     pub forced_tool_choice: Option<String>,
@@ -913,6 +914,7 @@ pub fn resolve_pre_dispatch_terminal_veto(
 
 /// Which gate withheld a terminal call, and what its log line carries.
 #[derive(Clone, Debug, PartialEq)]
+#[non_exhaustive]
 pub enum TerminalVetoKind {
     /// The prose gate over a payload-only terminal.
     ProseGate,
@@ -928,6 +930,7 @@ pub enum TerminalVetoKind {
 /// A terminal call withheld before it was dispatched: the error result it
 /// is answered with and the corrective user turn after it.
 #[derive(Clone, Debug, PartialEq)]
+#[non_exhaustive]
 pub struct TerminalVeto {
     pub kind: TerminalVetoKind,
     /// `error.kind` of the `tool_result` event.

@@ -78,6 +78,7 @@ pub fn outcome_of(cause_name: &str) -> RunOutcome {
 
 /// The engine's wind-down state (`query_engine.py:1584-1585`).
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
 pub struct SoftStopState {
     /// `_soft_stop_cause`: `None` or empty is not armed.
     pub cause: Option<String>,
@@ -122,6 +123,7 @@ impl SoftStopState {
 /// `ValueError` of [`enter`] for a cause that is not one of [`CAUSES`].
 #[derive(Clone, Debug, PartialEq, Eq, thiserror::Error)]
 #[error("unknown soft-stop cause: {0}")]
+#[non_exhaustive]
 pub struct UnknownCause(pub String);
 
 /// `is_enabled(engine)` (`:122`).
