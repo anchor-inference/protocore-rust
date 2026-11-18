@@ -175,7 +175,10 @@ pub struct CompactionAttempt {
 pub struct CompactionState {
     pub retry_count: i64,
     pub reactive_retry_count: i64,
-    pub summarised_turn_ids: HashSet<String>,
+    /// In the order the anchors were summarised: the pin's `set` lists in
+    /// an order its interpreter decides from this one (the binding builds
+    /// that set where a snapshot reaches Python).
+    pub summarised_turn_ids: indexmap::IndexSet<String>,
     pub blob_refs_created: Vec<String>,
     /// How many passes the summariser has failed on a unit, by anchor key.
     pub failed_anchor_keys: indexmap::IndexMap<String, i64>,
