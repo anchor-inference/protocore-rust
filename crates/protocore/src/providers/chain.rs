@@ -40,6 +40,7 @@ pub struct RungSpec {
 
 /// Why a chain or a rung was refused.
 #[derive(Clone, Debug, PartialEq, Eq, thiserror::Error)]
+#[non_exhaustive]
 pub enum ChainError {
     #[error("chain rung {0} needs exactly one of provider and factory")]
     RungSource(String),
@@ -203,6 +204,7 @@ pub type ProviderFactory = Arc<
 
 /// How a Rust host gets a rung's provider.
 #[derive(Clone)]
+#[non_exhaustive]
 pub enum RungSource {
     Built(Arc<dyn LlmProvider>),
     Factory(ProviderFactory),
@@ -210,6 +212,7 @@ pub enum RungSource {
 
 /// `ChainRung` for a Rust host.
 #[derive(Clone)]
+#[non_exhaustive]
 pub struct ChainRung {
     pub name: String,
     pub model: String,

@@ -34,6 +34,7 @@ pub const DEFAULT_MISS_TTL_SECONDS: f64 = 600.0;
 
 /// `WindowSource`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[non_exhaustive]
 pub enum WindowSource {
     Provider,
     Catalogue,
@@ -61,6 +62,7 @@ pub struct FoundWindow {
 
 /// `ResolvedWindow`.
 #[derive(Clone, Debug, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct ResolvedWindow {
     pub tokens: i64,
     pub source: WindowSource,
@@ -69,6 +71,7 @@ pub struct ResolvedWindow {
 
 /// A value `plausible_window` is asked about, as Python types it.
 #[derive(Clone, Debug, PartialEq)]
+#[non_exhaustive]
 pub enum Candidate {
     Bool,
     Int(i128),
@@ -612,6 +615,7 @@ pub struct TtlError;
 
 /// `_Cached`: a probe's answer and when it expires.
 #[derive(Clone, Debug, PartialEq)]
+#[non_exhaustive]
 pub struct Cached {
     pub found: Option<FoundWindow>,
     pub expires_at: f64,
@@ -621,6 +625,7 @@ pub struct Cached {
 /// clock and the per-model lock are the caller's: [`Self::needs_probe`]
 /// says whether to ask, [`Self::store_probe`] keeps the answer.
 #[derive(Clone, Debug)]
+#[non_exhaustive]
 pub struct ResolverState {
     pub catalogue: Option<WindowCatalogue>,
     pub table: Option<WindowTable>,

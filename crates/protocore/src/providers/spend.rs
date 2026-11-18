@@ -19,6 +19,7 @@ pub const PER_MILLION: f64 = 1_000_000.0;
 /// A usage count as the reference reads one: a non-bool, finite `int` or
 /// `float`, truncated toward zero and floored at zero; anything else is 0.
 #[derive(Clone, Copy, Debug, PartialEq)]
+#[non_exhaustive]
 pub enum Count {
     Int(i128),
     Float(f64),
@@ -165,6 +166,7 @@ pub struct SpendSettlement {
 
 /// `SpendEnd` (`:161`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum SpendEnd {
     Refused,
     Interrupted,

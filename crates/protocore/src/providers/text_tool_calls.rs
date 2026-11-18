@@ -32,6 +32,7 @@ pub const DEFAULT_HOLD_LIMIT: usize = 4_000;
 
 /// One call recovered from text (`:36`).
 #[derive(Clone, Debug)]
+#[non_exhaustive]
 pub struct TextToolCall {
     pub name: String,
     pub arguments: IndexMap<String, Value>,
