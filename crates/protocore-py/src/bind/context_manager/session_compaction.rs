@@ -1186,6 +1186,20 @@ impl PyRun {
     #[allow(non_upper_case_globals)]
     const __hash__: Option<Py<PyAny>> = None;
 
+    #[classattr]
+    fn __match_args__(py: Python<'_>) -> PyResult<Py<PyTuple>> {
+        Ok(PyTuple::new(
+            py,
+            run_spec()
+                .fields
+                .iter()
+                .filter(|f| f.init && !f.kw_only)
+                .map(|f| f.name)
+                .collect::<Vec<_>>(),
+        )?
+        .unbind())
+    }
+
     /// `text(template, **fields)`: `str()` of every field, the language and
     /// the sections beside them.
     #[pyo3(signature = (template, **fields))]
