@@ -922,7 +922,7 @@ fn as_annotated(
             .map_err(pyo3::exceptions::PyValueError::new_err)?;
         return Ok(Some(crate::types::pydantic::datetime_to_py(py, moment)?));
     }
-    if let Some(spec) = model_spec(text) {
+    if let Some(spec) = model_spec(py, text) {
         if value.cast::<PyDict>().is_err() {
             return Ok(None);
         }
@@ -1019,7 +1019,7 @@ fn as_annotated(
             }
         }
     }
-    if is_enum(text) {
+    if is_enum(py, text) {
         let Ok(member) = value.cast::<PyString>() else {
             return Ok(None);
         };
@@ -1144,9 +1144,10 @@ fn as_mapping(
 }
 
 /// The model of the catalog named `name` (the first, as a scan finds it).
-fn model_spec(name: &str) -> Option<&'static ModelSpec> {
-    static BY_NAME: OnceLock<std::collections::HashMap<&'static str, usize>> = OnceLock::new();
-    let index = BY_NAME.get_or_init(|| {
+fn model_spec(py: Python<'_>, name: &str) -> Option<&'static ModelSpec> {
+    static BY_NAME: pyo3::sync::PyOnceLock<std::collections::HashMap<&'static str, usize>> =
+        pyo3::sync::PyOnceLock::new();
+    let index = BY_NAME.get_or_init(py, || {
         let mut index = std::collections::HashMap::new();
         for (i, spec) in MODELS.iter().enumerate() {
             index.entry(spec.name).or_insert(i);
@@ -1157,10 +1158,11 @@ fn model_spec(name: &str) -> Option<&'static ModelSpec> {
 }
 
 /// Whether the catalog declares an enumeration named `name`.
-fn is_enum(name: &str) -> bool {
-    static NAMES: OnceLock<std::collections::HashSet<&'static str>> = OnceLock::new();
+fn is_enum(py: Python<'_>, name: &str) -> bool {
+    static NAMES: pyo3::sync::PyOnceLock<std::collections::HashSet<&'static str>> =
+        pyo3::sync::PyOnceLock::new();
     NAMES
-        .get_or_init(|| ENUMS.iter().map(|spec| spec.name).collect())
+        .get_or_init(py, || ENUMS.iter().map(|spec| spec.name).collect())
         .contains(name)
 }
 
