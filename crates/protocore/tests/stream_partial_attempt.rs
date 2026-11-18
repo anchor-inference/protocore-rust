@@ -19,7 +19,7 @@ use protocore::contracts::types::{
     ContentBlock, Message, MessageRole, PARTIAL_ASSISTANT_ATTEMPT_METADATA_KEY, ToolCall,
 };
 use protocore::runtime::loop_state::LoopState;
-use protocore::runtime::query::recovery::partial_recorder;
+use protocore::runtime::query::recovery::{partial_recorder, partial_recorder_with};
 use protocore::runtime::query::stream::StreamAttemptResult;
 use protocore::runtime::query_engine::{EngineSeams, QueryEngine, TurnError};
 use serde_json::{Map, Value, json};
@@ -146,9 +146,8 @@ async fn a_partial_keeps_the_narration_cut_of_its_stream() {
         ..StreamAttemptResult::default()
     };
     let before = engine.history().len();
-    let (callback, refusal) = partial_recorder(&engine, &result);
+    let callback = partial_recorder(&engine, &result);
     callback().unwrap();
-    assert!(refusal.raise(Ok::<i32, TurnError>(7)).is_ok_and(|v| v == 7));
     assert_eq!(engine.history().len(), before + 1);
     let recorded = engine.history().iter().last().cloned().unwrap();
     let texts: Vec<(String, protocore::contracts::types::BlockVisibility)> = recorded
@@ -181,8 +180,37 @@ async fn a_partial_keeps_the_narration_cut_of_its_stream() {
         text_buffer: "plain".into(),
         ..StreamAttemptResult::default()
     };
-    let (callback, refusal) = partial_recorder(&engine, &plain);
+    let callback = partial_recorder(&engine, &plain);
     callback().unwrap();
-    assert!(refusal.raise(Ok::<i32, TurnError>(7)).is_ok_and(|v| v == 7));
     assert_eq!(engine.history().len(), before + 1);
+}
+
+fn refused(_: &QueryEngine, _: &StreamAttemptResult) -> Result<(), TurnError> {
+    Err(TurnError::unbuilt("stream", "a refused partial"))
+}
+
+/// A refused write of the partial leaves the policy at the call, as the
+/// reference's exception leaves `_persist_partial_attempt_to_history`'s
+/// caller: the callback raises it, nothing of the policy after the call
+/// runs when the policy raises it on, and read back it is the loop's own
+/// error, which the turn then ends with.
+#[test]
+fn a_refused_write_of_the_partial_is_raised_at_the_call() {
+    let (engine, _rig) = engine(0);
+    let callback = partial_recorder_with(&engine, &StreamAttemptResult::default(), refused);
+    let mut after_the_call = false;
+    let mut policy = || -> Result<(), protocore::ports::PortError> {
+        callback()?;
+        after_the_call = true;
+        Ok(())
+    };
+    let error = policy().expect_err("the refusal leaves the policy");
+    assert!(!after_the_call);
+    match TurnError::from(error) {
+        TurnError::Unbuilt { area, what } => {
+            assert_eq!(area, "stream");
+            assert_eq!(what, "a refused partial");
+        }
+        other => panic!("not the refusal: {other}"),
+    }
 }

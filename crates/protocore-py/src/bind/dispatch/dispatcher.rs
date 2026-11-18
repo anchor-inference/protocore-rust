@@ -570,7 +570,7 @@ fn opt<'py>(args: &Bound<'py, PyDict>, name: &str) -> PyResult<Option<Bound<'py,
     Ok(args.get_item(name)?.filter(|v| !v.is_none()))
 }
 
-fn roles_of(roles: &Bound<'_, PyAny>) -> PyResult<Arc<ToolRoleMap>> {
+pub(super) fn roles_of(roles: &Bound<'_, PyAny>) -> PyResult<Arc<ToolRoleMap>> {
     match roles.cast::<PyToolRoleMap>() {
         Ok(native) => Ok(Arc::new(native.get().inner.clone())),
         Err(_) => Err(unbuilt(
@@ -875,26 +875,6 @@ crate::gc::gc_class!(PyToolDispatcher {
         registry, gate, hooks, counter, roles, classifier, blob_store
     ]
 });
-
-/// What the consecutive-error cap reads off a dispatcher: its roles and its
-/// classifier.
-pub(super) type CapInputs = (
-    Arc<ToolRoleMap>,
-    Option<Arc<dyn protocore::ports::policy::ResilienceClassifier>>,
-);
-
-impl PyToolDispatcher {
-    /// `self._roles` and `self._resilience_classifier`, what
-    /// `_apply_consecutive_error_cap` reads off the object
-    /// (`tool_dispatch.py:1146-1152`).
-    pub(super) fn cap_inputs(&self, py: Python<'_>) -> PyResult<CapInputs> {
-        let classifier = self.classifier.bind(py);
-        Ok((
-            roles_of(self.roles.bind(py))?,
-            (!classifier.is_none()).then(|| detect::resilience_classifier(classifier)),
-        ))
-    }
-}
 
 #[pymethods]
 impl PyToolDispatcher {

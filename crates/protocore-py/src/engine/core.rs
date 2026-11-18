@@ -853,6 +853,18 @@ impl QueryEngineCore {
                 .import("protocore._rs.runtime.correctness_bind")?
                 .getattr("fire_lifecycle")?);
         self.cell.host_lifecycle.store(lifecycle, Ordering::Release);
+        // The pin's turn asks `correctness_bind.lifecycle_registry` by its
+        // module name for every coordinate and every dispatch; the native
+        // turn reads the registry itself, so a replacement is refused here
+        // rather than skipped (a direct `fire_lifecycle` call calls it).
+        if crate::bind::policies::lifecycle_registry_replaced(py)? {
+            crate::surface::unbuilt::note_unbuilt_hit();
+            return Err(UnbuiltError::new_err(
+                "protocore.runtime.correctness_bind.lifecycle_registry replaced by the host is \
+                 not built yet: the native turn reads the engine's lifecycle registry itself \
+                 and would not call the replacement",
+            ));
+        }
         self.cell
             .host_request_estimate
             .store(request_estimate_replaced(py)?, Ordering::Release);
