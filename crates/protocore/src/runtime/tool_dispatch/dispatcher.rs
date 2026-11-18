@@ -2020,7 +2020,7 @@ impl ToolDispatcher {
             let mut metadata = Map::new();
             metadata.insert("label".into(), Value::from("tool_result_image"));
             match store
-                .put(cx, &ctx.tenant_id, data, &image.mime_type, Some(metadata))
+                .put_positional(cx, &ctx.tenant_id, data, &image.mime_type, Some(metadata))
                 .await
             {
                 Ok(blob) => {
