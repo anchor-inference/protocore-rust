@@ -143,7 +143,7 @@ fn unsupported_directive(
     Ok(PyErr::from_value(error))
 }
 
-fn failure(error: TurnError) -> TurnFailure {
+pub(crate) fn failure(error: TurnError) -> TurnFailure {
     match error {
         TurnError::Cancelled => TurnFailure::Cancelled,
         TurnError::Closed => TurnFailure::Closed,

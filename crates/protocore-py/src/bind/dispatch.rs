@@ -37,6 +37,10 @@ mod run_preconditions;
 mod semaphore;
 mod widen;
 
+pub(crate) use deferred::outcome_from_py;
+pub(crate) use dispatcher::outcome_to_py;
+pub(crate) use intent::record_of as intent_record_of;
+
 pub(crate) use host_dispatcher::host_dispatcher;
 #[allow(
     unused_imports,

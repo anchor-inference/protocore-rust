@@ -14,16 +14,21 @@
 
 use pyo3::prelude::*;
 
+mod awaited;
 mod common;
 mod counters;
+mod driven;
 mod events;
 mod pure;
 mod reads;
+mod round;
 
 pub(crate) fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
     counters::register(m)?;
     events::register(m)?;
     pure::register(m)?;
     reads::register(m)?;
+    round::register(m)?;
+    awaited::register(m)?;
     Ok(())
 }

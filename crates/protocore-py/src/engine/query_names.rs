@@ -79,6 +79,16 @@ fn suppress_terminal_only_meta_text(engine: &Bound<'_, PyAny>) -> PyResult<bool>
 fn _open_prepared_turn(
     engine: &Bound<'_, PyAny>,
 ) -> PyResult<Py<crate::rt::turn_stream::TurnStream>> {
+    open_prepared_turn(engine, true)
+}
+
+/// The prepared turn of `engine` as the bridge's stream, with the per-turn
+/// reset made first when `reset` (`_query`) or left to the caller
+/// (`_projected_turn_events`).
+pub(crate) fn open_prepared_turn(
+    engine: &Bound<'_, PyAny>,
+    reset: bool,
+) -> PyResult<Py<crate::rt::turn_stream::TurnStream>> {
     let py = engine.py();
     let core = engine.cast::<super::core::QueryEngineCore>().map_err(|_| {
         pyo3::exceptions::PyTypeError::new_err(format!(
@@ -93,7 +103,9 @@ fn _open_prepared_turn(
     super::core::refuse_unread_class_seams(&engine.get_type())?;
     core.get().refuse_replaced_manager_methods(py)?;
     let (native, weak) = core.get().native_and_weak(py, "_query")?;
-    native.with_state_host(protocore::runtime::query_engine::rearm::reset_per_turn_state);
+    if reset {
+        native.with_state_host(protocore::runtime::query_engine::rearm::reset_per_turn_state);
+    }
     let config = engine.getattr("config")?.unbind();
     let body = super::turn::EngineTurn::prepared(native, config, weak);
     Py::new(py, crate::rt::turn_stream::TurnStream::new(Box::new(body)))
