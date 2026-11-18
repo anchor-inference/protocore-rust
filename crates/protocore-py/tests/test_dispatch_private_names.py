@@ -124,3 +124,14 @@ def test_subclass_of_the_anchor_takes_its_own_init() -> None:
     made = Counted("m", tokens=3)
     assert (made.model, made.prompt_tokens, made.prefix) == ("m", 3, ())
     assert isinstance(made, PromptAnchor)
+
+
+def test_the_frozen_dataclass_helpers_claim_no_module() -> None:
+    import os.path
+
+    import protocore.runtime.query_engine  # noqa: F401 - installs the frozen classes
+
+    claimed = [name for name, module in list(sys.modules.items())
+               if name.startswith("protocore") and getattr(module, "__file__", None)
+               and not os.path.isabs(module.__file__)]
+    assert claimed == []
