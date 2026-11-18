@@ -37,21 +37,37 @@ dependencies = [
 # keeps as Python (the OpenAI-compatible adapter, the MCP client) need httpx.
 openai = ["httpx>=0.27"]
 mcp = ["httpx>=0.27"]
+# What a host installs to run `protocore.conformance` against its own adapters
+# (`protocore[testing]==...` in a host's requirements keeps working).
+testing = ["pytest>=8.2", "pytest-asyncio>=0.23"]
+# The tools of the binding's tests, at the versions the gate runs them with:
+# mypy is the one export/gate/requirements.lock locks (`test_mypy_strict` and the
+# facade checks of test_facade_surface.py run `mypy --strict` on the wheel and
+# fail without it), maturin the one scripts/gate_pins.sh pins.
+# scripts/gate_binding_env.sh makes the whole environment from the lock.
 dev = [
     "httpx>=0.27",
     "pytest>=8.2",
     "pytest-asyncio>=0.23",
-    "mypy>=1.10",
-    "maturin>=1.7,<2",
+    "mypy==2.3.1",
+    "maturin==1.15.0",
 ]
 
 [tool.maturin]
 manifest-path = "crates/protocore-py/Cargo.toml"
 python-source = "python"
 module-name = "protocore._rs"
+# dist-data/purelib/protocore-<version>.dist-info: the record that makes the wheel the
+# distribution `protocore` for importlib.metadata and for `protocore==...` requirements
+# (export/scripts/gate_dist_stub.py makes it from this file and checks it).
+data = "dist-data"
 features = ["pyo3/extension-module"]
 # The sdist builds with the toolchain the wheels are built with.
-include = [{ path = "rust-toolchain.toml", format = "sdist" }]
+include = [
+    { path = "rust-toolchain.toml", format = "sdist" },
+    # `data` is not part of an sdist unless it is named: a wheel built from the archive carries the record too.
+    { path = "dist-data/**/*", format = "sdist" },
+]
 
 [tool.pytest.ini_options]
 asyncio_mode = "auto"

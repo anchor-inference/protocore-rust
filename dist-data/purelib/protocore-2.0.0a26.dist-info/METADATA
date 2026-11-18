@@ -1,0 +1,23 @@
+Metadata-Version: 2.1
+Name: protocore
+Version: 2.0.0a26
+Summary: Rust translation of the protocore core (github.com/anchor-inference/protocore) with a PyO3 drop-in for import protocore
+Requires-Python: >=3.12
+Requires-Dist: pydantic>=2.7
+Requires-Dist: typing-extensions>=4.12
+Requires-Dist: jinja2>=3.1,<4
+Provides-Extra: openai
+Requires-Dist: httpx>=0.27 ; extra == 'openai'
+Provides-Extra: mcp
+Requires-Dist: httpx>=0.27 ; extra == 'mcp'
+Provides-Extra: testing
+Requires-Dist: pytest>=8.2 ; extra == 'testing'
+Requires-Dist: pytest-asyncio>=0.23 ; extra == 'testing'
+Provides-Extra: dev
+Requires-Dist: httpx>=0.27 ; extra == 'dev'
+Requires-Dist: pytest>=8.2 ; extra == 'dev'
+Requires-Dist: pytest-asyncio>=0.23 ; extra == 'dev'
+Requires-Dist: mypy==2.3.1 ; extra == 'dev'
+Requires-Dist: maturin==1.15.0 ; extra == 'dev'
+
+This directory is the record of the distribution `protocore`, installed with the wheel of `protocore-rust` (the Rust translation of protocore, which provides the import package `protocore`). It makes `importlib.metadata.version('protocore')` answer and a requirement `protocore==<this version>` hold. It has no RECORD: uninstall `protocore-rust` to remove it.

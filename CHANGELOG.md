@@ -23,6 +23,17 @@ Changes after the figures of 2.0.0a26 below were taken.
   describe installing from that file or from a locally built wheel
   (`scripts/gate_manylinux.sh`) and checking it against `SHA256SUMS` first.
 
+- The wheel answers as the distribution `protocore` too: `Provides-Dist: protocore` in its
+  metadata, a `protocore-<version>.dist-info` record next to its own (so
+  `importlib.metadata.version("protocore")` works and `protocore==<version>` is met),
+  and the `testing` extra of the pin. `docs/migration.md` section 5 has the recipe for a
+  host whose lock or requirements name `protocore` (uv `override-dependencies`, `uv pip
+  --override`, pip with the wheel installed first).
+- maturin and auditwheel are installed by the sha256 of every file
+  (`export/gate/build_tools.lock`); the binding tests' environment, with the gate's mypy,
+  is made by `scripts/gate_binding_env.sh`; `export/scripts/gate_pin_run.py` runs
+  files of the pin on an installed wheel with the gate's child hook.
+
 ### Python versions
 
 - The wheel behaves the same on CPython 3.12, 3.13 and 3.14: the text of errors the

@@ -233,6 +233,19 @@ again. What it keeps and what it runs together, none of it changing a verdict:
   together; the files of `binding_quiet` in `shards.toml` (`test_rt_gil.py`
   measures a thread's time on a CPU) run afterwards, alone, one wheel after the
   other, and the counts of the parts are added in the one summary line.
+  Outside the gate the same environment is `scripts/gate_binding_env.sh <wheel>`
+  (the lock, mypy among it, and the wheel installed over it); `mypy --strict` runs
+  in `test_facade_surface.py`, and `test_gate_binding_env.py` fails when the
+  environment lacks the locked mypy. A node of the pin that starts a child
+  interpreter (the native-estimator switch of `test_token_counting_parity.py`)
+  imports the pin's package when it runs from the pinned checkout in the usual
+  way and fails; `export/scripts/gate_pin_run.py --venv <venv> <test paths>` runs
+  it with the gate's child hook and `PYTHONSAFEPATH=1`, as the gate does.
+- **The wheel as the distribution `protocore`.** The wheel check refuses a wheel
+  without `Provides-Dist: protocore`, without the record
+  `protocore-<version>.dist-info` (`export/scripts/gate_dist_stub.py`, made from
+  `pyproject.toml` into `dist-data/`), with a `RECORD` that is not exact, or whose
+  `importlib.metadata.version("protocore")` differs from `protocore.__version__`.
 
 ## A node that does not end: the per-node timeout
 
@@ -543,7 +556,11 @@ runs where:
 - **Pins** (`scripts/gate_pins.sh`, one `KEY=value` per line): the four
   images by digest; uv (`reference_env.toml`'s version), rustup-init, PyYAML
   (by `--require-hashes`) and qemu-aarch64-static by sha256; a dated nightly;
-  maturin and auditwheel by version. `scripts/gate_tools.sh` fetches each once
+  maturin and auditwheel by version and, with their dependencies, by the sha256
+  of every file the index lists (`export/gate/build_tools.lock`, installed with
+  `uv pip sync --require-hashes --no-build`; `check_workflow.py` holds the pinned
+  versions equal to the lock and refuses an install that bypasses it).
+  `scripts/gate_tools.sh` fetches each once
   into the class's download cache, checks the sha256 before every use, and
   refuses a mismatch; a rustup in `CARGO_HOME` (and every proxy beside it)
   must be the pinned rustup-init byte for byte or it is installed again, and

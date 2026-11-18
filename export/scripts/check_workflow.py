@@ -112,6 +112,40 @@ _UNPINNED = re.compile(r"https://sh\.rustup\.rs|astral\.sh/uv/[^\s\"']*install\.
                        r"(?:quay\.io|ghcr\.io|docker\.io)/[a-z0-9./_-]+:(?:latest|aarch64|x86_64)\b")
 
 
+#: A requirement of a hashed lock: ``name==version \`` and then its ``--hash=sha256:`` lines.
+_LOCK_ENTRY = re.compile(r"^([A-Za-z0-9_.-]+)==([^\s\\;]+)[^\n]*\\\n((?:\s+--hash=sha256:[0-9a-f]{64}(?: \\)?\n)+)", re.M)
+
+
+def _build_tools(pins: dict[str, str], tools_sh: str, lock: str, workflows: str) -> list[str]:
+    """maturin and auditwheel: one version each (scripts/gate_pins.sh), installed by scripts/gate_tools.sh from
+    export/gate/build_tools.lock, where every package is held by the sha256 of every file the index lists."""
+    problems = []
+    entries = {name.lower(): (version, hashes) for name, version, hashes in _LOCK_ENTRY.findall(lock)}
+    for tool, key in (("maturin", "GATE_MATURIN_VERSION"), ("auditwheel", "GATE_AUDITWHEEL_VERSION")):
+        version = pins.get(key, "")
+        if not re.fullmatch(r"\d+\.\d+\.\d+", version):
+            problems.append(f"{tool} is not one fixed version ({key} of scripts/gate_pins.sh)")
+        elif tool not in entries or entries[tool][0] != version:
+            problems.append(f"{tool}: {key}={version} is not the version of export/gate/build_tools.lock "
+                            f"({entries.get(tool, ('absent',))[0]})")
+    for name, (version, hashes) in entries.items():
+        if not hashes.strip():
+            problems.append(f"export/gate/build_tools.lock: {name}=={version} has no sha256")
+    requirements = [line for line in lock.splitlines()
+                    if re.match(r"^[A-Za-z0-9_.-]+(==|>=|<=|~=|<|>|\s|$)", line) and not line.startswith("#")]
+    if len(requirements) != len(entries):
+        problems.append("export/gate/build_tools.lock: a requirement without a pinned version and sha256 "
+                        f"({len(requirements)} lines, {len(entries)} hashed entries)")
+    sync = [line for line in tools_sh.splitlines() if "uv pip sync" in line]
+    if len(sync) != 1 or "--require-hashes" not in sync[0] or "--no-build" not in sync[0] \
+            or "export/gate/build_tools.lock" not in sync[0] or "uv tool install" in tools_sh:
+        problems.append("maturin and auditwheel are not installed by hash (scripts/gate_tools.sh: `uv pip sync "
+                        "--require-hashes` over export/gate/build_tools.lock)")
+    if re.search(r"(?:maturin|auditwheel)==[0-9]|uv tool install|pip3? install[^\n]*(?:maturin|auditwheel)", workflows):
+        problems.append("maturin or auditwheel is installed by a workflow, not by scripts/gate_tools.sh (build_tools.lock)")
+    return problems
+
+
 def _pins(text: str) -> dict[str, str]:
     """``KEY=value`` lines of scripts/gate_pins.sh."""
     return dict(line.split("=", 1) for line in text.splitlines() if re.match(r"^[A-Z0-9_]+=", line))
@@ -444,11 +478,8 @@ def check(texts: dict[Path, str], root: Path = REPO_ROOT) -> list[str]:
             or "export/scripts/gate_wheel_smoke.py" not in read("scripts/gate_wheel_smoke.sh"):
         problems.append("wheels.yml: the smoke job does not run gate_wheel_smoke.sh on x86_64 and aarch64, "
                         "cp312, cp313 and cp314")
-    if not re.fullmatch(r"\d+\.\d+\.\d+", pins.get("GATE_MATURIN_VERSION", "")) \
-            or 'uv tool install -q --force "maturin==$GATE_MATURIN_VERSION"' not in tools_sh \
-            or re.search(r"maturin==[0-9]", "\n".join(texts[p] for p in FILES)):
-        problems.append("maturin is not one fixed version (GATE_MATURIN_VERSION of scripts/gate_pins.sh, "
-                        "installed by scripts/gate_tools.sh)")
+    problems += _build_tools(pins, tools_sh, read("export/gate/build_tools.lock"),
+                             "\n".join(texts[p] for p in FILES))
     if "pyo3/extension-module" not in read("pyproject.toml") or 'abi3-py312' not in \
             read("crates/protocore-py/Cargo.toml"):
         problems.append("the wheel is not an abi3 (cp312) extension module")
