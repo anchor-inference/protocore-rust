@@ -278,7 +278,7 @@ def test_a_dispatcher_whose_class_has_its_own_cap_is_refused() -> None:
 
 from protocore.contracts.resilience import ResilienceErrorClass  # noqa: E402
 from protocore.runtime.tool_dispatch import DispatchErrorKind  # noqa: E402
-from protocore.runtime.tool_permission import ToolPermissionGate  # noqa: E402
+from protocore.contracts.tool_roles import EMPTY_TOOL_ROLE_MAP  # noqa: E402
 
 
 class _TransportDown:
@@ -289,24 +289,14 @@ class _TransportDown:
 
 
 class _FailingDispatcher(ToolDispatcher):
-    """Fails every call; its classifier is whatever ``classifier`` holds when read."""
+    """Fails every call; its roles and classifier are plain attributes."""
+
+    # What the pin's constructor would set and the cap reads.
+    _roles = EMPTY_TOOL_ROLE_MAP
+    _resilience_classifier: Any = None
 
     def __init__(self) -> None:
-        super().__init__(registry=InMemoryToolRegistry(), permission_gate=ToolPermissionGate())
         self.calls: list[str] = []
-        # Lists, not attributes: counting a read must not change the object.
-        self.classifier_reads: list[int] = []
-        self.held: list[Any] = [None]
-
-    @property
-    def _resilience_classifier(self) -> Any:  # type: ignore[override]
-        self.classifier_reads.append(1)
-        return self.held[0]
-
-    @_resilience_classifier.setter
-    def _resilience_classifier(self, value: Any) -> None:
-        # The pin's `ToolDispatcher.__init__` assigns it; `held` answers.
-        pass
 
     async def dispatch(self, *, tool_call, ctx, visibility_policy, timeout_seconds, **rest):  # type: ignore[no-untyped-def]  # noqa: ARG002
         self.calls.append(tool_call.id)
@@ -328,13 +318,13 @@ def _failing_batch() -> _ScriptedLLM:
 
 
 @pytest.mark.asyncio
-async def test_a_classifier_the_dispatcher_answers_after_the_assignment_is_the_caps() -> None:
+async def test_a_classifier_set_on_the_dispatcher_after_the_assignment_is_the_caps() -> None:
     # The pin reads `self._resilience_classifier` at every application of the
     # replay's cap (`_ensure_tool_dispatcher(engine)._apply_consecutive_error_cap`).
     engine = _engine(_failing_batch(), _ReadTool())
     dispatcher = _FailingDispatcher()
     engine._tool_dispatcher = dispatcher
-    dispatcher.held[0] = _TransportDown()
+    dispatcher._resilience_classifier = _TransportDown()
     await _run(engine, "read a and b")
     assert sorted(dispatcher.calls) == ["c-1", "c-2"]
     streak = engine.run_state.consecutive_error
@@ -343,17 +333,34 @@ async def test_a_classifier_the_dispatcher_answers_after_the_assignment_is_the_c
 
 
 @pytest.mark.asyncio
-async def test_a_dispatcher_nothing_changed_on_is_not_read_again() -> None:
+async def test_a_classifier_set_on_the_class_after_the_assignment_is_the_caps() -> None:
+    class _Later(_FailingDispatcher):
+        pass
+
     engine = _engine(_failing_batch(), _ReadTool())
-    dispatcher = _FailingDispatcher()
-    dispatcher.held[0] = _TransportDown()
+    dispatcher = _Later()
     engine._tool_dispatcher = dispatcher
-    reads = len(dispatcher.classifier_reads)
+    _Later._resilience_classifier = _TransportDown()
     await _run(engine, "read a and b")
     assert engine.run_state.consecutive_error.signature == "Read:TRANSPORT_DOWN"
-    # Two applications of the cap, no change of the object or its class
-    # between them: what was read at the assignment is used.
-    assert len(dispatcher.classifier_reads) == reads
+
+
+@pytest.mark.asyncio
+async def test_a_computed_classifier_is_read_at_every_application() -> None:
+    class _Computed(_FailingDispatcher):
+        held: list[Any] = [None]
+
+        @property  # type: ignore[override]
+        def _resilience_classifier(self) -> Any:
+            return self.held[0]
+
+    engine = _engine(_failing_batch(), _ReadTool())
+    dispatcher = _Computed()
+    engine._tool_dispatcher = dispatcher
+    # Neither the instance's `__dict__` nor a class changes here.
+    dispatcher.held[0] = _TransportDown()
+    await _run(engine, "read a and b")
+    assert engine.run_state.consecutive_error.signature == "Read:TRANSPORT_DOWN"
 
 
 @pytest.mark.asyncio

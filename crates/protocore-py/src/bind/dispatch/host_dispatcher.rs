@@ -64,6 +64,18 @@ mod watch;
 /// the object or on a class of its MRO, refuses the next application.
 const CAP_METHODS: [&str; 2] = ["_apply_consecutive_error_cap", "_error_signature"];
 
+/// Names whose definition on a class of the host makes what the cap reads
+/// off the object computed at each read rather than stored: the hooks of
+/// attribute access, and the two inputs when a class defines them as a
+/// descriptor (a property). A plain value on a class is watched with the
+/// class.
+const COMPUTED: [&str; 4] = [
+    "_roles",
+    "_resilience_classifier",
+    "__getattr__",
+    "__getattribute__",
+];
+
 /// The port of `value` when it is a `ToolDispatcher`, `None` otherwise
 /// (`_ensure_tool_dispatcher` passes anything else over). `engine` is a
 /// weak reference to the engine the attribute is set on.
@@ -118,6 +130,10 @@ fn read_cap_inputs(value: &Bound<'_, PyAny>) -> PyResult<(CapInputs, bool)> {
             name,
         ));
     }
+    // A class that answers the inputs itself (a property, a
+    // `__getattr__`) may answer differently with nothing watched changing:
+    // such an object is read at every application, as the reference reads it.
+    let mut computed = false;
     for klass in cls.getattr("__mro__")?.try_iter()? {
         let klass = klass?.cast_into::<PyType>()?;
         if klass.is(&base) {
@@ -130,7 +146,15 @@ fn read_cap_inputs(value: &Bound<'_, PyAny>) -> PyResult<(CapInputs, bool)> {
         {
             return Err(refused(klass.qualname()?.to_string(), name));
         }
+        for name in COMPUTED {
+            if own.contains(name)?
+                && (name.starts_with("__") || own.get_item(name)?.get_type().hasattr("__get__")?)
+            {
+                computed = true;
+            }
+        }
     }
+    let watched = watched && !computed;
     let roles = super::dispatcher::roles_of(&value.getattr("_roles")?)?;
     let classifier = value.getattr("_resilience_classifier")?;
     let classifier = (!classifier.is_none()).then(|| detect::resilience_classifier(&classifier));
