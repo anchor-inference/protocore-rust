@@ -13,6 +13,7 @@
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
+/// The name of the tool that searches the deferred tools.
 pub const TOOL_SEARCH_TOOL_NAME: &str = "ToolSearch";
 /// The query form that names tools exactly instead of describing them.
 pub const SELECT_PREFIX: &str = "select:";
@@ -20,6 +21,7 @@ pub const SELECT_PREFIX: &str = "select:";
 pub const GROUP_PREFIX: &str = "group:";
 /// Used when the run carries no constants.
 pub const DEFAULT_MAX_RESULTS: i64 = 8;
+/// How many of the best matches it loads by default.
 pub const DEFAULT_AUTOLOAD: i64 = 3;
 /// How many near names an unknown `select` name is answered with.
 pub const SUGGESTIONS: usize = 3;
@@ -35,10 +37,16 @@ pub const GROUP_MAX_LENGTH: usize = 200;
 #[serde(deny_unknown_fields)]
 #[non_exhaustive]
 pub struct ToolSearchInput {
+    /// What you need the tool to do, in a few words (e.g. 'start a background service'), or
+    /// 'select:' followed by exact tool names separated by commas (e.g. 'select:Name1,Name2') to
+    /// load those.
     #[serde(default)]
     pub query: String,
+    /// Models reach for a separate key as often as for the prefix inside the query; refusing it
+    /// only costs them a turn to learn the other spelling.
     #[serde(default)]
     pub select: Vec<String>,
+    /// The exact name of a tool group from the list of available tools, to load every tool in it.
     #[serde(default)]
     pub group: String,
 }

@@ -23,20 +23,33 @@ pub const RU_VOWELS: &str = "аеиоуыэюя";
 
 /// The reference's patterns, as it spells them (`_RU_*`, `_CYRILLIC`).
 pub mod patterns {
+    /// A Cyrillic letter: a word with one is stemmed as Russian.
     pub const CYRILLIC: &str = "[а-яё]";
+    /// Splits a word at its RV region (after the first vowel).
     pub const RU_RV: &str = "^(.*?[аеиоуыэюя])(.*)$";
+    /// Perfective gerund endings.
     pub const RU_PERFECTIVE_GERUND: &str =
         "((ив|ивши|ившись|ыв|ывши|ывшись)|((?<=[ая])(в|вши|вшись)))$";
+    /// Reflexive endings.
     pub const RU_REFLEXIVE: &str = "(с[яь])$";
+    /// Adjective endings.
     pub const RU_ADJECTIVE: &str =
         "(ее|ие|ые|ое|ими|ыми|ей|ий|ый|ой|ем|им|ым|ом|его|ого|ему|ому|их|ых|ую|юю|ая|яя|ою|ею)$";
+    /// Participle endings.
     pub const RU_PARTICIPLE: &str = "((ивш|ывш|ующ)|((?<=[ая])(ем|нн|вш|ющ|щ)))$";
+    /// Verb endings.
     pub const RU_VERB: &str = "((ила|ыла|ена|ейте|уйте|ите|или|ыли|ей|уй|ил|ыл|им|ым|ен|ило|ыло|ено|ят|ует|уют|ит|ыт|ены|ить|ыть|ишь|ую|ю)|((?<=[ая])(ла|на|ете|йте|ли|й|л|ем|н|ло|но|ет|ют|ны|ть|ешь|нно)))$";
+    /// Noun endings.
     pub const RU_NOUN: &str = "(а|ев|ов|ие|ье|е|иями|ями|ами|еи|ии|и|ией|ей|ой|ий|й|иям|ям|ием|ем|ам|ом|о|у|ах|иях|ях|ы|ь|ию|ью|ю|ия|ья|я)$";
+    /// A final `и`.
     pub const RU_FINAL_I: &str = "и$";
+    /// Derivational endings.
     pub const RU_DERIVATIONAL: &str = "ость?$";
+    /// Superlative endings.
     pub const RU_SUPERLATIVE: &str = "(ейше|ейш)$";
+    /// A final double `н`.
     pub const RU_DOUBLE_N: &str = "нн$";
+    /// A final soft sign.
     pub const RU_SOFT_SIGN: &str = "ь$";
 }
 

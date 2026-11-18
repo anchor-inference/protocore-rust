@@ -52,9 +52,13 @@ ask me which one \
 #[serde(deny_unknown_fields)]
 #[non_exhaustive]
 pub struct AskUserOption {
+    /// Option label shown to the user and returned verbatim if picked.
     pub label: String,
+    /// Optional helper text shown under the option label.
     #[serde(default)]
     pub description: Option<String>,
+    /// Optional ASCII/diagram preview (block-scheme / flowchart) the UI renders in a split pane
+    /// when this option is selected.
     #[serde(default)]
     pub preview: Option<String>,
 }
@@ -64,13 +68,19 @@ pub struct AskUserOption {
 #[serde(deny_unknown_fields)]
 #[non_exhaustive]
 pub struct AskUserQuestion {
+    /// The question text. Plain text; markdown permitted, not required.
     pub question: String,
+    /// Optional short chip label (≈12 chars) shown above the question.
     #[serde(default)]
     pub header: Option<String>,
+    /// Selectable options. Omit (and set allow_custom=True) for a free-text question.
     #[serde(default)]
     pub options: Vec<AskUserOption>,
+    /// Whether several options may be chosen.
     #[serde(default, rename = "multiSelect")]
     pub multi_select: bool,
+    /// When true, the user may submit a free-text custom answer in addition to (or instead of) the
+    /// options. Required for a pure free-text question.
     #[serde(default)]
     pub allow_custom: bool,
 }
@@ -80,6 +90,8 @@ pub struct AskUserQuestion {
 #[serde(deny_unknown_fields)]
 #[non_exhaustive]
 pub struct AskUserInput {
+    /// One or more questions to ask the user, each independently single/multi-select with an
+    /// optional free-text custom answer.
     pub questions: Vec<AskUserQuestion>,
 }
 
@@ -88,9 +100,13 @@ pub struct AskUserInput {
 #[serde(deny_unknown_fields)]
 #[non_exhaustive]
 pub struct AskUserAnswer {
+    /// The originating question text, echoed for unambiguous pairing.
     pub question: String,
+    /// Picked option labels (verbatim). Empty for a free-text answer.
     #[serde(default)]
     pub selected: Vec<String>,
+    /// Free-text custom answer when the question allowed one. Omit (null) when no custom answer is
+    /// supplied — an empty string is not a valid custom answer.
     #[serde(default)]
     pub custom: Option<String>,
 }
@@ -100,6 +116,7 @@ pub struct AskUserAnswer {
 #[serde(deny_unknown_fields)]
 #[non_exhaustive]
 pub struct AskUserOutput {
+    /// One answer per posed question (at least one).
     pub answers: Vec<AskUserAnswer>,
 }
 

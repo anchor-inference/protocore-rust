@@ -16,24 +16,49 @@ use std::collections::BTreeSet;
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 
+/// The name of the tool that writes a memory.
 pub const REMEMBER_TOOL_NAME: &str = "Remember";
+/// The name of the tool that recalls memories.
 pub const RECALL_TOOL_NAME: &str = "Recall";
+/// The name of the tool that forgets one.
 pub const FORGET_TOOL_NAME: &str = "Forget";
 /// `MEMORY_TOOL_NAMES`.
 pub const MEMORY_TOOL_NAMES: [&str; 3] = [REMEMBER_TOOL_NAME, RECALL_TOOL_NAME, FORGET_TOOL_NAME];
 
+/// The context key of the default scope.
 pub const MEMORY_SCOPE_CONTEXT_KEY: &str = "memory_default_scope";
+/// The context key of the default scope's key.
 pub const MEMORY_SCOPE_KEY_CONTEXT_KEY: &str = "memory_default_scope_key";
+/// The context key of the scopes the tools may use.
 pub const MEMORY_ALLOWED_SCOPES_CONTEXT_KEY: &str = "memory_allowed_scopes";
+/// Per-call resolved scope-key map the host dispatcher injects for the non-session scopes
+/// (user/project/agent/custom) so recall/remember can address the tenant's own bucket without the
+/// model supplying the key. Value shape: `{scope_value: scope_key}` (a plain dict;
+/// `MemoryScope` keys are serialised to their string value by the resolver).
 pub const MEMORY_SCOPE_KEYS_CONTEXT_KEY: &str = "memory_scope_keys";
+/// Defense-in-depth gate: the host dispatcher injects the resolved `memory_enabled` bool. When
+/// present AND explicitly `False` the memory tools refuse with a corrective tool error even if a
+/// stale visibility policy let the tool through. Absence is treated as "no opinion" (the tools run)
+/// so pure-core unit tests and any non-RC caller are unaffected.
 pub const MEMORY_ENABLED_CONTEXT_KEY: &str = "memory_enabled";
+/// Per-call resolved store-tuning RCs: the dispatcher injects the per-tenant
+/// `memory_write_similarity_threshold` / `memory_max_records_per_scope` so a pod-wide store
+/// honours per-tenant config (the store's own dataclass default is only the static fallback).
+/// Absent → the tool passes `None` and the store falls back to its field.
 pub const MEMORY_WRITE_SIMILARITY_THRESHOLD_CONTEXT_KEY: &str = "memory_write_similarity_threshold";
+/// The context key of the per-scope record cap.
 pub const MEMORY_MAX_RECORDS_PER_SCOPE_CONTEXT_KEY: &str = "memory_max_records_per_scope";
+/// The id the dispatcher stamps on the bag so a result can name the call it answers. Read here
+/// rather than spelled inline: every key core reads off the bag is a declared one.
 pub const TOOL_CALL_ID_CONTEXT_KEY: &str = "tool_call_id";
 
+/// Defensive caps so a single tool call cannot wedge the store / blow a row.
 pub const REMEMBER_TEXT_MAX_LENGTH: usize = 8000;
+/// The longest recall query, in characters.
 pub const RECALL_QUERY_MAX_LENGTH: usize = 2000;
+/// How many memories a recall returns by default.
 pub const RECALL_DEFAULT_LIMIT: i64 = 10;
+/// The most a recall may return.
 pub const RECALL_MAX_LIMIT: i64 = 50;
 /// The kind a blank or absent `kind` becomes.
 pub const DEFAULT_MEMORY_KIND: &str = "fact";
@@ -69,11 +94,20 @@ fn default_limit() -> i64 {
 #[serde(deny_unknown_fields)]
 #[non_exhaustive]
 pub struct RememberInput {
+    /// The fact / note / decision to remember, as a single self-contained sentence or short
+    /// paragraph. Write durable, reusable knowledge (e.g. a discovered schema, an ID mapping, a
+    /// convention, a lesson) — NOT raw transcript or a large data dump.
     pub text: String,
+    /// Optional typed category: one of profile, preference, fact, decision, entity, reflection,
+    /// skill, observation, other. Defaults to 'fact'.
     #[serde(default = "default_kind")]
     pub kind: String,
+    /// Optional scope override: global, user, project, session, agent, or custom. Omit to use the
+    /// tenant default (usually session). May be restricted by tenant policy.
     #[serde(default)]
     pub scope: Option<String>,
+    /// Optional key for the chosen scope (e.g. a project id). Omit to use the ambient key. Ignored
+    /// for the 'global' scope.
     #[serde(default)]
     pub scope_key: Option<String>,
 }
@@ -83,14 +117,21 @@ pub struct RememberInput {
 #[serde(deny_unknown_fields)]
 #[non_exhaustive]
 pub struct RecallInput {
+    /// Search text. Lexical/keyword ranked — use exact tokens (SKUs, IDs, table names, paths) when
+    /// you have them. Empty query returns your most recent memories in scope.
     #[serde(default)]
     pub query: String,
+    /// Optional single-scope filter (global, user, project, session, agent, custom). Omit to search
+    /// the tenant's default scope set.
     #[serde(default)]
     pub scope: Option<String>,
+    /// Optional key for the chosen scope. Omit to use the ambient key.
     #[serde(default)]
     pub scope_key: Option<String>,
+    /// Optional filter by memory kind (e.g. 'decision').
     #[serde(default)]
     pub kind: Option<String>,
+    /// At most this many memories.
     #[serde(default = "default_limit")]
     pub limit: i64,
 }
@@ -100,6 +141,8 @@ pub struct RecallInput {
 #[serde(deny_unknown_fields)]
 #[non_exhaustive]
 pub struct ForgetInput {
+    /// The id of the memory to delete. Copy the 'id=' value shown for the entry in a prior recall
+    /// result (or the id a remember result returned).
     pub memory_id: String,
 }
 

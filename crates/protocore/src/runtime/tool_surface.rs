@@ -48,8 +48,11 @@ pub struct ToolSurface {
 /// its description and its serialised definition.
 #[derive(Clone, Debug)]
 pub struct SurfaceItem {
+    /// The tool's name.
     pub name: String,
+    /// Its description.
     pub description: String,
+    /// Its definition, serialised as it goes on the wire.
     pub serialised: String,
 }
 
