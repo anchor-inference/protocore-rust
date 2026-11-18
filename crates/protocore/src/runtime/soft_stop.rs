@@ -54,13 +54,20 @@ pub const CAUSES: [&str; 6] = [
 /// `FAILING_CAUSES` (`:93`): after these a wound-down run has failed.
 pub const FAILING_CAUSES: [&str; 2] = [CAUSE_PROVIDER_ERROR, CAUSE_MODEL_NO_PROGRESS];
 
+/// No wind-down stage.
 pub const STAGE_NONE: &str = "";
+/// The model was told the run is winding down.
 pub const STAGE_NOTIFIED: &str = "notified";
+/// The tools were withdrawn from the request.
 pub const STAGE_WITHDRAWN: &str = "tools_withdrawn";
+/// The run was finalised.
 pub const STAGE_FINALIZED: &str = "finalized";
 
+/// The reason recorded when the model is told.
 pub const REASON_NOTIFIED: &str = "soft_stop_notified";
+/// The reason recorded when the tools are withdrawn.
 pub const REASON_WITHDRAWN: &str = "soft_stop_tools_withdrawn";
+/// The reason recorded when the run is finalised.
 pub const REASON_FINALIZED: &str = "soft_stop_finalized";
 
 /// `NO_TOOL_SENTINEL` (`:170`): a name no tool can have, so a whitelist
@@ -335,6 +342,7 @@ pub fn terminal_surface(engine: &QueryEngine) -> BTreeSet<String> {
     )
 }
 
+/// Put the wind-down notice of `cause_name` at the end of the engine's history.
 pub fn append_notice(engine: &QueryEngine, cause_name: &str) {
     if let Some(message) = notice_message(&engine.rc(), cause_name) {
         engine.set_history(engine.history().pushed(message));

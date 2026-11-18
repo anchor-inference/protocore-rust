@@ -36,8 +36,11 @@ fn error(text: &str) -> CandidateDeliveryError {
 /// a reader-facing stream.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Hash)]
 pub struct CandidateDeliveryGate {
+    /// How candidates are delivered; `None` lets every event through.
     pub delivery: Option<VerificationDelivery>,
+    /// The run whose events may pass.
     pub expected_run_id: Option<String>,
+    /// The root run of the tree whose events may pass.
     pub expected_root_run_id: Option<String>,
 }
 

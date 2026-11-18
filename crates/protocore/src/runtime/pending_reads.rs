@@ -54,8 +54,11 @@ pub struct PendingReadsState {
 #[derive(Clone, Copy)]
 #[non_exhaustive]
 pub struct PendingReadsCx<'a> {
+    /// The run.
     pub run_id: &'a str,
+    /// Its constants.
     pub rc: &'a LoopConstants,
+    /// What the host's tools do.
     pub roles: &'a ToolRoleMap,
 }
 
@@ -157,14 +160,17 @@ impl PendingReadsState {
         ]
     }
 
+    /// Whether `path` was read back already.
     pub fn already_read(&self, path: &str) -> bool {
         self.satisfied.iter().any(|seen| same_file(path, seen))
     }
 
+    /// Whether the read-back of `path` was given up.
     pub fn abandoned_path(&self, path: &str) -> bool {
         self.abandoned.iter().any(|gone| same_file(path, gone))
     }
 
+    /// Whether the run used up its read-back attempts.
     pub fn attempts_exhausted(&self, rc: &LoopConstants) -> bool {
         self.forced_attempts >= rc.pending_reads_max_forced_attempts
     }

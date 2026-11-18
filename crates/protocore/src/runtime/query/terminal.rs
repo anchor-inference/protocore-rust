@@ -137,7 +137,9 @@ pub type SelfVerifyTrigger =
 /// `_REARM_PRESERVED_ATTRS`.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct SelfVerifyState {
+    /// Whether the one self-verify turn was used.
     pub used: bool,
+    /// How many extra turns self-verification used.
     pub extra_turns_used: i64,
     /// `_pre_dispatch_terminal_verify_used`.
     pub pre_dispatch_used: bool,
@@ -932,6 +934,7 @@ pub enum TerminalVetoKind {
 #[derive(Clone, Debug, PartialEq)]
 #[non_exhaustive]
 pub struct TerminalVeto {
+    /// Which gate withheld the call.
     pub kind: TerminalVetoKind,
     /// `error.kind` of the `tool_result` event.
     pub error_kind: &'static str,

@@ -101,7 +101,9 @@ const SENTENCE_TERMINATORS: [char; 4] = ['.', '!', '?', '…'];
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 #[non_exhaustive]
 pub struct NarrationSpan {
+    /// The narration's length, in characters.
     pub length: usize,
+    /// Whether more text cannot change it.
     pub settled: bool,
 }
 
