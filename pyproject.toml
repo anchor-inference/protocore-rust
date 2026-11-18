@@ -57,6 +57,10 @@ dev = [
 manifest-path = "crates/protocore-py/Cargo.toml"
 python-source = "python"
 module-name = "protocore._rs"
+# dist-data/purelib/protocore-<version>.dist-info: the record that makes the wheel the
+# distribution `protocore` for importlib.metadata and for `protocore==...` requirements
+# (export/scripts/gate_dist_stub.py makes it from this file and checks it).
+data = "dist-data"
 features = ["pyo3/extension-module"]
 # The sdist builds with the toolchain the wheels are built with.
 include = [{ path = "rust-toolchain.toml", format = "sdist" }]
