@@ -36,7 +36,9 @@ def _engine(ledger: bool = False) -> QueryEngine:
     return QueryEngine(
         config=QueryEngineConfig(
             run_id="run-1", tenant_id="t", session_id="s", model_name="m",
-            rc=LoopConstants(model_context_window=65_536, usage_ledger_enabled=ledger),
+            rc=LoopConstants(
+                model_context_window=65_536, usage_ledger_enabled=ledger, steer_follow_up_enabled=True
+            ),
         ),
         llm_provider=llm,
         tool_registry=InMemoryToolRegistry(),
