@@ -17,6 +17,7 @@ use crate::prompts::str_repr;
 
 /// A value of the mapping.
 #[derive(Clone, Copy, Debug)]
+#[non_exhaustive]
 pub enum FormatValue<'a> {
     Str(&'a str),
     Int(i64),
@@ -24,6 +25,7 @@ pub enum FormatValue<'a> {
 
 /// The exception `str.format_map` raises.
 #[derive(Clone, Debug, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct FormatError {
     /// The Python class name: `ValueError`, `AttributeError`, `KeyError`.
     pub class: &'static str,

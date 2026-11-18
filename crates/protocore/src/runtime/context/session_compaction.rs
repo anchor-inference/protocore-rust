@@ -196,6 +196,7 @@ pub struct SummaryInput {
 /// One step of a compaction, for a host that shows it (`CompactionProgress`,
 /// `:254`).
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
+#[non_exhaustive]
 pub struct CompactionProgress {
     /// `summarising`, `merging` or `writing`.
     pub stage: String,
@@ -223,6 +224,7 @@ impl CompactionProgress {
 /// `source` is the summarised prefix, held strongly: it is the revision the
 /// summary was made against, compared by identity when the result is applied.
 #[derive(Clone, Debug)]
+#[non_exhaustive]
 pub struct SessionCompaction {
     pub summary: Arc<Message>,
     pub summary_text: String,

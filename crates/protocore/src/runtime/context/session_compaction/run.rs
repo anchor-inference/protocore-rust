@@ -150,6 +150,7 @@ pub type SleepFn = Arc<dyn Fn(&CallCx, f64) -> PortFuture<'static, ()> + Send + 
 
 /// The arguments of [`compact_session`] beside the history.
 #[derive(Clone)]
+#[non_exhaustive]
 pub struct CompactArgs {
     pub summarisers: Vec<Summariser>,
     pub keep_recent_messages: i64,

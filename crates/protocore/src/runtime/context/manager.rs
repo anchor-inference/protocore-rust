@@ -60,6 +60,7 @@ pub struct ContextBundle {
 /// A [`ContextBundle`] without the lists its caller handed in
 /// ([`ContextManager::context_frame`]).
 #[derive(Clone, Debug)]
+#[non_exhaustive]
 pub struct ContextFrame {
     pub system_prompt_sections: Vec<String>,
     pub active_language: String,
@@ -85,6 +86,7 @@ pub fn detect_active_language(latest_message: Option<&Message>) -> &'static str 
 /// One discovered-tool row as [`ContextManager::discovered_tool_state`]
 /// writes it and [`ContextManager::restore_discovered_tools`] reads it.
 #[derive(Clone, Debug, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct DiscoveredToolRow {
     pub name: String,
     pub last_used: i64,
@@ -94,6 +96,7 @@ pub struct DiscoveredToolRow {
 
 /// A row to restore: a bare name (a host's seed) or a row of the state.
 #[derive(Clone, Debug, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum RestoreRow {
     Name(String),
     /// `name` (absent or not a non-empty string: the row is skipped),
@@ -165,6 +168,7 @@ impl PassRequest {
 
 /// What a pass hands the tiers it calls: the same arguments the reference
 /// passes by keyword.
+#[non_exhaustive]
 pub struct TierArgs<'a> {
     pub cx: &'a CallCx,
     pub rc: &'a SharedLoopConstants,

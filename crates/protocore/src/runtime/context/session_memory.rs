@@ -92,6 +92,7 @@ const LEDGER_HEADING: &str =
 
 /// The file registry built from tool-call arguments (`ArtifactLedger`).
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct ArtifactLedger {
     pub files: Vec<String>,
     pub content: IndexMap<String, String>,
@@ -269,6 +270,7 @@ pub fn render_ledger(ledger: &ArtifactLedger) -> String {
 /// What [`fold_run`] produced (`FoldResult`). `notes` keeps the
 /// reference's key order.
 #[derive(Clone, Debug, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct FoldResult {
     pub memory: SessionMemory,
     pub summary_updated: bool,
