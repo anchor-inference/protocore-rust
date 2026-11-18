@@ -119,6 +119,12 @@ impl TurnOutcomeCell {
     pub fn snapshot(&self) -> TurnPolicyOutcome {
         self.with(|outcome| outcome.clone())
     }
+
+    /// Whether `other` is this cell (a clone of it), not just an equal
+    /// outcome.
+    pub fn same_cell(&self, other: &TurnOutcomeCell) -> bool {
+        Arc::ptr_eq(&self.0, &other.0)
+    }
 }
 
 impl Default for TurnOutcomeCell {

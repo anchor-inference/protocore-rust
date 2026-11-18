@@ -10,10 +10,12 @@
 //!
 //! `apply(turn)` reads the facade's `TurnContext` into the crate's, runs
 //! the crate's policies as a drive of the engine `turn.engine` (their
-//! events yielded as they happen), and writes back what they left: the
-//! flags into `turn.flags` in place, the outcome into `turn.outcome` - in
-//! place for one policy, which writes its own outcome, and as the granted
-//! outcome of the consultation for the set, as the registry assigns it.
+//! events yielded as they happen), and writes what they wrote into the
+//! host's `turn` as they go: before each event reaches the consumer, and
+//! once more when the drive ends, the flags into `turn.flags` in place and
+//! the outcome into `turn.outcome` - in place while it is the same outcome,
+//! and as a new object where the reference assigns one (a fresh outcome
+//! before each policy of the set, the consultation's granted one after it).
 //! A callback of the context the crate cannot call on the host's turn (a
 //! cancel checkpoint or a repeat probe other than the default) is a loud
 //! `UnbuiltError`.
@@ -46,7 +48,7 @@ use crate::rt::host_error::port_error_from_py;
 use crate::surface::namespace;
 use crate::surface::unbuilt::UnbuiltError;
 
-use super::engine_gens::{After, events_then};
+use super::engine_gens::{After, EachEvent, events_reporting};
 
 const QUERY: &str = "protocore.runtime.query";
 const CONTRACT: &str = "protocore.contracts.turn_policy";
@@ -212,33 +214,88 @@ fn native_turn(
     Ok(native)
 }
 
-/// What a consultation left, for the host's objects.
-type Left = Arc<LevelLock<Option<(TurnFlags, TurnPolicyOutcome)>>>;
+/// The state a consultation reached: the flags, the outcome and the cell
+/// `turn.outcome` is.
+type Reached = (TurnFlags, TurnOutcomeCell);
 
-/// The write-back of a consultation: the flags in place, the outcome in
-/// place (`in_place`) or as a new object assigned to `turn.outcome`.
-fn write_back(turn: &Bound<'_, PyAny>, left: Left, in_place: bool) -> After {
-    let turn = turn.clone().unbind();
-    Box::new(move |py| {
-        let Some((flags, outcome)) = left.with(Option::take) else {
+/// What a consultation wrote so far, for the host's objects: told before
+/// each event (`core::ConsultationReport`) and once more when the drive
+/// ends.
+type Left = Arc<LevelLock<Option<Reached>>>;
+
+/// Writes what the consultation reached into the host's `turn`: the flags
+/// in place; the outcome in place while `turn.outcome` is the cell the host
+/// object was last written from, else as a new `TurnPolicyOutcome` assigned
+/// to `turn.outcome` - as the reference assigns a fresh outcome before each
+/// policy and the consultation's granted one after it.
+struct WriteBack {
+    turn: Py<PyAny>,
+    left: Left,
+    /// The cell the host's `turn.outcome` object stands for now.
+    written: LevelLock<TurnOutcomeCell>,
+}
+
+impl WriteBack {
+    fn new(turn: &Bound<'_, PyAny>, native: &TurnContext) -> (Arc<Self>, Left) {
+        let left: Left = Arc::new(LevelLock::new(Level::Cell, None));
+        let me = Arc::new(Self {
+            turn: turn.clone().unbind(),
+            left: left.clone(),
+            written: LevelLock::new(Level::Cell, native.outcome.clone()),
+        });
+        (me, left)
+    }
+
+    fn write(&self, py: Python<'_>) -> PyResult<()> {
+        let Some((flags, cell)) = self.left.with(|slot| slot.clone()) else {
             return Ok(());
         };
-        let turn = turn.bind(py);
+        let outcome = cell.snapshot();
+        let turn = self.turn.bind(py);
         flags_into_host(&flags, &turn.getattr("flags")?)?;
-        if in_place {
-            outcome_into_host(&outcome, &turn.getattr("outcome")?)
-        } else {
-            let made = facade_class(py, &format!("{CONTRACT}.TurnPolicyOutcome"))?.call0()?;
-            outcome_into_host(&outcome, &made)?;
-            turn.setattr("outcome", made)
+        if self.written.with(|written| written.same_cell(&cell)) {
+            return outcome_into_host(&outcome, &turn.getattr("outcome")?);
         }
+        let made = facade_class(py, &format!("{CONTRACT}.TurnPolicyOutcome"))?.call0()?;
+        outcome_into_host(&outcome, &made)?;
+        turn.setattr("outcome", made)?;
+        let displaced = self.written.with(|written| std::mem::replace(written, cell));
+        drop(displaced);
+        Ok(())
+    }
+
+    /// Before each event and once the drive ended.
+    fn hooks(self: &Arc<Self>) -> (After, EachEvent) {
+        let each: EachEvent = {
+            let me = self.clone();
+            Arc::new(move |py| me.write(py))
+        };
+        let me = self.clone();
+        (Box::new(move |py| me.write(py)), each)
+    }
+}
+
+/// The report the crate makes before each event: kept in `left`.
+fn report_into(left: &Left) -> core::ConsultationReport {
+    let left = left.clone();
+    Arc::new(move |(flags, cell)| {
+        let reached = (flags.clone(), cell.clone());
+        let displaced = left.with(|slot| slot.replace(reached));
+        drop(displaced);
     })
 }
 
-fn left_of(turn: &TurnContext, left: &Left) {
-    let flags = turn.flags.snapshot();
-    let outcome = turn.outcome.snapshot();
-    left.with(|slot| *slot = Some((flags, outcome)));
+/// What the consultation reached when its drive ended. A consumer that
+/// closed the generator (`aclose`, `break`) stopped it at the event it had,
+/// as the reference's `GeneratorExit` stops a policy at its `yield`: the
+/// host keeps what was written before that event.
+fn left_at_end(ran: &Result<(), protocore::runtime::query_engine::TurnError>, turn: &TurnContext, left: &Left) {
+    if matches!(ran, Err(protocore::runtime::query_engine::TurnError::Closed)) {
+        return;
+    }
+    let reached = (turn.flags.snapshot(), turn.outcome.clone());
+    let displaced = left.with(|slot| slot.replace(reached));
+    drop(displaced);
 }
 
 // ---- _turn_at -------------------------------------------------------------------------
@@ -332,19 +389,26 @@ impl CoreTurnPolicies {
         let owner = turn.getattr("engine")?;
         let engine = native_engine(&owner)?;
         let mut native = native_turn(turn, &engine)?;
-        let left: Left = Arc::new(LevelLock::new(Level::Cell, None));
-        let after = write_back(turn, left.clone(), false);
-        events_then(
+        let (write_back, left) = WriteBack::new(turn, &native);
+        let (after, each) = write_back.hooks();
+        events_reporting(
             &owner,
             engine,
             Box::new(move |engine, cx| {
                 Box::pin(async move {
-                    let ran = core::apply_core_policies_yielding(&engine, &cx, &mut native).await;
-                    left_of(&native, &left);
+                    let ran = core::apply_core_policies_reporting(
+                        &engine,
+                        &cx,
+                        &mut native,
+                        report_into(&left),
+                    )
+                    .await;
+                    left_at_end(&ran, &native, &left);
                     ran.map(|()| None)
                 })
             }),
             Some(after),
+            Some(each),
         )
     }
 
@@ -498,19 +562,27 @@ impl PyTerminalNudgePolicy {
         let engine = native_engine(&owner)?;
         let native = native_turn(turn, &engine)?;
         let policy = self.native(py, &owner)?;
-        let left: Left = Arc::new(LevelLock::new(Level::Cell, None));
-        let after = write_back(turn, left.clone(), true);
-        events_then(
+        let (write_back, left) = WriteBack::new(turn, &native);
+        let (after, each) = write_back.hooks();
+        events_reporting(
             &owner,
             engine,
             Box::new(move |engine, cx| {
                 Box::pin(async move {
-                    let ran = core::apply_policy_yielding(&engine, &cx, &policy, &native).await;
-                    left_of(&native, &left);
+                    let ran = core::apply_policy_reporting(
+                        &engine,
+                        &cx,
+                        &policy,
+                        &native,
+                        report_into(&left),
+                    )
+                    .await;
+                    left_at_end(&ran, &native, &left);
                     ran.map(|()| None)
                 })
             }),
             Some(after),
+            Some(each),
         )
     }
 }
