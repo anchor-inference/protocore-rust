@@ -171,6 +171,11 @@ macro_rules! policy_class {
             /// `async for event in policy.apply(turn)`.
             fn apply(slf: &Bound<'_, Self>, turn: &Bound<'_, PyAny>) -> PyResult<Py<PyAny>> {
                 let py = slf.py();
+                if let Some(made) =
+                    crate::bind::query_a::core_policies::apply_if_core(slf.as_any(), turn)?
+                {
+                    return Ok(made);
+                }
                 refuse_steps(slf.as_any(), &py.get_type::<Self>(), $py, Self::STEPS)?;
                 let stored = host_turn::stored_slot();
                 let kept = stored.clone();

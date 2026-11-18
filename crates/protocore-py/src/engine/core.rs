@@ -1044,16 +1044,20 @@ impl QueryEngineCore {
             // `engine.turn_policies = TurnPolicyRegistry([...])`: the
             // registry's policies, which the turn merges into the core's set
             // by name at its start (`_effective_policies`, `query.py:1003`);
-            // `None` is the core's set alone.
+            // `None` is the core's set alone. An object of
+            // `_CORE_TURN_POLICIES` as it was built is the core's own policy
+            // of its name, which the merge keeps in its place: it is left to
+            // the core's set.
             TURN_POLICIES => {
-                let listed: Vec<_> = if obj.is_none() {
-                    Vec::new()
-                } else {
-                    obj.getattr("policies")?
-                        .try_iter()?
-                        .map(|p| p.map(|p| detect::turn_policy(&p)))
-                        .collect::<PyResult<_>>()?
-                };
+                let mut listed = Vec::new();
+                if !obj.is_none() {
+                    for policy in obj.getattr("policies")?.try_iter()? {
+                        let policy = policy?;
+                        if crate::bind::query_a::core_policies::pristine(&policy)?.is_none() {
+                            listed.push(detect::turn_policy(&policy));
+                        }
+                    }
+                }
                 let listed: Arc<[_]> = Arc::from(listed);
                 self.rcu(slot, |n| n.turn_policies = listed.clone())?;
             }

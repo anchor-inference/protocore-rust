@@ -25,7 +25,7 @@ mod forced;
 mod longfile;
 mod narration;
 mod pending;
-mod policies;
+pub(crate) mod policies;
 mod query;
 mod slots;
 mod soft_stop;
