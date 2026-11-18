@@ -240,6 +240,17 @@ fn hex_value(digits: &[u8]) -> u32 {
 }
 
 impl<N> IncrementalPartialView<N> {
+    /// Every node the view holds: the root, the open containers, the
+    /// pending scalar and the one last handed out. A container nested in
+    /// the root is listed again for each place the view keeps it.
+    pub fn nodes(&self) -> impl Iterator<Item = &N> {
+        self.root
+            .iter()
+            .chain(self.stack.iter().map(|frame| &frame.container))
+            .chain(self.pending.iter())
+            .chain(self.emitted_pending.iter())
+    }
+
     pub fn new() -> Self {
         Self {
             supported: true,
