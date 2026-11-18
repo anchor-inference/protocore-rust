@@ -189,6 +189,19 @@ pub fn run_work_refusal_dispatch(
     (event, outcome)
 }
 
+/// `_charge_run_work_tokens(engine, *, input_tokens, output_tokens)`
+/// (`query.py:7124`): one call's usage folded into the tree's ledger, minted
+/// if the run state has none.
+pub fn charge_run_work_tokens(
+    engine: &QueryEngine,
+    input_tokens: i64,
+    output_tokens: i64,
+) -> Result<(), TurnError> {
+    use crate::contracts::run_state::RunWorkLedgerState;
+    resolve_run_work_ledger(engine)?.charge_tokens(input_tokens, output_tokens);
+    Ok(())
+}
+
 /// `_charge_child_run_start(engine, tool_call)` (`query.py:7242`): charge
 /// the ledger for the child runs a delegation call is about to start,
 /// keyed on the call id; `None` for any other tool.

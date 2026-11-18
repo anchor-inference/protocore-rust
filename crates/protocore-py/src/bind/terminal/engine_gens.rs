@@ -21,7 +21,6 @@ use pyo3::sync::PyOnceLock;
 
 use crate::rt::drive::{Drive, DriveResult, EventToPy, IntoPy, TurnBody, TurnFailure};
 use crate::rt::turn_stream::TurnStream;
-use crate::surface::unbuilt::{UnbuiltError, note_unbuilt_hit};
 
 /// The crate's work over the engine and a call context of the drive; what
 /// it returns is the value of the coroutine (`None` for none), or the last
@@ -45,25 +44,11 @@ const NO_VALUE: u8 = 0;
 const FALSE: u8 = 1;
 const TRUE: u8 = 2;
 
+/// How the work's error reaches the host: as a turn's error reaches its
+/// consumer (an invalid transition is `InvalidStateTransitionError`, a
+/// refused directive `UnsupportedTurnDirectiveError`, ...).
 fn failure_of(error: TurnError) -> TurnFailure {
-    match error {
-        TurnError::Port(err) => TurnFailure::Port(err),
-        TurnError::Cancelled => TurnFailure::Cancelled,
-        TurnError::Closed => TurnFailure::Closed,
-        TurnError::Unbuilt { area, what } => TurnFailure::Raise(Box::new(move |_py| {
-            note_unbuilt_hit();
-            UnbuiltError::new_err(format!(
-                "{what} is not built yet: its native translation (area {area}) has not landed \
-                 in this wheel"
-            ))
-        })),
-        other => {
-            let message = other.to_string();
-            TurnFailure::Raise(Box::new(move |_py| {
-                pyo3::exceptions::PyRuntimeError::new_err(message)
-            }))
-        }
-    }
+    crate::engine::turn::failure(error)
 }
 
 /// A `bool` handed to the awaiting host.

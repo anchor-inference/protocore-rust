@@ -146,7 +146,11 @@ fn normalised_path(path: Option<&str>) -> Option<String> {
 
 /// The path argument of a call, read the way the runtime reads arguments
 /// (`_call_path`). The substring test first: most calls carry no path.
-fn call_path(block: &ToolUseBlock, roles: &ToolRoleMap, spellings: &[String]) -> Option<String> {
+pub fn call_path(
+    block: &ToolUseBlock,
+    roles: &ToolRoleMap,
+    spellings: &[String],
+) -> Option<String> {
     if !spellings
         .iter()
         .any(|name| block.arguments_json.contains(name.as_str()))
