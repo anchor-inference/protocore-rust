@@ -16,6 +16,7 @@ pub(crate) mod engine_state;
 mod history;
 mod ledger;
 mod models;
+mod private;
 mod tiers;
 
 use pyo3::prelude::*;
@@ -194,6 +195,7 @@ pub(crate) fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
     history::register(m)?;
     ledger::register(m)?;
     tiers::register(m)?;
+    private::register(m)?;
     engine_state::register(m.py())?;
 
     let ns = namespace::module(m, LEDGER)?;

@@ -42,7 +42,6 @@ before a quote is touched, and a quote that still cannot fit is cut with a
 marker that says how much is missing and where the whole text is kept.
 """
 from __future__ import annotations
-from protocore._rs import _Unbuilt
 import json
 import re
 from collections.abc import Callable, Iterable, Sequence
@@ -68,44 +67,44 @@ from protocore.runtime.token_counting import estimate_tokens
 from protocore.runtime.tool_arguments import string_argument
 from protocore.runtime.wire_format import is_compacted_placeholder
 LEDGER_METADATA_KEY: Final[str] = COMPACTION_LEDGER_METADATA_KEY
-_OPEN_TAG = _Unbuilt("protocore.runtime.context.ledger._OPEN_TAG")
-_CLOSE_TAG = _Unbuilt("protocore.runtime.context.ledger._CLOSE_TAG")
-_MAX_OPERATOR = _Unbuilt("protocore.runtime.context.ledger._MAX_OPERATOR")
-_MAX_FILES = _Unbuilt("protocore.runtime.context.ledger._MAX_FILES")
-_MAX_IDENTIFIERS = _Unbuilt("protocore.runtime.context.ledger._MAX_IDENTIFIERS")
-_MAX_ERRORS = _Unbuilt("protocore.runtime.context.ledger._MAX_ERRORS")
-_MAX_OPEN = _Unbuilt("protocore.runtime.context.ledger._MAX_OPEN")
-_OPERATOR_CUT_MIN_TOKENS = _Unbuilt("protocore.runtime.context.ledger._OPERATOR_CUT_MIN_TOKENS")
-_TRANSCRIPT_SOURCE = _Unbuilt("protocore.runtime.context.ledger._TRANSCRIPT_SOURCE")
-_ERROR_LINE_MAX_CHARS = _Unbuilt("protocore.runtime.context.ledger._ERROR_LINE_MAX_CHARS")
-_OPEN_ITEM_MAX_CHARS = _Unbuilt("protocore.runtime.context.ledger._OPEN_ITEM_MAX_CHARS")
-_IDENTIFIER_MAX_CHARS = _Unbuilt("protocore.runtime.context.ledger._IDENTIFIER_MAX_CHARS")
-_DISTINCT_LINES_READ = _Unbuilt("protocore.runtime.context.ledger._DISTINCT_LINES_READ")
-_CONTEXT_MAX_CHARS = _Unbuilt("protocore.runtime.context.ledger._CONTEXT_MAX_CHARS")
+from protocore._rs.runtime.context.ledger import _OPEN_TAG as _OPEN_TAG
+from protocore._rs.runtime.context.ledger import _CLOSE_TAG as _CLOSE_TAG
+from protocore._rs.runtime.context.ledger import _MAX_OPERATOR as _MAX_OPERATOR
+from protocore._rs.runtime.context.ledger import _MAX_FILES as _MAX_FILES
+from protocore._rs.runtime.context.ledger import _MAX_IDENTIFIERS as _MAX_IDENTIFIERS
+from protocore._rs.runtime.context.ledger import _MAX_ERRORS as _MAX_ERRORS
+from protocore._rs.runtime.context.ledger import _MAX_OPEN as _MAX_OPEN
+from protocore._rs.runtime.context.ledger import _OPERATOR_CUT_MIN_TOKENS as _OPERATOR_CUT_MIN_TOKENS
+from protocore._rs.runtime.context.ledger import _TRANSCRIPT_SOURCE as _TRANSCRIPT_SOURCE
+from protocore._rs.runtime.context.ledger import _ERROR_LINE_MAX_CHARS as _ERROR_LINE_MAX_CHARS
+from protocore._rs.runtime.context.ledger import _OPEN_ITEM_MAX_CHARS as _OPEN_ITEM_MAX_CHARS
+from protocore._rs.runtime.context.ledger import _IDENTIFIER_MAX_CHARS as _IDENTIFIER_MAX_CHARS
+from protocore._rs.runtime.context.ledger import _DISTINCT_LINES_READ as _DISTINCT_LINES_READ
+from protocore._rs.runtime.context.ledger import _CONTEXT_MAX_CHARS as _CONTEXT_MAX_CHARS
 from protocore._rs.runtime.context.ledger import RANK_OPERATOR as RANK_OPERATOR
 from protocore._rs.runtime.context.ledger import RANK_STATED as RANK_STATED
 from protocore._rs.runtime.context.ledger import RANK_CALL as RANK_CALL
-_SHAPES = _Unbuilt("protocore.runtime.context.ledger._SHAPES")
-_FILE_SUFFIXES = _Unbuilt("protocore.runtime.context.ledger._FILE_SUFFIXES")
-_PATH_KEYS = _Unbuilt("protocore.runtime.context.ledger._PATH_KEYS")
-_ROLE_ACTIONS = _Unbuilt("protocore.runtime.context.ledger._ROLE_ACTIONS")
-_clip = _Unbuilt("protocore.runtime.context.ledger._clip")
-_is_noise = _Unbuilt("protocore.runtime.context.ledger._is_noise")
+from protocore._rs.runtime.context.ledger import _SHAPES as _SHAPES
+from protocore._rs.runtime.context.ledger import _FILE_SUFFIXES as _FILE_SUFFIXES
+from protocore._rs.runtime.context.ledger import _PATH_KEYS as _PATH_KEYS
+from protocore._rs.runtime.context.ledger import _ROLE_ACTIONS as _ROLE_ACTIONS
+from protocore._rs.runtime.context.ledger import _clip as _clip
+from protocore._rs.runtime.context.ledger import _is_noise as _is_noise
 from protocore._rs.runtime.context.ledger import extract_identifiers as extract_identifiers
-_SIGNATURE_RE = _Unbuilt("protocore.runtime.context.ledger._SIGNATURE_RE")
+from protocore._rs.runtime.context.ledger import _SIGNATURE_RE as _SIGNATURE_RE
 from protocore._rs.runtime.context.ledger import distinct_lines as distinct_lines
-_context = _Unbuilt("protocore.runtime.context.ledger._context")
-_tool_action = _Unbuilt("protocore.runtime.context.ledger._tool_action")
-_arguments = _Unbuilt("protocore.runtime.context.ledger._arguments")
-_path_argument = _Unbuilt("protocore.runtime.context.ledger._path_argument")
-_first_line = _Unbuilt("protocore.runtime.context.ledger._first_line")
+from protocore._rs.runtime.context.ledger import _context as _context
+from protocore._rs.runtime.context.ledger import _tool_action as _tool_action
+from protocore._rs.runtime.context.ledger import _arguments as _arguments
+from protocore._rs.runtime.context.ledger import _path_argument as _path_argument
+from protocore._rs.runtime.context.ledger import _first_line as _first_line
 from protocore._rs.runtime.context.ledger import OperatorQuote as OperatorQuote
 from protocore._rs.runtime.context.ledger import operator_words as operator_words
-_cut_to_tokens = _Unbuilt("protocore.runtime.context.ledger._cut_to_tokens")
+from protocore._rs.runtime.context.ledger import _cut_to_tokens as _cut_to_tokens
 from protocore._rs.runtime.context.ledger import Ledger as Ledger
-_quote_line = _Unbuilt("protocore.runtime.context.ledger._quote_line")
-_cut_marker = _Unbuilt("protocore.runtime.context.ledger._cut_marker")
-_identifier_lines = _Unbuilt("protocore.runtime.context.ledger._identifier_lines")
+from protocore._rs.runtime.context.ledger import _quote_line as _quote_line
+from protocore._rs.runtime.context.ledger import _cut_marker as _cut_marker
+from protocore._rs.runtime.context.ledger import _identifier_lines as _identifier_lines
 from protocore._rs.runtime.context.ledger import is_ledger as is_ledger
 from protocore._rs.runtime.context.ledger import ledger_from_history as ledger_from_history
 from protocore._rs.runtime.context.ledger import ledger_message as ledger_message

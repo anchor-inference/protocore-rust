@@ -23,7 +23,6 @@ default to empty.
 Pure renderer = byte-deterministic across pods.
 """
 from __future__ import annotations
-from protocore._rs import _Unbuilt
 import base64
 import re
 from typing import Final, Literal
@@ -31,10 +30,10 @@ from protocore.constants import PROTOCOL_COMPACTED_TOOL_RESULT_V1
 from protocore.contracts.types import CompactionSourceRef
 CompactionVariant = Literal["SNAPSHOT", "RERUN"]
 _MARKER: Final[str] = PROTOCOL_COMPACTED_TOOL_RESULT_V1
-_b64 = _Unbuilt("protocore.runtime.wire_format._b64")
-_unb64 = _Unbuilt("protocore.runtime.wire_format._unb64")
+from protocore._rs.runtime.wire_format import _b64 as _b64
+from protocore._rs.runtime.wire_format import _unb64 as _unb64
 from protocore._rs.runtime.wire_format import render_compacted_placeholder as render_compacted_placeholder
-_PARSE_RE = _Unbuilt("protocore.runtime.wire_format._PARSE_RE")
+from protocore._rs.runtime.wire_format import _PARSE_RE as _PARSE_RE
 from protocore._rs.runtime.wire_format import parse_compacted_placeholder as parse_compacted_placeholder
 from protocore._rs.runtime.wire_format import is_compacted_placeholder as is_compacted_placeholder
 __all__ = [
