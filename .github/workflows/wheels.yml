@@ -76,7 +76,8 @@ jobs:
           listing=$(tar tzf "${sdists[0]}")
           for needed in pyproject.toml Cargo.toml Cargo.lock rust-toolchain.toml LICENSE NOTICE THIRD_PARTY_LICENSES \
                         crates/protocore/Cargo.toml crates/protocore-py/Cargo.toml crates/protocore-openai/Cargo.toml \
-                        python/protocore/__init__.py; do
+                        python/protocore/__init__.py \
+                        'dist-data/purelib/protocore-[^/]+\.dist-info/METADATA'; do
               grep -qE "^[^/]+/$needed\$" <<< "$listing" || { echo "::error::the sdist has no $needed"; exit 1; }
           done
       - name: Manifest

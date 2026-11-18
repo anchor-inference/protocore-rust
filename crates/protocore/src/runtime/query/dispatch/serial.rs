@@ -58,14 +58,14 @@ use crate::safety::shell::DefaultShellSafetyPolicy;
 
 use super::{LOGGER, delegation};
 
-/// `TOOL_CALL_ID_METADATA_KEY` of the run-metadata merge.
-const TOOL_CALL_ID_METADATA_KEY: &str = "tool_call_id";
+/// `_TOOL_CALL_ID_METADATA_KEY` of the run-metadata merge.
+pub const TOOL_CALL_ID_METADATA_KEY: &str = "tool_call_id";
 /// `_RUNTIME_INTERNAL_METADATA_PREFIX`.
-const RUNTIME_INTERNAL_METADATA_PREFIX: &str = "protocore.";
+pub const RUNTIME_INTERNAL_METADATA_PREFIX: &str = "protocore.";
 /// `block.content[:200]`: what a settled intent keeps of its result.
 const INTENT_RESULT_PREVIEW_CHARS: usize = 200;
 /// `_FINALIZATION_REASON_MAX_LEN`.
-const FINALIZATION_REASON_MAX_LEN: usize = 64;
+pub const FINALIZATION_REASON_MAX_LEN: usize = 64;
 /// `STRUCTURED_ERROR_FINALIZATION_RECOMMENDED_KEY`.
 const STRUCTURED_ERROR_FINALIZATION_RECOMMENDED_KEY: &str = "finalization_recommended";
 /// `STRUCTURED_ERROR_REASON_KEY`.
@@ -73,8 +73,13 @@ const STRUCTURED_ERROR_REASON_KEY: &str = "reason";
 /// The breaker's fallback when the constant is out of range.
 const DEFAULT_MAX_CONSECUTIVE_TOOL_ERRORS: i64 = 3;
 
-static FINALIZATION_REASON_TOKEN_RE: LazyLock<Regex> =
-    LazyLock::new(|| Regex::new(r"\A[A-Za-z0-9][A-Za-z0-9 _.-]*\z").expect("reason token pattern"));
+/// The body of `_FINALIZATION_REASON_TOKEN_RE`: anchored at both ends, `\A…\Z`
+/// in Python's syntax, `\A…\z` in the crate's.
+pub const FINALIZATION_REASON_TOKEN: &str = "[A-Za-z0-9][A-Za-z0-9 _.-]*";
+
+static FINALIZATION_REASON_TOKEN_RE: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(&format!(r"\A{FINALIZATION_REASON_TOKEN}\z")).expect("reason token pattern")
+});
 
 /// The per-message ids `_stream_one_assistant_message` keeps on the engine
 /// for the round (`_over_cap_tool_call_ids`, `_rules_first_tool_call_ids`)
@@ -644,6 +649,27 @@ pub(super) fn rehydrate_satisfied_from_history(engine: &QueryEngine) {
     }
 }
 
+/// `_is_runtime_internal_metadata_key(key)` (`query.py:10707`): a key
+/// operator-supplied run metadata may not set on `ToolContext.metadata` - the
+/// call's id and every `protocore.*` control key.
+pub fn is_runtime_internal_metadata_key(key: &str) -> bool {
+    key == TOOL_CALL_ID_METADATA_KEY || key.starts_with(RUNTIME_INTERNAL_METADATA_PREFIX)
+}
+
+/// `_build_replay_metadata(engine, tool_name)` (`query.py:10732`): the
+/// `ToolContext.metadata` a replayed call's context carries - the
+/// satisfaction set rehydrated first, then the run's envelope without the
+/// runtime-internal names, and the advertised tools.
+pub fn replay_metadata(
+    engine: &QueryEngine,
+    cx: &CallCx,
+    tool_name: &str,
+) -> Result<MetaMap, TurnError> {
+    rehydrate_satisfied_from_history(engine);
+    let tool = cx.ports().tools.get(cx, tool_name)?;
+    tool_metadata(engine, cx, tool.as_ref(), tool_name)
+}
+
 /// `_merge_run_metadata_into(metadata, engine.run_state)` and
 /// `_stamp_advertised_tools(metadata, engine, tool_name)`.
 pub(super) fn tool_metadata(
@@ -655,7 +681,7 @@ pub(super) fn tool_metadata(
     let mut metadata = MetaMap::new();
     let run_metadata = engine.run_state().with(|d| d.run_metadata.clone());
     for (key, value) in run_metadata {
-        if key == TOOL_CALL_ID_METADATA_KEY || key.starts_with(RUNTIME_INTERNAL_METADATA_PREFIX) {
+        if is_runtime_internal_metadata_key(&key) {
             continue;
         }
         metadata.insert(key, value);
@@ -714,7 +740,7 @@ fn pause_mismatch(e: intent::IntentPauseMismatch) -> TurnError {
 /// `_assert_pause_envelope_matches_intent(intent, buffered)`
 /// (`query.py:11145`): every `tool_call_pending` the dispatch buffered that
 /// names a call must describe the recorded intent, or the run stops.
-pub(super) fn assert_pause_envelope_matches_intent(
+pub fn assert_pause_envelope_matches_intent(
     record: &intent::IntentRecord,
     buffered: &[TurnEvent],
 ) -> Result<(), TurnError> {
@@ -819,7 +845,7 @@ pub(super) async fn host_dispatch(
 }
 
 /// `_invocation_record(engine, tool_call, intent, outcome=)` (`:11282`).
-pub(super) fn invocation_record(
+pub fn invocation_record(
     engine: &QueryEngine,
     tool_call: &ToolCall,
     intent: &IntentRecord,
@@ -963,7 +989,7 @@ pub(super) fn record_chunk_write_success(engine: &QueryEngine, tool_call: &ToolC
 
 /// `_circuit_breaker_track_and_maybe_trip(engine, tool_call, outcome)`
 /// (`query.py:10885`): the corrective text when the tool is disabled now.
-pub(super) fn circuit_breaker_track_and_maybe_trip(
+pub fn circuit_breaker_track_and_maybe_trip(
     engine: &QueryEngine,
     tool_call: &ToolCall,
     outcome: &DispatchOutcome,
@@ -1048,17 +1074,21 @@ pub(super) fn circuit_breaker_track_and_maybe_trip(
     let first = with_round(engine, |r| {
         r.circuit_breaker_notified_tools.insert(tool_name.clone())
     });
-    first.then(|| {
-        format!(
-            "The '{tool_name}' tool repeatedly failed with the same error and has been disabled for \
-             the rest of this run — do NOT call it again. Answer the user's request now using what \
-             you already know from this conversation; if you cannot, say so plainly and finish. | \
-             Инструмент '{tool_name}' несколько раз подряд завершился одной и той же ошибкой и \
-             отключён до конца этого запуска — НЕ вызывай его снова. Ответь на запрос \
-             пользователя сейчас, используя то, что уже известно из этого разговора; если не \
-             можешь — прямо скажи об этом и заверши."
-        )
-    })
+    first.then(|| circuit_breaker_corrective_text(tool_name))
+}
+
+/// `_circuit_breaker_corrective_text(tool_name)` (`query.py:10864`): the
+/// bilingual convergence turn for a tool the breaker disabled.
+pub fn circuit_breaker_corrective_text(tool_name: &str) -> String {
+    format!(
+        "The '{tool_name}' tool repeatedly failed with the same error and has been disabled for \
+         the rest of this run — do NOT call it again. Answer the user's request now using what \
+         you already know from this conversation; if you cannot, say so plainly and finish. | \
+         Инструмент '{tool_name}' многократно завершался одной и той же ошибкой и отключён до \
+         конца этого запуска — больше не вызывайте его. Ответьте на запрос пользователя сейчас, \
+         используя то, что уже известно из этого диалога; если это невозможно, прямо сообщите \
+         об этом и завершите работу."
+    )
 }
 
 /// `_dispatch_tool(engine, tool_call)` (`query.py:11618`) for a call the

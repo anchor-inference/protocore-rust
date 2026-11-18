@@ -30,7 +30,7 @@ fn to_host<'py>(py: Python<'py>, interrupt: &PendingInterrupt) -> PyResult<Bound
 }
 
 /// The crate's `PendingInterrupt` of one of the facade's (its `to_dict()`).
-fn from_host(interrupt: &Bound<'_, PyAny>) -> PyResult<PendingInterrupt> {
+pub(crate) fn from_host(interrupt: &Bound<'_, PyAny>) -> PyResult<PendingInterrupt> {
     let data = interrupt.call_method0("to_dict")?;
     let data: Map<String, Value> = pythonize::depythonize(&data).map_err(|e| {
         PyTypeError::new_err(format!(

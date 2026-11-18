@@ -101,6 +101,7 @@ REPO_ROOT = Path(__file__).resolve().parents[2]
 SCRIPTS = Path(__file__).resolve().parent
 sys.path.insert(0, str(SCRIPTS))
 import _gate_build  # noqa: E402
+import gate_dist_stub  # noqa: E402
 import _gate_shards  # noqa: E402
 from _subsets import load as load_subsets  # noqa: E402
 from _upstream import UPSTREAM_FILE, pin, pinned_tree, require_held, tree_commit, tree_differences  # noqa: E402
@@ -302,7 +303,7 @@ def _check_wheel(py: Path, env: dict[str, str], wheel: Path, site: Path) -> dict
         so_entries = [line.split(",") for line in record.splitlines() if line.startswith("protocore/_rs.")]
         so_bytes = {name: archive.read(name) for name, _, _ in so_entries}
     probe = r'''
-import importlib, json, sys
+import importlib, importlib.metadata as metadata, json, sys
 import protocore, protocore._rs as rs, protocore._native as native
 modules, failures = sys.argv[1:], {}
 for name in modules:
@@ -315,7 +316,9 @@ engine = getattr(qe, "QueryEngine", None)
 core = getattr(rs, "QueryEngineCore", None)
 print(json.dumps({"package": protocore.__file__, "extension": rs.__file__, "native": native.__file__,
                   "modules": modules, "failures": failures, "stubs": rs.unbuilt_names(),
-                  "version": protocore.__version__, "runtime_info": hasattr(rs, "runtime_info"),
+                  "version": protocore.__version__, "dist_version": metadata.version("protocore"),
+                  "dist_extras": sorted(metadata.metadata("protocore").get_all("Provides-Extra") or []),
+                  "runtime_info": hasattr(rs, "runtime_info"),
                   "engine": {"built": engine is not None and not isinstance(engine, rs._Unbuilt),
                              "core": core is not None,
                              "core_in_mro": core is not None and core in getattr(engine, "__mro__", ())}}))
@@ -355,6 +358,13 @@ print(json.dumps({"package": protocore.__file__, "extension": rs.__file__, "nati
     if facts["engine"]["built"] and not facts["engine"]["core_in_mro"]:
         problems.append("protocore.runtime.query_engine.QueryEngine is built but protocore._rs.QueryEngineCore "
                         "is not in its MRO")
+    # The wheel is also the distribution `protocore` for the resolver and importlib.metadata (gate_dist_stub.py).
+    problems += [f"distribution: {line}" for line in gate_dist_stub.verify(wheel)]
+    if facts["dist_version"] != facts["version"]:
+        problems.append(f"importlib.metadata.version('protocore') is {facts['dist_version']}, "
+                        f"protocore.__version__ is {facts['version']}")
+    if "testing" not in facts["dist_extras"]:
+        problems.append(f"the distribution protocore has the extras {facts['dist_extras']}, no `testing`")
     facts["problems"] = problems
     facts["extension_sha256"] = _sha256(extension)
     return facts
@@ -573,6 +583,8 @@ def _build_wheel(py: Path, env: dict[str, str], features: str | None = GATE_WHEE
     wheels = sorted(out_dir.glob("*.whl"))
     if len(wheels) != 1:
         raise SystemExit(f"maturin left {len(wheels)} wheels in {out_dir}")
+    # maturin has no field for `Provides-Dist`; the line is added to the finished wheel (gate_dist_stub.py).
+    gate_dist_stub.finish(wheels[0])
     return wheels[0]
 
 
