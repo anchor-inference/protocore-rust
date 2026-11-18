@@ -251,7 +251,7 @@ impl SchemaRequest {
 
 /// `value` with each `#/$defs/<name>` reference written with `template`.
 fn templated(value: &mut Value, template: &str) {
-    match value {
+    protocore::exec::stack::deep(|| match value {
         Value::Object(map) => {
             for (key, item) in map.iter_mut() {
                 if key == "$ref"
@@ -270,7 +270,7 @@ fn templated(value: &mut Value, template: &str) {
             }
         }
         _ => {}
-    }
+    })
 }
 
 /// The schema of a document of one model, definitions and all.
@@ -279,7 +279,11 @@ pub(crate) fn json_schema(py: Python<'_>, name: &str) -> PyResult<Py<PyAny>> {
 }
 
 /// The schema of one model as `request` asks for it.
-pub(crate) fn json_schema_for(py: Python<'_>, name: &str, request: &SchemaRequest) -> PyResult<Py<PyAny>> {
+pub(crate) fn json_schema_for(
+    py: Python<'_>,
+    name: &str,
+    request: &SchemaRequest,
+) -> PyResult<Py<PyAny>> {
     let Some(spec) = model(name) else {
         return Err(pyo3::exceptions::PyKeyError::new_err(name.to_string()));
     };
@@ -1346,7 +1350,9 @@ pub(crate) fn model_repr(
         let held = crate::types::model::instance_dict(slf)?;
         for field in shadow.getattr("model_fields")?.try_iter()? {
             let field = field?;
-            let value = held.get_item(&field)?.unwrap_or_else(|| py.None().into_bound(py));
+            let value = held
+                .get_item(&field)?
+                .unwrap_or_else(|| py.None().into_bound(py));
             parts.push(format!("{}={}", field.str()?, value.repr()?.to_str()?));
         }
     }

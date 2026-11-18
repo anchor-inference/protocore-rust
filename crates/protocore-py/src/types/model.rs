@@ -1299,7 +1299,10 @@ pub fn declared_dict<'py>(model: &str, dict: Bound<'py, PyDict>) -> PyResult<Bou
     let items: Vec<(Bound<'py, PyAny>, Bound<'py, PyAny>)> = dict.items().extract()?;
     dict.clear();
     for key in &layout.keys {
-        if let Some((_, value)) = items.iter().find(|(held, _)| held.eq(key.bind(py)).unwrap_or(false)) {
+        if let Some((_, value)) = items
+            .iter()
+            .find(|(held, _)| held.eq(key.bind(py)).unwrap_or(false))
+        {
             dict.set_item(key.bind(py), value)?;
         }
     }
@@ -1397,7 +1400,6 @@ pub fn current_fields(
     obj: &Bound<'_, PyAny>,
     values: impl FnOnce() -> PyResult<Vec<(&'static str, Py<PyAny>)>>,
 ) -> PyResult<Vec<(String, Py<PyAny>)>> {
-    let py = obj.py();
     let dict = instance_dict(obj)?;
     // Everything, held-back fields included: they are handed out now.
     let all = values()?;
@@ -3662,9 +3664,13 @@ macro_rules! model_pydantic_schema {
             /// where nothing types it (`Any`, `dict[str, Any]`): the
             /// instance's own dump, given the options of the dump around it.
             #[classattr]
-            fn __pydantic_serializer__(py: pyo3::Python<'_>) -> pyo3::PyResult<pyo3::Py<pyo3::PyAny>> {
+            fn __pydantic_serializer__(
+                py: pyo3::Python<'_>,
+            ) -> pyo3::PyResult<pyo3::Py<pyo3::PyAny>> {
                 use pyo3::types::PyAnyMethods;
-                Ok($crate::types::model::field_schema_module(py)?.getattr("SERIALIZER")?.unbind())
+                Ok($crate::types::model::field_schema_module(py)?
+                    .getattr("SERIALIZER")?
+                    .unbind())
             }
         }
     };
