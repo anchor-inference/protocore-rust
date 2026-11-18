@@ -123,6 +123,11 @@ impl<R: OutcomeEntry> OutcomeBook<R> {
         self.records.len()
     }
 
+    /// Every record held, in the order they were first recorded.
+    pub fn records(&self) -> impl Iterator<Item = &R> {
+        self.records.values()
+    }
+
     pub fn is_empty(&self) -> bool {
         self.records.is_empty()
     }
