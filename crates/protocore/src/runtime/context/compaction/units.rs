@@ -77,7 +77,9 @@ pub(crate) fn has_tool_result(message: &Message) -> bool {
 #[derive(Clone, Debug, PartialEq, Eq)]
 #[non_exhaustive]
 pub struct SummarisationUnit {
+    /// The position the summary goes to.
     pub anchor_idx: usize,
+    /// Every position of the unit, in order.
     pub indices: Vec<usize>,
 }
 

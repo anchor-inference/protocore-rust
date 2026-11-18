@@ -45,8 +45,11 @@ const FLOOR_EXPLANATION: &str = "These messages were removed without a summary b
 /// Options of the floor beyond the history.
 #[derive(Clone, Debug, Default)]
 pub struct FloorOptions {
+    /// How many recent user turns the floor keeps; `None` is the constants' value.
     pub keep_recent_turns: Option<i64>,
+    /// The index from which no message is dropped.
     pub protect_tail_from_index: Option<i64>,
+    /// Whether turns seeded from earlier runs may be dropped too.
     pub compact_seeded_history: bool,
 }
 

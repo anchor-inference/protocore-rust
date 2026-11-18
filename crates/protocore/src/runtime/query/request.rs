@@ -43,18 +43,31 @@ use crate::runtime::tool_result_split::{project_result_content, py_len, split_pl
 /// The arguments of [`build_llm_request`] (`build_llm_request(*, ...)`).
 #[derive(Clone, Debug, Default)]
 pub struct RequestArgs {
+    /// The model to call.
     pub model: String,
+    /// The messages to send.
     pub messages: Vec<Arc<Message>>,
+    /// The output token limit.
     pub max_tokens: i64,
+    /// The tools to advertise.
     pub tools: Vec<ToolDefinition>,
+    /// The sampling temperature; `None` is the provider's.
     pub temperature: Option<f64>,
+    /// Whether extended thinking is on; `None` leaves it to the provider.
     pub thinking_enabled: Option<bool>,
+    /// The reasoning effort asked for.
     pub reasoning_effort: Option<String>,
+    /// The tool the model must call, when one is forced.
     pub forced_tool_choice: Option<String>,
+    /// Whether the model must call some tool.
     pub tool_choice_required: bool,
+    /// The response format, when one is required.
     pub response_format: Option<Map<String, Value>>,
+    /// Where the prompt-cache breakpoints go.
     pub cache_breakpoints: Option<Vec<CacheBreakpoint>>,
+    /// How many trailing messages change on every request and stay after the last breakpoint.
     pub volatile_suffix_messages: i64,
+    /// Correlation metadata of the call.
     pub observability: Option<LLMObservabilityContext>,
 }
 
@@ -148,6 +161,7 @@ pub struct EvictionStage<'h> {
 }
 
 impl<'h> EvictionStage<'h> {
+    /// The eviction stage of a history, under the engine's constants and the host's tool names.
     pub fn new(
         history: &'h HistorySnapshot,
         rc: &LoopConstants,
@@ -200,6 +214,7 @@ pub struct ImageRetentionStage<'r> {
 }
 
 impl<'r> ImageRetentionStage<'r> {
+    /// The image retention stage under `rc`.
     pub fn new(rc: &'r LoopConstants) -> Self {
         Self { rc, plan: None }
     }
@@ -244,14 +259,17 @@ pub struct ViewCache {
 }
 
 impl ViewCache {
+    /// An empty cache.
     pub fn new() -> Self {
         Self::default()
     }
 
+    /// How many messages it remembers.
     pub fn len(&self) -> usize {
         self.entries.len()
     }
 
+    /// Whether it remembers none.
     pub fn is_empty(&self) -> bool {
         self.entries.is_empty()
     }
@@ -272,6 +290,7 @@ pub struct OutboundPipeline<'s> {
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 #[non_exhaustive]
 pub struct PipelineStats {
+    /// How many messages the walk looked at.
     pub messages: usize,
     /// Messages of the view that are not the history's own.
     pub rewritten: usize,
@@ -282,6 +301,7 @@ pub struct PipelineStats {
 }
 
 impl<'s> OutboundPipeline<'s> {
+    /// A pipeline with no stages.
     pub fn new() -> Self {
         Self { stages: Vec::new() }
     }
@@ -364,7 +384,9 @@ impl<'s> OutboundPipeline<'s> {
 /// message no pass rewrites is the history's own `Arc`.
 #[non_exhaustive]
 pub struct LlmHistory {
+    /// The messages of the next request.
     pub view: Vec<Arc<Message>>,
+    /// The call ids whose results eviction replaced in them.
     pub evicted: Vec<String>,
 }
 

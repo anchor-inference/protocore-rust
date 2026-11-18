@@ -51,8 +51,10 @@ pub fn request_surface_tokens(tools: &[ToolDefinition], rc: &LoopConstants) -> i
 #[derive(Debug, thiserror::Error)]
 #[non_exhaustive]
 pub enum BudgetError {
+    /// The request does not fit the context window.
     #[error("{0}")]
     ContextWindowExceeded(Box<LlmError>),
+    /// A port failed while the request was sized.
     #[error(transparent)]
     Port(#[from] PortError),
 }
@@ -171,9 +173,13 @@ pub fn near_limit(estimate: i64, limit: i64, rc: &LoopConstants) -> bool {
 #[derive(Clone, Debug, PartialEq, Eq)]
 #[non_exhaustive]
 pub struct CountAnchor {
+    /// The model that counted.
     pub model: String,
+    /// What the provider said that request rendered to.
     pub measured: i64,
+    /// The content digest of every message that request carried.
     pub message_digests: HashSet<Arc<str>>,
+    /// The digest of everything else that decides its size: model, tools, extra.
     pub frame_digest: String,
 }
 
@@ -182,16 +188,19 @@ pub struct CountAnchor {
 #[non_exhaustive]
 pub struct ExactTokenCountCache {
     entries: indexmap::IndexMap<String, i64>,
+    /// The last request counted, when one was.
     pub anchor: Option<Arc<CountAnchor>>,
     /// Before this instant counting is not attempted again.
     pub backoff_until: Option<Instant>,
 }
 
 impl ExactTokenCountCache {
+    /// An empty cache.
     pub fn new() -> Self {
         Self::default()
     }
 
+    /// The count remembered under `key`.
     pub fn get(&mut self, key: &str) -> Option<i64> {
         let index = self.entries.get_index_of(key)?;
         let last = self.entries.len() - 1;
@@ -199,6 +208,7 @@ impl ExactTokenCountCache {
         self.entries.get(key).copied()
     }
 
+    /// Remember `count` under `key`, forgetting the oldest entries past `max_entries`.
     pub fn put(&mut self, key: &str, count: i64, max_entries: usize) {
         self.entries.shift_remove(key);
         self.entries.insert(key.to_string(), count);
@@ -207,10 +217,12 @@ impl ExactTokenCountCache {
         }
     }
 
+    /// How many counts it remembers.
     pub fn len(&self) -> usize {
         self.entries.len()
     }
 
+    /// Whether it remembers none.
     pub fn is_empty(&self) -> bool {
         self.entries.is_empty()
     }
@@ -303,7 +315,9 @@ pub fn message_digest(message: &Arc<Message>) -> Arc<str> {
 #[derive(Clone, Debug, PartialEq, Eq)]
 #[non_exhaustive]
 pub struct RequestDigests {
+    /// The digest of each message.
     pub messages: Vec<Arc<str>>,
+    /// The digest of everything else (system prompt, tools, settings).
     pub frame: String,
 }
 
@@ -511,9 +525,13 @@ fn count_warranted(
 #[derive(Clone, Debug, PartialEq)]
 #[non_exhaustive]
 pub struct FittedRequest {
+    /// The request, fitted.
     pub request: LLMRequest,
+    /// The heuristic's own count of the request, before calibration.
     pub raw_estimate: i64,
+    /// The calibrated estimate.
     pub estimate: i64,
+    /// What the provider said the request renders to, when it was asked.
     pub measured: Option<i64>,
 }
 
