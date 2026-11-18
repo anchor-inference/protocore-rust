@@ -174,6 +174,19 @@ pub fn unheld_fields() -> Vec<(&'static str, Value)> {
     vec![("last_heartbeat_ms", z())]
 }
 
+/// A value `<module>.<class>.model_validate` refused ([`ResumeError::Validation`]).
+#[derive(Debug)]
+pub struct ValidationRefusal {
+    /// The module that declares the model.
+    pub module: &'static str,
+    /// The model's class name.
+    pub class: &'static str,
+    /// The value the model refused.
+    pub value: Value,
+    /// Why, as the crate read it.
+    pub message: String,
+}
+
 /// Why a resume did not happen.
 #[derive(Debug)]
 pub enum ResumeError {
@@ -193,16 +206,7 @@ pub enum ResumeError {
     /// `<module>.<class>.model_validate(value)` refused the value: the host
     /// raises the model's own `ValidationError` by validating it again.
     /// `message` is the crate's reading of the refusal.
-    Validation {
-        /// The module that declares the model.
-        module: &'static str,
-        /// The model's class name.
-        class: &'static str,
-        /// The value the model refused.
-        value: Value,
-        /// Why, as the crate read it.
-        message: String,
-    },
+    Validation(Box<ValidationRefusal>),
     /// A part the native engine cannot restore yet, or a port's error.
     Turn(TurnError),
 }
@@ -1075,11 +1079,13 @@ async fn resume_pulled(
         Some(history) => py_iter(history)?
             .into_iter()
             .map(|m| {
-                Message::from_json(m.clone()).map_err(|message| ResumeError::Validation {
-                    module: "protocore.contracts.types",
-                    class: "Message",
-                    value: m,
-                    message,
+                Message::from_json(m.clone()).map_err(|message| {
+                    ResumeError::Validation(Box::new(ValidationRefusal {
+                        module: "protocore.contracts.types",
+                        class: "Message",
+                        value: m,
+                        message,
+                    }))
                 })
             })
             .collect::<Result<Vec<_>, _>>()?
@@ -1127,12 +1133,12 @@ async fn resume_pulled(
     let restored_run_cause = match snapshot.get("run_cause") {
         Some(raw @ Value::Object(_)) => Some(
             serde_json::from_value::<RunCause>(raw.clone()).map_err(|e| {
-                ResumeError::Validation {
+                ResumeError::Validation(Box::new(ValidationRefusal {
                     module: "protocore.contracts.outcome",
                     class: "RunCause",
                     value: raw.clone(),
                     message: e.to_string(),
-                }
+                }))
             })?,
         ),
         _ => None,

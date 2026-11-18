@@ -18,7 +18,9 @@
 
 use futures::future::BoxFuture;
 use protocore::ports::DriveScope;
-use protocore::runtime::query_engine::resume::{ResumeError, ResumeOutcome, resume_from_snapshot};
+use protocore::runtime::query_engine::resume::{
+    ResumeError, ResumeOutcome, ValidationRefusal, resume_from_snapshot,
+};
 use protocore::runtime::query_engine::{QueryEngine, TurnError};
 use serde_json::{Map, Value};
 
@@ -87,12 +89,13 @@ fn resume_failure(error: ResumeError) -> TurnFailure {
                 Err(error) => error,
             }))
         }
-        ResumeError::Validation {
-            module,
-            class,
-            value,
-            message,
-        } => TurnFailure::Raise(Box::new(move |py| {
+        ResumeError::Validation(refusal) => TurnFailure::Raise(Box::new(move |py| {
+            let ValidationRefusal {
+                module,
+                class,
+                value,
+                message,
+            } = *refusal;
             // `Model.model_validate(value)` of the reference: the model's own
             // `ValidationError`, made by validating the value again.
             let raised = pythonize::pythonize(py, &value)
