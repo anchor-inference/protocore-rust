@@ -62,12 +62,18 @@ mod tests {
             .expect("the manifest declares features");
         assert!(features.contains("test-support = []"));
         assert!(
-            !features.lines().any(|line| line.trim_start().starts_with("default")),
+            !features
+                .lines()
+                .any(|line| line.trim_start().starts_with("default")),
             "no default feature turns the test doubles on"
         );
         let lib = include_str!("lib.rs");
-        let gated = "#[cfg(any(test, feature = \"test-support\"))]\n#[doc(hidden)]\npub mod tests_support;";
-        assert!(lib.contains(gated), "tests_support is gated on the feature and hidden");
+        let gated =
+            "#[cfg(any(test, feature = \"test-support\"))]\n#[doc(hidden)]\npub mod tests_support;";
+        assert!(
+            lib.contains(gated),
+            "tests_support is gated on the feature and hidden"
+        );
     }
 
     #[test]

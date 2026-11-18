@@ -42,6 +42,7 @@ pub const EXECUTION_PROFILES: &[&str] = &["default", "plan"];
 
 /// One entry of `discovered_tools: tuple[str | Mapping[str, Any], ...]`.
 #[derive(Clone, Debug, PartialEq)]
+#[non_exhaustive]
 pub enum DiscoveredTool {
     Name(String),
     Entry(Map<String, Value>),
@@ -49,6 +50,7 @@ pub enum DiscoveredTool {
 
 /// `QueryEngineConfig` (`query_engine.py:405`).
 #[derive(Clone)]
+#[non_exhaustive]
 pub struct QueryEngineConfig {
     pub run_id: String,
     pub tenant_id: String,
@@ -109,6 +111,7 @@ pub struct QueryEngineConfig {
 /// `ValueError` of `__post_init__`.
 #[derive(Clone, Debug, PartialEq, Eq, thiserror::Error)]
 #[error("{0}")]
+#[non_exhaustive]
 pub struct ConfigError(pub String);
 
 impl QueryEngineConfig {

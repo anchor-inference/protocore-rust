@@ -546,6 +546,7 @@ impl StopFlag {
 }
 
 /// The engine's state and the flags read outside its lock.
+#[non_exhaustive]
 pub struct StateCell {
     state: LevelLock<EngineState>,
     /// What looks at the messages the host may have changed in place,

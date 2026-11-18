@@ -34,6 +34,7 @@ pub struct PerTurnState {
 
 /// The forcing a continuation run carries (`carried_forcing`, `:2048-2058`).
 #[derive(Clone, Debug, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct CarriedForcing {
     pub forced: bool,
     pub attempts: i64,

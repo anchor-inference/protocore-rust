@@ -458,6 +458,7 @@ pub fn has_terminal_tool_result(engine: &QueryEngine) -> bool {
 }
 
 /// The engine as `correctness_bind` sees it, inside one drive.
+#[non_exhaustive]
 pub struct EngineCorrectness<'a> {
     pub engine: &'a QueryEngine,
     pub cx: &'a CallCx,
@@ -1962,6 +1963,7 @@ impl run_settled::SettledHost for QueryEngine {
 /// the compaction gate reads and the uncalibrated one the request's prompt
 /// estimate is built from.
 #[derive(Clone, Copy, Debug)]
+#[non_exhaustive]
 pub struct HistoryEstimate {
     pub calibrated: i64,
     pub uncalibrated: i64,
@@ -2148,6 +2150,7 @@ pub mod policies {
     /// where it would, the consultation refuses loudly rather than answer
     /// `proceed` for it. A host that installs a policy under the name takes
     /// the decision over, and nothing is refused.
+    #[non_exhaustive]
     pub struct NotBuilt {
         pub name: &'static str,
         /// The reference's class.

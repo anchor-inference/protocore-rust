@@ -20,6 +20,7 @@ use crate::ports::history::HistorySnapshot;
 
 /// The `ValueError`s of `run(initial_message=None)` (`query_engine.py:2023-2035`).
 #[derive(Clone, Debug, PartialEq, Eq, thiserror::Error)]
+#[non_exhaustive]
 pub enum AdmissionError {
     #[error(
         "run(initial_message=None) needs a non-empty history to continue from, but history is empty."

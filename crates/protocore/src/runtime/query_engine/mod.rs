@@ -555,6 +555,7 @@ pub struct EngineShared {
 /// and the first replacement after that keeps the old items in `before`
 /// for it and moves `epoch`.
 #[derive(Debug)]
+#[non_exhaustive]
 pub struct Replaced<T> {
     pub watched: bool,
     pub epoch: u64,
@@ -586,6 +587,7 @@ impl<T> Replaced<T> {
 
 /// The lists the turn assigns afresh ([`Replaced`]).
 #[derive(Debug, Default)]
+#[non_exhaustive]
 pub struct ReplacedLists {
     pub usage_rows: Replaced<crate::runtime::usage_ledger::UsageRow>,
     pub steer_queue: Replaced<crate::runtime::live_control::QueueEntry>,
@@ -1235,6 +1237,7 @@ pub type HostRuleFiles = (Vec<(String, String)>, Vec<String>);
 
 /// The keywords of a compaction pass the host's manager runs.
 #[derive(Clone, Debug)]
+#[non_exhaustive]
 pub struct HostPassCall {
     /// `force_compaction` rather than `run_compaction`.
     pub force: bool,
@@ -1276,6 +1279,7 @@ pub fn unbuilt_port_error(area: &str, what: &str) -> PortError {
 }
 
 /// [`QueryEngine`] as `ITurnState` (`contracts/turn_policy.py:110`).
+#[non_exhaustive]
 pub struct EngineTurnState(pub QueryEngine);
 
 impl crate::ports::policy::TurnState for EngineTurnState {
