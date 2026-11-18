@@ -38,6 +38,7 @@ from __future__ import annotations
 
 import argparse
 import copy
+import gc
 import json
 import logging
 import platform
@@ -222,11 +223,28 @@ def _prompt_rows(repeat: int) -> list[dict]:
             _measure(f"render leader_system ({len(leader)} cases)", repeat, lambda: render(leader))]
 
 
+def _collector_rows(repeat: int) -> list[dict]:
+    """What a full collection costs with a history of 3k messages alive, and how many objects it walks.
+
+    The turn's measurements keep a collection out of their timing
+    (``turn_bench._measure``); this row is where its cost is seen, beside the
+    pin's. ``gc tracked objects`` is a count, not a time.
+    """
+    history = _history(SNAPSHOT_HISTORY)
+    gc.collect()
+    tracked = {"name": f"gc tracked objects h={SNAPSHOT_HISTORY}", "unit": "objects",
+               "median": float(len(gc.get_objects())), "n": 1}
+    row = _measure(f"gc full collect h={SNAPSHOT_HISTORY}", repeat, gc.collect)
+    del history
+    return [row, tracked]
+
+
 def run(repeat: int, quick: bool) -> list[dict]:
     sizes = QUICK_SIZES if quick else HISTORY_SIZES
     rows: list[dict] = []
     for part in (lambda: _request_rows(repeat, sizes), lambda: _trim_rows(repeat, sizes),
-                 lambda: _snapshot_rows(repeat), lambda: _model_rows(repeat), lambda: _prompt_rows(repeat)):
+                 lambda: _snapshot_rows(repeat), lambda: _model_rows(repeat), lambda: _prompt_rows(repeat),
+                 lambda: _collector_rows(repeat)):
         started = time.perf_counter()
         try:
             got = part()
