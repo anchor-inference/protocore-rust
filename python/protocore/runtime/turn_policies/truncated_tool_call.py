@@ -29,7 +29,6 @@ after a stop is observed, and every call a gate holds is parked, not just the
 first.
 """
 from __future__ import annotations
-from protocore._rs import _Unbuilt
 import json
 from collections.abc import AsyncIterator, Callable, Sequence
 from typing import Any
@@ -54,7 +53,7 @@ ParkedAnnouncer = Callable[[Any, Any], TurnEvent]
 ResultIsTerminal = Callable[[Any, str], bool]
 ToolUseStop = Callable[[Any], TurnEvent]
 RecoveryResultEvent = Callable[[Any, str, str], TurnEvent]
-_CHARS_PER_LINE = _Unbuilt("protocore.runtime.turn_policies.truncated_tool_call._CHARS_PER_LINE")
-_ESTIMATE_TARGET_BYTES = _Unbuilt("protocore.runtime.turn_policies.truncated_tool_call._ESTIMATE_TARGET_BYTES")
-TruncatedToolCallRecoveryPolicy = _Unbuilt("protocore.runtime.turn_policies.truncated_tool_call.TruncatedToolCallRecoveryPolicy")
+from protocore._rs.runtime.turn_policies.truncated_tool_call import _CHARS_PER_LINE as _CHARS_PER_LINE
+from protocore._rs.runtime.turn_policies.truncated_tool_call import _ESTIMATE_TARGET_BYTES as _ESTIMATE_TARGET_BYTES
+from protocore._rs.runtime.turn_policies.truncated_tool_call import TruncatedToolCallRecoveryPolicy as TruncatedToolCallRecoveryPolicy
 __all__ = ["TruncatedToolCallRecoveryPolicy"]

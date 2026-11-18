@@ -14,13 +14,19 @@
 use pyo3::prelude::*;
 
 pub(crate) mod class_coordinates;
+mod classes;
 mod deadline_clock;
 mod engine;
 mod execution_profile;
 mod fire_lifecycle;
+mod host_engine;
+mod host_fns;
+mod host_turn;
 mod loop_guard;
 mod loop_strategies;
 mod per_iteration;
+mod plan_stream;
+mod policy_leaves;
 mod pyvalue;
 pub(crate) mod records;
 mod registry;
@@ -34,6 +40,9 @@ pub(crate) fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
     loop_guard::register(m)?;
     loop_strategies::register(m)?;
     per_iteration::register(m)?;
+    plan_stream::register(m)?;
+    policy_leaves::register(m)?;
+    classes::register(m)?;
     records::register(m)?;
     registry::register(m)?;
     Ok(())
