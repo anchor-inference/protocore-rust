@@ -339,6 +339,9 @@ impl HostToolDispatcher for PyHostDispatcher {
             return Err(no_drive());
         };
         let dispatcher = self.dispatcher.clone();
+        // A read of the host's object made on the turn's behalf: counted
+        // with the turn's calls into the host.
+        crate::rt::counters::INLINE_HOST_CALLS.bump();
         let read = drive.on_loop_blocking(move |py| {
             Some(
                 read_cap_inputs(dispatcher.bind(py)).map_err(|err| port_error_from_py(py, err)),

@@ -382,3 +382,27 @@ async def test_a_cap_defined_on_the_dispatcher_after_the_assignment_refuses_the_
         _Later._apply_consecutive_error_cap = own_cap  # type: ignore[method-assign,assignment]
     with pytest.raises(UnbuiltError, match=r"_apply_consecutive_error_cap"):
         await _run(engine, "read a and b")
+
+
+@pytest.mark.asyncio
+async def test_a_dispatcher_nothing_changed_on_is_not_read_again() -> None:
+    # Two applications of the cap per run. With nothing changed on the object
+    # since it was read, an application asks the host nothing; one change
+    # makes one read, at the next application.
+    import protocore._rs as rs
+
+    async def calls_into_the_host(change: bool) -> int:
+        engine = _engine(_failing_batch(), _ReadTool())
+        dispatcher = _FailingDispatcher()
+        dispatcher._resilience_classifier = _TransportDown()
+        engine._tool_dispatcher = dispatcher
+        if change:
+            dispatcher.note = "changed"  # type: ignore[attr-defined]
+        before = rs.runtime_info()["inline_host_calls"]
+        await _run(engine, "read a and b")
+        assert engine.run_state.consecutive_error.signature == "Read:TRANSPORT_DOWN"
+        return rs.runtime_info()["inline_host_calls"] - before
+
+    unchanged = await calls_into_the_host(change=False)
+    changed = await calls_into_the_host(change=True)
+    assert changed == unchanged + 1
