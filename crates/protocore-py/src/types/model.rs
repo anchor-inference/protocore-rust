@@ -2241,6 +2241,36 @@ fn subclass_module(py: Python<'_>) -> PyResult<Bound<'_, pyo3::types::PyModule>>
     Ok(module.bind(py).clone())
 }
 
+/// The check a field validator of the pin that reads a field's text after
+/// its type makes (`ToolResultImage.mime_type`, the caps of
+/// `ToolUseBlock.arguments_json`, `ToolCallRecord.arguments_json`,
+/// `AgentEnvelope.payload`, `SubagentTask.task_prompt`), the crate's own: the
+/// value when it passes, the validator's `ValueError` when it does not. The
+/// refusal's mirror calls it where the pin's validator runs.
+#[pyfunction]
+fn field_check<'py>(
+    model: &str,
+    field: &str,
+    value: &Bound<'py, PyAny>,
+) -> PyResult<Bound<'py, PyAny>> {
+    use protocore::contracts::types::{blocks, records};
+    let text: String = value.extract()?;
+    let checked = match (model, field) {
+        ("ToolResultImage", "mime_type") => blocks::check_image_media_type(&text),
+        ("ToolUseBlock", "arguments_json") => blocks::cap_tool_call_arguments(&text),
+        ("ToolCallRecord", "arguments_json") => records::cap_record_arguments(&text),
+        ("AgentEnvelope", "payload") => records::cap_envelope_payload(&text),
+        ("SubagentTask", "task_prompt") => records::cap_delegate_task(&text),
+        _ => {
+            return Err(pyo3::exceptions::PyKeyError::new_err(format!(
+                "no native check of {model}.{field}"
+            )));
+        }
+    };
+    checked.map_err(pyo3::exceptions::PyValueError::new_err)?;
+    Ok(value.clone())
+}
+
 const REFUSAL_SOURCE: &str = include_str!("model/refusal.py");
 
 static REFUSAL_MODULE: pyo3::sync::PyOnceLock<Py<pyo3::types::PyModule>> =
@@ -2262,8 +2292,13 @@ fn refusal_module(py: Python<'_>) -> PyResult<Bound<'_, pyo3::types::PyModule>> 
         let catalog = PyDict::new(py);
         for spec in crate::types::model_catalog::MODELS.iter() {
             let before = pyo3::types::PyTuple::new(py, spec.before)?;
-            catalog.set_item((spec.module, spec.name), (spec.extra, before, spec.checked))?;
+            let after = pyo3::types::PyTuple::new(py, spec.after)?;
+            catalog.set_item(
+                (spec.module, spec.name),
+                (spec.extra, before, spec.checked, after),
+            )?;
         }
+        module.setattr("native_field_check", wrap_pyfunction!(field_check, &module)?)?;
         module.call_method1("install", (catalog,))?;
         Ok(module.unbind())
     })?;
