@@ -55,6 +55,7 @@ const WS: &str = r"\s\x1c-\x1f";
 
 /// A summary as it will be committed, and how it got that way (`Carrier`).
 #[derive(Clone, Debug, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct Carrier {
     pub text: String,
     pub tokens: i64,

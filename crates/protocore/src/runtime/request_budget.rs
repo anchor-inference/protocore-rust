@@ -49,6 +49,7 @@ pub fn request_surface_tokens(tools: &[ToolDefinition], rc: &LoopConstants) -> i
 
 /// A refusal of the budget: `LLMContextWindowExceeded`, or a port's error.
 #[derive(Debug, thiserror::Error)]
+#[non_exhaustive]
 pub enum BudgetError {
     #[error("{0}")]
     ContextWindowExceeded(Box<LlmError>),
@@ -168,6 +169,7 @@ pub fn near_limit(estimate: i64, limit: i64, rc: &LoopConstants) -> bool {
 
 /// The last full request the provider counted (`CountAnchor`).
 #[derive(Clone, Debug, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct CountAnchor {
     pub model: String,
     pub measured: i64,
@@ -177,6 +179,7 @@ pub struct CountAnchor {
 
 /// What one run has learned from counting (`ExactTokenCountCache`).
 #[derive(Debug, Default)]
+#[non_exhaustive]
 pub struct ExactTokenCountCache {
     entries: indexmap::IndexMap<String, i64>,
     pub anchor: Option<Arc<CountAnchor>>,
@@ -298,6 +301,7 @@ pub fn message_digest(message: &Arc<Message>) -> Arc<str> {
 
 /// A request's content, digested per message and for the frame (`RequestDigests`).
 #[derive(Clone, Debug, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct RequestDigests {
     pub messages: Vec<Arc<str>>,
     pub frame: String,
@@ -362,6 +366,7 @@ pub type CountCall<'c> = &'c mut (
 
 /// How a count failed: an exception of the provider or the timeout.
 #[derive(Debug)]
+#[non_exhaustive]
 pub enum CountFailure {
     /// `except Exception` takes it: the estimate is used.
     Failed(String),
@@ -504,6 +509,7 @@ fn count_warranted(
 
 /// A request fitted to the window and the sizes the fit used (`FittedRequest`).
 #[derive(Clone, Debug, PartialEq)]
+#[non_exhaustive]
 pub struct FittedRequest {
     pub request: LLMRequest,
     pub raw_estimate: i64,

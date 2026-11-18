@@ -75,6 +75,7 @@ pub(crate) fn has_tool_result(message: &Message) -> bool {
 /// One atomic compaction unit (`_SummarisationUnit`): history positions that
 /// are summarised or skipped together.
 #[derive(Clone, Debug, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct SummarisationUnit {
     pub anchor_idx: usize,
     pub indices: Vec<usize>,

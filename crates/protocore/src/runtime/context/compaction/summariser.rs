@@ -106,6 +106,7 @@ pub struct CompactionStore {
 
 /// What one summariser call produced (`_SummaryOutcome`).
 #[derive(Clone, Debug, PartialEq)]
+#[non_exhaustive]
 pub struct SummaryOutcome {
     pub anchor_key: String,
     pub replacement: Option<Message>,

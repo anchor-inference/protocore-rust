@@ -140,6 +140,7 @@ pub trait ViewStage {
 
 /// Eviction of unmarked read-shaped results (`evict_history_for_llm`), as a
 /// stage: the plan is made over the engine's whole history.
+#[non_exhaustive]
 pub struct EvictionStage<'h> {
     plan: Option<EvictionPlan<'h>>,
     /// The evicted call ids, in view order.
@@ -269,6 +270,7 @@ pub struct OutboundPipeline<'s> {
 
 /// What the last [`OutboundPipeline::run`] did.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct PipelineStats {
     pub messages: usize,
     /// Messages of the view that are not the history's own.
@@ -360,6 +362,7 @@ impl<'s> OutboundPipeline<'s> {
 /// in it (`_llm_history(engine)`, `query.py:1159-1227`). Every pass rewrites
 /// the view only - the engine's history keeps the whole values - and a
 /// message no pass rewrites is the history's own `Arc`.
+#[non_exhaustive]
 pub struct LlmHistory {
     pub view: Vec<Arc<Message>>,
     pub evicted: Vec<String>,

@@ -21,6 +21,7 @@ use crate::prompts::env::py_isspace;
 
 /// `CompactionVariant = Literal["SNAPSHOT", "RERUN"]`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[non_exhaustive]
 pub enum CompactionVariant {
     Snapshot,
     Rerun,

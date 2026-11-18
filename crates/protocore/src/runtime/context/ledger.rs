@@ -442,6 +442,7 @@ fn py_int(value: &Value) -> i64 {
 /// One passage of the operator's, whole, and where it can be read again
 /// (`OperatorQuote`).
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
+#[non_exhaustive]
 pub struct OperatorQuote {
     pub text: String,
     pub source: String,
@@ -539,6 +540,7 @@ fn cut_to_tokens(text: &str, room_tokens: i64, rc: &LoopConstants) -> String {
 
 /// One identifier's entry: kind, rank, the line it stood on.
 #[derive(Clone, Debug, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct IdentifierEntry {
     pub kind: String,
     pub rank: i64,
@@ -547,6 +549,7 @@ pub struct IdentifierEntry {
 
 /// The structured state behind the ledger message (`Ledger`).
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct Ledger {
     pub operator: Vec<OperatorQuote>,
     pub operator_dropped: i64,
