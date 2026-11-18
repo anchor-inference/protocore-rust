@@ -183,11 +183,15 @@ pub trait ToolRegistry: Send + Sync {
 #[derive(Clone, Debug, Default)]
 #[non_exhaustive]
 pub struct ToolSearchArgs<'a> {
+    /// At most this many tools.
     pub top_k: i64,
     /// `""` by default.
     pub tenant_id: &'a str,
+    /// The only tool names that may be returned; `None` is any.
     pub whitelist: Option<&'a [String]>,
+    /// The visibility policy that hides tools from the search.
     pub policy: Option<&'a ToolVisibilityPolicy>,
+    /// The ranking settings; `None` is the registry's default.
     pub retrieval: Option<&'a RetrievalSettings>,
 }
 
@@ -197,7 +201,9 @@ pub struct ToolSearchArgs<'a> {
 pub struct SurfaceArgs<'a> {
     /// `""` by default.
     pub query: &'a str,
+    /// How many deferred tools retrieval adds; `None` is the registry's default.
     pub top_k: Option<i64>,
+    /// The ranking settings; `None` is the registry's default.
     pub retrieval: Option<&'a RetrievalSettings>,
 }
 
@@ -205,11 +211,18 @@ pub struct SurfaceArgs<'a> {
 #[derive(Clone, Debug)]
 #[non_exhaustive]
 pub struct GroupDeclaration {
+    /// The group's name.
     pub name: String,
+    /// What the group's tools are for, as the model reads it.
     pub description: String,
+    /// Whether the group's tools are named when it loads (a dynamic group) rather than declared up
+    /// front.
     pub dynamic: bool,
+    /// The prefix of the names of a dynamic group's tools.
     pub prefix: Option<String>,
+    /// When the group loads (`eager`, `on_demand`, ...).
     pub load: String,
+    /// Instructions put into the prompt when the group loads.
     pub instructions: String,
 }
 

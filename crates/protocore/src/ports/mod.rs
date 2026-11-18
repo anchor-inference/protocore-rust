@@ -68,18 +68,22 @@ pub use drive::{
 pub struct HostValue(Arc<dyn Any + Send + Sync>);
 
 impl HostValue {
+    /// A host value holding `value`.
     pub fn new<T: Any + Send + Sync>(value: T) -> Self {
         Self(Arc::new(value))
     }
 
+    /// A host value of an object already shared.
     pub fn from_arc(value: Arc<dyn Any + Send + Sync>) -> Self {
         Self(value)
     }
 
+    /// The object, when it is a `T`.
     pub fn downcast_ref<T: Any>(&self) -> Option<&T> {
         self.0.downcast_ref()
     }
 
+    /// The shared object.
     pub fn as_arc(&self) -> &Arc<dyn Any + Send + Sync> {
         &self.0
     }
@@ -114,6 +118,7 @@ pub struct Raised {
 }
 
 impl Raised {
+    /// An exception of the class chain `classes` (the class first, then its bases) and `message`.
     pub fn new<I, S>(classes: I, message: impl Into<Arc<str>>) -> Self
     where
         I: IntoIterator<Item = S>,
@@ -154,14 +159,17 @@ impl Raised {
         self.classes.first().map_or("builtins.Exception", |c| c)
     }
 
+    /// The class chain, the exception's own class first.
     pub fn classes(&self) -> &[Box<str>] {
         &self.classes
     }
 
+    /// The message.
     pub fn message(&self) -> &str {
         &self.message
     }
 
+    /// The host's own exception object, when the host raised it.
     pub fn origin(&self) -> Option<&HostValue> {
         self.origin.as_ref()
     }
@@ -221,6 +229,7 @@ impl PortError {
         PortError::Exception(Raised::new(classes, message))
     }
 
+    /// The exception, whichever way it is caught.
     pub fn raised(&self) -> &Raised {
         match self {
             PortError::Cancelled(r) | PortError::Exception(r) | PortError::Base(r) => r,
@@ -328,16 +337,27 @@ impl<T> Interruptible for NativeCall<'_, T> {
 #[derive(Clone)]
 #[non_exhaustive]
 pub struct Ports {
+    /// The model.
     pub llm: Arc<dyn llm::LlmProvider>,
+    /// The tools.
     pub tools: Arc<dyn tools::ToolRegistry>,
+    /// Where the turn's durable events go.
     pub events: Arc<dyn drive::EventStream>,
+    /// The hooks.
     pub hooks: Arc<dyn hooks::HookManager>,
+    /// The skills.
     pub skills: Arc<dyn stores::SkillStore>,
+    /// Where large values are stored.
     pub blobs: Arc<dyn stores::BlobStore>,
+    /// The model that writes compaction summaries; `None` is the turn's model.
     pub compaction_provider: Option<Arc<dyn llm::LlmProvider>>,
+    /// The chain of fallback providers, when the host gives one.
     pub provider_chain: Option<Arc<dyn llm::ProviderChain>>,
+    /// Where background work runs, when the host gives one.
     pub background_pool: Option<Arc<dyn background::BackgroundTaskPool>>,
+    /// The lifecycle middleware, when the host gives one.
     pub lifecycle_hooks: Option<Arc<dyn hooks::LifecycleRegistry>>,
+    /// The tool safety policies the permission gate consults, in order.
     pub tool_safety_policies: Arc<[Arc<dyn tools::ToolSafetyPolicy>]>,
     /// Whether the host passed no policies at all
     /// (`tool_safety_policies=None`, `runtime/query_engine.py:1184`): the
@@ -345,8 +365,11 @@ pub struct Ports {
     /// `tool_safety_policies` is empty. `false` with an empty list is a
     /// host that passed an empty sequence: no policies.
     pub tool_safety_policies_default: bool,
+    /// The summariser ladder of session compaction, in order.
     pub compaction_providers: Arc<[llm::Summariser]>,
+    /// Where tool outcomes are recorded for replay, when the host gives one.
     pub tool_outcome_store: Option<Arc<dyn tools::ToolOutcomeStore>>,
+    /// The turn policies the host adds to the core's.
     pub turn_policies: Arc<[Arc<dyn policy::TurnPolicy>]>,
     /// `engine._tool_dispatcher` when the host put a `ToolDispatcher` there
     /// (`runtime/query.py:13582`): the dispatches of the turn go through it.

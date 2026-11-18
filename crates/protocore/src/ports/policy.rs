@@ -55,12 +55,15 @@ pub trait TurnState: Send + Sync {
     }
     /// `state` (`:123`).
     fn state(&self, cx: &CallCx) -> Result<LoopState, PortError>;
+    /// `state = …`.
     fn set_state(&self, cx: &CallCx, state: LoopState) -> Result<(), PortError>;
     /// `compaction_backoff_left` (`:125`).
     fn compaction_backoff_left(&self, cx: &CallCx) -> Result<i64, PortError>;
+    /// `compaction_backoff_left = …`.
     fn set_compaction_backoff_left(&self, cx: &CallCx, value: i64) -> Result<(), PortError>;
     /// `compaction_backoff_prompt_tokens` (`:128`).
     fn compaction_backoff_prompt_tokens(&self, cx: &CallCx) -> Result<i64, PortError>;
+    /// `compaction_backoff_prompt_tokens = …`.
     fn set_compaction_backoff_prompt_tokens(
         &self,
         cx: &CallCx,

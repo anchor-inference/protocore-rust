@@ -15,11 +15,14 @@ use super::{PortError, PortFuture};
 /// tells them apart by `isinstance` (`runtime/query.py:13650-13665`).
 #[derive(Clone, Debug, PartialEq)]
 pub enum StreamItem {
+    /// A normalised provider delta.
     Delta(ProviderDelta),
+    /// An Anthropic-aligned stream event.
     Event(LLMStreamEvent),
 }
 
 impl StreamItem {
+    /// Which kind the item is.
     pub fn kind(&self) -> StreamKind {
         match self {
             StreamItem::Delta(_) => StreamKind::Delta,
@@ -28,10 +31,13 @@ impl StreamItem {
     }
 }
 
+/// The two kinds of item a provider stream may carry.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum StreamKind {
+    /// Provider deltas.
     Delta,
+    /// Stream events.
     Event,
 }
 
@@ -131,13 +137,16 @@ pub trait ProviderChain: Send + Sync {
 /// provider and the model to ask it for.
 #[derive(Clone)]
 pub struct Summariser {
+    /// The provider.
     pub provider: Arc<dyn LlmProvider>,
+    /// The model it is asked for.
     pub model: String,
     /// How reports name the rung; the model name when empty.
     pub label: String,
 }
 
 impl Summariser {
+    /// The rung's name, for events and logs.
     pub fn name(&self) -> &str {
         if self.label.is_empty() {
             &self.model
@@ -156,6 +165,7 @@ pub struct UniformStream {
 }
 
 impl UniformStream {
+    /// The stream `inner`, held to the kind of its first item.
     pub fn new(inner: ProviderStream) -> Self {
         Self { inner, kind: None }
     }
