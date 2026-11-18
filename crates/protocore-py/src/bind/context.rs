@@ -12,11 +12,11 @@
 //! turn calls the crate's functions directly.
 
 mod carrier;
-mod compaction_private;
+pub(crate) mod compaction_private;
 pub(crate) mod engine_state;
 mod history;
 mod ledger;
-mod models;
+pub(crate) mod models;
 mod private;
 mod tiers;
 

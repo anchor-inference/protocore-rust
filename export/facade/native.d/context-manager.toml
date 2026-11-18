@@ -68,4 +68,5 @@ names = [
     "protocore.runtime.context.session_memory._tag_seeded_reference",
     "protocore.runtime.context.session_memory._tail_by_budget",
     "protocore.runtime.context.session_compaction._guard",
+    "protocore.runtime.context.session_compaction._Run",
 ]

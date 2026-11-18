@@ -696,7 +696,7 @@ fn _ledger_position(
 // ---- the coroutines ---------------------------------------------------------------
 
 /// What a coroutine answers, made on the loop's thread.
-struct Answer(Box<dyn FnOnce(Python<'_>) -> PyResult<Py<PyAny>> + Send>);
+pub(crate) struct Answer(pub(crate) Box<dyn FnOnce(Python<'_>) -> PyResult<Py<PyAny>> + Send>);
 
 impl IntoPy for Answer {
     fn into_py(self: Box<Self>, py: Python<'_>) -> PyResult<Py<PyAny>> {
@@ -713,12 +713,12 @@ fn no_events(
     ))
 }
 
-type Admit<R> = Box<dyn FnOnce(Python<'_>) -> PyResult<R> + Send>;
-type Run<R> = Box<dyn FnOnce(R, Drive) -> BoxFuture<'static, DriveResult> + Send>;
+pub(crate) type Admit<R> = Box<dyn FnOnce(Python<'_>) -> PyResult<R> + Send>;
+pub(crate) type Run<R> = Box<dyn FnOnce(R, Drive) -> BoxFuture<'static, DriveResult> + Send>;
 
 /// A helper the pin awaits: its arguments read at the first step, its work on
 /// the runtime.
-struct Helper<R: Send + 'static> {
+pub(crate) struct Helper<R: Send + 'static> {
     admit: Option<Admit<R>>,
     read: Option<R>,
     run: Run<R>,
@@ -745,7 +745,7 @@ impl<R: Send + 'static> TurnBody for Helper<R> {
     }
 }
 
-fn awaitable<R: Send + 'static>(
+pub(crate) fn awaitable<R: Send + 'static>(
     py: Python<'_>,
     admit: Admit<R>,
     run: Run<R>,

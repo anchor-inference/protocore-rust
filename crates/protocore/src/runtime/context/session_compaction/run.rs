@@ -583,6 +583,114 @@ impl Run {
     }
 }
 
+/// `_Run` as a host builds one by hand: one compaction's fixed inputs, and
+/// the counters a call leaves behind.
+pub struct RunParts {
+    pub settings: SessionCompactionSettings,
+    pub prompts: SummaryPrompts,
+    pub language: String,
+    pub focus: String,
+    pub observability: Option<LLMObservabilityContext>,
+    pub progress: Option<ProgressFn>,
+    pub cancel: Option<Arc<dyn CancelFlag>>,
+    pub sleep: SleepFn,
+    pub timer: Arc<dyn Timer>,
+    pub detach: Arc<dyn Detach>,
+    pub parts: i64,
+    pub merge_rounds: i64,
+    pub section_problem: String,
+    pub done: i64,
+}
+
+/// The counters of a [`HostRun`]: `parts`, `merge_rounds`,
+/// `section_problem`, `done`.
+pub type RunCounters = (i64, i64, String, i64);
+
+/// A `_Run` of the host's: the compaction's own methods over inputs the host
+/// gave, each on the call's cancel signal.
+pub struct HostRun(Arc<Run>);
+
+impl HostRun {
+    pub fn new(parts: RunParts) -> Self {
+        Self(Arc::new(Run {
+            settings: parts.settings,
+            prompts: parts.prompts,
+            language: parts.language,
+            focus: parts.focus,
+            observability: parts.observability,
+            progress: parts.progress,
+            cancel: parts.cancel,
+            sleep: parts.sleep,
+            timer: parts.timer,
+            detach: parts.detach,
+            parts: AtomicI64::new(parts.parts),
+            merge_rounds: AtomicI64::new(parts.merge_rounds),
+            section_problem: LevelLock::new(Level::Cell, parts.section_problem),
+            done: AtomicI64::new(parts.done),
+        }))
+    }
+
+    /// The counters now.
+    pub fn counters(&self) -> RunCounters {
+        (
+            self.0.parts.load(Ordering::SeqCst),
+            self.0.merge_rounds.load(Ordering::SeqCst),
+            self.0.section_problem.with(|p| p.clone()),
+            self.0.done.load(Ordering::SeqCst),
+        )
+    }
+
+    /// `report(update)`.
+    pub async fn report(&self, cx: &CallCx, update: CompactionProgress) -> Outcome<()> {
+        self.0.report(cx, cx.cancel(), update).await
+    }
+
+    /// `text(template, **fields)`.
+    pub fn text(&self, template: &str, fields: &[(&str, String)]) -> Outcome<String> {
+        self.0.text(template, fields)
+    }
+
+    /// `request(summariser, request)`.
+    pub async fn request(
+        &self,
+        cx: &CallCx,
+        summariser: &Summariser,
+        request: &LLMRequest,
+    ) -> Outcome<LLMResponse> {
+        self.0.request(cx, cx.cancel(), summariser, request).await
+    }
+
+    /// `call(summariser, prompt, body, *, words, strict)`.
+    pub async fn call(
+        &self,
+        cx: &CallCx,
+        summariser: &Summariser,
+        prompt: &str,
+        body: &str,
+        words: i64,
+        strict: bool,
+    ) -> Outcome<String> {
+        let ask = Ask {
+            prompt,
+            body,
+            words,
+            strict,
+        };
+        self.0.call(cx, cx.cancel(), summariser, ask).await
+    }
+
+    /// `summarise(summariser, rendered, words)`.
+    pub async fn summarise(
+        &self,
+        cx: &CallCx,
+        summariser: &Summariser,
+        rendered: &SummaryInput,
+        words: i64,
+    ) -> Outcome<String> {
+        summarise(&self.0, cx, cx.cancel(), summariser, rendered, words).await
+    }
+}
+
 /// `summarise(summariser, rendered, words)`.
 async fn summarise(
     run: &Arc<Run>,
