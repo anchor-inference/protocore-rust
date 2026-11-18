@@ -36,8 +36,11 @@ pub struct PerTurnState {
 #[derive(Clone, Debug, PartialEq, Eq)]
 #[non_exhaustive]
 pub struct CarriedForcing {
+    /// Whether a tool was being forced.
     pub forced: bool,
+    /// How many forced attempts were made.
     pub attempts: i64,
+    /// The forcing mode, when one was set.
     pub mode: Option<String>,
 }
 

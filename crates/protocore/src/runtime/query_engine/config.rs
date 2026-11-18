@@ -44,7 +44,9 @@ pub const EXECUTION_PROFILES: &[&str] = &["default", "plan"];
 #[derive(Clone, Debug, PartialEq)]
 #[non_exhaustive]
 pub enum DiscoveredTool {
+    /// A tool's name.
     Name(String),
+    /// A tool's row (name, group, last use, ...).
     Entry(Map<String, Value>),
 }
 
@@ -52,28 +54,52 @@ pub enum DiscoveredTool {
 #[derive(Clone)]
 #[non_exhaustive]
 pub struct QueryEngineConfig {
+    /// The run's id.
     pub run_id: String,
+    /// The run's scope, as an opaque key.
     pub tenant_id: String,
+    /// The session's id.
     pub session_id: String,
+    /// The model the run calls.
     pub model_name: String,
+    /// The key the run's skill bank is addressed by, as an opaque value.
     pub account_id: String,
+    /// The subagent this run is, for a child run.
     pub subagent_id: Option<String>,
+    /// The run that started it, for a child run.
     pub parent_run_id: Option<String>,
+    /// Durable root of this run tree.
     pub root_run_id: String,
+    /// How far below `root_run_id` this run sits.
     pub run_depth: i64,
+    /// Reader visibility selected by an already-admitted verification profile.
     pub verification_delivery: Option<VerificationDelivery>,
+    /// Sections the host adds to the system prompt.
     pub system_prompt_sections: Vec<String>,
+    /// Which tools the run may see.
     pub tool_visibility_policy: ToolVisibilityPolicy,
+    /// project-pinned skill names.
     pub pinned_skill_names: BTreeSet<String>,
+    /// The run's constants.
     pub rc: SharedLoopConstants,
+    /// Published tool profile: `default` | `plan`. Orthogonal to run_mode.
     pub execution_profile: String,
+    /// Loop strategy axis: `direct` | `deep`.
     pub run_mode: String,
+    /// Native chain-of-thought toggle (the second, orthogonal axis).
     pub thinking_enabled: bool,
+    /// Native CoT effort throttle: `minimal` | `low` | `medium` | `high` | `xhigh` | `max` |
+    /// `ultra`.
     pub reasoning_effort: String,
+    /// Per-tenant terminal-tool name.
     pub expected_terminal_tool: Option<String>,
+    /// Optional sink for per-LLM-call prompt-caching observations.
     pub cache_observer: Option<Arc<dyn CacheObserver>>,
+    /// Optional sink for the record of every provider call this run makes.
     pub request_manifest_sink: Option<Arc<dyn RequestManifestSink>>,
+    /// Optional chooser of each turn's reasoning effort.
     pub reasoning_effort_classifier: Option<Arc<dyn ReasoningEffortClassifier>>,
+    /// Optional source of the volatile block appended to every request.
     pub turn_context_provider: Option<Arc<dyn TurnContextProvider>>,
     /// `Callable[[QueryEngine], str | None] | None`: the host's callable.
     pub pre_terminal_self_verify_trigger: Option<HostValue>,
@@ -88,20 +114,32 @@ pub struct QueryEngineConfig {
     /// binding has); `None` with a trigger set is a loud `Unbuilt` where the
     /// verify would consult it.
     pub pre_dispatch_terminal_verify_call: Option<PreDispatchVerifyTrigger>,
+    /// Who says what kind of failure a tool's error message describes.
     pub resilience_classifier: Option<Arc<dyn ResilienceClassifier>>,
+    /// What this run's tools DO, declared by the host that registered them.
     pub tool_roles: ToolRoleMap,
+    /// The pool scope this run's OWN background work lives under.
     pub work_session_id: String,
+    /// Exact set of tool names this agent declared, or empty for "no declaration".
     pub subagent_tool_allowlist: BTreeSet<String>,
+    /// Tools an earlier run of the same session loaded, to load again at the start.
     pub discovered_tools: Vec<DiscoveredTool>,
+    /// Groups to load whole at the start, as `ToolSearch(group=...)` loads one.
     pub loaded_tool_groups: Vec<String>,
+    /// A secret the run's rules mark is derived with; the same in every process.
     pub tool_rules_mark_key: String,
+    /// The session the run's rules mark is scoped to, instead of the tenant.
     pub tool_rules_session_id: Option<String>,
+    /// The key the provider routes this run's prompt cache by, instead of the session.
     pub cache_key: Option<String>,
+    /// Tool results an earlier run of the same session cut to their head in its requests.
     pub trimmed_tool_result_ids: Vec<String>,
     /// A copy nobody else holds (`MappingProxyType(dict(...))`), in the
     /// host's insertion order.
     pub tool_group_loads: Vec<(String, String)>,
+    /// Ordered tools this run MUST call before the agent is free to answer.
     pub tool_preconditions: Vec<ToolPrecondition>,
+    /// Renders the named prompt templates the loop injects into the run.
     pub prompt_provider: Option<Arc<dyn PromptTemplateProvider>>,
     /// The host's own object for this config (the dataclass instance), when
     /// the config came from the host: handed back as itself.
