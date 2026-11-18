@@ -683,11 +683,14 @@ fn _floor_digest(
 fn _ledger_position(
     history: &Bound<'_, PyAny>,
     protect_tail_from_index: Option<i64>,
-) -> PyResult<usize> {
-    Ok(cp::ledger_position(
-        &messages_of(history)?,
-        protect_tail_from_index,
-    ))
+) -> PyResult<i64> {
+    let messages = messages_of(history)?;
+    // A negative bound is the pin's `min(len(history), bound)`: every step
+    // after it leaves the position at that bound.
+    if let Some(bound) = protect_tail_from_index.filter(|b| *b < 0) {
+        return Ok(bound);
+    }
+    Ok(cp::ledger_position(&messages, protect_tail_from_index) as i64)
 }
 
 // ---- the coroutines ---------------------------------------------------------------
@@ -964,6 +967,17 @@ fn model_read(
     })
 }
 
+/// The pin renders the instruction with the provider it is handed: `None`
+/// is the `AttributeError` of that call.
+fn no_prompts(py: Python<'_>, prompts: Option<&Py<PyAny>>) -> PyResult<()> {
+    match prompts {
+        Some(p) if !p.bind(py).is_none() => Ok(()),
+        _ => Err(pyo3::exceptions::PyAttributeError::new_err(
+            "'NoneType' object has no attribute 'render'",
+        )),
+    }
+}
+
 fn outcome_answer(outcome: SummaryOutcome) -> DriveResult {
     Ok(Some(
         Box::new(Answer(Box::new(move |py| py_outcome(py, &outcome)))) as Box<dyn IntoPy>,
@@ -1063,6 +1077,7 @@ fn _summarise_unit(
     awaitable(
         py,
         Box::new(move |py| {
+            no_prompts(py, prompts.as_ref())?;
             let read = model_read(
                 py,
                 &compaction_llm,
@@ -1120,6 +1135,7 @@ fn _fold_span(
     awaitable(
         py,
         Box::new(move |py| {
+            no_prompts(py, prompts.as_ref())?;
             let read = model_read(
                 py,
                 &compaction_llm,
