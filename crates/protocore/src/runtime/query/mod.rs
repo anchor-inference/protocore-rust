@@ -377,23 +377,44 @@ pub async fn fire_lifecycle_native(
 /// back as the right shape - a list of strings, a non-empty string. Anything
 /// else leaves the context as it was.
 fn apply_context_transform(context: &mut RoundContext, payload: &Map<String, Value>) {
-    if let Some(Value::Array(items)) = payload.get("system_prompt_sections") {
-        let sections: Option<Vec<String>> = items
+    let sections = match payload.get("system_prompt_sections") {
+        Some(Value::Array(items)) => items
             .iter()
             .map(|item| item.as_str().map(str::to_owned))
-            .collect();
-        if let Some(sections) = sections
-            && sections != context.system_sections
-        {
-            context.system_sections = sections;
-        }
+            .collect(),
+        _ => None,
+    };
+    let language = match payload.get("active_language") {
+        Some(Value::String(language)) => Some(language.clone()),
+        _ => None,
+    };
+    let (sections, language) = context_transform_updates(
+        &context.system_sections,
+        &context.active_language,
+        sections,
+        language,
+    );
+    if let Some(sections) = sections {
+        context.system_sections = sections;
     }
-    if let Some(Value::String(language)) = payload.get("active_language")
-        && !language.is_empty()
-        && *language != context.active_language
-    {
-        context.active_language = language.clone();
+    if let Some(language) = language {
+        context.active_language = language;
     }
+}
+
+/// What `_apply_context_transform` changes, given the two fields as a
+/// transform returned them in the right shape (`None` otherwise): the
+/// sections when they differ, the language when it is not empty and
+/// differs.
+pub fn context_transform_updates(
+    sections_now: &[String],
+    language_now: &str,
+    sections: Option<Vec<String>>,
+    language: Option<String>,
+) -> (Option<Vec<String>>, Option<String>) {
+    let sections = sections.filter(|s| s.as_slice() != sections_now);
+    let language = language.filter(|l| !l.is_empty() && l != language_now);
+    (sections, language)
 }
 
 /// `_query_raw` (`query.py:2336-2365`): `run_finalize` however the turn
@@ -427,7 +448,7 @@ pub async fn query_raw(engine: &QueryEngine, cx: &mut CallCx) -> Result<(), Turn
 }
 
 /// `_emit_state_change` (`query.py:3165`).
-pub(crate) fn state_change(
+pub fn state_change(
     engine: &QueryEngine,
     from: LoopState,
     to: LoopState,
@@ -580,7 +601,7 @@ pub(crate) fn persist_history(engine: &QueryEngine, cx: &CallCx) -> Result<(), T
 }
 
 /// `_hook_denied_stop(engine, point, outcome)` (`query.py:2293`).
-fn hook_denied_stop(
+pub fn hook_denied_stop(
     engine: &QueryEngine,
     point: HookEvent,
     outcome: &LifecycleOutcome,
@@ -1087,7 +1108,18 @@ pub async fn complete_via_terminal_tool(
         |t| t.terminal_tool_finished = true,
     )
     .await?;
-    unsupported_restart(TurnCoordinate::TerminalToolFinish, outcome.directive)
+    finish_taken_over(TurnCoordinate::TerminalToolFinish, outcome.directive).map(|_| ())
+}
+
+/// `_finish_taken_over(turn)` (`query.py:1022`): whether a finish policy
+/// took the completion over (`end_turn`); a `restart_turn` the finish seams
+/// cannot honour is refused.
+pub fn finish_taken_over(
+    coordinate: TurnCoordinate,
+    directive: TurnDirective,
+) -> Result<bool, TurnError> {
+    unsupported_restart(coordinate, directive)?;
+    Ok(directive == TurnDirective::EndTurn)
 }
 
 /// `UnsupportedTurnDirectiveError(coordinate, directive)` for a
@@ -2252,6 +2284,115 @@ pub mod policies {
         )
     }
 
+    /// `_append_answer_floor_repair_turn(engine)` (`query.py:9421`): the one
+    /// bounded repair turn of the plain-stop answer floor.
+    pub fn append_answer_floor_repair_turn(
+        engine: &QueryEngine,
+        cx: &CallCx,
+    ) -> Result<(), crate::ports::PortError> {
+        use crate::contracts::types::{
+            Message, MessageRole, SYNTHETIC_RECOVERY_METADATA_KEY,
+            SYNTHETIC_RECOVERY_PROSE_GATE_REPAIR, TextBlock,
+        };
+        let text = engine.prompt_text(cx, "finalize_prose_gate_repair", serde_json::Map::new())?;
+        let mut message = Message::new(
+            MessageRole::User,
+            vec![crate::contracts::types::ContentBlock::Text(TextBlock::new(
+                text,
+            ))],
+        );
+        message.metadata.insert(
+            SYNTHETIC_RECOVERY_METADATA_KEY.into(),
+            serde_json::Value::from(SYNTHETIC_RECOVERY_PROSE_GATE_REPAIR),
+        );
+        engine.with_state_host(|s| s.history.push(message));
+        Ok(())
+    }
+
+    /// `_log_answer_floor_repair(engine, pointer, attempt)` (`query.py:856`):
+    /// which of the two answer-floor tests fired, and what it measured.
+    pub fn log_answer_floor_repair(
+        engine: &QueryEngine,
+        pointer: Option<&crate::runtime::turn_policies::answer_floor::PointerEvidence>,
+        attempt: i64,
+    ) {
+        let config = engine.config();
+        let rc = &config.rc;
+        match pointer {
+            None => tracing::warn!(
+                target: "protocore.runtime.query",
+                "DIAG query.finalize_prose_gate.plain_stop_repair run={} tenant={} turn={} \
+                 floor={}",
+                config.run_id,
+                config.tenant_id,
+                engine.turn_id(),
+                rc.finalize_prose_gate_min_chars
+            ),
+            Some((path, answer_chars, written_chars)) => tracing::warn!(
+                target: "protocore.runtime.query",
+                "DIAG query.finalize_prose_gate.pointer_answer_repair run={} tenant={} \
+                 turn={} attempt={}/{} answer_chars={} written_chars={} \
+                 max_fraction={:.3} path={}",
+                config.run_id,
+                config.tenant_id,
+                engine.turn_id(),
+                attempt,
+                rc.finalize_prose_gate_pointer_max_repair_attempts,
+                answer_chars,
+                written_chars,
+                rc.finalize_prose_gate_pointer_max_answer_fraction,
+                path
+            ),
+        }
+    }
+
+    /// `_log_output_token_budget_exhausted(engine, spent, budget, turn)`
+    /// (`query.py:820`).
+    pub fn log_output_token_budget_exhausted(
+        engine: &QueryEngine,
+        spent: i64,
+        budget: i64,
+        turn: i64,
+    ) {
+        let config = engine.config();
+        tracing::warn!(
+            target: "protocore.runtime.query",
+            "DIAG query.run_output_token_budget_exhausted run={} tenant={} output_tokens={} budget={} turn={}",
+            config.run_id,
+            config.tenant_id,
+            spent,
+            budget,
+            turn
+        );
+    }
+
+    /// `_empty_completion_redrives_spent(engine)` (`query.py:835`): all of
+    /// them when the recovery budget refuses another draw.
+    pub fn empty_completion_redrives_spent(
+        engine: &QueryEngine,
+        cx: &CallCx,
+    ) -> Result<i64, crate::ports::PortError> {
+        let spent = engine.with_state_host(|s| s.per_turn.empty_completion_redrive_count);
+        if !engine.recovery_budget_permits(Some(cx))? {
+            return Ok(spent.max(engine.rc().empty_completion_guard_max_redrives));
+        }
+        Ok(spent)
+    }
+
+    /// `_charge_empty_completion_redrive(engine)` (`query.py:850`): one
+    /// re-drive, and one draw of the recovery budget.
+    pub fn charge_empty_completion_redrive(
+        engine: &QueryEngine,
+        cx: &CallCx,
+    ) -> Result<(), crate::ports::PortError> {
+        engine.with_state_host(|s| s.per_turn.empty_completion_redrive_count += 1);
+        engine.draw_recovery_budget(
+            Some(cx),
+            crate::contracts::recovery::RecoveryKind::EmptyResponse,
+        )?;
+        Ok(())
+    }
+
     /// The skeleton's share of `_CORE_TURN_POLICIES`.
     pub fn skeleton_core_policies(engine: &QueryEngine) -> TurnPolicyRegistry {
         let teardown_engine = engine.clone();
@@ -2270,23 +2411,8 @@ pub mod policies {
                 Ok(super::has_terminal_tool_result(&e1))
             }),
             has_final_answer: Arc::new(move |_, _| Ok(e2.has_final_answer())),
-            // `_empty_completion_redrives_spent` (`query.py:835`).
-            redrives_spent: Arc::new(move |cx, _| {
-                let spent = e3.with_state_host(|s| s.per_turn.empty_completion_redrive_count);
-                if !e3.recovery_budget_permits(Some(cx))? {
-                    return Ok(spent.max(e3.rc().empty_completion_guard_max_redrives));
-                }
-                Ok(spent)
-            }),
-            // `_charge_empty_completion_redrive` (`query.py:850`).
-            charge_redrive: Arc::new(move |cx, _| {
-                e4.with_state_host(|s| s.per_turn.empty_completion_redrive_count += 1);
-                e4.draw_recovery_budget(
-                    Some(cx),
-                    crate::contracts::recovery::RecoveryKind::EmptyResponse,
-                )?;
-                Ok(())
-            }),
+            redrives_spent: Arc::new(move |cx, _| empty_completion_redrives_spent(&e3, cx)),
+            charge_redrive: Arc::new(move |cx, _| charge_empty_completion_redrive(&e4, cx)),
             append_redrive_nudge: {
                 let engine = engine.clone();
                 Arc::new(move |_, _| {
@@ -2582,10 +2708,6 @@ pub mod policies {
 
     /// `AnswerFloorPolicy(...)` of `_CORE_TURN_POLICIES` (`query.py:13720`).
     fn answer_floor(engine: &QueryEngine) -> AnswerFloorPolicy {
-        use crate::contracts::types::{
-            Message, MessageRole, SYNTHETIC_RECOVERY_METADATA_KEY,
-            SYNTHETIC_RECOVERY_PROSE_GATE_REPAIR, TextBlock,
-        };
         let (e1, e2, e3, e4, e5, e6, e7, e8) = (
             engine.clone(),
             engine.clone(),
@@ -2647,53 +2769,9 @@ pub mod policies {
                 e5.with_state_host(|s| s.finalize_prose_gate_used = true);
                 Ok(())
             }),
-            // `_append_answer_floor_repair_turn` (`query.py:9421`).
-            append_repair: Arc::new(move |cx, _| {
-                let text =
-                    e6.prompt_text(cx, "finalize_prose_gate_repair", serde_json::Map::new())?;
-                let mut message = Message::new(
-                    MessageRole::User,
-                    vec![crate::contracts::types::ContentBlock::Text(TextBlock::new(
-                        text,
-                    ))],
-                );
-                message.metadata.insert(
-                    SYNTHETIC_RECOVERY_METADATA_KEY.into(),
-                    serde_json::Value::from(SYNTHETIC_RECOVERY_PROSE_GATE_REPAIR),
-                );
-                e6.with_state_host(|s| s.history.push(message));
-                Ok(())
-            }),
-            // `_log_answer_floor_repair` (`query.py:856`).
+            append_repair: Arc::new(move |cx, _| append_answer_floor_repair_turn(&e6, cx)),
             log: Arc::new(move |_, _, pointer, attempt| {
-                let config = e7.config();
-                let rc = &config.rc;
-                match pointer {
-                    None => tracing::warn!(
-                        target: "protocore.runtime.query",
-                        "DIAG query.finalize_prose_gate.plain_stop_repair run={} tenant={} turn={} \
-                         floor={}",
-                        config.run_id,
-                        config.tenant_id,
-                        e7.turn_id(),
-                        rc.finalize_prose_gate_min_chars
-                    ),
-                    Some((path, answer_chars, written_chars)) => tracing::warn!(
-                        target: "protocore.runtime.query",
-                        "DIAG query.finalize_prose_gate.pointer_answer_repair run={} tenant={} \
-                         turn={} attempt={}/{} answer_chars={} written_chars={} \
-                         max_fraction={:.3} path={}",
-                        config.run_id,
-                        config.tenant_id,
-                        e7.turn_id(),
-                        attempt,
-                        rc.finalize_prose_gate_pointer_max_repair_attempts,
-                        answer_chars,
-                        written_chars,
-                        rc.finalize_prose_gate_pointer_max_answer_fraction,
-                        path
-                    ),
-                }
+                log_answer_floor_repair(&e7, pointer, attempt);
                 Ok(())
             }),
             state_change: Arc::new(move |_, _, reason| Ok(policy_state_change(&e8, reason))),
@@ -2929,18 +3007,8 @@ pub mod policies {
                     ))
                 })
             },
-            // `_log_output_token_budget_exhausted` (`query.py:820`).
             log_output_budget_exhausted: Arc::new(move |_, _, spent, budget, turn| {
-                let config = e11.config();
-                tracing::warn!(
-                    target: "protocore.runtime.query",
-                    "DIAG query.run_output_token_budget_exhausted run={} tenant={} output_tokens={} budget={} turn={}",
-                    config.run_id,
-                    config.tenant_id,
-                    spent,
-                    budget,
-                    turn
-                );
+                log_output_token_budget_exhausted(&e11, spent, budget, turn);
                 Ok(())
             }),
         })
@@ -3154,7 +3222,7 @@ pub mod policies {
     }
 
     /// `_append_empty_completion_redrive_nudge` (`query.py:8671`).
-    fn append_empty_completion_redrive_nudge(engine: &QueryEngine) {
+    pub fn append_empty_completion_redrive_nudge(engine: &QueryEngine) {
         use crate::contracts::types::{Message, MessageRole, SYNTHETIC_RECOVERY_METADATA_KEY};
         let rc = engine.rc();
         let marker = serde_json::Value::from(SYNTHETIC_RECOVERY_POST_TOOL_EMPTY_NUDGE);
@@ -3214,7 +3282,7 @@ pub mod policies {
     }
 
     /// `_append_post_tool_empty_nudge` (`query.py:463`).
-    fn append_post_tool_empty_nudge(engine: &QueryEngine) {
+    pub fn append_post_tool_empty_nudge(engine: &QueryEngine) {
         use crate::contracts::types::{Message, MessageRole, SYNTHETIC_RECOVERY_METADATA_KEY};
         let rc = engine.rc();
         let marker = serde_json::Value::from(SYNTHETIC_RECOVERY_POST_TOOL_EMPTY_NUDGE);
