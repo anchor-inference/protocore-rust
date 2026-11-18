@@ -53,6 +53,8 @@ KNOWN_DIFFERENT = {
     # An engine that is not the native QueryEngine is refused before anything is read
     # (the pin fails on the first attribute it reads); loud on both sides.
     "eng.not_an_engine": ["raised", "TypeError", "expected the native QueryEngine, got object"],
+    # The same for an async generator: refused when it is made, where the pin's fails at its first step.
+    "gen.not_an_engine": ["raised", "TypeError", "expected the native QueryEngine, got object"],
     # PyO3 words the arity error ("1 positional arguments"); docs/native.md, difference 14.
     "eng.run_work_tokens.positional": [
         "raised", "TypeError", "_charge_run_work_tokens() takes 1 positional arguments but 3 were given"],
