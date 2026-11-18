@@ -379,7 +379,7 @@ pub(super) fn error_result_event(
 }
 
 /// `_refuse_call_over_cap(engine, tool_call)` (`query.py:11536`).
-async fn refuse_call_over_cap(
+pub async fn refuse_call_over_cap(
     engine: &QueryEngine,
     cx: &CallCx,
     tool_call: &ToolCall,
@@ -533,8 +533,16 @@ pub fn tool_is_delegation(
             .has_role(Some(&tool_call.name), ToolRole::DelegatesWork))
 }
 
+/// `_pin_keep_flag(engine, tool_call)` (`query.py:1653`): a call that asks
+/// to keep its result pins it.
+pub fn pin_keep_flag(engine: &QueryEngine, tool_call: &ToolCall) {
+    if tool_call.arguments.get("keep") == Some(&Value::Bool(true)) {
+        engine.pin_tool_result(&tool_call.id);
+    }
+}
+
 /// `_safe_finalization_reason_suffix(reason)` (`query.py:7363`).
-fn safe_finalization_reason_suffix(reason: Option<&Value>) -> String {
+pub fn safe_finalization_reason_suffix(reason: Option<&Value>) -> String {
     let Some(Value::String(reason)) = reason else {
         return String::new();
     };
@@ -714,19 +722,12 @@ pub(super) fn tool_metadata(
         }
         metadata.insert(key, value);
     }
-    let (advertised, given, mark) = engine.with_deferral(|state, slots| {
-        (
-            slots.advertised_tool_names.clone(),
-            state.tool_group_rules_given.clone(),
-            state.tool_rules_mark.clone(),
-        )
-    });
-    if let Some(advertised) = advertised {
+    let stamp = advertised_stamp(engine, cx, tool, tool_name)?;
+    if let Some((advertised, loaded)) = stamp.advertised {
         metadata.insert(
             crate::runtime::tool_dispatch::ADVERTISED_TOOLS_METADATA_KEY.into(),
             MetaValue::Json(Value::from(advertised.into_iter().collect::<Vec<_>>())),
         );
-        let loaded = tools_loaded_this_step(engine, cx)?;
         metadata.insert(
             TOOLS_LOADED_THIS_STEP_METADATA_KEY.into(),
             MetaValue::Json(Value::from(loaded.into_iter().collect::<Vec<_>>())),
@@ -734,8 +735,54 @@ pub(super) fn tool_metadata(
     }
     metadata.insert(
         TOOL_GROUP_RULES_GIVEN_METADATA_KEY.into(),
-        MetaValue::Json(Value::from(given.into_iter().collect::<Vec<_>>())),
+        MetaValue::Json(Value::from(
+            stamp.rules_given.into_iter().collect::<Vec<_>>(),
+        )),
     );
+    if let Some(mark) = stamp.rules_mark {
+        metadata.insert(
+            TOOL_GROUP_RULES_MARK_METADATA_KEY.into(),
+            MetaValue::Json(Value::from(mark)),
+        );
+    }
+    Ok(metadata)
+}
+
+/// What `_stamp_advertised_tools(metadata, engine, tool_name)`
+/// (`query.py:10750`) stamps on a tool's metadata.
+#[derive(Clone, Debug, Default)]
+pub struct AdvertisedStamp {
+    /// The names the request advertised and the tools loaded since, once a
+    /// surface has been advertised.
+    pub advertised: Option<(
+        std::collections::BTreeSet<String>,
+        std::collections::BTreeSet<String>,
+    )>,
+    /// The groups whose rules were given, stamped always.
+    pub rules_given: std::collections::BTreeSet<String>,
+    /// The rules mark, for a tool that discovers tools.
+    pub rules_mark: Option<String>,
+}
+
+/// [`AdvertisedStamp`] of `tool_name` (`tool`, when the registry has it).
+pub fn advertised_stamp(
+    engine: &QueryEngine,
+    cx: &CallCx,
+    tool: Option<&std::sync::Arc<dyn Tool>>,
+    tool_name: &str,
+) -> Result<AdvertisedStamp, TurnError> {
+    let (advertised, rules_given, mark) = engine.with_deferral(|state, slots| {
+        (
+            slots.advertised_tool_names.clone(),
+            state.tool_group_rules_given.clone(),
+            state.tool_rules_mark.clone(),
+        )
+    });
+    let advertised = match advertised {
+        Some(names) => Some((names, tools_loaded_this_step(engine, cx)?)),
+        None => None,
+    };
+    let mut rules_mark = None;
     if let Some(tool) = tool {
         let discovers = engine
             .config()
@@ -743,13 +790,14 @@ pub(super) fn tool_metadata(
             .has_role(Some(tool_name), ToolRole::DiscoversTools)
             || tool.discovers_tools(cx)?;
         if discovers {
-            metadata.insert(
-                TOOL_GROUP_RULES_MARK_METADATA_KEY.into(),
-                MetaValue::Json(Value::from(mark)),
-            );
+            rules_mark = Some(mark);
         }
     }
-    Ok(metadata)
+    Ok(AdvertisedStamp {
+        advertised,
+        rules_given,
+        rules_mark,
+    })
 }
 
 /// `IntentPauseMismatch(ValueError)` raised as itself.
@@ -907,7 +955,7 @@ pub fn invocation_record(
 }
 
 /// `_record_outcome_finished(engine, tool_call, intent, outcome)` (`:11330`).
-pub(super) async fn record_outcome_finished(
+pub async fn record_outcome_finished(
     engine: &QueryEngine,
     cx: &CallCx,
     tool_call: &ToolCall,
@@ -975,15 +1023,31 @@ async fn durable_dispatch_start(
         intent::mark_dispatched(&mut s.open_intents[at]);
         Some(s.open_intents[at].clone())
     });
-    if let Some(record) = record
-        && let Some(store) = cx.ports().tool_outcome_store.clone()
-        && !record.repeat_is_safe()
-    {
-        store
-            .record_started(cx, invocation_record(&engine, &tool_call, &record, None))
-            .await?;
+    if let Some(record) = record {
+        record_outcome_started(&engine, cx, &tool_call, &record).await?;
     }
     persist_snapshot(&engine, cx).await
+}
+
+/// `_record_outcome_started(engine, tool_call, intent)` (`query.py:11313`):
+/// a call whose repeat is not harmless on record as handed to its tool,
+/// when a store is wired.
+pub async fn record_outcome_started(
+    engine: &QueryEngine,
+    cx: &CallCx,
+    tool_call: &ToolCall,
+    intent: &IntentRecord,
+) -> Result<(), TurnError> {
+    let Some(store) = cx.ports().tool_outcome_store.clone() else {
+        return Ok(());
+    };
+    if intent.repeat_is_safe() {
+        return Ok(());
+    }
+    store
+        .record_started(cx, invocation_record(engine, tool_call, intent, None))
+        .await?;
+    Ok(())
 }
 
 /// `_admit_fresh_result(engine, outcome)` (`query.py:7014`).
@@ -1037,7 +1101,7 @@ pub async fn admit_fresh_result_changed(
 }
 
 /// `_record_chunk_write_success(engine, tool_call)` (`query.py:10013`).
-pub(super) fn record_chunk_write_success(engine: &QueryEngine, tool_call: &ToolCall) {
+pub fn record_chunk_write_success(engine: &QueryEngine, tool_call: &ToolCall) {
     let config = engine.config();
     let chunkable =
         crate::contracts::tool_chunking::chunkable_content_mutation_names(&config.tool_roles);
@@ -1247,10 +1311,7 @@ async fn dispatch_tool_in_step(
     }) {
         return answer_with_group_rules(engine, cx, tool_call, &group, sink).await;
     }
-    // `_pin_keep_flag` (`query.py:1653`).
-    if tool_call.arguments.get("keep") == Some(&Value::Bool(true)) {
-        engine.pin_tool_result(&tool_call.id);
-    }
+    pin_keep_flag(engine, tool_call);
     if crate::runtime::query::terminal::terminal_only_blocks(engine, tool_call) {
         let message = terminal_only_error_message(engine, &tool_call.name);
         sink.emit(

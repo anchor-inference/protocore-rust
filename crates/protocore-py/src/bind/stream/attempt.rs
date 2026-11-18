@@ -139,6 +139,18 @@ pub(crate) struct PyRoundContext {
     context: RoundContext,
 }
 
+impl PyRoundContext {
+    /// The round's context, as a host object or a bundle of the host's:
+    /// the one `_rebuild_context_for_recovery` made, else built from the
+    /// bundle's fields.
+    pub(crate) fn of(engine: &QueryEngine, context: &Bound<'_, PyAny>) -> PyResult<RoundContext> {
+        match context.cast::<PyRoundContext>() {
+            Ok(built) => Ok(built.get().context.clone()),
+            Err(_) => bundle_context(engine, context),
+        }
+    }
+}
+
 #[pymethods]
 impl PyRoundContext {
     /// `context.tools`: the definitions the request advertises.
@@ -221,6 +233,11 @@ pub(crate) struct PyStreamAttemptResult {
 }
 
 impl PyStreamAttemptResult {
+    /// The accumulator the drive and the attributes share.
+    pub(crate) fn held(&self) -> Arc<LevelLock<StreamAttemptResult>> {
+        Arc::clone(&self.held)
+    }
+
     fn read<T>(&self, f: impl FnOnce(&StreamAttemptResult) -> T) -> T {
         self.held.with(|r| f(r))
     }
@@ -426,10 +443,7 @@ fn _open_stream_attempt(
 ) -> PyResult<Py<TurnStream>> {
     let py = engine.py();
     let native = native_engine(engine, "_drive_one_stream")?;
-    let context = match context.cast::<PyRoundContext>() {
-        Ok(built) => built.get().context.clone(),
-        Err(_) => bundle_context(&native, context)?,
-    };
+    let context = PyRoundContext::of(&native, context)?;
     let result = result
         .cast::<PyStreamAttemptResult>()
         .map_err(|_| PyTypeError::new_err("_drive_one_stream takes a _StreamAttemptResult"))?

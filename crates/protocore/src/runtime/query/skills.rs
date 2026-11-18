@@ -126,7 +126,7 @@ pub async fn ensure_run_skill_catalog(
 /// `list_enabled_subset` (a disabled skill stays off however it is pinned)
 /// and appended once; a store that fails the fetch leaves the list as it
 /// was.
-async fn merge_pinned_skills(
+pub async fn merge_pinned_skills(
     engine: &QueryEngine,
     cx: &mut CallCx,
     entries: Vec<crate::contracts::skills::SkillIndexEntry>,
@@ -179,7 +179,7 @@ async fn merge_pinned_skills(
 /// `_report_skill_catalog_drift(engine, block)` (`query.py:13367-13392`):
 /// once, after a resume, say when the rebuilt block differs from the one the
 /// previous process recorded.
-fn report_skill_catalog_drift(engine: &QueryEngine, cx: &mut CallCx, block: &str) {
+pub fn report_skill_catalog_drift(engine: &QueryEngine, cx: &mut CallCx, block: &str) {
     let Some(expected) = engine.with_state(cx, |s| s.resumed_skill_catalog_sha256.take()) else {
         return;
     };
@@ -412,7 +412,7 @@ fn is_load_miss(error: &crate::ports::PortError) -> bool {
 /// `_resolve_skill_bundle(engine, store, skill_name)`
 /// (`query.py:13495-13561`): a direct load, else `list_subset` and a load
 /// by id; every failure is a warning and no bundle.
-async fn resolve_skill_bundle(
+pub async fn resolve_skill_bundle(
     engine: &QueryEngine,
     cx: &mut CallCx,
     store: &dyn crate::ports::stores::SkillStore,

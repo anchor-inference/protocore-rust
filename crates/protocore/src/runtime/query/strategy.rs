@@ -20,7 +20,7 @@ use futures::future::BoxFuture;
 
 use super::stream::{IdleWatchdog, WatchedDelta, first_delta_budget, next_watched_delta};
 use super::{QueryEngine, TurnError, yield_event};
-use crate::contracts::llm::{LLMObservabilityContext, LLMRequest, ProviderDelta};
+use crate::contracts::llm::{LLMRequest, ProviderDelta};
 use crate::contracts::runtime_constants::LoopConstants;
 use crate::contracts::types::{ContentBlock, Message, MessageRole, TextBlock};
 use crate::exec::emitter::Closed;
@@ -130,7 +130,6 @@ impl StrategyEngine for PlanHost<'_> {
     }
 
     fn build_plan_request(&self, spec: PlanRequestSpec) -> Result<LLMRequest, PortError> {
-        let config = self.engine.config();
         let (thinking_enabled, reasoning_effort) = if spec.thinking_with_effort {
             (Some(true), Some(self.engine.effective_reasoning_effort()))
         } else {
@@ -151,17 +150,11 @@ impl StrategyEngine for PlanHost<'_> {
             volatile_suffix_messages: 0,
             // `_observability_context(engine, call_purpose=...,
             // call_category=...)` (`query.py:1675`).
-            observability: Some(LLMObservabilityContext {
-                tenant_id: Some(config.tenant_id.clone()),
-                run_id: Some(config.run_id.clone()),
-                parent_run_id: config.parent_run_id.clone(),
-                session_id: Some(config.session_id.clone()),
-                principal_id: None,
-                agent_id: config.subagent_id.clone(),
-                call_purpose: Some(spec.call_purpose.into()),
-                call_category: Some(spec.call_category.into()),
-                cache_key: config.cache_key.clone(),
-            }),
+            observability: Some(super::observability_context(
+                self.engine,
+                spec.call_purpose,
+                spec.call_category,
+            )),
         })
         .map_err(|e| {
             PortError::exception(["builtins.ValueError", "builtins.Exception"], e.to_string())
@@ -170,17 +163,15 @@ impl StrategyEngine for PlanHost<'_> {
 
     fn manifest_request<'a>(
         &'a self,
-        _cx: &'a CallCx,
-        _request: &'a LLMRequest,
-        _call_purpose: &'static str,
+        cx: &'a CallCx,
+        request: &'a LLMRequest,
+        call_purpose: &'static str,
     ) -> BoxFuture<'a, Result<(), PortError>> {
-        // Inert with no sink configured (`query.py:1847`).
-        let sink = self.engine.config().request_manifest_sink.is_some();
         Box::pin(async move {
-            if sink {
-                return Err(unbuilt("stream", "_manifest_request with a manifest sink"));
-            }
-            Ok(())
+            super::stream::manifest_request(self.engine, cx, request, call_purpose)
+                .await
+                .map(drop)
+                .map_err(PortError::from)
         })
     }
 

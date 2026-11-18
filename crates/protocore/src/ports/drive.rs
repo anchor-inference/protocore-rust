@@ -119,6 +119,21 @@ pub struct CallCx {
     ports: Arc<ArcSwap<Ports>>,
     ids: Arc<CallIds>,
     branch: u32,
+    delivery: Delivery,
+}
+
+/// How the events a turn yields reach the drive's consumer, chosen once when
+/// the drive is opened.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Delivery {
+    /// Through the engine's public delivery boundary
+    /// (`_project_public_turn_event`): what `QueryEngine.run` and `_query`
+    /// hand their consumer.
+    #[default]
+    Projected,
+    /// As the turn yields them, before that boundary: what `_query_raw` and
+    /// `_stream_one_assistant_message` hand theirs.
+    Raw,
 }
 
 struct CallIds {
@@ -147,7 +162,20 @@ impl CallCx {
                 branches: AtomicU32::new(0),
             }),
             branch: 0,
+            delivery: Delivery::Projected,
         }
+    }
+
+    /// The same witness with its events delivered as `delivery` says; set
+    /// once, when the drive is opened, and kept by every [`fork`](Self::fork).
+    pub fn with_delivery(mut self, delivery: Delivery) -> Self {
+        self.delivery = delivery;
+        self
+    }
+
+    /// How this drive's events reach its consumer.
+    pub fn delivery(&self) -> Delivery {
+        self.delivery
     }
 
     /// The witness of one more branch of the same drive (a branch of a
@@ -159,6 +187,7 @@ impl CallCx {
             ports: self.ports.clone(),
             ids: self.ids.clone(),
             branch,
+            delivery: self.delivery,
         }
     }
 
