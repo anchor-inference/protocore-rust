@@ -946,7 +946,7 @@ fn as_annotated(
         && let Some(wanted) = entries
             .get_item("kind")?
             .and_then(|k| k.extract::<String>().ok())
-        && let Ok(alias) = crate::bind::leaves::facade_attr(py, module, text)
+        && let Ok(alias) = facade_name(py, module, text)
         && !alias.is_instance_of::<PyType>()
         && let Ok(members) = alias.getattr("__args__")
     {
@@ -968,7 +968,7 @@ fn as_annotated(
     if in_field_read()
         && value.cast::<PyDict>().is_ok()
         && text.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')
-        && let Ok(alias) = crate::bind::leaves::facade_attr(py, module, text)
+        && let Ok(alias) = facade_name(py, module, text)
         && let Ok(members) = alias.getattr("__args__")
         && !alias.is_instance_of::<PyType>()
     {
@@ -1028,9 +1028,35 @@ fn as_annotated(
     Ok(None)
 }
 
+/// `facade_attr(module, name)`, looked up once per pair (an annotation's
+/// name, which the facade binds once).
+fn facade_name<'py>(py: Python<'py>, module: &str, name: &str) -> PyResult<Bound<'py, PyAny>> {
+    static KNOWN: pyo3::sync::PyOnceLock<Py<PyDict>> = pyo3::sync::PyOnceLock::new();
+    let known = KNOWN.get_or_init(py, || PyDict::new(py).unbind()).bind(py);
+    // Only what the module binds is kept: a name it does not bind yet (a
+    // module still importing) is asked again.
+    if let Some(found) = known.get_item((module, name))? {
+        return Ok(found);
+    }
+    let found = crate::bind::leaves::facade_attr(py, module, name)?;
+    known.set_item((module, name), &found)?;
+    Ok(found)
+}
+
 /// The value a model's `kind` field is pinned to by a literal of an
 /// enumeration member (`Literal[ContentBlockKind.text]`), if it is.
 fn literal_kind(py: Python<'_>, module: &str, model: &str) -> PyResult<Option<String>> {
+    static KNOWN: pyo3::sync::PyOnceLock<Py<PyDict>> = pyo3::sync::PyOnceLock::new();
+    let known = KNOWN.get_or_init(py, || PyDict::new(py).unbind()).bind(py);
+    if let Some(found) = known.get_item((module, model))? {
+        return found.extract();
+    }
+    let found = literal_kind_uncached(py, module, model)?;
+    known.set_item((module, model), found.as_deref())?;
+    Ok(found)
+}
+
+fn literal_kind_uncached(py: Python<'_>, module: &str, model: &str) -> PyResult<Option<String>> {
     let Some(spec) = MODELS
         .iter()
         .find(|s| s.name == model && s.module == module)
@@ -1056,6 +1082,24 @@ fn literal_kind(py: Python<'_>, module: &str, model: &str) -> PyResult<Option<St
 /// The facade's class `module.name` when the extension builds it (a stand-in
 /// is not a class).
 fn native_model_class<'py>(
+    py: Python<'py>,
+    module: &str,
+    name: &str,
+) -> PyResult<Option<Bound<'py, PyType>>> {
+    static KNOWN: pyo3::sync::PyOnceLock<Py<PyDict>> = pyo3::sync::PyOnceLock::new();
+    let known = KNOWN.get_or_init(py, || PyDict::new(py).unbind()).bind(py);
+    if let Some(found) = known.get_item((module, name))? {
+        return Ok(found.cast_into::<PyType>().ok());
+    }
+    let found = native_model_class_uncached(py, module, name)?;
+    // A class found is kept; a name not found yet is asked again.
+    if let Some(class) = &found {
+        known.set_item((module, name), class)?;
+    }
+    Ok(found)
+}
+
+fn native_model_class_uncached<'py>(
     py: Python<'py>,
     module: &str,
     name: &str,
