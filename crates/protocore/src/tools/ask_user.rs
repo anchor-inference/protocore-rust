@@ -50,6 +50,7 @@ ask me which one \
 /// `AskUserOption`.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
+#[non_exhaustive]
 pub struct AskUserOption {
     pub label: String,
     #[serde(default)]
@@ -61,6 +62,7 @@ pub struct AskUserOption {
 /// `AskUserQuestion`.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
+#[non_exhaustive]
 pub struct AskUserQuestion {
     pub question: String,
     #[serde(default)]
@@ -76,6 +78,7 @@ pub struct AskUserQuestion {
 /// `AskUserInput`.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
+#[non_exhaustive]
 pub struct AskUserInput {
     pub questions: Vec<AskUserQuestion>,
 }
@@ -83,6 +86,7 @@ pub struct AskUserInput {
 /// `AskUserAnswer`.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
+#[non_exhaustive]
 pub struct AskUserAnswer {
     pub question: String,
     #[serde(default)]
@@ -94,6 +98,7 @@ pub struct AskUserAnswer {
 /// `AskUserOutput`.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
+#[non_exhaustive]
 pub struct AskUserOutput {
     pub answers: Vec<AskUserAnswer>,
 }

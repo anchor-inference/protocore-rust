@@ -446,6 +446,7 @@ pub type Frequencies = [u32; FIELD_COUNT];
 
 /// What analysis makes of one tool, independent of any catalogue (`_AnalyzedDocument`).
 #[derive(Clone, Debug, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct AnalyzedDocument {
     /// Terms in each field.
     pub lengths: [u32; FIELD_COUNT],

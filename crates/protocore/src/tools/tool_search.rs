@@ -33,6 +33,7 @@ pub const GROUP_MAX_LENGTH: usize = 200;
 /// `ToolSearchInput`.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
+#[non_exhaustive]
 pub struct ToolSearchInput {
     #[serde(default)]
     pub query: String,

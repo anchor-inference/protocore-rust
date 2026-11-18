@@ -778,6 +778,7 @@ pub fn group_states(
 /// declared tool set. The pins the run adds for the tools it loaded are not
 /// part of it: loading a tool must not reopen the decision.
 #[derive(Clone, Debug, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct CatalogueKey {
     pub names: Vec<String>,
     pub groups: Vec<ToolGroup>,
@@ -825,6 +826,7 @@ impl DeferralState {
 /// The attributes this module keeps on the engine that `rearm` drops
 /// (they are not in `_REARM_PRESERVED_ATTRS`): the engine's slots.
 #[derive(Clone, Debug, Default)]
+#[non_exhaustive]
 pub struct DeferralSlots {
     /// `_advertised_tool_names`: `None` until a request was built.
     pub advertised_tool_names: Option<BTreeSet<String>>,

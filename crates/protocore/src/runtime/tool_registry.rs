@@ -55,6 +55,7 @@ pub fn tool_document(name: &str, definition: &ToolDefinition, search_hint: &str)
 
 /// Which query expansion a registry uses (`lexicon=`).
 #[derive(Clone, Debug)]
+#[non_exhaustive]
 pub enum LexiconChoice {
     /// `"bundled"`: the one shipped with the package, built once per process.
     Bundled,

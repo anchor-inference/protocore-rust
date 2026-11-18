@@ -67,6 +67,7 @@ fn default_limit() -> i64 {
 /// `RememberInput`.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
+#[non_exhaustive]
 pub struct RememberInput {
     pub text: String,
     #[serde(default = "default_kind")]
@@ -80,6 +81,7 @@ pub struct RememberInput {
 /// `RecallInput`.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
+#[non_exhaustive]
 pub struct RecallInput {
     #[serde(default)]
     pub query: String,
@@ -96,6 +98,7 @@ pub struct RecallInput {
 /// `ForgetInput`.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
+#[non_exhaustive]
 pub struct ForgetInput {
     pub memory_id: String,
 }
@@ -206,6 +209,7 @@ pub fn check_forget(input: &ForgetInput) -> Result<(), String> {
 /// What the metadata holds under the allow-list key, as the reference tells
 /// the shapes apart.
 #[derive(Clone, Debug, PartialEq)]
+#[non_exhaustive]
 pub enum AllowlistValue {
     /// The key is absent (or `None`).
     Absent,

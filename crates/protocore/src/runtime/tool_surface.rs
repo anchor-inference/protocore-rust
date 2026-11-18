@@ -247,6 +247,7 @@ pub fn forget_claims_for(digest: &str) {
 
 /// The keys of the three caches, oldest first.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct CacheKeys {
     /// The digest of each remembered estimate (one per ratios it was costed under).
     pub estimates: Vec<String>,
