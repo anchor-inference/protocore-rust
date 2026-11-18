@@ -1424,8 +1424,10 @@ impl ToolDispatcher {
                 {
                     msg.push_str(&unseen_signature);
                 }
+                // `exc_info=True`: the tool's exception rides on the record.
                 tracing::warn!(
                     target: LOGGER,
+                    exc_info = &err as &(dyn std::error::Error + 'static),
                     "tool dispatch raised for tool={} call_id={}",
                     tool_call.name,
                     tool_call.id

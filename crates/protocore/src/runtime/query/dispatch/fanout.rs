@@ -507,6 +507,9 @@ pub fn apply_deferred_tool_history(
     forget_tool_name(engine, &tool_call.id);
 }
 
+/// The batch kind of the parallel fan-out, in its DIAG lines.
+const PARALLEL_BATCH: &str = "parallel_batch";
+
 /// `park_deferred_hold(engine, call_id, events, park=, parked=)`
 /// (`sibling_walk.py:90`): the wait recorded against the first pending
 /// envelope, durable before it is announced; parked on the call id alone
@@ -586,16 +589,20 @@ async fn place_results(
             apply_deferred_tool_history(engine, tool_call, &outcome, false);
             continue;
         }
-        tracing::warn!(
-            target: LOGGER,
-            "DIAG query.{batch_kind}.helper_replay run={} tenant={} turn={} tool={} call_id={} success={}",
-            config.run_id,
-            config.tenant_id,
-            engine.turn_id(),
-            tool_call.name,
-            tool_call.id,
-            if outcome.success { "True" } else { "False" }
-        );
+        // Only the parallel batch says it replays a helper (`:4462`); the
+        // delegation batch's walk (`:4625-4656`) replays without a line.
+        if batch_kind == PARALLEL_BATCH {
+            tracing::warn!(
+                target: LOGGER,
+                "DIAG query.parallel_batch.helper_replay run={} tenant={} turn={} tool={} call_id={} success={}",
+                config.run_id,
+                config.tenant_id,
+                engine.turn_id(),
+                tool_call.name,
+                tool_call.id,
+                if outcome.success { "True" } else { "False" }
+            );
+        }
         let adjusted = replay_dispatch_state(engine, cx, tool_call, outcome)?;
         for event in serial::rewrite_tool_result_events(events, &adjusted) {
             yield_event(engine, cx, event).await?;
@@ -713,7 +720,7 @@ async fn read_batch_in_step(
         results,
         sink,
         max_messages,
-        "parallel_batch",
+        PARALLEL_BATCH,
     )
     .await
 }
