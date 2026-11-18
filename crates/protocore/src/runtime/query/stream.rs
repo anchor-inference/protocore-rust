@@ -555,25 +555,11 @@ pub async fn drive_one_stream(
         volatile_suffix_messages: volatile_suffix,
         tools: context.tools.to_vec(),
         // `_observability_context(engine, call_purpose="run", ...)` (`query.py:1675`).
-        observability: Some(crate::contracts::llm::LLMObservabilityContext {
-            tenant_id: Some(config.tenant_id.clone()),
-            run_id: Some(config.run_id.clone()),
-            parent_run_id: config.parent_run_id.clone(),
-            session_id: Some(config.session_id.clone()),
-            principal_id: None,
-            agent_id: config.subagent_id.clone(),
-            call_purpose: Some("run".into()),
-            // `_provider_call_category` (`query.py:1952`).
-            call_category: Some(
-                if config.parent_run_id.is_some() {
-                    "subagent_call"
-                } else {
-                    "agent_call"
-                }
-                .into(),
-            ),
-            cache_key: config.cache_key.clone(),
-        }),
+        observability: Some(super::observability_context(
+            engine,
+            "run",
+            super::provider_call_category(engine),
+        )),
         ..request::RequestArgs::default()
     })
     .map_err(|e| TurnError::Internal(e.to_string()))?;
@@ -652,7 +638,7 @@ pub async fn drive_one_stream(
         );
     }
     // `_manifest_request(engine, request, call_purpose="run")` (`query.py:5319`).
-    manifest_request(engine, cx, &request, "run").await?;
+    let _ = manifest_request(engine, cx, &request, "run").await?;
     // `_record_step_settings` (`query.py:5323`), after the fit and the manifest.
     let settings = record_step_settings(engine, cx, &request, &advert_digest, None)?;
     if rc.step_settings_event_enabled {
@@ -728,6 +714,12 @@ pub async fn drive_one_stream(
             };
             let item = match next {
                 Ok(item) => item,
+                // `except TimeoutError` around `wait_for(iterator.__anext__())`
+                // (`query.py:6241`): a `TimeoutError` the provider's stream
+                // raised itself is taken as the watchdog's own timeout.
+                Err(error) if error.is_instance(TIMEOUT_ERROR) => {
+                    return Ok(AttemptEnd::Raised(watchdog.idle_error(active, window)));
+                }
                 Err(error) => return failed_attempt(error),
             };
             let Some(item) = item else { break None };
@@ -874,6 +866,35 @@ fn tool_surface_advertisement(
     cx: &mut CallCx,
     tools: &[crate::contracts::types::ToolDefinition],
 ) -> Result<Advertisement, TurnError> {
+    let advert = tool_surface_advertised_payload(engine, cx, tools)?;
+    let claim = advert
+        .describes
+        .then(|| (advert.digest.clone(), advert.audience));
+    Ok((
+        turn_event(engine, EventType::ToolSurfaceAdvertised, advert.payload),
+        claim,
+        advert.digest,
+    ))
+}
+
+/// `_ToolSurfaceAdvert` (`query.py:1960`): the advertisement's payload, the
+/// surface's digest, the reader it is for, and whether it describes the
+/// tools.
+#[derive(Clone, Debug)]
+pub struct ToolSurfaceAdvert {
+    pub payload: Map<String, Value>,
+    pub digest: String,
+    pub audience: String,
+    pub describes: bool,
+}
+
+/// `_tool_surface_advertised_payload(engine, context)` over the context's
+/// tools.
+pub fn tool_surface_advertised_payload(
+    engine: &QueryEngine,
+    cx: &mut CallCx,
+    tools: &[crate::contracts::types::ToolDefinition],
+) -> Result<ToolSurfaceAdvert, TurnError> {
     let config = engine.config();
     let policy = engine.effective_tool_policy();
     let roles = &config.tool_roles;
@@ -960,12 +981,12 @@ fn tool_surface_advertisement(
         "argument_names": argument_names,
         "tools": entries,
     }));
-    let claim = describe.then(|| (surface.digest.clone(), audience));
-    Ok((
-        turn_event(engine, EventType::ToolSurfaceAdvertised, payload),
-        claim,
-        surface.digest,
-    ))
+    Ok(ToolSurfaceAdvert {
+        payload,
+        digest: surface.digest,
+        audience,
+        describes: describe,
+    })
 }
 
 /// `_first_delta_budget(request, rc)` (`query.py:6156`): a request that
@@ -1162,6 +1183,10 @@ impl IdleWatchdog {
     }
 }
 
+/// `builtins.TimeoutError` (`asyncio.TimeoutError` and `socket.timeout`
+/// are the same class).
+const TIMEOUT_ERROR: &str = "builtins.TimeoutError";
+
 /// What [`next_watched_delta`] read.
 pub enum WatchedDelta {
     /// The next delta, already observed by the watchdog.
@@ -1206,6 +1231,14 @@ pub async fn next_watched_delta(
         let item = match next {
             Ok(Some(item)) => item,
             Ok(None) => return Ok(WatchedDelta::End),
+            // `except TimeoutError` around `wait_for(iterator.__anext__())`
+            // (`query.py:6241`): a `TimeoutError` the provider's stream
+            // raised itself (an `asyncio.timeout()` of its own read) is
+            // taken as the watchdog's own timeout - the idle error, a
+            // retryable timeout.
+            Err(error) if error.is_instance(TIMEOUT_ERROR) => {
+                return Ok(WatchedDelta::Idle(watchdog.idle_error(active, window)));
+            }
             Err(error) => return Ok(WatchedDelta::Failed(error)),
         };
         let k = item.kind();
@@ -1480,7 +1513,9 @@ pub const EMPTY_SURFACE_DIGEST: &str =
     "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855";
 
 /// `_tool_policy_digest` (`query.py:1882`).
-fn tool_policy_digest(policy: &crate::contracts::tool_registry::ToolVisibilityPolicy) -> String {
+pub fn tool_policy_digest(
+    policy: &crate::contracts::tool_registry::ToolVisibilityPolicy,
+) -> String {
     crate::contracts::observability::digest_of(&json!({
         "visible": policy.visible,
         "blocked": policy.blocked,
@@ -1499,13 +1534,13 @@ pub async fn manifest_request(
     cx: &CallCx,
     request: &LLMRequest,
     call_purpose: &str,
-) -> Result<(), TurnError> {
+) -> Result<Option<crate::contracts::observability::RequestManifest>, TurnError> {
     use crate::contracts::observability::{
         ManifestScope, REQUEST_MANIFEST_SCHEMA_KEY, build_request_manifest, constants_digest,
     };
     let config = engine.config();
     let Some(sink) = config.request_manifest_sink.clone() else {
-        return Ok(());
+        return Ok(None);
     };
     let provider_chain_model = match cx.ports().provider_chain.clone() {
         Some(chain) => Some(chain.current_model_name(cx)?),
@@ -1536,7 +1571,7 @@ pub async fn manifest_request(
     let attempt_id = manifest.attempt_id.clone();
     let bodies: std::collections::BTreeMap<String, Vec<u8>> = bodies.into_iter().collect();
     match sink
-        .record_request_manifest(cx, manifest, &manifest_id, bodies)
+        .record_request_manifest(cx, manifest.clone(), &manifest_id, bodies)
         .await
     {
         Ok(()) => {}
@@ -1554,11 +1589,11 @@ pub async fn manifest_request(
             );
         }
     }
-    Ok(())
+    Ok(Some(manifest))
 }
 
 /// `_record_step_settings` (`query.py:1898`).
-fn record_step_settings(
+pub fn record_step_settings(
     engine: &QueryEngine,
     cx: &mut CallCx,
     request: &LLMRequest,
@@ -1650,7 +1685,7 @@ pub fn block_visibility(
 /// `_tool_call_continues_run(engine, tool_name)` (`query.py:3533`): every
 /// call but the run's terminal one guarantees another turn; an unnamed call
 /// proves it only when the run has no terminal tool.
-fn tool_call_continues_run(engine: &QueryEngine, tool_name: Option<&str>) -> bool {
+pub fn tool_call_continues_run(engine: &QueryEngine, tool_name: Option<&str>) -> bool {
     match engine.config().expected_terminal_tool.as_deref() {
         None => true,
         Some(terminal) => tool_name.is_some_and(|name| name != terminal),
@@ -1667,7 +1702,7 @@ pub fn answer_narration_split_active(engine: &QueryEngine) -> bool {
 
 /// `_settled_narration_split(engine, text, complete=...)` (`query.py:3452`):
 /// `(narration, answer)` once knowable, `None` while the head may still grow.
-fn settled_narration_split(
+pub fn settled_narration_split(
     engine: &QueryEngine,
     text: &str,
     complete: bool,

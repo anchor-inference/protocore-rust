@@ -39,8 +39,11 @@ async def test_a_replaced_private_step_is_refused() -> None:
             yield None
 
     policy = Mine(seal=_nothing, drive=_nothing)
+    # ``apply`` is an async generator function, as the pin's: the refusal
+    # comes with its first step.
     with pytest.raises(UnbuiltError, match="_converge"):
-        policy.apply(_turn(TurnCoordinate.turn_end))
+        async for _ in policy.apply(_turn(TurnCoordinate.turn_end)):
+            pass
 
 
 async def test_the_constructor_keeps_the_callables_and_a_subclass_its_state() -> None:

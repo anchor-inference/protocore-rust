@@ -62,13 +62,6 @@ KNOWN_DIFFERENT = {
         "raised", "TypeError", "_insert_tool_result_after_use() takes 1 positional arguments but 4 were given"],
     "fn.visibility.positional": [
         "raised", "TypeError", "_content_block_visibility() takes 1 positional arguments but 2 were given"],
-    # With policies of the host installed, the pin merges them into _CORE_TURN_POLICIES; the wheel's
-    # core policies are native and are not handed to the host as a registry, so merging them there is
-    # refused (the turn itself merges them natively). Loud.
-    "round.effective_policies.installed": [
-        "raised", "UnbuiltError",
-        "_CORE_TURN_POLICIES.merged_with is not built yet: the core's turn policies are the native ones, "
-        "which are not handed to the host as policy objects"],
 }
 
 

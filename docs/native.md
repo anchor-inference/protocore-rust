@@ -36,6 +36,14 @@ gate's exceptions ([`native/gate.md`](native/gate.md)).
 | the bridge | one tokio runtime per process; host calls run in the task that consumes the turn ([`native/bridge.md`](native/bridge.md)) |
 | around the turn | `bench/` (turn, loop lag, snapshot, memory; all four owner targets pass), the gate and its scanners, CI |
 
+The bench empties the collector (`gc.collect()`) before every measured call and
+outside its timing, as `timeit` keeps the collector out: a sample is the cost of
+the call, not of a full collection the process's earlier allocations happened to
+trigger inside it. The cost of a full collection is measured on its own, beside
+the pin's (`gc full collect h=3000` and `gc tracked objects h=3000` in
+`bench/components.py`), and the objects `import protocore` leaves for the
+collector are held under a ceiling by the binding's tests.
+
 What does not exist natively: 394 names of the pin (internal helpers and the
 turn-policy classes the native turn applies itself). They are importable and
 raise `UnbuiltError` on use (`protocore._rs.unbuilt_names()`). A turn runs on

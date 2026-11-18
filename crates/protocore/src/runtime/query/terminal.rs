@@ -270,8 +270,14 @@ pub fn enter_soft_stop(engine: &QueryEngine) -> WindDownEntry {
 pub fn soft_stop_turn_budget(engine: &QueryEngine) -> WindDownBudget {
     let engine = engine.clone();
     Arc::new(move |_, _, assistant_message_idx| {
-        Ok(assistant_message_idx + engine.rc().soft_stop_max_turns)
+        Ok(wind_down_turn_budget(&engine, assistant_message_idx))
     })
+}
+
+/// The turns the wind-down gets, counted from `assistant_message_idx`
+/// (`_soft_stop_turn_budget`, `query.py:383`).
+pub fn wind_down_turn_budget(engine: &QueryEngine, assistant_message_idx: i64) -> i64 {
+    assistant_message_idx + engine.rc().soft_stop_max_turns
 }
 
 fn state_change(run_id: &str, from: LoopState, to: LoopState, reason: &str) -> TurnEvent {
@@ -331,7 +337,7 @@ pub const ANSWER_REFUSAL_KINDS: [&str; 2] = [
 ];
 
 /// `_refuses_answer(message)` (`query.py:8413`).
-fn refuses_answer(message: &Message) -> bool {
+pub fn refuses_answer(message: &Message) -> bool {
     message.role == MessageRole::User
         && message
             .metadata
@@ -1179,7 +1185,7 @@ pub fn release_forced_terminal_call(engine: &QueryEngine) {
 
 /// `_trailing_tool_results(engine)` (`query.py:9614`): the tool results
 /// after the latest assistant turn, in history order.
-fn trailing_tool_results(
+pub fn trailing_tool_results(
     history: &crate::ports::history::HistorySnapshot,
 ) -> Vec<crate::contracts::types::ToolResultBlock> {
     let run_messages: Vec<&Message> = this_run_messages(history).collect();
@@ -1436,7 +1442,7 @@ pub fn truncated_call_paths(engine: &QueryEngine, tool_calls: &[ToolCall]) -> Ve
 /// `_tool_content_schema(engine, tool_name)` (`query.py:9907`): the
 /// tool's `(required, chunkable_content_mutation)`, `([], None)` for a tool
 /// that is unknown.
-fn tool_content_schema(
+pub fn tool_content_schema(
     cx: &CallCx,
     tool_name: &str,
 ) -> Result<(Vec<String>, Option<bool>), PortError> {
@@ -1897,7 +1903,7 @@ pub fn run_did_non_terminal_work_by_pass(
 
 /// `_parse_write_call(engine, arguments_json)` (`query.py:9070`): the
 /// `(path, content characters)` a write call carries.
-fn parse_write_call(
+pub fn parse_write_call(
     arguments_json: &str,
     roles: &crate::contracts::tool_roles::ToolRoleMap,
 ) -> Option<(String, usize)> {
@@ -1926,7 +1932,7 @@ fn parse_write_call(
 /// `_run_written_content_by_path(engine)` (`query.py:9104`): characters of
 /// content this run's landed writes put into each file, in the order the
 /// reference's dict keeps them.
-fn run_written_content_by_path(
+pub fn run_written_content_by_path(
     history: &crate::ports::history::HistorySnapshot,
     rc: &crate::contracts::runtime_constants::LoopConstants,
     roles: &crate::contracts::tool_roles::ToolRoleMap,
@@ -1978,7 +1984,7 @@ fn run_written_content_by_path(
 }
 
 /// `_visible_answer_after_work(engine, terminal_tool)` (`query.py:9150`).
-fn visible_answer_after_work(
+pub fn visible_answer_after_work(
     history: &crate::ports::history::HistorySnapshot,
     terminal_tool: &str,
 ) -> String {
@@ -2456,9 +2462,11 @@ pub type ConsultationReport = Arc<
 >;
 
 /// The drive's sink, telling `report` the consultation's state before each
-/// event.
+/// event. The events go out as the policies made them: a consultation its
+/// caller drives yields the reference's generator's events, which the
+/// run's projection (`_project_public_turn_event`) has not touched.
 struct ReportingSink<'s, 'a> {
-    inner: &'s mut super::policies::TurnSink<'a>,
+    inner: &'s mut crate::runtime::turn_policies::DriveSink<'a>,
     flags: crate::contracts::turn_policy::TurnFlagsCell,
     outcome: Arc<crate::exec::lock::LevelLock<crate::contracts::turn_policy::TurnOutcomeCell>>,
     report: ConsultationReport,
@@ -2483,7 +2491,7 @@ pub async fn apply_core_policies_reporting(
     report: ConsultationReport,
 ) -> Result<(), TurnError> {
     let registry = super::policies::skeleton_core_policies(engine);
-    let mut sink = super::policies::TurnSink::new(engine, cx);
+    let mut sink = crate::runtime::turn_policies::DriveSink::new(cx);
     let current = Arc::new(crate::exec::lock::LevelLock::new(
         crate::exec::lock::Level::Cell,
         turn.outcome.clone(),
@@ -2502,18 +2510,17 @@ pub async fn apply_core_policies_reporting(
             })
             .await
     };
-    sink.finish(ran)
+    ran.map_err(TurnError::from)
 }
 
 /// [`apply_policy_yielding`], telling `report` before each event.
 pub async fn apply_policy_reporting(
-    engine: &QueryEngine,
     cx: &CallCx,
     policy: &dyn crate::runtime::turn_policies::NativeTurnPolicy,
     turn: &crate::contracts::turn_policy::TurnContext,
     report: ConsultationReport,
 ) -> Result<(), TurnError> {
-    let mut sink = super::policies::TurnSink::new(engine, cx);
+    let mut sink = crate::runtime::turn_policies::DriveSink::new(cx);
     let ran = {
         let mut reporting = ReportingSink {
             inner: &mut sink,
@@ -2526,7 +2533,7 @@ pub async fn apply_policy_reporting(
         };
         policy.apply(cx, turn, &mut reporting).await
     };
-    sink.finish(ran)
+    ran.map_err(TurnError::from)
 }
 
 #[cfg(test)]

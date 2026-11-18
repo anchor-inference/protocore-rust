@@ -241,7 +241,18 @@ impl SkillStore for PySkillStore {
 
 // ------------------------------------------------------------------- blobs
 
+/// `put(tenant_id=, content=, content_type=, metadata=)`: how the
+/// reference's compaction and entry cap call it.
 const BL_PUT: Shape = shape!(
+    "protocore.contracts.blob.IBlobStore",
+    "put",
+    Async,
+    [],
+    ["tenant_id", "content", "content_type", "metadata"]
+);
+/// `put(tenant_id, content, content_type=, metadata=)`: how the reference's
+/// dispatcher stores a tool's image (`tool_dispatch.py:2301`).
+const BL_PUT_POSITIONAL: Shape = shape!(
     "protocore.contracts.blob.IBlobStore",
     "put",
     Async,
@@ -306,6 +317,25 @@ impl BlobStore for PyBlobStore {
         self.0.call_async(
             cx,
             &BL_PUT,
+            Args::new()
+                .kw("tenant_id", s(tenant_id))
+                .kw("content", content)
+                .kw("content_type", s(content_type))
+                .kw_opt("metadata", metadata),
+        )
+    }
+
+    fn put_positional<'a>(
+        &'a self,
+        cx: &CallCx,
+        tenant_id: &str,
+        content: Vec<u8>,
+        content_type: &str,
+        metadata: Option<Map<String, Value>>,
+    ) -> PortFuture<'a, BlobMetadata> {
+        self.0.call_async(
+            cx,
+            &BL_PUT_POSITIONAL,
             Args::new()
                 .pos(s(tenant_id))
                 .pos(content)
@@ -1207,6 +1237,7 @@ pub(crate) const SHAPES: &[Shape] = &[
     SK_LIST_FILES,
     SK_LOAD_FILE,
     BL_PUT,
+    BL_PUT_POSITIONAL,
     BL_GET,
     BL_GET_STREAM,
     BL_HEAD,

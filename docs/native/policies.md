@@ -40,8 +40,16 @@ Bound on the engine object (`bind/policies/engine.rs`): `record_tool_call`, `too
 
 `turn_policies` (`bind/policies/registry.rs`): `TURN_POLICY_ORDER`, `_order_index`, `TurnPolicyRegistry`
 (the host's policy objects in the core's order, indexed by coordinate at construction, `merged_with`,
-`at`); `RunCounter` is the pin's dataclass. `TurnPolicyRegistry.apply` driven from Python raises
-`UnbuiltError`: the turn consults the registry natively.
+`at`); `RunCounter` is the pin's dataclass. `TurnPolicyRegistry.apply(turn)`, a consultation the host
+drives, is a native async iterator over the policies at `turn.coordinate`: each answers into a fresh
+`TurnPolicyOutcome` on the host's own `turn`, the grants accumulate into one outcome the turn is left
+holding, the first answer other than `proceed` ends it. The turn itself consults its set natively.
+
+A policy object of `_CORE_TURN_POLICIES` (`bind/query_a/core_policies.rs`) applied as it was built -
+by a registry, by the host, or installed on an engine - runs as the crate's policy of its name; with one
+of its callables replaced it runs through the callables like any host-built policy. An engine given such
+an object in `turn_policies` leaves that name to the core's own set, which is what the merge by name
+gives.
 
 Not reached yet: `loop_strategies::NormalisedDeltas`, `surface_names` and `DeepStrategy.prepare_turn` (the
 turn refuses `run_mode="deep"`: the plan stream needs the stream area's idle watchdog as a reusable wrapper

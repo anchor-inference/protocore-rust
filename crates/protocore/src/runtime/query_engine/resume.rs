@@ -174,6 +174,19 @@ pub fn unheld_fields() -> Vec<(&'static str, Value)> {
     vec![("last_heartbeat_ms", z())]
 }
 
+/// A value `<module>.<class>.model_validate` refused ([`ResumeError::Validation`]).
+#[derive(Debug)]
+pub struct ValidationRefusal {
+    /// The module that declares the model.
+    pub module: &'static str,
+    /// The model's class name.
+    pub class: &'static str,
+    /// The value the model refused.
+    pub value: Value,
+    /// Why, as the crate read it.
+    pub message: String,
+}
+
 /// Why a resume did not happen.
 #[derive(Debug)]
 pub enum ResumeError {
@@ -190,6 +203,10 @@ pub enum ResumeError {
     /// it (`query_engine.py:3775-3791`), after the history, the state, the
     /// turn count and the (empty) interrupts were assigned.
     UnwitnessedAwait(String),
+    /// `<module>.<class>.model_validate(value)` refused the value: the host
+    /// raises the model's own `ValidationError` by validating it again.
+    /// `message` is the crate's reading of the refusal.
+    Validation(Box<ValidationRefusal>),
     /// A part the native engine cannot restore yet, or a port's error.
     Turn(TurnError),
 }
@@ -202,6 +219,32 @@ impl From<TurnError> for ResumeError {
 
 fn refused(message: impl Into<String>) -> ResumeError {
     ResumeError::Refused(message.into())
+}
+
+/// The `TypeError` the reference raises for a value of the wrong type
+/// (`int(None)`, iterating a `bool`), before anything changed.
+fn type_error(message: impl Into<std::sync::Arc<str>>) -> ResumeError {
+    ResumeError::Turn(TurnError::Port(PortError::exception(
+        ["builtins.TypeError", "builtins.Exception"],
+        message,
+    )))
+}
+
+/// The `AttributeError` of `.get(...)` on a value that is not a mapping.
+fn attribute_error(message: impl Into<std::sync::Arc<str>>) -> ResumeError {
+    ResumeError::Turn(TurnError::Port(PortError::exception(
+        ["builtins.AttributeError", "builtins.Exception"],
+        message,
+    )))
+}
+
+/// `'<type>' object has no attribute 'get'`: what `value.get(...)` raises
+/// on a value that is not a mapping.
+fn no_get(value: &Value) -> ResumeError {
+    attribute_error(format!(
+        "'{}' object has no attribute 'get'",
+        json_type(value)
+    ))
 }
 
 /// What a resume changed on the engine's configuration, which the host
@@ -224,12 +267,14 @@ fn py_int(value: &Value, field: &str) -> Result<i64, ResumeError> {
                     .map(|f| f.trunc() as i64)
             })
             .ok_or_else(|| refused(format!("snapshot {field} is not an integer"))),
-        Value::String(s) => s
-            .trim()
-            .parse::<i64>()
-            .map_err(|_| refused(format!("invalid literal for int() with base 10: {s:?}"))),
-        _ => Err(refused(format!(
-            "int() argument must be a string, a bytes-like object or a real number, not {}",
+        Value::String(s) => s.trim().parse::<i64>().map_err(|_| {
+            refused(format!(
+                "invalid literal for int() with base 10: {}",
+                crate::contracts::config::python_str_repr(s)
+            ))
+        }),
+        _ => Err(type_error(format!(
+            "int() argument must be a string, a bytes-like object or a real number, not '{}'",
             json_type(value)
         ))),
     }
@@ -313,8 +358,8 @@ fn py_str_of_scalar(value: &Value) -> Option<String> {
 /// `int(snapshot.get("tool_call_ledger_seq", len(ledger)))` (`:4152-4164`).
 fn parse_tool_call_ledger(snapshot: &Map<String, Value>) -> Result<RestoredLedger, ResumeError> {
     let mut entries = Vec::new();
-    if let Some(Value::Array(items)) = snapshot.get("tool_call_ledger") {
-        for item in items {
+    {
+        for item in iterated(snapshot.get("tool_call_ledger"), "tool_call_ledger")? {
             let Value::Object(entry) = item else {
                 continue;
             };
@@ -420,7 +465,16 @@ fn parse_continuity(snapshot: &Map<String, Value>) -> Result<Continuity, ResumeE
         deferred_tool_groups: snapshot["deferred_tool_groups"]
             .is_array()
             .then(|| strings(&snapshot["deferred_tool_groups"])),
-        tool_group_rules_given: iterated_strings(&snapshot["tool_group_rules_given"]),
+        tool_group_rules_given: iterated(
+            Some(&snapshot["tool_group_rules_given"]),
+            "tool_group_rules_given",
+        )?
+        .into_iter()
+        .filter_map(|item| match item {
+            Value::String(name) => Some(name),
+            _ => None,
+        })
+        .collect(),
         tool_group_rules_mark: snapshot["tool_group_rules_mark"]
             .as_str()
             .unwrap_or_default()
@@ -447,19 +501,25 @@ struct ContinuityRecords {
 /// a string's characters; anything else truthy is the `TypeError` of
 /// iterating it, refused here.
 fn iterated(value: Option<&Value>, field: &str) -> Result<Vec<Value>, ResumeError> {
+    let _ = field;
     match value {
         None | Some(Value::Null) | Some(Value::Bool(false)) => Ok(Vec::new()),
-        Some(Value::Array(items)) => Ok(items.clone()),
-        Some(Value::Object(map)) => Ok(map.keys().cloned().map(Value::String).collect()),
-        Some(Value::String(text)) => Ok(text.chars().map(|c| Value::String(c.into())).collect()),
         Some(Value::Number(n)) if n.as_f64() == Some(0.0) => Ok(Vec::new()),
-        Some(other) => {
-            let _ = field;
-            Err(ResumeError::Turn(TurnError::Port(PortError::exception(
-                ["builtins.TypeError", "builtins.Exception"],
-                format!("'{}' object is not iterable", json_type(other)),
-            ))))
-        }
+        Some(other) => py_iter(other),
+    }
+}
+
+/// What `for item in value` iterates, with no `or []` in front: `None`, a
+/// number and a `bool` are the `TypeError` of iterating them.
+fn py_iter(value: &Value) -> Result<Vec<Value>, ResumeError> {
+    match value {
+        Value::Array(items) => Ok(items.clone()),
+        Value::Object(map) => Ok(map.keys().cloned().map(Value::String).collect()),
+        Value::String(text) => Ok(text.chars().map(|c| Value::String(c.into())).collect()),
+        other => Err(type_error(format!(
+            "'{}' object is not iterable",
+            json_type(other)
+        ))),
     }
 }
 
@@ -616,21 +676,6 @@ fn parse_continuity_records(
     })
 }
 
-/// `tuple(name for name in value or [] if isinstance(name, str))`: what
-/// iterating the value yields (a list's items, a dict's keys, a string's
-/// characters), the strings of it.
-fn iterated_strings(value: &Value) -> Vec<String> {
-    match value {
-        Value::Array(items) => items
-            .iter()
-            .filter_map(|i| i.as_str().map(str::to_string))
-            .collect(),
-        Value::Object(map) => map.keys().cloned().collect(),
-        Value::String(text) => text.chars().map(String::from).collect(),
-        _ => Vec::new(),
-    }
-}
-
 /// `_parse_request_manifest_reference(snapshot)` (`:262`): absent or
 /// `None` is no manifest; anything else must be a mapping whose schema
 /// version this build reads and which names a manifest.
@@ -699,25 +744,22 @@ fn path_list(value: Option<&Value>) -> Vec<String> {
 /// `discovered_tools` of the continuity block (`:385-389`): the names and
 /// the rows, as `restore_discovered_tools` reads them
 /// (`context/manager.py:240-262`); any other entry is dropped.
-fn parse_discovered_tools(snapshot: &Map<String, Value>) -> Vec<RestoreRow> {
-    snapshot
-        .get("discovered_tools")
-        .and_then(Value::as_array)
-        .map(|rows| {
-            rows.iter()
-                .filter_map(|row| match row {
-                    Value::String(name) => Some(RestoreRow::Name(name.clone())),
-                    Value::Object(row) => Some(RestoreRow::Row {
-                        name: row.get("name").and_then(Value::as_str).map(str::to_string),
-                        last_used: row.get("last_used").and_then(Value::as_i64),
-                        group: row.get("group").and_then(Value::as_str).map(str::to_string),
-                        called: (row.get("called") == Some(&Value::Bool(false))).then_some(false),
-                    }),
-                    _ => None,
-                })
-                .collect()
-        })
-        .unwrap_or_default()
+fn parse_discovered_tools(snapshot: &Map<String, Value>) -> Result<Vec<RestoreRow>, ResumeError> {
+    Ok(
+        iterated(snapshot.get("discovered_tools"), "discovered_tools")?
+            .into_iter()
+            .filter_map(|row| match row {
+                Value::String(name) => Some(RestoreRow::Name(name)),
+                Value::Object(row) => Some(RestoreRow::Row {
+                    name: row.get("name").and_then(Value::as_str).map(str::to_string),
+                    last_used: row.get("last_used").and_then(Value::as_i64),
+                    group: row.get("group").and_then(Value::as_str).map(str::to_string),
+                    called: (row.get("called") == Some(&Value::Bool(false))).then_some(false),
+                }),
+                _ => None,
+            })
+            .collect(),
+    )
 }
 
 /// The declared-file read-back (`:3978-4000`).
@@ -810,15 +852,14 @@ fn parse_preconditions(
 
 /// `[IntentRecord.from_dict(item) for item in snapshot.get("open_intents")
 /// or [] if isinstance(item, dict)]` (`:4187-4192`).
-fn parse_open_intents(snapshot: &Map<String, Value>) -> Vec<crate::runtime::intent::IntentRecord> {
-    match snapshot.get("open_intents") {
-        Some(Value::Array(items)) => items
-            .iter()
-            .filter_map(Value::as_object)
-            .map(|item| crate::runtime::intent::intent_from_dict(item))
-            .collect(),
-        _ => Vec::new(),
-    }
+fn parse_open_intents(
+    snapshot: &Map<String, Value>,
+) -> Result<Vec<crate::runtime::intent::IntentRecord>, ResumeError> {
+    Ok(iterated(snapshot.get("open_intents"), "open_intents")?
+        .iter()
+        .filter_map(Value::as_object)
+        .map(|item| crate::runtime::intent::intent_from_dict(item))
+        .collect())
 }
 
 /// The long-file convergence (`:4005-4062`).
@@ -873,36 +914,42 @@ fn parse_compaction(snapshot: &Map<String, Value>) -> Result<CompactionState, Re
     let compaction = match snapshot.get("compaction") {
         None => &empty,
         Some(Value::Object(map)) => map,
-        Some(other) => {
-            return Err(refused(format!(
-                "'{}' object has no attribute 'get'",
-                json_type(other)
-            )));
-        }
+        Some(other) => return Err(no_get(other)),
     };
-    let strings = |key: &str| -> Vec<String> {
-        compaction
-            .get(key)
-            .and_then(Value::as_array)
-            .map(|items| {
-                items
-                    .iter()
-                    .map(|v| v.as_str().map_or_else(|| v.to_string(), str::to_string))
-                    .collect()
-            })
-            .unwrap_or_default()
+    // `set(...)` / `list(...)` of the value (absent is empty): a value that
+    // does not iterate is the `TypeError` of iterating it.
+    let strings = |key: &str| -> Result<Vec<String>, ResumeError> {
+        Ok(match compaction.get(key) {
+            None => Vec::new(),
+            Some(value) => py_iter(value)?
+                .iter()
+                .map(|v| v.as_str().map_or_else(|| v.to_string(), str::to_string))
+                .collect(),
+        })
     };
     let mut failed = indexmap::IndexMap::new();
-    if let Some(Value::Object(keys)) = compaction.get("failed_anchor_keys") {
-        for (key, count) in keys {
-            failed.insert(key.clone(), py_int(count, "failed_anchor_keys")?);
+    match compaction.get("failed_anchor_keys") {
+        None => {}
+        Some(Value::Object(keys)) => {
+            for (key, count) in keys {
+                failed.insert(key.clone(), py_int(count, "failed_anchor_keys")?);
+            }
         }
+        // `dict(value)`: what does not iterate is a `TypeError`; an empty
+        // sequence or string is an empty dict.
+        Some(value) if !py_iter(value)?.is_empty() => {
+            return Err(refused(format!(
+                "dictionary update sequence element #0 is not a key and a value: {}",
+                json_type(value)
+            )));
+        }
+        Some(_) => {}
     }
     Ok(CompactionState {
         retry_count: int_or(compaction, "retry_count", 0)?,
         reactive_retry_count: int_or(compaction, "reactive_retry_count", 0)?,
-        summarised_turn_ids: strings("summarised_turn_ids").into_iter().collect(),
-        blob_refs_created: strings("blob_refs_created"),
+        summarised_turn_ids: strings("summarised_turn_ids")?.into_iter().collect(),
+        blob_refs_created: strings("blob_refs_created")?,
         failed_anchor_keys: failed,
     })
 }
@@ -1025,20 +1072,24 @@ async fn resume_pulled(
     };
     // Every value that can refuse, parsed before the chain moves
     // (`:3725-3768`).
+    // `[Message.model_validate(m) for m in snapshot.get("history", [])]`.
     let restored_history: HistorySnapshot = match snapshot.get("history") {
         None => HistorySnapshot::new(),
-        Some(Value::Array(items)) => items
-            .iter()
-            .map(|m| Message::from_json(m.clone()).map_err(refused))
+        Some(history) => py_iter(history)?
+            .into_iter()
+            .map(|m| {
+                Message::from_json(m.clone()).map_err(|message| {
+                    ResumeError::Validation(Box::new(ValidationRefusal {
+                        module: "protocore.contracts.types",
+                        class: "Message",
+                        value: m,
+                        message,
+                    }))
+                })
+            })
             .collect::<Result<Vec<_>, _>>()?
             .into_iter()
             .collect(),
-        Some(other) => {
-            return Err(refused(format!(
-                "'{}' object is not iterable",
-                json_type(other)
-            )));
-        }
     };
     let state_name = snapshot
         .get("state")
@@ -1054,12 +1105,7 @@ async fn resume_pulled(
         Some(Value::Object(map)) => {
             TokenUsage::from_dict(map).map_err(|e| refused(e.to_string()))?
         }
-        Some(other) => {
-            return Err(refused(format!(
-                "'{}' object has no attribute 'get'",
-                json_type(other)
-            )));
-        }
+        Some(other) => return Err(no_get(other)),
     };
     let restored_observed = int_or(snapshot, "last_observed_prompt_tokens", 0)?;
     let restored_anchor = parse_prompt_anchor(snapshot.get("prompt_anchor"));
@@ -1071,10 +1117,28 @@ async fn resume_pulled(
     let restored_compaction = parse_compaction(snapshot)?;
     let restored_interrupts =
         deserialise_interrupts(snapshot.get("pending_interrupts").unwrap_or(&Value::Null))
-            .map_err(|e| refused(e.to_string()))?;
+            .map_err(|e| {
+                // `InterruptResolutionError` (a `ValueError`), as the
+                // reference raises it.
+                ResumeError::Turn(TurnError::Port(PortError::exception(
+                    [
+                        "protocore.contracts.interrupt.InterruptResolutionError",
+                        "builtins.ValueError",
+                        "builtins.Exception",
+                    ],
+                    e.0,
+                )))
+            })?;
     let restored_run_cause = match snapshot.get("run_cause") {
         Some(raw @ Value::Object(_)) => Some(
-            serde_json::from_value::<RunCause>(raw.clone()).map_err(|e| refused(e.to_string()))?,
+            serde_json::from_value::<RunCause>(raw.clone()).map_err(|e| {
+                ResumeError::Validation(Box::new(ValidationRefusal {
+                    module: "protocore.contracts.outcome",
+                    class: "RunCause",
+                    value: raw.clone(),
+                    message: e.to_string(),
+                }))
+            })?,
         ),
         _ => None,
     };
@@ -1109,10 +1173,10 @@ async fn resume_pulled(
         Some(v) if crate::runtime::live_control::py_falsy(v) => 0,
         Some(v) => py_int(v, "terminal_call_forced_attempts")?,
     };
-    let discovered_tools = parse_discovered_tools(snapshot);
+    let discovered_tools = parse_discovered_tools(snapshot)?;
     let pending_reads = parse_pending_reads(snapshot)?;
     let preconditions = parse_preconditions(snapshot)?;
-    let open_intents = parse_open_intents(snapshot);
+    let open_intents = parse_open_intents(snapshot)?;
     let longfile = parse_longfile(snapshot)?;
     let self_verify = parse_self_verify(snapshot)?;
     let (breaker_notified, breaker_streak) = parse_breaker(snapshot);
@@ -1120,6 +1184,10 @@ async fn resume_pulled(
     // (`:4125-4167`).
     let restored_efforts = parse_efforts(snapshot);
     let restored_ledger = parse_tool_call_ledger(snapshot)?;
+    // `int(snapshot.get("last_heartbeat_ms", 0))`: a value `int()` refuses
+    // is refused as the reference refuses it, before the field is found
+    // unheld.
+    int_or(snapshot, "last_heartbeat_ms", 0)?;
     // A field the native engine does not hold: restored only as a fresh
     // engine has it.
     if let Some(field) = first_unheld(snapshot) {

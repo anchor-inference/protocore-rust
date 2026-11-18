@@ -997,6 +997,14 @@ fn as_annotated(
     module: &str,
 ) -> PyResult<Option<Py<PyAny>>> {
     let text = annotation.trim();
+    // What JSON reads back is already what these declare (a payload's
+    // `dict[str, Any]` asks this of every value).
+    if matches!(
+        text,
+        "Any" | "object" | "str" | "int" | "float" | "bool" | "None"
+    ) {
+        return Ok(None);
+    }
     if let Some(("Annotated", args)) = subscript(text)
         && let Some(first) = args.first()
     {
@@ -1063,7 +1071,7 @@ fn as_annotated(
             .map_err(pyo3::exceptions::PyValueError::new_err)?;
         return Ok(Some(crate::types::pydantic::datetime_to_py(py, moment)?));
     }
-    if let Some(spec) = MODELS.iter().find(|spec| spec.name == text) {
+    if let Some(spec) = model_spec(py, text) {
         if value.cast::<PyDict>().is_err() {
             return Ok(None);
         }
@@ -1087,7 +1095,7 @@ fn as_annotated(
         && let Some(wanted) = entries
             .get_item("kind")?
             .and_then(|k| k.extract::<String>().ok())
-        && let Ok(alias) = crate::bind::leaves::facade_attr(py, module, text)
+        && let Ok(alias) = facade_name(py, module, text)
         && !alias.is_instance_of::<PyType>()
         && let Ok(members) = alias.getattr("__args__")
     {
@@ -1109,7 +1117,7 @@ fn as_annotated(
     if in_field_read()
         && value.cast::<PyDict>().is_ok()
         && text.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')
-        && let Ok(alias) = crate::bind::leaves::facade_attr(py, module, text)
+        && let Ok(alias) = facade_name(py, module, text)
         && let Ok(members) = alias.getattr("__args__")
         && !alias.is_instance_of::<PyType>()
     {
@@ -1160,20 +1168,44 @@ fn as_annotated(
             }
         }
     }
-    if ENUMS.iter().any(|spec| spec.name == text) {
-        let Ok(member) = value.extract::<String>() else {
+    if is_enum(py, text) {
+        let Ok(member) = value.cast::<PyString>() else {
             return Ok(None);
         };
-        return Ok(Some(
-            enumeration(py, text, module)?.call1((member,))?.unbind(),
-        ));
+        return Ok(Some(enum_member(py, text, module, member)?.unbind()));
     }
     Ok(None)
+}
+
+/// `facade_attr(module, name)`, looked up once per pair (an annotation's
+/// name, which the facade binds once).
+fn facade_name<'py>(py: Python<'py>, module: &str, name: &str) -> PyResult<Bound<'py, PyAny>> {
+    static KNOWN: pyo3::sync::PyOnceLock<Py<PyDict>> = pyo3::sync::PyOnceLock::new();
+    let known = KNOWN.get_or_init(py, || PyDict::new(py).unbind()).bind(py);
+    // Only what the module binds is kept: a name it does not bind yet (a
+    // module still importing) is asked again.
+    if let Some(found) = known.get_item((module, name))? {
+        return Ok(found);
+    }
+    let found = crate::bind::leaves::facade_attr(py, module, name)?;
+    known.set_item((module, name), &found)?;
+    Ok(found)
 }
 
 /// The value a model's `kind` field is pinned to by a literal of an
 /// enumeration member (`Literal[ContentBlockKind.text]`), if it is.
 fn literal_kind(py: Python<'_>, module: &str, model: &str) -> PyResult<Option<String>> {
+    static KNOWN: pyo3::sync::PyOnceLock<Py<PyDict>> = pyo3::sync::PyOnceLock::new();
+    let known = KNOWN.get_or_init(py, || PyDict::new(py).unbind()).bind(py);
+    if let Some(found) = known.get_item((module, model))? {
+        return found.extract();
+    }
+    let found = literal_kind_uncached(py, module, model)?;
+    known.set_item((module, model), found.as_deref())?;
+    Ok(found)
+}
+
+fn literal_kind_uncached(py: Python<'_>, module: &str, model: &str) -> PyResult<Option<String>> {
     let Some(spec) = MODELS
         .iter()
         .find(|s| s.name == model && s.module == module)
@@ -1199,6 +1231,24 @@ fn literal_kind(py: Python<'_>, module: &str, model: &str) -> PyResult<Option<St
 /// The facade's class `module.name` when the extension builds it (a stand-in
 /// is not a class).
 fn native_model_class<'py>(
+    py: Python<'py>,
+    module: &str,
+    name: &str,
+) -> PyResult<Option<Bound<'py, PyType>>> {
+    static KNOWN: pyo3::sync::PyOnceLock<Py<PyDict>> = pyo3::sync::PyOnceLock::new();
+    let known = KNOWN.get_or_init(py, || PyDict::new(py).unbind()).bind(py);
+    if let Some(found) = known.get_item((module, name))? {
+        return Ok(found.cast_into::<PyType>().ok());
+    }
+    let found = native_model_class_uncached(py, module, name)?;
+    // A class found is kept; a name not found yet is asked again.
+    if let Some(class) = &found {
+        known.set_item((module, name), class)?;
+    }
+    Ok(found)
+}
+
+fn native_model_class_uncached<'py>(
     py: Python<'py>,
     module: &str,
     name: &str,
@@ -1284,6 +1334,60 @@ fn as_mapping(
         true => Some(out.into_any().unbind()),
         false => None,
     })
+}
+
+/// The model of the catalog named `name` (the first, as a scan finds it).
+fn model_spec(py: Python<'_>, name: &str) -> Option<&'static ModelSpec> {
+    static BY_NAME: pyo3::sync::PyOnceLock<std::collections::HashMap<&'static str, usize>> =
+        pyo3::sync::PyOnceLock::new();
+    let index = BY_NAME.get_or_init(py, || {
+        let mut index = std::collections::HashMap::new();
+        for (i, spec) in MODELS.iter().enumerate() {
+            index.entry(spec.name).or_insert(i);
+        }
+        index
+    });
+    index.get(name).map(|i| &MODELS[*i])
+}
+
+/// Whether the catalog declares an enumeration named `name`.
+fn is_enum(py: Python<'_>, name: &str) -> bool {
+    static NAMES: pyo3::sync::PyOnceLock<std::collections::HashSet<&'static str>> =
+        pyo3::sync::PyOnceLock::new();
+    NAMES
+        .get_or_init(py, || ENUMS.iter().map(|spec| spec.name).collect())
+        .contains(name)
+}
+
+/// `Enum(value)` of the enumeration `name` that `module`'s annotation names,
+/// the class looked up once per pair and the member read from its
+/// `_value2member_map_` (what `Enum.__call__` reads first).
+fn enum_member<'py>(
+    py: Python<'py>,
+    name: &str,
+    module: &str,
+    value: &Bound<'py, PyString>,
+) -> PyResult<Bound<'py, PyAny>> {
+    static CLASSES: pyo3::sync::PyOnceLock<Py<PyDict>> = pyo3::sync::PyOnceLock::new();
+    let classes = CLASSES
+        .get_or_init(py, || PyDict::new(py).unbind())
+        .bind(py);
+    let key = (module, name);
+    let class = match classes.get_item(key)? {
+        Some(class) => class,
+        None => {
+            let class = enumeration(py, name, module)?;
+            classes.set_item(key, &class)?;
+            class
+        }
+    };
+    if let Ok(members) = class.getattr(pyo3::intern!(py, "_value2member_map_"))
+        && let Ok(members) = members.cast::<PyDict>()
+        && let Some(member) = members.get_item(value)?
+    {
+        return Ok(member);
+    }
+    class.call1((value,))
 }
 
 /// One enumeration by name, out of the module whose annotation named it.

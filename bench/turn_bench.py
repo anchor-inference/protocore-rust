@@ -63,6 +63,7 @@ from __future__ import annotations
 
 import argparse
 import asyncio
+import gc
 import inspect
 import json
 import logging
@@ -258,14 +259,23 @@ def _native_code(obj: Any, name: str) -> bool:
 
 def _measure(name: str, unit: str, repeat: int, once, note: str = "", turns_per_call: int = 1) -> Result:
     """``once()`` after a warm-up, ``repeat`` times; each call runs
-    ``turns_per_call`` turns, which the drive counters must account for."""
+    ``turns_per_call`` turns, which the drive counters must account for.
+
+    The collector is emptied (``gc.collect()``) before every call and outside
+    its timing, as ``timeit`` keeps it out of the measurement: a sample is
+    the cost of the call, not of a full collection the process's earlier
+    allocations happened to trigger inside it. What a full collection costs
+    is measured on its own (``gc full collect`` in ``components.py``, the
+    wheel against the pin)."""
     result = Result(name, unit, note=note)
     before = _drives()
     calls = 0
     try:
+        gc.collect()
         once()  # warm-up
         calls += 1
         for _ in range(repeat):
+            gc.collect()
             result.samples.append(once())
             calls += 1
     except BaseException as exc:  # noqa: BLE001 - a scenario that cannot run says why

@@ -210,19 +210,29 @@ fn same_state_event(engine: &QueryEngine, payload: Vec<(&str, Value)>) -> TurnEv
 }
 
 /// `_policy_fallback_event(engine, advanced_to, exc, error_class)`
-/// (`query.py:566`).
+/// (`query.py:566`): the run moved to another provider, and why.
+pub fn fallback_event(
+    engine: &QueryEngine,
+    advanced_to: &str,
+    exc: &PortError,
+    error_class: Option<&str>,
+) -> TurnEvent {
+    let mut payload = vec![
+        ("reason", Value::from("model_fallback_triggered")),
+        ("fallback_model_id", Value::from(advanced_to)),
+        ("primary_error", Value::from(exc.raised().message())),
+    ];
+    if let Some(class) = error_class {
+        payload.push(("error_class", Value::from(class)));
+    }
+    same_state_event(engine, payload)
+}
+
+/// [`fallback_event`] as the provider-failure policy's announcer.
 pub fn policy_fallback_event(engine: &QueryEngine) -> FallbackAnnouncer {
     let engine = engine.clone();
     Arc::new(move |_, _, advanced_to, exc, error_class| {
-        let mut payload = vec![
-            ("reason", Value::from("model_fallback_triggered")),
-            ("fallback_model_id", Value::from(advanced_to)),
-            ("primary_error", Value::from(exc.raised().message())),
-        ];
-        if let Some(class) = error_class {
-            payload.push(("error_class", Value::from(class)));
-        }
-        Ok(same_state_event(&engine, payload))
+        Ok(fallback_event(&engine, advanced_to, exc, error_class))
     })
 }
 
@@ -230,25 +240,48 @@ pub fn policy_fallback_event(engine: &QueryEngine) -> FallbackAnnouncer {
 /// error_class)` (`query.py:590`): the model that answers from here on,
 /// the one it replaces, why, and the provider's verdict on the error when
 /// it carried one.
+pub fn model_change_event(
+    engine: &QueryEngine,
+    from_model: &str,
+    to_model: &str,
+    reason: &str,
+    exc: Option<&PortError>,
+    error_class: Option<&str>,
+) -> TurnEvent {
+    let failure = exc
+        .and_then(crate::runtime::loop_strategies::llm_error_of)
+        .as_ref()
+        .and_then(crate::contracts::llm::provider_failure_of)
+        .map_or(Value::Null, |f| {
+            serde_json::to_value(f).unwrap_or(Value::Null)
+        });
+    let mut payload = Map::new();
+    payload.insert("from".into(), Value::from(from_model));
+    payload.insert("to".into(), Value::from(to_model));
+    payload.insert("reason".into(), Value::from(reason));
+    payload.insert(
+        "error_class".into(),
+        error_class.map_or(Value::Null, Value::from),
+    );
+    payload.insert("failure".into(), failure);
+    TurnEvent::new(
+        EventType::ModelChanged,
+        engine.config().run_id.clone(),
+        payload,
+    )
+}
+
+/// [`model_change_event`] as the provider-failure policy's announcer.
 pub fn model_changed_event(engine: &QueryEngine) -> ModelChangeAnnouncer {
     let engine = engine.clone();
     Arc::new(move |_, _, change: ModelChange<'_>| {
-        let failure = crate::runtime::loop_strategies::llm_error_of(change.exc)
-            .as_ref()
-            .and_then(crate::contracts::llm::provider_failure_of)
-            .map_or(Value::Null, |f| {
-                serde_json::to_value(f).unwrap_or(Value::Null)
-            });
-        let mut payload = Map::new();
-        payload.insert("from".into(), Value::from(change.left));
-        payload.insert("to".into(), Value::from(change.advanced_to));
-        payload.insert("reason".into(), Value::from(change.reason));
-        payload.insert("error_class".into(), Value::from(change.error_class));
-        payload.insert("failure".into(), failure);
-        Ok(TurnEvent::new(
-            EventType::ModelChanged,
-            engine.config().run_id.clone(),
-            payload,
+        Ok(model_change_event(
+            &engine,
+            change.left,
+            change.advanced_to,
+            change.reason,
+            Some(change.exc),
+            Some(change.error_class),
         ))
     })
 }
@@ -266,31 +299,48 @@ pub fn current_chain_rung(engine: &QueryEngine) -> CurrentRung {
 /// `_policy_transient_retry_event(engine, kind, attempt, backoff_seconds,
 /// exc)` (`query.py:633`): the warning for whoever reads the logs, the event
 /// for the host.
+pub fn transient_retry_event(
+    engine: &QueryEngine,
+    kind: &str,
+    attempt: i64,
+    backoff_seconds: f64,
+    exc: &PortError,
+) -> TurnEvent {
+    let config = engine.config();
+    let message = exc.raised().message().to_string();
+    tracing::warn!(
+        target: LOGGER,
+        "DIAG query.transient_llm_error_retry run={} tenant={} error_class={} attempt={}/{} backoff_seconds={:.3} message={}",
+        config.run_id,
+        config.tenant_id,
+        kind,
+        attempt,
+        engine.rc().llm_transient_error_retry_max_attempts,
+        backoff_seconds,
+        message
+    );
+    same_state_event(
+        engine,
+        vec![
+            ("reason", Value::from("transient_llm_error_retry")),
+            ("error_class", Value::from(kind)),
+            ("attempt", Value::from(attempt)),
+            ("backoff_seconds", Value::from(backoff_seconds)),
+            ("primary_error", Value::from(message)),
+        ],
+    )
+}
+
+/// [`transient_retry_event`] as the provider-failure policy's announcer.
 pub fn policy_transient_retry_event(engine: &QueryEngine) -> RetryAnnouncer {
     let engine = engine.clone();
     Arc::new(move |_, _, kind, attempt, backoff_seconds, exc| {
-        let config = engine.config();
-        let message = exc.raised().message().to_string();
-        tracing::warn!(
-            target: LOGGER,
-            "DIAG query.transient_llm_error_retry run={} tenant={} error_class={} attempt={}/{} backoff_seconds={:.3} message={}",
-            config.run_id,
-            config.tenant_id,
+        Ok(transient_retry_event(
+            &engine,
             kind,
             attempt,
-            engine.rc().llm_transient_error_retry_max_attempts,
             backoff_seconds,
-            message
-        );
-        Ok(same_state_event(
-            &engine,
-            vec![
-                ("reason", Value::from("transient_llm_error_retry")),
-                ("error_class", Value::from(kind)),
-                ("attempt", Value::from(attempt)),
-                ("backoff_seconds", Value::from(backoff_seconds)),
-                ("primary_error", Value::from(message)),
-            ],
+            exc,
         ))
     })
 }
@@ -481,18 +531,24 @@ pub fn append_thinking_continue_prompt(engine: &QueryEngine) -> HistoryAppender 
 }
 
 /// `_policy_continue_prompt_event(engine, round_, reasoning_chars)`
-/// (`query.py:492`).
+/// (`query.py:492`): a continue prompt went in, and what the round produced
+/// instead.
+pub fn continue_prompt_event(engine: &QueryEngine, round: i64, reasoning_chars: i64) -> TurnEvent {
+    same_state_event(
+        engine,
+        vec![
+            ("reason", Value::from("continue_prompt_injected")),
+            ("round", Value::from(round)),
+            ("reasoning_content_chars", Value::from(reasoning_chars)),
+        ],
+    )
+}
+
+/// [`continue_prompt_event`] as the empty-turn policy's primitive.
 pub fn policy_continue_prompt_event(engine: &QueryEngine) -> ContinuePromptEvent {
     let engine = engine.clone();
     Arc::new(move |_, _, round, reasoning_chars| {
-        Ok(same_state_event(
-            &engine,
-            vec![
-                ("reason", Value::from("continue_prompt_injected")),
-                ("round", Value::from(round)),
-                ("reasoning_content_chars", Value::from(reasoning_chars)),
-            ],
-        ))
+        Ok(continue_prompt_event(&engine, round, reasoning_chars))
     })
 }
 
@@ -577,7 +633,7 @@ pub fn restore_reasoning_after_cut(
 ) -> crate::runtime::turn_policies::empty_model_turn::ReasoningCutRestore {
     let engine = engine.clone();
     Arc::new(move |_, _| {
-        clear_reasoning_recovery_overrides(&engine);
+        restore_reasoning_controls(&engine);
         Ok(())
     })
 }
@@ -597,24 +653,39 @@ pub fn append_reasoning_cut_nudge(engine: &QueryEngine) -> HistoryAppender {
 
 /// `_policy_reasoning_cut_event(engine, round_, control_change,
 /// reasoning_chars)` (`query.py:439`).
+pub fn reasoning_cut_event(
+    engine: &QueryEngine,
+    round: i64,
+    control_change: &str,
+    reasoning_chars: i64,
+) -> TurnEvent {
+    tracing::warn!(
+        target: LOGGER,
+        "reasoning-only length cut: {} chars of reasoning and no answer; retry {} with {}",
+        reasoning_chars,
+        round,
+        control_change
+    );
+    same_state_event(
+        engine,
+        vec![
+            ("reason", Value::from("reasoning_length_cut_retry")),
+            ("round", Value::from(round)),
+            ("changed", Value::from(control_change)),
+            ("reasoning_content_chars", Value::from(reasoning_chars)),
+        ],
+    )
+}
+
+/// [`reasoning_cut_event`] as the empty-turn policy's primitive.
 pub fn policy_reasoning_cut_event(engine: &QueryEngine) -> ReasoningCutEvent {
     let engine = engine.clone();
     Arc::new(move |_, _, round, control_change, reasoning_chars| {
-        tracing::warn!(
-            target: LOGGER,
-            "reasoning-only length cut: {} chars of reasoning and no answer; retry {} with {}",
-            reasoning_chars,
-            round,
-            control_change
-        );
-        Ok(same_state_event(
+        Ok(reasoning_cut_event(
             &engine,
-            vec![
-                ("reason", Value::from("reasoning_length_cut_retry")),
-                ("round", Value::from(round)),
-                ("changed", Value::from(control_change)),
-                ("reasoning_content_chars", Value::from(reasoning_chars)),
-            ],
+            round,
+            control_change,
+            reasoning_chars,
         ))
     })
 }
@@ -628,33 +699,13 @@ pub fn policy_reasoning_cut_event(engine: &QueryEngine) -> ReasoningCutEvent {
 pub fn output_cap_policy(
     engine: &QueryEngine,
 ) -> crate::runtime::turn_policies::output_cap::OutputCapRecoveryPolicy {
-    use crate::runtime::turn_policies::RunCounter;
     use crate::runtime::turn_policies::output_cap::{OutputCapArgs, OutputCapRecoveryPolicy};
     let siblings = super::dispatch::sibling_primitives(engine);
-    let (e1, e2, e3, e4, e5, e6) = (
-        engine.clone(),
-        engine.clone(),
-        engine.clone(),
-        engine.clone(),
-        engine.clone(),
-        engine.clone(),
-    );
+    let (e4, e5, e6) = (engine.clone(), engine.clone(), engine.clone());
     OutputCapRecoveryPolicy::new(OutputCapArgs {
         // `_output_recoveries_spent` / `_charge_output_recovery` /
         // `_reset_output_recoveries` (`query.py:706-716`).
-        recoveries: RunCounter {
-            read: Arc::new(move |_, _| Ok(e1.with_state_host(|s| s.max_output_recovery_count))),
-            charge: Arc::new(move |_, _| {
-                Ok(e2.with_state_host(|s| {
-                    s.max_output_recovery_count += 1;
-                    s.max_output_recovery_count
-                }))
-            }),
-            reset: Arc::new(move |_, _| {
-                e3.with_state_host(|s| s.max_output_recovery_count = 0);
-                Ok(())
-            }),
-        },
+        recoveries: RunCount::OutputRecoveries.counter(engine),
         salvage: super::terminal::truncation_salvage(engine),
         // The round's own primitives (`query.py:13813-13831`): the
         // finished siblings of a cut message run through `_dispatch_tool`.
@@ -667,7 +718,7 @@ pub fn output_cap_policy(
         wind_down_budget: super::terminal::soft_stop_turn_budget(engine),
         // `_pin_terminal_backstop` (`query.py:719`).
         pin_backstop: Arc::new(move |_, _| {
-            e4.with_state_host(|s| s.terminal_backstop_turn_active = true);
+            pin_terminal_backstop(&e4);
             Ok(())
         }),
         llm_terminal: Arc::new(move |_, _, exc, kind, out| {
@@ -676,7 +727,7 @@ pub fn output_cap_policy(
         }),
         // `_policy_state_payload_event` (`query.py:729`).
         state_event: Arc::new(move |_, _, payload| {
-            Ok(super::turn_event(&e6, EventType::StateChanged, payload))
+            Ok(super::policy_state_payload_event(&e6, payload))
         }),
         forcing_request_open: {
             let engine = engine.clone();
@@ -685,4 +736,84 @@ pub fn output_cap_policy(
             })
         },
     })
+}
+
+/// One of the run's recovery counters the turn's policies read, charge and
+/// reset (`query.py:529-817`, `:1277-1287`): each a field of the engine's
+/// state, the same field the engine's private attribute of that name is.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum RunCount {
+    /// `_consecutive_empty_responses` (`_reset_empty_rounds`, `:529`).
+    EmptyRounds,
+    /// `_reasoning_length_cut_count` (`_reasoning_cut_rounds_spent`, `:533`).
+    ReasoningCutRounds,
+    /// `_max_output_recovery_count` (`_output_recoveries_spent`, `:706`).
+    OutputRecoveries,
+    /// `_transient_stream_retry_count` (`_transient_retries_spent`, `:740`).
+    TransientRetries,
+    /// `_tool_call_truncated_recovery_count` (`_truncation_recoveries_spent`,
+    /// `:753`).
+    TruncationRecoveries,
+    /// `_post_tool_empty_nudge_count` (`_post_tool_nudges_spent`, `:807`).
+    PostToolNudges,
+    /// `_loop_guard_nudge_count` (`_loop_guard_nudges_spent`, `:1277`).
+    LoopGuardNudges,
+}
+
+impl RunCount {
+    fn field(self, s: &mut crate::runtime::query_engine::EngineState) -> &mut i64 {
+        match self {
+            Self::EmptyRounds => &mut s.consecutive_empty_responses,
+            Self::ReasoningCutRounds => &mut s.reasoning_length_cut_count,
+            Self::OutputRecoveries => &mut s.max_output_recovery_count,
+            Self::TransientRetries => &mut s.per_turn.transient_stream_retry_count,
+            Self::TruncationRecoveries => &mut s.per_turn.tool_call_truncated_recovery_count,
+            Self::PostToolNudges => &mut s.per_turn.post_tool_empty_nudge_count,
+            Self::LoopGuardNudges => &mut s.loop_guard_nudge_count,
+        }
+    }
+
+    /// How much of the count is spent.
+    pub fn spent(self, engine: &QueryEngine) -> i64 {
+        engine.with_state_host(|s| *self.field(s))
+    }
+
+    /// Spend one; the new count.
+    pub fn charge(self, engine: &QueryEngine) -> i64 {
+        engine.with_state_host(|s| {
+            let field = self.field(s);
+            *field += 1;
+            *field
+        })
+    }
+
+    /// Give the whole count back.
+    pub fn reset(self, engine: &QueryEngine) {
+        engine.with_state_host(|s| *self.field(s) = 0);
+    }
+
+    /// The count as a policy's [`RunCounter`](crate::runtime::turn_policies::RunCounter).
+    pub fn counter(self, engine: &QueryEngine) -> crate::runtime::turn_policies::RunCounter {
+        let (e1, e2, e3) = (engine.clone(), engine.clone(), engine.clone());
+        crate::runtime::turn_policies::RunCounter {
+            read: Arc::new(move |_, _| Ok(self.spent(&e1))),
+            charge: Arc::new(move |_, _| Ok(self.charge(&e2))),
+            reset: Arc::new(move |_, _| {
+                self.reset(&e3);
+                Ok(())
+            }),
+        }
+    }
+}
+
+/// `_pin_terminal_backstop(engine)` (`query.py:719`): the wind-down turns
+/// are the run's last, recovery-free ones.
+pub fn pin_terminal_backstop(engine: &QueryEngine) {
+    engine.with_state_host(|s| s.terminal_backstop_turn_active = true);
+}
+
+/// `_restore_reasoning_after_cut(engine)` (`query.py:420`): the
+/// operator-selected controls back after a length-cut recovery.
+pub fn restore_reasoning_controls(engine: &QueryEngine) {
+    clear_reasoning_recovery_overrides(engine);
 }

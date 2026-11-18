@@ -5,10 +5,15 @@
 //! Private names of `protocore.runtime.query` built over the crate code the
 //! turn runs: the constants and dataclasses of the module (`values`), the
 //! engine's counters and predicates (`engine_calls`), the events and history
-//! appends (`events`) and the coroutines and async generators (`drives`).
+//! appends (`events`), the coroutines and async generators (`drives`,
+//! `awaits`), the seams that consult a policy set (`consult`) and the
+//! core's policy set itself (`core_policies`).
 //! Each name calls the function the turn calls; none keeps logic of its own.
 
+mod awaits;
 mod common;
+mod consult;
+pub(crate) mod core_policies;
 mod drives;
 mod engine_calls;
 mod events;
@@ -24,6 +29,8 @@ pub(crate) fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
     engine_calls::register(&ns)?;
     events::register(&ns)?;
     drives::register(&ns)?;
+    awaits::register(&ns)?;
+    consult::register(&ns)?;
     crate::bind::leaves::publish_lazy(m, common::MODULE, values::lazy)?;
     Ok(())
 }

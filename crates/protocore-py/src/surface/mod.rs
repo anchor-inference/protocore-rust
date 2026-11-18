@@ -6,6 +6,7 @@
 
 use pyo3::prelude::*;
 
+pub(crate) mod facade_signatures;
 pub mod namespace;
 pub mod unbuilt;
 

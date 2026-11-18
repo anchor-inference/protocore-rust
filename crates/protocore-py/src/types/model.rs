@@ -2708,6 +2708,28 @@ macro_rules! frozen_py_model {
                 Some(this.given.clone())
             }
 
+            /// The value an instance of this class itself holds, when that
+            /// value is all its dump would say: nothing was assigned to it
+            /// or deleted from it, and it holds no object beside its
+            /// mirrored fields'. `None` otherwise, and for any other object
+            /// (a subclass's instance included): the reader then dumps it.
+            #[allow(dead_code)]
+            pub(crate) fn plain_inner(obj: &Bound<'_, PyAny>) -> Option<std::sync::Arc<$ty>> {
+                static PLAIN: pyo3::sync::PyOnceLock<bool> = pyo3::sync::PyOnceLock::new();
+                let own = obj.cast_exact::<Self>().ok()?;
+                if !*PLAIN.get_or_init(obj.py(), || {
+                    $crate::types::model_meta::excluded_fields($pyname).is_empty()
+                        && Self::MIRROR.is_empty()
+                }) {
+                    return None;
+                }
+                let this = own.get();
+                if !this.host.holds_only(Self::MIRROR) || !this.assigned.is_untouched() {
+                    return None;
+                }
+                Some(this.inner.clone())
+            }
+
             /// This model built from parts, unchecked: for a subclass that
             /// builds its parent part.
             #[allow(dead_code)]

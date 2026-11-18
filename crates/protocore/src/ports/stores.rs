@@ -110,6 +110,21 @@ pub trait BlobStore: Send + Sync {
         content_type: &str,
         metadata: Option<Map<String, Value>>,
     ) -> PortFuture<'a, BlobMetadata>;
+    /// [`put`](Self::put) as the dispatcher spells it for a tool's image
+    /// (`tool_dispatch.py:2301`): `tenant_id` and `content` positional, the
+    /// rest by keyword. Every other caller of the reference passes all four
+    /// by keyword, which is how [`put`](Self::put) is called; only a port
+    /// whose callee can tell the two apart (a host's object) overrides this.
+    fn put_positional<'a>(
+        &'a self,
+        cx: &CallCx,
+        tenant_id: &str,
+        content: Vec<u8>,
+        content_type: &str,
+        metadata: Option<Map<String, Value>>,
+    ) -> PortFuture<'a, BlobMetadata> {
+        self.put(cx, tenant_id, content, content_type, metadata)
+    }
     /// `async def get(tenant_id, ref) -> bytes` (`:52`).
     fn get<'a>(&'a self, cx: &CallCx, tenant_id: &str, reference: &str) -> PortFuture<'a, Vec<u8>>;
     /// `def get_stream(tenant_id, ref) -> AsyncIterator[bytes]` (`:56`).

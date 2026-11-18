@@ -230,16 +230,22 @@ impl PyPerIterationCompactionPolicy {
     }
 
     /// `async for event in policy.apply(turn)`.
-    fn apply(&self, py: Python<'_>, turn: &Bound<'_, PyAny>) -> PyResult<Py<PyAny>> {
+    fn apply(slf: &Bound<'_, Self>, turn: &Bound<'_, PyAny>) -> PyResult<Py<PyAny>> {
+        let py = slf.py();
+        if let Some(made) = crate::bind::query_a::core_policies::apply_if_core(slf.as_any(), turn)?
+        {
+            return Ok(made);
+        }
+        let this = slf.borrow();
         let engine = Arc::new(turn.getattr("engine")?.unbind());
         let stream = Py::new(
             py,
             TurnStream::new(Box::new(Apply {
                 ports: crate::rt::callable::no_ports(py),
                 engine,
-                compact: self.compact.clone(),
-                protect_index: self.protect_index.clone(),
-                prompt_tokens: self.prompt_tokens.clone(),
+                compact: this.compact.clone(),
+                protect_index: this.protect_index.clone(),
+                prompt_tokens: this.prompt_tokens.clone(),
             })),
         )?;
         Ok(super::loop_strategies::plan_events(py)?

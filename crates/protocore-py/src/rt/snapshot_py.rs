@@ -93,6 +93,24 @@ impl View {
     }
 }
 
+/// Take a kept container out of the cyclic collector's lists.
+///
+/// What is kept is never handed out, and it holds nothing but the strings,
+/// numbers, `None`, `True`, `False` of the dump and the kept containers below
+/// it, which nothing else refers to: no cycle can pass through it, so the
+/// collector has nothing to find there, and tracked it would only lengthen
+/// every full collection by the size of each engine's history (five
+/// containers a message). Reference counting still frees it. A copy
+/// handed out is tracked by the interpreter as any dict or list is: `copy()`
+/// of an untracked dict is untracked until a container is put in it, which
+/// `View::copy` does for every nested value, and a list slice is always
+/// tracked.
+fn untrack(container: &Bound<'_, PyAny>) {
+    // SAFETY: a live dict or list held by the caller, with the GIL; the call
+    // is a no-op for an object that is not tracked.
+    unsafe { pyo3::ffi::PyObject_GC_UnTrack(container.as_ptr().cast()) }
+}
+
 /// `value` as a [`View`].
 fn to_view(keys: &mut Keys<'_>, value: &Value) -> PyResult<View> {
     let _level = crate::rt::depth::Level::enter(keys.py, c" while converting a snapshot")?;
@@ -108,6 +126,7 @@ fn to_view(keys: &mut Keys<'_>, value: &Value) -> PyResult<View> {
                     nested.push((index, view));
                 }
             }
+            untrack(made.as_any());
             View::List {
                 made: made.unbind(),
                 nested,
@@ -124,6 +143,9 @@ fn to_view(keys: &mut Keys<'_>, value: &Value) -> PyResult<View> {
                     nested.push((key.unbind(), view));
                 }
             }
+            // After the last insertion: a dict that took a container is
+            // tracked again by the interpreter on that insertion.
+            untrack(made.as_any());
             View::Dict {
                 made: made.unbind(),
                 nested,

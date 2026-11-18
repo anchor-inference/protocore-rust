@@ -628,6 +628,23 @@ pub(crate) fn message_over(
     Ok(PyMessage::from_native(py, message, kwargs, given, false)?.into_any())
 }
 
+/// An `Event` over `event` itself, as native code built it: the payload
+/// reads back the dict of `kwargs`, `given` is its record of supplied
+/// fields.
+pub(crate) fn event_over(
+    py: Python<'_>,
+    event: std::sync::Arc<core::Event>,
+    kwargs: &Bound<'_, pyo3::types::PyDict>,
+    given: crate::types::pydantic::GivenFields,
+) -> PyResult<Py<PyAny>> {
+    Ok(PyEvent::from_native(py, event, kwargs, given, false)?.into_any())
+}
+
+/// Whether `class` is the extension's own `Event`.
+pub(crate) fn is_event_class(class: &Bound<'_, PyAny>) -> bool {
+    class.is(class.py().get_type::<PyEvent>())
+}
+
 /// A `ToolDefinition` as the extension's object.
 pub(crate) fn tool_definition_to_py(
     py: Python<'_>,

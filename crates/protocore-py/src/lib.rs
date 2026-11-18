@@ -40,5 +40,8 @@ fn _rs(m: &Bound<'_, PyModule>) -> PyResult<()> {
     // Last: every class registered above that the pin declares gets the
     // annotations its class body states.
     types::model_meta::declare_annotations(m)?;
+    // Then the pin's signatures, on every class and function the
+    // extension cannot state one for itself.
+    surface::facade_signatures::apply(m)?;
     Ok(())
 }
