@@ -789,8 +789,17 @@ impl PyLoopConstants {
         core_schema: &Bound<'py, PyAny>,
         handler: &Bound<'py, PyAny>,
     ) -> PyResult<Bound<'py, PyAny>> {
-        let _ = (core_schema, handler);
-        subclass_module(cls.py())?.call_method1("json_schema", (cls,))
+        let _ = core_schema;
+        subclass_module(cls.py())?.call_method1("json_schema", (cls, handler))
+    }
+
+    /// The serializer Pydantic uses for a value of the class it finds where
+    /// nothing types it (`Any`): the instance's own dump.
+    #[classattr]
+    fn __pydantic_serializer__(py: Python<'_>) -> PyResult<Py<PyAny>> {
+        Ok(crate::types::model::field_schema_module(py)?
+            .getattr("SERIALIZER")?
+            .unbind())
     }
 
     /// Constants for runs of hundreds of turns: `LONG_RUN_LOOP_GUARD` over
