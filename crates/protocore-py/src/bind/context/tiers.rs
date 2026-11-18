@@ -87,6 +87,19 @@ pub(crate) struct PyCompactionState {
     cell: StateCell,
 }
 
+/// The objects assigned to a free state's fields (an engine's state is
+/// native).
+impl crate::gc::Trace for StateCell {
+    fn trace(&self, visit: &pyo3::PyVisit<'_>) -> Result<(), pyo3::PyTraverseError> {
+        match self {
+            StateCell::Values(values) => crate::gc::Trace::trace(values, visit),
+            StateCell::Engine(_) => Ok(()),
+        }
+    }
+}
+
+crate::gc::gc_class!(PyCompactionState { traverse: [cell] });
+
 /// Where a [`PyCompactionState`]'s fields live.
 enum StateCell {
     /// The objects assigned to the fields.
