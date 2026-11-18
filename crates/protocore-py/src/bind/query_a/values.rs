@@ -63,6 +63,9 @@ pub(super) fn lazy(py: Python<'_>, name: &str) -> PyResult<Option<Py<PyAny>>> {
             Some(PyTuple::new(py, seams)?.into_any().unbind())
         }
         // `re.compile(r"\A…\Z")`.
+        // The core's policy set (`core_policies`): made when first read,
+        // over the facade's functions.
+        "_CORE_TURN_POLICIES" => Some(super::core_policies::core_registry(py)?),
         "_FINALIZATION_REASON_TOKEN_RE" => Some(pattern(
             py,
             &format!(r"\A{}\Z", dispatch::FINALIZATION_REASON_TOKEN),
@@ -269,6 +272,11 @@ fn _apply_context_transform(
 /// directive)`.
 #[pyfunction]
 fn _finish_taken_over(turn: &Bound<'_, PyAny>) -> PyResult<bool> {
+    finish_taken_over_of(turn)
+}
+
+/// [`_finish_taken_over`] for the seams of this area.
+pub(super) fn finish_taken_over_of(turn: &Bound<'_, PyAny>) -> PyResult<bool> {
     let py = turn.py();
     let directive = turn.getattr("outcome")?.getattr("directive")?;
     let directives = facade_class(py, "protocore.contracts.turn_policy.TurnDirective")?;

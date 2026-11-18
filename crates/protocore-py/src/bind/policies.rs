@@ -25,7 +25,7 @@ mod host_turn;
 mod loop_guard;
 mod loop_strategies;
 mod per_iteration;
-mod plan_stream;
+pub(crate) mod plan_stream;
 mod policy_leaves;
 mod pyvalue;
 pub(crate) mod records;

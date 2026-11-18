@@ -58,3 +58,54 @@ def test_an_unknown_name_is_refused_at_construction() -> None:
 def test_run_counter_is_the_pins_dataclass() -> None:
     counter = RunCounter(read=len, charge=len, reset=print)
     assert counter.read is len
+
+
+class _Answering:
+    def __init__(self, name: str, directive: str, **grants: object) -> None:
+        self.name = name
+        self.coordinates = frozenset({TurnCoordinate.terminal_tool_finish})
+        self.directive = directive
+        self.grants = grants
+        self.seen: list[object] = []
+
+    async def apply(self, turn: object):  # noqa: ANN201 - an async generator
+        from protocore.contracts.turn_policy import TurnDirective
+        from protocore.runtime.events import EventType, TurnEvent
+
+        self.seen.append(turn.outcome)
+        yield TurnEvent(type=EventType.STATE_CHANGED, run_id="r", payload={"by": self.name})
+        turn.outcome.directive = TurnDirective(self.directive)
+        for key, value in self.grants.items():
+            setattr(turn.outcome, key, value)
+
+
+class _Turn:
+    def __init__(self) -> None:
+        from protocore.contracts.turn_policy import TurnPolicyOutcome
+
+        self.coordinate = TurnCoordinate.terminal_tool_finish
+        self.outcome = TurnPolicyOutcome()
+
+
+async def test_apply_consults_in_order_and_accumulates_the_grants() -> None:
+    first = _Answering("longfile_convergence", "proceed", extra_turn=True, reason="a", turn_budget=4)
+    second = _Answering("terminal_tool_finish", "end_turn", reason="b")
+    third = _Answering("cancellation", "proceed")
+    third.coordinates = first.coordinates
+    turn = _Turn()
+    before = turn.outcome
+    events = [e async for e in TurnPolicyRegistry([third, second, first]).apply(turn)]
+    assert [e.payload["by"] for e in events] == ["longfile_convergence", "terminal_tool_finish"]
+    # Each policy answers into an outcome of its own; the turn is left with the grants.
+    assert first.seen[0] is not before and second.seen[0] is not first.seen[0]
+    assert third.seen == []
+    outcome = turn.outcome
+    assert outcome.directive.value == "end_turn"
+    assert (outcome.extra_turn, outcome.reason, outcome.turn_budget) == (True, "b", 4)
+
+
+async def test_apply_with_no_policy_at_the_coordinate_leaves_the_turn() -> None:
+    turn = _Turn()
+    before = turn.outcome
+    assert [e async for e in TurnPolicyRegistry([]).apply(turn)] == []
+    assert turn.outcome is before

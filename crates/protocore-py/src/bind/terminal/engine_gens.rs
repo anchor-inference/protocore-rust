@@ -10,9 +10,9 @@
 //! them).
 
 use std::sync::Arc;
-use std::sync::atomic::{AtomicU8, Ordering};
 
 use futures::future::BoxFuture;
+use protocore::exec::lock::{Level, LevelLock};
 use protocore::ports::DriveScope;
 use protocore::ports::drive::CallCx;
 use protocore::runtime::query_engine::{QueryEngine, TurnError};
@@ -22,14 +22,21 @@ use pyo3::sync::PyOnceLock;
 use crate::rt::drive::{Drive, DriveResult, EventToPy, IntoPy, TurnBody, TurnFailure};
 use crate::rt::turn_stream::TurnStream;
 
+/// A value the work hands to the host: made a Python object on the loop's
+/// thread, when the host takes it.
+pub(crate) type Value = Box<dyn IntoPy>;
+
 /// The crate's work over the engine and a call context of the drive; what
 /// it returns is the value of the coroutine (`None` for none), or the last
 /// item of the generator.
 pub(crate) type Work = Box<
-    dyn FnOnce(QueryEngine, CallCx) -> BoxFuture<'static, Result<Option<bool>, TurnError>>
+    dyn FnOnce(QueryEngine, CallCx) -> BoxFuture<'static, Result<Option<Value>, TurnError>>
         + Send
         + Sync,
 >;
+
+/// Where a generator's last value waits for the generator to yield it.
+type ValueCell = Arc<LevelLock<Option<Value>>>;
 
 /// What runs on the loop's thread once the generator's drive ended,
 /// however it ended: the host's objects take what the work left.
@@ -40,10 +47,6 @@ pub(crate) type After = Box<dyn FnOnce(Python<'_>) -> PyResult<()> + Send + Sync
 /// wrote so far.
 pub(crate) type EachEvent = Arc<dyn Fn(Python<'_>) -> PyResult<()> + Send + Sync>;
 
-const NO_VALUE: u8 = 0;
-const FALSE: u8 = 1;
-const TRUE: u8 = 2;
-
 /// How the work's error reaches the host: as a turn's error reaches its
 /// consumer (an invalid transition is `InvalidStateTransitionError`, a
 /// refused directive `UnsupportedTurnDirectiveError`, ...).
@@ -51,7 +54,7 @@ fn failure_of(error: TurnError) -> TurnFailure {
     crate::engine::turn::failure(error)
 }
 
-/// A `bool` handed to the awaiting host.
+/// A `bool` handed to the host.
 struct Flag(bool);
 
 impl IntoPy for Flag {
@@ -63,6 +66,31 @@ impl IntoPy for Flag {
     }
 }
 
+/// `flag` as the work's value.
+pub(crate) fn flag(flag: bool) -> Value {
+    Box::new(Flag(flag))
+}
+
+/// A value made by `make` on the loop's thread.
+struct Made<F>(F);
+
+impl<F> IntoPy for Made<F>
+where
+    F: FnOnce(Python<'_>) -> PyResult<Py<PyAny>> + Send,
+{
+    fn into_py(self: Box<Self>, py: Python<'_>) -> PyResult<Py<PyAny>> {
+        (self.0)(py)
+    }
+}
+
+/// The value `make` builds on the loop's thread, as the work's value.
+pub(crate) fn made<F>(make: F) -> Value
+where
+    F: FnOnce(Python<'_>) -> PyResult<Py<PyAny>> + Send + 'static,
+{
+    Box::new(Made(make))
+}
+
 struct EngineWork {
     engine: QueryEngine,
     /// A weak reference to the engine object: a calibration the work
@@ -71,7 +99,7 @@ struct EngineWork {
     owner: Py<PyAny>,
     work: Option<Work>,
     /// Where a generator's last value is left for the generator to yield.
-    value: Option<Arc<AtomicU8>>,
+    value: Option<ValueCell>,
 }
 
 impl TurnBody for EngineWork {
@@ -107,15 +135,11 @@ impl TurnBody for EngineWork {
             match outcome {
                 Ok(result) => {
                     if let Some(cell) = value {
-                        let code = match result {
-                            None => NO_VALUE,
-                            Some(false) => FALSE,
-                            Some(true) => TRUE,
-                        };
-                        cell.store(code, Ordering::Release);
+                        let displaced = cell.with(|slot| std::mem::replace(slot, result));
+                        drop(displaced);
                         return Ok(None);
                     }
-                    Ok(result.map(|flag| Box::new(Flag(flag)) as Box<dyn IntoPy>))
+                    Ok(result)
                 }
                 Err(error) => Err(failure_of(error)),
             }
@@ -144,7 +168,7 @@ struct Opener {
     engine: QueryEngine,
     owner: Py<PyAny>,
     work: Option<Work>,
-    value: Arc<AtomicU8>,
+    value: ValueCell,
     after: Option<After>,
     each_event: Option<EachEvent>,
 }
@@ -181,11 +205,14 @@ impl Opener {
     }
 
     fn has_value(&self) -> bool {
-        self.value.load(Ordering::Acquire) != NO_VALUE
+        self.value.with(|slot| slot.is_some())
     }
 
-    fn value(&self) -> bool {
-        self.value.load(Ordering::Acquire) == TRUE
+    fn value(&self, py: Python<'_>) -> PyResult<Py<PyAny>> {
+        match self.value.with(Option::take) {
+            Some(value) => value.into_py(py),
+            None => Ok(py.None()),
+        }
     }
 }
 
@@ -235,7 +262,7 @@ pub(crate) fn events_reporting(
             engine,
             owner: weak(owner)?,
             work: Some(work),
-            value: Arc::new(AtomicU8::new(NO_VALUE)),
+            value: Arc::new(LevelLock::new(Level::Cell, None)),
             after,
             each_event,
         },

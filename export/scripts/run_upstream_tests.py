@@ -1143,7 +1143,7 @@ ACCEPTED_RED = {
 
 #: The stand-ins the facade may hold (``facade_stand_ins``): more fails the run, so a new stand-in is never let
 #: through quietly. Lower it when a port removes some; the run says when the count is under it.
-FACADE_STAND_IN_CEILING = 370
+FACADE_STAND_IN_CEILING = 108
 
 
 def upstream_verdict(*, honest_problems: list[str], result: dict[str, str], reference_outcomes: dict[str, str],

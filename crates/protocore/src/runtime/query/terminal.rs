@@ -2456,9 +2456,11 @@ pub type ConsultationReport = Arc<
 >;
 
 /// The drive's sink, telling `report` the consultation's state before each
-/// event.
+/// event. The events go out as the policies made them: a consultation its
+/// caller drives yields the reference's generator's events, which the
+/// run's projection (`_project_public_turn_event`) has not touched.
 struct ReportingSink<'s, 'a> {
-    inner: &'s mut super::policies::TurnSink<'a>,
+    inner: &'s mut crate::runtime::turn_policies::DriveSink<'a>,
     flags: crate::contracts::turn_policy::TurnFlagsCell,
     outcome: Arc<crate::exec::lock::LevelLock<crate::contracts::turn_policy::TurnOutcomeCell>>,
     report: ConsultationReport,
@@ -2483,7 +2485,7 @@ pub async fn apply_core_policies_reporting(
     report: ConsultationReport,
 ) -> Result<(), TurnError> {
     let registry = super::policies::skeleton_core_policies(engine);
-    let mut sink = super::policies::TurnSink::new(engine, cx);
+    let mut sink = crate::runtime::turn_policies::DriveSink::new(cx);
     let current = Arc::new(crate::exec::lock::LevelLock::new(
         crate::exec::lock::Level::Cell,
         turn.outcome.clone(),
@@ -2502,18 +2504,17 @@ pub async fn apply_core_policies_reporting(
             })
             .await
     };
-    sink.finish(ran)
+    ran.map_err(TurnError::from)
 }
 
 /// [`apply_policy_yielding`], telling `report` before each event.
 pub async fn apply_policy_reporting(
-    engine: &QueryEngine,
     cx: &CallCx,
     policy: &dyn crate::runtime::turn_policies::NativeTurnPolicy,
     turn: &crate::contracts::turn_policy::TurnContext,
     report: ConsultationReport,
 ) -> Result<(), TurnError> {
-    let mut sink = super::policies::TurnSink::new(engine, cx);
+    let mut sink = crate::runtime::turn_policies::DriveSink::new(cx);
     let ran = {
         let mut reporting = ReportingSink {
             inner: &mut sink,
@@ -2526,7 +2527,7 @@ pub async fn apply_policy_reporting(
         };
         policy.apply(cx, turn, &mut reporting).await
     };
-    sink.finish(ran)
+    ran.map_err(TurnError::from)
 }
 
 #[cfg(test)]
