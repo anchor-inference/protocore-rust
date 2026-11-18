@@ -23,15 +23,21 @@ use serde_json::Value;
 #[serde(rename_all = "lowercase")]
 #[non_exhaustive]
 pub enum ConstantKind {
+    /// An integer.
     Int,
+    /// A float.
     Float,
+    /// A boolean.
     Bool,
+    /// A string.
     Str,
+    /// Any JSON value.
     Json,
 }
 
 /// The words a stored boolean may be written with.
 pub const TRUE_WORDS: [&str; 4] = ["1", "true", "yes", "on"];
+/// The words a boolean constant reads as false, compared lower-cased.
 pub const FALSE_WORDS: [&str; 4] = ["0", "false", "no", "off"];
 
 /// Key of the group holding the loop's own thresholds.
@@ -60,32 +66,48 @@ pub const OVERHEAD_RATIO_FIELDS: [&str; 5] = [
 #[serde(deny_unknown_fields)]
 #[non_exhaustive]
 pub struct SpecData {
+    /// The constant's name.
     pub name: String,
+    /// The wire shape of its value.
     pub kind: ConstantKind,
+    /// The annotation as the reference spells it, when it is not the kind's own.
     #[serde(default)]
     pub annotation_repr: Option<String>,
+    /// What the constant does, for the operator's editor.
     #[serde(default)]
     pub description: String,
+    /// The group the editor lists it under.
     pub group: String,
+    /// The part of the runtime that reads it.
     pub owner: String,
+    /// The unit of its value (`tokens`, `seconds`, ...), when it has one.
     #[serde(default)]
     pub unit: Option<String>,
+    /// The smallest value accepted, when bounded below.
     #[serde(default)]
     pub minimum: Option<f64>,
+    /// The largest value accepted, when bounded above.
     #[serde(default)]
     pub maximum: Option<f64>,
+    /// Whether the minimum itself is refused.
     #[serde(default)]
     pub exclusive_minimum: bool,
+    /// Whether the maximum itself is refused.
     #[serde(default)]
     pub exclusive_maximum: bool,
+    /// The only values accepted, when the constant is an enumeration.
     #[serde(default)]
     pub allowed_values: Option<Vec<String>>,
+    /// Whether zero means "no limit" rather than zero.
     #[serde(default)]
     pub zero_means_unlimited: bool,
+    /// Whether an operator may change it.
     #[serde(default = "editable_by_default")]
     pub editable: bool,
+    /// Why changing it does not tune the runtime, when it is not a lever.
     #[serde(default)]
     pub not_a_lever: Option<String>,
+    /// The category of the editor's catalogue, when it has one.
     #[serde(default)]
     pub category: Option<String>,
 }
@@ -196,9 +218,13 @@ pub fn coerce(kind: ConstantKind, name: &str, raw: Option<&str>) -> Result<Optio
 #[derive(Debug, Clone, PartialEq)]
 #[non_exhaustive]
 pub enum Checked<'a> {
+    /// A Python `bool`.
     Bool(bool),
+    /// A Python `int`.
     Int(i64),
+    /// A Python `float`.
     Float(f64),
+    /// A Python `str`.
     Str(&'a str),
     /// Anything else, with the name of its type.
     Other(&'a str),
@@ -220,7 +246,9 @@ impl Checked<'_> {
 /// constant returns `float(value)`, every other one the value as given.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum Accepted {
+    /// The value as it was given.
     AsGiven,
+    /// The value converted to a float.
     Float(f64),
 }
 

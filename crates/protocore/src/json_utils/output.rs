@@ -24,12 +24,16 @@ pub fn escape_json_pointer_token(token: &str) -> String {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum PatchOp {
+    /// `add`.
     Add,
+    /// `remove`.
     Remove,
+    /// `replace`.
     Replace,
 }
 
 impl PatchOp {
+    /// The operation's name as RFC 6902 spells it.
     pub const fn name(self) -> &'static str {
         match self {
             Self::Add => "add",
@@ -44,8 +48,11 @@ impl PatchOp {
 #[derive(Debug, Clone, PartialEq)]
 #[non_exhaustive]
 pub struct Patch {
+    /// The operation.
     pub op: PatchOp,
+    /// The JSON pointer it applies to.
     pub path: String,
+    /// The new value; `None` for a removal.
     pub value: Option<Value>,
 }
 
@@ -162,7 +169,9 @@ pub struct JsonOutputParser<T, F>
 where
     F: Fn(Value) -> Result<T, String>,
 {
+    /// The deepest nesting a document may have.
     pub max_depth: i64,
+    /// The parser of a truncated document.
     pub partial_parser: PartialJSONParser,
     validate: F,
 }
@@ -181,6 +190,7 @@ impl<T, F> JsonOutputParser<T, F>
 where
     F: Fn(Value) -> Result<T, String>,
 {
+    /// A parser that checks each value with `validate`, refusing documents nested past `max_depth`.
     pub fn new(validate: F, max_depth: i64) -> Self {
         Self {
             max_depth,

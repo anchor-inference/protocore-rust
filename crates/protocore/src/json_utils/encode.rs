@@ -22,6 +22,7 @@ use crate::contracts::config::python_float_repr;
 /// How [`dumps`] lays a value out.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct DumpOptions {
+    /// Escape every non-ASCII character (`ensure_ascii`).
     pub ensure_ascii: bool,
     /// Spaces per level; `None` writes one line.
     pub indent: Option<usize>,

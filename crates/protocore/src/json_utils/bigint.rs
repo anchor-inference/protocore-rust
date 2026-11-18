@@ -24,7 +24,9 @@ const LIMB_BITS: u32 = 32;
 #[derive(Clone, PartialEq, Eq, Hash)]
 #[non_exhaustive]
 pub enum Int {
+    /// A value that fits `i64`.
     Small(i64),
+    /// A value that does not.
     Big(BigInt),
 }
 
@@ -169,6 +171,7 @@ impl Int {
         Some(Self::from_parts(negative, shifted))
     }
 
+    /// Whether the value is below zero.
     pub fn is_negative(&self) -> bool {
         match self {
             Self::Small(value) => *value < 0,
@@ -176,10 +179,12 @@ impl Int {
         }
     }
 
+    /// Whether the value is zero.
     pub fn is_zero(&self) -> bool {
         matches!(self, Self::Small(0))
     }
 
+    /// The value as `i64`, when it fits.
     pub fn as_i64(&self) -> Option<i64> {
         match self {
             Self::Small(value) => Some(*value),

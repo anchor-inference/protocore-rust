@@ -23,10 +23,15 @@ use crate::contracts::runtime_constants::LoopConstants;
 #[serde(rename_all = "snake_case")]
 #[non_exhaustive]
 pub enum LanguageProfile {
+    /// Prose in a Latin script.
     LatinProse,
+    /// Prose in Cyrillic.
     CyrillicProse,
+    /// Cyrillic written as `\u` escapes in JSON.
     CyrillicInJsonEscape,
+    /// Chinese, Japanese or Korean.
     Cjk,
+    /// JSON structure (punctuation, keys).
     JsonStruct,
 }
 
@@ -62,10 +67,15 @@ const ESCAPE_LEN: usize = 6;
 /// estimator is handed, so it knows nothing of the shape of the constants.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct TokenRatios {
+    /// Characters per token of Latin prose.
     pub latin: f64,
+    /// Characters per token of Cyrillic prose.
     pub cyrillic: f64,
+    /// Characters per token of Cyrillic escaped in JSON.
     pub cyrillic_json_escape: f64,
+    /// Characters per token of CJK text.
     pub cjk: f64,
+    /// Characters per token of JSON structure.
     pub json_struct: f64,
 }
 

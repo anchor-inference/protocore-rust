@@ -33,7 +33,12 @@ pub enum Cause {
     /// `raise ... from None`.
     Suppressed,
     /// `raise ... from exc` with a `json.JSONDecodeError` of `doc`.
-    Decode { error: DecodeError, doc: PyStr },
+    Decode {
+        /// The decoder's error.
+        error: DecodeError,
+        /// The document it was decoding.
+        doc: PyStr,
+    },
     /// `raise ... from exc` with the literal rescue's refusal.
     Literal(LiteralError),
 }
@@ -42,7 +47,12 @@ pub enum Cause {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ParseError {
     /// `OutputParserException(message)`.
-    OutputParser { message: String, cause: Cause },
+    OutputParser {
+        /// The exception's message.
+        message: String,
+        /// What it was raised from.
+        cause: Cause,
+    },
     /// `JSONNestingDepthExceeded(message)`, a subclass of the former.
     NestingDepth(String),
     /// A `ValueError` the reference does not catch (an integer past the
@@ -70,6 +80,7 @@ impl ParseError {
         matches!(self, Self::OutputParser { .. } | Self::NestingDepth(_))
     }
 
+    /// The exception's message.
     pub fn message(&self) -> &str {
         match self {
             Self::OutputParser { message, .. } => message,
@@ -458,9 +469,13 @@ impl AtomKind {
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[non_exhaustive]
 pub struct Atom {
+    /// What the atom is.
     pub kind: AtomKind,
+    /// Where it starts in the text, in bytes.
     pub start: usize,
+    /// Where it ends.
     pub end: usize,
+    /// Whether a string literal is closed (always true for other atoms).
     pub closed: bool,
 }
 
@@ -601,6 +616,7 @@ pub fn cleanup_dangling_tokens(candidate: &[u8]) -> PyStr {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[non_exhaustive]
 pub struct PartialJSONParser {
+    /// The deepest nesting a document may have.
     pub max_depth: i64,
 }
 
@@ -613,6 +629,7 @@ impl Default for PartialJSONParser {
 }
 
 impl PartialJSONParser {
+    /// A parser refusing documents nested past `max_depth`.
     pub const fn new(max_depth: i64) -> Self {
         Self { max_depth }
     }
@@ -714,6 +731,7 @@ impl PartialJSONParser {
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[non_exhaustive]
 pub struct StreamingJSONParser {
+    /// The deepest nesting a document may have.
     pub max_depth: i64,
     buffer: Vec<u8>,
     depth: i64,
@@ -729,6 +747,7 @@ impl Default for StreamingJSONParser {
 }
 
 impl StreamingJSONParser {
+    /// A parser refusing documents nested past `max_depth`.
     pub const fn new(max_depth: i64) -> Self {
         Self {
             max_depth,
@@ -754,22 +773,27 @@ impl StreamingJSONParser {
         PyStr::from_slice(&self.buffer)
     }
 
+    /// The text consumed and not yet emitted, as bytes.
     pub fn buffer_bytes(&self) -> &[u8] {
         &self.buffer
     }
 
+    /// How deep the open containers nest now.
     pub const fn depth(&self) -> i64 {
         self.depth
     }
 
+    /// Whether the parser is inside a string literal.
     pub const fn in_string(&self) -> bool {
         self.in_string
     }
 
+    /// Whether the last character was a backslash inside a string.
     pub const fn escape(&self) -> bool {
         self.escape
     }
 
+    /// Whether a value has started.
     pub const fn started(&self) -> bool {
         self.started
     }

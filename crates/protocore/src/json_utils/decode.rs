@@ -36,7 +36,9 @@ pub struct DecodeError {
     pub msg: &'static str,
     /// Code point index of the failure (`JSONDecodeError.pos`).
     pub pos: usize,
+    /// The line of the error, from 1.
     pub lineno: usize,
+    /// The column of the error, from 1.
     pub colno: usize,
 }
 
@@ -78,10 +80,18 @@ pub enum LoadsError {
     /// `json.JSONDecodeError`.
     Decode(DecodeError),
     /// The `ValueError` of an integer past the digit limit.
-    IntDigits { digits: usize, limit: usize },
+    IntDigits {
+        /// How many digits the integer has.
+        digits: usize,
+        /// The most digits allowed.
+        limit: usize,
+    },
     /// The `RecursionError` of a document nested too deep; `object` says
     /// which kind of container crossed the limit.
-    Recursion { object: bool },
+    Recursion {
+        /// Whether the container was an object (else an array).
+        object: bool,
+    },
 }
 
 impl fmt::Display for LoadsError {

@@ -43,8 +43,11 @@ const TAB_SIZE: usize = 8;
 /// The kind of exception the reference sees.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum LiteralErrorKind {
+    /// `SyntaxError`.
     Syntax,
+    /// `ValueError`.
     Value,
+    /// `TypeError`.
     Type,
     /// Not caught by the rescue: it reaches the caller as `OverflowError`.
     Overflow,
@@ -54,7 +57,9 @@ pub enum LiteralErrorKind {
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[non_exhaustive]
 pub struct LiteralError {
+    /// Which exception the reference raises.
     pub kind: LiteralErrorKind,
+    /// Its message.
     pub message: String,
 }
 
@@ -84,15 +89,25 @@ fn malformed() -> LiteralError {
 #[derive(Debug, Clone)]
 #[non_exhaustive]
 pub enum Literal {
+    /// `None`.
     None,
+    /// A `bool`.
     Bool(bool),
+    /// An `int`.
     Int(Int),
+    /// A `float`.
     Float(f64),
+    /// A `complex`: the real and the imaginary part.
     Complex(f64, f64),
+    /// A `str`.
     Str(PyStr),
+    /// A `bytes`.
     Bytes(Vec<u8>),
+    /// `...`.
     Ellipsis,
+    /// A `tuple`.
     Tuple(Vec<Literal>),
+    /// A `list`.
     List(Vec<Literal>),
     /// A set; its members are only checked to be hashable.
     Set(usize),

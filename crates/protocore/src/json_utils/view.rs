@@ -24,17 +24,26 @@ pub const THINK_TAG_LOOKBEHIND: usize = 9;
 
 /// Parser states (`_ST_*`).
 pub const ST_BEFORE: u8 = 0;
+/// Expecting a value.
 pub const ST_VALUE: u8 = 1;
+/// Expecting an object key or the object's end.
 pub const ST_OBJ_KEY: u8 = 2;
+/// Expecting the colon after a key.
 pub const ST_OBJ_COLON: u8 = 3;
+/// After a value: expecting a comma or the container's end.
 pub const ST_AFTER: u8 = 4;
+/// Inside a string literal.
 pub const ST_STRING: u8 = 5;
+/// Inside a scalar token (a number, `true`, `false`, `null`).
 pub const ST_TOKEN: u8 = 6;
+/// The top-level value is complete.
 pub const ST_DONE: u8 = 7;
 
 /// Escape states inside a string (`_ESC_*`).
 pub const ESC_NONE: u8 = 0;
+/// The last character was a backslash.
 pub const ESC_BACKSLASH: u8 = 1;
+/// Reading the four hex digits of a `\u` escape.
 pub const ESC_HEX: u8 = 2;
 
 /// The single-character escapes of JSON (`_SIMPLE_ESCAPES`).
@@ -54,10 +63,15 @@ pub const HEX_DIGITS: &str = "0123456789abcdefABCDEF";
 pub const TOKEN_CHARS: &str = "+-.0123456789abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ";
 /// Surrogate arithmetic (`_SURROGATE_*`).
 pub const SURROGATE_HIGH_FIRST: u32 = 0xD800;
+/// The last high surrogate.
 pub const SURROGATE_HIGH_LAST: u32 = 0xDBFF;
+/// The first low surrogate.
 pub const SURROGATE_LOW_FIRST: u32 = 0xDC00;
+/// The last low surrogate.
 pub const SURROGATE_LOW_LAST: u32 = 0xDFFF;
+/// The first code point a surrogate pair encodes.
 pub const SURROGATE_BASE: u32 = 0x1_0000;
+/// The bits the high surrogate carries above the low one.
 pub const SURROGATE_SHIFT: u32 = 10;
 /// Hex digits of a `\u` escape (`_UNICODE_ESCAPE_DIGITS`).
 pub const UNICODE_ESCAPE_DIGITS: usize = 4;
@@ -68,13 +82,17 @@ const JSON_WHITESPACE: &[u8] = b" \t\n\r";
 /// Where a value sits in its container.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Slot {
+    /// The value of this key of an object.
     Key(PyStr),
+    /// The item at this index of a list.
     Index(usize),
 }
 
 /// How the view builds and compares its tree.
 pub trait TreeBuilder {
+    /// A value of the tree.
     type Node;
+    /// A failure of the builder.
     type Error;
 
     /// Another reference to `node` (a copy for owned values).
@@ -178,6 +196,7 @@ pub enum Snapshot<N> {
     /// The repair path's answer depends on leniency the view does not
     /// model (`_AMBIGUOUS`): ask the text parser.
     Ambiguous,
+    /// The value parsed so far.
     Value(N),
 }
 
@@ -187,6 +206,7 @@ pub enum Snapshot<N> {
 #[derive(Debug)]
 #[non_exhaustive]
 pub struct IncrementalPartialView<N> {
+    /// Whether the text so far is within the JSON grammar the view mirrors.
     pub supported: bool,
     /// Changes already folded into the tree since the last emission.
     pub tree_dirty: bool,
@@ -252,6 +272,7 @@ impl<N> IncrementalPartialView<N> {
             .chain(self.emitted_pending.iter())
     }
 
+    /// An empty view.
     pub fn new() -> Self {
         Self {
             supported: true,
@@ -277,6 +298,7 @@ impl<N> IncrementalPartialView<N> {
         *self = Self::new();
     }
 
+    /// The parser's state (one of the `ST_*` constants).
     pub const fn state(&self) -> u8 {
         self.state
     }
@@ -738,7 +760,9 @@ impl<N> IncrementalPartialView<N> {
 pub struct RobustState<N> {
     /// The partial last handed out (`None` is `_UNSET`).
     pub last_partial: Option<N>,
+    /// Whether the next chunk must be checked against the text parser.
     pub recheck: bool,
+    /// The last complete value emitted.
     pub last_complete: Option<N>,
 }
 
@@ -756,7 +780,9 @@ impl<N> Default for RobustState<N> {
 /// builder's.
 #[derive(Debug, Clone, PartialEq)]
 pub enum RobustError<E> {
+    /// The parsers refused the text.
     Parse(ParseError),
+    /// The tree builder failed.
     Build(E),
 }
 
@@ -908,9 +934,13 @@ pub fn robust_finalize<B: TreeBuilder>(
 #[derive(Debug)]
 #[non_exhaustive]
 pub struct RobustStreamingJSONParser {
+    /// The accumulator that finds the first complete value.
     pub streaming: StreamingJSONParser,
+    /// The parser of the truncated buffer.
     pub partial: PartialJSONParser,
+    /// The live mirror of the partial parse.
     pub view: IncrementalPartialView<Value>,
+    /// What the parser keeps between chunks.
     pub state: RobustState<Value>,
 }
 
@@ -921,6 +951,7 @@ impl Default for RobustStreamingJSONParser {
 }
 
 impl RobustStreamingJSONParser {
+    /// A parser refusing documents nested past `max_depth`.
     pub fn new(max_depth: i64) -> Self {
         Self {
             streaming: StreamingJSONParser::new(max_depth),
@@ -930,6 +961,7 @@ impl RobustStreamingJSONParser {
         }
     }
 
+    /// Consume a chunk; return a complete or partial JSON value, or `None`.
     pub fn consume(
         &mut self,
         chunk: &PyStr,
@@ -950,6 +982,7 @@ impl RobustStreamingJSONParser {
         })
     }
 
+    /// Return the last complete value, or attempt one final partial repair.
     pub fn finalize(&self, raw_fallback: &PyStr) -> Result<Value, ParseError> {
         robust_finalize(
             &mut ValueBuilder,
