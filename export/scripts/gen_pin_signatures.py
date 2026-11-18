@@ -50,11 +50,29 @@ warnings.simplefilter("ignore")
 import protocore
 detail = sys.argv[1] == "detail"
 WANTED = set(sys.argv[2:])
+import re
+#: An object's address in a repr (` at 0x7f...`): not the same in two processes.
+ADDRESS = re.compile(r" at 0x[0-9a-f]+")
 mods = ["protocore"] + sorted(m.name for m in pkgutil.walk_packages(protocore.__path__, "protocore."))
 out = {}
 
 def literal(value):
-    text = repr(value)
+    # A function of another package as a default (`sleep=asyncio.sleep`):
+    # named, so the wheel binds the object itself. One of the core's own is
+    # the wheel's object of that name, which reads otherwise: its text is
+    # kept (without the address, which differs between processes).
+    module, qualname = getattr(value, "__module__", None), getattr(value, "__qualname__", None)
+    if (callable(value) and not isinstance(value, type) and module and qualname and "<" not in qualname
+            and module.partition(".")[0] != "protocore"):
+        try:
+            found = importlib.import_module(module)
+            for part in qualname.split("."):
+                found = getattr(found, part)
+        except Exception:
+            found = None
+        if found is value:
+            return ["ref", f"{module}:{qualname}"]
+    text = ADDRESS.sub("", repr(value))
     try:
         back = ast.literal_eval(text)
     except Exception:
@@ -81,7 +99,7 @@ def describe(obj):
         sig = inspect.signature(obj)
     except Exception as exc:
         return {"sig": "!" + type(exc).__name__}
-    row = {"sig": str(sig),
+    row = {"sig": ADDRESS.sub("", str(sig)),
            "co": inspect.iscoroutinefunction(obj), "ag": inspect.isasyncgenfunction(obj)}
     if detail:
         row["params"] = [

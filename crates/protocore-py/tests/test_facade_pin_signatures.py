@@ -16,6 +16,7 @@ import asyncio
 import importlib
 import inspect
 import json
+import re
 from pathlib import Path
 from unittest import mock
 
@@ -27,6 +28,8 @@ TABLES = Path(__file__).resolve().parents[1] / "src" / "surface" / "facade_signa
 CALLABLES = json.loads((TABLES / "callables.json").read_text(encoding="utf-8"))
 CLASSES = json.loads((TABLES / "classes.json").read_text(encoding="utf-8"))
 ROWS = {**CALLABLES["callables"], **CLASSES}
+#: An object's address in a repr, which the table does not keep.
+ADDRESS = re.compile(r" at 0x[0-9a-f]+")
 
 
 def _resolve(key: str):
@@ -46,7 +49,7 @@ def test_every_row_was_applied() -> None:
 def test_the_facade_object_reads_as_the_pin(key: str) -> None:
     row = ROWS[key]
     obj = _resolve(key)
-    assert str(inspect.signature(obj)) == row["sig"]
+    assert ADDRESS.sub("", str(inspect.signature(obj))) == row["sig"]
     assert inspect.iscoroutinefunction(obj) is (row["async"] == "co")
     assert inspect.isasyncgenfunction(obj) is (row["async"] == "ag")
 

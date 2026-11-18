@@ -83,6 +83,12 @@ def _default(spec):
     form, value = spec
     if form == "lit":
         return ast.literal_eval(value)
+    if form == "ref":
+        module, _, qualname = value.partition(":")
+        found = importlib.import_module(module)
+        for part in qualname.split("."):
+            found = getattr(found, part)
+        return found
     return _Text(value)
 
 
