@@ -53,6 +53,15 @@ pub(super) fn lazy(py: Python<'_>, name: &str) -> PyResult<Option<Py<PyAny>>> {
         ),
         // `re.compile(r"<command-name>…</command-name>", re.IGNORECASE)`.
         "_COMMAND_NAME_PATTERN" => Some(pattern(py, skills::COMMAND_NAME_PATTERN_SOURCE, true)?),
+        // `TurnCoordinate` members: made when first read, as the facade's
+        // enum is not importable while the extension itself is loading.
+        "_FINISH_SEAMS" => {
+            let seams = policies::FINISH_SEAMS
+                .iter()
+                .map(|seam| seam.to_host(py))
+                .collect::<PyResult<Vec<_>>>()?;
+            Some(PyTuple::new(py, seams)?.into_any().unbind())
+        }
         // `re.compile(r"\A…\Z")`.
         "_FINALIZATION_REASON_TOKEN_RE" => Some(pattern(
             py,
@@ -333,11 +342,6 @@ pub(super) fn register(ns: &Bound<'_, PyModule>) -> PyResult<()> {
         "_FINALIZATION_REASON_MAX_LEN",
         dispatch::FINALIZATION_REASON_MAX_LEN,
     )?;
-    let seams = policies::FINISH_SEAMS
-        .iter()
-        .map(|seam| seam.to_host(py))
-        .collect::<PyResult<Vec<_>>>()?;
-    ns.add("_FINISH_SEAMS", PyTuple::new(py, seams)?)?;
     ns.add(
         "_RUNTIME_INTERNAL_METADATA_PREFIX",
         dispatch::RUNTIME_INTERNAL_METADATA_PREFIX,
