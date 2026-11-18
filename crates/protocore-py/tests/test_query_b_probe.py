@@ -609,7 +609,12 @@ def step_settings(forced):
         e = engine()
         request = LLMRequest(model="m", messages=[text("user", "hi")], max_tokens=100)
         settings = q()._record_step_settings(e, request, tool_surface_digest="d1", forced_tool=forced)
-        return settings.model_dump(mode="json")
+        dumped = settings.model_dump(mode="json")
+        # The rules mark is keyed by a secret drawn per process, and the
+        # settings' digest covers it.
+        assert dumped.pop("rules_mark") == e._tool_rules_mark
+        dumped.pop("digest")
+        return dumped
 
     return case
 
@@ -780,6 +785,15 @@ def over_cap():
 
 CASES["_refuse_call_over_cap"] = over_cap
 CASES["_settle_interrupted_tool_intents.none"] = lambda: drained(lambda: q()._settle_interrupted_tool_intents(engine()))
+
+
+def salvage():
+    e = engine()
+    events = drained(lambda: q()._salvage_truncated_write_to_disk(e, CALLS["write"](), "partial"))
+    return [[evt.type.value for evt in events], len(e.history)]
+
+
+CASES["_salvage_truncated_write_to_disk.unregistered"] = salvage
 
 
 def background_wakes():

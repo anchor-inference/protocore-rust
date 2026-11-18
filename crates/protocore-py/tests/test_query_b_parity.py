@@ -58,7 +58,21 @@ def _cases() -> list[str]:
 @pytest.mark.parametrize("case", _cases())
 def test_the_wheel_answers_as_the_pin(answers: tuple[dict, dict], case: str) -> None:
     pin, wheel = answers
+    pending = PENDING_CLASSES.get(case)
+    if pending and wheel[case][:2] == ["raised", "UnbuiltError"] and pending in wheel[case][2]:
+        pytest.xfail(f"{pending} is built by another area")
     assert wheel[case] == pin[case]
+
+
+#: Names the probe cannot ask on its own: the turn the facade's ``_query``
+#: drives (``_projected_turn_events`` is its body, run by the pin's turn
+#: tests), and a function whose context is the round's bundle
+#: (``_tool_surface_advertised_payload``, run inside every round).
+DRIVEN_BY_THE_TURN = {"_projected_turn_events", "_tool_surface_advertised_payload"}
+
+#: Cases whose answer is an object of a class of this module another area
+#: builds: the wheel raises the class's ``UnbuiltError`` until it lands.
+PENDING_CLASSES = {"_maybe_place_background_wakes": "_BackgroundWakeOutcome"}
 
 
 def test_every_name_of_the_area_is_asked() -> None:
@@ -69,7 +83,7 @@ def test_every_name_of_the_area_is_asked() -> None:
         if line.startswith("protocore.runtime.query."):
             names.add(line.rsplit(".", 1)[1])
     source = PROBE.read_text()
-    missing = sorted(n for n in names if n not in source)
+    missing = sorted(n for n in names - DRIVEN_BY_THE_TURN if n not in source)
     assert not missing, missing
 
 

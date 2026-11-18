@@ -220,15 +220,12 @@ fn report_skill_catalog_drift_py(engine: &Bound<'_, PyAny>, block: &str) -> PyRe
 fn resolve_subagent_tree_budget_py(engine: &Bound<'_, PyAny>) -> PyResult<Py<PyAny>> {
     let py = engine.py();
     let native = native(engine, "_resolve_subagent_tree_budget")?;
-    let budget = resolve_subagent_tree_budget(&native).map_err(|e| turn_error(py, e))?;
-    if let Some(held) = crate::bind::contracts_core::run_state::held_tree_budget(py, &budget) {
-        return Ok(held.unbind());
-    }
-    Ok(Py::new(
-        py,
-        crate::bind::leaves::budgets::PySubagentTreeBudget::from_shared(py, budget)?,
-    )?
-    .into_any())
+    resolve_subagent_tree_budget(&native).map_err(|e| turn_error(py, e))?;
+    // The object the run state holds over the budget it now carries.
+    Ok(engine
+        .getattr("run_state")?
+        .getattr("subagent_tree_budget")?
+        .unbind())
 }
 
 /// `_resolve_subagent_tree_permit(engine)`: this run's permit, `None`
