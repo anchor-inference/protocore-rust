@@ -106,6 +106,7 @@ fn same(before: &Weak<Message>, now: &Arc<Message>) -> bool {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[non_exhaustive]
 pub struct DeltaShape {
+    /// Whether the hand-over rewrites messages the store already holds.
     pub rewritten: bool,
     /// `len(known)`: the messages the store was told about.
     pub known: usize,
@@ -323,6 +324,7 @@ impl Default for WriteChain {
 }
 
 impl WriteChain {
+    /// A chain with no write queued.
     pub fn new() -> Self {
         Self {
             state: LevelLock::new(Level::Cell, ChainState::default()),
@@ -461,6 +463,7 @@ pub struct OrderedHistoryPersister {
 }
 
 impl OrderedHistoryPersister {
+    /// A persister that hands writes to `write`, each spawned with `spawn`.
     pub fn new(write: HistoryWrite, spawn: Spawn) -> Arc<Self> {
         Arc::new(Self {
             write,
