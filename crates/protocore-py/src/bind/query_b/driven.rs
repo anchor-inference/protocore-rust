@@ -23,8 +23,11 @@ use crate::rt::turn_stream::TurnStream;
 
 use super::common::MODULE;
 
+/// How a drive's answer is made a Python value, on the loop's thread.
+type MakeValue = Box<dyn FnOnce(Python<'_>) -> PyResult<Py<PyAny>> + Send>;
+
 /// What a drive returns, made a Python value on the loop's thread.
-pub(super) struct Value(Box<dyn FnOnce(Python<'_>) -> PyResult<Py<PyAny>> + Send>);
+pub(super) struct Value(MakeValue);
 
 impl Value {
     pub(super) fn new(

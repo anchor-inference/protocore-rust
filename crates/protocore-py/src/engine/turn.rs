@@ -21,6 +21,8 @@ use pyo3::prelude::*;
 
 use protocore::ports::DriveScope;
 use protocore::ports::contract::{Message, TurnEvent};
+use protocore::ports::drive::Delivery;
+use protocore::runtime::query::RoundContext;
 use protocore::runtime::query_engine::{Admitted, QueryEngine, TurnError};
 
 use crate::bind::leaves::events::turn_event_to_py;
@@ -46,6 +48,13 @@ pub(crate) struct EngineTurn {
     /// `_query(engine)`: a turn its caller prepared, driven without
     /// admission, snapshots or `_current_turn_task`.
     prepared: bool,
+    /// How the prepared turn's events reach the consumer: through the public
+    /// delivery boundary (`_query`) or raw (`_query_raw`), fixed when the
+    /// turn is opened.
+    delivery: Delivery,
+    /// `_stream_one_assistant_message(engine, context)`: the prepared drive
+    /// is the loop of assistant messages for this context, not the turn.
+    context: Option<RoundContext>,
     /// What `engine.history` watches, taken at admission: a look of the
     /// turn that cannot read a message ends the turn ([`until_look_fails`]).
     watch: Option<Arc<Watch>>,
@@ -72,16 +81,38 @@ impl EngineTurn {
             admitted: None,
             virtual_loop: false,
             prepared: false,
+            delivery: Delivery::Projected,
+            context: None,
             watch: None,
         }
     }
 
     /// The turn `_query(engine)` returns (`query.py:2249`): the per-turn
     /// reset is the caller's, made when `_query` is called.
-    pub(crate) fn prepared(engine: QueryEngine, config: Py<PyAny>, weak: Py<PyAny>) -> Self {
+    pub(crate) fn prepared(
+        engine: QueryEngine,
+        config: Py<PyAny>,
+        weak: Py<PyAny>,
+        delivery: Delivery,
+    ) -> Self {
         Self {
             prepared: true,
+            delivery,
             ..Self::new(engine, config, weak, None)
+        }
+    }
+
+    /// The drive `_stream_one_assistant_message(engine, context)` iterates:
+    /// the loop of assistant messages for `context`, its events raw.
+    pub(crate) fn assistant_messages(
+        engine: QueryEngine,
+        config: Py<PyAny>,
+        weak: Py<PyAny>,
+        context: RoundContext,
+    ) -> Self {
+        Self {
+            context: Some(context),
+            ..Self::prepared(engine, config, weak, Delivery::Raw)
         }
     }
 }
@@ -305,9 +336,18 @@ impl TurnBody for EngineTurn {
             if this.prepared {
                 this.set_timer(&drive);
                 let scope: std::sync::Arc<dyn DriveScope> = drive.clone();
-                let cx = this.engine.call_cx(scope, drive.id());
+                let cx = this
+                    .engine
+                    .call_cx(scope, drive.id())
+                    .with_delivery(this.delivery);
                 let _in_flight = crate::bind::policies::turn_engine::enter(drive.id(), this.weak);
-                let turn = protocore::runtime::query::drive_prepared(this.engine.clone(), cx);
+                let engine = this.engine.clone();
+                let turn: BoxFuture<'static, Result<(), TurnError>> = match this.context.take() {
+                    Some(context) => Box::pin(protocore::runtime::query::drive_assistant_messages(
+                        engine, cx, context,
+                    )),
+                    None => Box::pin(protocore::runtime::query::drive_prepared(engine, cx)),
+                };
                 return until_look_fails(this.watch.take(), &drive, turn).await;
             }
             let Some(admitted) = this.admitted.take() else {

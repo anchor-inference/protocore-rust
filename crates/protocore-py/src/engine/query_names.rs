@@ -17,7 +17,7 @@ use std::sync::Arc;
 
 use pyo3::prelude::*;
 
-use protocore::ports::drive::{CallCx, DriveId, NativeDrive};
+use protocore::ports::drive::{CallCx, Delivery, DriveId, NativeDrive};
 use protocore::ports::{DriveScope, PortError};
 use protocore::runtime::query::terminal::{
     ProseGateLatches, plain_stop_answer_floor_applies as floor_applies,
@@ -79,16 +79,51 @@ fn suppress_terminal_only_meta_text(engine: &Bound<'_, PyAny>) -> PyResult<bool>
 fn _open_prepared_turn(
     engine: &Bound<'_, PyAny>,
 ) -> PyResult<Py<crate::rt::turn_stream::TurnStream>> {
-    open_prepared_turn(engine, true)
+    open_prepared_turn(engine, true, Delivery::Projected)
 }
 
 /// The prepared turn of `engine` as the bridge's stream, with the per-turn
 /// reset made first when `reset` (`_query`) or left to the caller
-/// (`_projected_turn_events`).
+/// (`_projected_turn_events`, `_query_raw`), its events delivered as
+/// `delivery` says.
 pub(crate) fn open_prepared_turn(
     engine: &Bound<'_, PyAny>,
     reset: bool,
+    delivery: Delivery,
 ) -> PyResult<Py<crate::rt::turn_stream::TurnStream>> {
+    let (native, config, weak) = prepared_parts(engine, "_query")?;
+    if reset {
+        native.with_state_host(protocore::runtime::query_engine::rearm::reset_per_turn_state);
+    }
+    let body = super::turn::EngineTurn::prepared(native, config, weak, delivery);
+    Py::new(
+        engine.py(),
+        crate::rt::turn_stream::TurnStream::new(Box::new(body)),
+    )
+}
+
+/// `_stream_one_assistant_message(engine, context)` (`query.py:3559`) as the
+/// bridge's stream: the loop of assistant messages for `context`, its
+/// events raw.
+pub(crate) fn open_assistant_messages(
+    engine: &Bound<'_, PyAny>,
+    context: &Bound<'_, PyAny>,
+) -> PyResult<Py<crate::rt::turn_stream::TurnStream>> {
+    let (native, config, weak) = prepared_parts(engine, "_stream_one_assistant_message")?;
+    let context = crate::bind::stream::PyRoundContext::of(&native, context)?;
+    let body = super::turn::EngineTurn::assistant_messages(native, config, weak, context);
+    Py::new(
+        engine.py(),
+        crate::rt::turn_stream::TurnStream::new(Box::new(body)),
+    )
+}
+
+/// The native engine of `engine`, its config object and `weakref.ref(engine)`,
+/// after the refusals every prepared drive makes.
+fn prepared_parts(
+    engine: &Bound<'_, PyAny>,
+    name: &str,
+) -> PyResult<(QueryEngine, Py<PyAny>, Py<PyAny>)> {
     let py = engine.py();
     let core = engine.cast::<super::core::QueryEngineCore>().map_err(|_| {
         pyo3::exceptions::PyTypeError::new_err(format!(
@@ -102,13 +137,9 @@ pub(crate) fn open_prepared_turn(
     })?;
     super::core::refuse_unread_class_seams(&engine.get_type())?;
     core.get().refuse_replaced_manager_methods(py)?;
-    let (native, weak) = core.get().native_and_weak(py, "_query")?;
-    if reset {
-        native.with_state_host(protocore::runtime::query_engine::rearm::reset_per_turn_state);
-    }
+    let (native, weak) = core.get().native_and_weak(py, name)?;
     let config = engine.getattr("config")?.unbind();
-    let body = super::turn::EngineTurn::prepared(native, config, weak);
-    Py::new(py, crate::rt::turn_stream::TurnStream::new(Box::new(body)))
+    Ok((native, config, weak))
 }
 
 pub(crate) fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {

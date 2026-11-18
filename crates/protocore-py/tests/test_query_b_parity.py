@@ -70,6 +70,9 @@ def test_the_wheel_answers_as_the_pin(answers: tuple[dict, dict], case: str) -> 
 #: (``_tool_surface_advertised_payload``, run inside every round).
 DRIVEN_BY_THE_TURN = {"_projected_turn_events", "_tool_surface_advertised_payload"}
 
+#: The raw turn streams, asked by ``test_query_b_raw_probe.py``.
+RAW_PROBE = PROBE.with_name("test_query_b_raw_probe.py")
+
 #: Cases whose answer is an object of a class of this module another area
 #: builds: the wheel raises the class's ``UnbuiltError`` until it lands.
 PENDING_CLASSES = {"_maybe_place_background_wakes": "_BackgroundWakeOutcome"}
@@ -82,7 +85,7 @@ def test_every_name_of_the_area_is_asked() -> None:
         line = line.strip().strip(",").strip('"')
         if line.startswith("protocore.runtime.query."):
             names.add(line.rsplit(".", 1)[1])
-    source = PROBE.read_text()
+    source = PROBE.read_text() + RAW_PROBE.read_text()
     missing = sorted(n for n in names - DRIVEN_BY_THE_TURN if n not in source)
     assert not missing, missing
 

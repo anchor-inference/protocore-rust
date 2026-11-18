@@ -13,6 +13,7 @@ use std::sync::Arc;
 
 use protocore::contracts::skills::SkillIndexEntry;
 use protocore::contracts::types::{HookEvent, Message};
+use protocore::ports::drive::Delivery;
 use protocore::runtime::query as core;
 use protocore::runtime::query::background::maybe_place_background_wakes;
 use protocore::runtime::query::dispatch::{
@@ -384,7 +385,28 @@ fn _open_settle_interrupted_tool_intents(engine: &Bound<'_, PyAny>) -> PyResult<
 /// caller (`_query`).
 #[pyfunction]
 fn _open_projected_turn_events(engine: &Bound<'_, PyAny>) -> PyResult<Py<PyAny>> {
-    Ok(crate::engine::query_names::open_prepared_turn(engine, false)?.into_any())
+    Ok(
+        crate::engine::query_names::open_prepared_turn(engine, false, Delivery::Projected)?
+            .into_any(),
+    )
+}
+
+/// The stream `_query_raw(engine)` iterates: the prepared turn and its
+/// `run_finalize`, each event as the turn yields it, before the public
+/// delivery boundary (`_projected_turn_events` is the one that projects).
+#[pyfunction]
+fn _open_query_raw(engine: &Bound<'_, PyAny>) -> PyResult<Py<PyAny>> {
+    Ok(crate::engine::query_names::open_prepared_turn(engine, false, Delivery::Raw)?.into_any())
+}
+
+/// The stream `_stream_one_assistant_message(engine, context)` iterates: the
+/// loop of assistant messages for `context`, each event raw.
+#[pyfunction]
+fn _open_stream_one_assistant_message(
+    engine: &Bound<'_, PyAny>,
+    context: &Bound<'_, PyAny>,
+) -> PyResult<Py<PyAny>> {
+    Ok(crate::engine::query_names::open_assistant_messages(engine, context)?.into_any())
 }
 
 pub(super) fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
@@ -409,6 +431,11 @@ pub(super) fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
             "_settle_interrupted_tool_intents",
         ),
         ("_open_projected_turn_events", "_projected_turn_events"),
+        ("_open_query_raw", "_query_raw"),
+        (
+            "_open_stream_one_assistant_message",
+            "_stream_one_assistant_message",
+        ),
     ] {
         match opener {
             "_open_refuse_call_over_cap" => {
@@ -421,6 +448,10 @@ pub(super) fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
                 _open_settle_interrupted_tool_intents,
                 &ns
             )?)?,
+            "_open_query_raw" => ns.add_function(wrap_pyfunction!(_open_query_raw, &ns)?)?,
+            "_open_stream_one_assistant_message" => {
+                ns.add_function(wrap_pyfunction!(_open_stream_one_assistant_message, &ns)?)?
+            }
             _ => ns.add_function(wrap_pyfunction!(_open_projected_turn_events, &ns)?)?,
         }
         publish_generator(m, &ns, opener, name)?;

@@ -438,7 +438,7 @@ from protocore._rs.runtime.query import _query as _query
 from protocore._rs.runtime.query import _projected_turn_events as _projected_turn_events
 from protocore._rs.runtime.query import _hook_denied_stop as _hook_denied_stop
 from protocore._rs.runtime.query import _apply_context_transform as _apply_context_transform
-_query_raw = _Unbuilt("protocore.runtime.query._query_raw")
+from protocore._rs.runtime.query import _query_raw as _query_raw
 from protocore._rs.runtime.query import _drive_turn as _drive_turn
 from protocore._rs.runtime.query import _suspend_proactive_compaction as _suspend_proactive_compaction
 from protocore._rs.runtime.query import _lift_proactive_suspension as _lift_proactive_suspension
@@ -459,7 +459,7 @@ from protocore._rs.runtime.query import _settled_narration_split as _settled_nar
 from protocore._rs.runtime.query import _text_delta_events as _text_delta_events
 from protocore._rs.runtime.query import _split_answer_text_blocks as _split_answer_text_blocks
 from protocore._rs.runtime.query import _tool_call_continues_run as _tool_call_continues_run
-_stream_one_assistant_message = _Unbuilt("protocore.runtime.query._stream_one_assistant_message")
+from protocore._rs.runtime.query import _stream_one_assistant_message as _stream_one_assistant_message
 from protocore._rs.runtime.query import _StreamAttemptResult as _StreamAttemptResult
 from protocore._rs.runtime.query import _drive_one_stream as _drive_one_stream
 from protocore._rs.runtime.query import _calibrate_token_estimate as _calibrate_token_estimate
