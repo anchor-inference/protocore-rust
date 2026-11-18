@@ -181,6 +181,7 @@ pub trait ToolRegistry: Send + Sync {
 
 /// The keyword arguments of `IToolRegistry.search`, with the pin's defaults.
 #[derive(Clone, Debug, Default)]
+#[non_exhaustive]
 pub struct ToolSearchArgs<'a> {
     pub top_k: i64,
     /// `""` by default.
@@ -192,6 +193,7 @@ pub struct ToolSearchArgs<'a> {
 
 /// The keyword arguments of `IToolRegistry.compute_effective_surface`.
 #[derive(Clone, Debug, Default)]
+#[non_exhaustive]
 pub struct SurfaceArgs<'a> {
     /// `""` by default.
     pub query: &'a str,
@@ -201,6 +203,7 @@ pub struct SurfaceArgs<'a> {
 
 /// The arguments of `IToolRegistry.declare_group`.
 #[derive(Clone, Debug)]
+#[non_exhaustive]
 pub struct GroupDeclaration {
     pub name: String,
     pub description: String,

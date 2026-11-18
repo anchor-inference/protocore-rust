@@ -35,6 +35,7 @@ use std::cell::Cell;
 /// none.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 #[repr(u8)]
+#[non_exhaustive]
 pub enum Level {
     /// The engine's state.
     Engine = 1,

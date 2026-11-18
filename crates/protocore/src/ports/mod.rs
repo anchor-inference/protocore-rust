@@ -193,6 +193,7 @@ pub const CANCELLED_ERROR: &[&str] = &[
 /// `BaseException`s (`KeyboardInterrupt`, `SystemExit`, `GeneratorExit`) pass
 /// through it.
 #[derive(Clone, Debug, thiserror::Error)]
+#[non_exhaustive]
 pub enum PortError {
     /// `asyncio.CancelledError` or a subclass of it.
     #[error("{0}")]
@@ -325,6 +326,7 @@ impl<T> Interruptible for NativeCall<'_, T> {
 /// `ArcSwap`; assigning a port replaces it there, and the turn reads the port
 /// at the point of each call, as the reference reads `self.llm`.
 #[derive(Clone)]
+#[non_exhaustive]
 pub struct Ports {
     pub llm: Arc<dyn llm::LlmProvider>,
     pub tools: Arc<dyn tools::ToolRegistry>,

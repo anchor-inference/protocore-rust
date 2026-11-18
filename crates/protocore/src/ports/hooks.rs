@@ -63,6 +63,7 @@ pub type AroundHandler = Arc<
 
 /// What `ILifecycleRegistry.register` takes as its handler.
 #[derive(Clone)]
+#[non_exhaustive]
 pub enum Handler {
     Lifecycle(LifecycleHandler),
     Around(AroundHandler),

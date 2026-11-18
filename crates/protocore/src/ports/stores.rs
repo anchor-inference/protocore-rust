@@ -266,6 +266,7 @@ pub trait SearchIndex: Send + Sync {
 /// The arguments of `IMemory.write` (`contracts/memory.py:449`) and
 /// `IProvenanceMemory.write` (`:703`, which adds `provenance`).
 #[derive(Clone, Debug, PartialEq)]
+#[non_exhaustive]
 pub struct MemoryWrite {
     pub tenant_id: String,
     pub scope: MemoryScope,
@@ -311,6 +312,7 @@ impl MemoryWrite {
 /// The keyword arguments of `IMemory.recall` (`limit=10`) and
 /// `IMemory.search` (`limit=20`).
 #[derive(Clone, Debug, PartialEq)]
+#[non_exhaustive]
 pub struct MemoryQuery {
     pub scopes: Option<Vec<MemoryScope>>,
     /// `dict[MemoryScope, str]`, keyed by the scope's value.
@@ -337,6 +339,7 @@ impl MemoryQuery {
 
 /// The keyword arguments of `IMemory.list` (`limit=100, offset=0`).
 #[derive(Clone, Debug, PartialEq)]
+#[non_exhaustive]
 pub struct MemoryListing {
     pub scope: Option<MemoryScope>,
     pub scope_key: Option<String>,
@@ -429,6 +432,7 @@ pub trait MemoryContentScanner: Send + Sync {
 
 /// The arguments of `IWorkspace.write` (`contracts/workspace.py:536`).
 #[derive(Clone, Debug, PartialEq)]
+#[non_exhaustive]
 pub struct WorkspaceWrite {
     pub tenant_id: String,
     pub scope: WorkspaceScope,
@@ -450,6 +454,7 @@ pub struct WorkspaceWrite {
 
 /// The keyword arguments of `IWorkspace.search` (`limit=20`).
 #[derive(Clone, Debug, PartialEq)]
+#[non_exhaustive]
 pub struct WorkspaceQuery {
     pub scopes: Option<Vec<WorkspaceScope>>,
     /// `dict[WorkspaceScope, str]`, keyed by the scope's value.
