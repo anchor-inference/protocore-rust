@@ -497,7 +497,13 @@ def load_fragments(modules: dict[str, Module]) -> tuple[dict[str, set[str]], dic
     of a module whose facade file another area owns (``export/owners.d/``):
     the generated module is a function of its own names only, so it belongs
     to the area whose fragment names them, and two areas never regenerate one
-    file. A ``dataclass_python`` entry must name a ``@dataclass`` of the pin
+    file. A fragment may instead declare ``module_area = "<area>"``: its
+    names are then of modules whose facade file that area owns, so one
+    module's names can come from several fragments (a branch building part of
+    a large module keeps a fragment of its own and does not edit the owner's);
+    such a fragment must itself be owned, in ``export/owners.d/``, by the area
+    its file is named after, and ``module_area`` must be an area there.
+    A ``dataclass_python`` entry must name a ``@dataclass`` of the pin
     whose body defines no function and that ``export/native_classes.toml``
     does not mark ``native_required``.
     """
@@ -513,6 +519,16 @@ def load_fragments(modules: dict[str, Module]) -> tuple[dict[str, set[str]], dic
         if data.get("area") != fragment.stem:
             problems.append(f"{rel}: area = {data.get('area')!r}, not {fragment.stem!r}")
             continue
+        module_area = data.get("module_area", fragment.stem)
+        if module_area != fragment.stem:
+            if module_area not in owners.areas:
+                problems.append(f"{rel}: module_area = {module_area!r} is not an area of export/owners.d/")
+                continue
+            fragment_owner = owners.owner_of(str(_shown(fragment)))
+            if fragment_owner != fragment.stem:
+                problems.append(f"{rel}: a fragment with module_area must be owned by area {fragment.stem} "
+                                f"in export/owners.d/, not {fragment_owner}")
+                continue
         entries = [(q, "names") for q in data.get("names", [])]
         entries += [(q, "dataclass_python") for q in data.get("dataclass_python", [])]
         for qualname, listed in entries:
@@ -534,8 +550,8 @@ def load_fragments(modules: dict[str, Module]) -> tuple[dict[str, set[str]], dic
                 continue
             facade_file = f"python/protocore/{mod.path}.py"
             file_owner = owners.owner_of(facade_file)
-            if file_owner != fragment.stem:
-                problems.append(f"{rel}: {qualname}: {facade_file} belongs to area {file_owner}, not {fragment.stem} "
+            if file_owner != module_area:
+                problems.append(f"{rel}: {qualname}: {facade_file} belongs to area {file_owner}, not {module_area} "
                                 "(export/owners.d/)")
                 continue
             if listed == "dataclass_python":

@@ -125,7 +125,7 @@ pub(crate) fn keeps_virtual_time(py: Python<'_>) -> PyResult<bool> {
 
 /// How a drive's error reaches the consumer.
 /// The facade's `UnsupportedTurnDirectiveError(coordinate, directive)`.
-fn unsupported_directive(
+pub(crate) fn unsupported_directive(
     py: Python<'_>,
     refused: &protocore::runtime::turn_policies::UnsupportedTurnDirectiveError,
 ) -> PyResult<PyErr> {
@@ -143,7 +143,7 @@ fn unsupported_directive(
     Ok(PyErr::from_value(error))
 }
 
-fn failure(error: TurnError) -> TurnFailure {
+pub(crate) fn failure(error: TurnError) -> TurnFailure {
     match error {
         TurnError::Cancelled => TurnFailure::Cancelled,
         TurnError::Closed => TurnFailure::Closed,

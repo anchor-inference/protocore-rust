@@ -64,7 +64,7 @@ fn state_of(intent: &Bound<'_, PyAny>) -> PyResult<String> {
 }
 
 /// The record's fields the crate's rules read, as the crate's record.
-fn record_of(intent: &Bound<'_, PyAny>) -> PyResult<IntentRecord> {
+pub(crate) fn record_of(intent: &Bound<'_, PyAny>) -> PyResult<IntentRecord> {
     let mut record = IntentRecord::new(
         field_text(intent, "operation_id")?,
         field_text(intent, "tool_name")?,

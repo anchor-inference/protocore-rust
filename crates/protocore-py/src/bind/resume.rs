@@ -43,6 +43,7 @@ mod round;
     unused_imports,
     reason = "read by the engine area, which may land after this"
 )]
+pub(crate) use interrupts::from_host as interrupt_from_host;
 pub(crate) use live_control::{entry_of as queue_entry_of, entry_to_py as queue_entry_to_py};
 mod rules_activation;
 mod skill_index;
