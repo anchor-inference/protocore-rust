@@ -13,6 +13,7 @@ gives the snapshot of that history.
 from __future__ import annotations
 
 import copy
+import gc
 import json
 
 from protocore.contracts.runtime_constants import LoopConstants
@@ -174,3 +175,55 @@ def test_a_fresh_engine_with_the_same_messages_gives_the_same_snapshot() -> None
     other.history = list(engine.history)
     assert other.snapshot()["history"] == warm["history"]
     assert engine.snapshot() == warm
+
+
+def _tracked() -> int:
+    gc.collect()
+    return len(gc.get_objects())
+
+
+def test_what_is_kept_for_the_next_snapshot_is_not_tracked_by_the_collector() -> None:
+    # The kept dumps are five containers a message; tracked, they would
+    # lengthen every full collection of the host by the size of the history.
+    engine = _filled(500)
+    baseline = _tracked()
+    engine.snapshot()
+    grew = _tracked() - baseline
+    assert grew < 50, f"a snapshot of 500 messages left {grew} objects tracked"
+    # Kept for a message appended since, too.
+    engine.history.append(_message(500))
+    baseline = _tracked()
+    engine.snapshot()
+    assert _tracked() - baseline < 20
+
+
+def test_a_snapshot_handed_out_is_tracked_where_it_can_hold_a_cycle() -> None:
+    engine = _filled(30)
+    engine.snapshot()
+    taken = engine.snapshot()  # a copy of what is kept
+    for path, container in _containers(taken):
+        holds_container = isinstance(container, list) or any(
+            isinstance(v, (dict, list)) for v in container.values())
+        if holds_container:
+            assert gc.is_tracked(container), path
+    # A cycle made through a copy is collected.
+    message = taken["history"][0]
+    message["self"] = message
+    probe = []
+    message["probe"] = probe
+    import weakref
+
+    class Marker:
+        pass
+
+    marker = Marker()
+    probe.append(marker)
+    ref = weakref.ref(marker)
+    del taken, message, probe, marker
+    gc.collect()
+    assert ref() is None
+    # An atomic dict put into a copied dict later makes the copy tracked.
+    fresh = engine.snapshot()
+    block = fresh["history"][0]["content_blocks"][0]
+    block["more"] = {"x": [1]}
+    assert gc.is_tracked(block)
