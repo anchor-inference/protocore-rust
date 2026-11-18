@@ -10,22 +10,20 @@
 //! own pattern text and flags: it is data the module exposes, and the
 //! crate's matching stays the crate's.
 
-use std::sync::Arc;
-
 use pyo3::exceptions::PyTypeError;
 use pyo3::prelude::*;
 use pyo3::types::{PyDict, PyFrozenSet, PyModule, PyString, PyTuple};
 use serde_json::Value;
 
-use protocore::contracts::types::{Message, ToolUseBlock};
+use protocore::contracts::types::ToolUseBlock;
 use protocore::runtime::context::ledger as lg;
 use protocore::runtime::{result_eviction as ev, tool_image_retention as ti, wire_format as wf};
 
 use super::ledger::PyOperatorQuote;
 use super::models::core_of;
+use crate::bind::context_manager::common::messages_of;
 use crate::bind::leaves::{add_function, facade_attr, publish_lazy};
 use crate::surface::namespace;
-use crate::types::contracts::types::shared_message;
 use crate::types::pydantic::{json_to_py, py_to_value};
 use crate::types::runtime_constants::snapshot_of;
 use crate::types::tool_roles::PyToolRoleMap;
@@ -34,20 +32,6 @@ const WIRE: &str = "protocore.runtime.wire_format";
 const EVICTION: &str = "protocore.runtime.result_eviction";
 const RETENTION: &str = "protocore.runtime.tool_image_retention";
 const LEDGER: &str = "protocore.runtime.context.ledger";
-
-/// The crate's message of a facade message: a native `Message`'s own value,
-/// any other object that dumps as one read through its dump.
-pub(crate) fn message_of(message: &Bound<'_, PyAny>) -> PyResult<Arc<Message>> {
-    match shared_message(message) {
-        Some(shared) => Ok(shared),
-        None => Ok(Arc::new(core_of::<Message>(message, "Message")?)),
-    }
-}
-
-/// The crate's messages of a sequence of facade messages.
-pub(crate) fn messages_of(history: &Bound<'_, PyAny>) -> PyResult<Vec<Arc<Message>>> {
-    history.try_iter()?.map(|item| message_of(&item?)).collect()
-}
 
 /// `text.encode("ascii")` raised by the interpreter, for a token the crate
 /// would not have been handed by the pin.
