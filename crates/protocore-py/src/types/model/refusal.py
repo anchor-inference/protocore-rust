@@ -13,13 +13,15 @@ annotations with their constraints, which fields are required, the class's
 ``extra`` - and its ``ValidationError`` is the answer. So only an input that
 is refused pays for it; a valid one never reaches this module.
 
-What the mirror leaves out is what serde does not refuse either: the pin's
-model and ``mode="after"`` field validators, which the native class runs as
-its own checks. A field validator that reads the input before its type does
-(``mode="before"``) changes what is refused, so the mirror runs the same step
-(``BEFORE``, one per field the catalog lists; ``install`` refuses a field the
-table does not know). When the mirror accepts what the native reading
-refused, the native error stands.
+The pin's field validators run in the mirror where the pin runs them, each
+the crate's own check: one that reads the input before its type
+(``mode="before"``) changes what is refused (``BEFORE``), and one that reads
+the field after its type (``AFTER``) places a refusal of a value of the
+right type on the field, beside the refusals of the other fields. Each table
+holds one entry per field the catalog lists; ``install`` refuses a field it
+does not know. The pin's model validators are the native class's own checks
+(``_checking``). When the mirror accepts what the native reading refused,
+the native error stands.
 """
 from __future__ import annotations
 
@@ -33,8 +35,12 @@ import typing
 from typing import Any
 
 # (module, class) -> (extra, the fields read before their type, whether the
-# class checks the whole document), set by the binding from the catalog.
-CATALOG: dict[tuple[str, str], tuple[str | None, tuple[str, ...], bool]] = {}
+# class checks the whole document, the fields read after their type), set by
+# the binding from the catalog.
+CATALOG: dict[tuple[str, str], tuple[str | None, tuple[str, ...], bool, tuple[str, ...]]] = {}
+
+# The crate's check of a field (``model.rs``, ``field_check``), set by the binding.
+native_field_check: Any = None
 
 _MIRRORS: dict[type, type] = {}
 _STATE = threading.local()
@@ -90,17 +96,83 @@ def _unit_content(value: Any) -> Any:
     return value
 
 
-def _image_media_type(value: str) -> str:
-    # ToolResultImage.mime_type: an image type only.
-    if not value.startswith("image/"):
-        raise ValueError(f"ToolResultImage.mime_type must be an image type, got {value!r}")
-    return value
+def _native(model: str, field: str) -> Any:
+    # The crate's own check of the field (``native_field_check``, set by the
+    # binding when it loads this module).
+    def check(value: Any) -> Any:
+        return native_field_check(model, field, value)
+
+    return check
 
 
-# The pin's field validators that run after the field's type and whose
-# refusal the native checks cannot place on the field.
+def _types(name: str, **keywords: Any) -> Any:
+    # A native function of ``protocore.contracts.types`` the pin's validator calls.
+    def check(value: Any) -> Any:
+        import protocore.contracts.types as types_
+
+        return getattr(types_, name)(value, **keywords)
+
+    return check
+
+
+def _ui_payload(value: Any) -> Any:
+    # ToolResult.ui_payload: None stays None, a mapping holds finite floats.
+    if value is None:
+        return None
+    return _types("_reject_non_finite_floats", field="ToolResult.ui_payload")(value)
+
+
+def _evidence(name: str, field_name: str | None = None) -> Any:
+    # A native function of ``protocore.contracts.evidence``, given the field's
+    # name (the validator's own or the one it states).
+    def check(value: Any, info: Any) -> Any:
+        import protocore.contracts.evidence as evidence
+
+        return getattr(evidence, name)(value, field_name=field_name or info.field_name)
+
+    return check
+
+
+def _memory_kind(default: bool) -> Any:
+    # RememberInput.kind / RecallInput.kind: stripped, a blank one coalesced.
+    def check(value: Any) -> Any:
+        import protocore.tools.memory as memory
+
+        normalised = memory._normalise_kind(value)
+        if default and normalised is None:
+            return memory.DEFAULT_MEMORY_KIND
+        return normalised
+
+    return check
+
+
+# The pin's field validators that run after the field's type (every one the
+# catalog lists; ``install`` refuses a field the table does not know), each
+# the crate's own check: a refusal of a value of the right type is placed on
+# the field, as the pin's validator places it.
 AFTER: dict[tuple[str, str], Any] = {
-    ("ToolResultImage", "mime_type"): _image_media_type,
+    ("ToolResultImage", "mime_type"): _native("ToolResultImage", "mime_type"),
+    ("ToolResultImage", "metadata"): _types("_reject_non_finite_floats", field="ToolResultImage.metadata"),
+    ("ToolUseBlock", "arguments_json"): _native("ToolUseBlock", "arguments_json"),
+    ("ToolResultBlock", "metadata"): _types("_reject_non_finite_floats", field="ToolResultBlock.metadata"),
+    ("ToolResultBlock", "images"): _types("_cap_tool_images", field="ToolResultBlock.images"),
+    ("Message", "content_blocks"): tuple,
+    ("Message", "metadata"): _types("_reject_non_finite_floats", field="Message.metadata"),
+    ("Message", "reasoning_items"): lambda value: tuple(value) if value else None,
+    ("ToolResult", "images"): _types("_cap_tool_images", field="ToolResult.images"),
+    ("ToolResult", "ui_payload"): _ui_payload,
+    ("Event", "payload"): _types("_reject_non_finite_floats", field="Event.payload"),
+    ("AgentEnvelope", "payload"): _native("AgentEnvelope", "payload"),
+    ("ToolCallRecord", "arguments_json"): _native("ToolCallRecord", "arguments_json"),
+    ("SubagentTask", "task_prompt"): _native("SubagentTask", "task_prompt"),
+    ("RememberInput", "kind"): _memory_kind(default=True),
+    ("RecallInput", "kind"): _memory_kind(default=False),
+    ("RequirementsManifest", "requirements"): _evidence("canonical_frozen_object", "requirements"),
+    ("EvidenceRecord", "metadata"): _evidence("canonical_frozen_object", "evidence metadata"),
+    ("EvidenceProducerBinding", "producer_id"): _evidence("require_nonempty_identifier"),
+    ("EvidenceProducerBinding", "producer_revision"): _evidence("require_nonempty_identifier"),
+    ("InheritedEvidencePrefix", "source_id"): _evidence("require_nonempty_identifier"),
+    ("InheritedEvidencePrefix", "digest"): _evidence("require_nonempty_identifier"),
 }
 
 BEFORE: dict[tuple[str, str], Any] = {
@@ -111,11 +183,15 @@ BEFORE: dict[tuple[str, str], Any] = {
 }
 
 
-def install(catalog: dict[tuple[str, str], tuple[str | None, tuple[str, ...], bool]]) -> None:
-    for (_module, name), (_extra, before, _checked) in catalog.items():
+def install(catalog: dict[tuple[str, str], tuple[str | None, tuple[str, ...], bool, tuple[str, ...]]]) -> None:
+    for (_module, name), (_extra, before, _checked, after) in catalog.items():
         for field in before:
             if (name, field) not in BEFORE:
                 raise RuntimeError(f"{name}.{field} is read by a validator before its type, and the "
+                                   "native refusal does not run that step")
+        for field in after:
+            if (name, field) not in AFTER:
+                raise RuntimeError(f"{name}.{field} is read by a validator after its type, and the "
                                    "native refusal does not run that step")
     CATALOG.update(catalog)
 
@@ -269,7 +345,7 @@ def _base() -> type:
 def _make(native: type, found: list[type]) -> type:
     import pydantic
 
-    extra, before, checked = CATALOG[(native.__module__, native.__name__)]
+    extra, before, checked, _after = CATALOG[(native.__module__, native.__name__)]
     base = _base()
     annotations: dict[str, Any] = {}
     namespace: dict[str, Any] = {"__module__": __name__, "__qualname__": native.__name__,

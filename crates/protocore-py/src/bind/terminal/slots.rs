@@ -182,6 +182,265 @@ impl PyStateSet {
     fn __repr__(&self, py: Python<'_>) -> PyResult<String> {
         Ok(self.as_set(py)?.repr()?.to_string())
     }
+
+    /// The pin's attribute is a `set`, and so is this one to `isinstance`
+    /// (which reads `__class__`): a host that asks `isinstance(x, set)`,
+    /// or dispatches on it, takes the live set for one. `type(x)` stays the
+    /// extension's class, as it must for the writes to reach the state.
+    #[getter]
+    fn __class__<'py>(&self, py: Python<'py>) -> Bound<'py, pyo3::types::PyType> {
+        py.get_type::<PySet>()
+    }
+
+    /// A copy (`copy.copy`, pickle) is a plain `set` of the strings, as a
+    /// copy of the pin's set is.
+    fn __reduce__<'py>(
+        &self,
+        py: Python<'py>,
+    ) -> PyResult<(Bound<'py, PyAny>, (Bound<'py, PyList>,))> {
+        let items = PyList::new(py, self.field.read(&self.engine))?;
+        Ok((py.get_type::<PySet>().into_any(), (items,)))
+    }
+
+    fn copy<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PySet>> {
+        self.as_set(py)
+    }
+
+    fn pop(&self) -> PyResult<String> {
+        let mut taken = None;
+        self.field
+            .update(&self.engine, |set| taken = set.pop_first());
+        taken.ok_or_else(|| PyKeyError::new_err("pop from an empty set"))
+    }
+
+    /// The set operations, as a `set` answers them: a new plain `set`
+    /// (`|`, `&`, `-`, `^` and their methods, either side), a comparison
+    /// (`<=`, `<`, `>=`, `>`, `isdisjoint`, ...), or the state written
+    /// (`|=`, `&=`, `-=`, `^=` and the `*_update` methods).
+    #[pyo3(signature = (*others))]
+    fn union<'py>(
+        &self,
+        py: Python<'py>,
+        others: &Bound<'py, pyo3::types::PyTuple>,
+    ) -> PyResult<Bound<'py, PyAny>> {
+        self.as_set(py)?.call_method1("union", others)
+    }
+
+    #[pyo3(signature = (*others))]
+    fn intersection<'py>(
+        &self,
+        py: Python<'py>,
+        others: &Bound<'py, pyo3::types::PyTuple>,
+    ) -> PyResult<Bound<'py, PyAny>> {
+        self.as_set(py)?.call_method1("intersection", others)
+    }
+
+    #[pyo3(signature = (*others))]
+    fn difference<'py>(
+        &self,
+        py: Python<'py>,
+        others: &Bound<'py, pyo3::types::PyTuple>,
+    ) -> PyResult<Bound<'py, PyAny>> {
+        self.as_set(py)?.call_method1("difference", others)
+    }
+
+    fn symmetric_difference<'py>(
+        &self,
+        py: Python<'py>,
+        other: &Bound<'py, PyAny>,
+    ) -> PyResult<Bound<'py, PyAny>> {
+        self.as_set(py)?
+            .call_method1("symmetric_difference", (other,))
+    }
+
+    fn issubset(&self, py: Python<'_>, other: &Bound<'_, PyAny>) -> PyResult<bool> {
+        self.as_set(py)?
+            .call_method1("issubset", (other,))?
+            .extract()
+    }
+
+    fn issuperset(&self, py: Python<'_>, other: &Bound<'_, PyAny>) -> PyResult<bool> {
+        self.as_set(py)?
+            .call_method1("issuperset", (other,))?
+            .extract()
+    }
+
+    fn isdisjoint(&self, py: Python<'_>, other: &Bound<'_, PyAny>) -> PyResult<bool> {
+        self.as_set(py)?
+            .call_method1("isdisjoint", (other,))?
+            .extract()
+    }
+
+    #[pyo3(signature = (*others))]
+    fn intersection_update(
+        &self,
+        py: Python<'_>,
+        others: &Bound<'_, pyo3::types::PyTuple>,
+    ) -> PyResult<()> {
+        let kept = strings(&self.as_set(py)?.call_method1("intersection", others)?)?;
+        self.field
+            .update(&self.engine, |set| *set = kept.into_iter().collect());
+        Ok(())
+    }
+
+    #[pyo3(signature = (*others))]
+    fn difference_update(
+        &self,
+        py: Python<'_>,
+        others: &Bound<'_, pyo3::types::PyTuple>,
+    ) -> PyResult<()> {
+        let kept = strings(&self.as_set(py)?.call_method1("difference", others)?)?;
+        self.field
+            .update(&self.engine, |set| *set = kept.into_iter().collect());
+        Ok(())
+    }
+
+    fn symmetric_difference_update(
+        &self,
+        py: Python<'_>,
+        other: &Bound<'_, PyAny>,
+    ) -> PyResult<()> {
+        let kept = strings(
+            &self
+                .as_set(py)?
+                .call_method1("symmetric_difference", (other,))?,
+        )?;
+        self.field
+            .update(&self.engine, |set| *set = kept.into_iter().collect());
+        Ok(())
+    }
+
+    fn __or__<'py>(
+        &self,
+        py: Python<'py>,
+        other: &Bound<'py, PyAny>,
+    ) -> PyResult<Bound<'py, PyAny>> {
+        self.as_set(py)?.as_any().bitor(as_operand(other)?)
+    }
+
+    fn __ror__<'py>(
+        &self,
+        py: Python<'py>,
+        other: &Bound<'py, PyAny>,
+    ) -> PyResult<Bound<'py, PyAny>> {
+        as_operand(other)?.bitor(self.as_set(py)?)
+    }
+
+    fn __and__<'py>(
+        &self,
+        py: Python<'py>,
+        other: &Bound<'py, PyAny>,
+    ) -> PyResult<Bound<'py, PyAny>> {
+        self.as_set(py)?.as_any().bitand(as_operand(other)?)
+    }
+
+    fn __rand__<'py>(
+        &self,
+        py: Python<'py>,
+        other: &Bound<'py, PyAny>,
+    ) -> PyResult<Bound<'py, PyAny>> {
+        as_operand(other)?.bitand(self.as_set(py)?)
+    }
+
+    fn __sub__<'py>(
+        &self,
+        py: Python<'py>,
+        other: &Bound<'py, PyAny>,
+    ) -> PyResult<Bound<'py, PyAny>> {
+        self.as_set(py)?.as_any().sub(as_operand(other)?)
+    }
+
+    fn __rsub__<'py>(
+        &self,
+        py: Python<'py>,
+        other: &Bound<'py, PyAny>,
+    ) -> PyResult<Bound<'py, PyAny>> {
+        as_operand(other)?.sub(self.as_set(py)?)
+    }
+
+    fn __xor__<'py>(
+        &self,
+        py: Python<'py>,
+        other: &Bound<'py, PyAny>,
+    ) -> PyResult<Bound<'py, PyAny>> {
+        self.as_set(py)?.as_any().bitxor(as_operand(other)?)
+    }
+
+    fn __rxor__<'py>(
+        &self,
+        py: Python<'py>,
+        other: &Bound<'py, PyAny>,
+    ) -> PyResult<Bound<'py, PyAny>> {
+        as_operand(other)?.bitxor(self.as_set(py)?)
+    }
+
+    fn __ior__(&self, other: &Bound<'_, PyAny>) -> PyResult<()> {
+        let made = strings(
+            &self
+                .as_set(other.py())?
+                .as_any()
+                .bitor(as_operand(other)?)?,
+        )?;
+        self.field
+            .update(&self.engine, |set| *set = made.into_iter().collect());
+        Ok(())
+    }
+
+    fn __iand__(&self, other: &Bound<'_, PyAny>) -> PyResult<()> {
+        let made = strings(
+            &self
+                .as_set(other.py())?
+                .as_any()
+                .bitand(as_operand(other)?)?,
+        )?;
+        self.field
+            .update(&self.engine, |set| *set = made.into_iter().collect());
+        Ok(())
+    }
+
+    fn __isub__(&self, other: &Bound<'_, PyAny>) -> PyResult<()> {
+        let made = strings(&self.as_set(other.py())?.as_any().sub(as_operand(other)?)?)?;
+        self.field
+            .update(&self.engine, |set| *set = made.into_iter().collect());
+        Ok(())
+    }
+
+    fn __ixor__(&self, other: &Bound<'_, PyAny>) -> PyResult<()> {
+        let made = strings(
+            &self
+                .as_set(other.py())?
+                .as_any()
+                .bitxor(as_operand(other)?)?,
+        )?;
+        self.field
+            .update(&self.engine, |set| *set = made.into_iter().collect());
+        Ok(())
+    }
+
+    fn __le__(&self, py: Python<'_>, other: &Bound<'_, PyAny>) -> PyResult<bool> {
+        self.as_set(py)?.as_any().le(as_operand(other)?)
+    }
+
+    fn __lt__(&self, py: Python<'_>, other: &Bound<'_, PyAny>) -> PyResult<bool> {
+        self.as_set(py)?.as_any().lt(as_operand(other)?)
+    }
+
+    fn __ge__(&self, py: Python<'_>, other: &Bound<'_, PyAny>) -> PyResult<bool> {
+        self.as_set(py)?.as_any().ge(as_operand(other)?)
+    }
+
+    fn __gt__(&self, py: Python<'_>, other: &Bound<'_, PyAny>) -> PyResult<bool> {
+        self.as_set(py)?.as_any().gt(as_operand(other)?)
+    }
+}
+
+/// The other side of a set operation: another live set as the plain `set`
+/// it stands for, anything else as it is (a `set` refuses what is not one).
+fn as_operand<'py>(other: &Bound<'py, PyAny>) -> PyResult<Bound<'py, PyAny>> {
+    match other.cast::<PyStateSet>() {
+        Ok(live) => Ok(live.get().as_set(other.py())?.into_any()),
+        Err(_) => Ok(other.clone()),
+    }
 }
 
 fn live_set(engine: &QueryEngine, py: Python<'_>, field: SetField) -> PyResult<Py<PyAny>> {

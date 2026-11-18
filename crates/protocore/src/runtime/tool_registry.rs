@@ -66,7 +66,8 @@ pub enum LexiconChoice {
 }
 
 struct Catalogue<T> {
-    tools: HashMap<String, T>,
+    /// In the order the tools were registered, as the reference's dict.
+    tools: IndexMap<String, T>,
     groups: HashMap<String, ToolGroup>,
     /// Bumped by every register and every effective unregister.
     generation: u64,
@@ -79,12 +80,13 @@ struct IndexCache {
     lexicon: Option<Arc<Lexicon>>,
 }
 
-/// A snapshot of the catalogue: its generation and its tools, by name.
+/// A snapshot of the catalogue: its generation and its tools, by name, in
+/// the order they were registered.
 pub struct Snapshot<T> {
     /// The catalogue's generation; it grows with every change.
     pub generation: u64,
-    /// The tools, by name.
-    pub tools: HashMap<String, T>,
+    /// The tools, by name, in the order they were registered.
+    pub tools: IndexMap<String, T>,
 }
 
 /// What `search` and the clip ask of a host ranker: `rank(query, documents, limit)`.
@@ -170,7 +172,7 @@ impl<T: Clone> RegistryCore<T> {
             state: LevelLock::new(
                 Level::Cell,
                 Catalogue {
-                    tools: HashMap::new(),
+                    tools: IndexMap::new(),
                     groups: HashMap::new(),
                     generation: 0,
                 },
@@ -203,7 +205,8 @@ impl<T: Clone> RegistryCore<T> {
     /// Remove a tool by name; idempotent (`unregister`).
     pub fn unregister(&self, name: &str) {
         self.state.with(|state| {
-            if state.tools.remove(name).is_some() {
+            // `dict.pop`: the others keep their order.
+            if state.tools.shift_remove(name).is_some() {
                 state.generation += 1;
             }
         });
@@ -381,7 +384,7 @@ impl<T: Clone> RegistryCore<T> {
     pub fn index_for<E>(
         &self,
         generation: u64,
-        tools: &HashMap<String, T>,
+        tools: &IndexMap<String, T>,
         settings: &RetrievalSettings,
         document_of: &dyn Fn(&str, &T) -> Result<ToolDocument, E>,
     ) -> Result<Arc<ToolIndex>, E> {
@@ -398,7 +401,7 @@ impl<T: Clone> RegistryCore<T> {
     pub fn index_for_with<E>(
         &self,
         generation: u64,
-        tools: &HashMap<String, T>,
+        tools: &IndexMap<String, T>,
         settings: &RetrievalSettings,
         document_of: &dyn Fn(&str, &T) -> Result<ToolDocument, E>,
         builders: &Builders<'_, E>,

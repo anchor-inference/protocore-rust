@@ -128,13 +128,11 @@ impl ModulePattern {
         }
     }
 
+    /// The pattern as Python's `re` matches it (`pyre`: its `\s` and its
+    /// case folding).
     fn compile(&self) -> Regex {
-        let text = if self.ignore_case {
-            format!("(?i){}", self.pattern)
-        } else {
-            self.pattern.to_owned()
-        };
-        Regex::new(&text).expect("a pattern of the module")
+        crate::runtime::text_analysis::pyre::compile(self.pattern, self.ignore_case)
+            .expect("a pattern of the module")
     }
 }
 
@@ -198,7 +196,8 @@ static STRING_TYPE_RE: LazyLock<Regex> = LazyLock::new(|| STRING_TYPE_VALIDATION
 static QUOTED_RE: LazyLock<Regex> = LazyLock::new(|| QUOTED_PATTERN.compile());
 static FILE_PATH_RE: LazyLock<Regex> = LazyLock::new(|| FILE_PATH_PATTERN.compile());
 static ERROR_URL_RE: LazyLock<Regex> = LazyLock::new(|| ERROR_URL_PATTERN.compile());
-static WHITESPACE_RE: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"\s+").expect("ws"));
+static WHITESPACE_RE: LazyLock<Regex> =
+    LazyLock::new(|| crate::runtime::text_analysis::pyre::compile(r"\s+", false).expect("ws"));
 static CONTRACT_HALLUCINATION_RE: LazyLock<Regex> =
     LazyLock::new(|| CONTRACT_HALLUCINATION_PATTERN.compile());
 

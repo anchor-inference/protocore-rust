@@ -6,6 +6,10 @@ area = "policies"
 names = [
     "protocore.runtime.correctness_bind.fire_lifecycle",
     "protocore.runtime.correctness_bind.lifecycle_registry",
+    "protocore.runtime.correctness_bind.persist_correctness",
+    "protocore.runtime.correctness_bind.commit_usage",
+    "protocore.runtime.correctness_bind.mark_intent_recovery",
+    "protocore.runtime.execution_profile._logger",
     "protocore.runtime.turn_policies.compaction.PerIterationCompactionPolicy",
     "protocore.runtime.turn_policies.terminal_nudge.ForcedTerminalCall",
     "protocore.runtime.turn_policies.terminal_nudge.TerminalNudgePolicy",

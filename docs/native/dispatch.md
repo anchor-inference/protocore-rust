@@ -326,10 +326,13 @@ and two delegations of one message overlapping.
   crate's lenient `json.loads` (`NaN` becomes `null`, a value no path
   field holds).
 
-- The advertised and loaded tool names reach a tool's metadata as JSON
-  lists (sorted), where the pin hands its sets.
-- A `$regex` matcher the `regex` crate cannot compile (a look-around, a
-  backreference) reads as one that could match: the call goes the serial way.
+- A `$regex` matcher is read with Python's `\s` and case folding; one the
+  `regex` crate cannot compile (a look-around, a backreference) reads as one
+  that could match - the call goes the serial way - with a WARNING
+  `DIAG query.hook_matcher.regex_unread` naming the pattern.
+- A subclass of `ToolDispatcher` calls `super().__init__(registry=..., ...)`,
+  bound by the pin's signature, and assigns `self._roles` and the other
+  attributes itself, as on the pin (`test_dispatch_subclass_init.py`).
 - `_record_chunk_write_success` keys the chunked path on the call's path
   argument alone.
 

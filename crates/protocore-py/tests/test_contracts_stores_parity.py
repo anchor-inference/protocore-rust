@@ -209,7 +209,7 @@ def test_an_update_the_unit_cannot_hold_is_refused_loudly(answers) -> None:
 def test_the_base_limits_are_loud_or_documented() -> None:
     """Known limits of the model base, not of these contracts: a class made
     with ``native_dataclass!`` takes no subclass, and a native model is not a
-    ``pydantic.BaseModel`` and has no ``model_config``."""
+    ``pydantic.BaseModel`` (its ``model_config`` is the pin's mapping)."""
     import pydantic
     from protocore.contracts.background import AgentRef
     from protocore.contracts.memory import ScopeRef
@@ -217,7 +217,7 @@ def test_the_base_limits_are_loud_or_documented() -> None:
     with pytest.raises(TypeError):
         type("Sub", (AgentRef,), {})
     assert not issubclass(ScopeRef, pydantic.BaseModel)
-    assert not hasattr(ScopeRef, "model_config")
+    assert ScopeRef.model_config == {"frozen": True}
 
 
 def test_the_mutable_record_is_not_hashable_and_pickles_from_protocol_two() -> None:

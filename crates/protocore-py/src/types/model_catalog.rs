@@ -21,6 +21,8 @@ pub(crate) static MODELS: [ModelSpec; 110] = [
         ser_deps: None,
         extra: None,
         before: &[],
+        after: &["payload"],
+        config: "{\"frozen\": true}",
         checked: false,
         fields: &[
             FieldSpec {
@@ -84,6 +86,8 @@ pub(crate) static MODELS: [ModelSpec; 110] = [
         ser_deps: None,
         extra: None,
         before: &[],
+        after: &[],
+        config: "{\"frozen\": true}",
         checked: false,
         fields: &[
             FieldSpec {
@@ -147,6 +151,8 @@ pub(crate) static MODELS: [ModelSpec; 110] = [
         ser_deps: None,
         extra: Some("forbid"),
         before: &[],
+        after: &[],
+        config: "{\"extra\": \"forbid\"}",
         checked: false,
         fields: &[
             FieldSpec {
@@ -192,6 +198,8 @@ pub(crate) static MODELS: [ModelSpec; 110] = [
         ser_deps: None,
         extra: Some("forbid"),
         before: &[],
+        after: &[],
+        config: "{\"extra\": \"forbid\", \"frozen\": true}",
         checked: true,
         fields: &[FieldSpec {
             name: "questions",
@@ -215,6 +223,8 @@ pub(crate) static MODELS: [ModelSpec; 110] = [
         ser_deps: None,
         extra: Some("forbid"),
         before: &[],
+        after: &[],
+        config: "{\"extra\": \"forbid\", \"frozen\": true}",
         checked: false,
         fields: &[
             FieldSpec {
@@ -262,6 +272,8 @@ pub(crate) static MODELS: [ModelSpec; 110] = [
         ser_deps: None,
         extra: Some("forbid"),
         before: &[],
+        after: &[],
+        config: "{\"extra\": \"forbid\"}",
         checked: false,
         fields: &[FieldSpec {
             name: "answers",
@@ -283,6 +295,8 @@ pub(crate) static MODELS: [ModelSpec; 110] = [
         ser_deps: None,
         extra: Some("forbid"),
         before: &[],
+        after: &[],
+        config: "{\"extra\": \"forbid\", \"frozen\": true}",
         checked: true,
         fields: &[
             FieldSpec {
@@ -360,6 +374,8 @@ pub(crate) static MODELS: [ModelSpec; 110] = [
         ser_deps: None,
         extra: Some("forbid"),
         before: &["declared_deliverables"],
+        after: &[],
+        config: "{\"extra\": \"forbid\"}",
         checked: false,
         fields: &[
             FieldSpec {
@@ -413,6 +429,8 @@ pub(crate) static MODELS: [ModelSpec; 110] = [
         ser_deps: None,
         extra: Some("forbid"),
         before: &[],
+        after: &[],
+        config: "{\"extra\": \"forbid\"}",
         checked: false,
         fields: &[
             FieldSpec {
@@ -516,6 +534,8 @@ pub(crate) static MODELS: [ModelSpec; 110] = [
         ser_deps: None,
         extra: None,
         before: &[],
+        after: &[],
+        config: "{\"frozen\": true}",
         checked: false,
         fields: &[
             FieldSpec {
@@ -616,6 +636,8 @@ pub(crate) static MODELS: [ModelSpec; 110] = [
         ]),
         extra: None,
         before: &[],
+        after: &[],
+        config: "{\"frozen\": true}",
         checked: true,
         fields: &[
             FieldSpec {
@@ -756,6 +778,8 @@ pub(crate) static MODELS: [ModelSpec; 110] = [
         ]),
         extra: None,
         before: &[],
+        after: &[],
+        config: "{\"frozen\": true}",
         checked: true,
         fields: &[
             FieldSpec {
@@ -859,6 +883,8 @@ pub(crate) static MODELS: [ModelSpec; 110] = [
         ser_deps: None,
         extra: None,
         before: &[],
+        after: &[],
+        config: "{\"frozen\": true}",
         checked: true,
         fields: &[
             FieldSpec {
@@ -912,6 +938,8 @@ pub(crate) static MODELS: [ModelSpec; 110] = [
         ser_deps: None,
         extra: None,
         before: &[],
+        after: &[],
+        config: "{\"frozen\": true}",
         checked: false,
         fields: &[
             FieldSpec {
@@ -985,6 +1013,8 @@ pub(crate) static MODELS: [ModelSpec; 110] = [
         ser_deps: Some(&["ConstantSpec", "GroupInvariant"]),
         extra: Some("forbid"),
         before: &[],
+        after: &[],
+        config: "{\"frozen\": true, \"extra\": \"forbid\"}",
         checked: true,
         fields: &[
             FieldSpec {
@@ -1060,6 +1090,8 @@ pub(crate) static MODELS: [ModelSpec; 110] = [
         ser_deps: None,
         extra: Some("forbid"),
         before: &[],
+        after: &[],
+        config: "{\"frozen\": true, \"extra\": \"forbid\", \"arbitrary_types_allowed\": true}",
         checked: true,
         fields: &[
             FieldSpec {
@@ -1263,6 +1295,8 @@ pub(crate) static MODELS: [ModelSpec; 110] = [
         ser_deps: None,
         extra: Some("forbid"),
         before: &[],
+        after: &[],
+        config: "{\"frozen\": true, \"extra\": \"forbid\"}",
         checked: true,
         fields: &[
             FieldSpec {
@@ -1328,6 +1362,8 @@ pub(crate) static MODELS: [ModelSpec; 110] = [
         ser_deps: None,
         extra: Some("forbid"),
         before: &[],
+        after: &[],
+        config: "{\"extra\": \"forbid\"}",
         checked: false,
         fields: &[
             FieldSpec {
@@ -1423,6 +1459,8 @@ pub(crate) static MODELS: [ModelSpec; 110] = [
         ser_deps: None,
         extra: None,
         before: &[],
+        after: &["payload"],
+        config: "{\"frozen\": true}",
         checked: false,
         fields: &[
             FieldSpec {
@@ -1486,6 +1524,8 @@ pub(crate) static MODELS: [ModelSpec; 110] = [
         ser_deps: None,
         extra: None,
         before: &[],
+        after: &[],
+        config: "{\"frozen\": true}",
         checked: true,
         fields: &[
             FieldSpec {
@@ -1539,6 +1579,8 @@ pub(crate) static MODELS: [ModelSpec; 110] = [
         ser_deps: None,
         extra: None,
         before: &[],
+        after: &[],
+        config: "{\"frozen\": true}",
         checked: false,
         fields: &[
             FieldSpec {
@@ -1572,6 +1614,8 @@ pub(crate) static MODELS: [ModelSpec; 110] = [
         ser_deps: None,
         extra: None,
         before: &[],
+        after: &["producer_id", "producer_revision"],
+        config: "{\"frozen\": true}",
         checked: false,
         fields: &[
             FieldSpec {
@@ -1605,6 +1649,8 @@ pub(crate) static MODELS: [ModelSpec; 110] = [
         ser_deps: None,
         extra: None,
         before: &[],
+        after: &["metadata"],
+        config: "{\"frozen\": true}",
         checked: false,
         fields: &[
             FieldSpec {
@@ -1719,6 +1765,8 @@ pub(crate) static MODELS: [ModelSpec; 110] = [
         ser_deps: None,
         extra: None,
         before: &[],
+        after: &[],
+        config: "{\"frozen\": true}",
         checked: true,
         fields: &[
             FieldSpec {
@@ -1824,6 +1872,8 @@ pub(crate) static MODELS: [ModelSpec; 110] = [
         ser_deps: None,
         extra: Some("forbid"),
         before: &[],
+        after: &[],
+        config: "{\"extra\": \"forbid\", \"frozen\": true}",
         checked: false,
         fields: &[FieldSpec {
             name: "memory_id",
@@ -1847,6 +1897,8 @@ pub(crate) static MODELS: [ModelSpec; 110] = [
         ser_deps: None,
         extra: Some("forbid"),
         before: &[],
+        after: &[],
+        config: "{\"frozen\": true, \"extra\": \"forbid\"}",
         checked: true,
         fields: &[
             FieldSpec {
@@ -1902,6 +1954,8 @@ pub(crate) static MODELS: [ModelSpec; 110] = [
         ser_deps: None,
         extra: None,
         before: &[],
+        after: &[],
+        config: "{\"frozen\": true}",
         checked: false,
         fields: &[
             FieldSpec {
@@ -1945,6 +1999,8 @@ pub(crate) static MODELS: [ModelSpec; 110] = [
         ser_deps: None,
         extra: None,
         before: &[],
+        after: &[],
+        config: "{\"frozen\": true}",
         checked: false,
         fields: &[
             FieldSpec {
@@ -2008,6 +2064,8 @@ pub(crate) static MODELS: [ModelSpec; 110] = [
         ser_deps: None,
         extra: None,
         before: &[],
+        after: &[],
+        config: "{\"frozen\": true}",
         checked: false,
         fields: &[
             FieldSpec {
@@ -2061,6 +2119,8 @@ pub(crate) static MODELS: [ModelSpec; 110] = [
         ser_deps: None,
         extra: None,
         before: &[],
+        after: &[],
+        config: "{\"frozen\": true}",
         checked: false,
         fields: &[
             FieldSpec {
@@ -2184,6 +2244,8 @@ pub(crate) static MODELS: [ModelSpec; 110] = [
         ser_deps: None,
         extra: None,
         before: &[],
+        after: &[],
+        config: "{\"frozen\": true}",
         checked: false,
         fields: &[
             FieldSpec {
@@ -2227,6 +2289,8 @@ pub(crate) static MODELS: [ModelSpec; 110] = [
         ser_deps: None,
         extra: None,
         before: &[],
+        after: &[],
+        config: "{\"frozen\": true}",
         checked: false,
         fields: &[
             FieldSpec {
@@ -2280,6 +2344,8 @@ pub(crate) static MODELS: [ModelSpec; 110] = [
         ser_deps: None,
         extra: None,
         before: &[],
+        after: &["source_id", "digest"],
+        config: "{\"frozen\": true}",
         checked: true,
         fields: &[
             FieldSpec {
@@ -2323,6 +2389,8 @@ pub(crate) static MODELS: [ModelSpec; 110] = [
         ser_deps: None,
         extra: Some("forbid"),
         before: &[],
+        after: &[],
+        config: "{\"frozen\": true, \"extra\": \"forbid\"}",
         checked: false,
         fields: &[
             FieldSpec {
@@ -2366,6 +2434,8 @@ pub(crate) static MODELS: [ModelSpec; 110] = [
         ser_deps: None,
         extra: None,
         before: &[],
+        after: &[],
+        config: "{\"frozen\": true}",
         checked: false,
         fields: &[
             FieldSpec {
@@ -2449,6 +2519,8 @@ pub(crate) static MODELS: [ModelSpec; 110] = [
         ser_deps: None,
         extra: None,
         before: &[],
+        after: &[],
+        config: "{\"frozen\": true}",
         checked: false,
         fields: &[
             FieldSpec {
@@ -2570,6 +2642,8 @@ pub(crate) static MODELS: [ModelSpec; 110] = [
         ]),
         extra: None,
         before: &[],
+        after: &[],
+        config: "{\"frozen\": true}",
         checked: false,
         fields: &[
             FieldSpec {
@@ -2665,6 +2739,8 @@ pub(crate) static MODELS: [ModelSpec; 110] = [
         ser_deps: Some(&["LLMResponseUsage", "Message", "StopReason"]),
         extra: None,
         before: &[],
+        after: &[],
+        config: "{\"frozen\": true}",
         checked: false,
         fields: &[
             FieldSpec {
@@ -2708,6 +2784,8 @@ pub(crate) static MODELS: [ModelSpec; 110] = [
         ser_deps: None,
         extra: None,
         before: &[],
+        after: &[],
+        config: "{\"frozen\": true}",
         checked: false,
         fields: &[
             FieldSpec {
@@ -2791,6 +2869,8 @@ pub(crate) static MODELS: [ModelSpec; 110] = [
         ser_deps: None,
         extra: None,
         before: &[],
+        after: &[],
+        config: "{\"frozen\": true}",
         checked: false,
         fields: &[
             FieldSpec {
@@ -2824,6 +2904,8 @@ pub(crate) static MODELS: [ModelSpec; 110] = [
         ser_deps: None,
         extra: None,
         before: &[],
+        after: &[],
+        config: "{\"frozen\": true}",
         checked: false,
         fields: &[
             FieldSpec {
@@ -2887,6 +2969,8 @@ pub(crate) static MODELS: [ModelSpec; 110] = [
         ser_deps: None,
         extra: None,
         before: &[],
+        after: &[],
+        config: "{\"frozen\": true}",
         checked: false,
         fields: &[
             FieldSpec {
@@ -2940,6 +3024,8 @@ pub(crate) static MODELS: [ModelSpec; 110] = [
         ser_deps: None,
         extra: None,
         before: &[],
+        after: &[],
+        config: "{\"frozen\": true}",
         checked: false,
         fields: &[
             FieldSpec {
@@ -3008,6 +3094,8 @@ pub(crate) static MODELS: [ModelSpec; 110] = [
         ser_deps: None,
         extra: None,
         before: &[],
+        after: &[],
+        config: "{\"frozen\": true}",
         checked: false,
         fields: &[
             FieldSpec {
@@ -3081,6 +3169,8 @@ pub(crate) static MODELS: [ModelSpec; 110] = [
         ser_deps: None,
         extra: None,
         before: &[],
+        after: &[],
+        config: "{\"frozen\": true}",
         checked: false,
         fields: &[
             FieldSpec {
@@ -3124,6 +3214,8 @@ pub(crate) static MODELS: [ModelSpec; 110] = [
         ser_deps: None,
         extra: Some("forbid"),
         before: &[],
+        after: &[],
+        config: "{\"frozen\": true, \"extra\": \"forbid\"}",
         checked: true,
         fields: &[
             FieldSpec {
@@ -6293,6 +6385,8 @@ pub(crate) static MODELS: [ModelSpec; 110] = [
         ser_deps: None,
         extra: None,
         before: &[],
+        after: &[],
+        config: "{\"frozen\": true}",
         checked: false,
         fields: &[
             FieldSpec {
@@ -6346,6 +6440,8 @@ pub(crate) static MODELS: [ModelSpec; 110] = [
         ser_deps: None,
         extra: None,
         before: &[],
+        after: &[],
+        config: "{\"frozen\": true}",
         checked: false,
         fields: &[
             FieldSpec {
@@ -6381,6 +6477,8 @@ pub(crate) static MODELS: [ModelSpec; 110] = [
         ser_deps: None,
         extra: None,
         before: &[],
+        after: &[],
+        config: "{\"frozen\": true}",
         checked: false,
         fields: &[
             FieldSpec {
@@ -6476,6 +6574,8 @@ pub(crate) static MODELS: [ModelSpec; 110] = [
         ser_deps: None,
         extra: None,
         before: &[],
+        after: &[],
+        config: "{\"frozen\": true}",
         checked: false,
         fields: &[
             FieldSpec {
@@ -6671,6 +6771,8 @@ pub(crate) static MODELS: [ModelSpec; 110] = [
         ser_deps: None,
         extra: None,
         before: &[],
+        after: &[],
+        config: "{\"frozen\": true}",
         checked: false,
         fields: &[
             FieldSpec {
@@ -6773,6 +6875,8 @@ pub(crate) static MODELS: [ModelSpec; 110] = [
         ser_deps: None,
         extra: None,
         before: &[],
+        after: &[],
+        config: "{\"frozen\": true}",
         checked: false,
         fields: &[
             FieldSpec {
@@ -6818,6 +6922,8 @@ pub(crate) static MODELS: [ModelSpec; 110] = [
         ser_deps: None,
         extra: None,
         before: &[],
+        after: &[],
+        config: "{\"frozen\": true}",
         checked: true,
         fields: &[
             FieldSpec {
@@ -6914,6 +7020,8 @@ pub(crate) static MODELS: [ModelSpec; 110] = [
         ser_deps: Some(&[]),
         extra: None,
         before: &[],
+        after: &["content_blocks", "metadata", "reasoning_items"],
+        config: "{\"frozen\": true}",
         checked: true,
         fields: &[
             FieldSpec {
@@ -6987,6 +7095,8 @@ pub(crate) static MODELS: [ModelSpec; 110] = [
         ser_deps: None,
         extra: None,
         before: &[],
+        after: &[],
+        config: "{\"frozen\": true}",
         checked: false,
         fields: &[
             FieldSpec {
@@ -7120,6 +7230,8 @@ pub(crate) static MODELS: [ModelSpec; 110] = [
         ser_deps: None,
         extra: Some("forbid"),
         before: &[],
+        after: &[],
+        config: "{\"frozen\": true, \"extra\": \"forbid\"}",
         checked: false,
         fields: &[
             FieldSpec {
@@ -7183,6 +7295,8 @@ pub(crate) static MODELS: [ModelSpec; 110] = [
         ser_deps: None,
         extra: Some("forbid"),
         before: &[],
+        after: &["kind"],
+        config: "{\"extra\": \"forbid\", \"frozen\": true}",
         checked: false,
         fields: &[
             FieldSpec {
@@ -7252,6 +7366,8 @@ pub(crate) static MODELS: [ModelSpec; 110] = [
         ser_deps: None,
         extra: Some("forbid"),
         before: &[],
+        after: &["kind"],
+        config: "{\"extra\": \"forbid\", \"frozen\": true}",
         checked: false,
         fields: &[
             FieldSpec {
@@ -7313,6 +7429,8 @@ pub(crate) static MODELS: [ModelSpec; 110] = [
         ser_deps: None,
         extra: None,
         before: &[],
+        after: &[],
+        config: "{\"frozen\": true}",
         checked: false,
         fields: &[
             FieldSpec {
@@ -7486,6 +7604,8 @@ pub(crate) static MODELS: [ModelSpec; 110] = [
         ser_deps: None,
         extra: None,
         before: &[],
+        after: &["requirements"],
+        config: "{\"frozen\": true}",
         checked: false,
         fields: &[
             FieldSpec {
@@ -7519,6 +7639,8 @@ pub(crate) static MODELS: [ModelSpec; 110] = [
         ser_deps: None,
         extra: None,
         before: &[],
+        after: &[],
+        config: "{\"frozen\": true}",
         checked: false,
         fields: &[
             FieldSpec {
@@ -7592,6 +7714,8 @@ pub(crate) static MODELS: [ModelSpec; 110] = [
         ser_deps: None,
         extra: None,
         before: &[],
+        after: &[],
+        config: "{\"frozen\": false}",
         checked: false,
         fields: &[
             FieldSpec {
@@ -7645,6 +7769,8 @@ pub(crate) static MODELS: [ModelSpec; 110] = [
         ser_deps: None,
         extra: None,
         before: &[],
+        after: &[],
+        config: "{\"frozen\": true}",
         checked: false,
         fields: &[
             FieldSpec {
@@ -7728,6 +7854,8 @@ pub(crate) static MODELS: [ModelSpec; 110] = [
         ser_deps: None,
         extra: Some("forbid"),
         before: &[],
+        after: &[],
+        config: "{\"frozen\": true, \"extra\": \"forbid\"}",
         checked: false,
         fields: &[
             FieldSpec {
@@ -7771,6 +7899,8 @@ pub(crate) static MODELS: [ModelSpec; 110] = [
         ser_deps: None,
         extra: None,
         before: &[],
+        after: &[],
+        config: "{}",
         checked: false,
         fields: &[
             FieldSpec {
@@ -7864,6 +7994,8 @@ pub(crate) static MODELS: [ModelSpec; 110] = [
         ser_deps: None,
         extra: None,
         before: &[],
+        after: &[],
+        config: "{\"frozen\": true}",
         checked: true,
         fields: &[
             FieldSpec {
@@ -7927,6 +8059,8 @@ pub(crate) static MODELS: [ModelSpec; 110] = [
         ser_deps: None,
         extra: None,
         before: &[],
+        after: &[],
+        config: "{\"frozen\": true}",
         checked: false,
         fields: &[
             FieldSpec {
@@ -7960,6 +8094,8 @@ pub(crate) static MODELS: [ModelSpec; 110] = [
         ser_deps: None,
         extra: None,
         before: &[],
+        after: &[],
+        config: "{\"frozen\": true}",
         checked: false,
         fields: &[
             FieldSpec {
@@ -8033,6 +8169,8 @@ pub(crate) static MODELS: [ModelSpec; 110] = [
         ser_deps: None,
         extra: None,
         before: &[],
+        after: &[],
+        config: "{\"frozen\": true}",
         checked: false,
         fields: &[
             FieldSpec {
@@ -8066,6 +8204,8 @@ pub(crate) static MODELS: [ModelSpec; 110] = [
         ser_deps: None,
         extra: None,
         before: &[],
+        after: &[],
+        config: "{\"frozen\": true}",
         checked: false,
         fields: &[
             FieldSpec {
@@ -8121,6 +8261,8 @@ pub(crate) static MODELS: [ModelSpec; 110] = [
         ser_deps: None,
         extra: None,
         before: &[],
+        after: &[],
+        config: "{\"frozen\": true}",
         checked: false,
         fields: &[
             FieldSpec {
@@ -8174,6 +8316,8 @@ pub(crate) static MODELS: [ModelSpec; 110] = [
         ser_deps: None,
         extra: None,
         before: &[],
+        after: &[],
+        config: "{\"frozen\": true}",
         checked: false,
         fields: &[
             FieldSpec {
@@ -8237,6 +8381,8 @@ pub(crate) static MODELS: [ModelSpec; 110] = [
         ser_deps: None,
         extra: None,
         before: &[],
+        after: &[],
+        config: "{\"frozen\": true}",
         checked: false,
         fields: &[
             FieldSpec {
@@ -8290,6 +8436,8 @@ pub(crate) static MODELS: [ModelSpec; 110] = [
         ser_deps: None,
         extra: Some("forbid"),
         before: &[],
+        after: &[],
+        config: "{\"frozen\": true, \"extra\": \"forbid\"}",
         checked: false,
         fields: &[
             FieldSpec {
@@ -8355,6 +8503,8 @@ pub(crate) static MODELS: [ModelSpec; 110] = [
         ser_deps: None,
         extra: None,
         before: &[],
+        after: &[],
+        config: "{\"frozen\": true}",
         checked: false,
         fields: &[
             FieldSpec {
@@ -8578,6 +8728,8 @@ pub(crate) static MODELS: [ModelSpec; 110] = [
         ser_deps: None,
         extra: None,
         before: &[],
+        after: &[],
+        config: "{\"frozen\": true}",
         checked: false,
         fields: &[
             FieldSpec {
@@ -8741,6 +8893,8 @@ pub(crate) static MODELS: [ModelSpec; 110] = [
         ser_deps: None,
         extra: None,
         before: &[],
+        after: &[],
+        config: "{\"frozen\": true}",
         checked: false,
         fields: &[
             FieldSpec {
@@ -8816,6 +8970,8 @@ pub(crate) static MODELS: [ModelSpec; 110] = [
         ser_deps: None,
         extra: None,
         before: &[],
+        after: &["task_prompt"],
+        config: "{\"frozen\": true}",
         checked: false,
         fields: &[
             FieldSpec {
@@ -8899,6 +9055,8 @@ pub(crate) static MODELS: [ModelSpec; 110] = [
         ser_deps: Some(&[]),
         extra: None,
         before: &[],
+        after: &[],
+        config: "{\"frozen\": true}",
         checked: false,
         fields: &[
             FieldSpec {
@@ -8942,6 +9100,8 @@ pub(crate) static MODELS: [ModelSpec; 110] = [
         ser_deps: None,
         extra: None,
         before: &[],
+        after: &[],
+        config: "{\"frozen\": true}",
         checked: false,
         fields: &[
             FieldSpec {
@@ -8975,6 +9135,8 @@ pub(crate) static MODELS: [ModelSpec; 110] = [
         ser_deps: None,
         extra: None,
         before: &[],
+        after: &[],
+        config: "{\"frozen\": true}",
         checked: false,
         fields: &[
             FieldSpec {
@@ -9028,6 +9190,8 @@ pub(crate) static MODELS: [ModelSpec; 110] = [
         ser_deps: None,
         extra: None,
         before: &[],
+        after: &[],
+        config: "{\"frozen\": true}",
         checked: false,
         fields: &[
             FieldSpec {
@@ -9091,6 +9255,8 @@ pub(crate) static MODELS: [ModelSpec; 110] = [
         ser_deps: None,
         extra: None,
         before: &[],
+        after: &["arguments_json"],
+        config: "{\"frozen\": true}",
         checked: false,
         fields: &[
             FieldSpec {
@@ -9166,6 +9332,8 @@ pub(crate) static MODELS: [ModelSpec; 110] = [
         ser_deps: None,
         extra: None,
         before: &[],
+        after: &[],
+        config: "{\"frozen\": true, \"arbitrary_types_allowed\": true}",
         checked: false,
         fields: &[
             FieldSpec {
@@ -9249,6 +9417,8 @@ pub(crate) static MODELS: [ModelSpec; 110] = [
         ser_deps: None,
         extra: None,
         before: &[],
+        after: &[],
+        config: "{\"frozen\": true}",
         checked: false,
         fields: &[
             FieldSpec {
@@ -9316,6 +9486,8 @@ pub(crate) static MODELS: [ModelSpec; 110] = [
         ser_deps: None,
         extra: None,
         before: &[],
+        after: &[],
+        config: "{\"frozen\": true}",
         checked: false,
         fields: &[
             FieldSpec {
@@ -9359,6 +9531,8 @@ pub(crate) static MODELS: [ModelSpec; 110] = [
         ser_deps: None,
         extra: None,
         before: &[],
+        after: &[],
+        config: "{\"frozen\": true}",
         checked: false,
         fields: &[
             FieldSpec {
@@ -9432,6 +9606,8 @@ pub(crate) static MODELS: [ModelSpec; 110] = [
         ser_deps: None,
         extra: None,
         before: &[],
+        after: &[],
+        config: "{\"frozen\": true}",
         checked: false,
         fields: &[
             FieldSpec {
@@ -9545,6 +9721,8 @@ pub(crate) static MODELS: [ModelSpec; 110] = [
         ser_deps: None,
         extra: None,
         before: &[],
+        after: &[],
+        config: "{\"frozen\": true}",
         checked: false,
         fields: &[
             FieldSpec {
@@ -9612,6 +9790,8 @@ pub(crate) static MODELS: [ModelSpec; 110] = [
         ser_deps: None,
         extra: None,
         before: &[],
+        after: &[],
+        config: "{\"frozen\": true}",
         checked: false,
         fields: &[
             FieldSpec {
@@ -9645,6 +9825,8 @@ pub(crate) static MODELS: [ModelSpec; 110] = [
         ser_deps: None,
         extra: None,
         before: &[],
+        after: &["images", "ui_payload"],
+        config: "{\"frozen\": true}",
         checked: true,
         fields: &[
             FieldSpec {
@@ -9758,6 +9940,8 @@ pub(crate) static MODELS: [ModelSpec; 110] = [
         ser_deps: Some(&[]),
         extra: None,
         before: &[],
+        after: &["metadata", "images"],
+        config: "{\"frozen\": true}",
         checked: false,
         fields: &[
             FieldSpec {
@@ -9861,6 +10045,8 @@ pub(crate) static MODELS: [ModelSpec; 110] = [
         ser_deps: None,
         extra: None,
         before: &["data"],
+        after: &["mime_type", "metadata"],
+        config: "{\"frozen\": true}",
         checked: true,
         fields: &[
             FieldSpec {
@@ -9934,6 +10120,8 @@ pub(crate) static MODELS: [ModelSpec; 110] = [
         ser_deps: None,
         extra: Some("forbid"),
         before: &["select"],
+        after: &[],
+        config: "{\"extra\": \"forbid\", \"frozen\": true}",
         checked: true,
         fields: &[
             FieldSpec {
@@ -9981,6 +10169,8 @@ pub(crate) static MODELS: [ModelSpec; 110] = [
         ser_deps: None,
         extra: None,
         before: &[],
+        after: &["arguments_json"],
+        config: "{\"frozen\": true}",
         checked: false,
         fields: &[
             FieldSpec {
@@ -10034,6 +10224,8 @@ pub(crate) static MODELS: [ModelSpec; 110] = [
         ser_deps: None,
         extra: None,
         before: &[],
+        after: &[],
+        config: "{\"frozen\": true}",
         checked: false,
         fields: &[
             FieldSpec {
@@ -10087,6 +10279,8 @@ pub(crate) static MODELS: [ModelSpec; 110] = [
         ser_deps: None,
         extra: None,
         before: &[],
+        after: &[],
+        config: "{\"frozen\": true}",
         checked: false,
         fields: &[
             FieldSpec {
@@ -10170,6 +10364,8 @@ pub(crate) static MODELS: [ModelSpec; 110] = [
         ser_deps: None,
         extra: None,
         before: &[],
+        after: &[],
+        config: "{\"frozen\": true}",
         checked: false,
         fields: &[
             FieldSpec {
@@ -10249,6 +10445,8 @@ pub(crate) static MODELS: [ModelSpec; 110] = [
         ser_deps: None,
         extra: None,
         before: &[],
+        after: &[],
+        config: "{\"frozen\": true}",
         checked: false,
         fields: &[
             FieldSpec {
@@ -10342,6 +10540,8 @@ pub(crate) static MODELS: [ModelSpec; 110] = [
         ser_deps: None,
         extra: None,
         before: &[],
+        after: &[],
+        config: "{\"frozen\": true}",
         checked: false,
         fields: &[
             FieldSpec {
@@ -10448,6 +10648,8 @@ pub(crate) static MODELS: [ModelSpec; 110] = [
         ]),
         extra: Some("forbid"),
         before: &[],
+        after: &[],
+        config: "{\"frozen\": true, \"extra\": \"forbid\"}",
         checked: true,
         fields: &[
             FieldSpec {
@@ -10521,6 +10723,8 @@ pub(crate) static MODELS: [ModelSpec; 110] = [
         ser_deps: None,
         extra: Some("forbid"),
         before: &[],
+        after: &[],
+        config: "{\"extra\": \"forbid\"}",
         checked: false,
         fields: &[
             FieldSpec {
@@ -10634,6 +10838,8 @@ pub(crate) static MODELS: [ModelSpec; 110] = [
         ser_deps: None,
         extra: None,
         before: &[],
+        after: &[],
+        config: "{\"frozen\": true}",
         checked: false,
         fields: &[
             FieldSpec {
@@ -10707,6 +10913,8 @@ pub(crate) static MODELS: [ModelSpec; 110] = [
         ser_deps: None,
         extra: None,
         before: &[],
+        after: &[],
+        config: "{\"frozen\": true}",
         checked: false,
         fields: &[
             FieldSpec {
@@ -10750,6 +10958,8 @@ pub(crate) static MODELS: [ModelSpec; 110] = [
         ser_deps: None,
         extra: None,
         before: &[],
+        after: &[],
+        config: "{\"frozen\": true}",
         checked: false,
         fields: &[
             FieldSpec {
@@ -10803,6 +11013,8 @@ pub(crate) static MODELS: [ModelSpec; 110] = [
         ser_deps: None,
         extra: None,
         before: &[],
+        after: &[],
+        config: "{\"frozen\": true}",
         checked: false,
         fields: &[
             FieldSpec {
@@ -10838,6 +11050,8 @@ pub(crate) static MODELS: [ModelSpec; 110] = [
         ser_deps: None,
         extra: None,
         before: &[],
+        after: &[],
+        config: "{\"frozen\": true}",
         checked: false,
         fields: &[
             FieldSpec {
@@ -10871,6 +11085,8 @@ pub(crate) static MODELS: [ModelSpec; 110] = [
         ser_deps: None,
         extra: None,
         before: &["content"],
+        after: &[],
+        config: "{\"frozen\": true}",
         checked: false,
         fields: &[
             FieldSpec {
@@ -11113,6 +11329,8 @@ pub(crate) static MODELS: [ModelSpec; 110] = [
         ser_deps: None,
         extra: None,
         before: &[],
+        after: &[],
+        config: "{\"frozen\": true}",
         checked: false,
         fields: &[
             FieldSpec {
@@ -11158,6 +11376,8 @@ pub(crate) static MODELS: [ModelSpec; 110] = [
         ser_deps: None,
         extra: Some("forbid"),
         before: &[],
+        after: &[],
+        config: "{\"frozen\": true, \"extra\": \"forbid\"}",
         checked: true,
         fields: &[
             FieldSpec {

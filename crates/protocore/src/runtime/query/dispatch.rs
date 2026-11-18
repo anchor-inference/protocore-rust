@@ -437,16 +437,32 @@ pub fn hook_matchers_could_match_tool(matchers: &Map<String, Value>, tool_name: 
                             let Some(pattern) = expected.as_str() else {
                                 return false;
                             };
-                            // A pattern the `regex` crate cannot read (a
-                            // look-around, a backreference) reads as one that
-                            // could match: the call goes the serial way.
-                            match regex::Regex::new(&format!("^(?:{pattern})$")) {
+                            // Read with Python's tables (`pyre`). A pattern
+                            // the `regex` crate cannot read (a look-around, a
+                            // backreference) reads as one that could match -
+                            // the call goes the serial way - and says so: the
+                            // reference would have matched it, or refused it
+                            // as no match.
+                            match crate::runtime::text_analysis::pyre::compile(
+                                &format!("^(?:{pattern})$"),
+                                false,
+                            ) {
                                 Ok(re) => {
                                     if !re.is_match(tool_name) {
                                         return false;
                                     }
                                 }
-                                Err(_) => return true,
+                                Err(error) => {
+                                    tracing::warn!(
+                                        target: LOGGER,
+                                        "DIAG query.hook_matcher.regex_unread pattern={pattern:?} tool={tool_name} \
+                                         error={} - the native turn cannot read this $regex matcher and \
+                                         treats it as one that could match (serial dispatch); the \
+                                         reference reads it with Python's re",
+                                        error.to_string().replace('\n', " ")
+                                    );
+                                    return true;
+                                }
                             }
                         }
                         _ => return true,

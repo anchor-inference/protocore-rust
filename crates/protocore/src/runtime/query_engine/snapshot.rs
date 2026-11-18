@@ -1161,10 +1161,11 @@ fn chain_model_name(engine: &QueryEngine, cx: &CallCx) -> Result<Option<String>,
 
 /// The `compaction` entry (`query_engine.py:3219-3228`).
 /// `summarised_turn_ids` is a set on the pin, listed in its iteration order
-/// (which depends on the string hash seed); here it is listed sorted.
+/// (which depends on the string hash seed); here it is listed in the order
+/// the anchors were summarised, which the binding turns into the
+/// interpreter's order of such a set where the snapshot reaches Python.
 fn compaction_state(state: &crate::runtime::context::compaction::CompactionState) -> Value {
-    let mut turn_ids: Vec<&String> = state.summarised_turn_ids.iter().collect();
-    turn_ids.sort();
+    let turn_ids: Vec<&String> = state.summarised_turn_ids.iter().collect();
     let mut failed = Map::new();
     for (key, count) in &state.failed_anchor_keys {
         failed.insert(key.clone(), Value::from(*count));

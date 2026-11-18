@@ -15,6 +15,7 @@ use pyo3::prelude::*;
 
 pub(crate) mod class_coordinates;
 mod classes;
+mod correctness_glue;
 mod deadline_clock;
 mod engine;
 mod execution_profile;
@@ -39,6 +40,7 @@ pub(crate) fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
     engine::register(m)?;
     execution_profile::register(m)?;
     fire_lifecycle::register(m)?;
+    correctness_glue::register(m)?;
     loop_guard::register(m)?;
     loop_strategies::register(m)?;
     per_iteration::register(m)?;

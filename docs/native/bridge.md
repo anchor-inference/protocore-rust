@@ -417,11 +417,10 @@ that grew, was cut, rebuilt or changed in the middle
 
 ## Known differences
 
-* `classified_reason` of the terminal `error` event is always a string
-  (`ClassifiedFields.reason: Option<String>` in the crate); the pin keeps
-  the verdict's own type (`getattr(reason, "value", reason)`, 429 stays an
-  int). Agreed fix after the turn's skeleton lands: the field becomes a
-  JSON value (contracts-core, integration, bridge).
+* `classified_reason` of the terminal `error` event is the verdict's own
+  value (`getattr(reason, "value", reason)`, 429 stays an int) when it is
+  JSON data; another object is carried as its `str()`, with a WARNING
+  `DIAG query.classified_reason_not_data` naming its type.
 
 ## Where it stopped
 

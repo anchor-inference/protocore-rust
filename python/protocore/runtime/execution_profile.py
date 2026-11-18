@@ -6,7 +6,6 @@
 # do not edit.
 """Published execution profiles as a tool-visibility mask, not a second loop."""
 from __future__ import annotations
-from protocore._rs import _Unbuilt
 from protocore.contracts.runtime_constants import LoopConstants
 from protocore.contracts.tool_registry import ToolVisibilityPolicy
 from protocore.contracts.tool_roles import (
@@ -15,7 +14,7 @@ from protocore.contracts.tool_roles import (
     ToolRoleMap,
 )
 from protocore.logging_utils import get_logger
-_logger = _Unbuilt("protocore.runtime.execution_profile._logger")
+from protocore._rs.runtime.execution_profile import _logger as _logger
 from protocore._rs.runtime.execution_profile import parse_csv_names as parse_csv_names
 from protocore._rs.runtime.execution_profile import write_class as write_class
 from protocore._rs.runtime.execution_profile import apply_execution_profile as apply_execution_profile

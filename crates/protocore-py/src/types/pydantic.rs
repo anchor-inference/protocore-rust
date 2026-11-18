@@ -2725,7 +2725,7 @@ impl WrittenBy {
 /// pydantic hands its serialisers an object of its own here, built by the
 /// machinery that drives them, and nothing outside pydantic can build one.
 /// This answers the same questions about the dump actually being made.
-#[pyclass(frozen)]
+#[pyclass(frozen, name = "SerializationInfo")]
 struct AskedFor {
     #[pyo3(get)]
     field_name: String,
@@ -2763,6 +2763,43 @@ impl AskedFor {
     #[getter]
     fn serialize_as_any(&self, py: Python<'_>) -> PyResult<bool> {
         self.stated(py, "serialize_as_any")
+    }
+
+    /// A round trip leaves the computed fields out of what the field's
+    /// serialiser is inside, and pydantic says so here.
+    #[getter]
+    fn exclude_computed_fields(&self, py: Python<'_>) -> PyResult<bool> {
+        Ok(self.stated(py, "exclude_computed_fields")? || self.stated(py, "round_trip")?)
+    }
+
+    #[getter]
+    fn polymorphic_serialization(&self, py: Python<'_>) -> PyResult<Py<PyAny>> {
+        self.given(py, "polymorphic_serialization")
+    }
+
+    /// Pydantic's text of the object.
+    fn __repr__(&self, py: Python<'_>) -> PyResult<String> {
+        let repr =
+            |value: Py<PyAny>| -> PyResult<String> { Ok(value.bind(py).repr()?.to_string()) };
+        let flag = |value: bool| if value { "True" } else { "False" };
+        Ok(format!(
+            "SerializationInfo(include=None, exclude=None, context={}, mode={}, by_alias={}, \
+             exclude_unset={}, exclude_defaults={}, exclude_none={}, exclude_computed_fields={}, \
+             round_trip={}, serialize_as_any={})",
+            repr(self.given(py, "context")?)?,
+            repr(
+                pyo3::types::PyString::new(py, &self.mode)
+                    .into_any()
+                    .unbind()
+            )?,
+            flag(self.stated(py, "by_alias")?),
+            flag(self.exclude_unset),
+            flag(self.exclude_defaults),
+            flag(self.exclude_none),
+            flag(self.exclude_computed_fields(py)?),
+            flag(self.stated(py, "round_trip")?),
+            flag(self.stated(py, "serialize_as_any")?),
+        ))
     }
 
     /// What a caller selected is stated about the model, not about one field
