@@ -37,6 +37,7 @@ const FIRST_VERSION: i64 = 1;
 
 /// The version a payload declares, as `read_schema_version` reads it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct ReadVersion {
     /// The integer.
     pub number: VersionNumber,
@@ -99,6 +100,7 @@ fn python_quoted(key: &str) -> String {
 /// `ValueError`).
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 #[error("{0}")]
+#[non_exhaustive]
 pub struct RegisterError(pub String);
 
 /// Bring `snapshot` to `current_version`, one step at a time:
@@ -225,6 +227,7 @@ impl UpcasterRegistry<BuiltinUpcaster> {
 
 /// One step of the reference's chain.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[non_exhaustive]
 pub enum BuiltinUpcaster {
     /// `_v1_to_v2`: the run continuity a re-armed turn keeps.
     V1ToV2,

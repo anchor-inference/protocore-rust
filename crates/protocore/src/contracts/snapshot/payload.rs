@@ -18,6 +18,7 @@ use super::{SnapshotSchemaError, UpcasterInputError};
 
 /// The `isinstance` class of a payload value the chain tells apart.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum Shape {
     /// `isinstance(x, dict)`.
     Map,
@@ -31,6 +32,7 @@ pub enum Shape {
 
 /// The integer a version field holds.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum VersionNumber {
     /// An integer the crate holds.
     Small(i64),
@@ -44,6 +46,7 @@ pub enum VersionNumber {
 
 /// What `snapshot[SNAPSHOT_SCHEMA_KEY]` is, for `read_schema_version`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum SchemaVersion {
     /// `isinstance(v, int) and not isinstance(v, bool)`.
     Int(VersionNumber),
