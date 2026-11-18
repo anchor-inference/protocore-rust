@@ -93,4 +93,9 @@ names = [
     "protocore.contracts.types.message_image_refs",
     "protocore.contracts.types.message_tool_images",
     "protocore.contracts.types.synthetic_recovery_origin",
+    "protocore.contracts.types._ORIGIN_BY_RECOVERY_KIND",
+    "protocore.contracts.types._ORIGIN_VALUES",
+    "protocore.contracts.types._cap_tool_images",
+    "protocore.contracts.types._reject_non_finite_floats",
+    "protocore.contracts.types._scan_for_non_finite",
 ]

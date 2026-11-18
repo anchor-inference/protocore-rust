@@ -12,7 +12,6 @@ objects). Multilingual safe — Cyrillic-in-JSON-escape regression covered
 in :mod:`tests.unit.test_types_serialization`.
 """
 from __future__ import annotations
-from protocore._rs import _Unbuilt
 import base64
 import binascii
 import math
@@ -50,8 +49,8 @@ from protocore.contracts.attempt_ledger import (
     AttemptLedger,
     DeliverableDeclaration,
 )
-_reject_non_finite_floats = _Unbuilt("protocore.contracts.types._reject_non_finite_floats")
-_scan_for_non_finite = _Unbuilt("protocore.contracts.types._scan_for_non_finite")
+from protocore._rs.contracts.types import _reject_non_finite_floats as _reject_non_finite_floats
+from protocore._rs.contracts.types import _scan_for_non_finite as _scan_for_non_finite
 
 
 class MessageRole(StrEnum):
@@ -139,8 +138,8 @@ from protocore._rs.contracts.types import IMAGE_REFS_METADATA_KEY as IMAGE_REFS_
 from protocore._rs.contracts.types import TOOL_IMAGES_ELIDED_METADATA_KEY as TOOL_IMAGES_ELIDED_METADATA_KEY
 from protocore._rs.contracts.types import QUEUED_ITEMS_METADATA_KEY as QUEUED_ITEMS_METADATA_KEY
 from protocore._rs.contracts.types import ORIGIN_METADATA_KEY as ORIGIN_METADATA_KEY
-_ORIGIN_BY_RECOVERY_KIND = _Unbuilt("protocore.contracts.types._ORIGIN_BY_RECOVERY_KIND")
-_ORIGIN_VALUES = _Unbuilt("protocore.contracts.types._ORIGIN_VALUES")
+from protocore._rs.contracts.types import _ORIGIN_BY_RECOVERY_KIND as _ORIGIN_BY_RECOVERY_KIND
+from protocore._rs.contracts.types import _ORIGIN_VALUES as _ORIGIN_VALUES
 from protocore._rs.contracts.types import synthetic_recovery_origin as synthetic_recovery_origin
 from protocore._rs.contracts.types import COMPACTION_SUMMARY_METADATA_KEY as COMPACTION_SUMMARY_METADATA_KEY
 from protocore._rs.contracts.types import COMPACTION_LEDGER_METADATA_KEY as COMPACTION_LEDGER_METADATA_KEY
@@ -288,7 +287,7 @@ from protocore._rs.contracts.types import TextBlock as TextBlock
 from protocore._rs.contracts.types import ThinkingBlock as ThinkingBlock
 from protocore._rs.contracts.types import ImageRefBlock as ImageRefBlock
 from protocore._rs.contracts.types import ToolResultImage as ToolResultImage
-_cap_tool_images = _Unbuilt("protocore.contracts.types._cap_tool_images")
+from protocore._rs.contracts.types import _cap_tool_images as _cap_tool_images
 from protocore._rs.contracts.types import ToolUseBlock as ToolUseBlock
 from protocore._rs.contracts.types import ToolResultBlock as ToolResultBlock
 ContentBlock = TextBlock | ThinkingBlock | ImageRefBlock | ToolUseBlock | ToolResultBlock

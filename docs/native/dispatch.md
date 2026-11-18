@@ -235,6 +235,31 @@ and two delegations of one message overlapping.
   inside the `tool_execute` around-chain; the run state's
   `IRunToolErrorCounter` is counted.
 
+- **Private names of `runtime.tool_dispatch`** (`bind/dispatch/private_names.rs`):
+  the ten normalisation patterns are `re.compile` of the crate's own
+  `MODULE_PATTERNS` (the text the dispatch matches with); `_ARGUMENT_ERRORS`,
+  `_logger`; the helpers call the crate where the answer is its decision
+  (`_invoke_tool_raced_with_cancel` is the crate's
+  `invoke_tool_raced_with_cancel` driven on the host's loop,
+  `_record_tool_call_soft_cap_warning` counts on the native run state,
+  `_append_soft_cap_warning_to_content`, `_annotate_tool_result_event`,
+  `_contract_hallucination_hint`, the constants' fallbacks, the line of an
+  unseen tool) and read the host's own objects otherwise (a context's
+  attributes, a metadata bag, the dict a replay is recorded in), so what the
+  host put in a bag stays the object it put there. Pin parity:
+  `crates/protocore-py/tests/test_dispatch_private_names.py` (pin and wheel
+  asked the same 239 questions, also for the `query_engine` and
+  `contracts.types` names below).
+- **Private names of `runtime.query_engine`** (`engine/private_names.rs`):
+  `PromptAnchor` and `_RunContinuity` are frozen dataclasses a host can
+  subclass with an `__init__` of its own (`types/dataclass/open.rs`);
+  `_REQUIRED_CONTINUITY_FIELDS` and `_READER_TURN_INTERIOR_EVENT_TYPES` are the
+  crate's vocabularies; the snapshot readers build the facade's records.
+- **Private names of `contracts.types`** (`types/contracts/types.rs`):
+  `_reject_non_finite_floats` / `_scan_for_non_finite` are the walk the models'
+  own validators use, `_cap_tool_images` the crate's cap,
+  `_ORIGIN_BY_RECOVERY_KIND` / `_ORIGIN_VALUES` the crate's table.
+
 ## Where it stops
 
 - `TurnError::Unbuilt` (area `dispatch`): a host tree permit that is not
@@ -318,6 +343,11 @@ and two delegations of one message overlapping.
   being matched.
 - `stricter_permission_mode` and `narrow_child_capabilities` read modes and
   tool names as `str` (a non-`str` raises `TypeError`).
+
+- A call of one of the private helpers that its signature refuses raises the
+  interpreter's `TypeError` type with PyO3's wording.
+- `_invoke_tool_raced_with_cancel` refuses an `effective_timeout` that is not
+  a finite number (`ValueError`); the pin hands it to `asyncio.wait_for`.
 
 ## Files
 

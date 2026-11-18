@@ -15,8 +15,8 @@ use super::lax;
 use super::{
     BlockVisibility, COMPACTION_LEDGER_METADATA_KEY, COMPACTION_SUMMARY_METADATA_KEY,
     ContentBlockKind, ContractModel, IMAGE_REFS_METADATA_KEY, MAX_INLINE_TOOL_IMAGE_BYTES,
-    MAX_TOOL_RESULT_IMAGES, MessageOrigin, MessageRole, ORIGIN_METADATA_KEY,
-    SYNTHETIC_RECOVERY_METADATA_KEY, Timestamp, reject_runaway_nesting, synthetic_recovery_origin,
+    MessageOrigin, MessageRole, ORIGIN_METADATA_KEY, SYNTHETIC_RECOVERY_METADATA_KEY, Timestamp,
+    reject_runaway_nesting, synthetic_recovery_origin,
 };
 use crate::constants::MAX_TOOL_CALL_ARGUMENT_BYTES;
 
@@ -331,11 +331,7 @@ impl ContractModel for ToolResultImage {
 }
 
 fn cap_tool_images(images: &[ToolResultImage], field: &str) -> Result<(), String> {
-    if images.len() > MAX_TOOL_RESULT_IMAGES {
-        return Err(format!(
-            "{field} carries more than {MAX_TOOL_RESULT_IMAGES} images"
-        ));
-    }
+    super::cap_tool_image_count(images.len(), field)?;
     images.iter().try_for_each(ContractModel::validate)
 }
 

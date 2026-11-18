@@ -248,7 +248,7 @@ pub const COMPACTION_REFERENCE_METADATA_KEY: &str = "protocore.compaction_refere
 pub const SESSION_HISTORY_SEED_METADATA_KEY: &str = "protocore.session_history_seed";
 
 /// The origin each known recovery kind stands for (`_ORIGIN_BY_RECOVERY_KIND`).
-const ORIGIN_BY_RECOVERY_KIND: &[(&str, MessageOrigin)] = &[
+pub const ORIGIN_BY_RECOVERY_KIND: &[(&str, MessageOrigin)] = &[
     (SYNTHETIC_RECOVERY_SOFT_STOP, MessageOrigin::WindDown),
     (
         SYNTHETIC_RECOVERY_BACKGROUND_WAKE,
@@ -317,6 +317,17 @@ pub fn synthetic_recovery_origin(kind: Option<&Value>) -> MessageOrigin {
             .map_or(MessageOrigin::Recovery, |(_, origin)| *origin),
         _ => MessageOrigin::Recovery,
     }
+}
+
+/// `_cap_tool_images(value, field=...)`: the refusal of a field holding
+/// `count` images, past [`MAX_TOOL_RESULT_IMAGES`].
+pub fn cap_tool_image_count(count: usize, field: &str) -> Result<(), String> {
+    if count > MAX_TOOL_RESULT_IMAGES {
+        return Err(format!(
+            "{field} carries more than {MAX_TOOL_RESULT_IMAGES} images"
+        ));
+    }
+    Ok(())
 }
 
 /// Reject runaway nesting inside a metadata or payload mapping
