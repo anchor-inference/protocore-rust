@@ -182,6 +182,46 @@ pub(crate) fn _panic(message: String) {
     panic!("{message}");
 }
 
+/// A value whose traversal panics (`crate::gc::guarded` is what keeps the
+/// interpreter alive through it).
+struct PanicsOnTrace;
+
+impl crate::gc::Trace for PanicsOnTrace {
+    fn trace(&self, _visit: &pyo3::PyVisit<'_>) -> Result<(), pyo3::PyTraverseError> {
+        panic!("a traversal that panics, for the guard's test");
+    }
+}
+
+/// Holds one object and panics while the collector traverses it, before it
+/// visits that object: `_TraversePanics(obj)`.
+#[pyclass(module = "protocore.native", name = "_TraversePanics")]
+pub(crate) struct TraversePanics {
+    held: Option<Py<PyAny>>,
+    bomb: PanicsOnTrace,
+}
+
+#[pymethods]
+impl TraversePanics {
+    #[new]
+    fn new(held: Py<PyAny>) -> Self {
+        Self {
+            held: Some(held),
+            bomb: PanicsOnTrace,
+        }
+    }
+}
+
+crate::gc::gc_class!(TraversePanics {
+    traverse: [bomb, held],
+    clear: [held]
+});
+
+/// How many traversals panicked and were cut short since the module loaded.
+#[pyfunction]
+pub(crate) fn _traverse_panics() -> u64 {
+    crate::gc::traverse_panics()
+}
+
 enum Step {
     Emit(Shared),
     EmitRange(i64),
