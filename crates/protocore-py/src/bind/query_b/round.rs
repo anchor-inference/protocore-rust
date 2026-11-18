@@ -221,11 +221,14 @@ fn resolve_subagent_tree_budget_py(engine: &Bound<'_, PyAny>) -> PyResult<Py<PyA
     let py = engine.py();
     let native = native(engine, "_resolve_subagent_tree_budget")?;
     resolve_subagent_tree_budget(&native).map_err(|e| turn_error(py, e))?;
-    // The object the run state holds over the budget it now carries.
-    Ok(engine
-        .getattr("run_state")?
-        .getattr("subagent_tree_budget")?
-        .unbind())
+    // The budget the crate minted onto the run state's field, as
+    // `ensure_subagent_tree_budget` puts it there; the field's object is
+    // the one every later call answers.
+    let state = engine.getattr("run_state")?;
+    if let Ok(held) = state.cast::<crate::bind::contracts_core::run_state::PyRunScopedState>() {
+        crate::bind::contracts_core::run_state::adopt_allowances(held, &native.run_state())?;
+    }
+    Ok(state.getattr("subagent_tree_budget")?.unbind())
 }
 
 /// `_resolve_subagent_tree_permit(engine)`: this run's permit, `None`
