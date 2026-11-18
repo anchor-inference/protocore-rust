@@ -59,6 +59,8 @@ pub use serial::{
     tool_result_content_with_finalization_hint,
 };
 
+pub use serial::{AdvertisedStamp, advertised_stamp};
+
 const AREA: &str = "dispatch";
 
 /// `block.content[:200]`: what a replayed result settles its intent with.

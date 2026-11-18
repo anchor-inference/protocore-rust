@@ -674,19 +674,12 @@ pub(super) fn tool_metadata(
         }
         metadata.insert(key, value);
     }
-    let (advertised, given, mark) = engine.with_deferral(|state, slots| {
-        (
-            slots.advertised_tool_names.clone(),
-            state.tool_group_rules_given.clone(),
-            state.tool_rules_mark.clone(),
-        )
-    });
-    if let Some(advertised) = advertised {
+    let stamp = advertised_stamp(engine, cx, tool, tool_name)?;
+    if let Some((advertised, loaded)) = stamp.advertised {
         metadata.insert(
             crate::runtime::tool_dispatch::ADVERTISED_TOOLS_METADATA_KEY.into(),
             MetaValue::Json(Value::from(advertised.into_iter().collect::<Vec<_>>())),
         );
-        let loaded = tools_loaded_this_step(engine, cx)?;
         metadata.insert(
             TOOLS_LOADED_THIS_STEP_METADATA_KEY.into(),
             MetaValue::Json(Value::from(loaded.into_iter().collect::<Vec<_>>())),
@@ -694,8 +687,54 @@ pub(super) fn tool_metadata(
     }
     metadata.insert(
         TOOL_GROUP_RULES_GIVEN_METADATA_KEY.into(),
-        MetaValue::Json(Value::from(given.into_iter().collect::<Vec<_>>())),
+        MetaValue::Json(Value::from(
+            stamp.rules_given.into_iter().collect::<Vec<_>>(),
+        )),
     );
+    if let Some(mark) = stamp.rules_mark {
+        metadata.insert(
+            TOOL_GROUP_RULES_MARK_METADATA_KEY.into(),
+            MetaValue::Json(Value::from(mark)),
+        );
+    }
+    Ok(metadata)
+}
+
+/// What `_stamp_advertised_tools(metadata, engine, tool_name)`
+/// (`query.py:10750`) stamps on a tool's metadata.
+#[derive(Clone, Debug, Default)]
+pub struct AdvertisedStamp {
+    /// The names the request advertised and the tools loaded since, once a
+    /// surface has been advertised.
+    pub advertised: Option<(
+        std::collections::BTreeSet<String>,
+        std::collections::BTreeSet<String>,
+    )>,
+    /// The groups whose rules were given, stamped always.
+    pub rules_given: std::collections::BTreeSet<String>,
+    /// The rules mark, for a tool that discovers tools.
+    pub rules_mark: Option<String>,
+}
+
+/// [`AdvertisedStamp`] of `tool_name` (`tool`, when the registry has it).
+pub fn advertised_stamp(
+    engine: &QueryEngine,
+    cx: &CallCx,
+    tool: Option<&std::sync::Arc<dyn Tool>>,
+    tool_name: &str,
+) -> Result<AdvertisedStamp, TurnError> {
+    let (advertised, rules_given, mark) = engine.with_deferral(|state, slots| {
+        (
+            slots.advertised_tool_names.clone(),
+            state.tool_group_rules_given.clone(),
+            state.tool_rules_mark.clone(),
+        )
+    });
+    let advertised = match advertised {
+        Some(names) => Some((names, tools_loaded_this_step(engine, cx)?)),
+        None => None,
+    };
+    let mut rules_mark = None;
     if let Some(tool) = tool {
         let discovers = engine
             .config()
@@ -703,13 +742,14 @@ pub(super) fn tool_metadata(
             .has_role(Some(tool_name), ToolRole::DiscoversTools)
             || tool.discovers_tools(cx)?;
         if discovers {
-            metadata.insert(
-                TOOL_GROUP_RULES_MARK_METADATA_KEY.into(),
-                MetaValue::Json(Value::from(mark)),
-            );
+            rules_mark = Some(mark);
         }
     }
-    Ok(metadata)
+    Ok(AdvertisedStamp {
+        advertised,
+        rules_given,
+        rules_mark,
+    })
 }
 
 /// `IntentPauseMismatch(ValueError)` raised as itself.

@@ -738,28 +738,7 @@ pub async fn drive_turn(engine: &QueryEngine, cx: &mut CallCx) -> Result<(), Tur
         "tenant_id": config.tenant_id,
         "message": message,
     }));
-    let hooks = cx.ports().hooks.clone();
-    let hook_result = match cancellable_task(
-        cx.cancel(),
-        hooks.invoke(cx, HookEvent::UserPromptSubmit, payload, &config.tenant_id),
-    )
-    .await?
-    {
-        Ok(result) => result,
-        Err(e @ crate::ports::PortError::Exception(_)) if !is_unbuilt(&e) => {
-            tracing::warn!(
-                target: "protocore.runtime.query",
-                "hook invoke raised for event={}; isolating",
-                HookEvent::UserPromptSubmit.as_str()
-            );
-            crate::contracts::hooks::HookResult {
-                action: HookAction::Allow,
-                reason: "hook dispatch failed".into(),
-                ..Default::default()
-            }
-        }
-        Err(other) => return Err(other.into()),
-    };
+    let hook_result = safe_hook_invoke(engine, cx, HookEvent::UserPromptSubmit, payload).await?;
     let denied = hook_result.action == HookAction::Deny;
     let fired = turn_event(
         engine,
@@ -2037,6 +2016,34 @@ pub fn tokens_used_payload(usage: &crate::runtime::usage::TokenUsage) -> Value {
         "cache_read": usage.this_turn_cache_read,
         "cache_creation": usage.this_turn_cache_creation,
     })
+}
+
+/// `_safe_hook_invoke(engine, event, payload)` (`query.py:13608`): the
+/// hooks' verdict, an allow when a hook raised (logged, isolated).
+pub async fn safe_hook_invoke(
+    engine: &QueryEngine,
+    cx: &CallCx,
+    event: HookEvent,
+    payload: Map<String, Value>,
+) -> Result<crate::contracts::hooks::HookResult, TurnError> {
+    let tenant_id = engine.config().tenant_id.clone();
+    let hooks = cx.ports().hooks.clone();
+    match cancellable_task(cx.cancel(), hooks.invoke(cx, event, payload, &tenant_id)).await? {
+        Ok(result) => Ok(result),
+        Err(e @ crate::ports::PortError::Exception(_)) if !is_unbuilt(&e) => {
+            tracing::warn!(
+                target: "protocore.runtime.query",
+                "hook invoke raised for event={}; isolating",
+                event.as_str()
+            );
+            Ok(crate::contracts::hooks::HookResult {
+                action: HookAction::Allow,
+                reason: "hook dispatch failed".into(),
+                ..Default::default()
+            })
+        }
+        Err(other) => Err(other.into()),
+    }
 }
 
 /// `_provider_call_category(engine)` (`query.py:1953`).
