@@ -987,10 +987,6 @@ const SEED_KEY_DERIVED_ELSEWHERE: &[(&str, &str)] = &[
         "runtime/soft_stop.rs::<module>",
         "the kept notice count tells a seeded notice from this run's while the history grows, a fact a filtered copy is not kept as",
     ),
-    (
-        "runtime/query/terminal.rs::<module>",
-        "the kept run activity folds the history as it grows and skips seeded turns message by message, as the boundary does",
-    ),
 ];
 
 /// The tests of this file that pin a run-scoped entry, and the entries each
@@ -1182,6 +1178,12 @@ fn seed_key_derivations(sources: &[(String, String)]) -> BTreeSet<String> {
     for (shown, code) in sources {
         let starts = functions(code);
         for (at, _) in code.match_indices("SESSION_HISTORY_SEED_METADATA_KEY") {
+            // An import names the key without deriving anything from it.
+            let statement = code[..at].rfind([';', '}']).map_or(0, |end| end + 1);
+            let statement = code[statement..at].trim_start();
+            if statement.starts_with("use ") || statement.starts_with("pub use ") {
+                continue;
+            }
             let (_, _, name) = enclosing(&starts, at);
             let key = format!("{shown}::{name}");
             if key == RUN_BOUNDARY_SOURCE {
@@ -1391,7 +1393,7 @@ fn every_run_scoped_claim_names_a_test_that_pins_it() {
 /// `<test file>::<test fn>` -> the entries it declares it pins, read from
 /// the `PINNED_ENTRIES` constant of every test file.
 fn declared_pins() -> BTreeMap<String, BTreeSet<String>> {
-    let block = Regex::new(r"(?s)const PINNED_ENTRIES: [^=]+=\s*&\[(.*?)\n\];").expect("pattern");
+    let block = Regex::new(r"(?s)const PINNED_ENTRIES: [^=]+=(.*?)\];\s*\n").expect("pattern");
     let pair = Regex::new(r#"(?s)\(\s*"(\w+)",\s*&\[(.*?)\]"#).expect("pattern");
     let string = Regex::new(r#""([^"]+)""#).expect("pattern");
     let tests = crate_root().join("tests");
@@ -1430,10 +1432,19 @@ fn every_pinning_test_still_pins_what_it_claims() {
         }
     }
     let from_tests = declared_pins();
-    assert_eq!(
-        from_registry, from_tests,
-        "the registry's pins and the PINNED_ENTRIES of the pinning tests disagree: an entry \
-         downgraded, or a pinning test edited, on one side only"
+    let pairs = |side: &BTreeMap<String, BTreeSet<String>>| -> BTreeSet<String> {
+        side.iter()
+            .flat_map(|(test, keys)| keys.iter().map(move |key| format!("{test} pins {key}")))
+            .collect()
+    };
+    let (registry_side, test_side) = (pairs(&from_registry), pairs(&from_tests));
+    let only_registry: Vec<&String> = registry_side.difference(&test_side).collect();
+    let only_tests: Vec<&String> = test_side.difference(&registry_side).collect();
+    assert!(
+        only_registry.is_empty() && only_tests.is_empty(),
+        "the registry's pins and the PINNED_ENTRIES of the pinning tests disagree (an entry \
+         downgraded, or a pinning test edited, on one side only): named by the registry only \
+         {only_registry:?}; declared by the tests only {only_tests:?}"
     );
 }
 
