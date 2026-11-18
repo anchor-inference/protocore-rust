@@ -19,7 +19,6 @@ So the questions live here, once, and a new entry into dispatch inherits the
 answers instead of deriving them again.
 """
 from __future__ import annotations
-from protocore._rs import _Unbuilt
 from collections.abc import AsyncIterator, Callable
 from typing import Any
 from protocore.contracts.types import (
@@ -31,9 +30,9 @@ from protocore.contracts.types import (
 from protocore.runtime.events import EventType, TurnEvent
 ToolDispatcher = Callable[[Any, ToolCall], AsyncIterator[TurnEvent]]
 CallParker = Callable[..., Any]
-prose_gate_just_injected = _Unbuilt("protocore.runtime.turn_policies.sibling_walk.prose_gate_just_injected")
-dispatch_parking_holds = _Unbuilt("protocore.runtime.turn_policies.sibling_walk.dispatch_parking_holds")
-park_deferred_hold = _Unbuilt("protocore.runtime.turn_policies.sibling_walk.park_deferred_hold")
+from protocore._rs.runtime.turn_policies.sibling_walk import prose_gate_just_injected as prose_gate_just_injected
+from protocore._rs.runtime.turn_policies.sibling_walk import dispatch_parking_holds as dispatch_parking_holds
+from protocore._rs.runtime.turn_policies.sibling_walk import park_deferred_hold as park_deferred_hold
 __all__ = [
     "dispatch_parking_holds",
     "park_deferred_hold",

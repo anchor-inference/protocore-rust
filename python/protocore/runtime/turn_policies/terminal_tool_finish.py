@@ -19,7 +19,6 @@ policy under this name replaces the seal outright — which is the point of
 substitution, and why the core does not also seal behind it.
 """
 from __future__ import annotations
-from protocore._rs import _Unbuilt
 from collections.abc import AsyncIterator, Callable
 from typing import Any
 from protocore.contracts.turn_policy import (
@@ -29,5 +28,5 @@ from protocore.contracts.turn_policy import (
 )
 from protocore.runtime.events import TurnEvent
 from protocore.runtime.loop_state import LoopState
-TerminalToolFinishPolicy = _Unbuilt("protocore.runtime.turn_policies.terminal_tool_finish.TerminalToolFinishPolicy")
+from protocore._rs.runtime.turn_policies.terminal_tool_finish import TerminalToolFinishPolicy as TerminalToolFinishPolicy
 __all__ = ["TerminalToolFinishPolicy"]

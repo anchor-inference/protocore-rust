@@ -23,7 +23,6 @@ one seam paired and another did not, so whether a cancelled run left a
 renderable transcript depended on which await the cancel happened to land in.
 """
 from __future__ import annotations
-from protocore._rs import _Unbuilt
 from collections.abc import AsyncIterator, Callable
 from typing import Any
 from protocore.contracts.turn_policy import (
@@ -33,5 +32,5 @@ from protocore.contracts.turn_policy import (
 )
 from protocore.runtime.events import TurnEvent
 CancelTeardown = Callable[[Any], AsyncIterator[TurnEvent]]
-CancellationPolicy = _Unbuilt("protocore.runtime.turn_policies.cancellation.CancellationPolicy")
+from protocore._rs.runtime.turn_policies.cancellation import CancellationPolicy as CancellationPolicy
 __all__ = ["CancellationPolicy"]

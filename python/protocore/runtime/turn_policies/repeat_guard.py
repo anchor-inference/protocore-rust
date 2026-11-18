@@ -23,7 +23,6 @@ round in flight is the loop's own bookkeeping, offered to this policy as one
 probe that says what it removed.
 """
 from __future__ import annotations
-from protocore._rs import _Unbuilt
 from collections.abc import AsyncIterator, Callable, Sequence
 from typing import Any
 from protocore.contracts.turn_policy import (
@@ -37,5 +36,5 @@ IdenticalCallFilter = Callable[
     [Any, Sequence[ToolCall], int], tuple[list[ToolCall], list[TurnEvent]]
 ]
 GuardEvent = Callable[[Any, str, int, int], TurnEvent]
-StreamLoopGuardPolicy = _Unbuilt("protocore.runtime.turn_policies.repeat_guard.StreamLoopGuardPolicy")
+from protocore._rs.runtime.turn_policies.repeat_guard import StreamLoopGuardPolicy as StreamLoopGuardPolicy
 __all__ = ["StreamLoopGuardPolicy"]
