@@ -38,6 +38,7 @@ files = [
     "export/gate/reference_env.toml",
     "export/gate/shards.toml",
     "export/gate/requirements.lock",
+    "export/gate/build_tools.lock",
     "export/gate/make_golden.py",
     "export/gate/monkeypatch.toml",
     "export/gate/capture_traces.py",
