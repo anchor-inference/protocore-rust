@@ -34,7 +34,6 @@ nothing else on it — and the count is deliberately left spent, so the
 wind-down cannot re-enter the recovery it just exhausted.
 """
 from __future__ import annotations
-from protocore._rs import _Unbuilt
 from collections.abc import AsyncIterator, Callable, Sequence
 from dataclasses import dataclass
 from typing import Any
@@ -73,9 +72,9 @@ from protocore.runtime.turn_policies.truncated_tool_call import (
     ParkedAnnouncer,
     ResultIsTerminal,
 )
-RESUME_PROMPT = _Unbuilt("protocore.runtime.turn_policies.output_cap.RESUME_PROMPT")
-TruncationSalvage = _Unbuilt("protocore.runtime.turn_policies.output_cap.TruncationSalvage")
+from protocore._rs.runtime.turn_policies.output_cap import RESUME_PROMPT as RESUME_PROMPT
+from protocore._rs.runtime.turn_policies.output_cap import TruncationSalvage as TruncationSalvage
 StatePayloadEvent = Callable[[Any, dict[str, Any]], TurnEvent]
 BackstopPin = Callable[[Any], None]
-OutputCapRecoveryPolicy = _Unbuilt("protocore.runtime.turn_policies.output_cap.OutputCapRecoveryPolicy")
+from protocore._rs.runtime.turn_policies.output_cap import OutputCapRecoveryPolicy as OutputCapRecoveryPolicy
 __all__ = ["RESUME_PROMPT", "OutputCapRecoveryPolicy", "TruncationSalvage"]

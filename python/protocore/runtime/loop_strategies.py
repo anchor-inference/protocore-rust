@@ -35,7 +35,6 @@ enforcing shape (195 plan tokens vs 252 full). The plan-tool schema below is
 lifted verbatim from ``cases/case_c_sgr.py::_plan_tool``.
 """
 from __future__ import annotations
-from protocore._rs import _Unbuilt
 import json
 from collections.abc import AsyncIterator
 from typing import TYPE_CHECKING, Any, Protocol, runtime_checkable
@@ -63,7 +62,7 @@ from protocore.logging_utils import get_logger
 from protocore.runtime.context.manager import ContextBundle
 from protocore.runtime.events import EventType, TurnEvent
 from protocore.runtime.llm.delta_bridge import stream_events_to_provider_deltas
-_logger = _Unbuilt("protocore.runtime.loop_strategies._logger")
+from protocore._rs.runtime.loop_strategies import _logger as _logger
 from protocore._rs.runtime.loop_strategies import PLAN_TOOL_NAME as PLAN_TOOL_NAME
 from protocore._rs.runtime.loop_strategies import PLAN_SUMMARY_MAX_LENGTH as PLAN_SUMMARY_MAX_LENGTH
 from protocore._rs.runtime.loop_strategies import _DEEP_PLAN_REASONING_ATTR as _DEEP_PLAN_REASONING_ATTR
@@ -101,8 +100,8 @@ from protocore._rs.runtime.loop_strategies import DeepStrategy as DeepStrategy
 from protocore._rs.runtime.loop_strategies import _is_fallback_worthy as _is_fallback_worthy
 from protocore._rs.runtime.loop_strategies import _plan_fallback_instruction as _plan_fallback_instruction
 from protocore._rs.runtime.loop_strategies import _parse_plan_text as _parse_plan_text
-_plan_max_tokens = _Unbuilt("protocore.runtime.loop_strategies._plan_max_tokens")
-_normalised_deltas = _Unbuilt("protocore.runtime.loop_strategies._normalised_deltas")
+from protocore._rs.runtime.loop_strategies import _plan_max_tokens as _plan_max_tokens
+from protocore._rs.runtime.loop_strategies import _normalised_deltas as _normalised_deltas
 from protocore._rs.runtime.loop_strategies import select_strategy as select_strategy
 __all__ = [
     "PLAN_SUMMARY_MAX_LENGTH",
