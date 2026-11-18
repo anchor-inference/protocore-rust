@@ -37,12 +37,20 @@ dependencies = [
 # keeps as Python (the OpenAI-compatible adapter, the MCP client) need httpx.
 openai = ["httpx>=0.27"]
 mcp = ["httpx>=0.27"]
+# What a host installs to run `protocore.conformance` against its own adapters
+# (`protocore[testing]==...` in a host's requirements keeps working).
+testing = ["pytest>=8.2", "pytest-asyncio>=0.23"]
+# The tools of the binding's tests, at the versions the gate runs them with:
+# mypy is the one export/gate/requirements.lock locks (`test_mypy_strict` and the
+# facade checks of test_facade_surface.py run `mypy --strict` on the wheel and
+# fail without it), maturin the one scripts/gate_pins.sh pins.
+# scripts/gate_binding_env.sh makes the whole environment from the lock.
 dev = [
     "httpx>=0.27",
     "pytest>=8.2",
     "pytest-asyncio>=0.23",
-    "mypy>=1.10",
-    "maturin>=1.7,<2",
+    "mypy==2.3.1",
+    "maturin==1.15.0",
 ]
 
 [tool.maturin]
