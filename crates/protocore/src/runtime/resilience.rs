@@ -220,6 +220,7 @@ pub enum FailureKind {
 /// the way the host's reading does (a property that raises); the error is
 /// the caller's.
 pub trait FailureView {
+    /// What reading the failure may raise.
     type Error;
 
     /// The most derived of the [`FailureKind`]s the failure is an instance
@@ -381,9 +382,13 @@ pub fn deadline_finalization_reserve_ok(
 /// `_PolicyParams` (`resilience.py:507`): the resolved knobs.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct PolicyParams {
+    /// Whether retries are on.
     pub enabled: bool,
+    /// The first backoff, in seconds.
     pub backoff_base_seconds: f64,
+    /// The longest backoff, in seconds.
     pub backoff_max_seconds: f64,
+    /// Time kept free before the deadline, in seconds.
     pub deadline_reserve_seconds: f64,
 }
 
@@ -416,15 +421,23 @@ impl PolicyParams {
 /// randomness.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct DecideArgs {
+    /// What kind of failure it was.
     pub error_class: ResilienceErrorClass,
+    /// Whether the call may be repeated safely.
     pub idempotent: bool,
     /// 1-based: the attempt that just failed.
     pub attempt: i64,
+    /// At most this many attempts.
     pub max_attempts: i64,
+    /// The time left before the deadline, in seconds.
     pub remaining_seconds: Option<f64>,
+    /// The next call's timeout, in seconds.
     pub next_call_timeout_seconds: f64,
+    /// The previous backoff, in seconds.
     pub previous_backoff_seconds: f64,
+    /// When the server's limit resets, in seconds, if it said.
     pub server_reset_seconds: Option<f64>,
+    /// Whether the retry budget suppresses a retry.
     pub budget_suppressed: bool,
 }
 
@@ -474,6 +487,7 @@ pub struct ResiliencePolicy {
 }
 
 impl ResiliencePolicy {
+    /// A policy of `params`.
     pub fn new(params: PolicyParams) -> Self {
         ResiliencePolicy { params }
     }
@@ -483,6 +497,7 @@ impl ResiliencePolicy {
         Self::new(PolicyParams::from_rc(rc))
     }
 
+    /// Its knobs.
     pub fn params(&self) -> &PolicyParams {
         &self.params
     }
@@ -640,13 +655,21 @@ pub fn budget_is_consultable(
 #[derive(Clone, Debug, PartialEq)]
 pub enum AfterDecision {
     /// Raise `ToolTransportRetryBudgetExhausted(message)` from the failure.
-    GiveUp { message: String },
+    GiveUp {
+        /// The message of the exception raised.
+        message: String,
+    },
     /// Raise the failure again, unchanged (an abort, or a compress / shrink
     /// hand-off the transport does not own).
     Reraise,
     /// Issue the retry: rebuild first when asked, then sleep `backoff` when
     /// it is above zero.
-    Retry { rebuild: bool, backoff: f64 },
+    Retry {
+        /// Whether the client is rebuilt before the retry.
+        rebuild: bool,
+        /// The seconds to sleep first.
+        backoff: f64,
+    },
 }
 
 /// [`AfterDecision`] of `decision`.
@@ -694,7 +717,9 @@ pub enum FailureCatch {
 /// transport, the optional budget, the clock, the observer, the sleep and
 /// the randomness, each answering the way the reference's objects do.
 pub trait TransportHost: Send {
+    /// What a successful call returns.
     type Output: Send;
+    /// What a failed call raises.
     type Failure: Send;
 
     /// `await transport.invoke(spec)`.

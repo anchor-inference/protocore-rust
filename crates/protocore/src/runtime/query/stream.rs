@@ -42,8 +42,11 @@ pub struct StreamAttemptResult {
     /// `result.finish_reason`: `None` for a stream that ended without a
     /// finish, or one the stop flag cut short.
     pub finish_reason: Option<String>,
+    /// The tool calls completed in the attempt.
     pub tool_calls: Vec<ToolCall>,
+    /// The visible text it streamed.
     pub text_buffer: String,
+    /// The reasoning it streamed.
     pub reasoning_buffer: String,
     /// The provider's opaque reasoning records for this message.
     pub reasoning_items: Vec<Map<String, Value>>,
@@ -58,6 +61,7 @@ pub struct StreamAttemptResult {
 /// whoever iterates it sees the result so far). One object either way; the
 /// shared one is locked for each change only, never across an await.
 pub trait AttemptAccumulator: Send {
+    /// Run `f` on the attempt's result.
     fn with<R>(&mut self, f: impl FnOnce(&mut StreamAttemptResult) -> R) -> R;
 }
 

@@ -18,13 +18,21 @@ use crate::runtime::events::{EventType, TurnEvent};
 /// The event names the translation acts on (`delta_bridge.py:43-114`); every
 /// other name is dropped.
 pub const MESSAGE_START: &str = "message_start";
+/// The event that opens a content block.
 pub const CONTENT_BLOCK_START: &str = "content_block_start";
+/// The event of more text of a block.
 pub const CONTENT_BLOCK_DELTA: &str = "content_block_delta";
+/// The event that closes a block.
 pub const CONTENT_BLOCK_STOP: &str = "content_block_stop";
+/// The event that opens a tool call.
 pub const TOOL_USE_START: &str = "tool_use_start";
+/// The event of more of a call's arguments.
 pub const TOOL_USE_INPUT_DELTA: &str = "tool_use_input_delta";
+/// The event that closes a call.
 pub const TOOL_USE_STOP: &str = "tool_use_stop";
+/// The event of token usage.
 pub const USAGE: &str = "usage";
+/// The event that ends the message.
 pub const MESSAGE_STOP: &str = "message_stop";
 
 /// The kind a `content_block_delta` names for reasoning text.
@@ -72,7 +80,9 @@ pub fn finish_reason_of_value(value: &Value) -> FinishReason {
 #[error("1 validation error for ProviderDelta\n{field}\n  {expected}")]
 #[non_exhaustive]
 pub struct DeltaValueError {
+    /// The field whose value was refused.
     pub field: &'static str,
+    /// What it should have been.
     pub expected: &'static str,
 }
 
