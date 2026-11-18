@@ -7,12 +7,14 @@
 //! own and every event it emits is handed on as the pin's generator yields
 //! it (`bind::terminal::engine_gens`).
 
+use protocore::contracts::types::ToolCall;
+use protocore::runtime::query::dispatch::{self, RoundSink};
 use protocore::runtime::query::{self as q, policies};
 use protocore::runtime::query_engine::TurnError;
 use protocore::runtime::turn_policies::DriveSink;
 use pyo3::prelude::*;
 
-use super::common::{MODULE, native};
+use super::common::{MODULE, model, native};
 use crate::bind::terminal::engine_gens;
 
 /// `async for event in _drive_turn(engine)`: one whole turn.
@@ -116,8 +118,103 @@ fn _emit_voluntary_completion(engine: &Bound<'_, PyAny>) -> PyResult<Py<PyAny>> 
     )
 }
 
+/// `async for event in _answer_with_group_rules(engine, tool_call)`: the
+/// rules of the call's group as its result, the tool not run.
+#[pyfunction]
+fn _answer_with_group_rules(
+    engine: &Bound<'_, PyAny>,
+    tool_call: &Bound<'_, PyAny>,
+) -> PyResult<Py<PyAny>> {
+    let native = native(engine)?;
+    let tool_call: ToolCall = model(tool_call)?;
+    engine_gens::events(
+        engine,
+        native,
+        Box::new(move |engine, cx| {
+            Box::pin(async move {
+                let mut sink = RoundSink::plain();
+                dispatch::answer_with_group_rules_held(&engine, &cx, &tool_call, &mut sink)
+                    .await
+                    .map(|()| None)
+            })
+        }),
+    )
+}
+
+/// `async for event in _background_wake_events(engine)`: the wake check,
+/// and once per run the report of a detached pool.
+#[pyfunction]
+fn _background_wake_events(engine: &Bound<'_, PyAny>) -> PyResult<Py<PyAny>> {
+    let native = native(engine)?;
+    engine_gens::events(
+        engine,
+        native,
+        Box::new(|engine, mut cx| {
+            Box::pin(async move {
+                q::background::background_wake_events(&engine, &mut cx)
+                    .await
+                    .map(|()| None)
+            })
+        }),
+    )
+}
+
+/// `async for event in _complete_on_delivered_answer(engine, reason)`: the
+/// closing events of a voluntary finish after the state change naming
+/// `reason`, then `COMPLETED` - the forced terminal call's completion.
+#[pyfunction]
+fn _complete_on_delivered_answer(engine: &Bound<'_, PyAny>, reason: String) -> PyResult<Py<PyAny>> {
+    let native = native(engine)?;
+    engine_gens::events(
+        engine,
+        native,
+        Box::new(move |engine, cx| {
+            Box::pin(async move {
+                let complete = q::terminal::complete_on_delivered_answer(&engine);
+                let state = engine.turn_state();
+                let mut sink = DriveSink::new(&cx);
+                complete(&cx, &*state, &reason, &mut sink)
+                    .await
+                    .map_err(TurnError::from)
+                    .map(|()| None)
+            })
+        }),
+    )
+}
+
+/// `async for event in _complete_run_on_preserved_answer(engine, *,
+/// reason)`: a run that already delivered its answer completes on it after
+/// a stream error.
+#[pyfunction]
+#[pyo3(signature = (engine, *, reason))]
+fn _complete_run_on_preserved_answer(
+    engine: &Bound<'_, PyAny>,
+    reason: String,
+) -> PyResult<Py<PyAny>> {
+    let native = native(engine)?;
+    engine_gens::events(
+        engine,
+        native,
+        Box::new(move |engine, cx| {
+            Box::pin(async move {
+                let finish = q::terminal::complete_run_on_preserved_answer(&engine);
+                let state = engine.turn_state();
+                let mut sink = DriveSink::new(&cx);
+                finish(&cx, &*state, &reason, &mut sink)
+                    .await
+                    .map_err(TurnError::from)
+                    .map(|()| None)
+            })
+        }),
+    )
+}
+
 pub(super) fn register(ns: &Bound<'_, PyModule>) -> PyResult<()> {
     for function in [
+        wrap_pyfunction!(_answer_with_group_rules, ns)?,
+        wrap_pyfunction!(_background_wake_events, ns)?,
+        wrap_pyfunction!(_complete_on_delivered_answer, ns)?,
+        wrap_pyfunction!(_complete_run_on_preserved_answer, ns)?,
         wrap_pyfunction!(_drive_turn, ns)?,
         wrap_pyfunction!(_handle_context_window_exceeded, ns)?,
         wrap_pyfunction!(_emit_dispatch_cancel_teardown, ns)?,
