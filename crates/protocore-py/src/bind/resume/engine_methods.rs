@@ -87,6 +87,25 @@ fn resume_failure(error: ResumeError) -> TurnFailure {
                 Err(error) => error,
             }))
         }
+        ResumeError::Validation {
+            module,
+            class,
+            value,
+            message,
+        } => TurnFailure::Raise(Box::new(move |py| {
+            // `Model.model_validate(value)` of the reference: the model's own
+            // `ValidationError`, made by validating the value again.
+            let raised = pythonize::pythonize(py, &value)
+                .map_err(|e| PyValueError::new_err(e.to_string()))
+                .and_then(|value| {
+                    crate::bind::leaves::facade_attr(py, module, class)?
+                        .call_method1("model_validate", (value,))
+                });
+            match raised {
+                Err(error) => error,
+                Ok(_) => PyValueError::new_err(message),
+            }
+        })),
         ResumeError::Turn(TurnError::Cancelled) => TurnFailure::Cancelled,
         ResumeError::Turn(TurnError::Port(port)) => TurnFailure::Port(port),
         ResumeError::Turn(other) => {

@@ -190,6 +190,19 @@ pub enum ResumeError {
     /// it (`query_engine.py:3775-3791`), after the history, the state, the
     /// turn count and the (empty) interrupts were assigned.
     UnwitnessedAwait(String),
+    /// `<module>.<class>.model_validate(value)` refused the value: the host
+    /// raises the model's own `ValidationError` by validating it again.
+    /// `message` is the crate's reading of the refusal.
+    Validation {
+        /// The module that declares the model.
+        module: &'static str,
+        /// The model's class name.
+        class: &'static str,
+        /// The value the model refused.
+        value: Value,
+        /// Why, as the crate read it.
+        message: String,
+    },
     /// A part the native engine cannot restore yet, or a port's error.
     Turn(TurnError),
 }
@@ -1061,7 +1074,14 @@ async fn resume_pulled(
         None => HistorySnapshot::new(),
         Some(history) => py_iter(history)?
             .into_iter()
-            .map(|m| Message::from_json(m).map_err(refused))
+            .map(|m| {
+                Message::from_json(m.clone()).map_err(|message| ResumeError::Validation {
+                    module: "protocore.contracts.types",
+                    class: "Message",
+                    value: m,
+                    message,
+                })
+            })
             .collect::<Result<Vec<_>, _>>()?
             .into_iter()
             .collect(),
@@ -1106,7 +1126,14 @@ async fn resume_pulled(
             })?;
     let restored_run_cause = match snapshot.get("run_cause") {
         Some(raw @ Value::Object(_)) => Some(
-            serde_json::from_value::<RunCause>(raw.clone()).map_err(|e| refused(e.to_string()))?,
+            serde_json::from_value::<RunCause>(raw.clone()).map_err(|e| {
+                ResumeError::Validation {
+                    module: "protocore.contracts.outcome",
+                    class: "RunCause",
+                    value: raw.clone(),
+                    message: e.to_string(),
+                }
+            })?,
         ),
         _ => None,
     };

@@ -18,6 +18,7 @@ import asyncio
 import copy
 from typing import Any
 
+import pydantic
 import pytest
 
 from protocore.contracts.interrupt import InterruptResolutionError
@@ -104,4 +105,15 @@ def test_a_field_of_the_wrong_type_fails_with_the_reference_class(
     error, mutated = _resume(key, value)
     assert type(error) is cls, (key, value, error)
     assert str(error) == message
+    assert not mutated
+
+
+@pytest.mark.parametrize(("key", "value", "model"), [("history", "garbage", "Message"), ("run_cause", {}, "RunCause")])
+def test_a_value_a_model_refuses_is_the_models_validation_error(key: str, value: Any, model: str) -> None:
+    # ``Message.model_validate(m)`` / ``RunCause.model_validate(raw)``: the
+    # pydantic error, which is also a ``ValueError``.
+    error, mutated = _resume(key, value)
+    assert isinstance(error, pydantic.ValidationError), (key, value, error)
+    assert isinstance(error, ValueError)
+    assert error.title == model
     assert not mutated
