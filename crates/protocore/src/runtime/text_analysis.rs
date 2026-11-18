@@ -604,9 +604,7 @@ pub mod pyre {
         while at < chars.len() && (chars[at].is_ascii_alphabetic() || chars[at] == '-') {
             at += 1;
         }
-        if matches!(chars.get(at), Some(':') | Some(')')) {
-            at += 1;
-        } else if matches!(chars.get(at), Some('=') | Some('!')) {
+        if matches!(chars.get(at), Some(':' | ')' | '=' | '!')) {
             at += 1;
         } else if chars.get(at) == Some(&'<') && matches!(chars.get(at + 1), Some('=') | Some('!'))
         {
