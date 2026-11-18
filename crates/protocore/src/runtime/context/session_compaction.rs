@@ -640,7 +640,10 @@ pub fn with_base(previous: &str, body: &str) -> String {
 pub fn validate_sections(summary: &str, sections: &[String]) -> String {
     let mut positions: Vec<usize> = Vec::new();
     for name in sections {
-        let pattern = Regex::new(&format!(r"(?mi)^##\s+{}\s*$", regex::escape(name)))
+        let pattern = crate::runtime::text_analysis::pyre::compile(
+            &format!(r"(?mi)^##\s+{}\s*$", regex::escape(name)),
+            false,
+        )
             .expect("an escaped name is a valid pattern");
         let found: Vec<_> = pattern.find_iter(summary).collect();
         if found.len() != 1 {
