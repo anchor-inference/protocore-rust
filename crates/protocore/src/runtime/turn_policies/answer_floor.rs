@@ -62,13 +62,21 @@ pub type RepairLogger = Arc<
 /// The callables [`AnswerFloorPolicy`] is built from, by their names in the
 /// reference's constructor.
 pub struct AnswerFloorArgs {
+    /// Whether the floor applies to the run now.
     pub applies: RunPredicate,
+    /// Reads the pointer the answer gives in place of content.
     pub pointer: PointerReader,
+    /// Charges the run's one pointer repair.
     pub charge_pointer: AttemptCharge,
+    /// Appends the corrective turn that asks for the content behind a pointer.
     pub release_pointer: HistoryAppender,
+    /// Spends the run's one short-answer repair.
     pub spend_short_answer_repair: HistoryAppender,
+    /// Appends the corrective turn of a short answer.
     pub append_repair: HistoryAppender,
+    /// Logs the repair.
     pub log: RepairLogger,
+    /// Emits the state change of the repair.
     pub state_change: StateChangeEmitter,
 }
 
@@ -78,11 +86,14 @@ pub struct AnswerFloorPolicy {
 }
 
 impl AnswerFloorPolicy {
+    /// The policy's name.
     pub const NAME: &'static str = "answer_floor";
+    /// The coordinates it is consulted at.
     pub const COORDINATES: [TurnCoordinate; 1] = [TurnCoordinate::AnswerFloor];
     /// The reason a refusal carries, and the name of the state change.
     pub const REASON: &'static str = "finalize_prose_gate_plain_stop_repair";
 
+    /// The policy of `args`.
     pub fn new(args: AnswerFloorArgs) -> Self {
         Self { args }
     }

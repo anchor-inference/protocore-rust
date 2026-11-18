@@ -26,8 +26,11 @@ pub struct InvalidDeadlineSnapshot(pub String);
 #[derive(Clone, Copy, Debug, PartialEq)]
 #[non_exhaustive]
 pub struct DeadlineClockRestore {
+    /// The epoch the deadline is measured from.
     pub epoch: f64,
+    /// The monotonic clock's reading that stands for the epoch.
     pub monotonic_anchor: f64,
+    /// The seconds already consumed.
     pub elapsed_seconds: f64,
 }
 
@@ -36,8 +39,11 @@ pub struct DeadlineClockRestore {
 #[derive(Clone, Copy, Debug, PartialEq)]
 #[non_exhaustive]
 pub enum DeadlineValue {
+    /// A `bool`, which is refused.
     Bool(bool),
+    /// An `int`.
     Int(i64),
+    /// A `float`.
     Float(f64),
     /// Anything else (`None`, a string, a container).
     Other,

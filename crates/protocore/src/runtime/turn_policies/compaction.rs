@@ -45,8 +45,11 @@ use futures::future::BoxFuture as Fut;
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[non_exhaustive]
 pub struct CompactRequest<'r> {
+    /// Whether the pass runs whatever the trigger says.
     pub force: bool,
+    /// Why it is asked for.
     pub reason: &'r str,
+    /// The index from which no message is touched.
     pub protect_tail_from_index: Option<i64>,
 }
 
@@ -95,9 +98,12 @@ pub struct PerIterationCompactionPolicy {
 }
 
 impl PerIterationCompactionPolicy {
+    /// The policy's name.
     pub const NAME: &'static str = "per_iteration_compaction";
+    /// The coordinates it is consulted at.
     pub const COORDINATES: [TurnCoordinate; 1] = [TurnCoordinate::IterationEnd];
 
+    /// The policy over the engine's compactor.
     pub fn new(
         compact: Compactor,
         protect_index: BatchProtectIndex,

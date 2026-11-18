@@ -19,11 +19,14 @@ use crate::json_utils::{Value, loads};
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum GuardKind {
+    /// The model's stream repeats itself.
     StreamRepeat,
+    /// The model repeats an identical tool call.
     IdenticalTool,
 }
 
 impl GuardKind {
+    /// The kind as the reference spells it.
     pub fn as_str(self) -> &'static str {
         match self {
             Self::StreamRepeat => "stream_repeat",
@@ -36,9 +39,13 @@ impl GuardKind {
 #[derive(Clone, Debug, PartialEq, Eq)]
 #[non_exhaustive]
 pub struct LoopGuardHit {
+    /// Which guard fired.
     pub kind: GuardKind,
+    /// Which nudge of the run it is (from 0).
     pub nudge_index: i64,
+    /// How many repeated characters were stripped.
     pub stripped_chars: i64,
+    /// The fingerprint of what repeated.
     pub fingerprint: String,
 }
 
@@ -150,7 +157,9 @@ pub fn inspect_stream_repeat(
 #[derive(Clone, Debug)]
 #[non_exhaustive]
 pub enum FingerprintArguments {
+    /// The arguments as text.
     Str(PyStr),
+    /// The arguments already parsed.
     Value(Value),
 }
 

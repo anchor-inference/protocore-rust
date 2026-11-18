@@ -30,7 +30,9 @@ pub struct TerminalToolFinishPolicy {
 }
 
 impl TerminalToolFinishPolicy {
+    /// The policy's name.
     pub const NAME: &'static str = "terminal_tool_finish";
+    /// The coordinates it is consulted at.
     pub const COORDINATES: [TurnCoordinate; 1] = [TurnCoordinate::TerminalToolFinish];
 
     /// `pair_orphans` is `Callable[[Any], None]`.

@@ -72,20 +72,35 @@ pub type ReasoningCutEvent = Arc<
 /// The callables [`EmptyModelTurnPolicy`] is built from, by their names in the
 /// reference's constructor.
 pub struct EmptyModelTurnArgs {
+    /// Counts the empty rounds.
     pub empty_rounds: RunCounter,
+    /// Counts the rounds cut short in their reasoning.
     pub reasoning_cut_rounds: RunCounter,
+    /// Counts the nudges after a tool round.
     pub post_tool_nudges: RunCounter,
+    /// Appends the continue prompt.
     pub append_continue_prompt: HistoryAppender,
+    /// Appends the nudge after a tool round.
     pub append_post_tool_nudge: HistoryAppender,
+    /// Emits the continue prompt's event.
     pub continue_prompt_event: ContinuePromptEvent,
+    /// Takes the step after a cut reasoning (a larger budget, thinking off).
     pub reasoning_cut_step: ReasoningCutStep,
+    /// Restores what that step changed.
     pub reasoning_cut_restore: ReasoningCutRestore,
+    /// Appends the nudge of a cut reasoning.
     pub append_reasoning_cut_nudge: HistoryAppender,
+    /// Emits the event of a cut reasoning.
     pub reasoning_cut_event: ReasoningCutEvent,
+    /// Starts the wind-down.
     pub enter_wind_down: WindDownEntry,
+    /// The wind-down's budget.
     pub wind_down_budget: WindDownBudget,
+    /// Ends the run with a model failure.
     pub llm_terminal: TerminalEmitter,
+    /// Emits the state change.
     pub state_change: StateChangeEmitter,
+    /// Whether a terminal call is being forced.
     pub forcing_terminal_call: RunPredicate,
 }
 
@@ -95,9 +110,12 @@ pub struct EmptyModelTurnPolicy {
 }
 
 impl EmptyModelTurnPolicy {
+    /// The policy's name.
     pub const NAME: &'static str = "empty_model_turn";
+    /// The coordinates it is consulted at.
     pub const COORDINATES: [TurnCoordinate; 1] = [TurnCoordinate::EmptyModelTurn];
 
+    /// The policy of `args`.
     pub fn new(args: EmptyModelTurnArgs) -> Self {
         Self { args }
     }

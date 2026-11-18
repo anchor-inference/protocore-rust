@@ -144,17 +144,29 @@ pub type BackstopPin = HistoryAppender;
 /// The callables [`OutputCapRecoveryPolicy`] is built from, by their names in
 /// the reference's constructor.
 pub struct OutputCapArgs {
+    /// Counts the recoveries of the run.
     pub recoveries: RunCounter,
+    /// Salvages what a cut message completed.
     pub salvage: TruncationSalvage,
+    /// Dispatches one tool call.
     pub dispatch: ToolDispatcher,
+    /// Parks a call that waits for a person.
     pub park: CallParker,
+    /// Announces a parked call.
     pub parked_event: ParkedAnnouncer,
+    /// Whether a call's result is terminal.
     pub result_is_terminal: ResultIsTerminal,
+    /// Pairs orphan calls with results.
     pub pair_orphans: HistoryAppender,
+    /// Starts the wind-down.
     pub wind_down: WindDownEntry,
+    /// The wind-down's budget.
     pub wind_down_budget: WindDownBudget,
+    /// Pins the output backstop for the next round.
     pub pin_backstop: BackstopPin,
+    /// Ends the run with a model failure.
     pub llm_terminal: TerminalEmitter,
+    /// Emits a state change with its payload.
     pub state_event: StatePayloadEvent,
     /// `_forced_terminal.request_mode(engine) is not None`: a forced terminal
     /// request is open. The mode itself belongs to the dispatch area's
@@ -210,9 +222,12 @@ impl EventSink for LandingSink<'_> {
 }
 
 impl OutputCapRecoveryPolicy {
+    /// The policy's name.
     pub const NAME: &'static str = "output_cap_recovery";
+    /// The coordinates it is consulted at.
     pub const COORDINATES: [TurnCoordinate; 1] = [TurnCoordinate::OutputTruncated];
 
+    /// The policy of `args`.
     pub fn new(args: OutputCapArgs) -> Self {
         Self { args }
     }

@@ -15,13 +15,21 @@ use serde_json::{Map, Number, Value};
 /// Cumulative + this-turn usage breakdown (`TokenUsage`).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct TokenUsage {
+    /// Input tokens of the run.
     pub input_tokens: i64,
+    /// Output tokens of the run.
     pub output_tokens: i64,
+    /// Input tokens read from the cache.
     pub cache_read_tokens: i64,
+    /// Input tokens written to the cache.
     pub cache_creation_tokens: i64,
+    /// Input tokens of this turn.
     pub this_turn_input: i64,
+    /// Output tokens of this turn.
     pub this_turn_output: i64,
+    /// Cache reads of this turn.
     pub this_turn_cache_read: i64,
+    /// Cache writes of this turn.
     pub this_turn_cache_creation: i64,
 }
 
@@ -29,8 +37,10 @@ pub struct TokenUsage {
 /// number or a numeric string.
 #[derive(Clone, Debug, PartialEq, Eq, thiserror::Error)]
 pub enum UsageDictError {
+    /// `ValueError`, with its message.
     #[error("{0}")]
     ValueError(String),
+    /// `TypeError`, with its message.
     #[error("{0}")]
     TypeError(String),
 }
@@ -63,6 +73,7 @@ impl TokenUsage {
         self.this_turn_cache_creation = 0;
     }
 
+    /// This turn's input and output tokens together.
     pub fn this_turn_total(&self) -> i64 {
         self.this_turn_input + self.this_turn_output
     }

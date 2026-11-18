@@ -69,13 +69,16 @@ pub struct LongFileConvergencePolicy {
 }
 
 impl LongFileConvergencePolicy {
+    /// The policy's name.
     pub const NAME: &'static str = "longfile_convergence";
+    /// The coordinates it is consulted at.
     pub const COORDINATES: [TurnCoordinate; 3] = [
         TurnCoordinate::TurnEnd,
         TurnCoordinate::VoluntaryFinish,
         TurnCoordinate::TerminalToolFinish,
     ];
 
+    /// The policy that seals with `seal` and forces the next tool with `drive`.
     pub fn new(seal: LongFileSeal, drive: LongFileDrive) -> Self {
         Self { seal, drive }
     }
