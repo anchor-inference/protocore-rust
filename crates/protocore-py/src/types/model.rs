@@ -1282,6 +1282,38 @@ fn host_defaults<'py>(
     Ok(HostFields::of(py, pairs))
 }
 
+/// `__dict__` as Pydantic's model hands it to `vars()`: every declared field
+/// in the order the class declares them, then whatever else the instance
+/// holds (the fields a Python subclass declares, in its order).
+pub fn declared_dict<'py>(model: &str, dict: Bound<'py, PyDict>) -> PyResult<Bound<'py, PyDict>> {
+    let py = dict.py();
+    let layout = crate::types::model_fields::layout(py, model);
+    let in_order = dict
+        .keys()
+        .iter()
+        .zip(layout.keys.iter())
+        .all(|(held, key)| held.is(key.bind(py)));
+    if in_order {
+        return Ok(dict);
+    }
+    let items: Vec<(Bound<'py, PyAny>, Bound<'py, PyAny>)> = dict.items().extract()?;
+    dict.clear();
+    for key in &layout.keys {
+        if let Some((_, value)) = items
+            .iter()
+            .find(|(held, _)| held.eq(key.bind(py)).unwrap_or(false))
+        {
+            dict.set_item(key.bind(py), value)?;
+        }
+    }
+    for (key, value) in &items {
+        if !dict.contains(key)? {
+            dict.set_item(key, value)?;
+        }
+    }
+    Ok(dict)
+}
+
 /// Write `values` into the instance dictionary of `obj`, where a field read
 /// finds them without calling into the extension.
 pub fn fill_fields<S: AsRef<str>>(
@@ -1289,9 +1321,7 @@ pub fn fill_fields<S: AsRef<str>>(
     values: Vec<(S, Py<PyAny>)>,
 ) -> PyResult<()> {
     let py = obj.py();
-    let dict = obj
-        .getattr(pyo3::intern!(py, "__dict__"))?
-        .cast_into::<PyDict>()?;
+    let dict = instance_dict(obj)?;
     for (name, value) in values {
         dict.set_item(PyString::intern(py, name.as_ref()), value)?;
     }
@@ -1313,7 +1343,8 @@ pub(crate) fn on_handed_out(hook: HandedOut) {
     let _ = HANDED_OUT.set(hook);
 }
 
-fn handed_out(obj: &Bound<'_, PyAny>) {
+/// Tell the hook of [`on_handed_out`] that `obj` handed its fields out.
+pub fn handed_out(obj: &Bound<'_, PyAny>) {
     if let Some(hook) = HANDED_OUT.get() {
         hook(obj);
     }
@@ -1328,9 +1359,7 @@ pub fn read_field(
     values: impl Fn() -> PyResult<Vec<(&'static str, Py<PyAny>)>>,
 ) -> PyResult<Py<PyAny>> {
     let py = obj.py();
-    let dict = obj
-        .getattr(pyo3::intern!(py, "__dict__"))?
-        .cast_into::<PyDict>()?;
+    let dict = instance_dict(obj)?;
     let declared = crate::types::model_fields::layout(py, model)
         .names
         .contains(&name);
@@ -1371,10 +1400,7 @@ pub fn current_fields(
     obj: &Bound<'_, PyAny>,
     values: impl FnOnce() -> PyResult<Vec<(&'static str, Py<PyAny>)>>,
 ) -> PyResult<Vec<(String, Py<PyAny>)>> {
-    let py = obj.py();
-    let dict = obj
-        .getattr(pyo3::intern!(py, "__dict__"))?
-        .cast_into::<PyDict>()?;
+    let dict = instance_dict(obj)?;
     // Everything, held-back fields included: they are handed out now.
     let all = values()?;
     let missing: Vec<_> = all
@@ -1400,9 +1426,7 @@ pub fn copied_fields<'py>(
     values: impl FnOnce() -> PyResult<Vec<(&'static str, Py<PyAny>)>>,
 ) -> PyResult<Bound<'py, PyDict>> {
     let py = obj.py();
-    let dict = obj
-        .getattr(pyo3::intern!(py, "__dict__"))?
-        .cast_into::<PyDict>()?;
+    let dict = instance_dict(obj)?;
     if dict.is_empty() {
         crate::types::model_fields::fill_unheld(&dict, model, values()?, None)?;
         handed_out(obj);
@@ -1463,9 +1487,7 @@ pub fn materialized<'py>(
     values: impl FnOnce() -> PyResult<Vec<(&'static str, Py<PyAny>)>>,
 ) -> PyResult<Bound<'py, PyDict>> {
     let py = obj.py();
-    let dict = obj
-        .getattr(pyo3::intern!(py, "__dict__"))?
-        .cast_into::<PyDict>()?;
+    let dict = instance_dict(obj)?;
     let layout = crate::types::model_fields::layout(py, model);
     // The dictionary of an instance of the native class itself holds nothing
     // but declared fields, so a full one holds them all.
@@ -1821,9 +1843,8 @@ pub fn replace_dict(obj: &Bound<'_, PyAny>, dict: &Bound<'_, PyDict>) -> PyResul
 /// Write every entry of `values` into the instance dictionary of `obj`.
 pub fn fill_from(obj: &Bound<'_, PyAny>, values: &Bound<'_, PyDict>) -> PyResult<()> {
     let py = obj.py();
-    obj.getattr(pyo3::intern!(py, "__dict__"))?
-        .cast_into::<PyDict>()?
-        .update(values.as_mapping())
+    let _ = py;
+    instance_dict(obj)?.update(values.as_mapping())
 }
 
 /// Every declared field of `model` with the value a Python reader gets: the
@@ -3050,7 +3071,7 @@ macro_rules! frozen_py_model {
                 } else {
                     let _ = $crate::types::model::read_field($pyname, slf.as_any(), name, || slf.get().field_values(py))?;
                 }
-                slf.as_any().getattr(pyo3::intern!(py, "__dict__"))?.set_item(name, value)?;
+                $crate::types::model::instance_dict(slf.as_any())?.set_item(name, value)?;
                 slf.get().assigned.add(name);
                 Ok(())
             }
@@ -3190,8 +3211,8 @@ macro_rules! frozen_py_model {
                 }
                 // One Rust value behind both and nothing handed out: the same
                 // content, without reading either.
-                let a = slf.as_any().getattr(pyo3::intern!(slf.py(), "__dict__"))?.cast_into::<pyo3::types::PyDict>()?;
-                let b = own.as_any().getattr(pyo3::intern!(slf.py(), "__dict__"))?.cast_into::<pyo3::types::PyDict>()?;
+                let a = $crate::types::model::instance_dict(slf.as_any())?;
+                let b = $crate::types::model::instance_dict(own.as_any())?;
                 if a.is_empty() && b.is_empty()
                     && !slf.get().assigned.has_deleted() && !own.get().assigned.has_deleted()
                     && std::sync::Arc::ptr_eq(&slf.get().inner, &own.get().inner)
@@ -3307,6 +3328,36 @@ macro_rules! frozen_py_model {
                 }
                 $crate::types::model::fill_from(made.bind(py).as_any(), &unfrozen)?;
                 Ok(made)
+            }
+
+            /// The instance dictionary as Pydantic's model holds it: every
+            /// field, in the order the class declares them - what `vars()`
+            /// reads.
+            #[getter(__dict__)]
+            fn dunder_dict<'py>(slf: &Bound<'py, Self>) -> PyResult<Bound<'py, pyo3::types::PyDict>> {
+                $crate::types::model::declared_dict($pyname, Self::materialized(slf)?)
+            }
+
+            #[setter(__dict__)]
+            fn set_dunder_dict(slf: &Bound<'_, Self>, value: Option<Bound<'_, PyAny>>) -> PyResult<()> {
+                let Some(value) = value else {
+                    return Err(pyo3::exceptions::PyTypeError::new_err("cannot delete __dict__"));
+                };
+                let ptr = slf.as_ptr();
+                // SAFETY: a live object, the GIL held; 0 or -1 with an
+                // exception set.
+                let status = unsafe { pyo3::ffi::PyObject_GenericSetDict(ptr, value.as_ptr(), std::ptr::null_mut()) };
+                if status != 0 {
+                    return Err(PyErr::fetch(slf.py()));
+                }
+                $crate::types::model::handed_out(slf.as_any());
+                Ok(())
+            }
+
+            /// The instance dictionary as it is held (the fields a Python
+            /// subclass declares, written there by the subclass).
+            fn _protocore_dict<'py>(slf: &Bound<'py, Self>) -> PyResult<Bound<'py, pyo3::types::PyDict>> {
+                $crate::types::model::instance_dict(slf.as_any())
             }
 
             /// Record `names` among the fields a caller supplied (the fields
@@ -3553,26 +3604,9 @@ macro_rules! frozen_py_model {
 }
 
 /// What makes a native model a field type of a Pydantic model written in
-/// Python: a value of the class as it is, anything else through the class's
-/// `model_validate`; dumped by the instance's `model_dump` in the dump's mode;
-/// the class's own `model_json_schema` as its schema.
-const FIELD_SCHEMA_SOURCE: &str = r#"
-def core_schema(cls):
-    from pydantic_core import core_schema as cs
-
-    def check(value):
-        return value if isinstance(value, cls) else cls.model_validate(value)
-
-    def dump(value, info):
-        return value.model_dump(mode=info.mode)
-
-    return cs.no_info_plain_validator_function(
-        check, serialization=cs.plain_serializer_function_ser_schema(dump, info_arg=True))
-
-
-def json_schema(cls):
-    return cls.model_json_schema()
-"#;
+/// Python, a value Pydantic serializes untyped, and a part of a JSON schema
+/// Pydantic writes (`model/pydantic_protocol.py`).
+const FIELD_SCHEMA_SOURCE: &str = include_str!("model/pydantic_protocol.py");
 
 static FIELD_SCHEMA_MODULE: pyo3::sync::PyOnceLock<Py<pyo3::types::PyModule>> =
     pyo3::sync::PyOnceLock::new();
@@ -3609,10 +3643,9 @@ macro_rules! model_pydantic_schema {
                 handler: &pyo3::Bound<'py, pyo3::PyAny>,
             ) -> pyo3::PyResult<pyo3::Bound<'py, pyo3::PyAny>> {
                 use pyo3::types::PyAnyMethods;
-                let _ = (source, handler);
                 $crate::types::model::field_schema_module(cls.py())?
                     .getattr("core_schema")?
-                    .call1((cls,))
+                    .call1((cls, source, handler))
             }
 
             #[classmethod]
@@ -3622,10 +3655,22 @@ macro_rules! model_pydantic_schema {
                 handler: &pyo3::Bound<'py, pyo3::PyAny>,
             ) -> pyo3::PyResult<pyo3::Bound<'py, pyo3::PyAny>> {
                 use pyo3::types::PyAnyMethods;
-                let _ = (core_schema, handler);
                 $crate::types::model::field_schema_module(cls.py())?
                     .getattr("json_schema")?
-                    .call1((cls,))
+                    .call1((cls, core_schema, handler))
+            }
+
+            /// The serializer Pydantic uses for a value of the class it finds
+            /// where nothing types it (`Any`, `dict[str, Any]`): the
+            /// instance's own dump, given the options of the dump around it.
+            #[classattr]
+            fn __pydantic_serializer__(
+                py: pyo3::Python<'_>,
+            ) -> pyo3::PyResult<pyo3::Py<pyo3::PyAny>> {
+                use pyo3::types::PyAnyMethods;
+                Ok($crate::types::model::field_schema_module(py)?
+                    .getattr("SERIALIZER")?
+                    .unbind())
             }
         }
     };

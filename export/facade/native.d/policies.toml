@@ -5,6 +5,7 @@
 area = "policies"
 names = [
     "protocore.runtime.correctness_bind.fire_lifecycle",
+    "protocore.runtime.correctness_bind.lifecycle_registry",
     "protocore.runtime.turn_policies.compaction.PerIterationCompactionPolicy",
     "protocore.runtime.turn_policies.terminal_nudge.ForcedTerminalCall",
     "protocore.runtime.turn_policies.terminal_nudge.TerminalNudgePolicy",
@@ -55,6 +56,30 @@ names = [
     "protocore.runtime.turn_policies.TURN_POLICY_ORDER",
     "protocore.runtime.turn_policies.TurnPolicyRegistry",
     "protocore.runtime.turn_policies._order_index",
+    "protocore.runtime.loop_strategies._logger",
+    "protocore.runtime.loop_strategies._normalised_deltas",
+    "protocore.runtime.loop_strategies._plan_max_tokens",
+    "protocore.runtime.turn_policies.answer_floor.AnswerFloorPolicy",
+    "protocore.runtime.turn_policies.cancellation.CancellationPolicy",
+    "protocore.runtime.turn_policies.empty_completion.EmptyCompletionGuardPolicy",
+    "protocore.runtime.turn_policies.empty_model_turn.EmptyModelTurnPolicy",
+    "protocore.runtime.turn_policies.longfile.LongFileConvergencePolicy",
+    "protocore.runtime.turn_policies.output_cap.OutputCapRecoveryPolicy",
+    "protocore.runtime.turn_policies.output_cap.RESUME_PROMPT",
+    "protocore.runtime.turn_policies.output_cap.TruncationSalvage",
+    "protocore.runtime.turn_policies.provider_failure.ProviderFailurePolicy",
+    "protocore.runtime.turn_policies.provider_failure._classified_reason",
+    "protocore.runtime.turn_policies.provider_failure._says_retryable",
+    "protocore.runtime.turn_policies.provider_failure._wind_down_may_help",
+    "protocore.runtime.turn_policies.repeat_guard.StreamLoopGuardPolicy",
+    "protocore.runtime.turn_policies.run_ceilings.RunCeilingsPolicy",
+    "protocore.runtime.turn_policies.sibling_walk.dispatch_parking_holds",
+    "protocore.runtime.turn_policies.sibling_walk.park_deferred_hold",
+    "protocore.runtime.turn_policies.sibling_walk.prose_gate_just_injected",
+    "protocore.runtime.turn_policies.terminal_tool_finish.TerminalToolFinishPolicy",
+    "protocore.runtime.turn_policies.truncated_tool_call.TruncatedToolCallRecoveryPolicy",
+    "protocore.runtime.turn_policies.truncated_tool_call._CHARS_PER_LINE",
+    "protocore.runtime.turn_policies.truncated_tool_call._ESTIMATE_TARGET_BYTES",
 ]
 # Field-only dataclasses the native code only builds: the facade copies the pin's.
 dataclass_python = [

@@ -78,8 +78,21 @@ pub trait HostToolDispatcher: Send + Sync {
         cx: &CallCx,
         call: HostDispatchCall,
     ) -> PortFuture<'a, HostDispatched>;
-    /// `self._roles`.
+    /// `self._roles`, as the last [`settle`](Self::settle) read it.
     fn roles(&self) -> Arc<ToolRoleMap>;
-    /// `self._resilience_classifier`.
+    /// `self._resilience_classifier`, as the last [`settle`](Self::settle)
+    /// read it.
     fn classifier(&self) -> Option<Arc<dyn ResilienceClassifier>>;
+    /// Called before each application of the consecutive-error cap with
+    /// this dispatcher (`_ensure_tool_dispatcher(engine)._apply_consecutive_error_cap`,
+    /// `query.py:10674`), which the reference looks up on the object every
+    /// time: what the object answers now for its roles and classifier is
+    /// what [`roles`](Self::roles) and [`classifier`](Self::classifier)
+    /// answer next. An error refuses the application (a method the crate
+    /// would skip is defined on the object now). The default answers what
+    /// it has.
+    fn settle(&self, cx: &CallCx) -> Result<(), crate::ports::PortError> {
+        let _ = cx;
+        Ok(())
+    }
 }

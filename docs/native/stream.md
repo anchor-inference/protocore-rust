@@ -205,13 +205,12 @@ are built from, one factory per primitive:
   `empty_model_turn` (`partial_recorder`). A `TurnCallback` returns a
   `Result`, and what a host's callback (`_turn_at(record_partial_attempt=...)`)
   raises leaves the policy at the call, as in the reference. The loop's own
-  write is refused with a `TurnError` the callback cannot carry, so a
-  refusal of the write (an `Unbuilt` narration split, say) is
-  kept in the callback's `PartialRefusal` and raised by the loop as soon as
-  the consultation returns; it wins over the policy's outcome. Deviation: in
-  the reference the exception leaves the policy at the call, so a Python
-  policy that catches it could go on; here the policy finishes first and
-  the turn then fails with the refusal;
+  write, when refused (an `Unbuilt` narration split, say), is the
+  callback's error: the `TurnError` travels inside the `PortError`
+  (`From<TurnError> for PortError` carries it) and leaves the policy at the
+  call, as the reference's exception does; a policy that raises it on ends
+  the turn with the loop's own error, one that catches it goes on
+  (`stream_partial_attempt.rs`);
 - the provider chain: `reason_permits_provider_advance` (a rate limit or a
   timeout is its own answer; any other failure advances only on a verdict
   whose reason, compared by value, is one of `PROVIDER_ADVANCE_REASONS`),

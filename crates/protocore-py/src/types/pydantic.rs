@@ -73,12 +73,22 @@ pub fn reject_non_finite(
     // The qualified name is written only for a message: the walk finds
     // nothing, as a rule.
     match walk(obj)? {
-        Some(end) => Err(pydantic_field_error(
-            py,
-            model,
-            field,
-            &describe(&end, &format!("{model}.{field}"))?,
-        )),
+        Some(end) => Err(pydantic_field_error(py, model, field, &{
+            let named = format!("{model}.{field}");
+            describe(&end, &named, &named)?
+        })),
+        None => Ok(()),
+    }
+}
+
+/// `_scan_for_non_finite(value, field=field, path=path)`: the walk of
+/// [`reject_non_finite`] over any value, refusing with the reference's
+/// `ValueError` worded with `field` and the path from `path` on.
+pub fn scan_for_non_finite(obj: &Bound<'_, PyAny>, field: &str, path: &str) -> PyResult<()> {
+    match walk(obj)? {
+        Some(end) => Err(pyo3::exceptions::PyValueError::new_err(describe(
+            &end, field, path,
+        )?)),
         None => Ok(()),
     }
 }
@@ -226,7 +236,7 @@ struct Hop<'py> {
 /// first; the order is kept, because it decides which of several non-finite
 /// floats the message names. Nothing is allocated for a value that has only
 /// scalars under it, and a path is written only for the message.
-fn describe(end: &WalkEnd<'_>, field: &str) -> PyResult<String> {
+fn describe(end: &WalkEnd<'_>, field: &str, root: &str) -> PyResult<String> {
     let mut steps = Vec::new();
     let mut at = end.at;
     while let Some(index) = at {
@@ -234,7 +244,7 @@ fn describe(end: &WalkEnd<'_>, field: &str) -> PyResult<String> {
         at = end.nodes[index].parent;
     }
     steps.reverse();
-    let written = path_text(field, &steps)?;
+    let written = path_text(root, &steps)?;
     Ok(match end.stopped {
         Stopped::NonFinite(value) => {
             // Named the way the reference names it: `nan` rather than `NaN`.

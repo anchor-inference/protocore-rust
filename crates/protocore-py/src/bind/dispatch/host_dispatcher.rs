@@ -8,10 +8,15 @@
 //! `_ensure_tool_dispatcher(engine)` (`runtime/query.py:13582-13583`) reuses
 //! the object it finds when it is a `ToolDispatcher` (a subclass included),
 //! and the serial dispatch, the deferred drain of a batch and the
-//! consecutive-error cap go through it. The object is read once, when it is
-//! assigned: the port is made then and kept in the engine's ports until the
-//! attribute is assigned again or deleted (a re-arm deletes it), so a turn
-//! asks nothing of the host to find out whether it is there.
+//! consecutive-error cap go through it. The port is made when the attribute
+//! is assigned and kept in the engine's ports until it is assigned again or
+//! deleted (a re-arm deletes it), so a turn asks nothing of the host to find
+//! out whether it is there. What the cap reads off the object (`_roles`,
+//! `_resilience_classifier`, whether a method the crate would skip is
+//! defined on it) the reference reads at every application; here the
+//! object is read again at an application only when its type or instance
+//! dictionary changed since the last read, which the interpreter's watchers
+//! tell ([`watch`]): an atomic load when nothing changed.
 //!
 //! A dispatch is one call into the host: a coroutine of the extension's own
 //! that runs `async for item in dispatcher.dispatch(...)` as the reference
@@ -22,10 +27,12 @@
 //! awaits it.
 
 use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
 
 use futures::future::BoxFuture;
 use protocore::contracts::evidence::{EvidenceProducerBinding, EvidenceRecord};
 use protocore::contracts::tool_roles::ToolRoleMap;
+use protocore::exec::lock::{Level, LevelLock};
 use protocore::ports::drive::CallCx;
 use protocore::ports::policy::ResilienceClassifier;
 use protocore::ports::{PortError, PortFuture, ready};
@@ -39,6 +46,7 @@ use pyo3::sync::PyOnceLock;
 use pyo3::types::{PyDict, PyFrozenSet, PyType};
 
 use crate::compat::convert::{FromHost, ToHost, model_from_host, model_to_host};
+use crate::compat::detect;
 use crate::compat::host::drive_of;
 use crate::rt::drive::{Drive, DriveResult, EventToPy, TurnBody};
 use crate::rt::host_awaitable::host_awaitable;
@@ -47,11 +55,26 @@ use crate::surface::unbuilt::{UnbuiltError, note_unbuilt_hit};
 
 use super::dispatcher::PyToolDispatcher;
 
+mod watch;
+
 /// The methods of the dispatcher the crate answers itself when the cap of
 /// the replay is applied (`_ensure_tool_dispatcher(engine)._apply_consecutive_error_cap`,
 /// `query.py:10674`). A class of the host that defines one would have its
-/// own method skipped, so the assignment is refused.
+/// own method skipped, so the assignment is refused; one defined later, on
+/// the object or on a class of its MRO, refuses the next application.
 const CAP_METHODS: [&str; 2] = ["_apply_consecutive_error_cap", "_error_signature"];
+
+/// Names whose definition on a class of the host makes what the cap reads
+/// off the object computed at each read rather than stored: the hooks of
+/// attribute access, and the two inputs when a class defines them as a
+/// descriptor (a property). A plain value on a class is watched with the
+/// class.
+const COMPUTED: [&str; 4] = [
+    "_roles",
+    "_resilience_classifier",
+    "__getattr__",
+    "__getattribute__",
+];
 
 /// The port of `value` when it is a `ToolDispatcher`, `None` otherwise
 /// (`_ensure_tool_dispatcher` passes anything else over). `engine` is a
@@ -60,12 +83,60 @@ pub(crate) fn host_dispatcher(
     value: &Bound<'_, PyAny>,
     engine: &Bound<'_, PyAny>,
 ) -> PyResult<Option<Arc<dyn HostToolDispatcher>>> {
+    if value.cast::<PyToolDispatcher>().is_err() {
+        return Ok(None);
+    }
+    // Read before the object is looked at: a change made while it is read
+    // is seen at the next application.
+    let seen = watch::generation();
+    let (inputs, watched) = read_cap_inputs(value)?;
+    Ok(Some(Arc::new(PyHostDispatcher {
+        dispatcher: crate::gc::host_ref(value),
+        engine: Arc::new(engine.clone().unbind()),
+        inputs: LevelLock::new(Level::Cell, inputs),
+        seen: AtomicU64::new(if watched { seen } else { NOT_SEEN }),
+    })))
+}
+
+/// `UnbuiltError` when the object, or a class of its MRO below the native
+/// `ToolDispatcher`, defines a method of [`CAP_METHODS`]; otherwise its
+/// `_roles` and `_resilience_classifier` as the reference reads them
+/// (`self._roles`, `self._resilience_classifier`,
+/// `tool_dispatch.py:1146-1152`), through the object, so a property of a
+/// subclass answers. The object's type and instance dictionary are
+/// watched from here on ([`watch`]); whether they are is the second value.
+fn read_cap_inputs(value: &Bound<'_, PyAny>) -> PyResult<(CapInputs, bool)> {
     let py = value.py();
     let base = py.get_type::<PyToolDispatcher>();
-    let Ok(native) = value.cast::<PyToolDispatcher>() else {
-        return Ok(None);
-    };
     let cls = value.get_type();
+    let own = value.getattr("__dict__").ok();
+    let watched = watch::watch(value, own.as_ref());
+    let refused = |owner: String, name: &str| -> PyErr {
+        note_unbuilt_hit();
+        UnbuiltError::new_err(format!(
+            "protocore.runtime.query_engine.QueryEngine._tool_dispatcher = {} is not built \
+             yet: the native turn applies the consecutive-error cap itself and would skip \
+             {owner}.{name}",
+            cls.name().map(|n| n.to_string()).unwrap_or_default(),
+        ))
+    };
+    if let Some(own) = &own
+        && let Some(name) = CAP_METHODS
+            .iter()
+            .find(|name| own.contains(**name).unwrap_or(false))
+    {
+        return Err(refused(
+            format!(
+                "{} object",
+                cls.qualname().map(|n| n.to_string()).unwrap_or_default()
+            ),
+            name,
+        ));
+    }
+    // A class that answers the inputs itself (a property, a
+    // `__getattr__`) may answer differently with nothing watched changing:
+    // such an object is read at every application, as the reference reads it.
+    let mut computed = false;
     for klass in cls.getattr("__mro__")?.try_iter()? {
         let klass = klass?.cast_into::<PyType>()?;
         if klass.is(&base) {
@@ -76,32 +147,42 @@ pub(crate) fn host_dispatcher(
             .iter()
             .find(|name| own.contains(**name).unwrap_or(false))
         {
-            note_unbuilt_hit();
-            return Err(UnbuiltError::new_err(format!(
-                "protocore.runtime.query_engine.QueryEngine._tool_dispatcher = {} is not built \
-                 yet: the native turn applies the consecutive-error cap itself and would skip \
-                 {}.{name}",
-                cls.name()?,
-                klass.qualname()?,
-            )));
+            return Err(refused(klass.qualname()?.to_string(), name));
+        }
+        for name in COMPUTED {
+            if own.contains(name)?
+                && (name.starts_with("__") || own.get_item(name)?.get_type().hasattr("__get__")?)
+            {
+                computed = true;
+            }
         }
     }
-    let (roles, classifier) = native.borrow().cap_inputs(py)?;
-    Ok(Some(Arc::new(PyHostDispatcher {
-        dispatcher: crate::gc::host_ref(value),
-        engine: Arc::new(engine.clone().unbind()),
-        roles,
-        classifier,
-    })))
+    let watched = watched && !computed;
+    let roles = super::dispatcher::roles_of(&value.getattr("_roles")?)?;
+    let classifier = value.getattr("_resilience_classifier")?;
+    let classifier = (!classifier.is_none()).then(|| detect::resilience_classifier(&classifier));
+    Ok(((roles, classifier), watched))
 }
+
+/// [`PyHostDispatcher::seen`] of an object that could not be watched: no
+/// generation is ever equal to it, so the object is read at every
+/// application.
+const NOT_SEEN: u64 = u64::MAX;
+
+/// What the consecutive-error cap reads off a dispatcher: its roles and its
+/// classifier.
+type CapInputs = (Arc<ToolRoleMap>, Option<Arc<dyn ResilienceClassifier>>);
 
 struct PyHostDispatcher {
     dispatcher: Arc<Py<PyAny>>,
     /// A weak reference to the engine (the ports are the engine's: a strong
     /// one would keep it alive past its owner).
     engine: Arc<Py<PyAny>>,
-    roles: Arc<ToolRoleMap>,
-    classifier: Option<Arc<dyn ResilienceClassifier>>,
+    /// The roles and classifier the object answered when it was last read.
+    inputs: LevelLock<CapInputs>,
+    /// [`watch::generation`] when the object was last read: while it is
+    /// the same, nothing watched changed and the object is not read again.
+    seen: AtomicU64,
 }
 
 fn no_drive() -> PortError {
@@ -242,11 +323,49 @@ impl HostToolDispatcher for PyHostDispatcher {
     }
 
     fn roles(&self) -> Arc<ToolRoleMap> {
-        self.roles.clone()
+        self.inputs.with(|(roles, _)| roles.clone())
     }
 
     fn classifier(&self) -> Option<Arc<dyn ResilienceClassifier>> {
-        self.classifier.clone()
+        self.inputs.with(|(_, classifier)| classifier.clone())
+    }
+
+    /// An atomic read when nothing the object answers from has changed
+    /// since it was last read; otherwise the object is read again on the
+    /// loop's thread.
+    fn settle(&self, cx: &CallCx) -> Result<(), PortError> {
+        let now = watch::generation();
+        if self.seen.load(Ordering::Acquire) == now {
+            return Ok(());
+        }
+        let Some(drive) = drive_of(cx) else {
+            return Err(no_drive());
+        };
+        let dispatcher = self.dispatcher.clone();
+        // A read of the host's object made on the turn's behalf: counted
+        // with the turn's calls into the host.
+        crate::rt::counters::INLINE_HOST_CALLS.bump();
+        let read = drive.on_loop_blocking(move |py| {
+            Some(read_cap_inputs(dispatcher.bind(py)).map_err(|err| port_error_from_py(py, err)))
+        });
+        match read {
+            Some(Ok((inputs, watched))) => {
+                let displaced = self.inputs.with(|slot| std::mem::replace(slot, inputs));
+                drop(displaced);
+                self.seen
+                    .store(if watched { now } else { NOT_SEEN }, Ordering::Release);
+                Ok(())
+            }
+            Some(Err(err)) => Err(err),
+            None => Err(PortError::exception(
+                [
+                    "builtins.RuntimeError",
+                    "builtins.Exception",
+                    "builtins.BaseException",
+                ],
+                "the host's ToolDispatcher could not be read: its loop is gone",
+            )),
+        }
     }
 }
 

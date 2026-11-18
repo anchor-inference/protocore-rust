@@ -170,10 +170,14 @@ interpreters it prints every model's schema and every field's annotation,
 requiredness, description, default and rebuilt annotation, and the two outputs
 are diffed.
 
-`isinstance(obj, Message)` works. `isinstance(obj, pydantic.BaseModel)`
-is **not** promised: native types are not Pydantic models. Hosts that
-rely on BaseModel specifically (rare; 104 test hits are on our own
-types) must use the type itself.
+A native model nested in a host's Pydantic model takes the host dump's
+`include`/`exclude`/`exclude_none`/`exclude_defaults`/`by_alias`/`mode`, a
+native value in an `Any` field (`dict[str, Any]`, `Event.payload`) serialises,
+and a host model's schema carries the native field's `$defs`, in both modes.
+
+`isinstance(obj, Message)` works. `isinstance(obj, pydantic.BaseModel)` is
+`False`: a loud, accepted deviation (`docs/native.md`, "Deviations from the
+pin that are accepted", item 10, with the recipe a host uses instead).
 
 ### 2.5 Protocols and typing
 
@@ -393,14 +397,11 @@ several are reachable from a test.
   mapping read into a model, a value coerced, a model of another class — and
   telling the cases apart means keeping a second record of the caller's input
   beside the one every construction already keeps.
-- A `@model_serializer` or a `@field_validator` declared on a subclass of a
-  model does not run. A `@field_serializer` does: a dump reads pydantic's
-  decorators off the class the instance was built as, applies them to the fields
-  they name, and answers `mode`, `when_used`, a wrapping serialiser's handler
-  and the argument one asks about the call with. The other two cannot follow —
-  a whole-model serialiser would have to replace a dump written from the native
-  value, and a validator would have to run inside a construction that is over
-  in Rust before the Python class body exists.
+- The decorators of a subclass of a model run as on a Pydantic model:
+  `@field_validator` and `@model_validator` (and a version 1 `@validator`)
+  around the construction, `@computed_field` and `@model_serializer` in its
+  dumps, `@field_serializer` in the native dump. `@root_validator` and
+  `@validator(each_item=True)` are refused when the class is made.
 - A copy of a model built as a class written in Python is a value of the class
   the reference declares, not of the class it was built as: `copy.copy`,
   `copy.deepcopy`, `model_copy`, `pickle` and `model_validate` of anything but

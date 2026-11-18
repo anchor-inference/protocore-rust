@@ -55,6 +55,7 @@ pub(crate) mod live_surface;
 pub(crate) mod methods;
 pub(crate) mod pin_surface;
 pub(crate) mod private_attrs;
+pub(crate) mod private_names;
 pub(crate) mod query_names;
 pub(crate) mod self_verify;
 pub(crate) mod slot_attrs;
@@ -89,6 +90,7 @@ pub(crate) fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
     surface_attrs::register(py)?;
     private_attrs::register_all(py)?;
     query_names::register(m)?;
+    private_names::register(m)?;
     #[cfg(feature = "rt-testing")]
     {
         slot_attrs::register_probe(py)?;

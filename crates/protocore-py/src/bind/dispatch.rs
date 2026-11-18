@@ -31,6 +31,7 @@ mod parked_call;
 mod permission;
 mod post_init;
 mod preconditions;
+mod private_names;
 mod query_names;
 mod round_guards;
 mod run_preconditions;
@@ -56,6 +57,7 @@ pub(crate) fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
     preconditions::register(m)?;
     run_preconditions::register(m)?;
     dispatcher::register(m)?;
+    private_names::register(m)?;
     query_names::register(m)?;
     engine_calls::register(m)?;
     round_guards::register(m)?;

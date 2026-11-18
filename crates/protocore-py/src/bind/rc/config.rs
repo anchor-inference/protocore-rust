@@ -68,6 +68,7 @@ frozen_py_model!(
 );
 
 crate::model_class_meta!(PyConstantSpec, "ConstantSpec");
+crate::model_pydantic_schema!(PyConstantSpec);
 
 /// A Python value as the descriptor check sees it.
 fn checked<'a>(
@@ -170,6 +171,7 @@ frozen_py_model!(
 );
 
 crate::model_class_meta!(PyInvariantViolation, "InvariantViolation");
+crate::model_pydantic_schema!(PyInvariantViolation);
 
 /// A violation of the relationship `key` over `fields`.
 pub(super) fn violation<'py>(
@@ -211,6 +213,7 @@ frozen_py_model!(
 );
 
 crate::model_class_meta!(PyInvariant, "_Invariant");
+crate::model_pydantic_schema!(PyInvariant);
 
 #[pymethods]
 impl PyInvariant {
@@ -266,6 +269,7 @@ frozen_py_model!(
 );
 
 crate::model_class_meta!(PyGroupInvariant, "GroupInvariant");
+crate::model_pydantic_schema!(PyGroupInvariant);
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -293,6 +297,7 @@ frozen_py_model!(
 );
 
 crate::model_class_meta!(PyCrossGroupInvariant, "CrossGroupInvariant");
+crate::model_pydantic_schema!(PyCrossGroupInvariant);
 
 /// The class `GroupInvariant`.
 pub(super) fn group_invariant_class(py: Python<'_>) -> Bound<'_, PyType> {
@@ -330,6 +335,7 @@ frozen_py_model!(
 );
 
 crate::model_class_meta!(PySpecOverlay, "SpecOverlay");
+crate::model_pydantic_schema!(PySpecOverlay);
 
 #[pymethods]
 impl PySpecOverlay {

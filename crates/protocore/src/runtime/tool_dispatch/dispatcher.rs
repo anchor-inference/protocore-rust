@@ -104,29 +104,89 @@ pub const NON_TOOL_RESULT_CLASS: &str = "protocore._rs.NonToolResultShape";
 const NEAR_NAME_CUTOFF: f64 = 0.6;
 const MAX_DATA_NESTING_DEPTH_FALLBACK: i64 = crate::constants::MAX_DATA_NESTING_DEPTH as i64;
 
-static UUID_RE: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(r"\b[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}\b")
-        .expect("uuid pattern")
-});
-static HEX_TOKEN_RE: LazyLock<Regex> =
-    LazyLock::new(|| Regex::new(r"\b[0-9a-fA-F]{16,}\b").expect("hex pattern"));
-static NUMBER_RE: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"\b\d+\b").expect("number"));
-static TIMEOUT_DURATION_RE: LazyLock<Regex> =
-    LazyLock::new(|| Regex::new(r"timed out after \d+s").expect("timeout pattern"));
+/// One normalisation pattern of the module: its name in the reference,
+/// the pattern text as the reference compiles it, and whether it is
+/// compiled with `re.IGNORECASE`. The crate compiles the same text (with
+/// `(?i)` for the flag); the binding hands the host `re.compile` of it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ModulePattern {
+    pub name: &'static str,
+    pub pattern: &'static str,
+    pub ignore_case: bool,
+}
+
+impl ModulePattern {
+    const fn new(name: &'static str, pattern: &'static str, ignore_case: bool) -> Self {
+        Self {
+            name,
+            pattern,
+            ignore_case,
+        }
+    }
+
+    fn compile(&self) -> Regex {
+        let text = if self.ignore_case {
+            format!("(?i){}", self.pattern)
+        } else {
+            self.pattern.to_owned()
+        };
+        Regex::new(&text).expect("a pattern of the module")
+    }
+}
+
+pub const UUID_PATTERN: ModulePattern = ModulePattern::new(
+    "_UUID_RE",
+    r"\b[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}\b",
+    false,
+);
+pub const HEX_TOKEN_PATTERN: ModulePattern =
+    ModulePattern::new("_HEX_TOKEN_RE", r"\b[0-9a-fA-F]{16,}\b", false);
+pub const NUMBER_PATTERN: ModulePattern = ModulePattern::new("_NUMBER_RE", r"\b\d+\b", false);
+pub const TIMEOUT_DURATION_PATTERN: ModulePattern =
+    ModulePattern::new("_TIMEOUT_DURATION_RE", r"timed out after \d+s", false);
+pub const SHELL_CMD_MISSING_PATTERN: ModulePattern =
+    ModulePattern::new("_SHELL_CMD_MISSING_PATTERNS", r"command not found", true);
+pub const STRING_TYPE_VALIDATION_PATTERN: ModulePattern = ModulePattern::new(
+    "_STRING_TYPE_VALIDATION_PATTERN",
+    r"'type'\s*:\s*'(?:string_type|missing)'",
+    false,
+);
+pub const QUOTED_PATTERN: ModulePattern =
+    ModulePattern::new("_QUOTED_REGEX", r#"'[^']*'|\"[^\"]*\"|`[^`]*`"#, false);
+pub const FILE_PATH_PATTERN: ModulePattern =
+    ModulePattern::new("_FILE_PATH_REGEX", r"(?:/[a-zA-Z0-9_.-]+)+", false);
+pub const ERROR_URL_PATTERN: ModulePattern =
+    ModulePattern::new("_ERROR_URL_PATTERN", r"\b[a-z][a-z0-9+.-]*://\S+", true);
+pub const CONTRACT_HALLUCINATION_PATTERN: ModulePattern =
+    ModulePattern::new("_CONTRACT_HALLUCINATION", r"^[a-z_]+_contract$", false);
+
+/// Every pattern the module binds at its top level, in the reference's order.
+pub const MODULE_PATTERNS: [ModulePattern; 10] = [
+    UUID_PATTERN,
+    HEX_TOKEN_PATTERN,
+    NUMBER_PATTERN,
+    TIMEOUT_DURATION_PATTERN,
+    SHELL_CMD_MISSING_PATTERN,
+    STRING_TYPE_VALIDATION_PATTERN,
+    QUOTED_PATTERN,
+    FILE_PATH_PATTERN,
+    ERROR_URL_PATTERN,
+    CONTRACT_HALLUCINATION_PATTERN,
+];
+
+static UUID_RE: LazyLock<Regex> = LazyLock::new(|| UUID_PATTERN.compile());
+static HEX_TOKEN_RE: LazyLock<Regex> = LazyLock::new(|| HEX_TOKEN_PATTERN.compile());
+static NUMBER_RE: LazyLock<Regex> = LazyLock::new(|| NUMBER_PATTERN.compile());
+static TIMEOUT_DURATION_RE: LazyLock<Regex> = LazyLock::new(|| TIMEOUT_DURATION_PATTERN.compile());
 static SHELL_CMD_MISSING_RE: LazyLock<Regex> =
-    LazyLock::new(|| Regex::new(r"(?i)command not found").expect("shell pattern"));
-static STRING_TYPE_RE: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(r"'type'\s*:\s*'(?:string_type|missing)'").expect("string_type pattern")
-});
-static QUOTED_RE: LazyLock<Regex> =
-    LazyLock::new(|| Regex::new(r#"'[^']*'|"[^"]*"|`[^`]*`"#).expect("quoted pattern"));
-static FILE_PATH_RE: LazyLock<Regex> =
-    LazyLock::new(|| Regex::new(r"(?:/[a-zA-Z0-9_.-]+)+").expect("path pattern"));
-static ERROR_URL_RE: LazyLock<Regex> =
-    LazyLock::new(|| Regex::new(r"(?i)\b[a-z][a-z0-9+.-]*://\S+").expect("url pattern"));
+    LazyLock::new(|| SHELL_CMD_MISSING_PATTERN.compile());
+static STRING_TYPE_RE: LazyLock<Regex> = LazyLock::new(|| STRING_TYPE_VALIDATION_PATTERN.compile());
+static QUOTED_RE: LazyLock<Regex> = LazyLock::new(|| QUOTED_PATTERN.compile());
+static FILE_PATH_RE: LazyLock<Regex> = LazyLock::new(|| FILE_PATH_PATTERN.compile());
+static ERROR_URL_RE: LazyLock<Regex> = LazyLock::new(|| ERROR_URL_PATTERN.compile());
 static WHITESPACE_RE: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"\s+").expect("ws"));
 static CONTRACT_HALLUCINATION_RE: LazyLock<Regex> =
-    LazyLock::new(|| Regex::new(r"^[a-z_]+_contract$").expect("contract pattern"));
+    LazyLock::new(|| CONTRACT_HALLUCINATION_PATTERN.compile());
 
 /// The wheel's `UnbuiltError`: never isolated as a failure of the host.
 /// `asyncio.wait_for(tool.invoke(ctx, final_args), timeout=...)`, timed
@@ -202,6 +262,106 @@ pub fn contract_hallucination_hint(tool_name: &str, finalize_terminal: bool) -> 
         "'{tool_name}' is not a tool — it appears to be an XML contract block. Inline it \
          directly in your assistant text as <{tool_name}>...</{tool_name}> (especially the \
          <finalization_contract> block per the leader persona spec)."
+    )
+}
+
+/// `_invoke_tool_raced_with_cancel(*, tool, ctx, final_args,
+/// effective_timeout, cancel_event)`: the timed invocation against the run's
+/// cancel event. The event first: the invocation is interrupted, drained for
+/// at most `drain_seconds` (`_tool_cancel_drain_seconds(ctx)`), and the call
+/// raises `ToolDispatchCancelled`; an event already set never starts the
+/// tool.
+#[allow(
+    clippy::too_many_arguments,
+    reason = "the reference's keyword arguments"
+)]
+pub async fn invoke_tool_raced_with_cancel(
+    timer: &dyn Timer,
+    cx: &CallCx,
+    tool: &dyn Tool,
+    tool_name: &str,
+    ctx: &ToolContext,
+    final_args: &Map<String, Value>,
+    effective_timeout: f64,
+    cancel: &dyn crate::ports::drive::CancelEventPort,
+    drain_seconds: f64,
+) -> Result<Timed<Result<crate::contracts::types::ToolResult, PortError>>, TurnError> {
+    use crate::exec::cancel::Interruptible;
+    use std::future::Future;
+    use std::task::Poll;
+
+    if cancel.is_set(cx)? {
+        tracing::warn!(
+            target: LOGGER,
+            "DIAG tool_dispatch.cancelled_before_invoke tool={tool_name} run={} — cancel already set; not starting the tool",
+            ctx.run_id
+        );
+        return Err(tool_dispatch_cancelled(&ctx.run_id).into());
+    }
+    if effective_timeout <= 0.0 {
+        return Ok(Timed::Elapsed);
+    }
+    // `tool_task = asyncio.ensure_future(...)`: the tool runs as a task
+    // of its own, so the race below sees the cancel event while it runs.
+    let mut timed = std::pin::pin!(crate::exec::join::Branch::task(timed_invocation(
+        timer,
+        tool,
+        cx,
+        ctx,
+        final_args,
+        effective_timeout,
+    )));
+    let mut waiter = cancel.wait(cx);
+    // `asyncio.wait({tool_task, cancel_task}, FIRST_COMPLETED)`: the
+    // tool's result wins a tie.
+    let first = std::future::poll_fn(|task_cx| {
+        if let Poll::Ready(out) = timed.as_mut().poll(task_cx) {
+            return Poll::Ready(Some(out));
+        }
+        match waiter.as_mut().poll(task_cx) {
+            Poll::Ready(_) => Poll::Ready(None),
+            Poll::Pending => Poll::Pending,
+        }
+    })
+    .await;
+    if let Some(out) = first {
+        // The watcher is cancelled and awaited (`cancel_task.cancel()`,
+        // then `await cancel_task` with its `CancelledError`
+        // suppressed): a call into the host is never left behind
+        // half-way.
+        waiter.as_mut().interrupt();
+        let _ = waiter.as_mut().await;
+        return Ok(out);
+    }
+    drop(waiter);
+    if !cancel.is_set(cx)? {
+        // A watcher that ended without the event set: the tool goes on.
+        return Ok(timed.await);
+    }
+    timed.as_mut().interrupt();
+    let drain = crate::exec::clock::sleep(timer, Duration::from_secs_f64(drain_seconds));
+    let mut drain = std::pin::pin!(drain);
+    std::future::poll_fn(|task_cx| {
+        if timed.as_mut().poll(task_cx).is_ready() || drain.as_mut().poll(task_cx).is_ready() {
+            return Poll::Ready(());
+        }
+        Poll::Pending
+    })
+    .await;
+    tracing::warn!(
+        target: LOGGER,
+        "DIAG tool_dispatch.cancelled_in_flight tool={tool_name} run={} — run cancel raced the in-flight tool task; raising cancelled",
+        ctx.run_id
+    );
+    Err(tool_dispatch_cancelled(&ctx.run_id).into())
+}
+
+/// What `_unseen_tool_signature` appends to a failure for a tool whose
+/// line (`tool_line(tool.definition)`) the model was never shown.
+pub fn unseen_tool_text(line: &str) -> String {
+    format!(
+        "\nThis tool was not in your tool list, so it was called without its parameters; it is \
+         loaded now. It takes: {line}"
     )
 }
 
@@ -991,11 +1151,7 @@ impl ToolDispatcher {
         {
             return Ok(String::new());
         }
-        Ok(format!(
-            "\nThis tool was not in your tool list, so it was called without its parameters; it \
-             is loaded now. It takes: {}",
-            tool_line(&tool.definition(cx)?)
-        ))
+        Ok(unseen_tool_text(&tool_line(&tool.definition(cx)?)))
     }
 
     /// `ToolDispatcher.dispatch(tool_call=..., ctx=..., ...)`: the events go
@@ -1904,10 +2060,8 @@ impl ToolDispatcher {
         .await
     }
 
-    /// `_invoke_tool_raced_with_cancel(...)`: the timed invocation against
-    /// the run's cancel event. The event first: the invocation is
-    /// interrupted, drained for at most `drain_seconds`, and the dispatch
-    /// raises `ToolDispatchCancelled`.
+    /// `_invoke_tool_raced_with_cancel(...)` with this dispatcher's clock
+    /// ([`invoke_tool_raced_with_cancel`]).
     #[allow(
         clippy::too_many_arguments,
         reason = "the reference's keyword arguments"
@@ -1923,77 +2077,18 @@ impl ToolDispatcher {
         cancel: &dyn crate::ports::drive::CancelEventPort,
         drain_seconds: f64,
     ) -> Result<Timed<Result<crate::contracts::types::ToolResult, PortError>>, TurnError> {
-        use crate::exec::cancel::Interruptible;
-        use std::future::Future;
-        use std::task::Poll;
-
-        if cancel.is_set(cx)? {
-            tracing::warn!(
-                target: LOGGER,
-                "DIAG tool_dispatch.cancelled_before_invoke tool={tool_name} run={} — cancel already set; not starting the tool",
-                ctx.run_id
-            );
-            return Err(tool_dispatch_cancelled(&ctx.run_id).into());
-        }
-        if effective_timeout <= 0.0 {
-            return Ok(Timed::Elapsed);
-        }
-        // `tool_task = asyncio.ensure_future(...)`: the tool runs as a task
-        // of its own, so the race below sees the cancel event while it runs.
-        let mut timed = std::pin::pin!(crate::exec::join::Branch::task(timed_invocation(
+        invoke_tool_raced_with_cancel(
             self.timer.as_ref().as_ref(),
-            tool,
             cx,
+            tool,
+            tool_name,
             ctx,
             final_args,
             effective_timeout,
-        )));
-        let mut waiter = cancel.wait(cx);
-        // `asyncio.wait({tool_task, cancel_task}, FIRST_COMPLETED)`: the
-        // tool's result wins a tie.
-        let first = std::future::poll_fn(|task_cx| {
-            if let Poll::Ready(out) = timed.as_mut().poll(task_cx) {
-                return Poll::Ready(Some(out));
-            }
-            match waiter.as_mut().poll(task_cx) {
-                Poll::Ready(_) => Poll::Ready(None),
-                Poll::Pending => Poll::Pending,
-            }
-        })
-        .await;
-        if let Some(out) = first {
-            // The watcher is cancelled and awaited (`cancel_task.cancel()`,
-            // then `await cancel_task` with its `CancelledError`
-            // suppressed): a call into the host is never left behind
-            // half-way.
-            waiter.as_mut().interrupt();
-            let _ = waiter.as_mut().await;
-            return Ok(out);
-        }
-        drop(waiter);
-        if !cancel.is_set(cx)? {
-            // A watcher that ended without the event set: the tool goes on.
-            return Ok(timed.await);
-        }
-        timed.as_mut().interrupt();
-        let drain = crate::exec::clock::sleep(
-            self.timer.as_ref().as_ref(),
-            Duration::from_secs_f64(drain_seconds),
-        );
-        let mut drain = std::pin::pin!(drain);
-        std::future::poll_fn(|task_cx| {
-            if timed.as_mut().poll(task_cx).is_ready() || drain.as_mut().poll(task_cx).is_ready() {
-                return Poll::Ready(());
-            }
-            Poll::Pending
-        })
-        .await;
-        tracing::warn!(
-            target: LOGGER,
-            "DIAG tool_dispatch.cancelled_in_flight tool={tool_name} run={} — run cancel raced the in-flight tool task; raising cancelled",
-            ctx.run_id
-        );
-        Err(tool_dispatch_cancelled(&ctx.run_id).into())
+            cancel,
+            drain_seconds,
+        )
+        .await
     }
 
     /// `_store_inline_images(images, ctx)`.

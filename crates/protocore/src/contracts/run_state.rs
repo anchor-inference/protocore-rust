@@ -55,6 +55,16 @@ pub struct ToolCallSoftCapState {
     pub warnings: Vec<Map<String, Value>>,
     /// The host's lock object, if it gave one.
     pub lock: Option<HostValue>,
+    /// The lock the counter would take (`lock`, else the run's shared
+    /// lock) cannot be awaited (it has no `__aenter__`): the counter mints a
+    /// lock of its own, as it does for none. Set by the host's side when it
+    /// reads its object in.
+    pub lock_unusable: bool,
+    /// The counter counted without a lock it could take and minted one of
+    /// its own (`lock = asyncio.Lock(); cap_state.lock = lock`,
+    /// `tool_dispatch.py:363-368`): the host's side makes that lock and
+    /// stores it on its object as `lock` when it writes the state back.
+    pub lock_minted: bool,
 }
 
 /// The work ledger shared by a run tree, as the run state snapshots it.
@@ -429,6 +439,8 @@ impl RunScopedData {
         self.string_type = None;
         self.tool_call_soft_cap_state = ToolCallSoftCapState {
             lock: self.tool_call_soft_cap_state.lock.clone(),
+            lock_unusable: self.tool_call_soft_cap_state.lock_unusable,
+            lock_minted: self.tool_call_soft_cap_state.lock_minted,
             ..ToolCallSoftCapState::default()
         };
     }

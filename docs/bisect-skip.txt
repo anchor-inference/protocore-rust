@@ -52,3 +52,10 @@ c26cda681bf04616d1b24aa68eabbd64ddeb1b30
 5cb1787943a301fa5a08667ee63a8927098c81bc
 # builds again at e415a446 (series: a host manager's methods replaced on the engine)
 a5296705c1bee46a3f9c6b6be3999577006699d8
+# builds again at 977fb041 (series: lists a turn replaces kept as the same objects)
+0e9e323cd4fa53623af63d8bb30dc250f20342b6
+b13a4741987544cc71105e212c70177baa1227db
+1f7df003207f0c33bb89df27b0089d1dc40aa37c
+29d4b6fe0e7eac8dfe9b803d9076493f3cb9cc3d
+5b9d5567947431a24d1c2a4a76a7d7e61cef118d
+a1546ec355a84916d35bd036ed18476fd69ee245

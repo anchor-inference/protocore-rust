@@ -282,7 +282,8 @@ def pin_config() -> dict:
 
 def test_field_reads_come_from_the_instance_dictionary() -> None:
     r = _record()
-    assert vars(r) == {}  # built by the constructor: written on the first read
+    # vars() reads every field, as the pin's __dict__ holds them all.
+    assert list(vars(r)) == list(PROBE.model_fields)
     assert r.name == "Read"
     assert list(vars(r)) == list(PROBE.model_fields)
     assert vars(r)["duration_ms"] == 0

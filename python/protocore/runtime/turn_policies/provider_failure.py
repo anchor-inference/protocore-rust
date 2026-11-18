@@ -37,7 +37,6 @@ transient error on a forced continuation turn must not bury a reply the
 reader has already seen.
 """
 from __future__ import annotations
-from protocore._rs import _Unbuilt
 from collections.abc import AsyncIterator, Awaitable, Callable
 from typing import Any
 from protocore.contracts.llm import (
@@ -81,8 +80,8 @@ UsageCommit = Callable[..., TurnEvent | None]
 BackoffSeconds = Callable[[Any, int, BaseException], float]
 CrashLogger = Callable[[Any, BaseException], None]
 FailureLogger = Callable[[Any, BaseException], None]
-ProviderFailurePolicy = _Unbuilt("protocore.runtime.turn_policies.provider_failure.ProviderFailurePolicy")
-_wind_down_may_help = _Unbuilt("protocore.runtime.turn_policies.provider_failure._wind_down_may_help")
-_classified_reason = _Unbuilt("protocore.runtime.turn_policies.provider_failure._classified_reason")
-_says_retryable = _Unbuilt("protocore.runtime.turn_policies.provider_failure._says_retryable")
+from protocore._rs.runtime.turn_policies.provider_failure import ProviderFailurePolicy as ProviderFailurePolicy
+from protocore._rs.runtime.turn_policies.provider_failure import _wind_down_may_help as _wind_down_may_help
+from protocore._rs.runtime.turn_policies.provider_failure import _classified_reason as _classified_reason
+from protocore._rs.runtime.turn_policies.provider_failure import _says_retryable as _says_retryable
 __all__ = ["ProviderFailurePolicy"]

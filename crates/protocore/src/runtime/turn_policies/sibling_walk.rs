@@ -85,12 +85,18 @@ pub type CallParker = Arc<
 /// Pure: it reads the tail of history and nothing else.
 pub fn prose_gate_just_injected(cx: &CallCx, engine: &dyn TurnState) -> Result<bool, PortError> {
     let history = engine.history(cx)?;
-    let Some(last) = history.last() else {
-        return Ok(false);
+    Ok(is_prose_gate_repair(history.last()))
+}
+
+/// Whether `last`, the last message of a history, is the prose gate's
+/// repair turn (`prose_gate_just_injected` over a history already read).
+pub fn is_prose_gate_repair(last: Option<&crate::contracts::types::Message>) -> bool {
+    let Some(last) = last else {
+        return false;
     };
-    Ok(last.role == MessageRole::User
+    last.role == MessageRole::User
         && last.metadata.get(SYNTHETIC_RECOVERY_METADATA_KEY)
-            == Some(&Value::from(SYNTHETIC_RECOVERY_PROSE_GATE_REPAIR)))
+            == Some(&Value::from(SYNTHETIC_RECOVERY_PROSE_GATE_REPAIR))
 }
 
 /// The sink one dispatch runs into: events pass on, and the first

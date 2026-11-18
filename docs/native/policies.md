@@ -26,6 +26,12 @@ Reached from the turn (`query/mod.rs` implements the hosts for `QueryEngine`):
 - `correctness_bind::commit_usage` as `_policy_commit_usage` while the usage ledger is off (no row is
   written; with the ledger on the turn raises `Unbuilt`).
 
+`correctness_bind` (`bind/policies/fire_lifecycle.rs`): `fire_lifecycle` and `lifecycle_registry`. As on the
+pin, `fire_lifecycle` asks `lifecycle_registry` by its module name: while the host has replaced it, a direct
+call goes through the replacement (the pin's steps, the dispatch of whatever registry it answers), and a turn
+opened then is refused with `UnbuiltError` - the native turn reads the engine's registry itself and would not
+call it (`test_policies_lifecycle_registry_wheel.py`).
+
 Bound on the engine object (`bind/policies/engine.rs`): `record_tool_call`, `tool_call_ledger`,
 `tool_call_ledger_truncated`, and the slots `_live_reasoning_effort`, `_classified_reasoning_effort`,
 `_reasoning_effort_classified`, `_run_settled_emitted`, `_tool_call_ledger_seq`, `_tool_call_ledger_truncated`.
@@ -41,9 +47,37 @@ Not reached yet: `loop_strategies::NormalisedDeltas`, `surface_names` and `DeepS
 turn refuses `run_mode="deep"`: the plan stream needs the stream area's idle watchdog as a reusable wrapper
 and the request manifest).
 
-Still `_Unbuilt` in the facade: the thirteen policy classes (their constructors take host callables - the
-adapters of `rt::callable`; no node of the subset builds one directly), `DeepStrategy.prepare_turn` /
-`_fetch_plan*`, the rest of `correctness_bind`, `_normalised_deltas` as a Python generator.
+The policy classes a host builds from its own callables (`bind/policies/classes.rs`):
+`AnswerFloorPolicy`, `CancellationPolicy`, `EmptyCompletionGuardPolicy`, `EmptyModelTurnPolicy`,
+`LongFileConvergencePolicy`, `OutputCapRecoveryPolicy`, `ProviderFailurePolicy`, `StreamLoopGuardPolicy`,
+`RunCeilingsPolicy`, `TerminalToolFinishPolicy`, `TruncatedToolCallRecoveryPolicy`. Each is a subclassable
+native class with the pin's keyword-only constructor (the callables kept as `self._<name>`), `name` and a
+`frozenset` of `coordinates` on the class. Its decision is the crate's policy of the same name, built per
+application from what `self._<name>` holds at that moment (`host_fns.rs` adapts each callable, keeping the
+host's own event and wait objects so they reach the consumer and `parked_event` as the host made them).
+`apply(turn)` is an async generator over the facade's `TurnContext` (`host_turn.rs`): the turn's `engine`
+is read natively when it is the native `QueryEngine` (a policy in a host's `TurnPolicyRegistry`, consulted
+by the turn), member by member otherwise (`host_engine.rs`); what the policy writes to the turn's flags,
+outcome and `stored_stream_error` reaches the host's objects before each event and when it returns. A
+turn with no host policies never enters this code (`inline_host_calls` stays 14).
+
+Also built: `output_cap.RESUME_PROMPT` and `TruncationSalvage` (native dataclass),
+`truncated_tool_call._CHARS_PER_LINE` / `_ESTIMATE_TARGET_BYTES`, `provider_failure._classified_reason` /
+`_says_retryable` / `_wind_down_may_help`, `sibling_walk.prose_gate_just_injected` /
+`dispatch_parking_holds` / `park_deferred_hold` (the crate's walks over the host's run, the waits appended to
+the host's `parked`), and `loop_strategies._logger`, `_plan_max_tokens`, `_normalised_deltas`
+(`plan_stream.rs`, a native async iterator). `test_policies_classes_parity.py` holds all of them to the pin.
+
+Differences from the pin, loud:
+
+- a subclass that replaces a private step of the pin's class (`_recover`, `_converge`, `_cut_mid_call`, ...)
+  is refused with `UnbuiltError` when the policy is applied: the native policy runs its own step and would
+  never call the replacement. Replacing `apply` (and calling `super().apply`) works as in the pin;
+- a `LongFileDrive` that yields an item that is neither a `bool` nor a `TurnEvent` raises where the pin
+  passes the object on.
+
+Still `_Unbuilt` in the facade: `DeepStrategy.prepare_turn` / `_fetch_plan*`, the rest of
+`correctness_bind` (`persist_correctness`, `commit_usage`, `mark_intent_recovery`).
 
 ## Files
 

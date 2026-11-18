@@ -23,7 +23,6 @@ and the two were separated only by the accident of being written at four
 different places in one function.
 """
 from __future__ import annotations
-from protocore._rs import _Unbuilt
 from collections.abc import AsyncIterator, Callable
 from typing import Any
 from protocore.contracts.turn_policy import (
@@ -39,5 +38,5 @@ from protocore.runtime.turn_policies import (
 )
 TerminalEmitter = Callable[[Any], AsyncIterator[TurnEvent]]
 RedriveCount = Callable[[Any], int]
-EmptyCompletionGuardPolicy = _Unbuilt("protocore.runtime.turn_policies.empty_completion.EmptyCompletionGuardPolicy")
+from protocore._rs.runtime.turn_policies.empty_completion import EmptyCompletionGuardPolicy as EmptyCompletionGuardPolicy
 __all__ = ["EmptyCompletionGuardPolicy", "RedriveCount", "TerminalEmitter"]

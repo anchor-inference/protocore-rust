@@ -178,7 +178,16 @@ impl QueryEngineCore {
         let engine = self.engine_unheld(name)?;
         let objects = self.objects.bind(py);
         if let Some(made) = objects.get_item(name)? {
-            return Ok(made.unbind());
+            // A sequence over a list the turn has since assigned afresh is
+            // the old list now; the attribute reads as a new sequence.
+            let replaced = match made.cast::<EngineStateList>() {
+                Ok(sequence) => sequence.get().settle_replaced(py)?,
+                Err(_) => false,
+            };
+            if !replaced {
+                return Ok(made.unbind());
+            }
+            objects.del_item(name)?;
         }
         let made = Py::new(
             py,

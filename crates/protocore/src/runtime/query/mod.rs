@@ -501,7 +501,8 @@ impl crate::runtime::correctness_bind::CorrectnessHost for EngineCorrectness<'_>
         self.engine.with_state_host(|s| s.usage_rows.clone())
     }
     fn set_usage_rows(&self, rows: Vec<crate::runtime::usage_ledger::UsageRow>) {
-        self.engine.with_state_host(|s| s.usage_rows = rows);
+        // `engine.usage_rows = append_usage(...)`: a new list.
+        self.engine.replace_usage_rows(rows);
     }
     /// `writer = getattr(engine, "persist_correctness", None); if
     /// callable(writer): writer(engine)`.
@@ -1452,7 +1453,7 @@ pub async fn stream_one_assistant_message(
             }
             // ── The output budget ran out before the round finished
             // (`:3851-3884`).
-            let (partial, partial_refusal) = recovery::partial_recorder(engine, &result);
+            let partial = recovery::partial_recorder(engine, &result);
             let (calls, finish) = (result.tool_calls.clone(), result.finish_reason.clone());
             let (text_emitted, reasoning_emitted) = (
                 !result.text_buffer.is_empty(),
@@ -1477,9 +1478,7 @@ pub async fn stream_one_assistant_message(
                 },
             )
             .await;
-            // A partial the policy could not record leaves the turn as the
-            // reference's exception would.
-            let outcome = partial_refusal.raise(outcome)?;
+            let outcome = outcome?;
             max_messages = turn_budget_after(&outcome, max_messages, &flags);
             match outcome.directive {
                 TurnDirective::RestartTurn => {
@@ -1580,7 +1579,7 @@ pub async fn stream_one_assistant_message(
         let text_buffer = stream_result.text_buffer.clone();
         let reasoning_buffer = stream_result.reasoning_buffer.clone();
         let finish_reason = stream_result.finish_reason.clone().unwrap_or_default();
-        let (partial, partial_refusal) = recovery::partial_recorder(engine, &stream_result);
+        let partial = recovery::partial_recorder(engine, &stream_result);
         let (tool_calls_pending, tool_results_ready) = (
             !pending_tool_calls.is_empty(),
             tool_results_ready_at.is_some(),
@@ -1602,7 +1601,7 @@ pub async fn stream_one_assistant_message(
             },
         )
         .await;
-        let outcome = partial_refusal.raise(outcome)?;
+        let outcome = outcome?;
         max_messages = turn_budget_after(&outcome, max_messages, &flags);
         match after_seam(engine, cx, &outcome, &mut current_context).await? {
             Some(Next::Return) => return Ok(()),

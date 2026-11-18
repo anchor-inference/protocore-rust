@@ -30,6 +30,7 @@ frozen_py_model!(
     load = core::load_input,
 );
 crate::model_class_meta!(PyToolSearchInput, "ToolSearchInput");
+crate::model_pydantic_schema!(PyToolSearchInput);
 
 /// The strings of a list, tuple, set or frozenset, or `None` for anything else.
 fn names_of(raw: &Bound<'_, PyAny>) -> PyResult<Option<Vec<String>>> {

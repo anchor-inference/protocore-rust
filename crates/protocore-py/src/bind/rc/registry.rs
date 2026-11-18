@@ -576,6 +576,7 @@ impl PyConstantGroup {
 }
 
 crate::model_class_meta!(PyConstantGroup, "ConstantGroup");
+crate::model_pydantic_schema!(PyConstantGroup);
 
 /// The class `ConstantGroup`.
 pub(super) fn group_class(py: Python<'_>) -> Bound<'_, PyType> {

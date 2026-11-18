@@ -22,6 +22,8 @@ use pyo3::types::{PyDict, PyType};
 
 use crate::types::model_catalog::DATACLASSES;
 
+pub(crate) mod open;
+
 /// One field of a dataclass of the pin.
 pub(crate) struct DataclassField {
     pub name: &'static str,
