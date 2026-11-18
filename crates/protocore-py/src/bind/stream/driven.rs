@@ -135,6 +135,12 @@ impl<M: Machine> Driven<M> {
 }
 
 impl<M: Machine> Body for Driven<M> {
+    /// The awaitable the machine is driving now (the machine's own state is
+    /// native).
+    fn trace(&self, visit: &pyo3::PyVisit<'_>) -> Result<(), pyo3::PyTraverseError> {
+        crate::gc::Trace::trace(&self.inner, visit)
+    }
+
     fn step(&mut self, py: Python<'_>, input: Input<'_>) -> PyResult<Step> {
         if self.done {
             return match input {
