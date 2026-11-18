@@ -77,19 +77,22 @@ impl TurnBody for Fire {
 }
 
 /// `fire_lifecycle` of the reference (`correctness_bind.py:69-106`) for an
-/// engine that is not the wheel's: the registry and the switch are read off
-/// that engine as `lifecycle_registry` reads them (`:55-66`), a coordinate nobody registered
-/// for is the payload back with no event, and a registry's dispatch is
-/// awaited as the reference awaits it.
+/// engine that is not the wheel's, or when the host replaced
+/// `correctness_bind.lifecycle_registry`: the registry is what
+/// `correctness_bind.lifecycle_registry(engine)` answers, looked up by its
+/// module name at the call as the reference does, a coordinate nobody
+/// registered for is the payload back with no event, and a registry's
+/// dispatch is awaited as the reference awaits it.
 fn other_engine(py: Python<'_>) -> PyResult<Bound<'_, PyAny>> {
     static CELL: pyo3::sync::PyOnceLock<Py<PyAny>> = pyo3::sync::PyOnceLock::new();
     let made = CELL.get_or_try_init(py, || -> PyResult<Py<PyAny>> {
         let code = c"async def _fire_lifecycle_other(engine, point, payload):
     from protocore.contracts.middleware import LifecycleContext, LifecycleOutcome, LifecycleVerdict
+    from protocore.runtime import correctness_bind
     from protocore.runtime.events import EventType, TurnEvent
 
-    registry = getattr(engine, 'lifecycle_hooks', None)
-    if registry is None or not engine.config.rc.typed_hooks_enabled:
+    registry = correctness_bind.lifecycle_registry(engine)
+    if registry is None:
         return LifecycleOutcome(payload=dict(payload)), None
     if not registry.registrations(point):
         return LifecycleOutcome(payload=dict(payload)), None
@@ -132,6 +135,11 @@ fn fire_lifecycle(
     let Ok(core) = engine.cast::<QueryEngineCore>() else {
         return Ok(other_engine(py)?.call1((engine, point, payload))?.unbind());
     };
+    // The reference asks `lifecycle_registry` by its module name: a host's
+    // replacement is called, through the reference's steps.
+    if registry_replaced(py)? {
+        return Ok(other_engine(py)?.call1((engine, point, payload))?.unbind());
+    }
     let native = core.get().engine("fire_lifecycle")?.clone();
     let point: String = point
         .getattr("value")
@@ -158,8 +166,44 @@ fn fire_lifecycle(
     .into_any())
 }
 
+/// `lifecycle_registry(engine)` (`correctness_bind.py:55-66`): the run's
+/// lifecycle registry, or `None` when the seam is not live - no registry
+/// on the engine, or the run's `typed_hooks_enabled` off.
+#[pyfunction]
+fn lifecycle_registry(engine: &Bound<'_, PyAny>) -> PyResult<Py<PyAny>> {
+    let py = engine.py();
+    let registry = match engine.getattr(pyo3::intern!(py, "lifecycle_hooks")) {
+        Ok(found) => found,
+        Err(err) if err.is_instance_of::<pyo3::exceptions::PyAttributeError>(py) => {
+            return Ok(py.None());
+        }
+        Err(err) => return Err(err),
+    };
+    if registry.is_none()
+        || !engine
+            .getattr("config")?
+            .getattr("rc")?
+            .getattr("typed_hooks_enabled")?
+            .is_truthy()?
+    {
+        return Ok(py.None());
+    }
+    Ok(registry.unbind())
+}
+
+/// Whether `correctness_bind.lifecycle_registry` is not the extension's.
+pub(crate) fn registry_replaced(py: Python<'_>) -> PyResult<bool> {
+    Ok(!py
+        .import(MODULE)?
+        .getattr("lifecycle_registry")?
+        .is(&py
+            .import("protocore._rs.runtime.correctness_bind")?
+            .getattr("lifecycle_registry")?))
+}
+
 pub(super) fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
     let ns = crate::surface::namespace::module(m, MODULE)?;
     ns.add_function(wrap_pyfunction!(fire_lifecycle, &ns)?)?;
+    ns.add_function(wrap_pyfunction!(lifecycle_registry, &ns)?)?;
     Ok(())
 }
