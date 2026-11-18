@@ -310,7 +310,7 @@ def _collector_rows(repeat: int) -> list[dict]:
     history = _history(SNAPSHOT_HISTORY)
     gc.collect()
     tracked = {"name": f"gc tracked objects h={SNAPSHOT_HISTORY}", "unit": "objects",
-               "median": float(len(gc.get_objects())), "n": 1}
+               "median": float(len(gc.get_objects())), "p95": float(len(gc.get_objects())), "n": 1}
     row = _measure(f"gc full collect h={SNAPSHOT_HISTORY}", repeat, gc.collect)
     del history
     return [row, tracked]
