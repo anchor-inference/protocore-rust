@@ -39,6 +39,7 @@ pub const RUN_TREE_TOKEN_BUDGET_EXHAUSTED: &str = "run_tree_token_budget_exhaust
 /// when it is `requested`. `remaining` is how many more the tree may start
 /// (`-1` for unlimited).
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
+#[non_exhaustive]
 pub struct ChildRunGrant {
     pub requested: i64,
     pub granted: i64,

@@ -21,6 +21,7 @@ pub use crate::events::TOOL_TRANSPORT_EVENT_FIELD;
 /// Per-turn streaming event taxonomy, in the pin's declaration order.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
+#[non_exhaustive]
 pub enum EventType {
     MessageStart,
     MessageStop,

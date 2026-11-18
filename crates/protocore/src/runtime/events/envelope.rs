@@ -36,6 +36,7 @@ fn default_schema_version() -> i64 {
 /// Per-turn streaming envelope produced by the turn driver. Immutable once
 /// yielded.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
 pub struct TurnEvent {
     #[serde(default = "new_event_id")]
     pub id: String,

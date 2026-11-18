@@ -20,6 +20,7 @@ use serde::{Deserialize, Serialize};
 /// In-flight query-engine phase.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
+#[non_exhaustive]
 pub enum LoopState {
     Pending,
     Running,

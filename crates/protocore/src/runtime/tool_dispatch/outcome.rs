@@ -20,6 +20,7 @@ use crate::contracts::types::{ToolCall, ToolResultImage};
 /// Why a dispatch failed.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
+#[non_exhaustive]
 pub enum DispatchErrorKind {
     Validation,
     Permission,
@@ -78,6 +79,7 @@ impl std::fmt::Display for DispatchErrorKind {
 /// text as written before such a hook rewrote it: it lives on this value
 /// only, and two outcomes that differ only there are equal.
 #[derive(Debug, Clone)]
+#[non_exhaustive]
 pub struct DispatchOutcome {
     pub tool_call: ToolCall,
     pub success: bool,

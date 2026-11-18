@@ -14,6 +14,7 @@ use serde::{Deserialize, Serialize};
 
 /// Inter-command operator surfaced by [`parse_chain`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[non_exhaustive]
 pub enum ChainOperator {
     #[serde(rename = "|")]
     Pipe,
@@ -63,6 +64,7 @@ pub const ONE_CHAR_OPS: [&str; 2] = ["|", ";"];
 
 /// A single sub-command in a chain.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
 pub struct CommandSegment {
     /// Verbatim sub-command text, unescaped.
     pub raw: String,

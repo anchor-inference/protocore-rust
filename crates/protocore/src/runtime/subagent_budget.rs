@@ -43,6 +43,7 @@ pub const UNLIMITED_TREE_CAP: i64 = 0;
 
 /// Where one queued acquirer stands.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum WaitState {
     /// Still waiting for a slot.
     Pending,

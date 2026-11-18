@@ -36,6 +36,7 @@ pub const TOOL_TRANSPORT_EVENT_FIELD: &str = "transport";
 /// rather than kept for symmetry.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
+#[non_exhaustive]
 pub enum EventName {
     // Lifecycle
     SessionStart,
@@ -361,6 +362,7 @@ pub type Payload = serde_json::Map<String, serde_json::Value>;
 /// handler: one handler's failure never stops the fan-out.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 #[error("{0}")]
+#[non_exhaustive]
 pub struct HandlerError(pub String);
 
 /// A handler the crate can call: synchronous work and an awaited future are
