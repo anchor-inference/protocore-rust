@@ -372,14 +372,17 @@ pub struct SubagentTreePermit {
 }
 
 impl SubagentTreePermit {
+    /// A permit on `budget`, holding a slot when `held`.
     pub fn new(budget: Arc<SubagentTreeBudget>, held: bool) -> Self {
         Self { budget, held }
     }
 
+    /// The budget it draws on.
     pub fn budget(&self) -> &Arc<SubagentTreeBudget> {
         &self.budget
     }
 
+    /// Whether it holds a slot now.
     pub fn held(&self) -> bool {
         self.held
     }
@@ -420,6 +423,7 @@ pub struct SharedSubagentTreePermit {
 }
 
 impl SharedSubagentTreePermit {
+    /// A permit on `budget`, holding a slot when `held`.
     pub fn new(budget: Arc<SubagentTreeBudget>, held: bool) -> Self {
         Self {
             budget,
@@ -427,14 +431,17 @@ impl SharedSubagentTreePermit {
         }
     }
 
+    /// The same, shared.
     pub fn shared(budget: Arc<SubagentTreeBudget>, held: bool) -> Arc<Self> {
         Arc::new(Self::new(budget, held))
     }
 
+    /// The budget it draws on.
     pub fn budget(&self) -> &Arc<SubagentTreeBudget> {
         &self.budget
     }
 
+    /// Whether it holds a slot now.
     pub fn held(&self) -> bool {
         self.held.with(|held| *held)
     }

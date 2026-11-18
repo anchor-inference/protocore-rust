@@ -41,9 +41,13 @@ pub const RUN_TREE_TOKEN_BUDGET_EXHAUSTED: &str = "run_tree_token_budget_exhaust
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 #[non_exhaustive]
 pub struct ChildRunGrant {
+    /// How many child runs were asked for.
     pub requested: i64,
+    /// How many were granted (all or none).
     pub granted: i64,
+    /// Why they were refused; empty when granted.
     pub reason: String,
+    /// How many child runs remain in the budget.
     pub remaining: i64,
 }
 
@@ -53,6 +57,7 @@ impl ChildRunGrant {
         self.requested - self.granted
     }
 
+    /// Whether every child run asked for was granted.
     pub fn fully_granted(&self) -> bool {
         self.granted == self.requested
     }
@@ -83,18 +88,22 @@ impl RunWorkLedger {
         }
     }
 
+    /// The most child runs the tree may start.
     pub fn max_child_runs(&self) -> i64 {
         self.max_child_runs
     }
 
+    /// The most tokens the tree may charge.
     pub fn max_tokens(&self) -> i64 {
         self.max_tokens
     }
 
+    /// How many child runs it started.
     pub fn child_runs_started(&self) -> i64 {
         self.child_runs_started
     }
 
+    /// How many tokens it charged.
     pub fn tokens_charged(&self) -> i64 {
         self.tokens_charged
     }
@@ -107,6 +116,7 @@ impl RunWorkLedger {
         (self.max_child_runs - self.child_runs_started).max(0)
     }
 
+    /// Whether `call_id` has already been charged against this ledger.
     pub fn has_charged(&self, call_id: &str) -> bool {
         self.charged_call_ids.contains(call_id)
     }
@@ -294,6 +304,7 @@ pub struct SharedRunWorkLedger {
 }
 
 impl SharedRunWorkLedger {
+    /// A shared ledger of `ledger`.
     pub fn new(ledger: RunWorkLedger) -> Self {
         Self {
             inner: LevelLock::new(Level::Cell, ledger),
@@ -310,10 +321,12 @@ impl SharedRunWorkLedger {
         self.inner.with(f)
     }
 
+    /// How many tokens the tree charged.
     pub fn tokens_charged(&self) -> i64 {
         self.with(|ledger| ledger.tokens_charged())
     }
 
+    /// How many child runs it started.
     pub fn child_runs_started(&self) -> i64 {
         self.with(|ledger| ledger.child_runs_started())
     }
@@ -358,6 +371,7 @@ pub struct RcAllowances {
 }
 
 impl RcAllowances {
+    /// The allowances of a run whose constants state these two caps.
     pub fn new(
         max_subagent_runs_per_tree: Option<i64>,
         max_total_tokens_per_tree: Option<i64>,

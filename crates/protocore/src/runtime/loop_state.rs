@@ -22,12 +22,19 @@ use serde::{Deserialize, Serialize};
 #[serde(rename_all = "snake_case")]
 #[non_exhaustive]
 pub enum LoopState {
+    /// Admitted, not started.
     Pending,
+    /// Running.
     Running,
+    /// Waiting for the host (an approval, an answer).
     Awaiting,
+    /// Compacting its history.
     Compacting,
+    /// Finished normally.
     Completed,
+    /// Finished with a failure.
     Failed,
+    /// Stopped by a cancellation.
     Cancelled,
 }
 
@@ -110,7 +117,9 @@ fn valid_transitions(from_state: LoopState) -> &'static [LoopState] {
 /// Carries the offending pair so a caller can report it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct InvalidStateTransition {
+    /// The state left.
     pub from_state: LoopState,
+    /// The state asked for.
     pub to_state: LoopState,
 }
 

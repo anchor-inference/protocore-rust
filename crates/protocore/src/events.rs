@@ -39,110 +39,183 @@ pub const TOOL_TRANSPORT_EVENT_FIELD: &str = "transport";
 #[non_exhaustive]
 pub enum EventName {
     // Lifecycle
+    /// ----- Lifecycle -----
     SessionStart,
+    /// A session ended.
     SessionEnd,
+    /// A run was created.
     RunCreated,
+    /// A run started.
     RunStarted,
+    /// A run completed.
     RunCompleted,
+    /// A run failed.
     RunFailed,
+    /// A run was cancelled.
     RunCancelled,
+    /// A turn started.
     TurnStart,
+    /// A turn ended.
     TurnEnd,
 
     // LLM
+    /// ----- LLM -----
     LlmCallStart,
+    /// A model call returned.
     LlmCallEnd,
+    /// A model call failed.
     LlmCallFailed,
+    /// A model call was refused for exceeding the context window.
     LlmContextExceeded,
 
     // Streaming (Anthropic-aligned)
+    /// ----- Streaming (Anthropic-aligned) -----
     MessageStart,
+    /// The model's message ended.
     MessageStop,
+    /// A content block of the message opened.
     ContentBlockStart,
+    /// A content block received more text.
     ContentBlockDelta,
+    /// A content block closed.
     ContentBlockStop,
+    /// The model opened a tool call.
     ToolUseStart,
+    /// The model wrote more of a tool call's arguments.
     ToolUseInputDelta,
+    /// The model closed a tool call.
     ToolUseStop,
 
     // Tools
+    /// ----- Tools -----
     ToolCallStart,
+    /// A tool call finished.
     ToolCallEnd,
+    /// A tool call failed.
     ToolCallFailed,
+    /// A tool call waits for approval.
     ToolCallPending,
+    /// The permission gate decided on a tool call.
     ToolPermissionDecided,
+    /// A tool call was dispatched.
     ToolDispatchStart,
+    /// A dispatched tool call returned.
     ToolDispatchEnd,
+    /// A tool result was put into the transcript.
     ToolResultEmitted,
 
     // Tool surface
+    /// ----- Tool surface -----
     ToolSurfaceResolved,
+    /// Tool retrieval ranked the deferred tools for a query.
     ToolRetrievalInvoked,
+    /// Deferred tools were loaded onto the surface.
     ToolProgressiveDiscovery,
 
     // Compaction
+    /// ----- Compaction -----
     CompactionRoutineStart,
+    /// A routine compaction pass ended.
     CompactionRoutineEnd,
+    /// An automatic compaction pass started.
     CompactionAutoStart,
+    /// An automatic compaction pass ended.
     CompactionAutoEnd,
+    /// An emergency compaction pass started.
     CompactionEmergencyStart,
+    /// An emergency compaction pass ended.
     CompactionEmergencyEnd,
+    /// The snapshot after a compaction was persisted.
     CompactionSnapshotPersisted,
+    /// A compacted result was recalled from its stored artifact.
     CompactionRecallArtifact,
 
     // Hooks
+    /// ----- Hooks -----
     HookFired,
+    /// A hook refused the action.
     HookDenied,
+    /// A hook failed.
     HookFailed,
+    /// A hook changed the action.
     HookModified,
 
     // Tool transport: whatever a host puts between a tool call and the place
     // it runs. The payload names which one under [`TOOL_TRANSPORT_EVENT_FIELD`].
+    /// ----- Tool transport ----- The lifecycle of whatever a host puts between a tool call and the
+    /// place it runs — a pool of machines, a container, a remote executor. Core names none of them:
+    /// the payload says which one this is, under :data:`TOOL_TRANSPORT_EVENT_FIELD`.
     ToolTransportStarting,
+    /// A tool transport is ready.
     ToolTransportReady,
+    /// A tool transport failed.
     ToolTransportFailed,
+    /// A tool transport is being torn down.
     ToolTransportTeardown,
 
     // Subagent
+    /// ----- Subagent -----
     SubagentSpawn,
+    /// A subagent run completed.
     SubagentComplete,
+    /// A subagent run failed.
     SubagentFailed,
 
     // Skills
+    /// ----- Skills -----
     SkillLoaded,
+    /// A skill could not be loaded.
     SkillLoadFailed,
+    /// The skill catalogue was put into the prompt.
     SkillIndexEmitted,
 
     // Workspace
+    /// ----- Workspace -----
     FileChanged,
+    /// The workspace policy decided on an action.
     WorkspacePolicyDecision,
+    /// A workspace action was sent for approval.
     WorkspaceApprovalRequested,
+    /// A workspace approval was decided.
     WorkspaceApprovalResolved,
 
     // Collapse / safety
+    /// ----- Collapse / safety -----
     CollapseDetected,
+    /// A safety policy refused an action.
     SafetyPolicyDenied,
 
     // Persistence
+    /// ----- Persistence -----
     BlobPut,
+    /// A run record was persisted.
     RunPersisted,
+    /// A session record was persisted.
     SessionPersisted,
 
     // Token / budget
     // This is an event name, not a credential.
+    /// ----- Token / budget ----- This is an event name, not a credential.
     TokenBudgetExceeded,
+    /// A run used up its iteration budget.
     IterationBudgetExceeded,
 
     // GC
+    /// ----- GC -----
     GcStarted,
+    /// A garbage-collection pass of stored data completed.
     GcCompleted,
+    /// A garbage-collection pass failed.
     GcFailed,
 
     // Audit
+    /// ----- Audit -----
     AuditEmit,
 
     // Error
+    /// ----- Error -----
     Error,
+    /// A warning the runtime reports.
     Warning,
 }
 
@@ -316,6 +389,7 @@ pub struct Subscriptions<H> {
 }
 
 impl<H> Subscriptions<H> {
+    /// An empty set of subscriptions.
     pub fn new() -> Self {
         Self {
             subs: HashMap::new(),
@@ -402,6 +476,7 @@ impl<H> Default for EventBus<H> {
 }
 
 impl<H> EventBus<H> {
+    /// A bus without subscribers.
     pub fn new() -> Self {
         Self {
             table: LevelLock::new(Level::Cell, Subscriptions::new()),

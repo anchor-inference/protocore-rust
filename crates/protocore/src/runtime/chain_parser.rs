@@ -16,12 +16,16 @@ use serde::{Deserialize, Serialize};
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[non_exhaustive]
 pub enum ChainOperator {
+    /// `|`.
     #[serde(rename = "|")]
     Pipe,
+    /// `&&`.
     #[serde(rename = "&&")]
     And,
+    /// `||`.
     #[serde(rename = "||")]
     Or,
+    /// `;`.
     #[serde(rename = ";")]
     Semi,
 }

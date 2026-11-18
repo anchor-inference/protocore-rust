@@ -38,15 +38,21 @@ fn default_schema_version() -> i64 {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[non_exhaustive]
 pub struct TurnEvent {
+    /// The event's id.
     #[serde(default = "new_event_id")]
     pub id: String,
+    /// What kind of event it is.
     #[serde(rename = "type")]
     pub kind: EventType,
+    /// The run it belongs to.
     pub run_id: String,
+    /// Its payload.
     #[serde(default)]
     pub payload: Map<String, Value>,
+    /// The version of the envelope's schema.
     #[serde(default = "default_schema_version")]
     pub schema_version: i64,
+    /// When the server made it, in epoch milliseconds.
     #[serde(default = "utcnow_ms")]
     pub server_ts_ms: i64,
 }

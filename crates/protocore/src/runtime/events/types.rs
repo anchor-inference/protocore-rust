@@ -23,60 +23,131 @@ pub use crate::events::TOOL_TRANSPORT_EVENT_FIELD;
 #[serde(rename_all = "snake_case")]
 #[non_exhaustive]
 pub enum EventType {
+    /// ----- Anthropic-aligned (mandatory) -----
     MessageStart,
+    /// The assistant message ended (its stop reason, usage and outcome).
     MessageStop,
+    /// A content block of the message opened.
     ContentBlockStart,
+    /// A content block received more text.
     ContentBlockDelta,
+    /// A content block closed.
     ContentBlockStop,
+    /// The model opened a tool call.
     ToolUseStart,
+    /// The model wrote more of a tool call's arguments.
     ToolUseInputDelta,
+    /// The model closed a tool call.
     ToolUseStop,
+    /// A tool call's result went into the transcript.
     ToolResult,
+    /// The tool surface sent with a request.
     ToolSurfaceAdvertised,
+    /// A discovery tool (ToolSearch) loaded tools onto the surface; they are advertised from the
+    /// next request on, appended in discovery order.
     ToolDiscovered,
+    /// The model called a registered tool the request did not advertise. The policy admitted it, so
+    /// it ran; it is loaded for the rest of the run.
     ToolUnadvertisedCall,
+    /// Tools of a group were loaded: payload `{group, via, tools}`, `via` one of search,
+    /// select, group, direct_call or seed.
     ToolGroupLoaded,
+    /// The turn failed.
     Error,
+    /// ----- Protocore extensions ----- Whatever the host puts between a tool call and the place it
+    /// runs. Its payload names the transport under
+    /// :data:`~protocore.events.TOOL_TRANSPORT_EVENT_FIELD`.
     ToolTransportStarting,
+    /// A tool transport is ready.
     ToolTransportReady,
+    /// A subagent run started.
     SubagentSpawn,
+    /// A subagent run reported progress.
     SubagentProgress,
+    /// A subagent run ended.
     SubagentComplete,
+    /// A hook fired.
     HookFired,
+    /// A tool call waits for approval.
     ToolCallPending,
+    /// A wait was recorded, typed and with an identity. Carries the interrupt that was just parked
+    /// and the whole open set beside it, so a host that renders one card per wait can draw a parked
+    /// batch in one pass and quote the ids back when the answers arrive.
     InterruptParked,
+    /// The loop's state changed.
     StateChanged,
+    /// Deep-mode SGR plan step. Carries the structured ordered plan + the single next tool the
+    /// model recorded BEFORE acting. Distinct from native CoT, which continues to flow as
+    /// `CONTENT_BLOCK_DELTA` thinking deltas (`ProviderDeltaKind.thinking`).
     ReasoningStep,
+    /// ----- Loop lifecycle -----
     RunStarted,
+    /// The turn is alive while nothing else is emitted.
     Heartbeat,
+    /// A compaction pass started.
     CompactionStarted,
+    /// A compaction pass ended.
     CompactionCompleted,
+    /// The history was rewritten outside the loop (a compaction between runs, a revert, a clear, an
+    /// import) through `QueryEngine.replace_history`: payload `{reason, messages_before,
+    /// messages_after, prompt_tokens_before, prompt_tokens_after}`.
     HistoryReplaced,
+    /// The run reached its final state.
     RunSettled,
+    /// The loop guard caught a repetition.
     LoopGuardFired,
+    /// A tool result was replaced by a reference in the request.
     ToolResultEvicted,
+    /// A steer message was queued.
     SteerQueued,
+    /// A follow-up message was queued.
     FollowUpQueued,
+    /// The queues of steer and follow-up messages changed.
     QueueUpdate,
+    /// The run's model changed.
     ModelChanged,
+    /// Extended thinking was switched on or off.
     ThinkingChanged,
+    /// A background task changed status.
     BackgroundTaskUpdated,
+    /// Finished background work woke the run.
     BackgroundWake,
+    /// The execution profile changed.
     ProfileChanged,
+    /// A compaction checkpoint was taken.
     CompactCheckpoint,
+    /// Workspace rules were loaded into the prompt.
     RulesActivated,
+    /// A path was refused by the workspace policy.
     PathDenied,
+    /// A durable intent record was written before a tool call.
     IntentCommitted,
+    /// A usage row was recorded.
     UsageCommitted,
+    /// The session was forked.
     SessionForked,
+    /// A lane was locked to a holder.
     LaneLocked,
+    /// A recovery was recorded for an intent.
     RecoveryMarked,
+    /// The settings a model step's request was built with, emitted once per request just before it
+    /// is handed to the provider, when `step_settings_event_enabled` is on. Payload: a
+    /// `StepSettings`.
     StepSettings,
+    /// ----- Candidate verification lifecycle ----- These events describe stage progress only.
+    /// Projection of content to a public delivery channel remains the responsibility of the caller.
     CandidateReady,
+    /// Verification of a candidate started.
     VerificationStarted,
+    /// Verification of a candidate reported.
     VerificationReported,
+    /// A repair turn was requested after verification.
     RepairRequested,
+    /// The release decision of a candidate was made.
     ReleaseDecided,
+    /// One atomic projection of an immutable candidate after a release/warn decision.  It is
+    /// distinct from the incremental content-block frames that gated delivery intentionally
+    /// withholds.
     CandidateReleased,
 }
 
