@@ -12,8 +12,9 @@
 //! `inspect.signature` are applied here, once, when the extension loads
 //! (`facade_signatures/apply.py`): a class gets a `__signature__` built on
 //! its first use, an `async` function or method a Python function over the
-//! native one with the pin's signature and nature. The classes' rows are
-//! parsed on the first `inspect.signature` of one of them.
+//! native one with the pin's signature and nature. The rows are parsed on
+//! the first `inspect.signature` of anything they describe: importing the
+//! package builds no signature.
 
 use std::ffi::CString;
 
@@ -21,8 +22,8 @@ use pyo3::exceptions::PyValueError;
 use pyo3::prelude::*;
 
 const APPLY: &str = include_str!("facade_signatures/apply.py");
-const CALLABLES: &str = include_str!("facade_signatures/callables.json");
-const CLASSES: &str = include_str!("facade_signatures/classes.json");
+const INDEX: &str = include_str!("facade_signatures/index.json");
+const ROWS: &str = include_str!("facade_signatures/rows.json");
 
 /// Apply the tables to every namespace of the extension. Run last, when
 /// every class and function is registered. The keys the tables name that
@@ -39,14 +40,14 @@ pub(crate) fn apply(m: &Bound<'_, PyModule>) -> PyResult<()> {
     )?;
     module.delattr("__file__")?;
     let loads = py.import("json")?.getattr("loads")?;
-    let tables = loads.call1((CALLABLES,))?;
-    let classes = module.getattr("lazy_rows")?.call1((CLASSES,))?;
+    let tables = loads.call1((INDEX,))?;
+    let rows = module.getattr("lazy_rows")?.call1((ROWS,))?;
     let (_, missing): (usize, Vec<String>) = module
         .getattr("apply")?
         .call1((
             tables.get_item("callables")?,
             tables.get_item("class_keys")?,
-            classes,
+            rows,
         ))?
         .extract()?;
     m.add("_pin_signatures_missing", missing)?;

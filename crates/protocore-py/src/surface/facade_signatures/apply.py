@@ -3,10 +3,12 @@
 # file, You can obtain one at https://mozilla.org/MPL/2.0/.
 """The pin's signatures on the extension's callables, run once when the extension loads.
 
-``apply(callables, class_keys, classes)`` takes the tables
-``export/scripts/gen_pin_signatures.py`` writes: the rows of the functions
-and methods and the names of the classes (``callables.json``), and the
-classes' rows (``classes.json``), read on first use:
+``apply(callables, class_keys, rows)`` takes the tables
+``export/scripts/gen_pin_signatures.py`` writes: the functions and methods
+by kind and nature, and the names of the classes (``index.json``), read when
+the extension loads; and every row (``rows.json``), parsed on the first
+``inspect.signature`` of anything in it. Importing the package builds no
+signature:
 
 * a class (``classes``, a callable returning its rows when first needed)
   gets a ``__signature__`` that is built from its row on the first
@@ -105,10 +107,46 @@ def _signature(row, module):
     return inspect.Signature(params, return_annotation=_annotation(row["ret"], module), __validate_parameters__=False)
 
 
+class _LazySignature(inspect.Signature):
+    """The pin's signature of a function or method, built on first use.
+
+    A function's ``__signature__`` must be a ``Signature``; this one reads
+    its parameters out of the table only when somebody asks for them, so
+    importing the package builds none of them.
+    """
+
+    __slots__ = ("_key", "_rows", "_built")
+
+    def __init__(self, key, rows):  # noqa: D107 - not Signature's constructor
+        self._key = key
+        self._rows = rows
+        self._built = None
+
+    def _signature(self):
+        if self._built is None:
+            self._built = _signature(self._rows()[self._key], self._key.partition(":")[0])
+        return self._built
+
+    @property
+    def _parameters(self):
+        return self._signature()._parameters
+
+    @property
+    def _return_annotation(self):
+        return self._signature()._return_annotation
+
+    def replace(self, **changes):
+        return self._signature().replace(**changes)
+
+    def __reduce__(self):
+        return self._signature().__reduce__()
+
+
 class _ClassSignature:
     """``__signature__`` of one class, built on first use."""
 
     __slots__ = ("key", "owner", "rows", "built")
+
 
     def __init__(self, key, owner, rows):
         self.key = key
@@ -125,9 +163,11 @@ class _ClassSignature:
         return self.built
 
 
-def _forwarding(native, row, module, qualname):
-    """A Python function over ``native`` with the pin's signature and nature."""
-    if row["async"] == "ag":
+def _forwarding(native, key, nature, rows):
+    """A Python function over ``native`` with the pin's signature and nature
+    (``"co"``, ``"ag"`` or ``None``)."""
+    module, _, qualname = key.partition(":")
+    if nature == "ag":
 
         async def function(*args, **kwargs):
             inner = native(*args, **kwargs)
@@ -144,13 +184,13 @@ def _forwarding(native, row, module, qualname):
         def function(*args, **kwargs):
             return native(*args, **kwargs)
 
-        if row["async"] == "co":
+        if nature == "co":
             inspect.markcoroutinefunction(function)
     function.__name__ = qualname.rpartition(".")[2]
     function.__qualname__ = qualname
     function.__module__ = module
     function.__doc__ = getattr(native, "__doc__", None)
-    function.__signature__ = _signature(row, module)
+    function.__signature__ = _LazySignature(key, rows)
     # Read by export/scripts/gen_pin_signatures.py: put here from the table;
     # and the native object it stands for, which a check for a method the
     # host replaced takes as the class's own.
@@ -177,29 +217,33 @@ def _namespace(module):
     return "protocore._rs" if module == "protocore" else "protocore._rs." + module[len("protocore."):]
 
 
-def apply(callables, class_keys, classes):
-    """Put the table's signatures in place; returns ``(applied, missing)``."""
+def apply(callables, class_keys, rows):
+    """Put the table's signatures in place; returns ``(applied, missing)``.
+
+    ``callables`` maps a function's or method's key to ``[kind, nature]``;
+    ``rows`` returns every row of the table, parsed on its first call.
+    """
     namespaces = {name: mod for name, mod in list(sys.modules.items()) if name == "protocore._rs" or name.startswith("protocore._rs.")}
     replaced = {}
     applied = 0
     missing = []
-    for key, row in callables.items():
+    for key, (kind, nature) in callables.items():
         module, _, path = key.partition(":")
         holder = namespaces.get(_namespace(module))
         owner_name, _, member = path.rpartition(".")
         try:
             if not owner_name:
                 native = getattr(holder, path)
-                wrapper = _forwarding(native, row, module, path)
+                wrapper = _forwarding(native, key, nature, rows)
                 replaced[id(native)] = (native, wrapper)
             else:
                 owner = getattr(holder, owner_name)
                 raw = inspect.getattr_static(owner, member)
                 native = raw.__func__ if isinstance(raw, (staticmethod, classmethod)) else raw
-                wrapper = _forwarding(native, row, module, path)
-                if row["kind"] == "static":
+                wrapper = _forwarding(native, key, nature, rows)
+                if kind == "static":
                     wrapper = staticmethod(wrapper)
-                elif row["kind"] == "classmethod":
+                elif kind == "classmethod":
                     wrapper = classmethod(wrapper)
                 setattr(owner, member, wrapper)
         except Exception:
@@ -220,7 +264,7 @@ def apply(callables, class_keys, classes):
             if not isinstance(owner, type) or "__signature__" in vars(owner):
                 missing.append(key)
                 continue
-            owner.__signature__ = _ClassSignature(key, owner, classes)
+            owner.__signature__ = _ClassSignature(key, owner, rows)
         except Exception:
             missing.append(key)
             continue

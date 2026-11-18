@@ -25,9 +25,8 @@ import pytest
 import protocore._rs
 
 TABLES = Path(__file__).resolve().parents[1] / "src" / "surface" / "facade_signatures"
-CALLABLES = json.loads((TABLES / "callables.json").read_text(encoding="utf-8"))
-CLASSES = json.loads((TABLES / "classes.json").read_text(encoding="utf-8"))
-ROWS = {**CALLABLES["callables"], **CLASSES}
+INDEX = json.loads((TABLES / "index.json").read_text(encoding="utf-8"))
+ROWS = json.loads((TABLES / "rows.json").read_text(encoding="utf-8"))
 #: An object's address in a repr, which the table does not keep.
 ADDRESS = re.compile(r" at 0x[0-9a-f]+")
 
@@ -42,7 +41,7 @@ def _resolve(key: str):
 
 def test_every_row_was_applied() -> None:
     assert protocore._rs._pin_signatures_missing == []
-    assert sorted(CALLABLES["class_keys"]) == sorted(CLASSES)
+    assert sorted([*INDEX["callables"], *INDEX["class_keys"]]) == sorted(ROWS)
 
 
 @pytest.mark.parametrize("key", sorted(ROWS))

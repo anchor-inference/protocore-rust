@@ -36,11 +36,11 @@ from pathlib import Path
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 TABLES = REPO_ROOT / "crates" / "protocore-py" / "src" / "surface" / "facade_signatures"
-#: The functions and methods, and the names of the classes: read when the
-#: extension loads.
-CALLABLES = TABLES / "callables.json"
-#: The classes' rows: read on the first ``inspect.signature`` of a class.
-CLASSES = TABLES / "classes.json"
+#: The functions and methods by kind and nature, and the names of the
+#: classes: read when the extension loads.
+INDEX = TABLES / "index.json"
+#: Every row: parsed on the first ``inspect.signature`` of anything in it.
+ROWS = TABLES / "rows.json"
 
 # Run in each interpreter: every public callable of the package, by
 # `module:attr.path`, with what `inspect` reads of it.
@@ -200,12 +200,12 @@ def main() -> int:
     parser.add_argument("--check", action="store_true")
     args = parser.parse_args()
     table = build(args.reference_python, args.wheel_python)
-    classes = {key: row for key, row in table.items() if row["kind"] == "class"}
-    callables = {key: row for key, row in table.items() if row["kind"] != "class"}
+    callables = {key: [row["kind"], row["async"]] for key, row in table.items() if row["kind"] != "class"}
+    classes = sorted(key for key, row in table.items() if row["kind"] == "class")
     texts = {
-        CALLABLES: json.dumps({"callables": callables, "class_keys": sorted(classes)},
-                              indent=1, sort_keys=True, ensure_ascii=False) + "\n",
-        CLASSES: json.dumps(classes, separators=(",", ":"), sort_keys=True, ensure_ascii=False) + "\n",
+        INDEX: json.dumps({"callables": callables, "class_keys": classes},
+                          indent=1, sort_keys=True, ensure_ascii=False) + "\n",
+        ROWS: json.dumps(table, indent=0, sort_keys=True, ensure_ascii=False) + "\n",
     }
     if args.check:
         stale = [path for path, text in texts.items()
