@@ -477,6 +477,17 @@ enum RunState {
     Done,
 }
 
+impl crate::gc::Trace for RunState {
+    fn trace(&self, visit: &pyo3::PyVisit<'_>) -> Result<(), pyo3::PyTraverseError> {
+        match self {
+            RunState::WaitPrior(awaiting) | RunState::Writing(awaiting, _) => {
+                crate::gc::Trace::trace(awaiting, visit)
+            }
+            RunState::Start | RunState::Done => Ok(()),
+        }
+    }
+}
+
 /// The coroutine of one queued write (`OrderedHistoryPersister._run`).
 struct RunBody {
     persister: Py<PyOrderedHistoryPersister>,
@@ -593,7 +604,19 @@ impl RunBody {
     }
 }
 
+crate::gc::trace_fields!(RunBody {
+    persister,
+    engine,
+    delta,
+    prior,
+    state
+});
+
 impl Body for RunBody {
+    fn trace(&self, visit: &pyo3::PyVisit<'_>) -> Result<(), pyo3::PyTraverseError> {
+        crate::gc::Trace::trace(self, visit)
+    }
+
     fn step(&mut self, py: Python<'_>, input: Input<'_>) -> PyResult<Step> {
         match (&self.state, input) {
             // Thrown before the body started: the reference's `try` is not
@@ -663,7 +686,13 @@ impl FlushBody {
     }
 }
 
+crate::gc::trace_fields!(FlushBody { persister, waiting });
+
 impl Body for FlushBody {
+    fn trace(&self, visit: &pyo3::PyVisit<'_>) -> Result<(), pyo3::PyTraverseError> {
+        crate::gc::Trace::trace(self, visit)
+    }
+
     fn step(&mut self, py: Python<'_>, input: Input<'_>) -> PyResult<Step> {
         match self.waiting.take() {
             None => match input {

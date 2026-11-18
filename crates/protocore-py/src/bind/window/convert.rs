@@ -172,6 +172,12 @@ pub(super) fn replace<'py>(
 /// its `__await__` gave, resumed with what the task hands the body.
 pub(super) struct Awaiting(Py<PyAny>);
 
+impl crate::gc::Trace for Awaiting {
+    fn trace(&self, visit: &pyo3::PyVisit<'_>) -> Result<(), pyo3::PyTraverseError> {
+        crate::gc::Trace::trace(&self.0, visit)
+    }
+}
+
 /// What resuming an [`Awaiting`] did.
 pub(super) enum Resumed {
     /// It suspended: hand this to the task.
