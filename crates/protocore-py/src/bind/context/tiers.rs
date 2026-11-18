@@ -342,7 +342,7 @@ impl PyCompactionState {
                         });
                     }
                     2 => {
-                        let mut ids = std::collections::HashSet::new();
+                        let mut ids = indexmap::IndexSet::new();
                         for id in value.try_iter()? {
                             ids.insert(id?.extract::<String>()?);
                         }
@@ -488,7 +488,9 @@ impl PyCompactionState {
             }
             ("ids", "discard") => {
                 if let Ok(id) = key()?.extract::<String>() {
-                    engine.with_state_host(|s| s.compaction_state.summarised_turn_ids.remove(&id));
+                    engine.with_state_host(|s| {
+                        s.compaction_state.summarised_turn_ids.shift_remove(&id)
+                    });
                 }
                 Ok(none())
             }

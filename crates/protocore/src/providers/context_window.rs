@@ -19,7 +19,7 @@ use std::collections::HashMap;
 use std::sync::LazyLock;
 
 use indexmap::IndexMap;
-use regex::{Regex, RegexBuilder};
+use regex::Regex;
 use serde_json::{Map, Value};
 
 use crate::json_utils::pystr::is_py_space;
@@ -153,10 +153,7 @@ static STATED_WINDOW: LazyLock<Vec<Regex>> = LazyLock::new(|| {
     STATED_WINDOW_PATTERNS
         .iter()
         .map(|pattern| {
-            RegexBuilder::new(pattern)
-                .case_insensitive(true)
-                .build()
-                .expect("valid pattern")
+            crate::runtime::text_analysis::pyre::compile(pattern, true).expect("valid pattern")
         })
         .collect()
 });

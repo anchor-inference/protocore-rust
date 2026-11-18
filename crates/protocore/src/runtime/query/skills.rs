@@ -306,7 +306,7 @@ pub const COMMAND_NAME_PATTERN_SOURCE: &str = r"<command-name>([^<\s][^<]*?)</co
 
 /// `_COMMAND_NAME_PATTERN`.
 static COMMAND_NAME_PATTERN: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
-    regex::Regex::new(&format!("(?i){COMMAND_NAME_PATTERN_SOURCE}"))
+    crate::runtime::text_analysis::pyre::compile(COMMAND_NAME_PATTERN_SOURCE, true)
         .expect("the command-name pattern compiles")
 });
 

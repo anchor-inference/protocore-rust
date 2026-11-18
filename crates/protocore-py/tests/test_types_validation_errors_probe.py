@@ -46,6 +46,32 @@ STAMP = "2026-01-02T03:04:05Z"
 MODES = ("init", "validate", "json")
 
 
+def _nested(depth: int) -> Any:
+    value: Any = 1
+    for _ in range(depth):
+        value = {"k": value}
+    return value
+
+
+# Values of the right type that a validator of the pin running after a
+# field's type refuses: a blank or padded identifier, a media type that is no
+# image, text past each cap, a non-finite float or runaway nesting inside a
+# mapping, more images than a result carries. Each field the pin validates
+# after its type is given each in turn, alone and beside a value of the wrong
+# type in another field, and a case stays only where the pin refuses it.
+AFTER_PALETTE: list[Any] = [
+    "",
+    " padded ",
+    "text/plain",
+    "x" * (128 * 1024 + 1),
+    "\u00e9" * (25_000 + 1),
+    {"k": float("nan")},
+    {"k": [1.5, float("inf")]},
+    _nested(201),
+    [{"blob_ref": "b"}] * 17,
+]
+
+
 def models(package: Any) -> list[tuple[str, type]]:
     """Every model class a module of the package declares, by qualified name."""
     import pydantic
@@ -241,6 +267,14 @@ def make_cases(tree: str) -> dict[str, Any]:
             for at, value in enumerate(PALETTE):
                 add(qual, f"value:{name}:{at}", {**valid, name: value})
         add(qual, "all-wrong", {**{name: 12345 for name in fields}, "zz_probe": [1]})
+        after = [field for decorator in cls.__pydantic_decorators__.field_validators.values()
+                 if decorator.info.mode == "after" for field in decorator.info.fields]
+        for name in after:
+            other = next((field for field in fields if field != name), None)
+            for at, value in enumerate(AFTER_PALETTE):
+                add(qual, f"after:{name}:{at}", {**valid, name: value})
+                if other is not None:
+                    add(qual, f"after+wrong:{name}:{at}", {**valid, name: value, other: 12345})
         for name, inner, how in nested_fields(cls):
             inner_valid = valid_input(inner)
             if inner_valid is None:

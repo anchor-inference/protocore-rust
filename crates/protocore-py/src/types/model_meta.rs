@@ -67,6 +67,12 @@ pub(crate) struct ModelSpec {
     /// The fields a `mode="before"` field validator of the class reads, in
     /// the order the validators name them.
     pub before: &'static [&'static str],
+    /// The fields a `mode="after"` field validator of the class reads, in
+    /// the order the validators name them.
+    pub after: &'static [&'static str],
+    /// The class's own `model_config`, as the JSON text of the mapping in
+    /// the order the reference states it.
+    pub config: &'static str,
     /// Whether the class declares a model validator (its own checks of the
     /// whole document, after its fields).
     pub checked: bool,
@@ -470,6 +476,20 @@ pub(crate) fn declared_fields(py: Python<'_>, name: &str) -> PyResult<Py<PyDict>
     let made = build_declared_fields(py, name)?;
     built.set_item(name, made.bind(py))?;
     Ok(made)
+}
+
+/// The class's `model_config`, the mapping the reference states, a new
+/// mapping for each class (Pydantic gives every class one of its own).
+pub(crate) fn declared_config(py: Python<'_>, name: &str) -> PyResult<Py<PyDict>> {
+    let Some(spec) = model(name) else {
+        return Err(pyo3::exceptions::PyKeyError::new_err(name.to_string()));
+    };
+    let parsed: serde_json::Value = serde_json::from_str(spec.config)
+        .map_err(|e| pyo3::exceptions::PyValueError::new_err(e.to_string()))?;
+    Ok(crate::types::pydantic::json_to_py(py, &parsed)?
+        .into_bound(py)
+        .cast_into::<PyDict>()?
+        .unbind())
 }
 
 fn build_declared_fields(py: Python<'_>, name: &str) -> PyResult<Py<PyDict>> {
@@ -1516,6 +1536,12 @@ macro_rules! model_class_fields {
             #[classattr]
             fn model_fields(py: pyo3::Python<'_>) -> pyo3::PyResult<pyo3::Py<pyo3::types::PyDict>> {
                 $crate::types::model_meta::declared_fields(py, $pyname)
+            }
+
+            /// The class's configuration, as the reference states it.
+            #[classattr]
+            fn model_config(py: pyo3::Python<'_>) -> pyo3::PyResult<pyo3::Py<pyo3::types::PyDict>> {
+                $crate::types::model_meta::declared_config(py, $pyname)
             }
         }
     };

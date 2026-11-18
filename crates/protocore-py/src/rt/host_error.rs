@@ -233,7 +233,17 @@ fn classified_fields(verdict: &Bound<'_, PyAny>) -> ClassifiedFields {
             .map(|reason| reason.getattr("value").unwrap_or(reason))
             .map(|reason| {
                 crate::types::pydantic::py_to_value(&reason).unwrap_or_else(|_| {
-                    serde_json::Value::from(reason.str().map(|t| t.to_string()).unwrap_or_default())
+                    // The pin puts the object itself into the event's
+                    // payload; a JSON payload cannot hold it, so its text
+                    // goes there, and the host is told.
+                    let text = reason.str().map(|t| t.to_string()).unwrap_or_default();
+                    tracing::warn!(
+                        target: "protocore.runtime.query",
+                        "DIAG query.classified_reason_not_data type={} - the error event carries str(reason) \
+                         where the reference carries the object; give the verdict a reason that is JSON data",
+                        reason.get_type().name().map(|n| n.to_string()).unwrap_or_default()
+                    );
+                    serde_json::Value::from(text)
                 })
             }),
         retryable: flag("retryable"),

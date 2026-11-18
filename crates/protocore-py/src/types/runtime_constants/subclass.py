@@ -251,6 +251,11 @@ def init_subclass(cls: type, **kwargs: Any) -> None:
                 pass
     for name, value in _PROTOCOL.items():
         setattr(cls, name, value)
+    # Pydantic's merge of the configuration: the parent's, updated by what
+    # the body states, a mapping of the class's own.
+    parent = next((base.__dict__["model_config"] for base in cls.__mro__[1:]
+                   if "model_config" in base.__dict__), {})
+    cls.model_config = {**parent, **(body.get("model_config") or {})}
 
 
 def _new(cls: type, /, **data: Any) -> Any:

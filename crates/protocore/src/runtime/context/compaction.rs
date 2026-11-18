@@ -177,7 +177,10 @@ pub struct CompactionAttempt {
 pub struct CompactionState {
     pub retry_count: i64,
     pub reactive_retry_count: i64,
-    pub summarised_turn_ids: HashSet<String>,
+    /// In the order the anchors were summarised: the pin's `set` lists in
+    /// an order its interpreter decides from this one (the binding builds
+    /// that set where a snapshot reaches Python).
+    pub summarised_turn_ids: indexmap::IndexSet<String>,
     pub blob_refs_created: Vec<String>,
     /// How many passes the summariser has failed on a unit, by anchor key.
     pub failed_anchor_keys: indexmap::IndexMap<String, i64>,
@@ -196,7 +199,7 @@ fn injection_patterns() -> &'static [regex::Regex] {
     RES.get_or_init(|| {
         INJECTION_PATTERNS
             .iter()
-            .map(|p| regex::Regex::new(&p.replace(r"\s", r"[\s\x1c-\x1f]")).expect("compiles"))
+            .map(|p| crate::runtime::text_analysis::pyre::compile(p, false).expect("compiles"))
             .collect()
     })
 }
@@ -423,10 +426,13 @@ pub fn keep_reads_matcher(pattern: &str) -> Result<Arc<Regex>, CompactionError> 
     {
         return Ok(found);
     }
-    let compiled = Arc::new(Regex::new(pattern).map_err(|e| CompactionError::Pattern {
-        pattern: pattern.to_string(),
-        message: e.to_string(),
-    })?);
+    let translated = crate::runtime::text_analysis::pyre::translate(pattern, false);
+    let compiled = Arc::new(
+        Regex::new(&translated).map_err(|e| CompactionError::Pattern {
+            pattern: pattern.to_string(),
+            message: e.to_string(),
+        })?,
+    );
     cache.with(|c| {
         c.push((pattern.to_string(), compiled.clone()));
         if c.len() > CACHE_SIZE {

@@ -156,17 +156,20 @@ fn heading_re() -> &'static Regex {
             })
             .collect();
         let s = format!("[{WS}]");
-        Regex::new(&format!(
+        crate::runtime::text_analysis::pyre::compile(&format!(
             r"(?i)^{s}*(?:#{{1,6}}{s}*)?(?:\*\*|__)?{s}*(?P<name>{}){s}*(?:\*\*|__)?{s}*(?:[:\x{{2014}}-]{s}*(?:\*\*|__)?{s}*(?P<rest>.*))?$",
             names.join("|")
-        ))
+        ), false)
         .expect("the heading pattern compiles")
     })
 }
 
 fn think_re() -> &'static Regex {
     static RE: OnceLock<Regex> = OnceLock::new();
-    RE.get_or_init(|| Regex::new(r"(?si)<think>.*?</think>").expect("compiles"))
+    RE.get_or_init(|| {
+        crate::runtime::text_analysis::pyre::compile(r"(?si)<think>.*?</think>", false)
+            .expect("compiles")
+    })
 }
 
 fn fence_re() -> &'static Regex {

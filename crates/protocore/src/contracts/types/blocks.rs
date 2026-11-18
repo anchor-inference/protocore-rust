@@ -303,12 +303,7 @@ impl ContractModel for ToolResultImage {
                 ));
             }
         }
-        if !self.mime_type.starts_with(IMAGE_MIME_PREFIX) {
-            return Err(format!(
-                "ToolResultImage.mime_type must be an image type, got {:?}",
-                self.mime_type
-            ));
-        }
+        check_image_media_type(&self.mime_type)?;
         reject_runaway_nesting(&self.metadata, "ToolResultImage.metadata")?;
         if self.blob_ref.is_none() == self.data.is_none() {
             return Err("a ToolResultImage carries exactly one of blob_ref and data".into());
@@ -328,6 +323,28 @@ impl ContractModel for ToolResultImage {
         }
         Ok(())
     }
+}
+
+/// `ToolResultImage._image_media_type`: an image type only.
+pub fn check_image_media_type(mime_type: &str) -> Result<(), String> {
+    if !mime_type.starts_with(IMAGE_MIME_PREFIX) {
+        return Err(format!(
+            "ToolResultImage.mime_type must be an image type, got {}",
+            crate::prompts::value::py_repr(&minijinja::Value::from(mime_type))
+                .unwrap_or_else(|_| format!("{mime_type:?}"))
+        ));
+    }
+    Ok(())
+}
+
+/// `ToolUseBlock._cap_arguments`: the arguments' UTF-8 size is capped.
+pub fn cap_tool_call_arguments(arguments_json: &str) -> Result<(), String> {
+    if arguments_json.len() > MAX_TOOL_CALL_ARGUMENT_BYTES {
+        return Err(format!(
+            "tool-call arguments exceed {MAX_TOOL_CALL_ARGUMENT_BYTES} bytes"
+        ));
+    }
+    Ok(())
 }
 
 fn cap_tool_images(images: &[ToolResultImage], field: &str) -> Result<(), String> {
@@ -377,12 +394,7 @@ impl<'de> Deserialize<'de> for ToolUseBlock {
 
 impl ContractModel for ToolUseBlock {
     fn validate(&self) -> Result<(), String> {
-        if self.arguments_json.len() > MAX_TOOL_CALL_ARGUMENT_BYTES {
-            return Err(format!(
-                "tool-call arguments exceed {MAX_TOOL_CALL_ARGUMENT_BYTES} bytes"
-            ));
-        }
-        Ok(())
+        cap_tool_call_arguments(&self.arguments_json)
     }
 }
 

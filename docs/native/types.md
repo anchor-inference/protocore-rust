@@ -251,7 +251,25 @@ What the base does now, beyond the description above (which it keeps):
   `@model_validator` (and version 1 `@validator`), `@computed_field` and
   `@model_serializer` run as Pydantic runs them, collected by Pydantic's own
   `DecoratorInfos`; `@root_validator` and `@validator(each_item=True)` are
-  refused when the class is made.
+  refused when the class is made. A subclass's own `@model_serializer`
+  replaces the parent's (`Message`, `ToolResultBlock`, `ToolResultImage`,
+  `TextBlock` declare one): it is called first, and its handler writes every
+  field the options keep. The `info` a validator is handed is a
+  `ValidationInfo` with Pydantic's `mode`, `context` (of `model_validate`
+  and `model_validate_json`), `field_name`, `data` and `config` (Pydantic's
+  core configuration of the class); before a field's type is read, `data` is
+  known only while no field before it was given, and reading it otherwise
+  raises `UnbuiltError`. A serializer's `info` is a `SerializationInfo` with
+  every attribute of Pydantic's (a model serializer's has no `field_name`).
+  The refusal of a subclass's constructor names the subclass.
+- **`model_config`** of every native model is the mapping the pin states
+  (recorded from the pin by `gen_model_meta.py`); a subclass's is its
+  parent's updated by its own, a mapping of its own, as Pydantic merges it.
+- **The pin's field validators in a refusal** (`model/refusal.py`): every
+  one, `before` (`BEFORE`) and `after` (`AFTER`, 22 fields of 15 models), runs
+  in the mirror as the crate's own check, so a value of the right type that a
+  validator refuses (a padded identifier, a media type, a cap) is a line on
+  its field, beside the lines of the other fields.
 - **Inside a Pydantic model** (`model/pydantic_protocol.py`): a field of a
   host model typed with a native class has a core schema with the class's
   Pydantic reference, dumps through the instance's `model_dump` with the
