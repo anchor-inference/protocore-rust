@@ -66,6 +66,19 @@ pub(crate) struct PyUpcasterRegistry {
     inner: UpcasterRegistry<Step>,
 }
 
+/// The host's upcaster functions (a closure may hold the registry).
+#[pymethods]
+impl PyUpcasterRegistry {
+    fn __traverse__(&self, visit: pyo3::PyVisit<'_>) -> Result<(), pyo3::PyTraverseError> {
+        crate::gc::guarded(|| {
+            self.inner.steps().values().try_for_each(|step| match step {
+                Step::Host(function) => visit.call(function),
+                Step::Builtin(_) => Ok(()),
+            })
+        })
+    }
+}
+
 impl PyUpcasterRegistry {
     fn builtin() -> Self {
         let mut inner = UpcasterRegistry::new(SNAPSHOT_SCHEMA_VERSION);
