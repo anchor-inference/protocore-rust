@@ -259,7 +259,9 @@ impl WriteBack {
         let made = facade_class(py, &format!("{CONTRACT}.TurnPolicyOutcome"))?.call0()?;
         outcome_into_host(&outcome, &made)?;
         turn.setattr("outcome", made)?;
-        let displaced = self.written.with(|written| std::mem::replace(written, cell));
+        let displaced = self
+            .written
+            .with(|written| std::mem::replace(written, cell));
         drop(displaced);
         Ok(())
     }
@@ -289,8 +291,15 @@ fn report_into(left: &Left) -> core::ConsultationReport {
 /// closed the generator (`aclose`, `break`) stopped it at the event it had,
 /// as the reference's `GeneratorExit` stops a policy at its `yield`: the
 /// host keeps what was written before that event.
-fn left_at_end(ran: &Result<(), protocore::runtime::query_engine::TurnError>, turn: &TurnContext, left: &Left) {
-    if matches!(ran, Err(protocore::runtime::query_engine::TurnError::Closed)) {
+fn left_at_end(
+    ran: &Result<(), protocore::runtime::query_engine::TurnError>,
+    turn: &TurnContext,
+    left: &Left,
+) {
+    if matches!(
+        ran,
+        Err(protocore::runtime::query_engine::TurnError::Closed)
+    ) {
         return;
     }
     let reached = (turn.flags.snapshot(), turn.outcome.clone());

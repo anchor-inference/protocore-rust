@@ -1654,8 +1654,7 @@ fn remembered_object<'py, S: ListSpec>(
     field: ListField,
     index: usize,
     item: &S::Item,
-) -> PyResult<Bound<'py, PyAny>>
-{
+) -> PyResult<Bound<'py, PyAny>> {
     if let Some(object) = super::items::object_at(py, engine, field, index)
         && S::from_host(&object).is_ok_and(|held| &held == item)
     {

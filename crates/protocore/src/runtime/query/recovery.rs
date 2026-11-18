@@ -686,4 +686,3 @@ pub fn output_cap_policy(
         },
     })
 }
-

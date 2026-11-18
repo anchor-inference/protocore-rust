@@ -126,7 +126,10 @@ fn read_cap_inputs(value: &Bound<'_, PyAny>) -> PyResult<(CapInputs, bool)> {
             .find(|name| own.contains(**name).unwrap_or(false))
     {
         return Err(refused(
-            format!("{} object", cls.qualname().map(|n| n.to_string()).unwrap_or_default()),
+            format!(
+                "{} object",
+                cls.qualname().map(|n| n.to_string()).unwrap_or_default()
+            ),
             name,
         ));
     }
@@ -343,9 +346,7 @@ impl HostToolDispatcher for PyHostDispatcher {
         // with the turn's calls into the host.
         crate::rt::counters::INLINE_HOST_CALLS.bump();
         let read = drive.on_loop_blocking(move |py| {
-            Some(
-                read_cap_inputs(dispatcher.bind(py)).map_err(|err| port_error_from_py(py, err)),
-            )
+            Some(read_cap_inputs(dispatcher.bind(py)).map_err(|err| port_error_from_py(py, err)))
         });
         match read {
             Some(Ok((inputs, watched))) => {

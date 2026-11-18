@@ -193,12 +193,9 @@ fn lifecycle_registry(engine: &Bound<'_, PyAny>) -> PyResult<Py<PyAny>> {
 
 /// Whether `correctness_bind.lifecycle_registry` is not the extension's.
 pub(crate) fn registry_replaced(py: Python<'_>) -> PyResult<bool> {
-    Ok(!py
-        .import(MODULE)?
-        .getattr("lifecycle_registry")?
-        .is(&py
-            .import("protocore._rs.runtime.correctness_bind")?
-            .getattr("lifecycle_registry")?))
+    Ok(!py.import(MODULE)?.getattr("lifecycle_registry")?.is(&py
+        .import("protocore._rs.runtime.correctness_bind")?
+        .getattr("lifecycle_registry")?))
 }
 
 pub(super) fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
