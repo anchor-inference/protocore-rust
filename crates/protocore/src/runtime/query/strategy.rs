@@ -163,17 +163,15 @@ impl StrategyEngine for PlanHost<'_> {
 
     fn manifest_request<'a>(
         &'a self,
-        _cx: &'a CallCx,
-        _request: &'a LLMRequest,
-        _call_purpose: &'static str,
+        cx: &'a CallCx,
+        request: &'a LLMRequest,
+        call_purpose: &'static str,
     ) -> BoxFuture<'a, Result<(), PortError>> {
-        // Inert with no sink configured (`query.py:1847`).
-        let sink = self.engine.config().request_manifest_sink.is_some();
         Box::pin(async move {
-            if sink {
-                return Err(unbuilt("stream", "_manifest_request with a manifest sink"));
-            }
-            Ok(())
+            super::stream::manifest_request(self.engine, cx, request, call_purpose)
+                .await
+                .map(drop)
+                .map_err(PortError::from)
         })
     }
 

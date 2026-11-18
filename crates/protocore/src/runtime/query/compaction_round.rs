@@ -298,6 +298,7 @@ fn compaction_model(engine: &QueryEngine, cx: &CallCx) -> Option<CompactionModel
         crate::ports::native(async move {
             super::stream::manifest_request(&engine, &cx, &request, "compaction_summary")
                 .await
+                .map(drop)
                 .map_err(PortError::from)
         })
     });

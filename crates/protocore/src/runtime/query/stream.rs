@@ -638,7 +638,7 @@ pub async fn drive_one_stream(
         );
     }
     // `_manifest_request(engine, request, call_purpose="run")` (`query.py:5319`).
-    manifest_request(engine, cx, &request, "run").await?;
+    let _ = manifest_request(engine, cx, &request, "run").await?;
     // `_record_step_settings` (`query.py:5323`), after the fit and the manifest.
     let settings = record_step_settings(engine, cx, &request, &advert_digest, None)?;
     if rc.step_settings_event_enabled {
@@ -1487,13 +1487,13 @@ pub async fn manifest_request(
     cx: &CallCx,
     request: &LLMRequest,
     call_purpose: &str,
-) -> Result<(), TurnError> {
+) -> Result<Option<crate::contracts::observability::RequestManifest>, TurnError> {
     use crate::contracts::observability::{
         ManifestScope, REQUEST_MANIFEST_SCHEMA_KEY, build_request_manifest, constants_digest,
     };
     let config = engine.config();
     let Some(sink) = config.request_manifest_sink.clone() else {
-        return Ok(());
+        return Ok(None);
     };
     let provider_chain_model = match cx.ports().provider_chain.clone() {
         Some(chain) => Some(chain.current_model_name(cx)?),
@@ -1524,7 +1524,7 @@ pub async fn manifest_request(
     let attempt_id = manifest.attempt_id.clone();
     let bodies: std::collections::BTreeMap<String, Vec<u8>> = bodies.into_iter().collect();
     match sink
-        .record_request_manifest(cx, manifest, &manifest_id, bodies)
+        .record_request_manifest(cx, manifest.clone(), &manifest_id, bodies)
         .await
     {
         Ok(()) => {}
@@ -1542,7 +1542,7 @@ pub async fn manifest_request(
             );
         }
     }
-    Ok(())
+    Ok(Some(manifest))
 }
 
 /// `_record_step_settings` (`query.py:1898`).
