@@ -765,31 +765,16 @@ pub fn sibling_primitives(engine: &QueryEngine) -> SiblingPrimitives {
 pub fn truncated_tool_call_policy(
     engine: &QueryEngine,
 ) -> crate::runtime::turn_policies::truncated_tool_call::TruncatedToolCallRecoveryPolicy {
-    use crate::runtime::turn_policies::RunCounter;
     use crate::runtime::turn_policies::truncated_tool_call::{
         TruncatedToolCallArgs, TruncatedToolCallRecoveryPolicy,
     };
     let e = || engine.clone();
-    let (r1, r2, r3, t, us, re) = (e(), e(), e(), e(), e(), e());
+    let (t, us, re) = (e(), e(), e());
     let siblings = sibling_primitives(engine);
     TruncatedToolCallRecoveryPolicy::new(TruncatedToolCallArgs {
         // `_truncation_recoveries_spent` / `_charge_truncation_recovery` /
         // `_reset_truncation_recoveries` (`query.py:753-763`).
-        recoveries: RunCounter {
-            read: Arc::new(move |_, _| {
-                Ok(r1.with_state_host(|s| s.per_turn.tool_call_truncated_recovery_count))
-            }),
-            charge: Arc::new(move |_, _| {
-                Ok(r2.with_state_host(|s| {
-                    s.per_turn.tool_call_truncated_recovery_count += 1;
-                    s.per_turn.tool_call_truncated_recovery_count
-                }))
-            }),
-            reset: Arc::new(move |_, _| {
-                r3.with_state_host(|s| s.per_turn.tool_call_truncated_recovery_count = 0);
-                Ok(())
-            }),
-        },
+        recoveries: super::recovery::RunCount::TruncationRecoveries.counter(engine),
         llm_terminal: Arc::new(move |_, _, exc, kind, out| {
             let engine = t.clone();
             Box::pin(async move { super::emit_llm_terminal(&engine, exc, kind, out).await })

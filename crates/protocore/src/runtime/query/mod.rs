@@ -2363,29 +2363,10 @@ pub mod policies {
     /// (`stream::strip_stream_repeat`); the identical-call count is kept on
     /// every round, as the reference keeps it.
     fn stream_loop_guard(engine: &QueryEngine) -> StreamLoopGuardPolicy {
-        use crate::runtime::turn_policies::RunCounter;
-        let (e1, e2, e3, e4, e5) = (
-            engine.clone(),
-            engine.clone(),
-            engine.clone(),
-            engine.clone(),
-            engine.clone(),
-        );
+        let (e4, e5) = (engine.clone(), engine.clone());
         // `_loop_guard_nudges_spent` / `_charge_loop_guard_nudge` /
         // `_reset_loop_guard_nudges` (`query.py:1277-1287`).
-        let nudges = RunCounter {
-            read: Arc::new(move |_, _| Ok(e1.with_state_host(|s| s.loop_guard_nudge_count))),
-            charge: Arc::new(move |_, _| {
-                Ok(e2.with_state_host(|s| {
-                    s.loop_guard_nudge_count += 1;
-                    s.loop_guard_nudge_count
-                }))
-            }),
-            reset: Arc::new(move |_, _| {
-                e3.with_state_host(|s| s.loop_guard_nudge_count = 0);
-                Ok(())
-            }),
-        };
+        let nudges = super::recovery::RunCount::LoopGuardNudges.counter(engine);
         let block_identical = Arc::new(
             move |_: &CallCx,
                   _: &dyn TurnState,
@@ -2705,50 +2686,16 @@ pub mod policies {
     /// skeleton's round refuses before it gets here; their primitives say so
     /// if reached.
     fn empty_model_turn(engine: &QueryEngine) -> EmptyModelTurnPolicy {
-        use crate::runtime::turn_policies::RunCounter;
-        let counter = |read: fn(&crate::runtime::query_engine::EngineState) -> i64,
-                       write: fn(
-            &mut crate::runtime::query_engine::EngineState,
-            Option<i64>,
-        ) -> i64| {
-            let (e1, e2, e3) = (engine.clone(), engine.clone(), engine.clone());
-            RunCounter {
-                read: Arc::new(move |_, _| Ok(e1.with_state_host(|s| read(s)))),
-                charge: Arc::new(move |_, _| Ok(e2.with_state_host(|s| write(s, None)))),
-                reset: Arc::new(move |_, _| {
-                    e3.with_state_host(|s| write(s, Some(0)));
-                    Ok(())
-                }),
-            }
-        };
+        use super::recovery::RunCount;
         let empty_rounds = {
-            let mut c = counter(
-                |s| s.consecutive_empty_responses,
-                |s, to| {
-                    s.consecutive_empty_responses = to.unwrap_or(s.consecutive_empty_responses + 1);
-                    s.consecutive_empty_responses
-                },
-            );
+            let mut c = RunCount::EmptyRounds.counter(engine);
             // `_charge_empty_round` (`query.py:513`) draws on the recovery
             // budget.
             c.charge = super::recovery::charge_empty_round(engine);
             c
         };
-        let post_tool_nudges = counter(
-            |s| s.per_turn.post_tool_empty_nudge_count,
-            |s, to| {
-                s.per_turn.post_tool_empty_nudge_count =
-                    to.unwrap_or(s.per_turn.post_tool_empty_nudge_count + 1);
-                s.per_turn.post_tool_empty_nudge_count
-            },
-        );
-        let reasoning_cut_rounds = counter(
-            |s| s.reasoning_length_cut_count,
-            |s, to| {
-                s.reasoning_length_cut_count = to.unwrap_or(s.reasoning_length_cut_count + 1);
-                s.reasoning_length_cut_count
-            },
-        );
+        let post_tool_nudges = RunCount::PostToolNudges.counter(engine);
+        let reasoning_cut_rounds = RunCount::ReasoningCutRounds.counter(engine);
         let nudge_engine = engine.clone();
         let state_engine = engine.clone();
         EmptyModelTurnPolicy::new(EmptyModelTurnArgs {
@@ -2952,7 +2899,6 @@ pub mod policies {
     /// retry in place, a wind-down, the context-overflow recovery and the
     /// preserved-answer finish are the stream area's and say so if reached.
     fn provider_failure(engine: &QueryEngine) -> ProviderFailurePolicy {
-        use crate::runtime::turn_policies::RunCounter;
         use crate::runtime::turn_policies::provider_failure::ErrorLogger;
         let logger = |engine: QueryEngine, name: &'static str, traceback: bool| -> ErrorLogger {
             Arc::new(move |_, _, exc| {
@@ -2987,14 +2933,7 @@ pub mod policies {
                 Ok(())
             })
         };
-        let (e1, e2, e3, e4, e5, e6) = (
-            engine.clone(),
-            engine.clone(),
-            engine.clone(),
-            engine.clone(),
-            engine.clone(),
-            engine.clone(),
-        );
+        let (e1, e2, e3) = (engine.clone(), engine.clone(), engine.clone());
         ProviderFailurePolicy::new(ProviderFailureArgs {
             advance_chain: super::recovery::advance_provider_chain(engine),
             context_overflow: super::recovery::handle_context_window_exceeded(engine),
@@ -3033,21 +2972,7 @@ pub mod policies {
             backoff: Arc::new(super::recovery::transient_retry_backoff_seconds),
             may_retry: super::recovery::transient_retry_permitted(engine),
             await_backoff: super::recovery::await_transient_retry_backoff(engine),
-            retries: RunCounter {
-                read: Arc::new(move |_, _| {
-                    Ok(e4.with_state_host(|s| s.per_turn.transient_stream_retry_count))
-                }),
-                charge: Arc::new(move |_, _| {
-                    Ok(e5.with_state_host(|s| {
-                        s.per_turn.transient_stream_retry_count += 1;
-                        s.per_turn.transient_stream_retry_count
-                    }))
-                }),
-                reset: Arc::new(move |_, _| {
-                    e6.with_state_host(|s| s.per_turn.transient_stream_retry_count = 0);
-                    Ok(())
-                }),
-            },
+            retries: super::recovery::RunCount::TransientRetries.counter(engine),
             log_crash: logger(engine.clone(), "query.stream_crashed", true),
             log_failure: logger(engine.clone(), "query.stream_failed", false),
             store_stream_error: {

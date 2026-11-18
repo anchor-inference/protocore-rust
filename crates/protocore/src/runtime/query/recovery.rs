@@ -591,7 +591,7 @@ pub fn restore_reasoning_after_cut(
 ) -> crate::runtime::turn_policies::empty_model_turn::ReasoningCutRestore {
     let engine = engine.clone();
     Arc::new(move |_, _| {
-        clear_reasoning_recovery_overrides(&engine);
+        restore_reasoning_controls(&engine);
         Ok(())
     })
 }
@@ -642,33 +642,13 @@ pub fn policy_reasoning_cut_event(engine: &QueryEngine) -> ReasoningCutEvent {
 pub fn output_cap_policy(
     engine: &QueryEngine,
 ) -> crate::runtime::turn_policies::output_cap::OutputCapRecoveryPolicy {
-    use crate::runtime::turn_policies::RunCounter;
     use crate::runtime::turn_policies::output_cap::{OutputCapArgs, OutputCapRecoveryPolicy};
     let siblings = super::dispatch::sibling_primitives(engine);
-    let (e1, e2, e3, e4, e5, e6) = (
-        engine.clone(),
-        engine.clone(),
-        engine.clone(),
-        engine.clone(),
-        engine.clone(),
-        engine.clone(),
-    );
+    let (e4, e5, e6) = (engine.clone(), engine.clone(), engine.clone());
     OutputCapRecoveryPolicy::new(OutputCapArgs {
         // `_output_recoveries_spent` / `_charge_output_recovery` /
         // `_reset_output_recoveries` (`query.py:706-716`).
-        recoveries: RunCounter {
-            read: Arc::new(move |_, _| Ok(e1.with_state_host(|s| s.max_output_recovery_count))),
-            charge: Arc::new(move |_, _| {
-                Ok(e2.with_state_host(|s| {
-                    s.max_output_recovery_count += 1;
-                    s.max_output_recovery_count
-                }))
-            }),
-            reset: Arc::new(move |_, _| {
-                e3.with_state_host(|s| s.max_output_recovery_count = 0);
-                Ok(())
-            }),
-        },
+        recoveries: RunCount::OutputRecoveries.counter(engine),
         salvage: super::terminal::truncation_salvage(engine),
         // The round's own primitives (`query.py:13813-13831`): the
         // finished siblings of a cut message run through `_dispatch_tool`.
@@ -681,7 +661,7 @@ pub fn output_cap_policy(
         wind_down_budget: super::terminal::soft_stop_turn_budget(engine),
         // `_pin_terminal_backstop` (`query.py:719`).
         pin_backstop: Arc::new(move |_, _| {
-            e4.with_state_host(|s| s.terminal_backstop_turn_active = true);
+            pin_terminal_backstop(&e4);
             Ok(())
         }),
         llm_terminal: Arc::new(move |_, _, exc, kind, out| {
@@ -699,4 +679,84 @@ pub fn output_cap_policy(
             })
         },
     })
+}
+
+/// One of the run's recovery counters the turn's policies read, charge and
+/// reset (`query.py:529-817`, `:1277-1287`): each a field of the engine's
+/// state, the same field the engine's private attribute of that name is.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum RunCount {
+    /// `_consecutive_empty_responses` (`_reset_empty_rounds`, `:529`).
+    EmptyRounds,
+    /// `_reasoning_length_cut_count` (`_reasoning_cut_rounds_spent`, `:533`).
+    ReasoningCutRounds,
+    /// `_max_output_recovery_count` (`_output_recoveries_spent`, `:706`).
+    OutputRecoveries,
+    /// `_transient_stream_retry_count` (`_transient_retries_spent`, `:740`).
+    TransientRetries,
+    /// `_tool_call_truncated_recovery_count` (`_truncation_recoveries_spent`,
+    /// `:753`).
+    TruncationRecoveries,
+    /// `_post_tool_empty_nudge_count` (`_post_tool_nudges_spent`, `:807`).
+    PostToolNudges,
+    /// `_loop_guard_nudge_count` (`_loop_guard_nudges_spent`, `:1277`).
+    LoopGuardNudges,
+}
+
+impl RunCount {
+    fn field(self, s: &mut crate::runtime::query_engine::EngineState) -> &mut i64 {
+        match self {
+            Self::EmptyRounds => &mut s.consecutive_empty_responses,
+            Self::ReasoningCutRounds => &mut s.reasoning_length_cut_count,
+            Self::OutputRecoveries => &mut s.max_output_recovery_count,
+            Self::TransientRetries => &mut s.per_turn.transient_stream_retry_count,
+            Self::TruncationRecoveries => &mut s.per_turn.tool_call_truncated_recovery_count,
+            Self::PostToolNudges => &mut s.per_turn.post_tool_empty_nudge_count,
+            Self::LoopGuardNudges => &mut s.loop_guard_nudge_count,
+        }
+    }
+
+    /// How much of the count is spent.
+    pub fn spent(self, engine: &QueryEngine) -> i64 {
+        engine.with_state_host(|s| *self.field(s))
+    }
+
+    /// Spend one; the new count.
+    pub fn charge(self, engine: &QueryEngine) -> i64 {
+        engine.with_state_host(|s| {
+            let field = self.field(s);
+            *field += 1;
+            *field
+        })
+    }
+
+    /// Give the whole count back.
+    pub fn reset(self, engine: &QueryEngine) {
+        engine.with_state_host(|s| *self.field(s) = 0);
+    }
+
+    /// The count as a policy's [`RunCounter`](crate::runtime::turn_policies::RunCounter).
+    pub fn counter(self, engine: &QueryEngine) -> crate::runtime::turn_policies::RunCounter {
+        let (e1, e2, e3) = (engine.clone(), engine.clone(), engine.clone());
+        crate::runtime::turn_policies::RunCounter {
+            read: Arc::new(move |_, _| Ok(self.spent(&e1))),
+            charge: Arc::new(move |_, _| Ok(self.charge(&e2))),
+            reset: Arc::new(move |_, _| {
+                self.reset(&e3);
+                Ok(())
+            }),
+        }
+    }
+}
+
+/// `_pin_terminal_backstop(engine)` (`query.py:719`): the wind-down turns
+/// are the run's last, recovery-free ones.
+pub fn pin_terminal_backstop(engine: &QueryEngine) {
+    engine.with_state_host(|s| s.terminal_backstop_turn_active = true);
+}
+
+/// `_restore_reasoning_after_cut(engine)` (`query.py:420`): the
+/// operator-selected controls back after a length-cut recovery.
+pub fn restore_reasoning_controls(engine: &QueryEngine) {
+    clear_reasoning_recovery_overrides(engine);
 }
