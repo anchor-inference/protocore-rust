@@ -1,0 +1,76 @@
+# This Source Code Form is subject to the terms of the Mozilla Public
+# License, v. 2.0. If a copy of the MPL was not distributed with this
+# file, You can obtain one at https://mozilla.org/MPL/2.0/.
+"""The query-a names of ``protocore.runtime.query`` against the pin.
+
+``test_query_a_probe.py`` asks the same questions of the pinned checkout and
+of the wheel: every answer - the value, the exception and its message, what
+the call left on the engine - must be the pin's. Every name of the area's
+fragment is asked at least once, and none of them is a stand-in.
+"""
+from __future__ import annotations
+
+import json
+import os
+import subprocess
+import sys
+import tomllib
+from pathlib import Path
+
+import pytest
+
+PROBE = Path(__file__).with_name("test_query_a_probe.py")
+ROOT = Path(__file__).resolve().parents[3]
+FRAGMENT = ROOT / "export" / "facade" / "native.d" / "query-a.toml"
+
+
+def _pinned_tree() -> Path:
+    if os.environ.get("PROTOCORE_PINNED_TREE"):
+        return Path(os.environ["PROTOCORE_PINNED_TREE"])
+    fields = dict(
+        line.split("=", 1) for line in (ROOT / "export" / "UPSTREAM").read_text().splitlines()
+        if "=" in line and not line.startswith("#")
+    )
+    return ROOT / "export" / "pinned" / fields["commit"].strip()
+
+
+def _answers(*args: str) -> dict:
+    env = {**os.environ, "PYTHONDONTWRITEBYTECODE": "1"}
+    out = subprocess.run([sys.executable, "-P", str(PROBE), *args], capture_output=True, text=True, env=env)
+    assert out.returncode == 0, out.stderr[-4000:]
+    return json.loads(out.stdout)
+
+
+@pytest.fixture(scope="module")
+def answers() -> tuple[dict, dict]:
+    tree = _pinned_tree()
+    assert (tree / "protocore").is_dir(), f"no pinned checkout at {tree}; set PROTOCORE_PINNED_TREE"
+    return _answers(str(tree)), _answers()
+
+
+def test_every_answer_is_the_pins(answers) -> None:
+    pin, wheel = answers
+    assert pin.keys() == wheel.keys()
+    wrong = {name: {"pin": pin[name], "wheel": wheel[name]} for name in pin if pin[name] != wheel[name]}
+    assert not wrong, json.dumps(wrong, indent=1, ensure_ascii=False)
+
+
+def _names() -> list[str]:
+    return [n.rsplit(".", 1)[1] for n in tomllib.loads(FRAGMENT.read_text())["names"]]
+
+
+def test_every_name_of_the_area_is_asked() -> None:
+    probe = PROBE.read_text()
+    missing = [n for n in _names() if n not in probe]
+    assert not missing, missing
+
+
+def test_no_name_of_the_area_is_a_stand_in() -> None:
+    import protocore._rs as rs
+    import protocore.runtime.query as q
+
+    unbuilt = set(rs.unbuilt_names())
+    left = [n for n in _names() if f"protocore.runtime.query.{n}" in unbuilt]
+    assert not left, left
+    for name in _names():
+        getattr(q, name)
