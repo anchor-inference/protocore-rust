@@ -272,3 +272,106 @@ def test_a_dispatcher_whose_class_has_its_own_cap_is_refused() -> None:
     with pytest.raises(UnbuiltError, match=r"_apply_consecutive_error_cap"):
         engine._tool_dispatcher = _OwnCap()
     assert not hasattr(engine, "_tool_dispatcher")
+
+
+# ---- what the cap reads off the dispatcher, at every application -------------------
+
+from protocore.contracts.resilience import ResilienceErrorClass  # noqa: E402
+from protocore.runtime.tool_dispatch import DispatchErrorKind  # noqa: E402
+from protocore.runtime.tool_permission import ToolPermissionGate  # noqa: E402
+
+
+class _TransportDown:
+    """Every failure is the transport being down."""
+
+    def classify_error_text(self, message: str, *, tool_name: str | None = None) -> ResilienceErrorClass:  # noqa: ARG002
+        return ResilienceErrorClass.transient_retryable
+
+
+class _FailingDispatcher(ToolDispatcher):
+    """Fails every call; its classifier is whatever ``classifier`` holds when read."""
+
+    def __init__(self) -> None:
+        super().__init__(registry=InMemoryToolRegistry(), permission_gate=ToolPermissionGate())
+        self.calls: list[str] = []
+        # Lists, not attributes: counting a read must not change the object.
+        self.classifier_reads: list[int] = []
+        self.held: list[Any] = [None]
+
+    @property
+    def _resilience_classifier(self) -> Any:  # type: ignore[override]
+        self.classifier_reads.append(1)
+        return self.held[0]
+
+    @_resilience_classifier.setter
+    def _resilience_classifier(self, value: Any) -> None:
+        # The pin's `ToolDispatcher.__init__` assigns it; `held` answers.
+        pass
+
+    async def dispatch(self, *, tool_call, ctx, visibility_policy, timeout_seconds, **rest):  # type: ignore[no-untyped-def]  # noqa: ARG002
+        self.calls.append(tool_call.id)
+        start = rest.get("on_dispatch_start")
+        if start is not None:
+            await start(tool_call)
+        yield DispatchOutcome(
+            tool_call=tool_call,
+            success=False,
+            content="connection refused",
+            is_error=True,
+            error_kind=DispatchErrorKind.execution,
+            approval_required=False,
+        )
+
+
+def _failing_batch() -> _ScriptedLLM:
+    return _ScriptedLLM([_tool_calls(("c-1", "a"), ("c-2", "b")), _prose("done")])
+
+
+@pytest.mark.asyncio
+async def test_a_classifier_the_dispatcher_answers_after_the_assignment_is_the_caps() -> None:
+    # The pin reads `self._resilience_classifier` at every application of the
+    # replay's cap (`_ensure_tool_dispatcher(engine)._apply_consecutive_error_cap`).
+    engine = _engine(_failing_batch(), _ReadTool())
+    dispatcher = _FailingDispatcher()
+    engine._tool_dispatcher = dispatcher
+    dispatcher.held[0] = _TransportDown()
+    await _run(engine, "read a and b")
+    assert sorted(dispatcher.calls) == ["c-1", "c-2"]
+    streak = engine.run_state.consecutive_error
+    assert streak.signature == "Read:TRANSPORT_DOWN"
+    assert streak.count == 2
+
+
+@pytest.mark.asyncio
+async def test_a_dispatcher_nothing_changed_on_is_not_read_again() -> None:
+    engine = _engine(_failing_batch(), _ReadTool())
+    dispatcher = _FailingDispatcher()
+    dispatcher.held[0] = _TransportDown()
+    engine._tool_dispatcher = dispatcher
+    reads = len(dispatcher.classifier_reads)
+    await _run(engine, "read a and b")
+    assert engine.run_state.consecutive_error.signature == "Read:TRANSPORT_DOWN"
+    # Two applications of the cap, no change of the object or its class
+    # between them: what was read at the assignment is used.
+    assert len(dispatcher.classifier_reads) == reads
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("where", ["instance", "class"])
+async def test_a_cap_defined_on_the_dispatcher_after_the_assignment_refuses_the_application(where: str) -> None:
+    class _Later(_FailingDispatcher):
+        pass
+
+    engine = _engine(_failing_batch(), _ReadTool())
+    dispatcher = _Later()
+    engine._tool_dispatcher = dispatcher
+
+    def own_cap(*args: Any, **kwargs: Any) -> Any:
+        raise AssertionError("the native turn does not call it")
+
+    if where == "instance":
+        dispatcher._apply_consecutive_error_cap = own_cap  # type: ignore[method-assign]
+    else:
+        _Later._apply_consecutive_error_cap = own_cap  # type: ignore[method-assign,assignment]
+    with pytest.raises(UnbuiltError, match=r"_apply_consecutive_error_cap"):
+        await _run(engine, "read a and b")
