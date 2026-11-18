@@ -85,12 +85,17 @@ static FINALIZATION_REASON_TOKEN_RE: LazyLock<Regex> =
 #[derive(Clone, Debug, Default)]
 #[non_exhaustive]
 pub struct RoundState {
+    /// Calls past the per-message cap, answered without running.
     pub over_cap_tool_call_ids: BTreeSet<String>,
+    /// The first call of each tool that the tool's rules were attached to, by tool.
     pub rules_first_tool_call_ids: BTreeMap<String, String>,
     /// `{"tool_name", "error_class", "count"}`.
     pub circuit_breaker_streak: Option<Map<String, Value>>,
+    /// Tools whose circuit breaker the model was told about.
     pub circuit_breaker_notified_tools: BTreeSet<String>,
+    /// Paths a chunked write is part-way through.
     pub mid_chunked_write_paths: BTreeSet<String>,
+    /// How often each call was asked to recover from truncation.
     pub truncation_recovery_prompt_counts: BTreeMap<String, i64>,
 }
 
@@ -126,6 +131,7 @@ pub(super) fn with_round<R>(engine: &QueryEngine, f: impl FnOnce(&mut RoundState
 /// announced (`dispatch_parking_holds`, `turn_policies/sibling_walk.py`).
 #[non_exhaustive]
 pub struct RoundSink<'s> {
+    /// The interrupts parked in the round, in order.
     pub parked: Vec<PendingInterrupt>,
     /// The current call was parked: nothing more of it is read.
     held: bool,
@@ -138,6 +144,7 @@ pub struct RoundSink<'s> {
 }
 
 impl<'s> RoundSink<'s> {
+    /// An empty sink.
     pub fn new() -> Self {
         Self {
             parked: Vec::new(),

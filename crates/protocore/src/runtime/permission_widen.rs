@@ -14,7 +14,9 @@ use crate::runtime::text_analysis::pystr;
 
 /// `GrantKind = Literal["exact", "program", "multiplexer_verb"]`.
 pub const GRANT_EXACT: &str = "exact";
+/// A grant of a whole program.
 pub const GRANT_PROGRAM: &str = "program";
+/// A grant of one verb of a terminal multiplexer.
 pub const GRANT_MULTIPLEXER_VERB: &str = "multiplexer_verb";
 
 /// The characters of `_METACHAR` (`[|&;<>`$(){}]|&&|\|\|`): the two
@@ -28,11 +30,14 @@ const METACHARS: &[char] = &['|', '&', ';', '<', '>', '`', '$', '(', ')', '{', '
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 #[non_exhaustive]
 pub struct CommandGrant {
+    /// What kind of grant it is.
     pub kind: String,
+    /// What it grants (the program, the verb).
     pub value: String,
 }
 
 impl CommandGrant {
+    /// A grant of `kind` for `value`.
     pub fn new(kind: impl Into<String>, value: impl Into<String>) -> Self {
         Self {
             kind: kind.into(),

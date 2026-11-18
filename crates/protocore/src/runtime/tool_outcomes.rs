@@ -32,7 +32,9 @@ pub type OutcomeKey = (String, String, String);
 /// finished. The crate's [`ToolInvocationRecord`] is one; the binding keeps
 /// the host's record objects as given, under the same rules.
 pub trait OutcomeEntry {
+    /// The record's key.
     fn key(&self) -> OutcomeKey;
+    /// Whether the call it records finished.
     fn is_finished(&self) -> bool;
 }
 
@@ -119,6 +121,7 @@ impl<R: OutcomeEntry> OutcomeBook<R> {
         self.records.get(key).is_some_and(R::is_finished)
     }
 
+    /// How many records it holds.
     pub fn len(&self) -> usize {
         self.records.len()
     }
@@ -128,6 +131,7 @@ impl<R: OutcomeEntry> OutcomeBook<R> {
         self.records.values()
     }
 
+    /// Whether it holds none.
     pub fn is_empty(&self) -> bool {
         self.records.is_empty()
     }
@@ -146,6 +150,7 @@ impl Default for InMemoryToolOutcomeStore {
 }
 
 impl InMemoryToolOutcomeStore {
+    /// An empty store.
     pub fn new() -> Self {
         Self {
             book: LevelLock::new(Level::Cell, OutcomeBook::default()),
@@ -169,23 +174,27 @@ impl InMemoryToolOutcomeStore {
         }
     }
 
+    /// Record that a call started.
     pub fn put_started(&self, record: ToolInvocationRecord) {
         let key = record.key();
         self.book
             .with(|book| book.record_started(key, || Self::started(record)));
     }
 
+    /// Record that a call finished; false when a finished record was there already.
     pub fn put_finished(&self, record: ToolInvocationRecord) -> bool {
         let key = record.key();
         self.book
             .with(|book| book.record_finished(key, || Self::finished(record)))
     }
 
+    /// The records of one run, in order.
     pub fn records_of(&self, tenant_id: &str, run_id: &str) -> Vec<ToolInvocationRecord> {
         self.book
             .with(|book| book.list_run(tenant_id, run_id).cloned().collect())
     }
 
+    /// Forget these records of one run.
     pub fn forget(&self, tenant_id: &str, run_id: &str, invocation_ids: &[String]) {
         self.book
             .with(|book| book.discard(tenant_id, run_id, invocation_ids));
@@ -243,6 +252,7 @@ pub fn new_invocation_id() -> String {
 /// What the two history rules read of a message: its role and the call ids
 /// of its `tool_use` and `tool_result` blocks, in block order.
 pub trait PairingView {
+    /// The message's role.
     fn role(&self) -> MessageRole;
     /// `(is_result, tool_call_id)` of every tool block, in order.
     fn tool_blocks(&self) -> Vec<(bool, &str)>;

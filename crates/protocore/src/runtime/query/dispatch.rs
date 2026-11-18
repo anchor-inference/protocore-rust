@@ -342,6 +342,7 @@ pub enum HookMatch {
 }
 
 impl HookMatch {
+    /// Whether an enabled `pre_tool_use` hook could match `tool_name`.
     pub fn could_match(&self, tool_name: &str) -> bool {
         match self {
             HookMatch::Everything => true,
@@ -722,10 +723,15 @@ pub async fn settle_interrupted_tool_intents(
 /// are built with).
 #[non_exhaustive]
 pub struct SiblingPrimitives {
+    /// Dispatches one tool call.
     pub dispatch: crate::runtime::turn_policies::sibling_walk::ToolDispatcher,
+    /// Parks a call that waits for a person.
     pub park: crate::runtime::turn_policies::sibling_walk::CallParker,
+    /// Announces a parked call to the consumer.
     pub parked_event: crate::runtime::turn_policies::truncated_tool_call::ParkedAnnouncer,
+    /// Whether a call's result is terminal.
     pub result_is_terminal: crate::runtime::turn_policies::truncated_tool_call::ResultIsTerminal,
+    /// Pairs orphan calls with results before the history is appended to.
     pub pair_orphans: crate::runtime::turn_policies::HistoryAppender,
 }
 
