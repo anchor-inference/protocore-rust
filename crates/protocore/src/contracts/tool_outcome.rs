@@ -44,4 +44,5 @@ impl ContractModel for ToolInvocationRecord {}
 /// Base of the outcome-store domain errors (`ToolOutcomeStoreError`).
 #[derive(Clone, Debug, PartialEq, Eq, thiserror::Error)]
 #[error("{0}")]
+#[non_exhaustive]
 pub struct ToolOutcomeStoreError(pub String);

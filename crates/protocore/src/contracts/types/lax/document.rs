@@ -38,6 +38,7 @@ pub type JsonObject = Map<String, Value>;
 
 /// One step of an error's location: a field name or a list index.
 #[derive(Clone, Debug, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum LocItem {
     Key(String),
     Index(usize),
@@ -63,6 +64,7 @@ impl fmt::Display for LocItem {
 
 /// One failure, as one entry of `ValidationError.errors()` describes it.
 #[derive(Clone, Debug, PartialEq)]
+#[non_exhaustive]
 pub struct ErrorLine {
     /// Pydantic's error type (`missing`, `string_type`, `greater_than_equal`, ...).
     pub error_type: &'static str,
@@ -114,6 +116,7 @@ impl ErrorLine {
 
 /// Every failure found while reading one document into the model `title`.
 #[derive(Clone, Debug, PartialEq)]
+#[non_exhaustive]
 pub struct ValidationError {
     pub title: String,
     pub errors: Vec<ErrorLine>,

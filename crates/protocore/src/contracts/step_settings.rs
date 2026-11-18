@@ -38,6 +38,7 @@ fn first_attempt() -> i64 {
 
 /// What one request of one model step was built with.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
 pub struct StepSettings {
     pub turn_id: String,
     #[serde(default = "first_attempt", deserialize_with = "lax::int")]

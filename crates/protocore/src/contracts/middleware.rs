@@ -94,6 +94,7 @@ impl ContractModel for LifecycleScope {}
 
 /// What a registration is handed: the coordinate plus the run's identity.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
 pub struct LifecycleContext {
     pub point: HookEvent,
     #[serde(default)]
@@ -182,6 +183,7 @@ impl LifecycleOutcome {
 impl ContractModel for LifecycleOutcome {}
 
 /// Removes one registration; calling it twice is not an error.
+#[non_exhaustive]
 pub struct LifecycleDisposer {
     remove: Box<dyn Fn() -> bool + Send + Sync>,
     disposed: AtomicBool,

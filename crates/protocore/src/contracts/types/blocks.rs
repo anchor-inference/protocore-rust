@@ -40,6 +40,7 @@ fn check_kind(map: &Map<String, Value>, expected: ContentBlockKind) -> Result<()
 
 /// Plain text content block.
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
+#[non_exhaustive]
 pub struct TextBlock {
     pub text: String,
     /// Where the block belongs in a reader's prose stream; left out of the
@@ -388,6 +389,7 @@ impl ContractModel for ToolUseBlock {
 
 /// The model projection of one tool result, as it sits in the transcript.
 #[derive(Clone, Debug, PartialEq)]
+#[non_exhaustive]
 pub struct ToolResultBlock {
     pub tool_call_id: String,
     pub content: String,
@@ -479,6 +481,7 @@ impl ContractModel for ToolResultBlock {
 
 /// One content block of a message (`ContentBlock`, a plain union).
 #[derive(Clone, Debug, PartialEq)]
+#[non_exhaustive]
 pub enum ContentBlock {
     Text(TextBlock),
     Thinking(ThinkingBlock),

@@ -150,6 +150,7 @@ impl ContractModel for ProviderFailure {
 
 /// The classes of the reference's provider-error family.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[non_exhaustive]
 pub enum LlmErrorKind {
     /// `LLMError`, the base.
     Base,
@@ -235,6 +236,7 @@ pub struct ClassifiedFields {
 
 /// An error of the provider-error family.
 #[derive(Clone, Debug, PartialEq)]
+#[non_exhaustive]
 pub struct LlmError {
     pub kind: LlmErrorKind,
     pub message: String,
@@ -429,6 +431,7 @@ pub fn classify_transport_exception(raised: &Raised) -> Option<ProviderFailure> 
 
 /// Non-secret provider-call correlation metadata.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[non_exhaustive]
 pub struct LLMObservabilityContext {
     #[serde(default)]
     pub tenant_id: Option<String>,
@@ -570,6 +573,7 @@ str_enum!(
 
 /// A normalised provider streaming envelope.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
 pub struct ProviderDelta {
     pub kind: ProviderDeltaKind,
     #[serde(default)]
@@ -651,6 +655,7 @@ str_enum!(
 
 /// A single cache-control placement hint for prompt caching (a dataclass).
 #[derive(Clone, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[non_exhaustive]
 pub struct CacheBreakpoint {
     pub message_index: i64,
     pub cache_control_type: CacheControlType,

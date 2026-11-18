@@ -75,6 +75,7 @@ impl ContractModel for ToolCall {}
 
 /// The canonical value one tool invocation produced.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
 pub struct ToolResult {
     pub tool_call_id: String,
     pub content: String,
@@ -194,6 +195,7 @@ impl ContractModel for Event {
 
 /// Persistent run record.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
 pub struct Run {
     pub id: String,
     pub tenant_id: String,
@@ -216,6 +218,7 @@ impl ContractModel for Run {}
 
 /// Ephemeral run state (mutable in the reference).
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
 pub struct RunState {
     pub run_id: String,
     pub tenant_id: String,
@@ -236,6 +239,7 @@ impl ContractModel for RunState {}
 
 /// User conversation session.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
 pub struct Session {
     pub id: String,
     pub tenant_id: String,
@@ -253,6 +257,7 @@ impl ContractModel for Session {}
 
 /// One todo item.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
 pub struct Todo {
     #[serde(default = "new_uuid")]
     pub id: String,
@@ -271,6 +276,7 @@ impl ContractModel for Todo {}
 
 /// Front matter and body description of a skill.
 #[derive(Clone, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[non_exhaustive]
 pub struct SkillManifest {
     pub id: String,
     pub name: String,
@@ -302,6 +308,7 @@ impl ContractModel for SkillManifest {}
 
 /// A subagent registry entry.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
 pub struct SubagentDef {
     pub id: String,
     pub tenant_id: String,
@@ -334,6 +341,7 @@ impl ContractModel for SubagentDef {}
 
 /// The result of a synchronous subagent dispatch.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
 pub struct SubagentResult {
     pub subagent_id: String,
     pub parent_run_id: String,
@@ -375,6 +383,7 @@ impl ContractModel for BlobMetadata {}
 
 /// The single ingress contract for cross-component messaging.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
 pub struct AgentEnvelope {
     #[serde(default = "new_uuid")]
     pub id: String,
@@ -399,6 +408,7 @@ impl ContractModel for AgentEnvelope {
 
 /// One LLM call's telemetry.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
 pub struct LLMCallRecord {
     #[serde(default = "new_uuid")]
     pub call_id: String,
@@ -419,6 +429,7 @@ impl ContractModel for LLMCallRecord {}
 
 /// One tool call's telemetry.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
 pub struct ToolCallRecord {
     pub tool_call_id: String,
     pub name: String,
@@ -444,6 +455,7 @@ impl ContractModel for ToolCallRecord {
 
 /// Per-run summary with structural caps.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
 pub struct ExecutionReport {
     pub run_id: String,
     pub status: RunStatus,
@@ -495,6 +507,7 @@ impl ContractModel for ExecutionReport {
 
 /// Pointer to a compacted tool-result blob.
 #[derive(Clone, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[non_exhaustive]
 pub struct CompactionSourceRef {
     pub blob_ref: String,
     #[serde(deserialize_with = "lax::int")]
@@ -512,6 +525,7 @@ impl ContractModel for CompactionSourceRef {}
 
 /// The JSON Schema of a tool's parameter list.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
 pub struct ToolParameterSchema {
     #[serde(
         rename = "type",
@@ -595,6 +609,7 @@ impl ContractModel for ToolDefinition {}
 
 /// The payload submitted to a subagent dispatch.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
 pub struct SubagentTask {
     pub subagent_id: String,
     pub parent_run_id: String,

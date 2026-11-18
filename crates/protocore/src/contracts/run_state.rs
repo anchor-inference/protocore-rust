@@ -50,6 +50,7 @@ pub struct ToolStreak {
 
 /// Per-tool call counts and the advisory warnings they have produced.
 #[derive(Clone, Debug, Default)]
+#[non_exhaustive]
 pub struct ToolCallSoftCapState {
     pub counts: IndexMap<String, i64>,
     pub warnings: Vec<Map<String, Value>>,
@@ -420,6 +421,7 @@ impl fmt::Debug for RunScopedData {
 
 /// A copy of the cells a parallel batch must not decide the order of.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct TranscriptOrderedState {
     pub consecutive_error: Option<ConsecutiveErrorStreak>,
     pub transport_down: Option<SignatureStreak>,

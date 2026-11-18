@@ -53,6 +53,7 @@ fn now_or(now: Option<f64>) -> f64 {
 
 /// Attempts and wall clock spent recovering since the provider last answered.
 #[derive(Clone, Debug, Default, PartialEq)]
+#[non_exhaustive]
 pub struct RecoveryBudget {
     pub max_attempts: Option<i64>,
     pub max_seconds: Option<f64>,

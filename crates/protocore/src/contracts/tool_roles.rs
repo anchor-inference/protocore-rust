@@ -16,6 +16,7 @@ use indexmap::IndexMap;
 
 /// One capability a registered tool has (`ToolRole`, a `StrEnum`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+#[non_exhaustive]
 pub enum ToolRole {
     /// Returns the content of one file named by its path argument.
     ReadsPath,
@@ -90,6 +91,7 @@ impl ToolRole {
 
 /// A value the runtime reads out of raw tool arguments (`ToolArgumentSlot`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+#[non_exhaustive]
 pub enum ToolArgumentSlot {
     Path,
     Content,

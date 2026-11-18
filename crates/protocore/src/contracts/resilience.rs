@@ -21,6 +21,7 @@ pub const DEFAULT_METHOD_CLASS: &str = "essential_read";
 
 /// An error of the universal resilience layer.
 #[derive(Clone, Debug, PartialEq, thiserror::Error)]
+#[non_exhaustive]
 pub enum ResilienceError {
     /// `ResilienceError` itself.
     #[error("{0}")]
@@ -127,6 +128,7 @@ impl ContractModel for ResilienceDecision {
 
 /// A token bucket for the failure-rate retry budget (mutable).
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
 pub struct RetryBudgetState {
     #[serde(deserialize_with = "lax::float")]
     pub tokens: f64,
@@ -194,6 +196,7 @@ fn default_true() -> bool {
 
 /// A neutral description of one tool or VM transport call.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
 pub struct TransportCallSpec {
     #[serde(default)]
     pub host_key: String,

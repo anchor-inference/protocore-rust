@@ -86,6 +86,7 @@ impl ContractModel for HookResult {}
 
 /// A registered hook descriptor (HTTP endpoint, LLM prompt or LLM judge).
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
 pub struct HookSpec {
     pub id: String,
     pub tenant_id: String,
@@ -111,6 +112,7 @@ impl ContractModel for HookSpec {}
 
 /// The audit record emitted on every hook fire.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
 pub struct HookInvocation {
     pub hook_id: String,
     pub hook_event: HookEvent,

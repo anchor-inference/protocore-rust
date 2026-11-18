@@ -34,6 +34,7 @@ const ATTEMPT_ID_DIGEST_CHARS: usize = 16;
 /// A manifest reference this build cannot read.
 #[derive(Clone, Debug, PartialEq, Eq, thiserror::Error)]
 #[error("{0}")]
+#[non_exhaustive]
 pub struct ManifestSchemaError(pub String);
 
 /// The one serialisation every digest here is taken over: keys sorted,
@@ -61,6 +62,7 @@ pub fn constants_digest(constants_dump: &Value) -> String {
 
 /// One part of a request, carried whole or by digest.
 #[derive(Clone, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[non_exhaustive]
 pub struct ManifestValue {
     pub sha256: String,
     #[serde(deserialize_with = "lax::int")]
@@ -85,6 +87,7 @@ fn schema_version() -> i64 {
 
 /// Exactly what one provider call was made of.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
 pub struct RequestManifest {
     #[serde(default = "schema_version", deserialize_with = "lax::int")]
     pub manifest_schema_version: i64,

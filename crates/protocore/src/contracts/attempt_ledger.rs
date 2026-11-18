@@ -28,6 +28,7 @@ pub const DEFAULT_VERIFIER_ID: &str = "workspace_stat";
 /// What kind of thing a declared deliverable is (`DeliverableKind`).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
+#[non_exhaustive]
 pub enum DeliverableKind {
     #[default]
     File,
@@ -38,6 +39,7 @@ pub enum DeliverableKind {
 /// A subagent's own self-classification, recorded but not trusted blindly.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
+#[non_exhaustive]
 pub enum SelfReportedStatus {
     Success,
     Partial,
@@ -49,6 +51,7 @@ pub enum SelfReportedStatus {
 /// The runtime's auto-classification of an attempt, orthogonal to the self-report.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
+#[non_exhaustive]
 pub enum RuntimeAttemptStatus {
     Succeeded,
     FailedMaxIter,
@@ -59,6 +62,7 @@ pub enum RuntimeAttemptStatus {
 /// The final outcome computed from declarations and verifications.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
+#[non_exhaustive]
 pub enum LedgerOutcome {
     Completed,
     Partial,
@@ -118,6 +122,7 @@ fn require_digest(value: Option<&str>, field: &str) -> Result<(), String> {
 /// A file, directory or artifact a subagent claims to have created or modified.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
+#[non_exhaustive]
 pub struct DeliverableDeclaration {
     /// Workspace-relative path or artifact id.
     pub path: String,
@@ -170,6 +175,7 @@ impl DeliverableDeclaration {
 /// The result of independently verifying a declared deliverable.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
+#[non_exhaustive]
 pub struct VerificationRecord {
     #[serde(default = "Timestamp::now_utc")]
     pub when: Timestamp,
@@ -219,6 +225,7 @@ impl VerificationRecord {
 /// One subagent attempt within a run.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
+#[non_exhaustive]
 pub struct AttemptRecord {
     pub agent_id: String,
     #[serde(default)]
@@ -250,6 +257,7 @@ impl AttemptRecord {
 /// The per-run ledger of declarations, attempts and verifications.
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
+#[non_exhaustive]
 pub struct AttemptLedger {
     pub run_id: String,
     /// Keyed by path; a JSON list of declarations is read into this map,

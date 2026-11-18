@@ -101,6 +101,7 @@ pub type MetaMap = IndexMap<String, MetaValue>;
 
 /// A tool-domain error.
 #[derive(Clone, Debug, PartialEq, Eq, thiserror::Error)]
+#[non_exhaustive]
 pub enum ToolError {
     /// `ToolError` itself.
     #[error("{0}")]

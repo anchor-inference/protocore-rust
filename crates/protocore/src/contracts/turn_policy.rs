@@ -152,6 +152,7 @@ pub type StreamRepeatGuard = Arc<dyn Fn() -> Option<(String, i64)> + Send + Sync
 /// A callback the loop did not offer at this coordinate is `None`, which
 /// does what the reference's default does (nothing, no events, no repeat).
 #[derive(Clone)]
+#[non_exhaustive]
 pub struct TurnContext {
     pub engine: Arc<dyn TurnState>,
     pub flags: TurnFlagsCell,

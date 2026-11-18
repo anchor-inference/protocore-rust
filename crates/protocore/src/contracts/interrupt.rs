@@ -34,6 +34,7 @@ impl InterruptKind {
 /// A resolution map that does not answer the interrupts actually open.
 #[derive(Clone, Debug, PartialEq, Eq, thiserror::Error)]
 #[error("{0}")]
+#[non_exhaustive]
 pub struct InterruptResolutionError(pub String);
 
 /// The hex digits of an interrupt id after its prefix.

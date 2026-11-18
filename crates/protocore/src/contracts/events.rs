@@ -14,6 +14,7 @@ use crate::contracts::types::{is_truthy, str_enum};
 /// Base of the event-stream domain errors (`EventStreamError`).
 #[derive(Clone, Debug, PartialEq, Eq, thiserror::Error)]
 #[error("{0}")]
+#[non_exhaustive]
 pub struct EventStreamError(pub String);
 
 str_enum!(
@@ -38,6 +39,7 @@ pub const TOOL_SURFACE_DESCRIBED_FIELD: &str = "tool_surface_described";
 
 /// One payload member a store may keep once, under a digest.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[non_exhaustive]
 pub struct ByReferenceField {
     pub field: &'static str,
     pub digest_field: Option<&'static str>,
@@ -56,6 +58,7 @@ pub const BY_REFERENCE_EVENTS: &[(&str, ByReferenceField)] = &[(
 
 /// An event's payload split into what a row keeps and what is kept once.
 #[derive(Clone, Debug, PartialEq)]
+#[non_exhaustive]
 pub struct PayloadReference {
     pub payload: Map<String, Value>,
     pub field: String,

@@ -125,6 +125,7 @@ impl VerificationState {
 
 /// A verification phase change the transition table does not allow.
 #[derive(Clone, Debug, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct InvalidVerificationTransitionError {
     pub from_state: VerificationState,
     pub to_state: VerificationState,
@@ -203,6 +204,7 @@ fn require_non_negative(value: i64, field: &str) -> Result<(), String> {
 
 /// Frozen, caller-supplied requirements attached to a candidate.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
 pub struct RequirementsManifest {
     pub revision: String,
     #[serde(default, deserialize_with = "canonical_object_field")]
@@ -213,6 +215,7 @@ impl ContractModel for RequirementsManifest {}
 
 /// Stable identity and integrity data for one candidate artifact.
 #[derive(Clone, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[non_exhaustive]
 pub struct ArtifactDeclaration {
     pub artifact_id: String,
     pub reference: String,
@@ -230,6 +233,7 @@ impl ContractModel for ArtifactDeclaration {
 
 /// A claim's relation to a cited evidence record.
 #[derive(Clone, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[non_exhaustive]
 pub struct CitationSpan {
     pub claim_id: String,
     pub evidence_record_id: String,
@@ -252,6 +256,7 @@ impl ContractModel for CitationSpan {
 
 /// The run-tree location at which evidence was observed.
 #[derive(Clone, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[non_exhaustive]
 pub struct RunTreeOrigin {
     pub run_id: String,
     pub root_run_id: String,
@@ -315,6 +320,7 @@ impl ContractModel for RunTreeOrigin {
 
 /// One runtime-authored observation from a trusted producer.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
 pub struct EvidenceRecord {
     pub record_id: String,
     pub origin: RunTreeOrigin,
@@ -338,6 +344,7 @@ impl ContractModel for EvidenceRecord {
 
 /// Trusted producer identity attached to one registered tool revision.
 #[derive(Clone, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[non_exhaustive]
 pub struct EvidenceProducerBinding {
     pub producer_id: String,
     pub producer_revision: String,
@@ -352,6 +359,7 @@ impl ContractModel for EvidenceProducerBinding {
 
 /// What one tool invocation may say about the evidence it produces.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[non_exhaustive]
 pub struct ToolEvidenceContext {
     #[serde(default)]
     pub origin: Option<RunTreeOrigin>,
@@ -385,6 +393,7 @@ impl ContractModel for ToolEvidenceContext {
 
 /// Evidence a ledger opened on top of, vouched for by orchestration.
 #[derive(Clone, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[non_exhaustive]
 pub struct InheritedEvidencePrefix {
     pub source_id: String,
     pub record_ids: Vec<String>,
@@ -411,6 +420,7 @@ impl ContractModel for InheritedEvidencePrefix {
 
 /// Append-only trusted evidence retained independently of model history.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
 pub struct EvidenceLedger {
     pub ledger_id: String,
     pub attempt_owner: RunTreeOrigin,
@@ -540,6 +550,7 @@ impl ContractModel for EvidenceLedger {
 
 /// Integrity-pinned reference to the evidence ledger a candidate used.
 #[derive(Clone, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[non_exhaustive]
 pub struct EvidenceLedgerReference {
     pub ledger_id: String,
     pub digest: String,
@@ -551,6 +562,7 @@ impl ContractModel for EvidenceLedgerReference {}
 /// (`TextBlock | ImageRefBlock`, a smart union).
 #[derive(Clone, Debug, PartialEq, Serialize)]
 #[serde(untagged)]
+#[non_exhaustive]
 pub enum CandidateBlock {
     Text(TextBlock),
     ImageRef(ImageRefBlock),
@@ -592,6 +604,7 @@ fn reader_visible(blocks: &[CandidateBlock]) -> bool {
 
 /// Sealed candidate output and declarations supplied to verification.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
 pub struct CandidateBundle {
     pub candidate_id: String,
     pub run_id: String,
@@ -647,6 +660,7 @@ impl ContractModel for CandidateBundle {
 
 /// A machine-readable observation reported by one check.
 #[derive(Clone, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[non_exhaustive]
 pub struct VerificationFinding {
     pub code: String,
     pub severity: VerificationSeverity,
@@ -668,6 +682,7 @@ impl ContractModel for VerificationFinding {
 
 /// Measured resource use of a check invocation.
 #[derive(Clone, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[non_exhaustive]
 pub struct VerificationResourceUse {
     #[serde(deserialize_with = "lax::int")]
     pub tokens: i64,
@@ -687,6 +702,7 @@ impl ContractModel for VerificationResourceUse {
 
 /// The typed outcome of one exact check revision.
 #[derive(Clone, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[non_exhaustive]
 pub struct VerificationCheckResult {
     pub check_id: String,
     pub revision: String,
@@ -710,6 +726,7 @@ impl ContractModel for VerificationCheckResult {
 
 /// The aggregate machine decision for a candidate verification attempt.
 #[derive(Clone, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[non_exhaustive]
 pub struct VerificationReport {
     pub report_id: String,
     pub candidate_id: String,
@@ -727,6 +744,7 @@ impl ContractModel for VerificationReport {
 
 /// One atomic reader-facing projection of an approved sealed candidate.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
 pub struct CandidateReleasedProjection {
     pub candidate_id: String,
     pub report_id: String,

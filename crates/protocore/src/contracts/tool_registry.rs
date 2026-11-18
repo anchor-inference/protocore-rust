@@ -73,6 +73,7 @@ fn auto_load() -> ToolGroupLoad {
 
 /// A named set of tools advertised, or held back, as one unit.
 #[derive(Clone, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[non_exhaustive]
 pub struct ToolGroup {
     pub name: String,
     #[serde(default)]
