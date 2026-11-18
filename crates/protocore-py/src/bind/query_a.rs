@@ -9,6 +9,7 @@
 //! Each name calls the function the turn calls; none keeps logic of its own.
 
 mod common;
+mod drives;
 mod engine_calls;
 mod events;
 mod values;
@@ -22,6 +23,7 @@ pub(crate) fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
     values::register(&ns)?;
     engine_calls::register(&ns)?;
     events::register(&ns)?;
+    drives::register(&ns)?;
     crate::bind::leaves::publish_lazy(m, common::MODULE, values::lazy)?;
     Ok(())
 }

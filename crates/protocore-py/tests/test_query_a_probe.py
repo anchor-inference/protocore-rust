@@ -474,6 +474,38 @@ def ask() -> dict[str, Any]:
     e = engine()
     out["ensure_dispatcher"] = call(lambda: (lambda d: [type(d).__name__, q._ensure_tool_dispatcher(e) is d,
                                                         e._tool_dispatcher is d])(q._ensure_tool_dispatcher(e)))
+    # ---- async generators that drive part of a turn ---------------------------------
+    import asyncio
+
+    def drained(gen: Any, full: bool = True) -> Any:
+        async def run() -> list:
+            return [event(e) if full else e.type.value async for e in gen]
+
+        return asyncio.run(run())
+
+    def ended(make: Callable[[QueryEngine], Any], full: bool = True, **rc: Any) -> Any:
+        e = engine(**rc)
+        e.history.append(Message(role=MessageRole.user, content_blocks=[TextBlock(text="q")]))
+        e.history.append(use("c1"))
+        events = drained(make(e), full)
+        return [events, e.state.value, history(e)]
+
+    out["gen.voluntary_completion"] = call(lambda: ended(q._emit_voluntary_completion))
+    out["gen.voluntary_completion.soft_stop"] = call(lambda: ended(
+        lambda e: (q._enter_soft_stop(e, cause="max_turns"), q._emit_voluntary_completion(e))[1],
+        soft_stop_enabled=True))
+    out["gen.cancel_teardown"] = call(lambda: ended(q._emit_dispatch_cancel_teardown))
+    out["gen.empty_completion_terminal"] = call(lambda: ended(q._emit_empty_completion_terminal))
+    out["gen.tool_precondition_terminal"] = call(lambda: ended(q._emit_tool_precondition_terminal))
+    out["gen.context_window_exceeded"] = call(lambda: ended(lambda e: q._handle_context_window_exceeded(
+        e, LLMContextWindowExceeded("too long", context_window=4096, input_tokens=5000,
+                                    requested_output_tokens=1000)), full=False))
+    out["gen.context_window_exceeded.running"] = call(lambda: ended(lambda e: (
+        e.transition_to(LoopState.RUNNING), q._handle_context_window_exceeded(
+            e, LLMContextWindowExceeded("too long", context_window=4096, input_tokens=5000,
+                                        requested_output_tokens=1000)))[1], full=False))
+    out["gen.drive_turn"] = call(lambda: ended(q._drive_turn, full=False)[:2])
+    out["gen.not_an_engine"] = call(lambda: drained(q._drive_turn(object())))
     return out
 
 
