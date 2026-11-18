@@ -140,7 +140,8 @@ fn shapes() -> &'static [(&'static str, Regex, bool)] {
             .map(|(kind, source, in_output)| {
                 (
                     *kind,
-                    Regex::new(source).expect("a shape compiles"),
+                    Regex::new(&crate::runtime::text_analysis::pyre::translate(source, false))
+                        .expect("a shape compiles"),
                     *in_output,
                 )
             })
