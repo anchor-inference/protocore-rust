@@ -46,6 +46,7 @@ impl ShellPolicyVerdict {
 
 /// Result of evaluating one command line against the policy.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
 pub struct ShellPolicyDecision {
     pub verdict: ShellPolicyVerdict,
     #[serde(default)]

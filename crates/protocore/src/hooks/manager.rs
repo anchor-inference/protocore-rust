@@ -101,6 +101,7 @@ pub const NEXT_FAILED: &[&str] = &[
 
 /// A handler's return value as a host reads it (`_read_decision`'s cases).
 #[derive(Clone, Debug, PartialEq)]
+#[non_exhaustive]
 pub enum HandlerAnswer {
     /// `None`.
     Nothing,
