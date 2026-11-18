@@ -12,6 +12,7 @@ use super::document::{Bound, FieldError, Literal, Reader, check_bounds, check_mi
 
 /// The values `tool_deferral_mode` may take.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize)]
+#[non_exhaustive]
 pub enum ToolDeferralMode {
     #[serde(rename = "off")]
     Off,
@@ -35,6 +36,7 @@ impl ToolDeferralMode {
 
 /// The values `memory_default_scope` may take.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize)]
+#[non_exhaustive]
 pub enum MemoryScope {
     #[serde(rename = "global")]
     Global,
@@ -77,6 +79,7 @@ impl MemoryScope {
 
 /// The values `steer_default_mode`, `follow_up_default_mode` may take.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize)]
+#[non_exhaustive]
 pub enum QueueDrainMode {
     #[serde(rename = "one-at-a-time")]
     OneAtATime,
@@ -101,6 +104,7 @@ impl QueueDrainMode {
 
 /// The values `rules_workspace_trust` may take.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize)]
+#[non_exhaustive]
 pub enum WorkspaceTrust {
     #[serde(rename = "never")]
     Never,

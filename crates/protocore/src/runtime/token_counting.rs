@@ -21,6 +21,7 @@ use crate::contracts::runtime_constants::LoopConstants;
 /// Per-text language profile for the chars-per-token heuristic.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
+#[non_exhaustive]
 pub enum LanguageProfile {
     LatinProse,
     CyrillicProse,

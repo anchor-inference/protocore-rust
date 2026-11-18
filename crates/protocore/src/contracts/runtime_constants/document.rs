@@ -20,6 +20,7 @@ use crate::contracts::types::lax::{self, Fault};
 
 /// One thing wrong with a document or a value, as Pydantic reports it.
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct FieldError {
     /// The field it is about; `None` for a rule relating several fields.
     pub field: Option<String>,
@@ -61,6 +62,7 @@ impl fmt::Display for FieldError {
 /// Why a document or a value is not a valid `LoopConstants`: every error, in
 /// the order Pydantic reports them.
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct LoopConstantsError(pub Vec<FieldError>);
 
 impl fmt::Display for LoopConstantsError {

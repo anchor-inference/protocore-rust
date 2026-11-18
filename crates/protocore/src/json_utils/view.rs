@@ -185,6 +185,7 @@ pub enum Snapshot<N> {
 /// over a growing buffer, for the JSON grammar only; outside it
 /// [`Self::supported`] turns `false` and the caller asks the text parser.
 #[derive(Debug)]
+#[non_exhaustive]
 pub struct IncrementalPartialView<N> {
     pub supported: bool,
     /// Changes already folded into the tree since the last emission.
@@ -733,6 +734,7 @@ impl<N> IncrementalPartialView<N> {
 
 /// What `RobustStreamingJSONParser` keeps besides its three parts.
 #[derive(Debug, Clone)]
+#[non_exhaustive]
 pub struct RobustState<N> {
     /// The partial last handed out (`None` is `_UNSET`).
     pub last_partial: Option<N>,
@@ -904,6 +906,7 @@ pub fn robust_finalize<B: TreeBuilder>(
 
 /// `RobustStreamingJSONParser` over [`Value`]s.
 #[derive(Debug)]
+#[non_exhaustive]
 pub struct RobustStreamingJSONParser {
     pub streaming: StreamingJSONParser,
     pub partial: PartialJSONParser,

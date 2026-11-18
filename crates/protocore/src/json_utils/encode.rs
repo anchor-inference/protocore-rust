@@ -129,6 +129,7 @@ fn sorted_items(dict: &Dict) -> Result<Vec<(&Key, &Value)>, EncodeError> {
 
 /// Why `json.dumps` raised.
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum EncodeError {
     /// `TypeError`: a key of a kind JSON has no text for.
     Type(String),

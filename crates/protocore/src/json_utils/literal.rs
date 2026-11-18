@@ -52,6 +52,7 @@ pub enum LiteralErrorKind {
 
 /// A refusal of the literal rescue.
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct LiteralError {
     pub kind: LiteralErrorKind,
     pub message: String,
@@ -81,6 +82,7 @@ fn malformed() -> LiteralError {
 
 /// A value `literal_eval` returns.
 #[derive(Debug, Clone)]
+#[non_exhaustive]
 pub enum Literal {
     None,
     Bool(bool),

@@ -432,6 +432,7 @@ pub fn structured_json_strings(raw_text: &PyStr) -> Result<Vec<PyStr>, ParseErro
 
 /// What an [`Atom`] is.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum AtomKind {
     /// One string literal (`"string"`).
     String,
@@ -455,6 +456,7 @@ impl AtomKind {
 /// `_Atom`: one string literal, one whitespace run or one other character,
 /// as a byte range of the text it was cut from.
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct Atom {
     pub kind: AtomKind,
     pub start: usize,
@@ -597,6 +599,7 @@ pub fn cleanup_dangling_tokens(candidate: &[u8]) -> PyStr {
 
 /// `PartialJSONParser`: repair-and-parse for truncated JSON.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct PartialJSONParser {
     pub max_depth: i64,
 }
@@ -709,6 +712,7 @@ impl PartialJSONParser {
 /// `StreamingJSONParser`: a depth-balanced accumulator that emits the first
 /// complete value.
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct StreamingJSONParser {
     pub max_depth: i64,
     buffer: Vec<u8>,

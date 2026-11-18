@@ -30,6 +30,7 @@ use super::value::{Dict, Key, Value};
 
 /// A refusal of the scanner: `json.JSONDecodeError`.
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct DecodeError {
     /// The unformatted message (`JSONDecodeError.msg`).
     pub msg: &'static str,

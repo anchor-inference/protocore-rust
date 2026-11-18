@@ -22,6 +22,7 @@ pub fn escape_json_pointer_token(token: &str) -> String {
 
 /// An RFC 6902 operation of [`json_diff`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum PatchOp {
     Add,
     Remove,
@@ -41,6 +42,7 @@ impl PatchOp {
 /// One patch: `{"op": ..., "path": ..., "value": ...}` (no value for a
 /// removal).
 #[derive(Debug, Clone, PartialEq)]
+#[non_exhaustive]
 pub struct Patch {
     pub op: PatchOp,
     pub path: String,

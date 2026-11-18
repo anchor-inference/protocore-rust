@@ -22,6 +22,7 @@ const LIMB_BITS: u32 = 32;
 /// An integer of any size, normalised: [`Int::Small`] whenever the value
 /// fits `i64`.
 #[derive(Clone, PartialEq, Eq, Hash)]
+#[non_exhaustive]
 pub enum Int {
     Small(i64),
     Big(BigInt),

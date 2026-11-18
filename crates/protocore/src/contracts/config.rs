@@ -21,6 +21,7 @@ use serde_json::Value;
 /// The wire shape of a constant's value.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
+#[non_exhaustive]
 pub enum ConstantKind {
     Int,
     Float,
@@ -57,6 +58,7 @@ pub const OVERHEAD_RATIO_FIELDS: [&str; 5] = [
 /// Everything of a descriptor but the live annotation and the default.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
+#[non_exhaustive]
 pub struct SpecData {
     pub name: String,
     pub kind: ConstantKind,
@@ -192,6 +194,7 @@ pub fn coerce(kind: ConstantKind, name: &str, raw: Option<&str>) -> Result<Optio
 /// A value as the binding hands it over for a check: its shape as Python
 /// names it, and the number or text it carries.
 #[derive(Debug, Clone, PartialEq)]
+#[non_exhaustive]
 pub enum Checked<'a> {
     Bool(bool),
     Int(i64),
