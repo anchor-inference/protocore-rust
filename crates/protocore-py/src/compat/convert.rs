@@ -595,6 +595,41 @@ macro_rules! wire_enum {
     )*};
 }
 
+/// `Event`: the extension's own model over the crate's value, its payload a
+/// dict made once, without a dump and a parse of the whole envelope (a
+/// snapshot event carries the run's history); a class the host put in the
+/// facade's place is made from the dump.
+impl ToHost for c::Event {
+    fn to_host(self, py: Python<'_>) -> PyResult<Py<PyAny>> {
+        use crate::types::contracts::types;
+        use std::borrow::Cow;
+        let class = facade_class(py, EVENT)?;
+        if !types::is_event_class(&class) {
+            return model_to_host(py, EVENT, &self);
+        }
+        let kwargs = PyDict::new(py);
+        kwargs.set_item(
+            "payload",
+            json_to_py(py, &Value::Object(self.payload.clone()))?,
+        )?;
+        // What a dump of every field read back records as supplied.
+        let given = crate::types::pydantic::GivenFields::flat(
+            EVENT_DUMPED.iter().map(|n| Cow::Borrowed(*n)).collect(),
+        );
+        types::event_over(py, Arc::new(self), &kwargs, given)
+    }
+}
+
+impl FromHost for c::Event {
+    fn from_host(value: &Bound<'_, PyAny>) -> PyResult<Self> {
+        model_from_host(value, EVENT)
+    }
+}
+
+const EVENT: &str = "protocore.contracts.types.Event";
+/// The fields an `Event`'s dump writes.
+const EVENT_DUMPED: [&str; 5] = ["id", "run_id", "name", "payload", "created_at"];
+
 model! {
     c::EvidenceProducerBinding => "protocore.contracts.evidence.EvidenceProducerBinding",
     c::HookResult => "protocore.contracts.hooks.HookResult",
@@ -624,7 +659,6 @@ model! {
     c::ToolGroup => "protocore.contracts.tool_registry.ToolGroup",
     c::ToolVisibilityPolicy => "protocore.contracts.tool_registry.ToolVisibilityPolicy",
     c::BlobMetadata => "protocore.contracts.types.BlobMetadata",
-    c::Event => "protocore.contracts.types.Event",
     c::Message => "protocore.contracts.types.Message",
     c::Run => "protocore.contracts.types.Run",
     c::Session => "protocore.contracts.types.Session",
