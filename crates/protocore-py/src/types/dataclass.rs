@@ -669,6 +669,12 @@ macro_rules! native_dataclass {
             fn __repr__(&self, py: pyo3::Python<'_>) -> pyo3::PyResult<String> {
                 $crate::types::dataclass::repr_of(py, Self::spec(), &self.values)
             }
+
+            /// The field values, which are the caller's objects; frozen, so
+            /// a cycle is broken elsewhere, as a tuple's is.
+            fn __traverse__(&self, visit: pyo3::PyVisit<'_>) -> Result<(), pyo3::PyTraverseError> {
+                $crate::gc::guarded(|| $crate::gc::Trace::trace(&self.values, &visit))
+            }
         }
     };
 }

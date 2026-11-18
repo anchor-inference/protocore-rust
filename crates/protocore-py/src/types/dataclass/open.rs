@@ -208,7 +208,7 @@ macro_rules! native_open_dataclass {
                 &self,
                 visit: pyo3::PyVisit<'_>,
             ) -> Result<(), pyo3::PyTraverseError> {
-                $crate::gc::Trace::trace(&self.cell, &visit)
+                $crate::gc::guarded(|| $crate::gc::Trace::trace(&self.cell, &visit))
             }
         }
     };
