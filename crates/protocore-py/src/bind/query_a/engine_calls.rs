@@ -175,17 +175,27 @@ fn _forget_intent(engine: &Bound<'_, PyAny>, intent: &Bound<'_, PyAny>) -> PyRes
     engine.setattr("open_intents", kept)
 }
 
-/// `_charge_run_work_tokens(engine, *, input_tokens, output_tokens)`.
+/// `_charge_run_work_tokens(engine, *, input_tokens, output_tokens)`: the
+/// run state's ledger (minted by `ensure_run_work_ledger` when it has none,
+/// as `_resolve_run_work_ledger` does) charged with the call's usage.
 #[pyfunction]
 #[pyo3(signature = (engine, *, input_tokens, output_tokens))]
 fn _charge_run_work_tokens(
     engine: &Bound<'_, PyAny>,
-    input_tokens: i64,
-    output_tokens: i64,
+    input_tokens: &Bound<'_, PyAny>,
+    output_tokens: &Bound<'_, PyAny>,
 ) -> PyResult<()> {
-    let native = native(engine)?;
-    delegation::charge_run_work_tokens(&native, input_tokens, output_tokens)
-        .map_err(|e| turn_err(engine.py(), e))
+    let py = engine.py();
+    native(engine)?;
+    let ledger = py
+        .import("protocore._rs.runtime.query")?
+        .getattr("_resolve_run_work_ledger")?
+        .call1((engine,))?;
+    let kwargs = pyo3::types::PyDict::new(py);
+    kwargs.set_item("input_tokens", input_tokens)?;
+    kwargs.set_item("output_tokens", output_tokens)?;
+    ledger.call_method("charge_tokens", (), Some(&kwargs))?;
+    Ok(())
 }
 
 // ---- the forced terminal call ------------------------------------------------
@@ -523,14 +533,22 @@ fn _build_replay_metadata(engine: &Bound<'_, PyAny>, tool_name: &str) -> PyResul
         .unbind())
 }
 
-/// `_lifecycle_registry(engine)`: `correctness_bind.lifecycle_registry(engine)`.
+/// `_lifecycle_registry(engine)`: the engine's `lifecycle_hooks` when the
+/// crate's `correctness_bind::lifecycle_registry` finds the seam live, else
+/// `None`.
 #[pyfunction]
 fn _lifecycle_registry(engine: &Bound<'_, PyAny>) -> PyResult<Py<PyAny>> {
-    Ok(engine
-        .py()
-        .import("protocore.runtime.correctness_bind")?
-        .call_method1("lifecycle_registry", (engine,))?
-        .unbind())
+    let py = engine.py();
+    let native = native(engine)?;
+    let cx = host_cx(&native);
+    let host = protocore::runtime::query::EngineCorrectness {
+        engine: &native,
+        cx: &cx,
+    };
+    if protocore::runtime::correctness_bind::lifecycle_registry(&host).is_none() {
+        return Ok(py.None());
+    }
+    Ok(engine.getattr("lifecycle_hooks")?.unbind())
 }
 
 /// `_effective_policies(engine)`: the core set, with the host's installed

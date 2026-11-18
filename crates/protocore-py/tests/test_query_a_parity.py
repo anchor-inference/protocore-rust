@@ -48,11 +48,33 @@ def answers() -> tuple[dict, dict]:
     return _answers(str(tree)), _answers()
 
 
+# Differences that are answered, not silent: the wheel's exact answer is pinned here.
+KNOWN_DIFFERENT = {
+    # An engine that is not the native QueryEngine is refused before anything is read
+    # (the pin fails on the first attribute it reads); loud on both sides.
+    "eng.not_an_engine": ["raised", "TypeError", "expected the native QueryEngine, got object"],
+    # PyO3 words the arity error ("1 positional arguments"); docs/native.md, difference 14.
+    "eng.run_work_tokens.positional": [
+        "raised", "TypeError", "_charge_run_work_tokens() takes 1 positional arguments but 3 were given"],
+    "fn.insert.positional": [
+        "raised", "TypeError", "_insert_tool_result_after_use() takes 1 positional arguments but 4 were given"],
+    "fn.visibility.positional": [
+        "raised", "TypeError", "_content_block_visibility() takes 1 positional arguments but 2 were given"],
+}
+
+
 def test_every_answer_is_the_pins(answers) -> None:
     pin, wheel = answers
     assert pin.keys() == wheel.keys()
-    wrong = {name: {"pin": pin[name], "wheel": wheel[name]} for name in pin if pin[name] != wheel[name]}
+    wrong = {name: {"pin": pin[name], "wheel": wheel[name]} for name in pin
+             if pin[name] != wheel[name] and wheel[name] != KNOWN_DIFFERENT.get(name)}
     assert not wrong, json.dumps(wrong, indent=1, ensure_ascii=False)
+
+
+def test_every_listed_difference_is_still_one(answers) -> None:
+    pin, wheel = answers
+    for name, value in KNOWN_DIFFERENT.items():
+        assert pin[name] != wheel[name] == value, name
 
 
 def _names() -> list[str]:

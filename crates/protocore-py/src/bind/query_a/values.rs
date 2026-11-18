@@ -363,6 +363,13 @@ pub(super) fn register(ns: &Bound<'_, PyModule>) -> PyResult<()> {
         dispatch::TOOL_CALL_ID_METADATA_KEY,
     )?;
     ns.add_class::<PyBackgroundWakeOutcome>()?;
+    // `slots=True`: the pin's class names its fields in `__slots__`.
+    let slotted = PyBackgroundWakeOutcome::spec();
+    if slotted.slots {
+        let names: Vec<&str> = slotted.fields.iter().map(|f| f.name).collect();
+        py.get_type::<PyBackgroundWakeOutcome>()
+            .setattr("__slots__", PyTuple::new(py, names)?)?;
+    }
     ns.add_class::<PyToolSurfaceAdvert>()?;
     for function in [
         wrap_pyfunction!(_answer_names_file, ns)?,

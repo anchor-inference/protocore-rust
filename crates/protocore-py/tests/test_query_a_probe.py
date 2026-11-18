@@ -30,7 +30,7 @@ def plain(value: Any) -> Any:
     """A JSON form of an answer that both sides can make."""
     if value is None or isinstance(value, (bool, int, float, str)):
         return value
-    if isinstance(value, (list, tuple)):
+    if isinstance(value, (list, tuple)) or type(value).__name__ == "_EngineStateList":
         return [plain(v) for v in value]
     if isinstance(value, (set, frozenset)):
         return sorted(plain(v) for v in value)
@@ -413,7 +413,18 @@ def ask() -> dict[str, Any]:
         e, ToolCall(id="1", name="Read", arguments={"path": "x.py"})), list(e._pending_rules_activated)))
     out["round.replay_metadata"] = call(lambda: q._build_replay_metadata(engine(), "Read"))
     out["round.lifecycle_registry"] = call(lambda: type(q._lifecycle_registry(engine())).__name__)
-    out["round.effective_policies"] = call(lambda: [p.name for p in q._effective_policies(engine()).policies])
+    out["round.lifecycle_registry.off"] = call(lambda: type(q._lifecycle_registry(engine(typed_hooks_enabled=False))).__name__)
+    out["round.effective_policies"] = call(lambda: q._effective_policies(engine()) is q._CORE_TURN_POLICIES)
+
+    def installed() -> Any:
+        from protocore.runtime.turn_policies import TurnPolicyRegistry
+
+        e = engine()
+        e.turn_policies = TurnPolicyRegistry([])
+        made = q._effective_policies(e)
+        return [type(made).__name__, made is q._CORE_TURN_POLICIES]
+
+    out["round.effective_policies.installed"] = call(installed)
 
     # ---- events and appends --------------------------------------------------------------
     for fn in ("_append_thinking_continue_prompt", "_append_reasoning_cut_nudge", "_append_post_tool_empty_nudge",
