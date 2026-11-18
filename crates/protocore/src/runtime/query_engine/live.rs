@@ -13,5 +13,6 @@
 #[derive(Debug, Default, Clone, Copy)]
 #[non_exhaustive]
 pub struct SessionStateNotice {
+    /// Whether the session changed since the host last persisted it.
     pub dirty: bool,
 }

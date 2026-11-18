@@ -164,6 +164,7 @@ pub struct EngineSnapshot {
 }
 
 impl EngineSnapshot {
+    /// A snapshot source with an empty cache.
     pub fn new() -> Self {
         Self::default()
     }

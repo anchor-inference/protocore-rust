@@ -37,10 +37,15 @@ const AREA: &str = "resume";
 #[derive(Clone, Debug, Default)]
 #[non_exhaustive]
 pub struct ResumeArgs {
+    /// The call a person approved, to run first.
     pub approved_tool_call: Option<ToolCall>,
+    /// A message to continue with.
     pub message: Option<Message>,
+    /// Whether the call parked for approval is abandoned rather than run.
     pub abandon_approval: bool,
+    /// The decisions on open interrupts, by interrupt id.
     pub resolutions: Option<IndexMap<String, InterruptResolution>>,
+    /// Whether some interrupts may stay open.
     pub allow_partial_resolution: bool,
 }
 
@@ -581,7 +586,9 @@ pub async fn resume_approved_tool(
 #[derive(Clone, Debug, Default)]
 #[non_exhaustive]
 pub struct RestoredQueue {
+    /// The items' text, as the next user message carries it.
     pub text: String,
+    /// Each item as its JSON object.
     pub items: Vec<Value>,
 }
 

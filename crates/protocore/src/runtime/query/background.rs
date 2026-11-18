@@ -40,7 +40,9 @@ pub struct BackgroundDetachReported(pub bool);
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
 #[non_exhaustive]
 pub struct BackgroundWakeOutcome {
+    /// The background tasks whose results were placed.
     pub task_ids: Vec<String>,
+    /// Why the wake was not placed in this turn, or empty when it was.
     pub detached_reason: &'static str,
 }
 

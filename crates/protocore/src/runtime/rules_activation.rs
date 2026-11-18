@@ -36,7 +36,9 @@ pub const ORIGIN_WORKSPACE: &str = "workspace";
 /// `RuleFile` (frozen, slots): one discovered rule file.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct RuleFile {
+    /// Where the rule file is.
     pub path: String,
+    /// Its text.
     pub body: String,
     /// `project_mount` | `trusted_store` | `workspace`.
     pub origin: String,
@@ -53,6 +55,7 @@ pub struct PosixPath<'a> {
 }
 
 impl<'a> PosixPath<'a> {
+    /// `path` as `PurePosixPath` reads it.
     pub fn parse(path: &'a str) -> Self {
         let root = if path.starts_with("//") && !path.starts_with("///") {
             "//"

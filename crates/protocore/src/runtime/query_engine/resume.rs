@@ -209,7 +209,9 @@ fn refused(message: impl Into<String>) -> ResumeError {
 #[derive(Debug, Clone, PartialEq)]
 #[non_exhaustive]
 pub struct ResumeOutcome {
+    /// The model the resumed run calls.
     pub model_name: String,
+    /// The token estimate's calibration the snapshot carried.
     pub token_estimate_calibration: f64,
 }
 

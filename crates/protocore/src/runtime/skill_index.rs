@@ -75,8 +75,11 @@ pub enum CatalogRender {
     /// The full block has to be counted: `token_counter(full)` is awaited and
     /// handed to [`CatalogRender::settle`].
     Count {
+        /// The full catalogue block.
         full: String,
+        /// The block of skill names only, used when the full one does not fit.
         names_only: String,
+        /// The budget the block must fit, in tokens.
         budget_tokens: i64,
     },
 }

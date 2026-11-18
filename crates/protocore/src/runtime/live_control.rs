@@ -36,15 +36,19 @@ pub const QUEUED_ID_PREFIX: &str = "q_";
 pub const QUEUED_ID_HEX_DIGITS: usize = 12;
 /// The run modes `validate_thinking_for_mode` accepts.
 pub const RUN_MODE_DIRECT: &str = "direct";
+/// The run mode whose turns plan first.
 pub const RUN_MODE_DEEP: &str = "deep";
 
 /// `QueuedPrompt` (slots dataclass): one pending steer or follow-up item.
 #[derive(Debug, Clone, PartialEq)]
 pub struct QueuedPrompt {
+    /// The item's id.
     pub id: String,
     /// `"steer"` or `"follow_up"`, or whatever a store wrote there.
     pub kind: Value,
+    /// Its text.
     pub text: String,
+    /// Its attachments (image references), as JSON.
     pub attachments: Vec<Value>,
 }
 
@@ -152,7 +156,10 @@ pub enum QueueEntry {
     /// A `QueuedPrompt`.
     Prompt(QueuedPrompt),
     /// Any other object: only `getattr(raw, "text", "")` is read.
-    Other { text: String },
+    Other {
+        /// The object's `text`, or empty.
+        text: String,
+    },
 }
 
 impl QueueEntry {
@@ -241,7 +248,9 @@ pub fn image_ref(attachment: &Map<String, Value>) -> Option<ImageRefBlock> {
 #[derive(Debug, Clone, PartialEq)]
 #[non_exhaustive]
 pub struct Placement {
+    /// The joined text; `None` when the items carry no words.
     pub text: Option<String>,
+    /// The images, in order.
     pub images: Vec<ImageRefBlock>,
 }
 
@@ -343,9 +352,14 @@ pub fn merge_queue_mask(kept_ids: &[String], stored_ids: &[String], seen: &[Stri
 /// `QueueSync`: what the engine's queues owe a host's durable copy.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct QueueSync {
+    /// The ids the last read handed the engine, per queue.
     pub seen_steer: Vec<String>,
+    /// The ids of follow-up items the host has seen.
     pub seen_follow_up: Vec<String>,
+    /// Ids taken back since that read; a read that predates the withdrawal must not put them back,
+    /// and the write-back must not call them consumed.
     pub withdrawn: Vec<String>,
+    /// Follow-ups turned into steers since that read, in the order turned.
     pub promoted: Vec<String>,
 }
 
@@ -365,8 +379,11 @@ impl QueueSync {
 #[derive(Debug, Clone, PartialEq)]
 #[non_exhaustive]
 pub struct QueueMerge<T> {
+    /// The steer queue to write back.
     pub steer: Vec<T>,
+    /// The follow-up queue to write back.
     pub follow_up: Vec<T>,
+    /// The ids of items the model read.
     pub consumed: Vec<String>,
 }
 
@@ -374,8 +391,11 @@ pub struct QueueMerge<T> {
 /// and `_queue_sync` (`query_engine.py:1546-1548`).
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct LiveQueues {
+    /// The steer queue.
     pub steer: Vec<QueueEntry>,
+    /// The follow-up queue.
     pub follow_up: Vec<QueueEntry>,
+    /// What the host's durable copy is owed.
     pub sync: QueueSync,
 }
 
