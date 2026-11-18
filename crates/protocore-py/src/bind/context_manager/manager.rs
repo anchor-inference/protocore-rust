@@ -597,7 +597,16 @@ pub(crate) const HOSTED_METHODS: [&str; 3] =
 fn replaced_on_class_all(cls: &Bound<'_, pyo3::types::PyType>) -> PyResult<Vec<String>> {
     let mut out = Vec::new();
     for (name, original) in original_methods(cls.py())? {
-        let unchanged = class_value(cls, name)?.is_some_and(|value| value.is(original));
+        // The pin's signature put a Python function over the native method
+        // (`surface::facade_signatures`): it is still the class's own.
+        let unchanged = class_value(cls, name)?.is_some_and(|value| {
+            value.is(original)
+                || value
+                    .getattr_opt("__protocore_native__")
+                    .ok()
+                    .flatten()
+                    .is_some_and(|native| native.is(original))
+        });
         if !unchanged {
             out.push(name.clone());
         }
