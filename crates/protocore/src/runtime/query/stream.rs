@@ -728,6 +728,12 @@ pub async fn drive_one_stream(
             };
             let item = match next {
                 Ok(item) => item,
+                // `except TimeoutError` around `wait_for(iterator.__anext__())`
+                // (`query.py:6241`): a `TimeoutError` the provider's stream
+                // raised itself is taken as the watchdog's own timeout.
+                Err(error) if error.is_instance(TIMEOUT_ERROR) => {
+                    return Ok(AttemptEnd::Raised(watchdog.idle_error(active, window)));
+                }
                 Err(error) => return failed_attempt(error),
             };
             let Some(item) = item else { break None };
@@ -1162,6 +1168,10 @@ impl IdleWatchdog {
     }
 }
 
+/// `builtins.TimeoutError` (`asyncio.TimeoutError` and `socket.timeout`
+/// are the same class).
+const TIMEOUT_ERROR: &str = "builtins.TimeoutError";
+
 /// What [`next_watched_delta`] read.
 pub enum WatchedDelta {
     /// The next delta, already observed by the watchdog.
@@ -1206,6 +1216,14 @@ pub async fn next_watched_delta(
         let item = match next {
             Ok(Some(item)) => item,
             Ok(None) => return Ok(WatchedDelta::End),
+            // `except TimeoutError` around `wait_for(iterator.__anext__())`
+            // (`query.py:6241`): a `TimeoutError` the provider's stream
+            // raised itself (an `asyncio.timeout()` of its own read) is
+            // taken as the watchdog's own timeout - the idle error, a
+            // retryable timeout.
+            Err(error) if error.is_instance(TIMEOUT_ERROR) => {
+                return Ok(WatchedDelta::Idle(watchdog.idle_error(active, window)));
+            }
             Err(error) => return Ok(WatchedDelta::Failed(error)),
         };
         let k = item.kind();
