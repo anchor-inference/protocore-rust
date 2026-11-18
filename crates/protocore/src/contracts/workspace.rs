@@ -43,6 +43,7 @@ const B64: GeneralPurpose = GeneralPurpose::new(
 
 /// The workspace subsystem's errors (`WorkspaceError` and its subclasses).
 #[derive(Clone, Debug, PartialEq, Eq, thiserror::Error)]
+#[non_exhaustive]
 pub enum WorkspaceError {
     /// `WorkspaceError` itself.
     #[error("{0}")]
@@ -91,6 +92,7 @@ impl WorkspaceError {
 
 /// The scope a unit is filed under (`WorkspaceScope`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+#[non_exhaustive]
 pub enum WorkspaceScope {
     Session,
     Task,
@@ -141,6 +143,7 @@ pub const DEFAULT_WORKSPACE_LIFECYCLE: WorkspaceLifecycle = WorkspaceLifecycle::
 
 /// Which branch an idempotent write took (`WorkspaceWriteDecision`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[non_exhaustive]
 pub enum WorkspaceWriteDecision {
     /// No unit at the path: a new one was stored.
     Created,
@@ -183,6 +186,7 @@ serialize_as_value!(WorkspaceScope, WorkspaceLifecycle, WorkspaceWriteDecision);
 /// A resolved `(scope, scope_key)` address (`WorkspaceScopeRef`, frozen);
 /// the key is required for every scope.
 #[derive(Clone, Debug, PartialEq, Eq, Hash, Serialize)]
+#[non_exhaustive]
 pub struct WorkspaceScopeRef {
     pub scope: WorkspaceScope,
     /// At least one character.
@@ -216,6 +220,7 @@ pub const DEFAULT_WORKSPACE_CONTENT_TYPE: &str = "text/plain; charset=utf-8";
 /// bounded body. `content` is populated only by a read (and on a write's
 /// echo when asked for); list and search return the manifest alone.
 #[derive(Clone, Debug, PartialEq, Serialize)]
+#[non_exhaustive]
 pub struct WorkspaceUnit {
     pub id: String,
     pub tenant_id: String,
@@ -357,6 +362,7 @@ impl Document for WorkspaceUnit {
 /// Outcome of a write (`WorkspaceWriteOutcome`, frozen): the surviving unit,
 /// the branch, and the scratch paths the soft-cap collector evicted.
 #[derive(Clone, Debug, PartialEq, Serialize)]
+#[non_exhaustive]
 pub struct WorkspaceWriteOutcome {
     pub unit: WorkspaceUnit,
     pub decision: WorkspaceWriteDecision,
@@ -380,6 +386,7 @@ impl Document for WorkspaceWriteOutcome {
 
 /// A ranked search result (`WorkspaceHit`, frozen), shaped as a memory hit.
 #[derive(Clone, Debug, PartialEq, Serialize)]
+#[non_exhaustive]
 pub struct WorkspaceHit {
     pub unit: WorkspaceUnit,
     pub score: f64,

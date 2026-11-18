@@ -33,6 +33,7 @@ pub const MINTED_STATUS: &str = "pending";
 
 /// The two kinds of work one pool holds (`TaskKind`, a `Literal`).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+#[non_exhaustive]
 pub enum TaskKind {
     /// A shell command started in the background.
     #[default]

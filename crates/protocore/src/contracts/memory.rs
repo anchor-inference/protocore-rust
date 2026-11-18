@@ -28,6 +28,7 @@ use crate::contracts::types::lax::document::{
 
 /// The memory subsystem's errors (`MemoryError` and its subclasses).
 #[derive(Clone, Debug, PartialEq, Eq, thiserror::Error)]
+#[non_exhaustive]
 pub enum MemoryError {
     /// `MemoryError` itself.
     #[error("{0}")]
@@ -68,6 +69,7 @@ impl MemoryError {
 /// The scope a memory record is filed under (`MemoryScope`). The Python
 /// member for `global` is `global_`; its value is `"global"`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+#[non_exhaustive]
 pub enum MemoryScope {
     Global,
     User,
@@ -125,6 +127,7 @@ pub const DEFAULT_RECALL_SCOPES: [MemoryScope; 4] = [
 
 /// A resolved `(scope, scope_key)` address (`ScopeRef`, frozen).
 #[derive(Clone, Debug, PartialEq, Eq, Hash, Serialize)]
+#[non_exhaustive]
 pub struct ScopeRef {
     pub scope: MemoryScope,
     pub scope_key: String,
@@ -159,6 +162,7 @@ pub const MEMORY_SOURCE_KIND_MAX_LENGTH: usize = 64;
 /// Who or what wrote a memory, and from where (`MemoryProvenance`, frozen).
 /// An absent field means unknown, never a guess.
 #[derive(Clone, Debug, PartialEq, Serialize)]
+#[non_exhaustive]
 pub struct MemoryProvenance {
     pub source_kind: String,
     pub run_id: Option<String>,
@@ -221,6 +225,7 @@ impl Document for MemoryProvenance {
 /// store's surrogate key. `version` is bumped on every mutation and backs the
 /// drift guard.
 #[derive(Clone, Debug, PartialEq, Serialize)]
+#[non_exhaustive]
 pub struct MemoryRecord {
     pub id: String,
     pub tenant_id: String,
@@ -334,6 +339,7 @@ pub const MEMORY_KINDS: [&str; 9] = [
 
 /// Which branch the two-stage idempotent write took (`MemoryWriteDecision`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[non_exhaustive]
 pub enum MemoryWriteDecision {
     /// No similar prior record: a new row was inserted.
     Created,
@@ -368,6 +374,7 @@ impl Serialize for MemoryWriteDecision {
 /// Outcome of a write (`MemoryWriteResult`, frozen): the surviving record,
 /// the branch, and the best-match similarity in `[0, 1]`.
 #[derive(Clone, Debug, PartialEq, Serialize)]
+#[non_exhaustive]
 pub struct MemoryWriteResult {
     pub record: MemoryRecord,
     pub decision: MemoryWriteDecision,
@@ -392,6 +399,7 @@ impl Document for MemoryWriteResult {
 /// A ranked retrieval result (`MemoryHit`, frozen). The score orders hits
 /// within one result set and means nothing across sets.
 #[derive(Clone, Debug, PartialEq, Serialize)]
+#[non_exhaustive]
 pub struct MemoryHit {
     pub record: MemoryRecord,
     pub score: f64,
@@ -416,6 +424,7 @@ impl Document for MemoryHit {
 /// (`MemoryWriteRequest`, frozen): the resolved scope and key, after the
 /// content scan and the scope rules.
 #[derive(Clone, Debug, PartialEq, Serialize)]
+#[non_exhaustive]
 pub struct MemoryWriteRequest {
     pub tenant_id: String,
     pub scope: MemoryScope,
@@ -458,6 +467,7 @@ impl Document for MemoryWriteRequest {
 /// whose `message` is all the model reads, or an allowance that may amend
 /// the write.
 #[derive(Clone, Debug, PartialEq, Serialize)]
+#[non_exhaustive]
 pub struct MemoryWriteVerdict {
     pub refused: bool,
     pub message: String,

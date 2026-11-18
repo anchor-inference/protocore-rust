@@ -36,6 +36,7 @@ impl SubagentNotFoundError {
 
 /// The dispatch's errors (`AgentDispatchError` and its subclasses).
 #[derive(Clone, Debug, PartialEq, Eq, thiserror::Error)]
+#[non_exhaustive]
 pub enum AgentDispatchError {
     /// `AgentDispatchError` itself.
     #[error("{0}")]

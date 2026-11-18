@@ -26,6 +26,7 @@ pub const SKILL_ENTRY_MIME_TYPE: &str = "text/markdown";
 
 /// The skill catalog's errors (`SkillStoreError` and its subclasses).
 #[derive(Clone, Debug, PartialEq, Eq, thiserror::Error)]
+#[non_exhaustive]
 pub enum SkillStoreError {
     /// `SkillStoreError` itself.
     #[error("{0}")]
@@ -82,6 +83,7 @@ impl Document for SkillIndexEntry {
 
 /// The create / update payload (`SkillUpsertInput`, frozen).
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+#[non_exhaustive]
 pub struct SkillUpsertInput {
     pub name: String,
     pub description: String,
@@ -109,6 +111,7 @@ impl Document for SkillUpsertInput {
 /// One file of a multi-file skill bundle (`SkillFileRef`, frozen); its bytes
 /// live in the blob store.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+#[non_exhaustive]
 pub struct SkillFileRef {
     /// Bundle-relative (`SKILL.md`, `helpers/util.py`).
     pub path: String,
@@ -159,6 +162,7 @@ impl Document for SkillManifest {
 
 /// A skill's full payload: manifest and body markdown (`SkillBundle`, frozen).
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+#[non_exhaustive]
 pub struct SkillBundle {
     pub manifest: SkillManifest,
     pub body: String,

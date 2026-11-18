@@ -28,6 +28,7 @@ impl SearchError {
 
 /// A document indexed for retrieval (`IndexDoc`, frozen).
 #[derive(Clone, Debug, PartialEq, Serialize)]
+#[non_exhaustive]
 pub struct IndexDoc {
     pub doc_id: String,
     pub tenant_id: String,
@@ -54,6 +55,7 @@ impl Document for IndexDoc {
 
 /// A single search hit (`Hit`, frozen).
 #[derive(Clone, Debug, PartialEq, Serialize)]
+#[non_exhaustive]
 pub struct Hit {
     pub doc_id: String,
     pub score: f64,
