@@ -59,7 +59,7 @@ pub use serial::{
     tool_result_content_with_finalization_hint,
 };
 
-pub use serial::{AdvertisedStamp, advertised_stamp};
+pub use serial::{AdvertisedStamp, advertised_stamp, refuse_call_over_cap};
 
 const AREA: &str = "dispatch";
 

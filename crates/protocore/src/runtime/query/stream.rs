@@ -860,6 +860,35 @@ fn tool_surface_advertisement(
     cx: &mut CallCx,
     tools: &[crate::contracts::types::ToolDefinition],
 ) -> Result<Advertisement, TurnError> {
+    let advert = tool_surface_advertised_payload(engine, cx, tools)?;
+    let claim = advert
+        .describes
+        .then(|| (advert.digest.clone(), advert.audience));
+    Ok((
+        turn_event(engine, EventType::ToolSurfaceAdvertised, advert.payload),
+        claim,
+        advert.digest,
+    ))
+}
+
+/// `_ToolSurfaceAdvert` (`query.py:1960`): the advertisement's payload, the
+/// surface's digest, the reader it is for, and whether it describes the
+/// tools.
+#[derive(Clone, Debug)]
+pub struct ToolSurfaceAdvert {
+    pub payload: Map<String, Value>,
+    pub digest: String,
+    pub audience: String,
+    pub describes: bool,
+}
+
+/// `_tool_surface_advertised_payload(engine, context)` over the context's
+/// tools.
+pub fn tool_surface_advertised_payload(
+    engine: &QueryEngine,
+    cx: &mut CallCx,
+    tools: &[crate::contracts::types::ToolDefinition],
+) -> Result<ToolSurfaceAdvert, TurnError> {
     let config = engine.config();
     let policy = engine.effective_tool_policy();
     let roles = &config.tool_roles;
@@ -946,12 +975,12 @@ fn tool_surface_advertisement(
         "argument_names": argument_names,
         "tools": entries,
     }));
-    let claim = describe.then(|| (surface.digest.clone(), audience));
-    Ok((
-        turn_event(engine, EventType::ToolSurfaceAdvertised, payload),
-        claim,
-        surface.digest,
-    ))
+    Ok(ToolSurfaceAdvert {
+        payload,
+        digest: surface.digest,
+        audience,
+        describes: describe,
+    })
 }
 
 /// `_first_delta_budget(request, rc)` (`query.py:6156`): a request that

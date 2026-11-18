@@ -374,7 +374,7 @@ pub(super) fn error_result_event(
 }
 
 /// `_refuse_call_over_cap(engine, tool_call)` (`query.py:11536`).
-async fn refuse_call_over_cap(
+pub async fn refuse_call_over_cap(
     engine: &QueryEngine,
     cx: &CallCx,
     tool_call: &ToolCall,
