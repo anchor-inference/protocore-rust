@@ -55,7 +55,7 @@ use crate::surface::unbuilt::{UnbuiltError, note_unbuilt_hit};
 
 use super::dispatcher::PyToolDispatcher;
 
-mod watch;
+pub(crate) mod watch;
 
 /// The methods of the dispatcher the crate answers itself when the cap of
 /// the replay is applied (`_ensure_tool_dispatcher(engine)._apply_consecutive_error_cap`,

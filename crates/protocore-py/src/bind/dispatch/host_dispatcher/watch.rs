@@ -36,6 +36,13 @@ pub(super) fn generation() -> u64 {
     GENERATION.load(Ordering::Acquire)
 }
 
+/// Tell every dispatcher that keeps a read that the object may answer
+/// differently now: an input of the cap was assigned through a slot of the
+/// native class, which no watcher sees.
+pub(crate) fn changed() {
+    GENERATION.fetch_add(1, Ordering::AcqRel);
+}
+
 extern "C" fn type_changed(_type: *mut ffi::PyTypeObject) -> c_int {
     GENERATION.fetch_add(1, Ordering::AcqRel);
     0

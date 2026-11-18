@@ -885,33 +885,15 @@ crate::gc::gc_class!(PyToolDispatcher {
     ]
 });
 
-#[pymethods]
+/// The pin's signature of `ToolDispatcher.__init__`, as
+/// `interpreter::check_call` takes it.
+const INIT_SIGNATURE: &str = "self, *, registry, permission_gate, hook_manager=None, \
+     tool_error_counter=None, roles=None, resilience_classifier=None, blob_store=None";
+
 impl PyToolDispatcher {
-    /// `ToolDispatcher(*, registry, permission_gate, hook_manager=None,
-    /// tool_error_counter=None, roles=None, resilience_classifier=None,
-    /// blob_store=None)`. A subclass with its own `__init__` is built from
-    /// whatever of these it was given, as `object.__new__` takes anything.
-    #[new]
-    #[classmethod]
-    #[pyo3(signature = (*args, **kwargs))]
-    fn new(
-        cls: &Bound<'_, pyo3::types::PyType>,
-        args: &Bound<'_, PyTuple>,
-        kwargs: Option<&Bound<'_, PyDict>>,
-    ) -> PyResult<Self> {
-        let py = cls.py();
-        let exact = cls.is(py.get_type::<PyToolDispatcher>());
-        if exact {
-            // Bound as the pin's signature binds it, before anything is read.
-            crate::types::interpreter::check_method_call(
-                py,
-                "ToolDispatcher.__init__",
-                "self, *, registry, permission_gate, hook_manager=None, tool_error_counter=None, \
-                 roles=None, resilience_classifier=None, blob_store=None",
-                args,
-                kwargs,
-            )?;
-        }
+    /// The state the pin's `__init__` assigns from these keywords (a
+    /// missing one, or `None`, as its default).
+    fn from_keywords(py: Python<'_>, kwargs: Option<&Bound<'_, PyDict>>) -> PyResult<Self> {
         let get = |name: &str| -> PyResult<Option<Py<PyAny>>> {
             Ok(match kwargs {
                 Some(kw) => kw
@@ -935,6 +917,64 @@ impl PyToolDispatcher {
             classifier: get("resilience_classifier")?.unwrap_or_else(none),
             blob_store: get("blob_store")?.unwrap_or_else(none),
         })
+    }
+}
+
+#[pymethods]
+impl PyToolDispatcher {
+    /// `ToolDispatcher(*, registry, permission_gate, hook_manager=None,
+    /// tool_error_counter=None, roles=None, resilience_classifier=None,
+    /// blob_store=None)`. A subclass with its own `__init__` is built from
+    /// whatever of these it was given, as `object.__new__` takes anything.
+    #[new]
+    #[classmethod]
+    #[pyo3(signature = (*args, **kwargs))]
+    fn new(
+        cls: &Bound<'_, pyo3::types::PyType>,
+        args: &Bound<'_, PyTuple>,
+        kwargs: Option<&Bound<'_, PyDict>>,
+    ) -> PyResult<Self> {
+        let py = cls.py();
+        let exact = cls.is(py.get_type::<PyToolDispatcher>());
+        if exact {
+            // Bound as the pin's signature binds it, before anything is read.
+            crate::types::interpreter::check_method_call(
+                py,
+                "ToolDispatcher.__init__",
+                INIT_SIGNATURE,
+                args,
+                kwargs,
+            )?;
+        }
+        Self::from_keywords(py, kwargs)
+    }
+
+    /// What a subclass's `super().__init__(registry=..., ...)` reaches: the
+    /// pin's `__init__` binds the arguments by its signature and assigns
+    /// every attribute (`tool_dispatch.py:834-859`). The native class itself
+    /// made its state in `__new__` from the same arguments, so for it this
+    /// does nothing.
+    #[pyo3(signature = (*args, **kwargs))]
+    fn __init__(
+        slf: &Bound<'_, Self>,
+        args: &Bound<'_, PyTuple>,
+        kwargs: Option<&Bound<'_, PyDict>>,
+    ) -> PyResult<()> {
+        let py = slf.py();
+        if slf.get_type().is(py.get_type::<PyToolDispatcher>()) {
+            return Ok(());
+        }
+        crate::types::interpreter::check_method_call(
+            py,
+            "ToolDispatcher.__init__",
+            INIT_SIGNATURE,
+            args,
+            kwargs,
+        )?;
+        let made = Self::from_keywords(py, kwargs)?;
+        *slf.borrow_mut() = made;
+        super::host_dispatcher::watch::changed();
+        Ok(())
     }
 
     #[getter]
@@ -964,6 +1004,45 @@ impl PyToolDispatcher {
     #[getter]
     fn _blob_store(&self, py: Python<'_>) -> Py<PyAny> {
         self.blob_store.clone_ref(py)
+    }
+
+    // The attributes are the pin's plain instance attributes: a subclass's
+    // `__init__` assigns them (`self._roles = ...`). An assignment moves the
+    // dispatcher watch, as a change of the instance dictionary would.
+    #[setter(_registry)]
+    fn set_registry_attr(&mut self, value: Py<PyAny>) {
+        self.registry = value;
+        super::host_dispatcher::watch::changed();
+    }
+    #[setter(_gate)]
+    fn set_gate_attr(&mut self, value: Py<PyAny>) {
+        self.gate = value;
+        super::host_dispatcher::watch::changed();
+    }
+    #[setter(_hooks)]
+    fn set_hooks_attr(&mut self, value: Py<PyAny>) {
+        self.hooks = value;
+        super::host_dispatcher::watch::changed();
+    }
+    #[setter(_tool_error_counter)]
+    fn set_counter_attr(&mut self, value: Py<PyAny>) {
+        self.counter = value;
+        super::host_dispatcher::watch::changed();
+    }
+    #[setter(_roles)]
+    fn set_roles_attr(&mut self, value: Py<PyAny>) {
+        self.roles = value;
+        super::host_dispatcher::watch::changed();
+    }
+    #[setter(_resilience_classifier)]
+    fn set_classifier_attr(&mut self, value: Py<PyAny>) {
+        self.classifier = value;
+        super::host_dispatcher::watch::changed();
+    }
+    #[setter(_blob_store)]
+    fn set_blob_store_attr(&mut self, value: Py<PyAny>) {
+        self.blob_store = value;
+        super::host_dispatcher::watch::changed();
     }
 
     /// `_is_string_type_error(kind, message)`.
