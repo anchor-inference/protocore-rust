@@ -30,6 +30,17 @@ says `FAILED` or is missing from `SHA256SUMS` is not installed. The wheels are
 source archive needs Rust 1.98 and `maturin`. Install the wheel into the environment
 that has no `protocore`, or after `pip uninstall protocore`.
 
+The wheel is the distribution `protocore-rust`, and it also answers as the distribution
+`protocore`: it installs `protocore-<version>.dist-info/METADATA` (name, version,
+requirements and extras of the package; no file list) next to its own record, and its
+`METADATA` says `Provides-Dist: protocore`. So `importlib.metadata.version("protocore")`
+returns `2.0.0a26`, `protocore[testing]` has its `pytest` and `pytest-asyncio`, and a
+requirement `protocore==2.0.0a26` is met by what is installed. The record has no `RECORD`
+on purpose: a tool that wants to replace `protocore` with another version stops with
+"no RECORD file was found" instead of unpacking files over the wheel's. Uninstalling
+`protocore-rust` removes it. A host whose resolver builds the environment itself needs
+the recipe in section 5.
+
 ## 1. What stays the same
 
 - Every module of the pin imports: 170 of 170 (the pin's 169 and
@@ -169,7 +180,71 @@ To reproduce the compatibility figures of the README yourself (pinned checkout,
 two environments, the comparison per area), run `scripts/gate.sh`; the block it
 prints is described in [`native/gate.md`](native/gate.md).
 
-## 5. Rolling back
+## 5. A host with its own `pyproject.toml` or lock
+
+A host (or a library it installs) that lists `protocore==2.0.0a26` or
+`protocore[testing]==2.0.0a26` makes a resolver fetch `protocore` from PyPI: it does
+not read `Provides-Dist`, and when it installs both, the files of the two distributions
+end up in one directory and the last writer wins. Make the resolver drop the requirement
+on `protocore` and ask for `protocore-rust` instead. The wheel is a file, so `protocore-rust`
+names its path (the file from section 0, checked against `SHA256SUMS`).
+
+**uv project** (`pyproject.toml` + `uv.lock`):
+
+```toml
+[project]
+dependencies = ["protocore-rust==2.0.0a26"]   # next to the host's other dependencies
+[project.optional-dependencies]
+test = ["pytest>=8.2", "pytest-asyncio>=0.23"]  # what protocore[testing] gave
+
+[tool.uv]
+# "protocore" is dropped from every requirement of the lock, the host's and its libraries'.
+override-dependencies = ["protocore ; sys_platform == 'never'"]
+
+[tool.uv.sources]
+protocore-rust = { path = "vendor/protocore_rust-2.0.0a26-cp312-abi3-manylinux_2_28_x86_64.whl" }
+# two architectures: a list of sources, each with a marker
+#   [{ path = "vendor/<x86_64 wheel>", marker = "platform_machine == 'x86_64'" },
+#    { path = "vendor/<aarch64 wheel>", marker = "platform_machine == 'aarch64'" }]
+```
+
+`uv lock && uv sync` installs `protocore-rust`, no PyPI file of `protocore`; the lock may still
+list a `protocore` entry under `[manifest] overrides`, which no environment installs. The
+host's own line `protocore==2.0.0a26` can stay: the override drops it.
+
+**uv pip, constraints files** (`requirements.txt` flows):
+
+```bash
+echo "protocore ; sys_platform == 'never'" > overrides.txt
+uv pip install --override overrides.txt ./host vendor/protocore_rust-2.0.0a26-*.whl
+uv pip compile requirements.in --override overrides.txt -o requirements.txt   # with `protocore-rust @ file:...` in the .in
+```
+
+**pip**, which has no way to drop a requirement (a constraints file only narrows): install the
+wheel first and the host after it, in two commands, at the same version the host asks for.
+
+```bash
+pip install vendor/protocore_rust-2.0.0a26-*.whl
+pip install ./host            # 'protocore==2.0.0a26' is "already satisfied"; so is protocore[testing]
+```
+
+Do not give pip the wheel and the host in one command: the resolver then fetches `protocore`
+from PyPI as well, and which files win depends on the order of installation. A host that asks
+for another version (`protocore==2.0.0a25`) makes pip stop with "Cannot uninstall protocore ...
+no RECORD file was found"; the wheel is left as it was.
+
+Each recipe was run in a separate virtual environment against a wheel built from this
+tree, with `pip`, `uv pip` and a uv project whose lock named `protocore==2.0.0a26` and
+`protocore[testing]==2.0.0a26`; without the override or the order, the environment held
+the PyPI package and no `_rs` extension. After either recipe the check is
+
+```python
+import importlib.metadata as m, protocore, protocore._rs
+assert m.version("protocore") == protocore.__version__
+assert m.files("protocore") is None          # the record of the wheel, not PyPI's
+```
+
+## 6. Rolling back
 
 The two distributions are interchangeable at the same version, so rollback is a
 reinstall; no data changes shape.
@@ -181,4 +256,5 @@ pip install protocore==2.0.0a26
 
 Snapshots written while the wheel was installed resume on `protocore`; snapshots
 written by `protocore` resume on the wheel. Do not keep both installed at once:
-both own the package `protocore`, and the last writer wins.
+both own the package `protocore`, and the last writer wins. (A host that applied
+section 5 reverts it by removing the override and the `protocore-rust` lines.)
