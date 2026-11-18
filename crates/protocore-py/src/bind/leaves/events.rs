@@ -272,6 +272,7 @@ frozen_py_model!(
 );
 
 crate::model_class_meta!(PyTurnEvent, "TurnEvent");
+crate::model_pydantic_schema!(PyTurnEvent);
 
 /// A `TurnEvent` the crate made, as the facade's object holding it (no JSON
 /// on the way): what the engine hands its consumer for each event.
