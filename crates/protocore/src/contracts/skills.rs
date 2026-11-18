@@ -26,6 +26,7 @@ pub const SKILL_ENTRY_MIME_TYPE: &str = "text/markdown";
 
 /// The skill catalog's errors (`SkillStoreError` and its subclasses).
 #[derive(Clone, Debug, PartialEq, Eq, thiserror::Error)]
+#[non_exhaustive]
 pub enum SkillStoreError {
     /// `SkillStoreError` itself.
     #[error("{0}")]
@@ -57,9 +58,13 @@ impl SkillStoreError {
 /// A skill's index entry, without its body (`SkillIndexEntry`, frozen).
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 pub struct SkillIndexEntry {
+    /// The skill's id.
     pub id: String,
+    /// Its name.
     pub name: String,
+    /// What it is for, as the model reads it in the catalogue.
     pub description: String,
+    /// Whether it is offered to the model.
     pub enabled: bool,
 }
 
@@ -82,10 +87,15 @@ impl Document for SkillIndexEntry {
 
 /// The create / update payload (`SkillUpsertInput`, frozen).
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+#[non_exhaustive]
 pub struct SkillUpsertInput {
+    /// The skill's name.
     pub name: String,
+    /// What it is for.
     pub description: String,
+    /// Its body, in Markdown.
     pub body_md: String,
+    /// Whether it is offered to the model.
     pub enabled: bool,
 }
 
@@ -109,11 +119,13 @@ impl Document for SkillUpsertInput {
 /// One file of a multi-file skill bundle (`SkillFileRef`, frozen); its bytes
 /// live in the blob store.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+#[non_exhaustive]
 pub struct SkillFileRef {
     /// Bundle-relative (`SKILL.md`, `helpers/util.py`).
     pub path: String,
     /// At least 0.
     pub size_bytes: i64,
+    /// The file's media type.
     pub mime_type: String,
     /// Lowercase hex SHA-256 of the body.
     pub content_hash: String,
@@ -159,8 +171,11 @@ impl Document for SkillManifest {
 
 /// A skill's full payload: manifest and body markdown (`SkillBundle`, frozen).
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+#[non_exhaustive]
 pub struct SkillBundle {
+    /// The skill's manifest.
     pub manifest: SkillManifest,
+    /// Its body, in Markdown.
     pub body: String,
 }
 

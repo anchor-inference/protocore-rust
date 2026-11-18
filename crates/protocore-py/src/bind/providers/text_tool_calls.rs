@@ -290,6 +290,21 @@ pub(crate) struct PyTextToolCallGuard {
     guard: TextToolCallGuard<Grammar>,
 }
 
+/// The grammar objects the guard was given.
+#[pymethods]
+impl PyTextToolCallGuard {
+    fn __traverse__(&self, visit: pyo3::PyVisit<'_>) -> Result<(), pyo3::PyTraverseError> {
+        crate::gc::guarded(|| {
+            self.guard
+                .grammars()
+                .iter()
+                .try_for_each(|grammar| match grammar {
+                    Grammar::Native(object) | Grammar::Host(object) => visit.call(object),
+                })
+        })
+    }
+}
+
 #[pymethods]
 impl PyTextToolCallGuard {
     #[new]

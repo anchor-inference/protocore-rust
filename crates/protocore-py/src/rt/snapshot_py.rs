@@ -283,6 +283,38 @@ pub(crate) fn snapshot_to_py<'py>(
     engine: &QueryEngine,
     shared: &SharedSnapshot,
 ) -> PyResult<Bound<'py, PyDict>> {
+    let out = snapshot_dict(py, engine, shared)?;
+    in_set_order(&out)?;
+    Ok(out)
+}
+
+/// `compaction.summarised_turn_ids` of a snapshot as the pin lists it:
+/// `list(...)` of a `set` of the ids, made here, in the order they were
+/// summarised - the interpreter's iteration order of the pin's set, which
+/// follows the string hash.
+fn in_set_order(snapshot: &Bound<'_, PyDict>) -> PyResult<()> {
+    let Some(compaction) = snapshot.get_item("compaction")? else {
+        return Ok(());
+    };
+    let Ok(compaction) = compaction.cast_into::<PyDict>() else {
+        return Ok(());
+    };
+    let Some(ids) = compaction.get_item("summarised_turn_ids")? else {
+        return Ok(());
+    };
+    let py = snapshot.py();
+    let as_set = pyo3::types::PySet::new(py, ids.try_iter()?.collect::<PyResult<Vec<_>>>()?)?;
+    compaction.set_item(
+        "summarised_turn_ids",
+        pyo3::types::PyList::new(py, as_set.iter())?,
+    )
+}
+
+fn snapshot_dict<'py>(
+    py: Python<'py>,
+    engine: &QueryEngine,
+    shared: &SharedSnapshot,
+) -> PyResult<Bound<'py, PyDict>> {
     let mut keys = Keys::new(py);
     let (payload, history) = shared.parts();
     let Some(history) = history else {

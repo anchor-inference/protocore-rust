@@ -67,7 +67,12 @@ def test_every_model_of_the_pin_is_a_native_model_and_has_cases(answers) -> None
     with_cases = {case["model"] for case in cases["cases"]}
     assert with_cases == set(cases["models"])
     kinds = {case["case"].split(":")[0] for case in cases["cases"]}
-    assert {"empty", "unknown", "missing", "value", "nested", "nested2", "all-wrong"} <= kinds
+    assert {"empty", "unknown", "missing", "value", "nested", "nested2", "all-wrong", "after",
+            "after+wrong"} <= kinds
+    # Every field the pin validates after its type has a case its validator refuses.
+    after = {(case["model"], case["case"].split(":")[1]) for case in cases["cases"]
+             if case["case"].startswith("after:")}
+    assert len(after) >= 18, sorted(after)
     assert len(pin["answers"]) > 20000
 
 

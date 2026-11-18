@@ -11,6 +11,13 @@ publish.workspace = true
 [lints]
 workspace = true
 
+[features]
+# The in-memory adapters and test doubles of `protocore::tests_support`: what
+# the crate's own tests, the binding (which ships them as
+# `protocore.tests_support`) and a host's tests build a turn from. Not part of
+# the library a host builds on, and outside its semver promise.
+test-support = []
+
 [dependencies]
 serde = { workspace = true }
 serde_json = { workspace = true }
@@ -38,6 +45,9 @@ stacker = { workspace = true }
 libc = { workspace = true }
 
 [dev-dependencies]
+# The crate itself with its test doubles, for its integration tests and
+# examples.
+protocore = { path = ".", features = ["test-support"] }
 tokio = { workspace = true, features = ["test-util"] }
 criterion = { workspace = true }
 syn = { workspace = true }

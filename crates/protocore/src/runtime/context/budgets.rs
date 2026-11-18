@@ -36,10 +36,15 @@ pub struct TokenBudgets {
     pub compaction_emergency_tokens: i64,
     /// Tool results larger than this are blobbed.
     pub tool_result_truncation_threshold: i64,
+    /// The system prompt's budget.
     pub system_prompt_max_tokens: i64,
+    /// The skill catalogue's budget.
     pub skill_index_budget_tokens: i64,
+    /// The loaded skills' budget.
     pub loaded_skills_budget_tokens: i64,
+    /// The tool definitions' budget.
     pub tool_definitions_budget_tokens: i64,
+    /// The user context's budget.
     pub user_context_budget_tokens: i64,
     /// What is left for conversation history after the fixed overhead.
     pub history_budget_tokens: i64,

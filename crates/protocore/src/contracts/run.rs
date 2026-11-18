@@ -7,6 +7,7 @@
 
 /// A run-store domain error.
 #[derive(Clone, Debug, PartialEq, Eq, thiserror::Error)]
+#[non_exhaustive]
 pub enum RunStoreError {
     /// `RunStoreError` itself.
     #[error("{0}")]

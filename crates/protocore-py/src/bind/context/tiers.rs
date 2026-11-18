@@ -87,6 +87,19 @@ pub(crate) struct PyCompactionState {
     cell: StateCell,
 }
 
+/// The objects assigned to a free state's fields (an engine's state is
+/// native).
+impl crate::gc::Trace for StateCell {
+    fn trace(&self, visit: &pyo3::PyVisit<'_>) -> Result<(), pyo3::PyTraverseError> {
+        match self {
+            StateCell::Values(values) => crate::gc::Trace::trace(values, visit),
+            StateCell::Engine(_) => Ok(()),
+        }
+    }
+}
+
+crate::gc::gc_class!(PyCompactionState { traverse: [cell] });
+
 /// Where a [`PyCompactionState`]'s fields live.
 enum StateCell {
     /// The objects assigned to the fields.
@@ -342,7 +355,7 @@ impl PyCompactionState {
                         });
                     }
                     2 => {
-                        let mut ids = std::collections::HashSet::new();
+                        let mut ids = indexmap::IndexSet::new();
                         for id in value.try_iter()? {
                             ids.insert(id?.extract::<String>()?);
                         }
@@ -488,7 +501,9 @@ impl PyCompactionState {
             }
             ("ids", "discard") => {
                 if let Ok(id) = key()?.extract::<String>() {
-                    engine.with_state_host(|s| s.compaction_state.summarised_turn_ids.remove(&id));
+                    engine.with_state_host(|s| {
+                        s.compaction_state.summarised_turn_ids.shift_remove(&id)
+                    });
                 }
                 Ok(none())
             }

@@ -73,6 +73,7 @@ const INTENT_RESULT_PREVIEW_CHARS: usize = 200;
 
 /// What one tool round left for the loop.
 #[derive(Clone, Debug, Default)]
+#[non_exhaustive]
 pub struct DispatchRound {
     /// `parked_calls`: every call of the message a gate held, in the order
     /// the model asked for them.
@@ -343,6 +344,7 @@ pub fn is_delegation_parallel_safe(
 
 /// A predicate over tool names: "could an enabled `pre_tool_use` hook match
 /// this name?".
+#[non_exhaustive]
 pub enum HookMatch {
     /// The hooks could not be listed: every tool could match.
     Everything,
@@ -351,6 +353,7 @@ pub enum HookMatch {
 }
 
 impl HookMatch {
+    /// Whether an enabled `pre_tool_use` hook could match `tool_name`.
     pub fn could_match(&self, tool_name: &str) -> bool {
         match self {
             HookMatch::Everything => true,
@@ -434,16 +437,32 @@ pub fn hook_matchers_could_match_tool(matchers: &Map<String, Value>, tool_name: 
                             let Some(pattern) = expected.as_str() else {
                                 return false;
                             };
-                            // A pattern the `regex` crate cannot read (a
-                            // look-around, a backreference) reads as one that
-                            // could match: the call goes the serial way.
-                            match regex::Regex::new(&format!("^(?:{pattern})$")) {
+                            // Read with Python's tables (`pyre`). A pattern
+                            // the `regex` crate cannot read (a look-around, a
+                            // backreference) reads as one that could match -
+                            // the call goes the serial way - and says so: the
+                            // reference would have matched it, or refused it
+                            // as no match.
+                            match crate::runtime::text_analysis::pyre::compile(
+                                &format!("^(?:{pattern})$"),
+                                false,
+                            ) {
                                 Ok(re) => {
                                     if !re.is_match(tool_name) {
                                         return false;
                                     }
                                 }
-                                Err(_) => return true,
+                                Err(error) => {
+                                    tracing::warn!(
+                                        target: LOGGER,
+                                        "DIAG query.hook_matcher.regex_unread pattern={pattern:?} tool={tool_name} \
+                                         error={} - the native turn cannot read this $regex matcher and \
+                                         treats it as one that could match (serial dispatch); the \
+                                         reference reads it with Python's re",
+                                        error.to_string().replace('\n', " ")
+                                    );
+                                    return true;
+                                }
                             }
                         }
                         _ => return true,
@@ -729,11 +748,17 @@ pub async fn settle_interrupted_tool_intents(
 /// `_policy_pair_orphan_tool_calls` (`query.py:13813-13895`, the same
 /// callables `OutputCapRecoveryPolicy` and `TruncatedToolCallRecoveryPolicy`
 /// are built with).
+#[non_exhaustive]
 pub struct SiblingPrimitives {
+    /// Dispatches one tool call.
     pub dispatch: crate::runtime::turn_policies::sibling_walk::ToolDispatcher,
+    /// Parks a call that waits for a person.
     pub park: crate::runtime::turn_policies::sibling_walk::CallParker,
+    /// Announces a parked call to the consumer.
     pub parked_event: crate::runtime::turn_policies::truncated_tool_call::ParkedAnnouncer,
+    /// Whether a call's result is terminal.
     pub result_is_terminal: crate::runtime::turn_policies::truncated_tool_call::ResultIsTerminal,
+    /// Pairs orphan calls with results before the history is appended to.
     pub pair_orphans: crate::runtime::turn_policies::HistoryAppender,
 }
 

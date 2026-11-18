@@ -417,11 +417,17 @@ pub(crate) struct EngineStateList {
     cell: Arc<EngineCell>,
     /// The list this sequence became when the attribute was given another
     /// one: from then on the sequence is that plain list.
-    own: pyo3::sync::PyOnceLock<Py<PyList>>,
+    own: crate::gc::TracedCell<Py<PyList>>,
     /// For a list the turn assigns afresh ([`replaced_epoch`]): the epoch
     /// of the engine's list this sequence stands for.
     epoch: u64,
 }
+
+// The plain list the sequence became, which holds whatever the host put in
+// it (the sequence itself among them). The engine's state is the engine's
+// and is visited by the engine (`QueryEngineCore`), not here. Frozen: a
+// cycle is broken by the list's own clear.
+crate::gc::gc_class!(EngineStateList { traverse: [own] });
 
 /// For a list the reference's turn assigns afresh (`usage_rows`, the
 /// live-control queues: `QueryEngine::replaced_lists`), its epoch now, the
@@ -493,7 +499,7 @@ impl EngineStateList {
             field,
             held,
             cell,
-            own: pyo3::sync::PyOnceLock::new(),
+            own: crate::gc::TracedCell::new(),
             epoch,
         }
     }
@@ -503,7 +509,7 @@ impl EngineStateList {
     /// sequence is the old list from now on, the engine's no more, as the
     /// host's old list is on the pin. Whether it is.
     pub(crate) fn settle_replaced(&self, py: Python<'_>) -> PyResult<bool> {
-        if self.own.get(py).is_some() {
+        if self.own.get().is_some() {
             return Ok(true);
         }
         match replaced_since(py, &self.engine, self.field, self.epoch)? {
@@ -517,8 +523,8 @@ impl EngineStateList {
 
     /// The attribute is given another list: this sequence is `items` from
     /// now on, the engine's no more.
-    pub(crate) fn let_go(&self, py: Python<'_>, items: Bound<'_, PyList>) {
-        let _ = self.own.set(py, items.unbind());
+    pub(crate) fn let_go(&self, _py: Python<'_>, items: Bound<'_, PyList>) {
+        let _ = self.own.set(items.unbind());
     }
 
     /// The items the sequence reads as now.
@@ -529,7 +535,7 @@ impl EngineStateList {
 
     fn list<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyList>> {
         self.settle_replaced(py)?;
-        if let Some(own) = self.own.get(py) {
+        if let Some(own) = self.own.get() {
             return Ok(own.bind(py).clone());
         }
         if let Some(held) = self.held.value(py, self.field.name())? {
@@ -544,7 +550,7 @@ impl EngineStateList {
     /// Announce a builtin row the caller keeps, copied into the state by
     /// the write that just ended (a held list keeps the row itself).
     fn announce_row(&self, py: Python<'_>, kept: bool) -> PyResult<()> {
-        if !kept || self.own.get(py).is_some() || self.held.holds(py, self.field.name())? {
+        if !kept || self.own.get().is_some() || self.held.holds(py, self.field.name())? {
             return Ok(());
         }
         warn_copied_row(py)
@@ -559,7 +565,7 @@ impl EngineStateList {
     ) -> PyResult<R> {
         let name = self.field.name();
         self.settle_replaced(py)?;
-        if let Some(own) = self.own.get(py) {
+        if let Some(own) = self.own.get() {
             return op(own.bind(py));
         }
         if let Some(held) = self.held.value(py, name)? {

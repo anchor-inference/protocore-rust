@@ -50,27 +50,41 @@ pub fn prune_failed_anchor_keys(state: &mut CompactionState, history: &[Arc<Mess
 /// One span a pass would send.
 #[derive(Clone, Debug)]
 pub struct Tier2Job {
+    /// The unit the span summarises.
     pub unit: SummarisationUnit,
+    /// The key the summary replaces the unit under.
     pub anchor_key: String,
+    /// The span's messages.
     pub messages: Vec<Arc<Message>>,
+    /// Their tokens before the summary.
     pub before_tokens: i64,
+    /// Whether the span holds only turns seeded from earlier runs.
     pub seed_only: bool,
 }
 
 /// What a tier-2 pass would do, before any call (`_Tier2Plan`).
+#[non_exhaustive]
 pub struct Tier2Plan {
+    /// How many synthetic notes the pass drops outright.
     pub synthetic_removed: usize,
+    /// The tokens that frees.
     pub synthetic_tokens_freed: i64,
+    /// The spans it would send, in order.
     pub jobs: Vec<Tier2Job>,
 }
 
 /// Options of tier 2 beyond the history, the model and the state.
 #[derive(Clone, Debug, Default)]
 pub struct Tier2Options {
+    /// How many recent user turns tier 2 leaves alone; `None` is the constants' value.
     pub keep_recent_turns: Option<i64>,
+    /// The index from which no message is summarised.
     pub protect_tail_from_index: Option<i64>,
+    /// Stop once this many tokens are freed; `None` summarises everything eligible.
     pub free_target_tokens: Option<i64>,
+    /// Whether turns seeded from earlier runs may be summarised too.
     pub compact_seeded_history: bool,
+    /// Whether units whose summary failed before are tried again.
     pub retry_failed_units: bool,
 }
 

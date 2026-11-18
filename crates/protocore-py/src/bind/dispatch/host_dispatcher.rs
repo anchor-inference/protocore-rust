@@ -55,7 +55,7 @@ use crate::surface::unbuilt::{UnbuiltError, note_unbuilt_hit};
 
 use super::dispatcher::PyToolDispatcher;
 
-mod watch;
+pub(crate) mod watch;
 
 /// The methods of the dispatcher the crate answers itself when the cap of
 /// the replay is applied (`_ensure_tool_dispatcher(engine)._apply_consecutive_error_cap`,
@@ -341,7 +341,7 @@ impl HostToolDispatcher for PyHostDispatcher {
     /// since it was last read; otherwise the object is read again on the
     /// loop's thread.
     fn settle(&self, cx: &CallCx) -> Result<(), PortError> {
-        if !watch::changed(self.entry.load(Ordering::Acquire)) {
+        if !watch::is_changed(self.entry.load(Ordering::Acquire)) {
             return Ok(());
         }
         let Some(drive) = drive_of(cx) else {

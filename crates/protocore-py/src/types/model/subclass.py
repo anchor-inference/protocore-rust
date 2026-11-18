@@ -79,10 +79,58 @@ def _complete(shadow: type) -> None:
         del _DEFERRED[shadow]
 
 
+def _merge_config(cls: type) -> None:
+    """``cls.model_config``: its parent's, updated by what its own body states,
+    as Pydantic merges a model's configuration (every class gets its own mapping)."""
+    own = cls.__dict__.get("model_config")
+    parent = next((base.__dict__["model_config"] for base in cls.__mro__[1:]
+                   if "model_config" in base.__dict__), {})
+    cls.model_config = {**parent, **(own or {})}
+
+
+def _core_config(kind: type) -> Any:
+    """The ``config`` a validator's ``info`` carries: Pydantic's core configuration
+    of the class, made from its ``model_config`` and titled with its name."""
+    from pydantic._internal._config import ConfigWrapper
+
+    return ConfigWrapper(kind.model_config, check=False).core_config(title=kind.__name__)
+
+
+def _retitled(error: Any, kind: type, input_type: str = "python") -> Any:
+    """``error`` about the class ``kind`` the caller called, as Pydantic names it."""
+    import pydantic_core
+
+    if error.title == kind.__name__:
+        return error
+    lines = [{key: line[key] for key in ("type", "loc", "input", "ctx") if key in line}
+             for line in error.errors(include_url=False)]
+    try:
+        return pydantic_core.ValidationError.from_exception_data(kind.__name__, lines, input_type=input_type)
+    except (TypeError, KeyError, ValueError):
+        return error
+
+
+def _naming_constructor(cls: type, native: type) -> None:
+    """The constructor of a subclass that adds nothing: the native one, its refusal
+    naming the subclass, as the reference's does."""
+    import pydantic_core
+
+    make = native.__new__
+
+    def __new__(kind, /, *args, **data):
+        try:
+            return make(kind, *args, **data)
+        except pydantic_core.ValidationError as error:
+            raise _retitled(error, kind) from None
+
+    cls.__new__ = __new__
+
+
 def install(cls: type, native: type) -> None:
     import pydantic
     from pydantic.fields import FieldInfo
 
+    _merge_config(cls)
     inherited = dict(native.model_fields)
     for base in reversed(cls.__mro__[1:]):
         shadow = base.__dict__.get("__protocore_fields__")
@@ -96,6 +144,7 @@ def install(cls: type, native: type) -> None:
                if "__protocore_fields__" in base.__dict__]
     decorators = _decorators_of(cls, native, own)
     if not own and not parents and decorators is None:
+        _naming_constructor(cls, native)
         return
     module = __import__(cls.__module__, fromlist=["_"])
     namespace = {**vars(module), **_defining_locals()}
@@ -177,23 +226,57 @@ def _decorators_of(cls: type, native: type, own: dict[str, Any]) -> Any:
     return infos
 
 
-class _ValidationInfo:
-    """What a validator taking ``info`` is handed, as Pydantic's ``ValidationInfo`` reads."""
+_UNKNOWN = object()
 
-    __slots__ = ("data", "field_name", "mode", "context", "config")
 
-    def __init__(self, data: dict, field_name: str | None, mode: str) -> None:
-        self.data = data
+class ValidationInfo:
+    """What a validator taking ``info`` is handed, as Pydantic's ``ValidationInfo`` reads.
+
+    ``data`` is the fields validated before the one validated (``None`` for a
+    model validator). Before a field's type is read, the native fields are not
+    validated one by one here: where a field before it was given, ``data`` is
+    not known, and reading it raises ``UnbuiltError`` rather than answer with
+    something else.
+    """
+
+    __slots__ = ("_data", "field_name", "mode", "context", "config")
+
+    def __init__(self, data: Any, field_name: str | None, mode: str, context: Any, config: Any) -> None:
+        self._data = data
         self.field_name = field_name
         self.mode = mode
-        self.context = None
-        self.config = None
+        self.context = context
+        self.config = config
+
+    @property
+    def data(self) -> Any:
+        if self._data is _UNKNOWN:
+            from protocore._rs import UnbuiltError
+
+            raise UnbuiltError(
+                f"ValidationInfo.data of a validator of {self.field_name!r} that runs before its type "
+                "is not built for a subclass of a native model when a field before it was given: "
+                "the native fields are validated together, after the validators that read their input")
+        return self._data
+
+    def __repr__(self) -> str:
+        return (f"ValidationInfo(config={self.config!r}, context={self.context!r}, data={self.data!r}, "
+                f"field_name={self.field_name!r})")
 
 
-class _SerializationInfo:
-    """What a serializer taking ``info`` is handed, as Pydantic's ``SerializationInfo`` reads."""
 
-    def __init__(self, options: dict, field_name: str | None = None) -> None:
+class SerializationInfo:
+    """What a model serializer taking ``info`` is handed, as Pydantic's ``SerializationInfo`` reads.
+
+    A model serializer's has no ``field_name``: reading it raises
+    ``AttributeError``, as Pydantic's does.
+    """
+
+    __slots__ = ("include", "exclude", "context", "mode", "by_alias", "exclude_unset", "exclude_defaults",
+                 "exclude_none", "exclude_computed_fields", "round_trip", "serialize_as_any",
+                 "polymorphic_serialization")
+
+    def __init__(self, options: dict) -> None:
         self.include = options.get("include")
         self.exclude = options.get("exclude")
         self.context = options.get("context")
@@ -205,10 +288,18 @@ class _SerializationInfo:
         self.exclude_computed_fields = bool(options.get("exclude_computed_fields"))
         self.round_trip = bool(options.get("round_trip"))
         self.serialize_as_any = bool(options.get("serialize_as_any"))
-        self.field_name = field_name
+        self.polymorphic_serialization = options.get("polymorphic_serialization")
 
     def mode_is_json(self) -> bool:
         return self.mode == "json"
+
+    def __repr__(self) -> str:
+        return (f"SerializationInfo(include={self.include!r}, exclude={self.exclude!r}, "
+                f"context={self.context!r}, mode={self.mode!r}, by_alias={bool(self.by_alias)!r}, "
+                f"exclude_unset={self.exclude_unset!r}, exclude_defaults={self.exclude_defaults!r}, "
+                f"exclude_none={self.exclude_none!r}, exclude_computed_fields={self.exclude_computed_fields!r}, "
+                f"round_trip={self.round_trip!r}, serialize_as_any={self.serialize_as_any!r})")
+
 
 
 def _line_error(error: BaseException, loc: tuple, value: Any) -> dict | None:
@@ -244,7 +335,7 @@ def _decorated(infos: Any, cls: type, native: type, shadow: type) -> tuple[Any, 
     from pydantic import TypeAdapter
     from pydantic._internal import _decorators
 
-    def call_validator(decorator: Any, kind: str, args: tuple, info: _ValidationInfo) -> Any:
+    def call_validator(decorator: Any, kind: str, args: tuple, info: ValidationInfo) -> Any:
         func = decorator.func
         takes_info = _decorators.inspect_validator(func, mode=decorator.info.mode, type=kind)
         return func(*args, info) if takes_info else func(*args)
@@ -259,12 +350,28 @@ def _decorated(infos: Any, cls: type, native: type, shadow: type) -> tuple[Any, 
     field_validators = [*infos.field_validators.values(), *infos.validators.values()]
     model_validators = list(infos.model_validators.values())
 
-    def before(kind: type, data: Any, mode: str) -> Any:
+    names = [*native.model_fields, *shadow.model_fields]
+
+    def prior(field: str, given: Any) -> Any:
+        """``info.data`` of a validator of ``field`` that runs before its type:
+        the fields before it, known here only while none of them was given."""
+        before_it = names[:names.index(field)] if field in names else names
+        if any(name in given for name in before_it):
+            return _UNKNOWN
+        found = {}
+        for name in before_it:
+            info = native.model_fields.get(name) or shadow.model_fields[name]
+            if not info.is_required():
+                found[name] = info.get_default(call_default_factory=True, validated_data=found)
+        return found
+
+    def before(kind: type, data: Any, mode: str, context: Any) -> Any:
         """The model's ``before`` validators, then the fields': the input the
         native class and the fields model then read."""
+        config = _core_config(kind)
         for decorator in reversed(model_validators):
             if decorator.info.mode == "before":
-                data = call_validator(decorator, "model", (data,), _ValidationInfo({}, None, mode))
+                data = call_validator(decorator, "model", (data,), ValidationInfo(None, None, mode, context, config))
         if not isinstance(data, dict):
             return data
         data = dict(data)
@@ -274,7 +381,7 @@ def _decorated(infos: Any, cls: type, native: type, shadow: type) -> tuple[Any, 
                 continue
             for field in fields_of(decorator, data):
                 value = data[field]
-                info = _ValidationInfo(dict(data), field, mode)
+                info = ValidationInfo(prior(field, data), field, mode, context, config)
                 args = (value,) if decorator.info.mode != "wrap" else (value, lambda item: item)
                 try:
                     data[field] = call_validator(decorator, "field", args, info)
@@ -285,9 +392,9 @@ def _decorated(infos: Any, cls: type, native: type, shadow: type) -> tuple[Any, 
             raise pydantic_core.ValidationError.from_exception_data(kind.__name__, errors, input_type="python")
         return data
 
-    def after(kind: type, made: Any, mode: str, rebuild: Any) -> Any:
+    def after(kind: type, made: Any, mode: str, rebuild: Any, context: Any) -> Any:
         """The fields' ``after`` validators, then the model's."""
-        names = [*native.model_fields, *shadow.model_fields]
+        config = _core_config(kind)
         values = {name: getattr(made, name) for name in names}
         changed: dict[str, Any] = {}
         errors = []
@@ -298,9 +405,10 @@ def _decorated(infos: Any, cls: type, native: type, shadow: type) -> tuple[Any, 
                 continue
             for field in fields_of(decorator, [name for name in values if name in given]):
                 value = values[field]
-                prior = {name: values[name] for name in names[:names.index(field)]}
+                earlier = {name: values[name] for name in names[:names.index(field)]}
                 try:
-                    new = call_validator(decorator, "field", (value,), _ValidationInfo(prior, field, mode))
+                    new = call_validator(decorator, "field", (value,),
+                                         ValidationInfo(earlier, field, mode, context, config))
                 except (ValueError, AssertionError) as error:
                     errors.append(_line_error(error, (field,), value))
                     continue
@@ -314,7 +422,7 @@ def _decorated(infos: Any, cls: type, native: type, shadow: type) -> tuple[Any, 
             if decorator.info.mode != "after":
                 continue
             try:
-                result = call_validator(decorator, "model", (made,), _ValidationInfo(values, None, mode))
+                result = call_validator(decorator, "model", (made,), ValidationInfo(None, None, mode, context, config))
             except (ValueError, AssertionError) as error:
                 raise pydantic_core.ValidationError.from_exception_data(
                     kind.__name__, [_line_error(error, (), made)], input_type="python") from None
@@ -322,8 +430,9 @@ def _decorated(infos: Any, cls: type, native: type, shadow: type) -> tuple[Any, 
                 made = result
         return made
 
-    def wrapped(kind: type, data: Any, mode: str, build: Any) -> Any:
+    def wrapped(kind: type, data: Any, mode: str, build: Any, context: Any) -> Any:
         """``build`` inside the model's ``wrap`` validators, the first declared outermost."""
+        config = _core_config(kind)
         step = build
         for decorator in reversed(model_validators):
             if decorator.info.mode != "wrap":
@@ -331,7 +440,8 @@ def _decorated(infos: Any, cls: type, native: type, shadow: type) -> tuple[Any, 
 
             def step(item: Any, inner: Any = step, decorator: Any = decorator) -> Any:
                 try:
-                    return call_validator(decorator, "model", (item, inner), _ValidationInfo({}, None, mode))
+                    return call_validator(decorator, "model", (item, inner),
+                                          ValidationInfo(None, None, mode, context, config))
                 except (ValueError, AssertionError) as error:
                     raise pydantic_core.ValidationError.from_exception_data(
                         kind.__name__, [_line_error(error, (), item)], input_type="python") from None
@@ -358,33 +468,75 @@ def _decorated(infos: Any, cls: type, native: type, shadow: type) -> tuple[Any, 
         sub_include = include.get(name) if isinstance(include, dict) else None
         return True, (None if sub_include is True else sub_include), (None if sub_exclude is True else sub_exclude)
 
-    def dump(self: Any, fields: dict, options: dict) -> Any:
-        """``fields``, the dump of the declared fields, with the computed fields
-        after them and the serializers applied."""
+    field_adapters: dict[str, Any] = {}
+
+    def field_dump(name: str, value: Any, mode: str) -> Any:
+        if name not in field_adapters:
+            field_adapters[name] = TypeAdapter(native.model_fields[name].rebuild_annotation())
+        return field_adapters[name].dump_python(value, mode=mode)
+
+    def unshaped(self: Any, fields: dict, options: dict) -> dict:
+        """``fields`` as the parent's fields dump without the parent's own
+        ``@model_serializer``, which a subclass's replaces: a native field the
+        options keep but the parent's serializer left out is put back, in its
+        place, as Pydantic's handler writes it."""
+        include, exclude = options.get("include"), options.get("exclude")
+        given = self.model_fields_set
+        out: dict[str, Any] = {}
+        for name, info in native.model_fields.items():
+            if name in fields:
+                out[name] = fields[name]
+                continue
+            keep, _, _ = selected(name, include, exclude)
+            if not keep or (options.get("exclude_unset") and name not in given):
+                continue
+            value = getattr(self, name)
+            if value is None and options.get("exclude_none"):
+                continue
+            if options.get("exclude_defaults") and not info.is_required():
+                default = info.get_default(call_default_factory=True, validated_data={})
+                if value == default:
+                    continue
+            out[name] = field_dump(name, value, options.get("mode", "python"))
+        for key, item in fields.items():
+            out.setdefault(key, item)
+        return out
+
+    def dump(self: Any, make_fields: Any, options: dict) -> Any:
+        """The dump of the declared fields (``make_fields()``), with the
+        computed fields after them, and the model serializer around it: it is
+        called first, and the fields are dumped when its handler is."""
         mode = options.get("mode", "python")
         include, exclude = options.get("include"), options.get("exclude")
-        if computed and not options.get("round_trip") and not options.get("exclude_computed_fields"):
-            for name, decorator in computed:
-                keep, sub_include, sub_exclude = selected(name, include, exclude)
-                if not keep:
-                    continue
-                value = getattr(self, name)
-                if value is None and options.get("exclude_none"):
-                    continue
-                key = decorator.info.alias if options.get("by_alias") and decorator.info.alias else name
-                fields[key] = adapter(name, decorator).dump_python(
-                    value, mode=mode, include=sub_include, exclude=sub_exclude,
-                    by_alias=options.get("by_alias"), exclude_none=bool(options.get("exclude_none")))
-        any_serializer = _any_serializer()
-        if model_serializer is None:
+
+        def fields_now() -> dict:
+            fields = make_fields()
+            if model_serializer is not None:
+                fields = unshaped(self, fields, options)
+            if computed and not options.get("round_trip") and not options.get("exclude_computed_fields"):
+                for name, decorator in computed:
+                    keep, sub_include, sub_exclude = selected(name, include, exclude)
+                    if not keep:
+                        continue
+                    value = getattr(self, name)
+                    if value is None and options.get("exclude_none"):
+                        continue
+                    key = decorator.info.alias if options.get("by_alias") and decorator.info.alias else name
+                    fields[key] = adapter(name, decorator).dump_python(
+                        value, mode=mode, include=sub_include, exclude=sub_exclude,
+                        by_alias=options.get("by_alias"), exclude_none=bool(options.get("exclude_none")))
             return fields
+
+        if model_serializer is None:
+            return fields_now()
+        any_serializer = _any_serializer()
         func = model_serializer.func
         takes_info = _decorators.inspect_model_serializer(func, model_serializer.info.mode)
         args = (self,)
         if model_serializer.info.mode == "wrap":
-            args += (lambda item: fields if item is self else any_serializer.to_python(item, mode=mode),)
+            args += (lambda item: fields_now() if item is self else any_serializer.to_python(item, mode=mode),)
         if takes_info:
-            args += (_SerializationInfo(options),)
+            args += (SerializationInfo(options),)
         return any_serializer.to_python(func(*args), mode=mode)
 
     return (before, after, wrapped), dump
@@ -413,18 +565,23 @@ def _wire(cls: type, native: type, shadow: type, infos: Any = None) -> None:
         # holds it: not validated again.
         return made.model_copy(update=changed)
 
-    def make(kind: type, data: Any, mode: str = "python") -> Any:
-        if steps is None:
-            return build(kind, data)
-        before, after, wrapped = steps
+    def make(kind: type, data: Any, mode: str = "python", context: Any = None) -> Any:
+        try:
+            if steps is None:
+                return build(kind, data)
+            before, after, wrapped = steps
 
-        def validated(item: Any) -> Any:
-            item = before(kind, item, mode)
-            if isinstance(item, kind):
-                return item
-            return after(kind, build(kind, item), mode, rebuild)
+            def validated(item: Any) -> Any:
+                item = before(kind, item, mode, context)
+                if isinstance(item, kind):
+                    return item
+                return after(kind, build(kind, item), mode, rebuild, context)
 
-        return wrapped(kind, data, mode, validated)
+            return wrapped(kind, data, mode, validated, context)
+        except pydantic_core.ValidationError as error:
+            # The native fields' refusal names the native class; the
+            # reference's names the class called.
+            raise _retitled(error, kind, mode) from None
 
     def model_construct(kind, _fields_set=None, **values):
         mine, rest = _split(shadow, values)
@@ -448,18 +605,18 @@ def _wire(cls: type, native: type, shadow: type, infos: Any = None) -> None:
             input_type=input_type,
         )
 
-    def model_validate(kind, obj, **_kwargs):
+    def model_validate(kind, obj, *, context=None, **_kwargs):
         if isinstance(obj, kind):
             return obj
         if not isinstance(obj, collections.abc.Mapping):
             refuse(kind, obj, "python")
-        return make(kind, obj)
+        return make(kind, obj, "python", context)
 
-    def model_validate_json(kind, json_data, **_kwargs):
+    def model_validate_json(kind, json_data, *, context=None, **_kwargs):
         data = _json.loads(json_data)
         if not isinstance(data, collections.abc.Mapping):
             refuse(kind, data, "json")
-        return make(kind, data, "json")
+        return make(kind, data, "json", context)
 
     def extra_of(self):
         held = self._protocore_dict()
@@ -475,16 +632,21 @@ def _wire(cls: type, native: type, shadow: type, infos: Any = None) -> None:
             if isinstance(selector, dict):
                 return {k: v for k, v in selector.items() if (k in own) == keys}
             return {k for k in selector if (k in own) == keys}
-        dumped = native.model_dump(self, include=part(False, include), exclude=part(False, exclude), **kwargs)
-        # The subclass's fields go after the parent's and before the
-        # parent's computed ones, where Pydantic puts every computed field.
-        computed = [key for key in dumped if key not in native.model_fields]
-        tail = {key: dumped.pop(key) for key in computed}
-        dumped.update(extra_of(self).model_dump(include=part(True, include), exclude=part(True, exclude), **kwargs))
-        dumped.update(tail)
-        if decorated_dump is None:
+
+        def fields() -> dict:
+            dumped = native.model_dump(self, include=part(False, include), exclude=part(False, exclude), **kwargs)
+            # The subclass's fields go after the parent's and before the
+            # parent's computed ones, where Pydantic puts every computed field.
+            computed = [key for key in dumped if key not in native.model_fields]
+            tail = {key: dumped.pop(key) for key in computed}
+            dumped.update(extra_of(self).model_dump(include=part(True, include), exclude=part(True, exclude),
+                                                    **kwargs))
+            dumped.update(tail)
             return dumped
-        return decorated_dump(self, dumped, {"include": include, "exclude": exclude, **kwargs})
+
+        if decorated_dump is None:
+            return fields()
+        return decorated_dump(self, fields, {"include": include, "exclude": exclude, **kwargs})
 
     def model_dump_json(self, *, indent=None, **kwargs):
         dumped = model_dump(self, mode="json", **kwargs)

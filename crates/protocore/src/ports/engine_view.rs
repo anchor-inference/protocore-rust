@@ -129,6 +129,7 @@ impl Default for EngineSlots {
 }
 
 impl EngineSlots {
+    /// One default value of each slot.
     pub fn new() -> Self {
         Self {
             slots: LevelLock::new(Level::Engine, HashMap::new()),

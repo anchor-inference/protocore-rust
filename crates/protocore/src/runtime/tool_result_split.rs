@@ -16,6 +16,7 @@ use crate::contracts::runtime_constants::LoopConstants;
 /// One result's text as the next request should carry it
 /// (`tool_result_split.py:25`, a frozen dataclass).
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
+#[non_exhaustive]
 pub struct ResultProjection {
     /// The projected text; the canonical value when nothing was cut.
     pub content: String,
@@ -41,6 +42,7 @@ impl ResultProjection {
 /// How a text of a given length is projected: the code points of the head
 /// it keeps and the pointer that follows it, or `None` to keep it whole.
 #[derive(Clone, Debug, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct SplitPlan {
     /// `content[:limit]`, as a Python slice stop.
     pub head_stop: i64,

@@ -56,7 +56,7 @@ The chain (`_restore_provider_chain_position`, `:3543-3620`): no chain and a dem
 
 ## Known differences
 
-- `compaction.summarised_turn_ids` is listed **sorted** (the pin's order follows the string hash, `PYTHONHASHSEED`); every reader uses membership only.
+- `compaction.summarised_turn_ids` of `engine.snapshot()` is the pin's order (a `set` of the ids made in the order they were summarised, listed); in the `state_snapshot` event the turn persists itself, where no Python object is made, it is the order they were summarised, where the pin's follows the string hash (`PYTHONHASHSEED`); every reader uses membership only.
 - A list read off the native engine's queue slots is a new list: `engine._steer_queue.append(x)` does not reach the engine, an assignment does. An entry that is neither a dict nor a `QueuedPrompt` is refused at the assignment (`TypeError`) rather than lost on the next read.
 - `engine._queue_sync` read off the native engine is a new `QueueSync` with the engine's records; changing its lists in place does not reach the engine.
 - `snapshot()` from Python outside a drive reads the chain's rung and the pool's unfinished commands off the host's objects (`HostReads`), as the reference does.

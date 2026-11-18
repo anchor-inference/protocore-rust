@@ -44,8 +44,11 @@ pub const LOGGER: &str = "protocore.runtime.tool_permission";
 
 /// Side-effect classes (`SIDE_EFFECT_*`): protocol values, not tunables.
 pub const SIDE_EFFECT_SANDBOX: &str = "sandbox";
+/// The side-effect class of a network call.
 pub const SIDE_EFFECT_HTTP: &str = "http";
+/// The side-effect class of a workspace write.
 pub const SIDE_EFFECT_WORKSPACE: &str = "workspace";
+/// The side-effect class of a call that changes only run state.
 pub const SIDE_EFFECT_STATE_ONLY: &str = "state_only";
 
 /// The warning of the shell adapter with no declared command spelling
@@ -73,15 +76,20 @@ pub fn side_effect_class_for_roles(held: &BTreeSet<ToolRole>) -> Option<&'static
 /// `ToolPermissionOutcome`.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
 pub enum ToolPermissionOutcome {
+    /// The call may run.
     #[default]
     Allow,
+    /// The call is refused.
     Deny,
+    /// The call waits for a person's approval.
     RequireApproval,
 }
 
 impl ToolPermissionOutcome {
+    /// Every outcome, in declaration order.
     pub const ALL: [Self; 3] = [Self::Allow, Self::Deny, Self::RequireApproval];
 
+    /// The outcome as the reference spells it.
     pub fn as_str(self) -> &'static str {
         match self {
             Self::Allow => "allow",
@@ -90,6 +98,7 @@ impl ToolPermissionOutcome {
         }
     }
 
+    /// The outcome named `value`, if it is one.
     pub fn from_value(value: &str) -> Option<Self> {
         Self::ALL.into_iter().find(|o| o.as_str() == value)
     }
@@ -98,15 +107,21 @@ impl ToolPermissionOutcome {
 /// `PermissionStage`.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
 pub enum PermissionStage {
+    /// The visibility allowlist.
     Whitelist,
+    /// A tool safety policy.
     SafetyPolicy,
+    /// The rate limit.
     RateLimit,
+    /// A hook.
     Hook,
+    /// The default, when no stage decided.
     #[default]
     Default,
 }
 
 impl PermissionStage {
+    /// Every stage, in declaration order.
     pub const ALL: [Self; 5] = [
         Self::Whitelist,
         Self::SafetyPolicy,
@@ -115,6 +130,7 @@ impl PermissionStage {
         Self::Default,
     ];
 
+    /// The stage as the reference spells it.
     pub fn as_str(self) -> &'static str {
         match self {
             Self::Whitelist => "whitelist",
@@ -125,6 +141,7 @@ impl PermissionStage {
         }
     }
 
+    /// The stage named `value`, if it is one.
     pub fn from_value(value: &str) -> Option<Self> {
         Self::ALL.into_iter().find(|s| s.as_str() == value)
     }
@@ -133,10 +150,15 @@ impl PermissionStage {
 /// `ToolPermissionDecision` (`tool_permission.py:136`).
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct ToolPermissionDecision {
+    /// The decision.
     pub outcome: ToolPermissionOutcome,
+    /// Why, for the model and the logs.
     pub reason: String,
+    /// The stage that decided.
     pub stage: PermissionStage,
+    /// The arguments as a hook changed them, when one did.
     pub modified_input: Option<Map<String, Value>>,
+    /// The token an approver quotes, when approval is required.
     pub approval_token: Option<String>,
 }
 
@@ -146,6 +168,7 @@ impl ToolPermissionDecision {
         Self::default()
     }
 
+    /// A decision of `outcome` by `stage` with `reason`.
     pub fn new(
         outcome: ToolPermissionOutcome,
         reason: impl Into<String>,
@@ -160,14 +183,17 @@ impl ToolPermissionDecision {
         }
     }
 
+    /// Whether the call may run.
     pub fn allowed(&self) -> bool {
         self.outcome == ToolPermissionOutcome::Allow
     }
 
+    /// Whether it is refused.
     pub fn denied(&self) -> bool {
         self.outcome == ToolPermissionOutcome::Deny
     }
 
+    /// Whether it waits for approval.
     pub fn requires_approval(&self) -> bool {
         self.outcome == ToolPermissionOutcome::RequireApproval
     }
@@ -239,16 +265,21 @@ pub fn slot_string<'a>(
 
 /// `ShellSafetyPolicyAdapter` (`tool_permission.py:208`).
 #[derive(Clone, Debug)]
+#[non_exhaustive]
 pub struct ShellSafetyPolicyAdapter {
+    /// The shell policy.
     pub policy: DefaultShellSafetyPolicy,
+    /// What the host's tools do.
     pub roles: Arc<ToolRoleMap>,
 }
 
 impl ShellSafetyPolicyAdapter {
+    /// The adapter of `policy` over the tools of `roles`.
     pub fn new(policy: DefaultShellSafetyPolicy, roles: Arc<ToolRoleMap>) -> Self {
         Self { policy, roles }
     }
 
+    /// Whether the policy applies to calls of `side_effect_class`.
     pub fn applies(side_effect_class: &str) -> bool {
         side_effect_class == SIDE_EFFECT_SANDBOX
     }
@@ -331,8 +362,11 @@ impl ToolSafetyPolicy for ShellSafetyPolicyAdapter {
 /// network location, whose checks need the interpreter's `ipaddress` and
 /// NFKC tables).
 #[derive(Clone, Debug, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum UrlHost {
+    /// The URL's host; `None` when it has none.
     Host(Option<String>),
+    /// The address is left to a later check.
     Deferred,
 }
 
@@ -411,8 +445,11 @@ pub type HostReader = Arc<dyn Fn(&str) -> Result<Option<String>, PortError> + Se
 /// `HttpDnsAllowlistPolicy` (`tool_permission.py:263`).
 #[derive(Clone)]
 pub struct HttpDnsAllowlistPolicy {
+    /// The only hosts allowed; empty allows any.
     pub allowed_hosts: BTreeSet<String>,
+    /// Hosts always refused.
     pub blocked_hosts: BTreeSet<String>,
+    /// What the host's tools do.
     pub roles: Arc<ToolRoleMap>,
     /// Where a deferred address is read; without one, such an address is
     /// refused with an error rather than read differently.
@@ -451,10 +488,12 @@ impl HttpDnsAllowlistPolicy {
         }
     }
 
+    /// Whether the policy applies to calls of `side_effect_class`.
     pub fn applies(side_effect_class: &str) -> bool {
         side_effect_class == SIDE_EFFECT_HTTP
     }
 
+    /// Whether the host declared a URL slot, without which the policy cannot read the address.
     pub fn declared(&self) -> bool {
         !argument_names(ToolArgumentSlot::Url, &self.roles).is_empty()
     }
@@ -516,6 +555,7 @@ impl HttpDnsAllowlistPolicy {
         ToolPermissionDecision::allow()
     }
 
+    /// The decision on calling a tool with `arguments`.
     pub fn evaluate_arguments(
         &self,
         tool_name: &str,
@@ -553,12 +593,16 @@ impl ToolSafetyPolicy for HttpDnsAllowlistPolicy {
 
 /// `WorkspacePathPolicy` (`tool_permission.py:361`).
 #[derive(Clone, Debug, Default)]
+#[non_exhaustive]
 pub struct WorkspacePathPolicy {
+    /// Path prefixes no call may touch.
     pub denied_path_prefixes: BTreeSet<String>,
+    /// What the host's tools do.
     pub roles: Arc<ToolRoleMap>,
 }
 
 impl WorkspacePathPolicy {
+    /// Whether the policy applies to calls of `side_effect_class`.
     pub fn applies(side_effect_class: &str) -> bool {
         side_effect_class == SIDE_EFFECT_WORKSPACE
     }
@@ -587,6 +631,7 @@ impl WorkspacePathPolicy {
         ToolPermissionDecision::allow()
     }
 
+    /// The decision on calling a tool with `arguments`.
     pub fn evaluate_arguments(&self, arguments: &Map<String, Value>) -> ToolPermissionDecision {
         let path = slot_string(arguments, ToolArgumentSlot::Path, &self.roles, true);
         Self::decide_path(&self.denied_path_prefixes, path)
@@ -629,14 +674,20 @@ pub fn json_truthy(value: &Value) -> bool {
 /// `modifications.get("tool_input")` is a `dict`.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct HookFacts {
+    /// Whether the hook asked for approval.
     pub requires_approval: bool,
+    /// The approval token it gave.
     pub approval_token: Option<String>,
+    /// Its action.
     pub action: Option<HookAction>,
+    /// Its reason.
     pub reason: String,
+    /// Whether its changed input is a dict.
     pub tool_input_is_dict: bool,
 }
 
 impl HookFacts {
+    /// The facts of `result`.
     pub fn of(result: &HookResult) -> Self {
         Self {
             requires_approval: result
@@ -793,11 +844,17 @@ pub fn hook_payload(
 
 /// The keyword arguments of `ToolPermissionGate.check` after `ctx`.
 #[derive(Clone, Copy, Default)]
+#[non_exhaustive]
 pub struct CheckArgs<'a> {
+    /// Which tools the run may see.
     pub visibility_policy: Option<&'a ToolVisibilityPolicy>,
+    /// The only tools a subagent may use, for a child run.
     pub subagent_whitelist: Option<&'a [String]>,
+    /// Whether the call is made by a child run.
     pub child_run: bool,
+    /// The hooks the gate consults, when the host has them.
     pub hook_manager: Option<&'a Arc<dyn HookManager>>,
+    /// Whether the `pre_tool_use` approval stage is skipped (the call is already approved).
     pub skip_pre_tool_approval: bool,
     /// `getattr(tool, "side_effect_class", None)` when it is a `str`.
     pub declared_side_effect_class: Option<&'a str>,
@@ -853,22 +910,27 @@ impl ToolPermissionGate {
         ))]
     }
 
+    /// What the host's tools do.
     pub fn roles(&self) -> &Arc<ToolRoleMap> {
         &self.roles
     }
 
+    /// The safety policies, in order.
     pub fn policies(&self) -> &[Arc<dyn ToolSafetyPolicy>] {
         &self.policies
     }
 
+    /// Stack an additional policy. Evaluated after the defaults.
     pub fn register_policy(&mut self, policy: Arc<dyn ToolSafetyPolicy>) {
         self.policies.push(policy);
     }
 
+    /// The side-effect class of each tool, by name.
     pub fn side_effect_map(&self) -> &HashMap<String, String> {
         &self.side_effect_map
     }
 
+    /// Override the side-effect class for a tool name.
     pub fn set_side_effect_class(&mut self, tool_name: &str, side_effect_class: &str) {
         self.side_effect_map
             .insert(tool_name.to_owned(), side_effect_class.to_owned());

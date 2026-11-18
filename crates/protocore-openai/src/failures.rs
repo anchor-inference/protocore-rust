@@ -67,6 +67,7 @@ const MODEL_MARKERS: &[&str] = &[
 /// `ErrorBody`: what an error body says. Empty strings for what it does not
 /// say.
 #[derive(Clone, Debug, Default, PartialEq)]
+#[non_exhaustive]
 pub struct ErrorBody {
     /// The error's `type` field.
     pub r#type: String,
@@ -133,9 +134,13 @@ pub fn is_context_overflow(status: i64, text: &str) -> bool {
 }
 
 fn ci(pattern: &str) -> Regex {
-    RegexBuilder::new(&format!("(?i){pattern}"))
-        .build()
-        .expect("the pattern is a literal of this file")
+    // Python's folding of `i` (`pyre`).
+    RegexBuilder::new(&format!(
+        "(?i){}",
+        protocore::runtime::text_analysis::pyre::translate(pattern, true)
+    ))
+    .build()
+    .expect("the pattern is a literal of this file")
 }
 
 /// `pattern.search(text)`: a pattern that fails at run time (a backtrack
@@ -166,6 +171,7 @@ fn number(captures: &Captures<'_, str>, group: usize) -> i64 {
 /// The sizes a context refusal states, under the keyword names of
 /// `LLMContextWindowExceeded`.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct OverflowSizes {
     /// The model's context window, in tokens, when the refusal states it.
     pub context_window: Option<i64>,

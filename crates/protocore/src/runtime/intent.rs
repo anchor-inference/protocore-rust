@@ -21,10 +21,15 @@ use crate::contracts::tool_roles::{REPEAT_SAFE_ROLES, ToolRoleMap};
 use crate::json_utils::encode::{DumpOptions, dumps_serde};
 use crate::runtime::text_analysis::pystr;
 
+/// The intent is reserved before the call.
 pub const RESERVED: &str = "RESERVED";
+/// The call waits for approval.
 pub const PENDING_APPROVAL: &str = "PENDING_APPROVAL";
+/// The call was dispatched.
 pub const DISPATCHED: &str = "DISPATCHED";
+/// The call paused to ask the user.
 pub const PAUSED_ASK_USER: &str = "PAUSED_ASK_USER";
+/// The call's outcome is settled.
 pub const SETTLED: &str = "SETTLED";
 
 /// `_STATES` (`intent.py:185`).
@@ -38,11 +43,16 @@ pub const STATES: [&str; 5] = [
 /// `_OUTCOMES` (`:188`).
 pub const OUTCOMES: [&str; 3] = [OUTCOME_PENDING, OUTCOME_KNOWN, OUTCOME_UNKNOWN];
 
+/// The outcome is not known yet.
 pub const OUTCOME_PENDING: &str = "pending";
+/// The outcome is known.
 pub const OUTCOME_KNOWN: &str = "known";
+/// The outcome was lost (the run stopped while the call ran).
 pub const OUTCOME_UNKNOWN: &str = "unknown";
 
+/// The call is never repeated on recovery.
 pub const REPLAY_NEVER: &str = "never";
+/// The call may be repeated on recovery.
 pub const REPLAY_SAFE: &str = "safe";
 
 /// How many hex digits of the SHA-256 a fingerprint keeps (`digest[:32]`).
@@ -56,6 +66,7 @@ const RESERVED_ID_PREFIX: &str = "res_";
 /// durable intent it claims to pause (a `ValueError` in the reference).
 #[derive(Clone, Debug, PartialEq, Eq, thiserror::Error)]
 #[error("{0}")]
+#[non_exhaustive]
 pub struct IntentPauseMismatch(pub String);
 
 /// `refuse_intent_when_disabled` (`:352`): `ValueError("intent_settlement_disabled")`.
@@ -102,18 +113,29 @@ pub fn fingerprint_arguments(tool_name: &str, arguments: &Value) -> String {
 /// call this tool".
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct IntentRecord {
+    /// The operation's id.
     pub operation_id: String,
+    /// The tool called.
     pub tool_name: String,
+    /// The call's id.
     pub tool_call_id: String,
+    /// The ids reserved for the call's results.
     pub reserved_result_ids: Vec<String>,
     /// `"never"` or `"safe"`.
     pub replay: String,
+    /// Whether the call may be repeated on recovery.
     pub repeat_safe: bool,
+    /// Its state (one of the state constants).
     pub state: String,
+    /// What is known of its outcome (one of the outcome constants).
     pub outcome: String,
+    /// The result, once settled.
     pub result: Option<String>,
+    /// The fingerprint of the call's arguments.
     pub arguments_fingerprint: String,
+    /// The fingerprint of the arguments when the call paused.
     pub pause_fingerprint: Option<String>,
+    /// Whether the record was reported to the host.
     pub reported: bool,
     /// `_key`: the idempotency key a record read back carried.
     pub key: String,

@@ -105,10 +105,6 @@ event it had (`test_terminal_consultation_writes.py`).
 
 ## Known differences
 
-- Regular expressions: Python's `\s` also matches U+001C..U+001F and its
-  IGNORECASE folds `i` with U+0130/U+0131; the `regex` crate's Unicode
-  tables do not. Only a sentence carrying those characters can measure
-  differently.
 - `continue message`: the crate renders `str.format_map` itself — fields,
   `{{`/`}}`, `!s`/`!r`, `[[fill]align][width][,|_]`; any other form of the
   mini-language (attribute or index access, a precision, a type) is a
@@ -118,5 +114,5 @@ event it had (`test_terminal_consultation_writes.py`).
   leaves the attribute absent where the pin leaves it `None`.
 - `_parse_byte_result` on a payload integer beyond `i64` treats it as no
   bytes.
-- The live sets compare equal to a `set` and support `add`, `discard`,
-  `remove`, `update`, `clear`; they are not `set` instances.
+- The live sets are sets to `isinstance` and answer every operation and
+  method of a `set`; `type(x)` is the extension's class, not `set`.

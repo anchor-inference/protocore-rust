@@ -34,6 +34,7 @@ const ATTEMPT_ID_DIGEST_CHARS: usize = 16;
 /// A manifest reference this build cannot read.
 #[derive(Clone, Debug, PartialEq, Eq, thiserror::Error)]
 #[error("{0}")]
+#[non_exhaustive]
 pub struct ManifestSchemaError(pub String);
 
 /// The one serialisation every digest here is taken over: keys sorted,
@@ -61,17 +62,24 @@ pub fn constants_digest(constants_dump: &Value) -> String {
 
 /// One part of a request, carried whole or by digest.
 #[derive(Clone, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[non_exhaustive]
 pub struct ManifestValue {
+    /// The SHA-256 of the part's bytes.
     pub sha256: String,
+    /// The part's size in bytes.
     #[serde(deserialize_with = "lax::int")]
     pub byte_length: i64,
+    /// The canonical serialisation itself, present only below the threshold. `None` means the
+    /// body is not here — ask the store.
     #[serde(default)]
     pub inline: Option<String>,
+    /// Set by the host once it has stored an oversized body.
     #[serde(default)]
     pub blob_ref: Option<String>,
 }
 
 impl ManifestValue {
+    /// Whether the part is carried whole rather than by digest alone.
     pub fn is_inline(&self) -> bool {
         self.inline.is_some()
     }
@@ -85,29 +93,55 @@ fn schema_version() -> i64 {
 
 /// Exactly what one provider call was made of.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
 pub struct RequestManifest {
+    /// The version of the manifest's format.
     #[serde(default = "schema_version", deserialize_with = "lax::int")]
     pub manifest_schema_version: i64,
+    /// Stable across processes: the same request, rebuilt after a resume, carries the same attempt
+    /// id. Derived rather than minted, so nothing has to be persisted for a re-drive to line up
+    /// with what was recorded.
     pub attempt_id: String,
+    /// The model actually asked, which is the live override when one is in force rather than
+    /// whatever the run was configured with.
     pub model: String,
+    /// How far down the provider chain the run had been demoted, and the rung's own name. `None`
+    /// for a run with no chain.
     #[serde(default, deserialize_with = "lax::int")]
     pub provider_chain_position: i64,
+    /// The model of the provider chain's rung that served the call, when a chain did.
     #[serde(default)]
     pub provider_chain_model: Option<String>,
+    /// The system prompt sent.
     pub system_prompt: ManifestValue,
+    /// The messages sent.
     pub messages: ManifestValue,
+    /// The tool definitions sent.
     pub tools: ManifestValue,
+    /// Everything else of the request body.
     pub extra: ManifestValue,
+    /// The output token limit of the call.
     #[serde(deserialize_with = "lax::int")]
     pub max_tokens: i64,
+    /// `None` when the caller left the temperature to the host.
     #[serde(deserialize_with = "lax::opt_float")]
     pub temperature: Option<f64>,
+    /// How many tools were sent.
     #[serde(deserialize_with = "lax::int")]
     pub tool_count: i64,
+    /// How many messages were sent.
     #[serde(deserialize_with = "lax::int")]
     pub message_count: i64,
+    /// The constants the request was assembled under. A prompt that changed because an operator
+    /// retuned a constant is otherwise indistinguishable from one that changed because the agent
+    /// did something different.
     pub constants_sha256: String,
+    /// The digest of the request itself — model, messages, tools, budgets and extras. This is what
+    /// a replay provider keys on, and it deliberately excludes the correlation identity below: the
+    /// same request made by two runs is the same request.
     pub request_sha256: String,
+    /// Non-secret correlation identity: which tenant, run, session and agent this call belongs to
+    /// and what it was for.
     #[serde(default)]
     pub identity: IndexMap<String, Option<String>>,
 }
@@ -247,10 +281,15 @@ pub fn request_digest(request: &LLMRequest) -> String {
 /// What [`build_request_manifest`] is told besides the request.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct ManifestScope {
+    /// Which attempt of the step the call is (`first`, a retry, a rebuild, ...).
     pub attempt_scope: String,
+    /// The digest of the run's constants.
     pub constants_sha256: String,
+    /// Up to how many bytes a part is carried whole.
     pub inline_value_max_bytes: i64,
+    /// The position of the provider chain's rung that served the call.
     pub provider_chain_position: i64,
+    /// That rung's model, when a chain served the call.
     pub provider_chain_model: Option<String>,
 }
 

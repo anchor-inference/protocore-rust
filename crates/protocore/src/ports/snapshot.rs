@@ -37,6 +37,7 @@ pub const EVENT_SNAPSHOT_KEY: &str = "snapshot";
 /// `[m.model_dump(mode="json") for m in history]`, possibly from a cache
 /// of the dumps of messages seen before.
 pub trait HistoryDump: Send + Sync {
+    /// The dumps of `history`'s messages, in order.
     fn dump(&self, history: &HistorySnapshot) -> Vec<Value>;
 }
 

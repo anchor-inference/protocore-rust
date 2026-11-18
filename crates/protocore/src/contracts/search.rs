@@ -28,10 +28,15 @@ impl SearchError {
 
 /// A document indexed for retrieval (`IndexDoc`, frozen).
 #[derive(Clone, Debug, PartialEq, Serialize)]
+#[non_exhaustive]
 pub struct IndexDoc {
+    /// The document's id.
     pub doc_id: String,
+    /// The tenant it belongs to.
     pub tenant_id: String,
+    /// Its fields, as indexed.
     pub fields: JsonObject,
+    /// Its embedding vector, when it has one.
     pub embeddings: Option<Vec<f64>>,
 }
 
@@ -54,9 +59,13 @@ impl Document for IndexDoc {
 
 /// A single search hit (`Hit`, frozen).
 #[derive(Clone, Debug, PartialEq, Serialize)]
+#[non_exhaustive]
 pub struct Hit {
+    /// The id of the document found.
     pub doc_id: String,
+    /// Its relevance; it orders hits of one search only.
     pub score: f64,
+    /// Its fields.
     pub fields: JsonObject,
 }
 

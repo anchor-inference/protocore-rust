@@ -21,12 +21,16 @@ use crate::prompts::env::py_isspace;
 
 /// `CompactionVariant = Literal["SNAPSHOT", "RERUN"]`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[non_exhaustive]
 pub enum CompactionVariant {
+    /// The snapshot is stored.
     Snapshot,
+    /// The run is rerun.
     Rerun,
 }
 
 impl CompactionVariant {
+    /// The variant as the reference spells it.
     pub const fn as_str(self) -> &'static str {
         match self {
             Self::Snapshot => "SNAPSHOT",
@@ -39,14 +43,18 @@ impl CompactionVariant {
 /// `binascii.Error`, `UnicodeDecodeError` or `int()` raise in the reference.
 #[derive(Clone, Debug, PartialEq, Eq, thiserror::Error)]
 pub enum WireFormatError {
+    /// The base64 is badly padded.
     #[error("Incorrect padding")]
     Base64Padding,
     #[error(
         "Invalid base64-encoded string: number of data characters ({0}) cannot be 1 more than a multiple of 4"
     )]
+    /// The base64 has an impossible length.
     Base64Length(usize),
+    /// The decoded bytes are not UTF-8.
     #[error("'utf-8' codec can't decode the base64 payload")]
     Utf8,
+    /// The token count is not a number; the text that was read.
     #[error("the token count {0:?} is not an integer the crate holds")]
     Tokens(String),
 }

@@ -57,6 +57,19 @@ pub(crate) struct PyInMemoryToolOutcomeStore {
     book: LevelLock<OutcomeBook<HostRecord>>,
 }
 
+/// The records the host stored (its own objects).
+impl crate::gc::Trace for OutcomeBook<HostRecord> {
+    fn trace(&self, visit: &pyo3::PyVisit<'_>) -> Result<(), pyo3::PyTraverseError> {
+        self.records()
+            .try_for_each(|record| visit.call(&record.object))
+    }
+}
+
+crate::gc::gc_class!(PyInMemoryToolOutcomeStore {
+    traverse: [book],
+    clear_shared: [book]
+});
+
 #[pymethods]
 impl PyInMemoryToolOutcomeStore {
     /// The pin's `__init__(self)`: arguments are refused as it refuses

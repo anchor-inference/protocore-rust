@@ -49,14 +49,51 @@
 //! taken. A clear never takes a lock that may be held (it uses
 //! [`LevelLock::try_with`] with no lock of the thread held) and never panics:
 //! what it cannot take now it leaves.
+//!
+//! **A panic in a traversal.** PyO3 aborts the process when a panic leaves a
+//! `__traverse__` (the collector cannot take an exception). Every traversal
+//! of the crate runs inside [`guarded`]: a panic is caught there, the rest of
+//! that object's references are left unvisited (which only keeps them alive,
+//! as leaving a reference out always does) and the collection goes on. The
+//! count of such panics is [`traverse_panics`].
 
 use std::cell::RefCell;
 use std::collections::{HashMap, VecDeque};
+use std::panic::{AssertUnwindSafe, catch_unwind};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, OnceLock, Weak};
 
 use protocore::exec::lock::{Level, LevelLock, locks_held};
 use pyo3::prelude::*;
 use pyo3::{PyTraverseError, PyVisit};
+
+/// Panics caught in a traversal since the module was loaded.
+static TRAVERSE_PANICS: AtomicU64 = AtomicU64::new(0);
+
+/// Run the body of a `__traverse__`, catching a panic in it.
+///
+/// A panic that left `__traverse__` would abort the interpreter (PyO3 cannot
+/// raise from the collector). Caught here, it ends this object's traversal
+/// early: the references not yet visited stay unvisited, so the collector
+/// treats them as reachable from outside and keeps them, which is the safe
+/// side. The panic message still goes to the panic hook (stderr).
+pub(crate) fn guarded(
+    body: impl FnOnce() -> Result<(), PyTraverseError>,
+) -> Result<(), PyTraverseError> {
+    match catch_unwind(AssertUnwindSafe(body)) {
+        Ok(outcome) => outcome,
+        Err(_) => {
+            TRAVERSE_PANICS.fetch_add(1, Ordering::Relaxed);
+            Ok(())
+        }
+    }
+}
+
+/// How many traversals panicked (and were cut short by [`guarded`]).
+#[cfg(feature = "rt-testing")]
+pub(crate) fn traverse_panics() -> u64 {
+    TRAVERSE_PANICS.load(Ordering::Relaxed)
+}
 
 /// What a native value holds of Python, for the collector.
 pub(crate) trait Trace {
@@ -140,6 +177,46 @@ impl<T: Trace> Trace for OnceLock<T> {
             Some(value) => value.trace(visit),
             None => Ok(()),
         }
+    }
+}
+
+/// A cell of Python objects a traversal can read: a `OnceLock` that is never
+/// waited on. A `PyOnceLock` needs an interpreter token to read, which a
+/// traversal does not have, and a plain `OnceLock::get_or_init` would wait,
+/// holding the GIL, for another thread whose initialiser released it. This
+/// one is filled by [`TracedCell::get_or_try_init`]: the value is made
+/// outside the cell, the first to arrive is kept and a loser's is dropped.
+pub(crate) struct TracedCell<T>(OnceLock<T>);
+
+impl<T> TracedCell<T> {
+    pub(crate) const fn new() -> Self {
+        Self(OnceLock::new())
+    }
+
+    pub(crate) fn get(&self) -> Option<&T> {
+        self.0.get()
+    }
+
+    /// The value, made by `make` if the cell is empty. `make` may run on two
+    /// threads at once; one value is kept.
+    pub(crate) fn get_or_try_init<E>(&self, make: impl FnOnce() -> Result<T, E>) -> Result<&T, E> {
+        if let Some(value) = self.0.get() {
+            return Ok(value);
+        }
+        let made = make()?;
+        let _ = self.0.set(made);
+        Ok(self.0.get().expect("the cell was just filled"))
+    }
+
+    /// Fill the cell if it is empty; the value given back when it was not.
+    pub(crate) fn set(&self, value: T) -> Result<(), T> {
+        self.0.set(value)
+    }
+}
+
+impl<T: Trace> Trace for TracedCell<T> {
+    fn trace(&self, visit: &PyVisit<'_>) -> Result<(), PyTraverseError> {
+        self.0.trace(visit)
     }
 }
 
@@ -355,9 +432,11 @@ macro_rules! gc_class {
         #[pyo3::pymethods]
         impl $ty {
             fn __traverse__(&self, visit: pyo3::PyVisit<'_>) -> Result<(), pyo3::PyTraverseError> {
-                $( $crate::gc::Trace::trace(&self.$t, &visit)?; )*
-                let _ = &visit;
-                Ok(())
+                $crate::gc::guarded(|| {
+                    $( $crate::gc::Trace::trace(&self.$t, &visit)?; )*
+                    let _ = &visit;
+                    Ok(())
+                })
             }
         }
     };
@@ -365,9 +444,11 @@ macro_rules! gc_class {
         #[pyo3::pymethods]
         impl $ty {
             fn __traverse__(&self, visit: pyo3::PyVisit<'_>) -> Result<(), pyo3::PyTraverseError> {
-                $( $crate::gc::Trace::trace(&self.$t, &visit)?; )*
-                let _ = &visit;
-                Ok(())
+                $crate::gc::guarded(|| {
+                    $( $crate::gc::Trace::trace(&self.$t, &visit)?; )*
+                    let _ = &visit;
+                    Ok(())
+                })
             }
 
             fn __clear__(&mut self) {
@@ -379,9 +460,11 @@ macro_rules! gc_class {
         #[pyo3::pymethods]
         impl $ty {
             fn __traverse__(&self, visit: pyo3::PyVisit<'_>) -> Result<(), pyo3::PyTraverseError> {
-                $( $crate::gc::Trace::trace(&self.$t, &visit)?; )*
-                let _ = &visit;
-                Ok(())
+                $crate::gc::guarded(|| {
+                    $( $crate::gc::Trace::trace(&self.$t, &visit)?; )*
+                    let _ = &visit;
+                    Ok(())
+                })
             }
 
             fn __clear__(&self) {

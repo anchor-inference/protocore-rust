@@ -19,17 +19,25 @@ pub const UNBOUNDED_DEPTH: i64 = 0;
 /// `ParentCapabilities`: the child's ceiling.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct ParentCapabilities {
+    /// The tools the parent may use.
     pub tools: BTreeSet<String>,
+    /// The parent's permission mode.
     pub permission_mode: String,
+    /// The parent's depth in the run tree.
     pub depth: i64,
 }
 
 /// `ChildCapabilities`: a subset of its parent's, always.
 #[derive(Clone, Debug, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct ChildCapabilities {
+    /// The tools the child may use.
     pub tools: BTreeSet<String>,
+    /// The child's permission mode.
     pub permission_mode: String,
+    /// The child's depth in the run tree.
     pub depth: i64,
+    /// Whether the child may start children of its own.
     pub may_spawn: bool,
 }
 

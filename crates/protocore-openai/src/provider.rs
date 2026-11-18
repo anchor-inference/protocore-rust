@@ -82,6 +82,7 @@ const KEPT_HEADERS: &[&str] = &[
 
 /// `CallPurpose`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum CallPurpose {
     /// A streamed call (`stream_with_tools`).
     Stream,
@@ -105,6 +106,7 @@ impl CallPurpose {
 /// `UsageObservation`: one call's usage, as the server reported it and as
 /// the core reads it.
 #[derive(Clone, Debug)]
+#[non_exhaustive]
 pub struct UsageObservation {
     /// The endpoint's name.
     pub endpoint: String,
@@ -124,6 +126,7 @@ pub struct UsageObservation {
 
 /// `FailureObservation`: one refused request.
 #[derive(Clone, Debug)]
+#[non_exhaustive]
 pub struct FailureObservation {
     /// The endpoint's name.
     pub endpoint: String,
@@ -196,6 +199,7 @@ pub type PricingLookup =
 
 /// Why a spend admission did not reserve.
 #[derive(Debug)]
+#[non_exhaustive]
 pub enum ReserveError {
     /// `SpendRefused`: the budget says no.
     Refused(SpendRefused),
@@ -321,6 +325,7 @@ impl std::fmt::Display for ProviderError {
 
 /// Why a provider could not be built.
 #[derive(Debug, thiserror::Error)]
+#[non_exhaustive]
 pub enum BuildError {
     #[error(transparent)]
     /// The endpoint spec was refused.

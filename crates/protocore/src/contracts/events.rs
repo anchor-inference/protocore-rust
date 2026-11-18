@@ -14,11 +14,18 @@ use crate::contracts::types::{is_truthy, str_enum};
 /// Base of the event-stream domain errors (`EventStreamError`).
 #[derive(Clone, Debug, PartialEq, Eq, thiserror::Error)]
 #[error("{0}")]
+#[non_exhaustive]
 pub struct EventStreamError(pub String);
 
 str_enum!(
     /// Whether a stream has to keep an event for replay.
-    EventDurability { Durable = "durable", LiveOnly = "live_only" }
+    EventDurability {
+        /// Kept: a subscriber that reconnects is replayed it.
+        Durable = "durable",
+        /// Fanned out to whoever is subscribed, then free to drop. What it carried reaches durable
+        /// state another way, so a replay without it is complete.
+        LiveOnly = "live_only",
+    }
 );
 
 /// Events a stream only forwards live.
@@ -33,14 +40,24 @@ pub fn event_durability(name: &str, live_only: &[&str]) -> EventDurability {
     }
 }
 
+/// Where the runtime names the tool surface an advertisement describes, and whether this
+/// advertisement carries the descriptions. Spelled here so a store and the runtime read and write
+/// the same keys.
 pub const TOOL_SURFACE_DIGEST_FIELD: &str = "tool_surface_digest";
+/// The member of an advertisement that says whether it carries the tool descriptions.
 pub const TOOL_SURFACE_DESCRIBED_FIELD: &str = "tool_surface_described";
 
 /// One payload member a store may keep once, under a digest.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[non_exhaustive]
 pub struct ByReferenceField {
+    /// The member whose value repeats across events.
     pub field: &'static str,
+    /// A member in which the emitter names the value's digest itself. The emitter's name wins over
+    /// one computed here, so a complete and an abridged copy of one value land on one key.
     pub digest_field: Option<&'static str>,
+    /// A boolean member that is `False` when this event carries an abridged copy of the value.
+    /// Absent means complete.
     pub complete_field: Option<&'static str>,
 }
 
@@ -56,11 +73,20 @@ pub const BY_REFERENCE_EVENTS: &[(&str, ByReferenceField)] = &[(
 
 /// An event's payload split into what a row keeps and what is kept once.
 #[derive(Clone, Debug, PartialEq)]
+#[non_exhaustive]
 pub struct PayloadReference {
+    /// The payload to store with the event: the referenced member replaced by `{"digest": ...,
+    /// "count": ...}`, everything else as it was.
     pub payload: Map<String, Value>,
+    /// The member that was replaced.
     pub field: String,
+    /// The key the value is kept under.
     pub digest: String,
+    /// The value to keep under `digest`.
     pub value: Value,
+    /// Whether `value` is the full copy. A store writes a complete value over whatever it holds for
+    /// the digest, and an abridged one only where it holds nothing: an abridged copy must never
+    /// replace the full one.
     pub complete: bool,
 }
 

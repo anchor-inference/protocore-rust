@@ -34,6 +34,7 @@ pub const READER_TURN_INTERIOR_EVENT_TYPES: [EventType; 9] = [
 
 /// The reader envelope a gated run holds back.
 #[derive(Debug, Default)]
+#[non_exhaustive]
 pub struct PublicDeliveryState {
     /// `_pending_public_message_start`.
     pub pending_message_start: Option<TurnEvent>,

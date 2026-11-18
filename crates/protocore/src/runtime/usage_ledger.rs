@@ -18,18 +18,27 @@ pub type UsageKind = String;
 #[error("usage_ledger_disabled")]
 pub struct UsageLedgerDisabled;
 
+/// One row of the session's usage ledger.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct UsageRow {
+    /// The row's number in the ledger.
     pub seq: i64,
+    /// What the usage is for.
     pub kind: UsageKind,
+    /// The run that used it.
     pub run_id: String,
+    /// The operation it belongs to.
     pub operation_id: Option<String>,
+    /// Input tokens.
     pub input_tokens: i64,
+    /// Output tokens.
     pub output_tokens: i64,
+    /// Whether the operation succeeded.
     pub success: bool,
 }
 
 impl UsageRow {
+    /// The row as the JSON object the reference writes.
     pub fn to_dict(&self) -> Map<String, Value> {
         let mut out = Map::new();
         out.insert("seq".to_owned(), Value::from(self.seq));
@@ -45,6 +54,7 @@ impl UsageRow {
         out
     }
 
+    /// Its input and output tokens together.
     pub fn total_tokens(&self) -> i64 {
         self.input_tokens + self.output_tokens
     }
@@ -53,11 +63,17 @@ impl UsageRow {
 /// The fields of one row to append (everything but its `seq`).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct UsageEntry {
+    /// What the usage is for.
     pub kind: UsageKind,
+    /// The run that used it.
     pub run_id: String,
+    /// Input tokens.
     pub input_tokens: i64,
+    /// Output tokens.
     pub output_tokens: i64,
+    /// Whether the operation succeeded.
     pub success: bool,
+    /// The operation it belongs to.
     pub operation_id: Option<String>,
 }
 
@@ -81,6 +97,7 @@ pub fn append_usage(rows: &[UsageRow], entry: UsageEntry, rc: &LoopConstants) ->
     out
 }
 
+/// The tokens of every row.
 pub fn session_total(rows: &[UsageRow]) -> i64 {
     rows.iter().map(UsageRow::total_tokens).sum()
 }
@@ -90,6 +107,7 @@ pub fn from_seq(rows: &[UsageRow], seq: i64) -> Vec<UsageRow> {
     rows.iter().filter(|item| item.seq > seq).cloned().collect()
 }
 
+/// Refuse when the ledger is off.
 pub fn refuse_ledger_when_disabled(enabled: bool) -> Result<(), UsageLedgerDisabled> {
     if !enabled {
         return Err(UsageLedgerDisabled);

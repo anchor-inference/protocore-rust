@@ -35,9 +35,12 @@ pub struct CancellationPolicy {
 }
 
 impl CancellationPolicy {
+    /// The policy's name.
     pub const NAME: &'static str = "cancellation";
+    /// The coordinates it is consulted at.
     pub const COORDINATES: [TurnCoordinate; 1] = [TurnCoordinate::CancelCheckpoint];
 
+    /// The policy that ends a stopped turn with `teardown`.
     pub fn new(teardown: EventSource) -> Self {
         Self { teardown }
     }

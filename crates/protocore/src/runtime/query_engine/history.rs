@@ -20,14 +20,17 @@ use crate::ports::history::HistorySnapshot;
 
 /// The `ValueError`s of `run(initial_message=None)` (`query_engine.py:2023-2035`).
 #[derive(Clone, Debug, PartialEq, Eq, thiserror::Error)]
+#[non_exhaustive]
 pub enum AdmissionError {
     #[error(
         "run(initial_message=None) needs a non-empty history to continue from, but history is empty."
     )]
+    /// The history is empty.
     EmptyHistory,
     #[error(
         "run(initial_message=None) continues against the existing history, which must end with a 'user' message, a tool result, or an assistant tool call still awaiting one; the last message is role '{0}'."
     )]
+    /// The history ends where a continuation cannot start; the text says why.
     NotContinuable(String),
 }
 

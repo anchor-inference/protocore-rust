@@ -36,26 +36,42 @@ pub type Dict = IndexMap<Key, Value>;
 /// recursion when it is dropped.
 #[derive(Debug)]
 pub enum Value {
+    /// `None` (JSON `null`).
     None,
+    /// A `bool`.
     Bool(bool),
+    /// An `int` of any size.
     Int(Int),
+    /// A `float`.
     Float(f64),
+    /// A `str`.
     Str(PyStr),
+    /// A `list`.
     List(Vec<Value>),
+    /// A `dict`, in insertion order.
     Dict(Dict),
 }
 
 /// A dictionary key: every hashable value `ast.literal_eval` can produce.
 #[derive(Clone, Debug)]
 pub enum Key {
+    /// `None`.
     None,
+    /// A `bool`.
     Bool(bool),
+    /// An `int`.
     Int(Int),
+    /// A `float`.
     Float(f64),
+    /// A `complex`: the real and the imaginary part.
     Complex(f64, f64),
+    /// A `str`.
     Str(PyStr),
+    /// A `bytes`.
     Bytes(Vec<u8>),
+    /// `...`.
     Ellipsis,
+    /// A `tuple`.
     Tuple(Vec<Key>),
 }
 
@@ -81,6 +97,7 @@ fn number_of_float(value: f64) -> Number {
 }
 
 impl Key {
+    /// A string key of `text`.
     pub fn str(text: &str) -> Self {
         Self::Str(PyStr::from(text))
     }
@@ -176,10 +193,12 @@ impl From<&str> for Key {
 }
 
 impl Value {
+    /// A string value of `text`.
     pub fn str(text: &str) -> Self {
         Self::Str(PyStr::from(text))
     }
 
+    /// An integer value.
     pub fn int(value: i64) -> Self {
         Self::Int(Int::Small(value))
     }
@@ -197,6 +216,7 @@ impl Value {
         }
     }
 
+    /// The dictionary, when the value is one.
     pub fn as_dict(&self) -> Option<&Dict> {
         match self {
             Self::Dict(dict) => Some(dict),
@@ -204,6 +224,7 @@ impl Value {
         }
     }
 
+    /// The list's items, when the value is a list.
     pub fn as_list(&self) -> Option<&[Value]> {
         match self {
             Self::List(items) => Some(items),
@@ -211,6 +232,7 @@ impl Value {
         }
     }
 
+    /// The string, when the value is one.
     pub fn as_pystr(&self) -> Option<&PyStr> {
         match self {
             Self::Str(text) => Some(text),

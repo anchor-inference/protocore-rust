@@ -434,6 +434,22 @@ pub(super) struct PyIncrementalPartialView {
     pub(super) inner: IncrementalPartialView<Py<PyAny>>,
 }
 
+/// The containers and scalars of the tree the view built and handed out
+/// (a host may store the view in one of them).
+#[pymethods]
+impl PyIncrementalPartialView {
+    fn __traverse__(&self, visit: pyo3::PyVisit<'_>) -> Result<(), pyo3::PyTraverseError> {
+        crate::gc::guarded(|| self.inner.nodes().try_for_each(|node| visit.call(node)))
+    }
+
+    fn __clear__(&mut self) {
+        drop(std::mem::replace(
+            &mut self.inner,
+            IncrementalPartialView::new(),
+        ));
+    }
+}
+
 #[pymethods]
 impl PyIncrementalPartialView {
     #[new]

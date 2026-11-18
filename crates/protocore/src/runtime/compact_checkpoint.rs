@@ -45,11 +45,17 @@ pub fn tracked_tool_names(rc: &LoopConstants, roles: &ToolRoleMap) -> Vec<String
 /// A checkpoint (`compact_checkpoint.py:38`, a mutable dataclass).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct CompactCheckpoint {
+    /// The checkpoint's id.
     pub entry_id: String,
+    /// The summary of what it replaces.
     pub summary: String,
+    /// The index of the first message kept after it.
     pub retained_from_index: i64,
+    /// Facts about file operations kept verbatim beside the summary.
     pub file_op_facts: Vec<String>,
+    /// The instructions the summary was written with.
     pub instructions: String,
+    /// Why the checkpoint was taken (`manual`, `auto`, ...).
     pub reason: String,
 }
 
@@ -117,6 +123,7 @@ impl CompactCheckpoint {
 pub struct SharedCheckpoint(Arc<crate::exec::lock::LevelLock<CompactCheckpoint>>);
 
 impl SharedCheckpoint {
+    /// A shared cell of `checkpoint`.
     pub fn new(checkpoint: CompactCheckpoint) -> Self {
         Self(Arc::new(crate::exec::lock::LevelLock::new(
             crate::exec::lock::Level::Cell,
@@ -255,7 +262,9 @@ pub fn build_checkpoint(
 /// What `build_checkpoint` raises: a negative `keep_recent_turns` that
 /// reads past the user turns (`user_indexes[-keep_recent_turns]`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, thiserror::Error)]
+#[non_exhaustive]
 pub enum CheckpointError {
+    /// `keep_recent_turns` reads past the user turns.
     #[error("IndexError: list index out of range")]
     IndexOutOfRange,
 }

@@ -206,6 +206,7 @@ impl BodyLines {
 /// What `sse_events` yields: the `data` of an event, or a comment line
 /// (`None` in the reference).
 #[derive(Clone, Debug, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum SseItem {
     /// A comment line, a server's sign of life.
     Comment,
@@ -370,6 +371,7 @@ impl Default for AssemblerOptions {
 
 /// `StreamAssembler`: folds chat-completions chunks into deltas, one chunk
 /// at a time.
+#[non_exhaustive]
 pub struct StreamAssembler {
     repair_partial_arguments: bool,
     keep_reasoning_details: bool,

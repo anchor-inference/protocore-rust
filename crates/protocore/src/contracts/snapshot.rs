@@ -90,6 +90,7 @@ pub struct UpcasterInputError {
 
 /// Every way reading a `serde_json::Value` snapshot can fail.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+#[non_exhaustive]
 pub enum SnapshotError {
     /// The reference's `SnapshotSchemaError`.
     #[error(transparent)]

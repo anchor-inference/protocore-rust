@@ -41,6 +41,7 @@ pub const STORED_STAGE: &str = "entry";
 
 /// What `cap_fresh_result` decided before any await.
 #[derive(Clone, Debug, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct EntryCapPlan {
     /// The per-result limit less the reserve, at least 1.
     pub limit: i64,
@@ -101,6 +102,8 @@ pub fn blob_put_request(outcome: &DispatchOutcome) -> Option<(Vec<u8>, Map<Strin
     Some((bytes, metadata))
 }
 
+/// The pointer that replaces a capped result: its size, the limit, how much was kept and where the
+/// rest is.
 pub fn pointer(original_tokens: i64, limit: i64, kept_chars: usize, reference: &str) -> String {
     format!(
         "\n[Output truncated where it entered the run: {original_tokens} tokens is over \
@@ -109,6 +112,7 @@ pub fn pointer(original_tokens: i64, limit: i64, kept_chars: usize, reference: &
     )
 }
 
+/// The line standing where the middle of a head-and-tail cut was.
 pub fn middle_marker(
     original_tokens: i64,
     limit: i64,
@@ -129,6 +133,7 @@ pub struct Chars<'a> {
 }
 
 impl<'a> Chars<'a> {
+    /// The boundaries of `text`.
     pub fn new(text: &'a str) -> Self {
         let offsets = if text.is_ascii() {
             None

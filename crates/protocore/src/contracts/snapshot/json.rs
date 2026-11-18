@@ -25,6 +25,7 @@ use super::{SnapshotError, SnapshotSchemaError};
 /// A JSON payload value (a newtype, so the chain's operations do not land
 /// on `serde_json::Value` itself).
 #[derive(Debug, Clone, PartialEq)]
+#[non_exhaustive]
 pub struct JsonPayload(pub Value);
 
 fn type_name(value: &Value) -> &'static str {

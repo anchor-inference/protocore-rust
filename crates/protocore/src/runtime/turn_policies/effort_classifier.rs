@@ -44,7 +44,9 @@ pub trait EffortHost: Send + Sync {
     fn base_effort(&self) -> String;
     /// `engine.config.tenant_id` / `run_id` / `session_id`.
     fn tenant_id(&self) -> String;
+    /// The run's id.
     fn run_id(&self) -> String;
+    /// The run's session.
     fn session_id(&self) -> String;
     /// `engine.turn_id()`.
     fn turn_id(&self) -> String;

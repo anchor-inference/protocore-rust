@@ -35,6 +35,15 @@ enum State {
     Done,
 }
 
+impl crate::gc::Trace for State {
+    fn trace(&self, visit: &pyo3::PyVisit<'_>) -> Result<(), pyo3::PyTraverseError> {
+        match self {
+            State::Storing(awaiting) => crate::gc::Trace::trace(awaiting, visit),
+            State::Start | State::Done => Ok(()),
+        }
+    }
+}
+
 struct CapBody {
     outcome: Py<PyAny>,
     native: DispatchOutcome,
@@ -84,7 +93,18 @@ impl CapBody {
     }
 }
 
+crate::gc::trace_fields!(CapBody {
+    outcome,
+    blob_store,
+    tenant_id,
+    state
+});
+
 impl Body for CapBody {
+    fn trace(&self, visit: &pyo3::PyVisit<'_>) -> Result<(), pyo3::PyTraverseError> {
+        crate::gc::Trace::trace(self, visit)
+    }
+
     fn step(&mut self, py: Python<'_>, input: Input<'_>) -> PyResult<Step> {
         match std::mem::replace(&mut self.state, State::Done) {
             State::Start => {

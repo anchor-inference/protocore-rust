@@ -91,6 +91,18 @@ pub(crate) struct PyTokenUsage {
     store: UsageStore,
 }
 
+/// The objects of a free usage's fields (an engine's counters are native).
+impl crate::gc::Trace for UsageStore {
+    fn trace(&self, visit: &pyo3::PyVisit<'_>) -> Result<(), pyo3::PyTraverseError> {
+        match self {
+            UsageStore::Free(values) => crate::gc::Trace::trace(values, visit),
+            UsageStore::Engine(_) => Ok(()),
+        }
+    }
+}
+
+crate::gc::gc_class!(PyTokenUsage { traverse: [store] });
+
 fn usage_counts(usage: &protocore::runtime::usage::TokenUsage) -> [i64; USAGE_FIELDS] {
     [
         usage.input_tokens,

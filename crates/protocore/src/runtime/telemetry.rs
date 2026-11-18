@@ -10,6 +10,7 @@ use serde_json::{Map, Value};
 
 use crate::contracts::runtime_constants::LoopConstants;
 
+/// The names a telemetry span may have.
 pub const SPAN_NAMES: [&str; 6] = ["run", "turn", "step", "tool", "compact", "hook"];
 
 /// A span name outside [`SPAN_NAMES`] (`ValueError("unknown_span")`).
@@ -17,13 +18,17 @@ pub const SPAN_NAMES: [&str; 6] = ["run", "turn", "step", "tool", "compact", "ho
 #[error("unknown_span")]
 pub struct UnknownSpan;
 
+/// One telemetry span: its name and attributes.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Span {
+    /// The span's name (one of `SPAN_NAMES`).
     pub name: String,
+    /// Its attributes.
     pub attributes: Map<String, Value>,
 }
 
 impl Span {
+    /// The span as the JSON object the reference writes.
     pub fn to_dict(&self) -> Map<String, Value> {
         let mut out = Map::new();
         out.insert("name".to_owned(), Value::from(self.name.clone()));
@@ -64,6 +69,7 @@ pub fn mark_recovery(span: Option<Span>, intent_id: &str) -> Option<Span> {
     Some(span)
 }
 
+/// Whether `key` may be a Prometheus label: bounded in cardinality and not personal.
 pub fn is_prometheus_safe_label(key: &str) -> bool {
     !matches!(key, "session_id" | "lane_id" | "operation_id" | "run_id")
 }

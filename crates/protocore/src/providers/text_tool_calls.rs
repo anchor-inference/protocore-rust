@@ -32,8 +32,11 @@ pub const DEFAULT_HOLD_LIMIT: usize = 4_000;
 
 /// One call recovered from text (`:36`).
 #[derive(Clone, Debug)]
+#[non_exhaustive]
 pub struct TextToolCall {
+    /// The tool's name.
     pub name: String,
+    /// Its arguments, in the order they were written.
     pub arguments: IndexMap<String, Value>,
 }
 
@@ -71,17 +74,24 @@ impl CallList for Vec<TextToolCall> {
 /// What held text turned out to be (`:47`).
 #[derive(Clone, Debug)]
 pub struct ParsedText<C = Vec<TextToolCall>> {
+    /// The text around the calls, which stays prose.
     pub prose: String,
+    /// The calls recovered.
     pub calls: C,
 }
 
 /// `TextToolCallGrammar` (`:55`).
 pub trait TextToolCallGrammar {
+    /// The list of calls the grammar recovers.
     type Calls: CallList;
+    /// A failure of the grammar's own code.
     type Error;
 
+    /// The markers that may open a call block in the text.
     fn markers(&self) -> Result<Vec<String>, Self::Error>;
+    /// Whether the held text is a call block of this grammar.
     fn is_call_block(&self, held: &str) -> Result<bool, Self::Error>;
+    /// The calls and prose of the held text, or `None` when it holds no call.
     fn parse(&self, held: &str) -> Result<Option<ParsedText<Self::Calls>>, Self::Error>;
 }
 
@@ -144,10 +154,12 @@ impl<G: TextToolCallGrammar> TextToolCallGuard<G> {
         }))
     }
 
+    /// The grammars watched for, in order.
     pub fn grammars(&self) -> &[G] {
         &self.grammars
     }
 
+    /// How many characters the guard holds back at most while it decides.
     pub fn hold_limit(&self) -> usize {
         self.hold_limit
     }
@@ -247,11 +259,15 @@ pub const DSML_CLOSE: [&str; 3] = [
     "</\u{ff5c}DSML\u{ff5c}",
     "</|DSML|",
 ];
+/// The canonical opening of a DSML tag, after the spelling variants are folded.
 pub const CANON_OPEN: &str = "<DSML:";
+/// The canonical opening of a closing DSML tag.
 pub const CANON_CLOSE: &str = "</DSML:";
 /// The patterns of the reference, as Python writes them.
 pub const BLOCK_PATTERN: &str = r"<DSML:tool_calls>(.*?)(?:</DSML:tool_calls>|$)";
+/// One call: the tool's name and its parameters.
 pub const INVOKE_PATTERN: &str = r#"<DSML:invoke name="([^"]+)">(.*?)</DSML:invoke>"#;
+/// One parameter: its name, its attributes and its value.
 pub const PARAMETER_PATTERN: &str =
     r#"<DSML:parameter name="([^"]+)"([^>]*)>(.*?)</DSML:parameter>"#;
 /// The characters of the held text `is_call_block` looks at (`held[:200]`).

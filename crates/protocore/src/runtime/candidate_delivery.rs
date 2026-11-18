@@ -25,6 +25,7 @@ pub const HELD_CANDIDATE_EVENT_TYPES: [EventType; 3] = [
 /// `ValueError` of the gate: its message is the reference's.
 #[derive(Clone, Debug, PartialEq, Eq, thiserror::Error)]
 #[error("{0}")]
+#[non_exhaustive]
 pub struct CandidateDeliveryError(pub String);
 
 fn error(text: &str) -> CandidateDeliveryError {
@@ -35,8 +36,11 @@ fn error(text: &str) -> CandidateDeliveryError {
 /// a reader-facing stream.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Hash)]
 pub struct CandidateDeliveryGate {
+    /// How candidates are delivered; `None` lets every event through.
     pub delivery: Option<VerificationDelivery>,
+    /// The run whose events may pass.
     pub expected_run_id: Option<String>,
+    /// The root run of the tree whose events may pass.
     pub expected_root_run_id: Option<String>,
 }
 

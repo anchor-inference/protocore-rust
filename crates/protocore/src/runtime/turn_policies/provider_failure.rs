@@ -116,11 +116,17 @@ pub type RetryAnnouncer = Arc<
 
 /// The arguments of a [`ModelChangeAnnouncer`]: the model the run left, the one
 /// it is on now, and why.
+#[non_exhaustive]
 pub struct ModelChange<'a> {
+    /// The model the run left.
     pub left: &'a str,
+    /// The model it is on now.
     pub advanced_to: &'a str,
+    /// Why it changed.
     pub reason: &'a str,
+    /// The failure that made it change.
     pub exc: &'a PortError,
+    /// The failure's class name.
     pub error_class: &'a str,
 }
 
@@ -168,32 +174,53 @@ pub type StoreStreamError = Arc<dyn Fn(PortError, String) + Send + Sync>;
 /// The callables [`ProviderFailurePolicy`] is built from, by their names in the
 /// reference's constructor.
 pub struct ProviderFailureArgs {
+    /// Moves the provider chain to its next rung.
     pub advance_chain: ChainAdvance,
+    /// Recovers from a context-window refusal.
     pub context_overflow: ContextOverflowRecovery,
+    /// Whether an answer streamed before the failure was preserved.
     pub has_preserved_answer: RunPredicate,
+    /// Whether the run has a terminal tool's result.
     pub has_terminal_tool_result: RunPredicate,
+    /// Whether the run has a final answer.
     pub has_final_answer: RunPredicate,
     /// Whether this run has produced anything at all - a word of prose, a tool
     /// call or a tool result - that a final answer could be about.
     pub produced_output: RunPredicate,
+    /// Ends the run on the preserved answer.
     pub preserved_finish: PreservedAnswerFinish,
+    /// Starts the wind-down.
     pub wind_down: WindDownEntry,
+    /// The wind-down's budget.
     pub wind_down_budget: WindDownBudget,
+    /// Ends the run with a model failure.
     pub llm_terminal: TerminalEmitter,
+    /// Announces a fallback to the next rung.
     pub fallback_event: FallbackAnnouncer,
+    /// Announces a retry.
     pub retry_event: RetryAnnouncer,
+    /// Records the usage of the failed attempt.
     pub commit_usage: UsageCommit,
+    /// The backoff before a retry, in seconds.
     pub backoff: BackoffSeconds,
     /// Whether the run is still entitled to spend time on another attempt: not
     /// cancelled, and not out of wall clock.
     pub may_retry: RunPredicate,
+    /// Waits out the backoff.
     pub await_backoff: BackoffWait,
+    /// Counts the retries of the run.
     pub retries: RunCounter,
+    /// Logs a crash of the stream.
     pub log_crash: ErrorLogger,
+    /// Logs a provider failure.
     pub log_failure: ErrorLogger,
+    /// Stores the stream's error on the engine.
     pub store_stream_error: StoreStreamError,
+    /// Reads the failure's class and verdict.
     pub error_reader: ErrorReader,
+    /// Announces a change of model, when the host listens.
     pub model_changed_event: Option<ModelChangeAnnouncer>,
+    /// Reads the chain's rung in use, when there is a chain.
     pub current_rung: Option<CurrentRung>,
     /// Draw one in-place retry from the run's recovery budget; `false` when it
     /// refuses.
@@ -217,13 +244,16 @@ pub struct ProviderFailurePolicy {
 }
 
 impl ProviderFailurePolicy {
+    /// The policy's name.
     pub const NAME: &'static str = "provider_failure";
+    /// The coordinates it is consulted at.
     pub const COORDINATES: [TurnCoordinate; 3] = [
         TurnCoordinate::StreamFailed,
         TurnCoordinate::StreamSettled,
         TurnCoordinate::FinishNudge,
     ];
 
+    /// The policy of `args`.
     pub fn new(args: ProviderFailureArgs) -> Self {
         Self { args }
     }

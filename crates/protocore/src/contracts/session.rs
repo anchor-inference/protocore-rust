@@ -12,6 +12,7 @@
 
 /// The session store's errors (`SessionStoreError` and its subclasses).
 #[derive(Clone, Debug, PartialEq, Eq, thiserror::Error)]
+#[non_exhaustive]
 pub enum SessionStoreError {
     /// `SessionStoreError` itself.
     #[error("{0}")]

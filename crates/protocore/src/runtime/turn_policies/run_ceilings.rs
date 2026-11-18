@@ -92,21 +92,35 @@ pub type WindDownFinalizer =
 /// The callables [`RunCeilingsPolicy`] is built from, by their names in the
 /// reference's constructor.
 pub struct RunCeilingsArgs {
+    /// Whether the run used up its tool-call budget.
     pub tool_call_budget_reached: RunPredicate,
+    /// Whether the run's deadline passed.
     pub deadline_reached: RunPredicate,
+    /// Whether the run has a terminal tool's result.
     pub has_terminal_tool_result: RunPredicate,
+    /// Whether the run has a final answer.
     pub has_final_answer: RunPredicate,
+    /// Starts the wind-down.
     pub enter_wind_down: WindDownEntry,
+    /// The wind-down's budget.
     pub wind_down_budget: WindDownBudget,
+    /// Ends the run with a model failure.
     pub llm_terminal: TerminalEmitter,
+    /// Whether a tool precondition can no longer be met.
     pub precondition_exhausted: RunPredicate,
     /// Drives the terminal of a precondition that burnt its attempts.
     pub precondition_terminal: EventSource,
+    /// Whether the wind-down is armed.
     pub wind_down_armed: RunPredicate,
+    /// Finalises the wound-down run.
     pub wind_down_finalize: WindDownFinalizer,
+    /// Pairs orphan calls with results.
     pub pair_orphans: HistoryAppender,
+    /// Emits a state transition.
     pub transition_event: TransitionEmitter,
+    /// Emits the closing `message_stop`.
     pub message_stop: MessageStopEmitter,
+    /// Logs that the output budget is used up.
     pub log_output_budget_exhausted: OutputBudgetLogger,
 }
 
@@ -116,10 +130,13 @@ pub struct RunCeilingsPolicy {
 }
 
 impl RunCeilingsPolicy {
+    /// The policy's name.
     pub const NAME: &'static str = "run_ceilings";
+    /// The coordinates it is consulted at.
     pub const COORDINATES: [TurnCoordinate; 2] =
         [TurnCoordinate::TurnStart, TurnCoordinate::TurnBudget];
 
+    /// The policy of `args`.
     pub fn new(args: RunCeilingsArgs) -> Self {
         Self { args }
     }

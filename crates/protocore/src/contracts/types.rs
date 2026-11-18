@@ -115,17 +115,40 @@ pub(crate) use str_enum;
 
 str_enum!(
     /// Anthropic-aligned message roles.
-    MessageRole { System = "system", User = "user", Assistant = "assistant", Tool = "tool" }
+    MessageRole {
+        /// The system prompt.
+        System = "system",
+        /// The user, or the loop speaking for the run.
+        User = "user",
+        /// The model.
+        Assistant = "assistant",
+        /// A tool's result.
+        Tool = "tool",
+    }
 );
 
 str_enum!(
     /// Who put a message into history, as far as a host that keeps history cares.
     MessageOrigin {
+        /// Written by the caller, the model or a tool: part of the conversation.
         Conversation = "conversation",
+        /// A record compaction wrote in place of earlier turns. Not the user's message; it stands
+        /// for turns the host already has in their original form.
         Compaction = "compaction",
+        /// A correction the loop wrote to steer the model's next step: continue after a
+        /// thinking-only or empty answer, call the terminal tool, write the answer as prose first,
+        /// verify before finishing. Scaffolding; nobody said it.
         Nudge = "nudge",
+        /// The notice that the run is being wound down and its tools are gone. Lives only while the
+        /// run drives; the loop removes it when the run settles.
         WindDown = "wind_down",
+        /// Scaffolding the loop wrote to recover from a failure of the model's output: a resume
+        /// after an output cap or a cut tool call, the corrective turn of the repeated-tool-error
+        /// breaker, a synthesised tool call that salvages or seals a long file. Also any recovery
+        /// marker the core does not know by name.
         Recovery = "recovery",
+        /// The note that background tasks finished, written for the model so it reads their
+        /// outcome. Not a caller's turn.
         BackgroundWake = "background_wake",
     }
 );
@@ -133,12 +156,19 @@ str_enum!(
 str_enum!(
     /// Why a turn terminated. Drives loop policy.
     StopReason {
+        /// The model finished its answer.
         EndTurn = "end_turn",
+        /// The model stopped to call tools.
         ToolUse = "tool_use",
+        /// The output limit cut the model off.
         MaxTokens = "max_tokens",
+        /// The run reached its turn cap.
         MaxTurns = "max_turns",
+        /// The model produced a stop sequence.
         StopSequence = "stop_sequence",
+        /// The turn failed.
         Error = "error",
+        /// The turn was cancelled.
         Cancelled = "cancelled",
     }
 );
@@ -146,13 +176,21 @@ str_enum!(
 str_enum!(
     /// Persistent run state. Mirrors the hosts' `runs.status` column.
     RunStatus {
+        /// Waiting to start.
         Queued = "queued",
+        /// Running.
         Running = "running",
+        /// Finished normally.
         Completed = "completed",
+        /// Finished with part of its work done.
         Partial = "partial",
+        /// Failed.
         Error = "error",
+        /// Cancelled.
         Cancelled = "cancelled",
+        /// Stopped at a bound before its work was done.
         Incomplete = "incomplete",
+        /// Waiting for a person (an approval, an answer).
         Paused = "paused",
     }
 );
@@ -160,26 +198,47 @@ str_enum!(
 str_enum!(
     /// Every coordinate a run passes through - the one lifecycle list.
     HookEvent {
+        /// A run starts.
         RunStart = "run_start",
+        /// A run is about to end.
         RunFinalize = "run_finalize",
+        /// A session starts.
         SessionStart = "session_start",
+        /// A session ends.
         SessionEnd = "session_end",
+        /// A turn starts.
         TurnStart = "turn_start",
+        /// A turn ends.
         TurnEnd = "turn_end",
+        /// The context of a request may be changed.
         ContextTransform = "context_transform",
+        /// A model request is about to be sent.
         RequestPrepare = "request_prepare",
+        /// A model response arrived.
         ResponseReceived = "response_received",
+        /// A model request failed.
         RequestError = "request_error",
+        /// A user message is submitted.
         UserPromptSubmit = "user_prompt_submit",
+        /// A tool call is about to be dispatched.
         PreToolUse = "pre_tool_use",
+        /// A tool call runs.
         ToolExecute = "tool_execute",
+        /// A tool call returned.
         PostToolUse = "post_tool_use",
+        /// A tool changed a file.
         FileChanged = "file_changed",
+        /// A compaction pass is about to run.
         PreCompact = "pre_compact",
+        /// A compaction pass is about to replace the history.
         CompactionCommit = "compaction_commit",
+        /// A compaction pass was rolled back.
         CompactionRollback = "compaction_rollback",
+        /// A compaction pass ended.
         PostCompact = "post_compact",
+        /// A subagent run starts.
         SubagentStart = "subagent_start",
+        /// A subagent run ended.
         SubagentStop = "subagent_stop",
     }
 );
@@ -187,64 +246,157 @@ str_enum!(
 str_enum!(
     /// Content block kinds.
     ContentBlockKind {
+        /// Text.
         Text = "text",
+        /// A tool call.
         ToolUse = "tool_use",
+        /// A tool result.
         ToolResult = "tool_result",
+        /// Reasoning.
         Thinking = "thinking",
+        /// A stored image.
         ImageRef = "image_ref",
     }
 );
 
 str_enum!(
     /// Where one content block belongs in a reader's prose stream.
-    BlockVisibility { Public = "public", Collapsed = "collapsed", Hidden = "hidden", Debug = "debug" }
+    BlockVisibility {
+        /// Shown to the reader.
+        Public = "public",
+        /// Shown folded.
+        Collapsed = "collapsed",
+        /// Not shown.
+        Hidden = "hidden",
+        /// Shown only in a debug view.
+        Debug = "debug",
+    }
 );
 
 str_enum!(
     /// The state of one todo item.
-    TodoStatus { Pending = "pending", InProgress = "in_progress", Completed = "completed", Blocked = "blocked" }
+    TodoStatus {
+        /// Not started.
+        Pending = "pending",
+        /// Being worked on.
+        InProgress = "in_progress",
+        /// Done.
+        Completed = "completed",
+        /// Cannot go on until something else happens.
+        Blocked = "blocked",
+    }
 );
 
 str_enum!(
     /// What an [`AgentEnvelope`] carries.
-    EnvelopeKind { Task = "task", Control = "control", Result = "result", Error = "error" }
+    EnvelopeKind {
+        /// A task for the receiving agent.
+        Task = "task",
+        /// A control message (stop, pause, ...).
+        Control = "control",
+        /// A task's result.
+        Result = "result",
+        /// A task's failure.
+        Error = "error",
+    }
 );
 
+/// ToolResult metadata flag that marks a successful tool as loop-terminal.
 pub const TERMINAL_TOOL_METADATA_KEY: &str = "protocore.terminal_tool";
+/// ToolResult metadata flag (bool) on an ERROR result of the run's terminal tool.
 pub const TERMINAL_REFUSAL_NEEDS_WORK_METADATA_KEY: &str = "protocore.terminal_refusal_needs_work";
+/// ToolResult metadata flag (bool) gating the per-run `tool_errors_count`.
 pub const TOOL_RESULT_COUNT_AS_ERROR_METADATA_KEY: &str = "protocore.count_as_tool_error";
+/// ToolResult metadata flag (bool) gating the generic consecutive-error cap.
 pub const TOOL_RESULT_CONSECUTIVE_CAP_ELIGIBLE_METADATA_KEY: &str =
     "protocore.consecutive_error_cap_eligible";
+/// ToolResult metadata field (list of paths) the CALLER must open before it continues.
 pub const PENDING_READS_METADATA_KEY: &str = "protocore.pending_reads";
+/// Optional ToolResult metadata field describing the terminal outcome.
 pub const TERMINAL_TOOL_STATUS_METADATA_KEY: &str = "protocore.terminal_status";
+/// Terminal-tool status value for a completed external workflow.
 pub const TERMINAL_TOOL_STATUS_COMPLETED: &str = "completed";
+/// `Message.metadata` flag for an incomplete assistant stream attempt.
 pub const PARTIAL_ASSISTANT_ATTEMPT_METADATA_KEY: &str = "protocore.partial_assistant_attempt";
+/// `Message.metadata` flag marking a turn as runtime-created recovery scaffolding (NOT genuine
+/// model output).
 pub const SYNTHETIC_RECOVERY_METADATA_KEY: &str = "protocore.synthetic_recovery";
+/// `SYNTHETIC_RECOVERY_METADATA_KEY` value on the wind-down notification.
 pub const SYNTHETIC_RECOVERY_SOFT_STOP: &str = "soft_stop";
+/// `SYNTHETIC_RECOVERY_METADATA_KEY` value for the post-tool empty nudge.
 pub const SYNTHETIC_RECOVERY_POST_TOOL_EMPTY_NUDGE: &str = "post_tool_empty_nudge";
+/// `SYNTHETIC_RECOVERY_METADATA_KEY` value for truncation recovery user nudges.
 pub const SYNTHETIC_RECOVERY_TRUNCATION_CONTINUE: &str = "tool_call_truncation_recovery";
+/// `SYNTHETIC_RECOVERY_METADATA_KEY` value for max-output resume user nudges.
 pub const SYNTHETIC_RECOVERY_MAX_OUTPUT_CONTINUE: &str = "max_output_token_recovery";
+/// `SYNTHETIC_RECOVERY_METADATA_KEY` value for thinking-only continue nudges.
 pub const SYNTHETIC_RECOVERY_THINKING_CONTINUE: &str = "thinking_continue_prompt";
+/// `SYNTHETIC_RECOVERY_METADATA_KEY` value for a reasoning length-cut nudge.
 pub const SYNTHETIC_RECOVERY_REASONING_CUT: &str = "reasoning_length_cut_nudge";
+/// `SYNTHETIC_RECOVERY_METADATA_KEY` value for pre-terminal self-verify nudges.
 pub const SYNTHETIC_RECOVERY_PRE_TERMINAL_SELF_VERIFY: &str = "pre_terminal_self_verify";
+/// `SYNTHETIC_RECOVERY_METADATA_KEY` value for long-file continue nudges.
 pub const SYNTHETIC_RECOVERY_LONGFILE_CONTINUE: &str = "longfile_continue";
+/// `SYNTHETIC_RECOVERY_METADATA_KEY` value for terminal-candidate repair nudges.
 pub const SYNTHETIC_RECOVERY_TERMINAL_REPAIR: &str = "terminal_candidate_repair";
+/// `SYNTHETIC_RECOVERY_METADATA_KEY` value for the prose-gate repair nudge — injected when a run is
+/// about to latch a BACKGROUND terminal tool result without any substantive visible assistant
+/// prose. The bounded user turn asks the model to emit the final answer as normal text first, then
+/// call the terminal tool. It is runtime scaffolding (not user-authored), so it must be filtered
+/// from the durable transcript like the other synthetic user nudges.
 pub const SYNTHETIC_RECOVERY_PROSE_GATE_REPAIR: &str = "finalize_prose_gate_repair";
+/// `SYNTHETIC_RECOVERY_METADATA_KEY` value for pre-dispatch terminal verification.
 pub const SYNTHETIC_RECOVERY_PRE_DISPATCH_TERMINAL_VERIFY: &str = "pre_dispatch_terminal_verify";
+/// The marker value of the note the tool-error circuit breaker injects.
 pub const SYNTHETIC_RECOVERY_CIRCUIT_BREAKER: &str = "tool_error_circuit_breaker";
+/// `SYNTHETIC_RECOVERY_METADATA_KEY` value for the repeated-tool-error circuit-breaker corrective
+/// turn — injected ONCE when a tool crosses `LoopConstants.max_consecutive_tool_errors` consecutive
+/// failures of the same error class and is hard-stopped for the rest of the run. The bounded user
+/// turn tells the model the tool has been disabled and to answer/finalize from the conversation
+/// instead of retrying. Runtime scaffolding (not user-authored), so it is filtered from the durable
+/// transcript like the other synthetic user nudges.
 pub const SYNTHETIC_RECOVERY_BACKGROUND_WAKE: &str = "background_tasks_finished";
+/// `SYNTHETIC_RECOVERY_METADATA_KEY` value for guaranteed-terminal scaffold.
 pub const SYNTHETIC_RECOVERY_GUARANTEED_TERMINAL: &str = "guaranteed_terminal_scaffold";
+/// `SYNTHETIC_RECOVERY_METADATA_KEY` value for the terminal-tool repair nudge.
 pub const SYNTHETIC_RECOVERY_TERMINAL_TOOL_NUDGE: &str = "terminal_tool_nudge";
+/// `SYNTHETIC_RECOVERY_METADATA_KEY` value for the large-file truncation salvage — the runtime
+/// synthesises a clean assistant `tool_use` for the recovered partial `content` so the bytes land
+/// on disk and the convergence driver can engage. NOT the model's own words → excluded from
+/// durable-answer scans.
 pub const SYNTHETIC_RECOVERY_LONGFILE_SALVAGE: &str = "longfile_truncation_salvage";
+/// `SYNTHETIC_RECOVERY_METADATA_KEY` value for the run-end terminal seal — when a run is about to
+/// complete VOLUNTARILY while a truncation-gated large file is complete-enough but UNSEALED, the
+/// runtime synthesises a clean assistant `FinalizeFile` `tool_use` for the active path and
+/// dispatches it BEFORE the run completes (deterministic seal; NO LLM call, NO extra turn). NOT the
+/// model's own words → excluded from durable-answer scans.
 pub const SYNTHETIC_RECOVERY_LONGFILE_TERMINAL_SEAL: &str = "longfile_terminal_seal";
+/// Who wrote a message, as a host knows and the core cannot tell.
 pub const OPERATOR_WORDS_METADATA_KEY: &str = "protocore.operator_words";
+/// `Message.metadata` key: the images a user-role message carries.
 pub const IMAGE_REFS_METADATA_KEY: &str = "protocore.image_refs";
+/// `ToolResultBlock.metadata` key on a result whose images the request left out.
 pub const TOOL_IMAGES_ELIDED_METADATA_KEY: &str = "protocore.tool_images_elided";
+/// `Message.metadata` key on a message the core placed from queued items.
 pub const QUEUED_ITEMS_METADATA_KEY: &str = "protocore.queued_items";
+/// `Message.metadata` key naming a message's `MessageOrigin` outright.
 pub const ORIGIN_METADATA_KEY: &str = "protocore.origin";
+/// `Message.metadata` flag marking a turn as a Tier-2 compaction summary.
 pub const COMPACTION_SUMMARY_METADATA_KEY: &str = "protocore.compaction_summary";
+/// `Message.metadata` key on the compaction ledger: the ledger's structured state (a dict), from
+/// which the ledger is rebuilt and merged on the next pass. Like `COMPACTION_SUMMARY_METADATA_KEY`
+/// it makes the message's `Message.origin` `MessageOrigin.compaction`.
 pub const COMPACTION_LEDGER_METADATA_KEY: &str = "protocore.compaction_ledger";
+/// `Message.metadata` flag (bool) marking a non-tool message as a FROZEN reference block — e.g. the
+/// executor's `<environment_context>` / `<memory-context>` bootstrap. When set, Tier-1 may compact
+/// the block to a blobbed placeholder once it ages past the recent window AND exceeds the
+/// truncation threshold, the same way it sheds large tool results. The original task user turn is
+/// NOT tagged, so it is never shed by this path.
 pub const COMPACTION_REFERENCE_METADATA_KEY: &str = "protocore.compaction_reference";
+/// `Message.metadata` flag (bool) marking a message as a PRIOR-RUN turn that the host executor
+/// seeded into a NEW run's engine history (cross-run history seeding). Set `True` on every message
+/// the executor rehydrates from the durable `session_messages` projection of earlier runs in the
+/// same session, BEFORE the new task's user turn.
 pub const SESSION_HISTORY_SEED_METADATA_KEY: &str = "protocore.session_history_seed";
 
 /// The origin each known recovery kind stands for (`_ORIGIN_BY_RECOVERY_KIND`).

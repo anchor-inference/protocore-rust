@@ -12,8 +12,8 @@
 #   gate         the whole of scripts/gate.sh on reference_env.toml's `python`,
 #                on the wheels the wheels job built
 #   matrix       scripts/gate_matrix.sh on each `matrix` version, same wheels
-#   stack-depth  cargo test -p protocore --test ports_stack_depth (debug; one of
-#                its tests holds 10 GB, more than a hosted runner has)
+#   stack-depth  cargo test -p protocore --test ports_stack_depth (debug; the
+#                binary peaks at about 0.5 GB, a test holds its walks under 1 GiB)
 #   debug        a part of the pin's suite on debug wheels (scripts/gate_debug.sh)
 #
 # Trust (docs/native/gate.md, "CI: who runs what where"): a job of the
@@ -366,7 +366,8 @@ jobs:
       !cancelled() && (github.event_name != 'pull_request' && needs.approve.result == 'skipped'
       || github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository
       && needs.approve.result == 'success')
-    # Not hosted: json_values_nested_past_the_stack_are_walked_whole holds 10 GB in a debug build.
+    # The walks of json_values_nested_past_the_stack_are_walked_whole are held under 1 GiB by the test itself
+    # (about 0.15 GB of heap in a debug build); the job stays on the self-hosted runner with the other debug jobs.
     runs-on: [self-hosted, linux, x64, protocore-rust]
     timeout-minutes: 60
     env:

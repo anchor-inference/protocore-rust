@@ -19,7 +19,7 @@ use std::collections::HashMap;
 use std::sync::LazyLock;
 
 use indexmap::IndexMap;
-use regex::{Regex, RegexBuilder};
+use regex::Regex;
 use serde_json::{Map, Value};
 
 use crate::json_utils::pystr::is_py_space;
@@ -27,21 +27,29 @@ use crate::json_utils::pystr::is_py_space;
 /// The range a context window is believed in (`_SMALLEST_WINDOW`,
 /// `_LARGEST_WINDOW`).
 pub const SMALLEST_WINDOW: i64 = 1_000;
+/// The largest window a source may report and be believed.
 pub const LARGEST_WINDOW: i64 = 100_000_000;
 /// `ttl_seconds` and `miss_ttl_seconds` of the resolver when none is given.
 pub const DEFAULT_TTL_SECONDS: f64 = 24.0 * 3600.0;
+/// How long a probe that found no window is remembered, in seconds.
 pub const DEFAULT_MISS_TTL_SECONDS: f64 = 600.0;
 
 /// `WindowSource`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[non_exhaustive]
 pub enum WindowSource {
+    /// The provider reported it.
     Provider,
+    /// The host's catalogue gave it.
     Catalogue,
+    /// The bundled table of known models gave it.
     Table,
+    /// A context-window refusal of the provider stated it.
     Refusal,
 }
 
 impl WindowSource {
+    /// The source's name (`provider`, `catalogue`, `table`, `refusal`).
     pub fn as_str(self) -> &'static str {
         match self {
             WindowSource::Provider => "provider",
@@ -55,29 +63,40 @@ impl WindowSource {
 /// `FoundWindow`.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct FoundWindow {
+    /// The window, in tokens.
     pub tokens: i64,
+    /// Where it was read, for logs.
     pub detail: String,
 }
 
 /// `ResolvedWindow`.
 #[derive(Clone, Debug, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct ResolvedWindow {
+    /// The window, in tokens.
     pub tokens: i64,
+    /// Which source gave it.
     pub source: WindowSource,
+    /// Where it was read, for logs.
     pub detail: String,
 }
 
 /// A value `plausible_window` is asked about, as Python types it.
 #[derive(Clone, Debug, PartialEq)]
+#[non_exhaustive]
 pub enum Candidate {
+    /// A `bool`, which is never a window.
     Bool,
+    /// An `int`.
     Int(i128),
     /// An `int` past `i128`; only its sign matters.
     HugeInt,
+    /// A `float`.
     Float(f64),
     /// A `str` whose `strip()` is all digits, already read as a number
     /// (`None` when it is too long to be one).
     DigitText(Option<i128>),
+    /// Anything else.
     Other,
 }
 
@@ -153,10 +172,7 @@ static STATED_WINDOW: LazyLock<Vec<Regex>> = LazyLock::new(|| {
     STATED_WINDOW_PATTERNS
         .iter()
         .map(|pattern| {
-            RegexBuilder::new(pattern)
-                .case_insensitive(true)
-                .build()
-                .expect("valid pattern")
+            crate::runtime::text_analysis::pyre::compile(pattern, true).expect("valid pattern")
         })
         .collect()
 });
@@ -458,6 +474,7 @@ impl WindowTable {
             .map(|(key, tokens, _)| (key.as_str(), *tokens))
     }
 
+    /// The window of `model`, when the table knows it.
     pub fn lookup(&self, model: &str) -> Option<i64> {
         let name = normalized_model(model);
         if name.is_empty() {
@@ -553,6 +570,8 @@ impl WindowCatalogue {
         }
     }
 
+    /// A catalogue of the windows `catalogue` maps model names to; values that are not plausible
+    /// windows are skipped.
     pub fn from_mapping(catalogue: &Map<String, Value>) -> Self {
         Self::new(windows_from_catalogue(catalogue))
     }
@@ -612,8 +631,11 @@ pub struct TtlError;
 
 /// `_Cached`: a probe's answer and when it expires.
 #[derive(Clone, Debug, PartialEq)]
+#[non_exhaustive]
 pub struct Cached {
+    /// What the probe found; `None` is a miss.
     pub found: Option<FoundWindow>,
+    /// When the answer expires, on the resolver's clock.
     pub expires_at: f64,
 }
 
@@ -621,8 +643,11 @@ pub struct Cached {
 /// clock and the per-model lock are the caller's: [`Self::needs_probe`]
 /// says whether to ask, [`Self::store_probe`] keeps the answer.
 #[derive(Clone, Debug)]
+#[non_exhaustive]
 pub struct ResolverState {
+    /// The host's catalogue of windows, when it gave one.
     pub catalogue: Option<WindowCatalogue>,
+    /// The bundled table of known models, when it is consulted.
     pub table: Option<WindowTable>,
     ttl: f64,
     miss_ttl: f64,
@@ -632,6 +657,7 @@ pub struct ResolverState {
 }
 
 impl ResolverState {
+    /// A resolver over `catalogue` and `table` with empty caches.
     pub fn new(
         catalogue: Option<WindowCatalogue>,
         table: Option<WindowTable>,

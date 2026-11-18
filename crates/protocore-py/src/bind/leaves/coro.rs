@@ -26,6 +26,7 @@ use pyo3::exceptions::{PyBaseException, PyRuntimeError, PyStopIteration};
 use pyo3::prelude::*;
 use pyo3::sync::PyOnceLock;
 use pyo3::types::PyType;
+use pyo3::{PyTraverseError, PyVisit};
 
 /// What one step of a body did.
 pub(crate) enum Step {
@@ -49,6 +50,14 @@ pub(crate) trait Body: Send + Sync + 'static {
     /// The coroutine is closed while suspended: leave whatever it waits on.
     fn close(&mut self, py: Python<'_>) -> PyResult<()> {
         let _ = py;
+        Ok(())
+    }
+
+    /// Visit the Python objects the body holds (`crate::gc`): what it was
+    /// called with and what it waits on. A body that holds none, or only
+    /// what it shares with others, visits nothing.
+    fn trace(&self, visit: &PyVisit<'_>) -> Result<(), PyTraverseError> {
+        let _ = visit;
         Ok(())
     }
 }
@@ -163,6 +172,21 @@ impl NativeCoroutine {
     #[getter]
     fn __qualname__(&self) -> &'static str {
         self.qualname
+    }
+
+    /// What the body holds: the coroutine's arguments and what it awaits,
+    /// any of which may refer back to the coroutine (a task kept on the
+    /// payload it publishes).
+    fn __traverse__(&self, visit: PyVisit<'_>) -> Result<(), PyTraverseError> {
+        crate::gc::guarded(|| match &self.body {
+            Some(body) => body.trace(&visit),
+            None => Ok(()),
+        })
+    }
+
+    /// The body goes, unrun, as a coroutine that is never awaited does.
+    fn __clear__(&mut self) {
+        drop(self.body.take());
     }
 
     fn __repr__(&self) -> String {

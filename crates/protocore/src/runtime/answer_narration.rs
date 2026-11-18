@@ -26,13 +26,16 @@ use std::sync::LazyLock;
 
 use regex::Regex;
 
+/// `re.compile(pattern)`, with Python's tables (`pyre`).
 fn compile(pattern: &str) -> Regex {
-    Regex::new(pattern).expect("a pattern of the reference compiles")
+    crate::runtime::text_analysis::pyre::compile(pattern, false)
+        .expect("a pattern of the reference compiles")
 }
 
-/// `re.compile(pattern, re.IGNORECASE)`.
+/// `re.compile(pattern, re.IGNORECASE)`, with Python's folding (`pyre`).
 fn compile_ignorecase(pattern: &str) -> Regex {
-    compile(&format!("(?i){pattern}"))
+    crate::runtime::text_analysis::pyre::compile(pattern, true)
+        .expect("a pattern of the reference compiles")
 }
 
 /// The reference's pattern text of `_SELF` (`answer_narration.py:54`).
@@ -99,8 +102,11 @@ const SENTENCE_TERMINATORS: [char; 4] = ['.', '!', '?', '…'];
 /// `NarrationSpan` (`:133`): how much leading narration the text has, in
 /// characters, and whether more text can still change that.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[non_exhaustive]
 pub struct NarrationSpan {
+    /// The narration's length, in characters.
     pub length: usize,
+    /// Whether more text cannot change it.
     pub settled: bool,
 }
 

@@ -33,12 +33,16 @@ const LOGGER: &str = "protocore.runtime.query";
 /// reported once per run. An engine slot: not in `_REARM_PRESERVED_ATTRS`,
 /// so a re-arm lowers it.
 #[derive(Debug, Default, Clone, Copy)]
+#[non_exhaustive]
 pub struct BackgroundDetachReported(pub bool);
 
 /// `_BackgroundWakeOutcome` (`query.py:1459`).
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct BackgroundWakeOutcome {
+    /// The background tasks whose results were placed.
     pub task_ids: Vec<String>,
+    /// Why the wake was not placed in this turn, or empty when it was.
     pub detached_reason: &'static str,
 }
 

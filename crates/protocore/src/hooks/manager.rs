@@ -101,23 +101,31 @@ pub const NEXT_FAILED: &[&str] = &[
 
 /// A handler's return value as a host reads it (`_read_decision`'s cases).
 #[derive(Clone, Debug, PartialEq)]
+#[non_exhaustive]
 pub enum HandlerAnswer {
     /// `None`.
     Nothing,
+    /// A `LifecycleDecision`.
     Decision(LifecycleDecision),
+    /// A bare `LifecycleVerdict`.
     Verdict(LifecycleVerdict),
     /// A `str` (or a subclass: `type_name` is its class's name).
     Text {
+        /// The string.
         value: String,
+        /// The name of its class.
         type_name: String,
     },
     /// A `Mapping`, already a JSON object.
     Mapping {
+        /// The mapping.
         map: Map<String, Value>,
+        /// The name of its class.
         type_name: String,
     },
     /// Anything else, by the name of its type.
     Other {
+        /// The name of the value's class.
         type_name: String,
     },
 }

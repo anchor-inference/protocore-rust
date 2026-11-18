@@ -77,6 +77,20 @@ impl Clone for HostFields {
 
 type HostPairs = Vec<(String, Py<PyAny>)>;
 
+/// The host objects, while this instance holds the set alone: a copy that
+/// shares the set with another instance leaves it to neither (`crate::gc`).
+impl crate::gc::Trace for HostFields {
+    fn trace(&self, visit: &pyo3::PyVisit<'_>) -> Result<(), pyo3::PyTraverseError> {
+        let held = self.0.load();
+        match held.as_ref() {
+            Some(pairs) if std::sync::Arc::strong_count(pairs) == 1 => {
+                pairs.iter().try_for_each(|(_, value)| visit.call(value))
+            }
+            _ => Ok(()),
+        }
+    }
+}
+
 /// Whether a value a field handed to Python may no longer be what the
 /// model's Rust value holds: a container that takes changes in place, or a
 /// sequence or nested model that holds one. Text, numbers, members of an
@@ -410,6 +424,13 @@ pub fn with_deleted_excluded<'py>(
 /// dictionary; a copy replaces it with one of its own.
 #[derive(Default, Clone)]
 pub struct Private(Option<std::sync::Arc<Py<PyDict>>>);
+
+/// The dictionary of private attributes, while this instance holds it alone.
+impl crate::gc::Trace for Private {
+    fn trace(&self, visit: &pyo3::PyVisit<'_>) -> Result<(), pyo3::PyTraverseError> {
+        crate::gc::Trace::trace(&self.0, visit)
+    }
+}
 
 impl Private {
     /// Whether the dictionary has been made.
@@ -2241,6 +2262,36 @@ fn subclass_module(py: Python<'_>) -> PyResult<Bound<'_, pyo3::types::PyModule>>
     Ok(module.bind(py).clone())
 }
 
+/// The check a field validator of the pin that reads a field's text after
+/// its type makes (`ToolResultImage.mime_type`, the caps of
+/// `ToolUseBlock.arguments_json`, `ToolCallRecord.arguments_json`,
+/// `AgentEnvelope.payload`, `SubagentTask.task_prompt`), the crate's own: the
+/// value when it passes, the validator's `ValueError` when it does not. The
+/// refusal's mirror calls it where the pin's validator runs.
+#[pyfunction]
+fn field_check<'py>(
+    model: &str,
+    field: &str,
+    value: &Bound<'py, PyAny>,
+) -> PyResult<Bound<'py, PyAny>> {
+    use protocore::contracts::types::{blocks, records};
+    let text: String = value.extract()?;
+    let checked = match (model, field) {
+        ("ToolResultImage", "mime_type") => blocks::check_image_media_type(&text),
+        ("ToolUseBlock", "arguments_json") => blocks::cap_tool_call_arguments(&text),
+        ("ToolCallRecord", "arguments_json") => records::cap_record_arguments(&text),
+        ("AgentEnvelope", "payload") => records::cap_envelope_payload(&text),
+        ("SubagentTask", "task_prompt") => records::cap_delegate_task(&text),
+        _ => {
+            return Err(pyo3::exceptions::PyKeyError::new_err(format!(
+                "no native check of {model}.{field}"
+            )));
+        }
+    };
+    checked.map_err(pyo3::exceptions::PyValueError::new_err)?;
+    Ok(value.clone())
+}
+
 const REFUSAL_SOURCE: &str = include_str!("model/refusal.py");
 
 static REFUSAL_MODULE: pyo3::sync::PyOnceLock<Py<pyo3::types::PyModule>> =
@@ -2262,8 +2313,16 @@ fn refusal_module(py: Python<'_>) -> PyResult<Bound<'_, pyo3::types::PyModule>> 
         let catalog = PyDict::new(py);
         for spec in crate::types::model_catalog::MODELS.iter() {
             let before = pyo3::types::PyTuple::new(py, spec.before)?;
-            catalog.set_item((spec.module, spec.name), (spec.extra, before, spec.checked))?;
+            let after = pyo3::types::PyTuple::new(py, spec.after)?;
+            catalog.set_item(
+                (spec.module, spec.name),
+                (spec.extra, before, spec.checked, after),
+            )?;
         }
+        module.setattr(
+            "native_field_check",
+            wrap_pyfunction!(field_check, &module)?,
+        )?;
         module.call_method1("install", (catalog,))?;
         Ok(module.unbind())
     })?;
@@ -2422,6 +2481,31 @@ macro_rules! frozen_py_model {
         }
     };
 
+    // ---- what the collector sees ---------------------------------------------
+    // A model with neither host fields nor private attributes holds no
+    // Python object outside its `__dict__` (which PyO3 visits): it gets no
+    // traversal of its own, which keeps a full collection over a long
+    // history of messages as cheap as it was.
+    (@gc $pystruct:ident, [], []) => {};
+    (@gc $pystruct:ident, [$($host:literal),*], [$($private:tt),*]) => {
+        /// What the collector sees beside the `__dict__`: the host objects
+        /// of fields the Rust value does not hold and the private
+        /// attributes, while this instance is their only holder (`crate::gc`).
+        /// Frozen: a cycle is broken by its other members' clear.
+        #[pymethods]
+        impl $pystruct {
+            fn __traverse__(
+                &self,
+                visit: pyo3::PyVisit<'_>,
+            ) -> Result<(), pyo3::PyTraverseError> {
+                $crate::gc::guarded(|| {
+                    $crate::gc::Trace::trace(&self.host, &visit)?;
+                    $crate::gc::Trace::trace(&self.private, &visit)
+                })
+            }
+        }
+    };
+
     (@hooks) => { $crate::types::model::NoHooks };
     (@hooks $hooks:ty) => { $hooks };
 
@@ -2441,6 +2525,8 @@ macro_rules! frozen_py_model {
         [$($host:literal),*], $checks:tt, [$($hooks:ty)?], $load:tt, $mutable:tt, [$($mirror:literal),*], [$(($private:literal, $factory:expr)),*], [$($frozen:literal),*], [$($serialized:literal),*], $($base:tt)+
     ) => {
         $crate::frozen_py_model!(@struct $pystruct, $pyname, $module, $ty, $($base)+);
+
+        $crate::frozen_py_model!(@gc $pystruct, [$($host),*], [$(($private, $factory)),*]);
 
         impl $pystruct {
             /// Fields serde does not hold.

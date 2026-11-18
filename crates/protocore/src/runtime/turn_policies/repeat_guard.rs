@@ -61,9 +61,12 @@ pub struct StreamLoopGuardPolicy {
 }
 
 impl StreamLoopGuardPolicy {
+    /// The policy's name.
     pub const NAME: &'static str = "stream_loop_guard";
+    /// The coordinates it is consulted at.
     pub const COORDINATES: [TurnCoordinate; 1] = [TurnCoordinate::StreamSettled];
 
+    /// The policy over the engine's loop guard.
     pub fn new(
         nudges: RunCounter,
         block_identical: IdenticalCallFilter,

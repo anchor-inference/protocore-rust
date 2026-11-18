@@ -18,30 +18,44 @@ use serde_json::{Map, Value};
 
 use crate::contracts::runtime_constants::LoopConstants;
 
+/// The id of the main lane.
 pub const MAIN: &str = "main";
 
 /// A lane failed with one of the reference's `ValueError` texts.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, thiserror::Error)]
+#[non_exhaustive]
 pub enum LaneError {
+    /// Lanes are disabled.
     #[error("lanes_disabled")]
     Disabled,
+    /// A lane of that id exists.
     #[error("lane_exists")]
     Exists,
+    /// No more lanes may be created.
     #[error("lanes_full")]
     Full,
+    /// The lane is locked by another holder.
     #[error("lane_locked")]
     Locked,
+    /// No lane has that id.
     #[error("unknown_lane")]
     Unknown,
 }
 
+/// One lane of a session: a line of history from a cursor, with its own model and tools.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Lane {
+    /// The lane's id.
     pub lane_id: String,
+    /// The history index the lane starts from.
     pub cursor: i64,
+    /// The lane's model.
     pub model: String,
+    /// The tools the lane may use.
     pub toolset: Vec<String>,
+    /// The holder that locked the lane, when one did.
     pub locked_by: Option<String>,
+    /// Whether the lane's history departed from the main one.
     pub diverged: bool,
 }
 
@@ -58,6 +72,7 @@ impl Lane {
         }
     }
 
+    /// The lane as the JSON object the reference writes.
     pub fn to_dict(&self) -> Map<String, Value> {
         let mut out = Map::new();
         out.insert("lane_id".to_owned(), Value::from(self.lane_id.clone()));
@@ -86,6 +101,7 @@ pub fn ensure_main(lanes: &[Lane], model: &str, toolset: &[String]) -> Vec<Lane>
     out
 }
 
+/// Refuse with `lanes_disabled` when lanes are off.
 pub fn refuse_lanes_when_disabled(enabled: bool) -> Result<(), LaneError> {
     if !enabled {
         return Err(LaneError::Disabled);
@@ -93,6 +109,7 @@ pub fn refuse_lanes_when_disabled(enabled: bool) -> Result<(), LaneError> {
     Ok(())
 }
 
+/// The lanes with a new lane `lane_id` at `cursor`, refused when it exists or the lanes are full.
 pub fn create_lane(
     lanes: &[Lane],
     lane_id: &str,

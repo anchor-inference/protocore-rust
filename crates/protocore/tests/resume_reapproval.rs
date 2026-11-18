@@ -34,6 +34,23 @@ use protocore::tests_support::adapters::{
 };
 use serde_json::{Map, Value, json};
 
+/// The entries of `integration_history_run_boundary.rs`'s registry that a
+/// test of this file pins: each is a function that reaches the session
+/// transcript and answers about one run, and the registry names the test
+/// back. The two sides must agree.
+#[allow(
+    dead_code,
+    reason = "read as text by integration_history_run_boundary.rs"
+)]
+const PINNED_ENTRIES: &[(&str, &[&str])] = &[(
+    "a_second_approval_on_the_resumed_call_completes_and_parks_nothing",
+    &[
+        "runtime/query/resume.rs::apply_updated_input",
+        "runtime/query/resume.rs::assert_history_has_matching_pending_tool_use",
+        "runtime/query/resume.rs::tool_call_from_history",
+    ],
+)];
+
 /// A sandbox tool: with no command spelling declared, the shell safety
 /// policy sends every call of it for approval, preapproved or not.
 struct Sandbox {

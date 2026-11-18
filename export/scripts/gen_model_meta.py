@@ -176,8 +176,10 @@ for modname in names:
             # of the field's type is worded after it, so the binding's own
             # wording of a refusal has to run the same step first.
             before = []
+            after = []
             for decorator in obj.__pydantic_decorators__.field_validators.values():
                 if decorator.info.mode == "after":
+                    after.extend(f for f in decorator.info.fields if f not in after)
                     continue
                 if decorator.info.mode != "before":
                     problems.append(f"{modname}.{name}: a {decorator.info.mode} field validator")
@@ -185,7 +187,8 @@ for modname in names:
             models.append({"module": modname, "name": name, "definition": schema, "defs": defs,
                            "serialization": serialization, "ser_defs": ser_defs,
                            "schema_error": schema_error, "fields": fields,
-                           "extra": obj.model_config.get("extra"), "before": before,
+                           "extra": obj.model_config.get("extra"), "before": before, "after": after,
+                           "config": json.dumps(dict(obj.model_config)),
                            "checked": bool(obj.__pydantic_decorators__.model_validators)})
         elif dataclasses.is_dataclass(obj):
             params = obj.__dataclass_params__
@@ -510,6 +513,8 @@ def render(catalog: dict) -> str:
             lines.append("        ser_deps: Some(&[" + ", ".join(rust_str(d) for d in model["ser_deps"]) + "]),")
         lines.append(f"        extra: {rust_opt_str(model['extra'])},")
         lines.append("        before: &[" + ", ".join(rust_str(f) for f in model["before"]) + "],")
+        lines.append("        after: &[" + ", ".join(rust_str(f) for f in model["after"]) + "],")
+        lines.append(f"        config: {rust_str(model['config'])},")
         lines.append(f"        checked: {'true' if model['checked'] else 'false'},")
         lines.append("        fields: &[")
         for field in model["fields"]:

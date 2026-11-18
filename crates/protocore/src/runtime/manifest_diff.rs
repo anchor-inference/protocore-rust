@@ -45,9 +45,13 @@ pub fn part_words(part: &str) -> &'static str {
 /// dataclass).
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub struct ManifestDiff {
+    /// The parts of the request that changed.
     pub changed: Vec<String>,
+    /// The first part whose change breaks the provider's prompt cache, when one does.
     pub prefix_break: Option<String>,
+    /// The first message that changed, by index.
     pub first_changed_message: Option<i64>,
+    /// Whether the previous request's messages were known to compare with.
     pub history_known: bool,
 }
 
@@ -85,6 +89,7 @@ impl ManifestDiff {
 }
 
 /// Message bodies as a sink stored them or decoded (`MessageBodies`).
+#[non_exhaustive]
 pub enum MessageBodies<'a> {
     /// The canonical JSON, `bytes` or `str`.
     Json(&'a [u8]),

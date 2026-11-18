@@ -12,9 +12,12 @@ use super::document::{Bound, FieldError, Literal, Reader, check_bounds, check_mi
 
 /// The values `tool_deferral_mode` may take.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize)]
+#[non_exhaustive]
 pub enum ToolDeferralMode {
+    /// Every tool is advertised from the start.
     #[serde(rename = "off")]
     Off,
+    /// Tools are deferred when the surface is large, and found by search.
     #[serde(rename = "auto")]
     Auto,
 }
@@ -35,17 +38,24 @@ impl ToolDeferralMode {
 
 /// The values `memory_default_scope` may take.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize)]
+#[non_exhaustive]
 pub enum MemoryScope {
+    /// Shared by the whole installation.
     #[serde(rename = "global")]
     Global,
+    /// One user's.
     #[serde(rename = "user")]
     User,
+    /// One project's.
     #[serde(rename = "project")]
     Project,
+    /// One session's.
     #[serde(rename = "session")]
     Session,
+    /// One agent's.
     #[serde(rename = "agent")]
     Agent,
+    /// A scope the host names.
     #[serde(rename = "custom")]
     Custom,
 }
@@ -77,9 +87,12 @@ impl MemoryScope {
 
 /// The values `steer_default_mode`, `follow_up_default_mode` may take.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize)]
+#[non_exhaustive]
 pub enum QueueDrainMode {
+    /// One queued message is placed per turn.
     #[serde(rename = "one-at-a-time")]
     OneAtATime,
+    /// Every queued message is placed at once.
     #[serde(rename = "all")]
     All,
 }
@@ -101,11 +114,15 @@ impl QueueDrainMode {
 
 /// The values `rules_workspace_trust` may take.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize)]
+#[non_exhaustive]
 pub enum WorkspaceTrust {
+    /// The workspace's rules are never read.
     #[serde(rename = "never")]
     Never,
+    /// Only the rules of allowlisted workspaces are read.
     #[serde(rename = "allowlist")]
     Allowlist,
+    /// The workspace's rules are always read.
     #[serde(rename = "always")]
     Always,
 }

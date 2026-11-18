@@ -19,9 +19,13 @@ pub const PER_MILLION: f64 = 1_000_000.0;
 /// A usage count as the reference reads one: a non-bool, finite `int` or
 /// `float`, truncated toward zero and floored at zero; anything else is 0.
 #[derive(Clone, Copy, Debug, PartialEq)]
+#[non_exhaustive]
 pub enum Count {
+    /// An `int`.
     Int(i128),
+    /// A `float`.
     Float(f64),
+    /// Anything else, which counts as 0.
     Other,
 }
 
@@ -54,6 +58,7 @@ impl Count {
 #[derive(Clone, Debug, PartialEq, thiserror::Error)]
 #[error("ModelPricing.{field} must be a finite non-negative number, got {shown}")]
 pub struct PriceError {
+    /// The price field that was refused.
     pub field: &'static str,
     /// The value as `repr` writes it.
     pub shown: String,
@@ -62,10 +67,15 @@ pub struct PriceError {
 /// `ModelPricing` (`:39`): US dollars per one million tokens.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct ModelPricing {
+    /// Price of input tokens.
     pub input: f64,
+    /// Price of output tokens.
     pub output: f64,
+    /// Price of input tokens read from the cache; `None` is the input price.
     pub cached_input: Option<f64>,
+    /// Price of input tokens written to the cache; `None` is the input price.
     pub cache_write: Option<f64>,
+    /// Price of reasoning tokens; `None` is the output price.
     pub reasoning: Option<f64>,
 }
 
@@ -95,14 +105,17 @@ impl ModelPricing {
         }
     }
 
+    /// The price of cached input, falling back to the input price.
     pub fn cached_input_rate(&self) -> f64 {
         self.cached_input.unwrap_or(self.input)
     }
 
+    /// The price of cache writes, falling back to the input price.
     pub fn cache_write_rate(&self) -> f64 {
         self.cache_write.unwrap_or(self.input)
     }
 
+    /// The price of reasoning, falling back to the output price.
     pub fn reasoning_rate(&self) -> f64 {
         self.reasoning.unwrap_or(self.output)
     }
@@ -145,32 +158,48 @@ impl ModelPricing {
 /// `SpendEstimate` (`:124`).
 #[derive(Clone, Debug, PartialEq)]
 pub struct SpendEstimate {
+    /// The endpoint called.
     pub endpoint: String,
+    /// The model called.
     pub model: String,
+    /// What the call is for.
     pub purpose: String,
+    /// The prompt's tokens.
     pub prompt_tokens: i64,
+    /// The most output tokens the call may produce.
     pub max_output_tokens: i64,
+    /// The most the call can cost, when the model is priced.
     pub cost_usd: Option<f64>,
+    /// Correlation metadata of the call.
     pub observability: Option<LLMObservabilityContext>,
 }
 
 /// `SpendSettlement` (`:143`).
 #[derive(Clone, Debug, PartialEq)]
 pub struct SpendSettlement {
+    /// The usage the provider reported, normalised.
     pub usage: Map<String, Value>,
+    /// The usage as the provider reported it.
     pub raw: Map<String, Value>,
+    /// What the call cost, when the model is priced.
     pub cost_usd: Option<f64>,
+    /// Whether the usage covers the whole call (a stream cut short reports part of it).
     pub complete: bool,
 }
 
 /// `SpendEnd` (`:161`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum SpendEnd {
+    /// The server answered with a refusal (a 4xx or 5xx status). Such a call is usually not billed.
     Refused,
+    /// The call was sent and never finished: the stream broke, no byte came back in time, or the
+    /// caller stopped reading. Output may already have been generated, and billed.
     Interrupted,
 }
 
 impl SpendEnd {
+    /// The way the call ended, as the hook's argument spells it.
     pub fn as_str(self) -> &'static str {
         match self {
             SpendEnd::Refused => "refused",
@@ -182,11 +211,14 @@ impl SpendEnd {
 /// `SpendRefused` (`:173`).
 #[derive(Clone, Debug, PartialEq)]
 pub struct SpendRefused {
+    /// Why the spend was refused, for the model and the logs.
     pub message: String,
+    /// When the call may be tried again, in seconds, if the refusal says.
     pub retry_after_seconds: Option<f64>,
 }
 
 impl SpendRefused {
+    /// A refusal with `message` and an optional retry delay.
     pub fn new(message: impl Into<String>, retry_after_seconds: Option<f64>) -> Self {
         Self {
             message: message.into(),

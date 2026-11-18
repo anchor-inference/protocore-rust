@@ -61,9 +61,11 @@ pub(crate) struct PyEventBus {
 #[pymethods]
 impl PyEventBus {
     fn __traverse__(&self, visit: pyo3::PyVisit<'_>) -> Result<(), pyo3::PyTraverseError> {
-        crate::gc::traverse_locked(|| {
-            self.bus
-                .try_each(|handler| crate::gc::Trace::trace(handler, &visit))
+        crate::gc::guarded(|| {
+            crate::gc::traverse_locked(|| {
+                self.bus
+                    .try_each(|handler| crate::gc::Trace::trace(handler, &visit))
+            })
         })
     }
 }
@@ -199,7 +201,20 @@ impl Publish {
     }
 }
 
+crate::gc::trace_fields!(Publish {
+    bus,
+    name,
+    payload,
+    handlers,
+    current,
+    inner
+});
+
 impl Body for Publish {
+    fn trace(&self, visit: &pyo3::PyVisit<'_>) -> Result<(), pyo3::PyTraverseError> {
+        crate::gc::Trace::trace(self, visit)
+    }
+
     fn step(&mut self, py: Python<'_>, input: Input<'_>) -> PyResult<Step> {
         let mut input = Some(input);
         loop {
@@ -315,6 +330,18 @@ fn _utcnow_ms() -> i64 {
 )]
 pub(crate) struct PyInMemoryTurnEventBuffer {
     buffer: protocore::runtime::events::InMemoryTurnEventBuffer<Py<PyAny>>,
+}
+
+/// The events appended, which are the host's objects.
+#[pymethods]
+impl PyInMemoryTurnEventBuffer {
+    fn __traverse__(&self, visit: pyo3::PyVisit<'_>) -> Result<(), pyo3::PyTraverseError> {
+        crate::gc::guarded(|| crate::gc::Trace::trace(self.buffer.events(), &visit))
+    }
+
+    fn __clear__(&mut self) {
+        drop(std::mem::take(&mut self.buffer));
+    }
 }
 
 #[pymethods]

@@ -198,10 +198,12 @@ struct PyToolRegistry {
 impl PyToolRegistry {
     fn __traverse__(&self, visit: pyo3::PyVisit<'_>) -> Result<(), pyo3::PyTraverseError> {
         use crate::gc::Trace;
-        crate::gc::traverse_locked(|| self.core.try_each_tool(|tool| tool.trace(&visit)))?;
-        self.groups.trace(&visit)?;
-        self.retriever.trace(&visit)?;
-        self.lexicon.trace(&visit)
+        crate::gc::guarded(|| {
+            crate::gc::traverse_locked(|| self.core.try_each_tool(|tool| tool.trace(&visit)))?;
+            self.groups.trace(&visit)?;
+            self.retriever.trace(&visit)?;
+            self.lexicon.trace(&visit)
+        })
     }
 }
 
@@ -282,10 +284,8 @@ impl PyToolRegistry {
             let Some(class) = replaced(py, "AnalyzedCatalogue", native)? else {
                 return Ok(Arc::new(AnalyzedCatalogue::new(documents)));
             };
-            // The registry keeps its tools by name, not in the order they
-            // were registered, so a replacement is handed name order.
-            let mut documents = documents;
-            documents.sort_by(|left, right| left.name.cmp(&right.name));
+            // In the order the tools were registered, as the reference
+            // reads them off its dict (`tools.values()`).
             let given = documents
                 .iter()
                 .map(|document| py_document(py, document))
@@ -585,10 +585,9 @@ impl PyToolRegistry {
     fn _snapshot<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyTuple>> {
         let snapshot = self.core.snapshot();
         let tools = PyDict::new(py);
-        let mut names: Vec<&String> = snapshot.tools.keys().collect();
-        names.sort();
-        for name in names {
-            tools.set_item(name, snapshot.tools[name].clone_ref(py))?;
+        // `dict(self._tools)`: in the order the tools were registered.
+        for (name, tool) in &snapshot.tools {
+            tools.set_item(name, tool.clone_ref(py))?;
         }
         PyTuple::new(
             py,
@@ -607,7 +606,7 @@ impl PyToolRegistry {
         tools: &Bound<'_, PyDict>,
         settings: &Bound<'_, PyAny>,
     ) -> PyResult<PyToolIndex> {
-        let mut handles = HashMap::new();
+        let mut handles = indexmap::IndexMap::new();
         for (name, tool) in tools.iter() {
             handles.insert(name.extract::<String>()?, Arc::new(tool.unbind()));
         }

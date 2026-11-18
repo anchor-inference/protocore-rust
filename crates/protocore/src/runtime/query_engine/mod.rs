@@ -90,13 +90,19 @@ pub enum TurnError {
     /// The drive reached a part of the turn no area has built yet. Raised
     /// loudly rather than answered differently.
     #[error("not built yet: {what} (area {area})")]
-    Unbuilt { area: &'static str, what: String },
+    Unbuilt {
+        /// The area of the port the part belongs to.
+        area: &'static str,
+        /// What was asked of it.
+        what: String,
+    },
     /// A native error (a panic of the turn, a broken invariant).
     #[error("{0}")]
     Internal(String),
 }
 
 impl TurnError {
+    /// The refusal of a part of the turn that is not built natively: `area`, and what it was asked.
     pub fn unbuilt(area: &'static str, what: impl Into<String>) -> Self {
         TurnError::Unbuilt {
             area,
@@ -449,6 +455,7 @@ pub trait EngineHost: Send + Sync {
 /// `engine.snapshot()` (`query_engine.py:3164`), which the resume area
 /// ports: the JSON the native `_persist_snapshot` emits.
 pub trait SnapshotSource: Send + Sync {
+    /// The snapshot of `engine`, as JSON.
     fn snapshot(&self, engine: &QueryEngine) -> Result<Value, TurnError>;
 
     /// [`snapshot`](Self::snapshot) with the drive's witness, for a
@@ -555,9 +562,13 @@ pub struct EngineShared {
 /// and the first replacement after that keeps the old items in `before`
 /// for it and moves `epoch`.
 #[derive(Debug)]
+#[non_exhaustive]
 pub struct Replaced<T> {
+    /// Whether a host holds the list and so must see its replacement.
     pub watched: bool,
+    /// How many times the list was replaced.
     pub epoch: u64,
+    /// The list as it stood before the last replacement, kept for that host.
     pub before: Option<Vec<T>>,
 }
 
@@ -586,9 +597,13 @@ impl<T> Replaced<T> {
 
 /// The lists the turn assigns afresh ([`Replaced`]).
 #[derive(Debug, Default)]
+#[non_exhaustive]
 pub struct ReplacedLists {
+    /// The usage rows.
     pub usage_rows: Replaced<crate::runtime::usage_ledger::UsageRow>,
+    /// The steer queue.
     pub steer_queue: Replaced<crate::runtime::live_control::QueueEntry>,
+    /// The follow-up queue.
     pub follow_up_queue: Replaced<crate::runtime::live_control::QueueEntry>,
 }
 
@@ -710,10 +725,12 @@ impl QueryEngine {
         self.0.context_manager.store(manager);
     }
 
+    /// The engine's shared parts.
     pub fn shared(&self) -> &Arc<EngineShared> {
         &self.0
     }
 
+    /// The engine whose shared parts these are.
     pub fn from_shared(shared: Arc<EngineShared>) -> Self {
         Self(shared)
     }
@@ -770,6 +787,7 @@ impl QueryEngine {
         }
     }
 
+    /// The engine's configuration.
     pub fn config(&self) -> Arc<QueryEngineConfig> {
         self.0.config.load_full()
     }
@@ -785,18 +803,22 @@ impl QueryEngine {
         self.0.config.load().rc.clone()
     }
 
+    /// Install the host's side of the engine.
     pub fn set_host(&self, host: Box<dyn EngineHost>) {
         self.0.host.store(Some(Arc::new(host)));
     }
 
+    /// The host's side of the engine, when one is installed.
     pub fn host(&self) -> Option<Arc<Box<dyn EngineHost>>> {
         self.0.host.load_full()
     }
 
+    /// The engine's seams.
     pub fn seams(&self) -> Arc<EngineSeams> {
         self.0.seams.load_full()
     }
 
+    /// Replace the engine's seams.
     pub fn set_seams(&self, seams: EngineSeams) {
         self.0.seams.store(Arc::new(seams));
     }
@@ -807,6 +829,7 @@ impl QueryEngine {
         self.0.clock.load_full()
     }
 
+    /// Replace the engine's clock.
     pub fn set_clock(&self, clock: Box<dyn Clock>) {
         self.0.clock.store(Arc::new(clock));
     }
@@ -824,12 +847,14 @@ impl QueryEngine {
         self.0.timer.0.store(Arc::new(timer));
     }
 
+    /// The values each module keeps on the engine.
     pub fn slots(&self) -> &EngineSlots {
         &self.0.slots
     }
 
     // --- state -----------------------------------------------------------
 
+    /// The engine's state.
     pub fn cell(&self) -> &StateCell {
         &self.0.cell
     }
@@ -918,6 +943,7 @@ impl QueryEngine {
         self.with_state_host(|s| s.turn_count)
     }
 
+    /// The run's token usage so far.
     pub fn total_usage(&self) -> TokenUsage {
         self.with_state_host(|s| s.total_usage)
     }
@@ -1235,16 +1261,23 @@ pub type HostRuleFiles = (Vec<(String, String)>, Vec<String>);
 
 /// The keywords of a compaction pass the host's manager runs.
 #[derive(Clone, Debug)]
+#[non_exhaustive]
 pub struct HostPassCall {
     /// `force_compaction` rather than `run_compaction`.
     pub force: bool,
     /// `reactive=True` (the reactive pass only).
     pub reactive: bool,
+    /// The tenant the pass runs for.
     pub tenant_id: String,
+    /// The model the history is sized for.
     pub model_name: String,
+    /// Correlation metadata of the summariser's calls.
     pub observability: Option<crate::contracts::llm::LLMObservabilityContext>,
+    /// The index from which no message is touched.
     pub protect_tail_from_index: Option<i64>,
+    /// Whether the summariser tiers may run.
     pub llm_tiers: bool,
+    /// Tokens of the prompt outside the history.
     pub overhead_tokens: i64,
 }
 
@@ -1276,6 +1309,7 @@ pub fn unbuilt_port_error(area: &str, what: &str) -> PortError {
 }
 
 /// [`QueryEngine`] as `ITurnState` (`contracts/turn_policy.py:110`).
+#[non_exhaustive]
 pub struct EngineTurnState(pub QueryEngine);
 
 impl crate::ports::policy::TurnState for EngineTurnState {

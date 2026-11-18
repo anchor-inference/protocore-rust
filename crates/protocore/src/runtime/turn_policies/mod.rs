@@ -91,6 +91,7 @@ pub const TURN_POLICY_ORDER: [&str; 13] = [
 /// A policy was registered under a name the core's order does not carry.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct UnknownTurnPolicyError {
+    /// The name it was registered under.
     pub name: String,
 }
 
@@ -121,12 +122,16 @@ impl std::error::Error for UnknownTurnPolicyError {}
     coordinate = coordinate.as_str(),
     directive = directive.as_str()
 )]
+#[non_exhaustive]
 pub struct UnsupportedTurnDirectiveError {
+    /// The coordinate it was returned at.
     pub coordinate: TurnCoordinate,
+    /// The directive that coordinate does not take.
     pub directive: TurnDirective,
 }
 
 impl UnsupportedTurnDirectiveError {
+    /// The error of `directive` at `coordinate`.
     pub fn new(coordinate: TurnCoordinate, directive: TurnDirective) -> Self {
         Self {
             coordinate,
@@ -229,6 +234,7 @@ pub type PolicyResult<T = ()> = Result<T, PolicyStop>;
 /// taken the event and asked for the next one. Under it a policy holds no
 /// native lock (see [`crate::exec::lock`]).
 pub trait EventSink: Send {
+    /// Hand `event` to the consumer and wait until it took it.
     fn emit(&mut self, event: TurnEvent) -> BoxFuture<'_, Result<(), Closed>>;
 }
 
@@ -238,6 +244,7 @@ pub struct DriveSink<'a> {
 }
 
 impl<'a> DriveSink<'a> {
+    /// The sink of the drive `cx` runs in.
     pub fn new(cx: &'a CallCx) -> Self {
         Self { cx }
     }
@@ -251,7 +258,9 @@ impl EventSink for DriveSink<'_> {
 
 /// A sink that keeps what it is given. The sink of the policies' own tests.
 #[derive(Debug, Default)]
+#[non_exhaustive]
 pub struct VecSink {
+    /// The events, in order.
     pub events: Vec<TurnEvent>,
 }
 
@@ -380,6 +389,7 @@ pub struct HostTurnPolicy {
 }
 
 impl HostTurnPolicy {
+    /// The host's policy `inner`, its name and coordinates read now.
     pub fn connect(cx: &CallCx, inner: Arc<dyn TurnPolicy>) -> Result<Self, PortError> {
         let name = inner.name(cx)?;
         let coordinates = inner.coordinates(cx)?;

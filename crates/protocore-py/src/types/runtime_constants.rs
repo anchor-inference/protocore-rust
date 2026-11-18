@@ -766,6 +766,12 @@ impl PyLoopConstants {
             built: PyOnceLock::new(),
         }
     }
+
+    /// The class's configuration, as the reference states it.
+    #[classattr]
+    fn model_config(py: Python<'_>) -> PyResult<Py<PyDict>> {
+        crate::types::model_meta::declared_config(py, "LoopConstants")
+    }
 }
 
 #[pymethods]

@@ -49,8 +49,11 @@ use serde_json::Value;
 
 /// A failed coercion: Pydantic's error type and its message.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct Fault {
+    /// Pydantic's error type (`int_parsing`, `string_type`, ...).
     pub kind: &'static str,
+    /// Pydantic's message for it.
     pub msg: &'static str,
 }
 

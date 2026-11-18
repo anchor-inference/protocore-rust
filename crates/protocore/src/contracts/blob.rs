@@ -10,6 +10,7 @@
 
 /// The blob store's errors (`BlobStoreError` and its subclasses).
 #[derive(Clone, Debug, PartialEq, Eq, thiserror::Error)]
+#[non_exhaustive]
 pub enum BlobStoreError {
     /// `BlobStoreError` itself.
     #[error("{0}")]

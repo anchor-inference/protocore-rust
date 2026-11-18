@@ -46,6 +46,17 @@ fn mark(address: usize, field: fn(&Entry) -> &AtomicUsize) {
     }
 }
 
+/// Tell every dispatcher that keeps a read that its object may answer
+/// differently now: an input of the cap was assigned through a slot of the
+/// native class, which no watcher sees. Every entry is marked: such an
+/// assignment is rare, and a dispatcher that did not need it reads once
+/// more.
+pub(crate) fn changed() {
+    for entry in &READ_NOW {
+        entry.changed.store(true, Ordering::Release);
+    }
+}
+
 extern "C" fn type_changed(kind: *mut ffi::PyTypeObject) -> c_int {
     mark(kind as usize, |entry| &entry.kind);
     0
@@ -103,7 +114,7 @@ impl Registration {
         Some(Self(index))
     }
 
-    /// The entry's place, for [`changed`].
+    /// The entry's place, for [`is_changed`].
     pub(super) fn index(&self) -> usize {
         self.0
     }
@@ -121,7 +132,7 @@ impl Drop for Registration {
 /// Whether the object of the entry at `index` (a [`Registration`] the
 /// caller keeps) may answer differently since it was read; `true` for no
 /// entry.
-pub(super) fn changed(index: usize) -> bool {
+pub(super) fn is_changed(index: usize) -> bool {
     READ_NOW
         .get(index)
         .is_none_or(|entry| entry.changed.load(Ordering::Acquire))

@@ -171,6 +171,7 @@ impl Host {
 
 /// How a wait under a deadline ended.
 #[derive(Debug)]
+#[non_exhaustive]
 pub enum Waited<T> {
     /// The future finished with this value before the deadline.
     Done(T),
