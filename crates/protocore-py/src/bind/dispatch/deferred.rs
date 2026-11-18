@@ -42,7 +42,7 @@ fn opt_map(obj: &Bound<'_, PyAny>, name: &str) -> PyResult<Option<Map<String, Va
 /// reaches the history tail after `_ingest_tool_evidence` took them
 /// (`query.py:4482`, `:4711`), and the tail never looks at them
 /// (`query.py:7461-7536`).
-pub(super) fn outcome_from_py(outcome: &Bound<'_, PyAny>) -> PyResult<DispatchOutcome> {
+pub(crate) fn outcome_from_py(outcome: &Bound<'_, PyAny>) -> PyResult<DispatchOutcome> {
     let tool_call: ToolCall = model_from_host(
         &outcome.getattr("tool_call")?,
         "protocore.contracts.types.ToolCall",
