@@ -30,7 +30,7 @@ pub use self::format::{FormatError, FormatValue, format_missing};
 pub use self::ladder::{Fallback, LOGGER, Summariser, SummariserLadder, fixed_fallback};
 pub use self::run::{
     CancelFlag, CompactArgs, DecorateFn, ProgressFn, RenderFn, SessionCompactionError, SleepFn,
-    commit_session_compaction, compact_session,
+    commit_session_compaction, compact_session, guard_call,
 };
 use crate::contracts::runtime_constants::LoopConstants;
 use crate::contracts::types::{

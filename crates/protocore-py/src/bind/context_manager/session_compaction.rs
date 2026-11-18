@@ -880,6 +880,83 @@ fn _weak_fallback(py: Python<'_>, engine: &Bound<'_, PyAny>) -> PyResult<WeakFal
     })
 }
 
+// ---- _guard ------------------------------------------------------------------------------------
+
+/// `await _guard(make, cancel)`: what `make()` starts, unless the event is
+/// set first.
+struct GuardCall {
+    make: Py<PyAny>,
+    cancel: Option<Arc<Py<PyAny>>>,
+    ports: Option<protocore::ports::Ports>,
+}
+
+/// The value the host's call answered, handed back as it is.
+struct HostValue(Py<PyAny>);
+
+impl IntoPy for HostValue {
+    fn into_py(self: Box<Self>, _py: Python<'_>) -> PyResult<Py<PyAny>> {
+        Ok(self.0)
+    }
+}
+
+impl TurnBody for GuardCall {
+    fn admit(&mut self, py: Python<'_>) -> PyResult<()> {
+        self.ports = Some(none_ports(py));
+        Ok(())
+    }
+
+    fn events(&self) -> crate::rt::drive::EventToPy {
+        no_events
+    }
+
+    fn is_turn(&self) -> bool {
+        false
+    }
+
+    fn run(self: Box<Self>, drive: Drive) -> BoxFuture<'static, DriveResult> {
+        let GuardCall {
+            make,
+            cancel,
+            ports,
+        } = *self;
+        Box::pin(async move {
+            let cx = cx_of(&drive, ports.expect("admitted"), "");
+            let flag: Option<Arc<dyn core::CancelFlag>> = cancel.map(|event| {
+                Arc::new(PyCancelFlag {
+                    event,
+                    drive: drive.clone(),
+                }) as Arc<dyn core::CancelFlag>
+            });
+            let start = drive.clone();
+            let value = core::guard_call(&cx, flag, move || {
+                // A task of its own beside the event's waiter, as the pin's
+                // `ensure_future` makes it.
+                Box::pin(start.spawn_host(
+                    move |py| Ok(make.bind(py).call0()?.unbind()),
+                    |_py, value| Ok(value.unbind()),
+                )) as PortFuture<'static, Py<PyAny>>
+            })
+            .await
+            .map_err(failure_of)?;
+            Ok(Some(Box::new(HostValue(value)) as Box<dyn IntoPy>))
+        })
+    }
+}
+
+#[pyfunction]
+fn _guard(py: Python<'_>, make: Py<PyAny>, cancel: Option<Py<PyAny>>) -> PyResult<Py<PyAny>> {
+    let cancel = cancel.filter(|c| !c.bind(py).is_none()).map(Arc::new);
+    Ok(host_awaitable(
+        py,
+        Box::new(GuardCall {
+            make,
+            cancel,
+            ports: None,
+        }),
+    )?
+    .into_any())
+}
+
 // ---- the namespace ----------------------------------------------------------------------------------
 
 fn lazy(py: Python<'_>, name: &str) -> PyResult<Option<Py<PyAny>>> {
@@ -935,5 +1012,6 @@ pub(super) fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
     ] {
         add_function(&ns, MODULE, function)?;
     }
+    add_function(&ns, MODULE, wrap_pyfunction!(_guard, &ns)?)?;
     publish_lazy(m, MODULE, lazy)
 }

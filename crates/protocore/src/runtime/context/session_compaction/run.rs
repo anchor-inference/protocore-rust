@@ -311,6 +311,19 @@ async fn guard<'a, T>(
     .await?
 }
 
+/// `_guard(make, cancel)` as a call of its own: the call `make` starts runs
+/// to its end unless the event is set first. A cancellation of the caller
+/// drops the future, and the call with it.
+pub async fn guard_call<T: Send + 'static>(
+    cx: &CallCx,
+    cancel: Option<Arc<dyn CancelFlag>>,
+    make: impl FnOnce() -> PortFuture<'static, T> + Send,
+) -> Result<T, SessionCompactionError> {
+    let sig = CancelSignal::new();
+    let started = move || -> PortFuture<'_, T> { make() };
+    guard(cx, &sig, cancel.as_ref(), started).await
+}
+
 /// `asyncio.wait_for(call, timeout)`.
 struct TimedCall<'a, T> {
     inner: Pin<Box<TimeoutTask<PortFuture<'a, T>>>>,
