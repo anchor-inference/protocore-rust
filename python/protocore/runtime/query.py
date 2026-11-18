@@ -30,7 +30,6 @@ Lifecycle (one invocation = one turn):
  9. message_stop + state → COMPLETED (or AWAITING / CANCELLED / FAILED).
 """
 from __future__ import annotations
-from protocore._rs import _Unbuilt
 import asyncio
 import contextlib
 import hashlib
@@ -392,9 +391,9 @@ from protocore._rs.runtime.query import _effective_policies as _effective_polici
 from protocore._rs.runtime.query import _finish_taken_over as _finish_taken_over
 from protocore._rs.runtime.query import _emit_voluntary_completion as _emit_voluntary_completion
 from protocore._rs.runtime.query import _FINISH_SEAMS as _FINISH_SEAMS
-_finalise_or_verify_first = _Unbuilt("protocore.runtime.query._finalise_or_verify_first")
-_cancel_checkpoint = _Unbuilt("protocore.runtime.query._cancel_checkpoint")
-_complete_via_terminal_tool = _Unbuilt("protocore.runtime.query._complete_via_terminal_tool")
+from protocore._rs.runtime.query import _finalise_or_verify_first as _finalise_or_verify_first
+from protocore._rs.runtime.query import _cancel_checkpoint as _cancel_checkpoint
+from protocore._rs.runtime.query import _complete_via_terminal_tool as _complete_via_terminal_tool
 from protocore._rs.runtime.query import _tool_call_budget_reached as _tool_call_budget_reached
 from protocore._rs.runtime.query import _llm_history as _llm_history
 from protocore._rs.runtime.query import _maybe_run_settled_event as _maybe_run_settled_event
@@ -413,7 +412,7 @@ from protocore._rs.runtime.query import BACKGROUND_DETACHED_SESSION_NOT_REATTACH
 from protocore._rs.runtime.query import BACKGROUND_DETACHED_TASKS_NOT_READOPTED as BACKGROUND_DETACHED_TASKS_NOT_READOPTED
 from protocore._rs.runtime.query import _BackgroundWakeOutcome as _BackgroundWakeOutcome
 from protocore._rs.runtime.query import _maybe_place_background_wakes as _maybe_place_background_wakes
-_background_wake_events = _Unbuilt("protocore.runtime.query._background_wake_events")
+from protocore._rs.runtime.query import _background_wake_events as _background_wake_events
 from protocore._rs.runtime.query import _reload_live_control as _reload_live_control
 from protocore._rs.runtime.query import _persist_live_control as _persist_live_control
 from protocore._rs.runtime.query import _restored_queue_text as _restored_queue_text
@@ -446,12 +445,12 @@ from protocore._rs.runtime.query import _current_prompt_tokens as _current_promp
 from protocore._rs.runtime.query import _proactive_llm_tiers_allowed as _proactive_llm_tiers_allowed
 from protocore._rs.runtime.query import _proactive_pass_is_idle as _proactive_pass_is_idle
 from protocore._rs.runtime.query import _run_compaction as _run_compaction
-_classify_reasoning_effort = _Unbuilt("protocore.runtime.query._classify_reasoning_effort")
+from protocore._rs.runtime.query import _classify_reasoning_effort as _classify_reasoning_effort
 from protocore._rs.runtime.query import _emit_state_change as _emit_state_change
 from protocore._rs.runtime.query import _emit_dispatch_cancel_teardown as _emit_dispatch_cancel_teardown
 from protocore._rs.runtime.query import _classified_failure_reason as _classified_failure_reason
 from protocore._rs.runtime.query import _reason_permits_provider_advance as _reason_permits_provider_advance
-_advance_provider_chain = _Unbuilt("protocore.runtime.query._advance_provider_chain")
+from protocore._rs.runtime.query import _advance_provider_chain as _advance_provider_chain
 from protocore._rs.runtime.query import _persist_partial_attempt_to_history as _persist_partial_attempt_to_history
 from protocore._rs.runtime.query import _content_block_visibility as _content_block_visibility
 from protocore._rs.runtime.query import _answer_narration_split_active as _answer_narration_split_active
@@ -482,7 +481,7 @@ from protocore._rs.runtime.query import _hook_matchers_could_match_tool as _hook
 from protocore._rs.runtime.query import _pre_tool_use_match_predicate as _pre_tool_use_match_predicate
 from protocore._rs.runtime.query import _record_batch_tool_intents as _record_batch_tool_intents
 from protocore._rs.runtime.query import _drain_dispatch_tool_deferred as _drain_dispatch_tool_deferred
-_admit_fresh_result = _Unbuilt("protocore.runtime.query._admit_fresh_result")
+from protocore._rs.runtime.query import _admit_fresh_result as _admit_fresh_result
 from protocore._rs.runtime.query import _synthesize_delegation_error_result as _synthesize_delegation_error_result
 from protocore._rs.runtime.query import _resolve_subagent_tree_budget as _resolve_subagent_tree_budget
 from protocore._rs.runtime.query import _resolve_run_work_ledger as _resolve_run_work_ledger
@@ -528,7 +527,7 @@ from protocore._rs.runtime.query import _ANSWER_REFUSAL_KINDS as _ANSWER_REFUSAL
 from protocore._rs.runtime.query import _refuses_answer as _refuses_answer
 from protocore._rs.runtime.query import _has_visible_assistant_prose_after_work as _has_visible_assistant_prose_after_work
 from protocore._rs.runtime.query import _preserve_completed_answer_on_stream_error as _preserve_completed_answer_on_stream_error
-_complete_run_on_preserved_answer = _Unbuilt("protocore.runtime.query._complete_run_on_preserved_answer")
+from protocore._rs.runtime.query import _complete_run_on_preserved_answer as _complete_run_on_preserved_answer
 from protocore._rs.runtime.query import _transient_retry_permitted as _transient_retry_permitted
 from protocore._rs.runtime.query import _await_transient_retry_backoff as _await_transient_retry_backoff
 from protocore._rs.runtime.query import _transient_retry_backoff_seconds as _transient_retry_backoff_seconds
@@ -568,7 +567,7 @@ from protocore._rs.runtime.query import _forced_terminal_write_first_before_seal
 from protocore._rs.runtime.query import _forced_terminal_slot_taken as _forced_terminal_slot_taken
 from protocore._rs.runtime.query import _forced_terminal_admits as _forced_terminal_admits
 from protocore._rs.runtime.query import _drop_calls_a_forced_turn_does_not_admit as _drop_calls_a_forced_turn_does_not_admit
-_complete_on_delivered_answer = _Unbuilt("protocore.runtime.query._complete_on_delivered_answer")
+from protocore._rs.runtime.query import _complete_on_delivered_answer as _complete_on_delivered_answer
 from protocore._rs.runtime.query import _append_terminal_tool_nudge as _append_terminal_tool_nudge
 from protocore._rs.runtime.query import _truncated_call_state_path as _truncated_call_state_path
 from protocore._rs.runtime.query import _truncated_call_path as _truncated_call_path
@@ -606,7 +605,7 @@ from protocore._rs.runtime.query import _apply_updated_input as _apply_updated_i
 from protocore._rs.runtime.query import _settle_parked_call as _settle_parked_call
 from protocore._rs.runtime.query import _forget_intent as _forget_intent
 from protocore._rs.runtime.query import _assert_pause_envelope_matches_intent as _assert_pause_envelope_matches_intent
-_durable_dispatch_start = _Unbuilt("protocore.runtime.query._durable_dispatch_start")
+from protocore._rs.runtime.query import _durable_dispatch_start as _durable_dispatch_start
 from protocore._rs.runtime.query import _settle_interrupted_tool_intents as _settle_interrupted_tool_intents
 from protocore._rs.runtime.query import _invocation_record as _invocation_record
 from protocore._rs.runtime.query import _record_outcome_started as _record_outcome_started
@@ -617,7 +616,7 @@ from protocore._rs.runtime.query import _insert_tool_result_after_use as _insert
 from protocore._rs.runtime.query import _unload_tools_over_cap as _unload_tools_over_cap
 from protocore._rs.runtime.query import _calls_over_cap as _calls_over_cap
 from protocore._rs.runtime.query import _refuse_call_over_cap as _refuse_call_over_cap
-_answer_with_group_rules = _Unbuilt("protocore.runtime.query._answer_with_group_rules")
+from protocore._rs.runtime.query import _answer_with_group_rules as _answer_with_group_rules
 from protocore._rs.runtime.query import _dispatch_tool as _dispatch_tool
 from protocore._rs.runtime.query import resume_interrupts as resume_interrupts
 from protocore._rs.runtime.query import answer_pending as answer_pending
@@ -635,12 +634,12 @@ from protocore._rs.runtime.query import _run_catalogue_blocks as _run_catalogue_
 from protocore._rs.runtime.query import _ensure_run_skill_catalog as _ensure_run_skill_catalog
 from protocore._rs.runtime.query import _report_skill_catalog_drift as _report_skill_catalog_drift
 from protocore._rs.runtime.query import _merge_pinned_skills as _merge_pinned_skills
-_load_triggered_skill_bodies = _Unbuilt("protocore.runtime.query._load_triggered_skill_bodies")
+from protocore._rs.runtime.query import _load_triggered_skill_bodies as _load_triggered_skill_bodies
 from protocore._rs.runtime.query import _resolve_skill_bundle as _resolve_skill_bundle
 from protocore._rs.runtime.query import _ensure_tool_dispatcher as _ensure_tool_dispatcher
 from protocore._rs.runtime.query import _lifecycle_registry as _lifecycle_registry
 from protocore._rs.runtime.query import _safe_hook_invoke as _safe_hook_invoke
-_as_provider_deltas = _Unbuilt("protocore.runtime.query._as_provider_deltas")
+from protocore._rs.runtime.query import _as_provider_deltas as _as_provider_deltas
 from protocore._rs.runtime.query import _resolve_safety_band_value as _resolve_safety_band_value
 __all__ = ["answer_pending", "resume", "resume_approved_tool", "resume_interrupts"]
 from protocore._rs.runtime.query import _CORE_TURN_POLICIES as _CORE_TURN_POLICIES

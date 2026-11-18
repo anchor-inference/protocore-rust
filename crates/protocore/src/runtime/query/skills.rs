@@ -357,7 +357,10 @@ pub async fn load_triggered_skill_bodies(
     cx: &mut CallCx,
 ) -> Result<(), TurnError> {
     let bundles = match engine.latest_user_message() {
-        Some(latest) => triggered_skill_bodies(engine, cx, &latest.text()).await?,
+        Some(latest) => {
+            let store = cx.ports().skills.clone();
+            triggered_skill_bodies(engine, cx, store, &latest.text()).await?
+        }
         None => Vec::new(),
     };
     engine
@@ -377,9 +380,10 @@ pub fn skill_loaded_bundles(engine: &QueryEngine) -> Vec<crate::contracts::skill
 /// (`query.py:13451-13492`): every `<command-name>NAME</command-name>`,
 /// first occurrence of each, up to `max_skills_per_run`, resolved to its
 /// bundle; a skill that cannot be resolved is skipped.
-async fn triggered_skill_bodies(
+pub async fn triggered_skill_bodies(
     engine: &QueryEngine,
     cx: &mut CallCx,
+    store: std::sync::Arc<dyn crate::ports::stores::SkillStore>,
     user_text: &str,
 ) -> Result<Vec<crate::contracts::skills::SkillBundle>, TurnError> {
     let unique = command_names(user_text);
@@ -389,7 +393,7 @@ async fn triggered_skill_bodies(
     let cap = usize::try_from(engine.rc().max_skills_per_run.max(0)).unwrap_or(usize::MAX);
     let mut out = Vec::new();
     for name in unique.into_iter().take(cap) {
-        if let Some(bundle) = resolve_skill_bundle(engine, cx, &name).await? {
+        if let Some(bundle) = resolve_skill_bundle(engine, cx, &*store, &name).await? {
             out.push(bundle);
         }
     }
@@ -411,12 +415,12 @@ fn is_load_miss(error: &crate::ports::PortError) -> bool {
 pub async fn resolve_skill_bundle(
     engine: &QueryEngine,
     cx: &mut CallCx,
+    store: &dyn crate::ports::stores::SkillStore,
     skill_name: &str,
 ) -> Result<Option<crate::contracts::skills::SkillBundle>, TurnError> {
     use crate::ports::PortError;
     const LOG: &str = "protocore.runtime.query";
     let account_id = engine.config().account_id.clone();
-    let store = cx.ports().skills.clone();
     match cancellable_task(cx.cancel(), store.load(cx, &account_id, skill_name)).await? {
         Ok(bundle) => return Ok(Some(bundle)),
         Err(e @ PortError::Exception(_)) if !is_unbuilt(&e) && is_load_miss(&e) => {}

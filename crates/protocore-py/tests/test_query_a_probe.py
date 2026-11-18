@@ -506,7 +506,367 @@ def ask() -> dict[str, Any]:
                                         requested_output_tokens=1000)))[1], full=False))
     out["gen.drive_turn"] = call(lambda: ended(q._drive_turn, full=False)[:2])
     out["gen.not_an_engine"] = call(lambda: drained(q._drive_turn(object())))
+
+    ask_more(out, q, engine, use, history, event, drained, call, plain)
     return out
+
+
+def ask_more(out: dict, q: Any, engine: Callable, use: Callable, history: Callable, event: Callable,
+             drained: Callable, call: Callable, plain: Callable) -> None:
+    """The names built over the turn's drives that hand back a value, the policy seams and the core set."""
+    import asyncio
+
+    from protocore.contracts.llm import (
+        LLMRateLimitError,
+        LLMStreamEvent,
+        ProviderDelta,
+        ProviderDeltaKind,
+    )
+    from protocore.contracts.turn_policy import TurnCoordinate, TurnDirective, TurnFlags
+    from protocore.contracts.types import Message, MessageRole, SkillManifest, TextBlock, ToolCall
+    from protocore.runtime.events import EventType, TurnEvent
+    from protocore.runtime.intent import IntentRecord
+    from protocore.runtime.loop_state import LoopState
+    from protocore.runtime.tool_dispatch import DispatchOutcome
+    from protocore.runtime.turn_policies import TurnPolicyRegistry
+
+    def run(coro: Any) -> Any:
+        return asyncio.run(_awaited(coro))
+
+    async def _awaited(coro: Any) -> Any:
+        return await coro
+
+    def started(**rc: Any) -> Any:
+        e = engine(**rc)
+        e.history.append(Message(role=MessageRole.user, content_blocks=[TextBlock(text="q")]))
+        e.history.append(use("c1"))
+        e.transition_to(LoopState.RUNNING)
+        return e
+
+    def leftover(e: Any) -> Any:
+        return [e.state.value, history(e)]
+
+    # ---- the core's set and the merge ------------------------------------------------
+    core = q._CORE_TURN_POLICIES
+    out["core.type"] = call(lambda: [type(core).__name__, isinstance(core, TurnPolicyRegistry)])
+    out["core.policies"] = call(lambda: [[type(p).__name__, p.name] for p in core.policies])
+    out["core.at"] = call(lambda: {c.value: [p.name for p in core.at(c)] for c in TurnCoordinate})
+    out["core.callables"] = call(lambda: [
+        core.policies[0]._seal is q._maybe_seal_longfile_at_voluntary_finish,
+        core.policies[0]._drive is q._maybe_drive_longfile_convergence,
+        [p for p in core.policies if p.name == "cancellation"][0]._teardown is q._emit_dispatch_cancel_teardown,
+    ])
+
+    class Finish:
+        name = "terminal_tool_finish"
+        coordinates = frozenset({TurnCoordinate.terminal_tool_finish})
+
+        def __init__(self, directive: Any = TurnDirective.proceed, reason: str = "") -> None:
+            self.directive, self.reason = directive, reason
+
+        async def apply(self, turn: Any) -> Any:
+            yield TurnEvent(type=EventType.STATE_CHANGED, run_id="r", payload={"by": "host", "seen": turn.coordinate.value})
+            turn.outcome.directive = self.directive
+            turn.outcome.reason = self.reason
+            turn.outcome.extra_turn = True
+
+    class Cancel(Finish):
+        name = "cancellation"
+        coordinates = frozenset({TurnCoordinate.cancel_checkpoint})
+
+    def merged() -> Any:
+        e = engine()
+        host = Finish()
+        e.turn_policies = TurnPolicyRegistry([host])
+        made = q._effective_policies(e)
+        kept = [p for p in made.policies if p.name != "terminal_tool_finish"]
+        core_kept = [p for p in core.policies if p.name != "terminal_tool_finish"]
+        return [type(made).__name__, [p.name for p in made.policies],
+                [p for p in made.policies if p.name == "terminal_tool_finish"][0] is host,
+                all(a is b for a, b in zip(kept, core_kept)),
+                [p.name for p in made.at(TurnCoordinate.terminal_tool_finish)]]
+
+    out["core.merged"] = call(merged)
+    out["core.merged.unknown"] = call(lambda: core.merged_with(TurnPolicyRegistry([type(
+        "X", (), {"name": "nope", "coordinates": frozenset()})()])))
+
+    # ---- the seams that consult a set ----------------------------------------------
+    def consulted(fn: Any, e: Any, policies: Any, flags: Any = None) -> Any:
+        flags = flags if flags is not None else TurnFlags()
+        events = drained(fn(e, flags, policies))
+        return [events, flags.terminal_yielded, flags.terminal_tool_completed, *leftover(e)]
+
+    out["cancel.core.running"] = call(lambda: consulted(q._cancel_checkpoint, started(), core))
+    out["cancel.core.stopped"] = call(lambda: (lambda e: (e.stop(), consulted(q._cancel_checkpoint, e, core))[1])(
+        started()))
+    out["cancel.host.end"] = call(lambda: consulted(q._cancel_checkpoint, started(),
+                                                    TurnPolicyRegistry([Cancel(TurnDirective.end_turn, "stop")])))
+    out["cancel.host.proceed"] = call(lambda: consulted(q._cancel_checkpoint, started(),
+                                                        TurnPolicyRegistry([Cancel()])))
+    out["cancel.empty"] = call(lambda: consulted(q._cancel_checkpoint, started(), TurnPolicyRegistry([])))
+
+    def effective_stopped() -> Any:
+        e = started()
+        e.turn_policies = TurnPolicyRegistry([Finish()])
+        e.stop()
+        return consulted(q._cancel_checkpoint, e, q._effective_policies(e))
+
+    out["cancel.effective.stopped"] = call(effective_stopped)
+    out["finish.core"] = call(lambda: consulted(q._complete_via_terminal_tool, started(), core))
+    out["finish.host.end"] = call(lambda: consulted(q._complete_via_terminal_tool, started(),
+                                                    TurnPolicyRegistry([Finish(TurnDirective.end_turn, "done")])))
+    out["finish.host.restart"] = call(lambda: consulted(q._complete_via_terminal_tool, started(),
+                                                        TurnPolicyRegistry([Finish(TurnDirective.restart_turn)])))
+
+    def effective_finish() -> Any:
+        e = started()
+        e.turn_policies = TurnPolicyRegistry([Finish(TurnDirective.end_turn, "host")])
+        return consulted(q._complete_via_terminal_tool, e, q._effective_policies(e))
+
+    out["finish.effective.host"] = call(effective_finish)
+
+    def outcome_after(policies: Any) -> Any:
+        e = started()
+        turn = q._turn_at(e, TurnFlags(), TurnCoordinate.terminal_tool_finish)
+        events = drained(policies.apply(turn))
+        o = turn.outcome
+        return [events, o.directive.value, o.reason, o.extra_turn, o.turn_budget]
+
+    def core_object(replace: bool) -> Any:
+        policy = [p for p in core.policies if p.name == "cancellation"][0]
+        kept = policy._teardown
+
+        async def mine(engine: Any) -> Any:
+            yield TurnEvent(type=EventType.STATE_CHANGED, run_id="r", payload={"by": "replaced"})
+
+        e = started()
+        e.stop()
+        turn = q._turn_at(e, TurnFlags(), TurnCoordinate.cancel_checkpoint)
+        if replace:
+            policy._teardown = mine
+        try:
+            events = drained(policy.apply(turn))
+        finally:
+            policy._teardown = kept
+        return [events, turn.outcome.directive.value, turn.outcome.reason, *leftover(e)]
+
+    out["core.object.apply"] = call(lambda: core_object(False))
+    out["core.object.replaced"] = call(lambda: core_object(True))
+
+    def installed_turn(host: bool) -> Any:
+        e = engine()
+        if host:
+            e.turn_policies = TurnPolicyRegistry([Finish(TurnDirective.end_turn, "host")])
+        e.turn_policies = q._effective_policies(e)
+        e.history.append(Message(role=MessageRole.user, content_blocks=[TextBlock(text="q")]))
+        e.llm.queue_response(text="ok")
+        events = drained(q._drive_turn(e), False)
+        return [events, e.state.value, len(e.turn_policies.policies)]
+
+    out["gen.drive_turn.effective"] = call(lambda: installed_turn(False))
+    out["gen.drive_turn.effective.host"] = call(lambda: installed_turn(True))
+    out["registry.apply.host"] = call(lambda: outcome_after(TurnPolicyRegistry([Finish(reason="r")])))
+    out["registry.apply.core"] = call(lambda: outcome_after(core))
+    out["registry.apply.merged"] = call(lambda: (lambda e: (setattr(e, "turn_policies", TurnPolicyRegistry(
+        [Finish(TurnDirective.end_turn, "m")])), outcome_after(q._effective_policies(e)))[1])(engine()))
+
+    def verified(**rc: Any) -> Any:
+        e = started(**rc)
+        flags = TurnFlags()
+        made = run(q._finalise_or_verify_first(e, flags))
+        return [made, flags.terminal_tool_completed, *leftover(e)]
+
+    out["finalise.plain"] = call(verified)
+    out["finalise.terminal"] = call(lambda: verified(terminal_tool_name="finish"))
+
+    # ---- the drives ---------------------------------------------------------------------
+    def group_rules(present: bool) -> Any:
+        e = started()
+        if present:
+            e._rules_first_tool_call_ids = {"c1": "web"}
+        events = drained(q._answer_with_group_rules(e, ToolCall(id="c1", name="Read", arguments={})))
+        return [events, dict(e._rules_first_tool_call_ids), *leftover(e)]
+
+    out["gen.group_rules"] = call(lambda: group_rules(True))
+    out["gen.group_rules.missing"] = call(lambda: group_rules(False))
+    out["gen.background_wake"] = call(lambda: (lambda e: [drained(q._background_wake_events(e)),
+                                                          e._background_detach_reported])(started()))
+    for reason in ("terminal_tool_forced_exhausted", ""):
+        out[f"gen.delivered.{reason!r}"] = call(lambda r=reason: (lambda e: [
+            drained(q._complete_on_delivered_answer(e, r)), *leftover(e)])(started()))
+        out[f"gen.preserved.{reason!r}"] = call(lambda r=reason: (lambda e: [
+            drained(q._complete_run_on_preserved_answer(e, reason=r)), *leftover(e)])(started()))
+    out["gen.delivered.soft_stop"] = call(lambda: (lambda e: (q._enter_soft_stop(e, cause="max_turns"), [
+        drained(q._complete_on_delivered_answer(e, "x")), *leftover(e)])[1])(started(soft_stop_enabled=True)))
+    out["gen.delivered.pending"] = call(lambda: (lambda e: [drained(q._complete_on_delivered_answer(e, "x")),
+                                                            e.state.value])(engine()))
+    out["gen.preserved.pending"] = call(lambda: (lambda e: [drained(q._complete_run_on_preserved_answer(
+        e, reason="x")), e.state.value])(engine()))
+
+    # ---- coroutines with a value -------------------------------------------------------
+    rd = ToolCall(id="1", name="Read", arguments={"path": "a"})
+
+    def admitted(content: str, metadata: Any = None, **rc: Any) -> Any:
+        e = engine(**rc)
+        o = DispatchOutcome(tool_call=rd, success=True, content=content, is_error=False, metadata=metadata)
+        made = run(q._admit_fresh_result(e, o))
+        return [made is o, type(made).__name__, made.content[:300], len(made.content),
+                made.tool_call is rd, plain(made.metadata)]
+
+    out["admit.small"] = call(lambda: admitted("hello"))
+    out["admit.empty"] = call(lambda: admitted(""))
+    out["admit.untrusted"] = call(lambda: admitted("hello", {"protocore.tool_output_untrusted": True}))
+    out["admit.untrusted.false"] = call(lambda: admitted("hello", {"protocore.tool_output_untrusted": False}))
+    out["admit.large"] = call(lambda: admitted("word " * 6000)[2:4])
+    out["admit.large.untrusted"] = call(lambda: admitted("word " * 6000, {"protocore.tool_output_untrusted": True})[3])
+
+    class Classifier:
+        def __init__(self, answer: Any) -> None:
+            self.answer, self.asked = answer, []
+
+        async def choose_effort(self, request: Any) -> Any:
+            self.asked.append([request.base_effort, request.model, request.run_id])
+            if isinstance(self.answer, Exception):
+                raise self.answer
+            return self.answer
+
+    def classified(answer: Any, twice: bool = False, live: Any = None) -> Any:
+        import dataclasses
+
+        e = engine()
+        classifier = Classifier(answer)
+        e.config = dataclasses.replace(e.config, reasoning_effort_classifier=classifier)
+        if live is not None:
+            e._live_reasoning_effort = live
+        made = [event(run(q._classify_reasoning_effort(e)))]
+        if twice:
+            made.append(event(run(q._classify_reasoning_effort(e))))
+        return [made, classifier.asked, e._classified_reasoning_effort, e._reasoning_effort_classified]
+
+    out["effort.none"] = call(lambda: [event(run(q._classify_reasoning_effort(engine())))])
+    out["effort.high"] = call(lambda: classified("high"))
+    out["effort.twice"] = call(lambda: classified("low", twice=True))
+    out["effort.bogus"] = call(lambda: classified("bogus"))
+    out["effort.no_answer"] = call(lambda: classified(None))
+    out["effort.raises"] = call(lambda: classified(ValueError("no")))
+    out["effort.live"] = call(lambda: classified("high", live="low"))
+
+    def skills(text: Any, store: str = "own") -> Any:
+        e = engine()
+
+        async def seed() -> None:
+            await e.skills.upsert(e.config.account_id, SkillManifest(id="deploy", name="deploy", description="d"), "B1")
+            await e.skills.upsert(e.config.account_id, SkillManifest(id="u-2", name="lint", description="l"), "B2")
+
+        asyncio.run(seed())
+        from protocore.tests_support.adapters import InMemorySkillStore
+
+        target = e.skills if store == "own" else InMemorySkillStore()
+        made = run(q._load_triggered_skill_bodies(e, target, text))
+        return [type(made).__name__, [plain(b.model_dump(mode="json")) for b in made]]
+
+    for label, text in (
+        ("none", None), ("empty", ""), ("no_tags", "hello"),
+        ("one", "<command-name>deploy</command-name>"),
+        ("by_name", "<command-name> lint </command-name>"),
+        ("missing", "<command-name>nope</command-name>"),
+        ("dup", "<command-name>deploy</command-name> <COMMAND-NAME>deploy</command-name> <command-name>lint</command-name>"),
+        ("int", 5), ("zero", 0), ("bytes", b"<command-name>deploy</command-name>"),
+    ):
+        out[f"skills.{label}"] = call(lambda t=text: skills(t))
+    out["skills.other_store"] = call(lambda: skills("<command-name>deploy</command-name>", store="other"))
+    out["skills.cap"] = call(lambda: (lambda e: (asyncio.run(e.skills.upsert(
+        e.config.account_id, SkillManifest(id="lint", name="lint", description="l"), "B2")), [
+        b.body for b in run(q._load_triggered_skill_bodies(
+            e, e.skills, "<command-name>nope</command-name><command-name>lint</command-name>"))])[1])(
+        engine(max_skills_per_run=1)))
+
+    class Chain:
+        def __init__(self, steps: int) -> None:
+            self.steps, self.reasons = steps, []
+            from protocore.tests_support.adapters import InMemoryLLMProvider
+
+            self.provider = InMemoryLLMProvider()
+
+        def current(self) -> Any:
+            return self.provider
+
+        def current_model_name(self) -> str:
+            return f"model-{len(self.reasons)}"
+
+        async def advance(self, *, reason: str) -> bool:
+            if self.steps <= 0:
+                return False
+            self.steps -= 1
+            self.reasons.append(reason)
+            return True
+
+        def attempted(self) -> list:
+            return []
+
+    def advanced(exc: Any, steps: int = 1, chain: bool = True, times: int = 1, **rc: Any) -> Any:
+        e = engine(**rc)
+        c = Chain(steps) if chain else None
+        e.provider_chain = c
+        made = [run(q._advance_provider_chain(e, exc, kind="rate_limit")) for _ in range(times)]
+        return [made, e.config.model_name, e._provider_chain_advances, c.reasons if c else None,
+                (e.llm is c.provider) if c else None]
+
+    out["chain.none"] = call(lambda: advanced(LLMRateLimitError("slow"), chain=False))
+    out["chain.rate_limit"] = call(lambda: advanced(LLMRateLimitError("slow")))
+    out["chain.value_error"] = call(lambda: advanced(ValueError("x")))
+    out["chain.exhausted"] = call(lambda: advanced(LLMRateLimitError("slow"), steps=0))
+    out["chain.cap"] = call(lambda: advanced(LLMRateLimitError("slow"), steps=5, times=3,
+                                             llm_provider_chain_max_advances=2))
+    out["chain.budget"] = call(lambda: advanced(LLMRateLimitError("slow"), recovery_budget_max_attempts=0))
+
+    # ---- the durable dispatch start ------------------------------------------------------
+    def durable(replay: str, safe: bool) -> Any:
+        e = engine()
+        intent = IntentRecord(operation_id="op", tool_name="Write", tool_call_id="1", reserved_result_ids=["1"],
+                              replay=replay, repeat_safe=safe)
+        e.open_intents = [intent]
+        start = q._durable_dispatch_start(e, intent)
+        if start is None:
+            return None
+        made = run(start(ToolCall(id="1", name="Write", arguments={})))
+        return [type(start).__name__ != "NoneType", made, intent.state, [i.state for i in e.open_intents]]
+
+    out["durable.safe"] = call(lambda: durable("never", True))
+    out["durable.unsafe"] = call(lambda: durable("never", False))
+
+    # ---- the provider-stream adapter -----------------------------------------------------
+    def adapted(items: list, coroutine: bool = False) -> Any:
+        async def upstream() -> Any:
+            for item in items:
+                yield item
+
+        async def opened() -> Any:
+            return upstream()
+
+        async def go() -> list:
+            source = opened() if coroutine else upstream()
+            return [[d.kind.value, d.content, d.is_block_end] async for d in q._as_provider_deltas(source)]
+
+        return asyncio.run(go())
+
+    d1 = ProviderDelta(kind=ProviderDeltaKind.text, content="a")
+    d2 = ProviderDelta(kind=ProviderDeltaKind.thinking, content="t")
+    ev = LLMStreamEvent(name="content_block_delta", payload={"text": "x"})
+    stop = LLMStreamEvent(name="content_block_stop")
+    out["deltas.deltas"] = call(lambda: adapted([d1, ev, d2]))
+    out["deltas.events"] = call(lambda: adapted([ev, d1, stop, LLMStreamEvent(name="message_start")]))
+    out["deltas.empty"] = call(lambda: adapted([]))
+    out["deltas.none_first"] = call(lambda: adapted([None, d1]))
+    out["deltas.unknown"] = call(lambda: adapted([3, d1]))
+    out["deltas.coroutine"] = call(lambda: adapted([d1], coroutine=True))
+    out["deltas.not_iterable"] = call(lambda: asyncio.run(_first(q._as_provider_deltas(5))))
+
+
+async def _first(gen: Any) -> Any:
+    async for item in gen:
+        return item
+    return None
 
 
 if __name__ == "__main__":

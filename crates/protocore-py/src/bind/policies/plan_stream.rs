@@ -54,12 +54,39 @@ enum Mode {
     Over,
 }
 
+/// Whose copy of the adapter a stream is: the two differ only in the
+/// warning an item of neither kind gets and the logger it goes to.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Flavour {
+    /// `loop_strategies._normalised_deltas`.
+    Plan,
+    /// `query._as_provider_deltas` (`query.py:13627`).
+    Query,
+}
+
+impl Flavour {
+    fn logger_module(self) -> &'static str {
+        match self {
+            Flavour::Plan => MODULE,
+            Flavour::Query => "protocore.runtime.query",
+        }
+    }
+
+    fn unknown_item(self) -> &'static str {
+        match self {
+            Flavour::Plan => "deep_strategy: unknown plan-stream item type: %s",
+            Flavour::Query => "unknown LLM stream item type: %s",
+        }
+    }
+}
+
 /// The async iterator `_normalised_deltas(upstream)` returns.
 #[pyclass(
     name = "_normalised_deltas",
     module = "protocore.runtime.loop_strategies"
 )]
 pub(crate) struct PyNormalisedDeltas {
+    flavour: Flavour,
     upstream: Option<Py<PyAny>>,
     /// The resolved upstream's iterator.
     iterator: Option<Py<PyAny>>,
@@ -211,7 +238,16 @@ impl DeltaNext {
 
     fn resolved(&mut self, py: Python<'_>, resolved: Bound<'_, PyAny>) -> PyResult<Next> {
         let stream = self.stream.bind(py);
-        let it = py.import("builtins")?.getattr("aiter")?.call1((&resolved,));
+        // `async for item in resolved`: an object without `__aiter__` is
+        // the interpreter's `TypeError` for an `async for`.
+        let it = if resolved.get_type().hasattr("__aiter__")? {
+            py.import("builtins")?.getattr("aiter")?.call1((&resolved,))
+        } else {
+            Err(pyo3::exceptions::PyTypeError::new_err(format!(
+                "'async for' requires an object with __aiter__ method, got {}",
+                resolved.get_type().name()?
+            )))
+        };
         let it = match it {
             Ok(it) => it,
             Err(error) => {
@@ -248,6 +284,11 @@ impl Machine for DeltaNext {
         match mode {
             Mode::Start => self.resolved(py, item),
             Mode::Unread => {
+                // `if first is None: return` - a `None` first item ends the
+                // stream without a word, as no item at all does.
+                if item.is_none() {
+                    return Err(self.over(py));
+                }
                 if is_instance(&item, "ProviderDelta")? {
                     self.stream.bind(py).borrow_mut().mode = Mode::Deltas;
                     return Ok(Next::Return(item.unbind()));
@@ -277,10 +318,9 @@ impl Machine for DeltaNext {
                     return self.pull(py);
                 }
                 let kind = item.get_type().name()?.to_string();
-                logger(py)?.call_method1(
-                    "warning",
-                    ("deep_strategy: unknown plan-stream item type: %s", kind),
-                )?;
+                let flavour = self.stream.bind(py).borrow().flavour;
+                facade_attr(py, flavour.logger_module(), "_logger")?
+                    .call_method1("warning", (flavour.unknown_item(), kind))?;
                 Err(self.over(py))
             }
             Mode::Deltas => {
@@ -321,20 +361,24 @@ impl PyNormalisedDeltas {
 #[pyfunction]
 #[pyo3(name = "_normalised_deltas")]
 fn normalised_deltas(upstream: &Bound<'_, PyAny>) -> PyResult<Py<PyNormalisedDeltas>> {
+    adapted_deltas(upstream, Flavour::Plan)
+}
+
+/// The adapter of `flavour` over `upstream`, before its first step.
+pub(crate) fn adapted_deltas(
+    upstream: &Bound<'_, PyAny>,
+    flavour: Flavour,
+) -> PyResult<Py<PyNormalisedDeltas>> {
     Py::new(
         upstream.py(),
         PyNormalisedDeltas {
+            flavour,
             upstream: Some(upstream.clone().unbind()),
             iterator: None,
             bridged: None,
             mode: Mode::Start,
         },
     )
-}
-
-/// The module's logger, `get_logger(__name__)`.
-fn logger(py: Python<'_>) -> PyResult<Bound<'_, PyAny>> {
-    facade_attr(py, MODULE, "_logger")
 }
 
 fn lazy(py: Python<'_>, name: &str) -> PyResult<Option<Py<PyAny>>> {

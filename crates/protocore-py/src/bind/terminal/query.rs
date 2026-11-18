@@ -522,7 +522,7 @@ fn maybe_inject_pre_terminal_self_verify(engine: &Bound<'_, PyAny>) -> PyResult<
             Box::pin(async move {
                 core::maybe_inject_pre_terminal_self_verify(&engine, &mut cx)
                     .await
-                    .map(Some)
+                    .map(|flag| Some(super::engine_gens::flag(flag)))
             })
         }),
     )
@@ -562,7 +562,7 @@ fn maybe_drive_longfile_convergence(engine: &Bound<'_, PyAny>) -> PyResult<Py<Py
             Box::pin(async move {
                 core::maybe_drive_longfile_convergence_yielding(&engine, &cx)
                     .await
-                    .map(Some)
+                    .map(|flag| Some(super::engine_gens::flag(flag)))
             })
         }),
     )

@@ -146,7 +146,10 @@ fn resolve_skill_bundle_py(
         native,
         Box::new(move |engine, mut cx| {
             Box::pin(async move {
-                let bundle = resolve_skill_bundle(&engine, &mut cx, &skill_name).await?;
+                // `store` is the engine's own (`engines_store`): the port the
+                // turn reads.
+                let store = cx.ports().skills.clone();
+                let bundle = resolve_skill_bundle(&engine, &mut cx, &*store, &skill_name).await?;
                 Ok(Value::new(move |py| match bundle {
                     Some(bundle) => bundle.to_host(py),
                     None => Ok(py.None()),

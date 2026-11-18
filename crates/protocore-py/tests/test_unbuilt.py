@@ -151,7 +151,12 @@ def test_hits_count_refusals(stub: _Unbuilt) -> None:
 
 
 def test_facade_names_are_stand_ins() -> None:
-    from protocore.runtime.query import _as_provider_deltas
+    # Any name of the turn driver's facade still left unbuilt: which ones are
+    # changes as the port goes on.
+    import protocore.runtime.query as query
 
-    assert isinstance(_as_provider_deltas, _Unbuilt)
-    assert "protocore.runtime.query._as_provider_deltas" in _rs.unbuilt_names()
+    prefix = "protocore.runtime.query."
+    left = sorted(n for n in _rs.unbuilt_names() if n.startswith(prefix) and "." not in n[len(prefix):])
+    if not left:
+        pytest.skip("every name of protocore.runtime.query is built")
+    assert isinstance(getattr(query, left[0][len(prefix):]), _Unbuilt)

@@ -447,6 +447,34 @@ async fn answer_with_group_rules(
     persist_snapshot(engine, cx).await
 }
 
+/// `async for evt in _answer_with_group_rules(engine, tool_call)` as the
+/// host calls it (`query.py:11580`): the group is
+/// `engine._rules_first_tool_call_ids.pop(tool_call.id)`, a `KeyError` for
+/// a call that holds none.
+pub async fn answer_with_group_rules_held(
+    engine: &QueryEngine,
+    cx: &CallCx,
+    tool_call: &ToolCall,
+    sink: &mut RoundSink<'_>,
+) -> Result<(), TurnError> {
+    let Some(group) = with_round(engine, |r| {
+        r.rules_first_tool_call_ids.get(&tool_call.id).cloned()
+    }) else {
+        return Err(PortError::exception(
+            [
+                "builtins.KeyError",
+                "builtins.LookupError",
+                "builtins.Exception",
+                "builtins.BaseException",
+            ],
+            tool_call.id.clone(),
+        )
+        .into());
+    };
+    sink.begin(&tool_call.id);
+    answer_with_group_rules(engine, cx, tool_call, &group, sink).await
+}
+
 /// `_terminal_only_error_message(engine, tool_name)`.
 pub(super) fn terminal_only_error_message(engine: &QueryEngine, tool_name: &str) -> String {
     let terminal = resolved_terminal_tool_name(engine)
@@ -949,6 +977,36 @@ pub async fn record_outcome_finished(
     Ok(())
 }
 
+/// The step of `_durable_dispatch_start(engine, intent)` (`:11174`) as the
+/// host awaits it with `intent`, which the host marked dispatched itself:
+/// the engine's own record of the operation is marked as well, the call is
+/// put on record as started (`_record_outcome_started`, `:11313`) and the
+/// snapshot written.
+pub async fn durable_dispatch_start_with(
+    engine: &QueryEngine,
+    cx: &CallCx,
+    tool_call: &ToolCall,
+    intent: &IntentRecord,
+) -> Result<(), TurnError> {
+    engine.with_state_host(|s| {
+        if let Some(at) = s
+            .open_intents
+            .iter()
+            .position(|i| i.operation_id == intent.operation_id)
+        {
+            intent::mark_dispatched(&mut s.open_intents[at]);
+        }
+    });
+    if let Some(store) = cx.ports().tool_outcome_store.clone()
+        && !intent.repeat_is_safe()
+    {
+        store
+            .record_started(cx, invocation_record(engine, tool_call, intent, None))
+            .await?;
+    }
+    persist_snapshot(engine, cx).await
+}
+
 /// `_durable_dispatch_start(engine, intent)` (`:11174`): the intent made
 /// durable before the tool runs, for a tool whose repeat is not harmless.
 async fn durable_dispatch_start(
@@ -998,6 +1056,19 @@ pub(super) async fn admit_fresh_result(
     cx: &CallCx,
     outcome: DispatchOutcome,
 ) -> Result<DispatchOutcome, TurnError> {
+    Ok(admit_fresh_result_changed(engine, cx, &outcome)
+        .await?
+        .unwrap_or(outcome))
+}
+
+/// `_admit_fresh_result(engine, outcome)` (`query.py:7014`): `None` when
+/// neither the cut nor the fence changed the outcome, which the reference
+/// then returns as the object it was given.
+pub async fn admit_fresh_result_changed(
+    engine: &QueryEngine,
+    cx: &CallCx,
+    outcome: &DispatchOutcome,
+) -> Result<Option<DispatchOutcome>, TurnError> {
     use crate::runtime::untrusted_output::{fence_overhead_text, fence_untrusted_result};
     let config = engine.config();
     let render =
@@ -1018,15 +1089,15 @@ pub(super) async fn admit_fresh_result(
     let blobs = cx.ports().blobs.clone();
     let capped = crate::runtime::tool_result_entry_cap::cap_fresh_result(
         cx,
-        &outcome,
+        outcome,
         &config.rc,
         blobs.as_ref(),
         &config.tenant_id,
         reserve,
     )
-    .await?
-    .unwrap_or(outcome);
-    Ok(fence_untrusted_result(&capped, Some(&render))?.unwrap_or(capped))
+    .await?;
+    let fenced = fence_untrusted_result(capped.as_ref().unwrap_or(outcome), Some(&render))?;
+    Ok(fenced.or(capped))
 }
 
 /// `_record_chunk_write_success(engine, tool_call)` (`query.py:10013`).
