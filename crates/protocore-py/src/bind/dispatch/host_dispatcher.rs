@@ -27,7 +27,7 @@
 //! awaits it.
 
 use std::sync::Arc;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicUsize, Ordering};
 
 use futures::future::BoxFuture;
 use protocore::contracts::evidence::{EvidenceProducerBinding, EvidenceRecord};
@@ -86,15 +86,17 @@ pub(crate) fn host_dispatcher(
     if value.cast::<PyToolDispatcher>().is_err() {
         return Ok(None);
     }
-    // Read before the object is looked at: a change made while it is read
-    // is seen at the next application.
-    let seen = watch::generation();
     let (inputs, watched) = read_cap_inputs(value)?;
     Ok(Some(Arc::new(PyHostDispatcher {
+        entry: AtomicUsize::new(
+            watched
+                .as_ref()
+                .map_or(NO_ENTRY, watch::Registration::index),
+        ),
+        watched: LevelLock::new(Level::Cell, watched),
         dispatcher: crate::gc::host_ref(value),
         engine: Arc::new(engine.clone().unbind()),
         inputs: LevelLock::new(Level::Cell, inputs),
-        seen: AtomicU64::new(if watched { seen } else { NOT_SEEN }),
     })))
 }
 
@@ -104,8 +106,9 @@ pub(crate) fn host_dispatcher(
 /// (`self._roles`, `self._resilience_classifier`,
 /// `tool_dispatch.py:1146-1152`), through the object, so a property of a
 /// subclass answers. The object's type and instance dictionary are
-/// watched from here on ([`watch`]); whether they are is the second value.
-fn read_cap_inputs(value: &Bound<'_, PyAny>) -> PyResult<(CapInputs, bool)> {
+/// watched from here on ([`watch`]); the second value, while kept, says
+/// they are.
+fn read_cap_inputs(value: &Bound<'_, PyAny>) -> PyResult<(CapInputs, Option<watch::Registration>)> {
     let py = value.py();
     let base = py.get_type::<PyToolDispatcher>();
     let cls = value.get_type();
@@ -157,32 +160,36 @@ fn read_cap_inputs(value: &Bound<'_, PyAny>) -> PyResult<(CapInputs, bool)> {
             }
         }
     }
-    let watched = watched && !computed;
+    let watched = watched.filter(|_| !computed);
     let roles = super::dispatcher::roles_of(&value.getattr("_roles")?)?;
     let classifier = value.getattr("_resilience_classifier")?;
     let classifier = (!classifier.is_none()).then(|| detect::resilience_classifier(&classifier));
     Ok(((roles, classifier), watched))
 }
 
-/// [`PyHostDispatcher::seen`] of an object that could not be watched: no
-/// generation is ever equal to it, so the object is read at every
-/// application.
-const NOT_SEEN: u64 = u64::MAX;
+/// [`PyHostDispatcher::entry`] of a dispatcher whose object's dictionary is
+/// not listed.
+const NO_ENTRY: usize = usize::MAX;
 
 /// What the consecutive-error cap reads off a dispatcher: its roles and its
 /// classifier.
 type CapInputs = (Arc<ToolRoleMap>, Option<Arc<dyn ResilienceClassifier>>);
 
 struct PyHostDispatcher {
+    /// [`watch::Registration::index`] of `watched`, [`NO_ENTRY`] without
+    /// one: read without the lock at every application. While its entry is
+    /// unmarked, nothing the object answers from changed since the last
+    /// read, and the object is not read again.
+    entry: AtomicUsize,
+    /// The object's dictionary on the list of those read, while it was
+    /// watched at the last read.
+    watched: LevelLock<Option<watch::Registration>>,
     dispatcher: Arc<Py<PyAny>>,
     /// A weak reference to the engine (the ports are the engine's: a strong
     /// one would keep it alive past its owner).
     engine: Arc<Py<PyAny>>,
     /// The roles and classifier the object answered when it was last read.
     inputs: LevelLock<CapInputs>,
-    /// [`watch::generation`] when the object was last read: while it is
-    /// the same, nothing watched changed and the object is not read again.
-    seen: AtomicU64,
 }
 
 fn no_drive() -> PortError {
@@ -334,8 +341,7 @@ impl HostToolDispatcher for PyHostDispatcher {
     /// since it was last read; otherwise the object is read again on the
     /// loop's thread.
     fn settle(&self, cx: &CallCx) -> Result<(), PortError> {
-        let now = watch::generation();
-        if self.seen.load(Ordering::Acquire) == now {
+        if !watch::changed(self.entry.load(Ordering::Acquire)) {
             return Ok(());
         }
         let Some(drive) = drive_of(cx) else {
@@ -352,8 +358,16 @@ impl HostToolDispatcher for PyHostDispatcher {
             Some(Ok((inputs, watched))) => {
                 let displaced = self.inputs.with(|slot| std::mem::replace(slot, inputs));
                 drop(displaced);
-                self.seen
-                    .store(if watched { now } else { NOT_SEEN }, Ordering::Release);
+                self.entry.store(
+                    watched
+                        .as_ref()
+                        .map_or(NO_ENTRY, watch::Registration::index),
+                    Ordering::Release,
+                );
+                // The new registration is taken before the old one is given
+                // back: the dictionary read is on the list throughout.
+                let given_back = self.watched.with(|slot| std::mem::replace(slot, watched));
+                drop(given_back);
                 Ok(())
             }
             Some(Err(err)) => Err(err),
