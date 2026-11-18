@@ -867,7 +867,7 @@ pub(super) fn invocation_record(
 }
 
 /// `_record_outcome_finished(engine, tool_call, intent, outcome)` (`:11330`).
-pub(super) async fn record_outcome_finished(
+pub async fn record_outcome_finished(
     engine: &QueryEngine,
     cx: &CallCx,
     tool_call: &ToolCall,
@@ -905,15 +905,31 @@ async fn durable_dispatch_start(
         intent::mark_dispatched(&mut s.open_intents[at]);
         Some(s.open_intents[at].clone())
     });
-    if let Some(record) = record
-        && let Some(store) = cx.ports().tool_outcome_store.clone()
-        && !record.repeat_is_safe()
-    {
-        store
-            .record_started(cx, invocation_record(&engine, &tool_call, &record, None))
-            .await?;
+    if let Some(record) = record {
+        record_outcome_started(&engine, cx, &tool_call, &record).await?;
     }
     persist_snapshot(&engine, cx).await
+}
+
+/// `_record_outcome_started(engine, tool_call, intent)` (`query.py:11313`):
+/// a call whose repeat is not harmless on record as handed to its tool,
+/// when a store is wired.
+pub async fn record_outcome_started(
+    engine: &QueryEngine,
+    cx: &CallCx,
+    tool_call: &ToolCall,
+    intent: &IntentRecord,
+) -> Result<(), TurnError> {
+    let Some(store) = cx.ports().tool_outcome_store.clone() else {
+        return Ok(());
+    };
+    if intent.repeat_is_safe() {
+        return Ok(());
+    }
+    store
+        .record_started(cx, invocation_record(engine, tool_call, intent, None))
+        .await?;
+    Ok(())
 }
 
 /// `_admit_fresh_result(engine, outcome)` (`query.py:7014`).

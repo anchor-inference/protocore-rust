@@ -326,7 +326,7 @@ fn dispatch_outcome_is_terminal(
 /// `_replay_dispatch_state(engine, tool_call, outcome)` (`:10579`): the
 /// transcript-order state transitions of one call, after the batch's state
 /// was put back the way it was before the gather.
-fn replay_dispatch_state(
+pub fn replay_dispatch_state(
     engine: &QueryEngine,
     cx: &CallCx,
     tool_call: &ToolCall,
@@ -719,7 +719,7 @@ async fn read_batch_in_step(
 }
 
 /// `_resolve_subagent_tree_budget(engine)` (`query.py:7085`).
-fn resolve_subagent_tree_budget(
+pub fn resolve_subagent_tree_budget(
     engine: &QueryEngine,
 ) -> Result<Arc<SubagentTreeBudget>, TurnError> {
     let rc = engine.rc();
