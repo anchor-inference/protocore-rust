@@ -20,7 +20,6 @@ handed at construction. What moved is the decision to consult it, and the six
 copies of what to do with the answer.
 """
 from __future__ import annotations
-from protocore._rs import _Unbuilt
 from collections.abc import AsyncIterator, Callable
 from typing import Any
 from protocore.contracts.turn_policy import (
@@ -31,5 +30,5 @@ from protocore.contracts.turn_policy import (
 from protocore.runtime.events import TurnEvent
 LongFileSeal = Callable[[Any], AsyncIterator[TurnEvent]]
 LongFileDrive = Callable[[Any], AsyncIterator[TurnEvent | bool]]
-LongFileConvergencePolicy = _Unbuilt("protocore.runtime.turn_policies.longfile.LongFileConvergencePolicy")
+from protocore._rs.runtime.turn_policies.longfile import LongFileConvergencePolicy as LongFileConvergencePolicy
 __all__ = ["LongFileConvergencePolicy", "LongFileDrive", "LongFileSeal"]

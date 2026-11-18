@@ -24,7 +24,6 @@ SECOND time, with the wind-down already run, is exhaustion: it routes to the
 failure terminal, so nothing downstream scores a budget-exhausted run green.
 """
 from __future__ import annotations
-from protocore._rs import _Unbuilt
 from collections.abc import AsyncIterator, Callable
 from typing import Any
 from protocore.contracts.llm import MaxOutputTokensExhausted
@@ -48,5 +47,5 @@ MessageStopEmitter = Callable[[Any, str], TurnEvent]
 TransitionEmitter = Callable[..., TurnEvent]
 OutputBudgetLogger = Callable[[Any, int, int, int], None]
 WindDownFinalizer = Callable[[Any], TurnEvent | None]
-RunCeilingsPolicy = _Unbuilt("protocore.runtime.turn_policies.run_ceilings.RunCeilingsPolicy")
+from protocore._rs.runtime.turn_policies.run_ceilings import RunCeilingsPolicy as RunCeilingsPolicy
 __all__ = ["RunCeilingsPolicy", "WindDownBudget", "WindDownEntry"]

@@ -384,6 +384,11 @@ pub fn replay_dispatch_state(
         (None, Some(Value::String(raw))) => raw.clone(),
         (None, _) => outcome.content.clone(),
     };
+    // `_ensure_tool_dispatcher(engine)._apply_consecutive_error_cap`: the
+    // host's dispatcher is looked at again for this application.
+    if let Some(host) = cx.ports().tool_dispatcher.clone() {
+        host.settle(cx)?;
+    }
     let dispatcher = serial::tool_dispatcher(engine, cx);
     let (final_kind, final_message) = dispatcher.apply_consecutive_error_cap(
         cx,

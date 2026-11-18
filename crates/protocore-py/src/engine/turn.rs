@@ -257,14 +257,25 @@ impl TurnBody for EngineTurn {
             self.virtual_loop = keeps_virtual_time(py)?;
             return Ok(());
         }
+        // The message the host passed is the one the history holds
+        // (`self.history.append(initial_message)`): its allocation, with
+        // the object remembered as the message's object, so
+        // `engine.history[-1] is msg` and the provider's request hands that
+        // object too.
         let message = match self.message.take() {
-            Some(m) => Some(Message::from_host(m.bind(py))?),
+            Some(m) => Some(match core.as_ref() {
+                Some(core) => match core.get().history_object(py)? {
+                    Some(history) => history.borrow().message_of(m.bind(py))?,
+                    None => Arc::new(Message::from_host(m.bind(py))?),
+                },
+                None => Arc::new(Message::from_host(m.bind(py))?),
+            }),
             None => None,
         };
         look()?;
         let admitted = self
             .engine
-            .admit(message)
+            .admit_shared(message)
             .map_err(|e| PyValueError::new_err(e.to_string()))?;
         self.admitted = Some(admitted);
         self.virtual_loop = keeps_virtual_time(py)?;

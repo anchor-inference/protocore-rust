@@ -132,9 +132,15 @@ in the three modules.
   (`_mark_in_flight` of the drain, `_durable_dispatch_start` of the serial
   path) on a drive of its own in the task of the host's code that awaits it.
   The replay's consecutive-error cap stays the crate's, with the object's
-  `_roles` and `_resilience_classifier`; a class that defines its own
-  `_apply_consecutive_error_cap` or `_error_signature` is refused at the
-  assignment. A generator that ends without a `DispatchOutcome` is
+  `_roles` and `_resilience_classifier` as the object answers them at each
+  application, as the pin's `_ensure_tool_dispatcher(engine)._apply_consecutive_error_cap`
+  reads them: `HostToolDispatcher::settle` reads the object again only when
+  its type (or a base) or its instance `__dict__` changed since the last
+  read, which the interpreter's type and dictionary watchers tell
+  (`host_dispatcher/watch.rs`, one atomic load when nothing changed). An
+  `_apply_consecutive_error_cap` or `_error_signature` defined on the
+  object or a class of its MRO is refused at the assignment, or - defined
+  later - at the next application. A generator that ends without a `DispatchOutcome` is
   `UnbuiltError`.
 - **The round** (`query/dispatch.rs`, `query/dispatch/serial.rs`).
   `dispatch_tool_calls` is the inline block of
@@ -229,6 +235,31 @@ and two delegations of one message overlapping.
   inside the `tool_execute` around-chain; the run state's
   `IRunToolErrorCounter` is counted.
 
+- **Private names of `runtime.tool_dispatch`** (`bind/dispatch/private_names.rs`):
+  the ten normalisation patterns are `re.compile` of the crate's own
+  `MODULE_PATTERNS` (the text the dispatch matches with); `_ARGUMENT_ERRORS`,
+  `_logger`; the helpers call the crate where the answer is its decision
+  (`_invoke_tool_raced_with_cancel` is the crate's
+  `invoke_tool_raced_with_cancel` driven on the host's loop,
+  `_record_tool_call_soft_cap_warning` counts on the native run state,
+  `_append_soft_cap_warning_to_content`, `_annotate_tool_result_event`,
+  `_contract_hallucination_hint`, the constants' fallbacks, the line of an
+  unseen tool) and read the host's own objects otherwise (a context's
+  attributes, a metadata bag, the dict a replay is recorded in), so what the
+  host put in a bag stays the object it put there. Pin parity:
+  `crates/protocore-py/tests/test_dispatch_private_names.py` (pin and wheel
+  asked the same 239 questions, also for the `query_engine` and
+  `contracts.types` names below).
+- **Private names of `runtime.query_engine`** (`engine/private_names.rs`):
+  `PromptAnchor` and `_RunContinuity` are frozen dataclasses a host can
+  subclass with an `__init__` of its own (`types/dataclass/open.rs`);
+  `_REQUIRED_CONTINUITY_FIELDS` and `_READER_TURN_INTERIOR_EVENT_TYPES` are the
+  crate's vocabularies; the snapshot readers build the facade's records.
+- **Private names of `contracts.types`** (`types/contracts/types.rs`):
+  `_reject_non_finite_floats` / `_scan_for_non_finite` are the walk the models'
+  own validators use, `_cap_tool_images` the crate's cap,
+  `_ORIGIN_BY_RECOVERY_KIND` / `_ORIGIN_VALUES` the crate's table.
+
 ## Where it stops
 
 - `TurnError::Unbuilt` (area `dispatch`): a host tree permit that is not
@@ -268,9 +299,11 @@ and two delegations of one message overlapping.
 ## Known differences
 
 - The soft cap counts under the run state's own lock rather than awaiting the
-  host's lock object; it stores the run's shared tool lock as
-  `cap_state.lock` as the pin does, and leaves it `None` where the pin would
-  mint a fresh `asyncio.Lock` (no shared lock on the run state). The run
+  host's lock object. What `cap_state.lock` holds afterwards is the pin's:
+  the lock it had, else the run's shared tool lock, else - when neither is
+  there or neither has `__aenter__` - a fresh `asyncio.Lock` made by the
+  binding when it writes the state back
+  (`ToolCallSoftCapState::lock_minted`; `test_dispatch_soft_cap_lock.py`). The run
   state is read from the host's object when a dispatch starts and written
   back when it ends; the soft cap's counts and warnings are taken from the
   host's object only when the host changed them since the last write-back,
@@ -310,6 +343,11 @@ and two delegations of one message overlapping.
   being matched.
 - `stricter_permission_mode` and `narrow_child_capabilities` read modes and
   tool names as `str` (a non-`str` raises `TypeError`).
+
+- A call of one of the private helpers that its signature refuses raises the
+  interpreter's `TypeError` type with PyO3's wording.
+- `_invoke_tool_raced_with_cancel` refuses an `effective_timeout` that is not
+  a finite number (`ValueError`); the pin hands it to `asyncio.wait_for`.
 
 ## Files
 

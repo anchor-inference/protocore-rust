@@ -19,9 +19,16 @@ use pyo3::types::{PyBool, PyDict, PyList, PyString, PyTuple, PyType};
 use protocore::contracts::tool_roles::ToolRoleMap;
 use protocore::runtime::context::session_memory as sm;
 
-use super::common::{HostHistory, message_to_py, messages_of};
+use std::sync::Arc;
+
+use protocore::contracts::types::{
+    COMPACTION_REFERENCE_METADATA_KEY, SESSION_HISTORY_SEED_METADATA_KEY,
+};
+
+use super::common::{HostHistory, message_of, message_to_py, messages_of};
 use crate::bind::leaves::{add_function, facade_attr};
 use crate::surface::namespace;
+use crate::types::pydantic::json_to_py;
 use crate::types::runtime_constants::snapshot_of;
 use crate::types::tool_roles::PyToolRoleMap;
 
@@ -599,6 +606,107 @@ fn build_seed<'py>(
     )
 }
 
+// ---- the module's private helpers --------------------------------------------
+
+/// `_serialize_message(message)`.
+#[pyfunction]
+fn _serialize_message(message: &Bound<'_, PyAny>) -> PyResult<String> {
+    Ok(sm::serialize_message(&*message_of(message)?))
+}
+
+/// `_serialize_turns(messages)`.
+#[pyfunction]
+fn _serialize_turns(messages: &Bound<'_, PyAny>) -> PyResult<String> {
+    Ok(sm::serialize_turns(&messages_of(messages)?))
+}
+
+/// `_parse_args(block)`: a new dict on every call; an `arguments_json` that
+/// is not text is the pin's `{}`.
+#[pyfunction]
+fn _parse_args(py: Python<'_>, block: &Bound<'_, PyAny>) -> PyResult<Py<PyAny>> {
+    let arguments = block.getattr("arguments_json")?;
+    let parsed = match arguments.extract::<&str>() {
+        Ok(text) => sm::parse_args(text),
+        Err(_) => serde_json::Value::Object(serde_json::Map::new()),
+    };
+    json_to_py(py, &parsed)
+}
+
+/// `_is_file_write_tool(name, roles)`.
+#[pyfunction]
+fn _is_file_write_tool(name: &str, roles: PyRef<'_, PyToolRoleMap>) -> bool {
+    sm::is_file_write_tool(name, &roles.inner)
+}
+
+/// `_cap_running_summary(summary, rc)`.
+#[pyfunction]
+fn _cap_running_summary(summary: &str, rc: &Bound<'_, PyAny>) -> PyResult<String> {
+    Ok(sm::cap_running_summary(summary, &*snapshot_of(rc)?))
+}
+
+/// `_tail_by_budget(messages, budget_tokens, rc)`: the caller's own objects.
+#[pyfunction]
+fn _tail_by_budget<'py>(
+    py: Python<'py>,
+    messages: &Bound<'py, PyAny>,
+    budget_tokens: i64,
+    rc: &Bound<'py, PyAny>,
+) -> PyResult<Bound<'py, PyList>> {
+    let history = HostHistory::read(messages)?;
+    let view = sm::tail_by_budget(&history.messages, budget_tokens, &*snapshot_of(rc)?);
+    PyList::new(py, history.answer(py, &view)?)
+}
+
+/// `message.model_copy(update={"metadata": {**message.metadata, key: True, ...}})`:
+/// a copy of the caller's own object, of its own class, with the flags set.
+fn flagged<'py>(message: &Bound<'py, PyAny>, keys: &[&str]) -> PyResult<Bound<'py, PyAny>> {
+    let py = message.py();
+    let metadata = PyDict::new(py);
+    metadata.update(
+        message
+            .getattr("metadata")?
+            .cast::<pyo3::types::PyMapping>()?,
+    )?;
+    for key in keys {
+        metadata.set_item(*key, true)?;
+    }
+    let update = PyDict::new(py);
+    update.set_item("metadata", metadata)?;
+    let kwargs = PyDict::new(py);
+    kwargs.set_item("update", update)?;
+    message.call_method("model_copy", (), Some(&kwargs))
+}
+
+/// `_tag_seeded(message)`.
+#[pyfunction]
+fn _tag_seeded<'py>(message: &Bound<'py, PyAny>) -> PyResult<Bound<'py, PyAny>> {
+    flagged(message, &[SESSION_HISTORY_SEED_METADATA_KEY])
+}
+
+/// `_tag_seeded_reference(message)`.
+#[pyfunction]
+fn _tag_seeded_reference<'py>(message: &Bound<'py, PyAny>) -> PyResult<Bound<'py, PyAny>> {
+    flagged(
+        message,
+        &[
+            SESSION_HISTORY_SEED_METADATA_KEY,
+            COMPACTION_REFERENCE_METADATA_KEY,
+        ],
+    )
+}
+
+/// `_summary_message(running_summary)`.
+#[pyfunction]
+fn _summary_message(py: Python<'_>, running_summary: &str) -> PyResult<Py<PyAny>> {
+    message_to_py(py, &Arc::new(sm::summary_message(running_summary)))
+}
+
+/// `_ledger_message(ledger_text)`.
+#[pyfunction]
+fn _ledger_message(py: Python<'_>, ledger_text: &str) -> PyResult<Py<PyAny>> {
+    message_to_py(py, &Arc::new(sm::ledger_message(ledger_text)))
+}
+
 pub(super) fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
     let ns = namespace::module(m, MODULE)?;
     ns.add_class::<PyArtifactLedger>()?;
@@ -635,5 +743,19 @@ pub(super) fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
     add_function(&ns, MODULE, wrap_pyfunction!(running_summary_needed, &ns)?)?;
     add_function(&ns, MODULE, wrap_pyfunction!(bound_catchup_source, &ns)?)?;
     add_function(&ns, MODULE, wrap_pyfunction!(build_seed, &ns)?)?;
+    for function in [
+        wrap_pyfunction!(_serialize_message, &ns)?,
+        wrap_pyfunction!(_serialize_turns, &ns)?,
+        wrap_pyfunction!(_parse_args, &ns)?,
+        wrap_pyfunction!(_is_file_write_tool, &ns)?,
+        wrap_pyfunction!(_cap_running_summary, &ns)?,
+        wrap_pyfunction!(_tail_by_budget, &ns)?,
+        wrap_pyfunction!(_tag_seeded, &ns)?,
+        wrap_pyfunction!(_tag_seeded_reference, &ns)?,
+        wrap_pyfunction!(_summary_message, &ns)?,
+        wrap_pyfunction!(_ledger_message, &ns)?,
+    ] {
+        add_function(&ns, MODULE, function)?;
+    }
     Ok(())
 }

@@ -2442,9 +2442,96 @@ pub async fn apply_core_policies_yielding(
     cx: &CallCx,
     turn: &mut crate::contracts::turn_policy::TurnContext,
 ) -> Result<(), TurnError> {
+    apply_core_policies_reporting(engine, cx, turn, Arc::new(|_| {})).await
+}
+
+/// What a consultation driven by its caller has written so far, told
+/// before each of its events: the flags and the outcome `turn.outcome` is
+/// now, and that outcome's cell (`TurnOutcomeCell::same_cell` tells a new
+/// one from the one told before). The reference's policies write into the
+/// caller's `TurnContext` as they go, so a consumer of the events reads
+/// there what was written before each one.
+pub type ConsultationReport = Arc<
+    dyn Fn(
+            &(
+                crate::contracts::turn_policy::TurnFlags,
+                crate::contracts::turn_policy::TurnOutcomeCell,
+            ),
+        ) + Send
+        + Sync,
+>;
+
+/// The drive's sink, telling `report` the consultation's state before each
+/// event.
+struct ReportingSink<'s, 'a> {
+    inner: &'s mut super::policies::TurnSink<'a>,
+    flags: crate::contracts::turn_policy::TurnFlagsCell,
+    outcome: Arc<crate::exec::lock::LevelLock<crate::contracts::turn_policy::TurnOutcomeCell>>,
+    report: ConsultationReport,
+}
+
+impl crate::runtime::turn_policies::EventSink for ReportingSink<'_, '_> {
+    fn emit(
+        &mut self,
+        event: TurnEvent,
+    ) -> futures::future::BoxFuture<'_, Result<(), crate::exec::emitter::Closed>> {
+        let outcome = self.outcome.with(|cell| cell.clone());
+        (self.report)(&(self.flags.snapshot(), outcome));
+        self.inner.emit(event)
+    }
+}
+
+/// [`apply_core_policies_yielding`], telling `report` before each event.
+pub async fn apply_core_policies_reporting(
+    engine: &QueryEngine,
+    cx: &CallCx,
+    turn: &mut crate::contracts::turn_policy::TurnContext,
+    report: ConsultationReport,
+) -> Result<(), TurnError> {
     let registry = super::policies::skeleton_core_policies(engine);
     let mut sink = super::policies::TurnSink::new(engine, cx);
-    let ran = registry.apply(cx, turn, &mut sink).await;
+    let current = Arc::new(crate::exec::lock::LevelLock::new(
+        crate::exec::lock::Level::Cell,
+        turn.outcome.clone(),
+    ));
+    let ran = {
+        let mut reporting = ReportingSink {
+            inner: &mut sink,
+            flags: turn.flags.clone(),
+            outcome: current.clone(),
+            report,
+        };
+        let now = current.clone();
+        registry
+            .apply_observed(cx, turn, &mut reporting, &move |cell| {
+                now.with(|slot| *slot = cell.clone());
+            })
+            .await
+    };
+    sink.finish(ran)
+}
+
+/// [`apply_policy_yielding`], telling `report` before each event.
+pub async fn apply_policy_reporting(
+    engine: &QueryEngine,
+    cx: &CallCx,
+    policy: &dyn crate::runtime::turn_policies::NativeTurnPolicy,
+    turn: &crate::contracts::turn_policy::TurnContext,
+    report: ConsultationReport,
+) -> Result<(), TurnError> {
+    let mut sink = super::policies::TurnSink::new(engine, cx);
+    let ran = {
+        let mut reporting = ReportingSink {
+            inner: &mut sink,
+            flags: turn.flags.clone(),
+            outcome: Arc::new(crate::exec::lock::LevelLock::new(
+                crate::exec::lock::Level::Cell,
+                turn.outcome.clone(),
+            )),
+            report,
+        };
+        policy.apply(cx, turn, &mut reporting).await
+    };
     sink.finish(ran)
 }
 

@@ -53,6 +53,64 @@ pub const MIN_ECHO_SENTENCE_CHARS: usize = 30;
 /// Python's `\s` inside a character class.
 const WS: &str = r"\s\x1c-\x1f";
 
+/// `re.escape(text)`: a backslash before each character Python's `re`
+/// treats as special.
+pub fn py_re_escape(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    for c in text.chars() {
+        match c {
+            '\t' => out.push_str("\\\t"),
+            '\n' => out.push_str("\\\n"),
+            '\r' => out.push_str("\\\r"),
+            '\x0b' => out.push_str("\\\x0b"),
+            '\x0c' => out.push_str("\\\x0c"),
+            '(' | ')' | '[' | ']' | '{' | '}' | '?' | '*' | '+' | '-' | '|' | '^' | '$' | '\\'
+            | '.' | '&' | '~' | '#' | ' ' => {
+                out.push('\\');
+                out.push(c);
+            }
+            _ => out.push(c),
+        }
+    }
+    out
+}
+
+/// The heading names as one alternation in Python's dialect, each word
+/// escaped and `and` also spelt `&` (`_heading_alternation`).
+pub fn heading_alternation() -> String {
+    SECTIONS
+        .iter()
+        .map(|(name, _)| {
+            name.split(' ')
+                .map(|word| {
+                    if word == "and" {
+                        "(?:and|&)".to_string()
+                    } else {
+                        py_re_escape(word)
+                    }
+                })
+                .collect::<Vec<_>>()
+                .join(r"\s+")
+        })
+        .collect::<Vec<_>>()
+        .join("|")
+}
+
+/// `_HEADING_RE`'s pattern in Python's dialect (compiled `re.IGNORECASE`).
+pub fn heading_pattern() -> String {
+    format!(
+        r"^\s*(?:#{{1,6}}\s*)?(?:\*\*|__)?\s*(?P<name>{})\s*(?:\*\*|__)?\s*(?:[:\u2014-]\s*(?:\*\*|__)?\s*(?P<rest>.*))?$",
+        heading_alternation()
+    )
+}
+
+/// `_THINK_RE`'s pattern in Python's dialect (`re.DOTALL | re.IGNORECASE`).
+pub const THINK_PATTERN: &str = r"<think>.*?</think>";
+/// `_FENCE_RE`'s pattern in Python's dialect.
+pub const FENCE_PATTERN: &str = r"^\s*```[a-zA-Z]*\s*$";
+/// `_SUMMARY_KEY_RE`'s pattern in Python's dialect (`re.DOTALL`).
+pub const SUMMARY_KEY_PATTERN: &str = r#"^\s*\{\s*"summary"\s*:\s*""#;
+
 /// A summary as it will be committed, and how it got that way (`Carrier`).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Carrier {
@@ -126,7 +184,9 @@ fn summary_key_re() -> &'static Regex {
     })
 }
 
-fn canonical_heading(found: &str) -> Option<&'static str> {
+/// The section a heading spells, whatever its case, spacing or `&`
+/// (`_canonical_heading`).
+pub fn canonical_heading(found: &str) -> Option<&'static str> {
     let key = py_split_join(&found.to_lowercase().replace('&', "and"));
     SECTIONS
         .iter()
@@ -163,7 +223,8 @@ fn lowered_index_to_chars(lowered: &str, byte_index: usize) -> usize {
     lowered[..byte_index].chars().count()
 }
 
-fn strip_reasoning(text: &str) -> String {
+/// The reply without its reasoning blocks (`_strip_reasoning`).
+pub fn strip_reasoning(text: &str) -> String {
     let text = think_re().replace_all(text, "").into_owned();
     let lowered = text.to_lowercase();
     if lowered.contains("<think>") && !lowered.contains("</think>") {
@@ -177,7 +238,8 @@ fn strip_reasoning(text: &str) -> String {
     text
 }
 
-fn strip_fences(text: &str) -> String {
+/// The reply without its code-fence lines (`_strip_fences`).
+pub fn strip_fences(text: &str) -> String {
     text.split('\n')
         .filter(|line| !fence_re().is_match(line))
         .collect::<Vec<_>>()
@@ -186,7 +248,7 @@ fn strip_fences(text: &str) -> String {
 
 /// The text of a JSON string body that may have been cut anywhere
 /// (`_unescape_json_fragment`).
-fn unescape_json_fragment(fragment: &str) -> String {
+pub fn unescape_json_fragment(fragment: &str) -> String {
     let length = fragment.chars().count();
     for cut in 0..FRAGMENT_CUTS {
         let candidate = if cut > 0 {
@@ -206,7 +268,7 @@ fn unescape_json_fragment(fragment: &str) -> String {
 
 /// The text a JSON envelope carries and how it was recovered; `None` when
 /// the text is not one (`_from_json`).
-fn from_json(text: &str) -> Option<(String, &'static str)> {
+pub fn from_json(text: &str) -> Option<(String, &'static str)> {
     let stripped = py_strip(text);
     if !stripped.starts_with('{') {
         return None;
@@ -237,7 +299,9 @@ fn from_json(text: &str) -> Option<(String, &'static str)> {
     Some((unescape_json_fragment(body), "unterminated_json"))
 }
 
-fn normalise(sentence: &str) -> String {
+/// A sentence lowered with its whitespace runs made single spaces
+/// (`_normalise`).
+pub fn normalise(sentence: &str) -> String {
     py_split_join(&sentence.to_lowercase())
 }
 
@@ -285,7 +349,9 @@ pub fn instruction_sentences(instruction: &str, min_chars: usize) -> Vec<String>
         .collect()
 }
 
-fn scrub_echo(lines: Vec<String>, sentences: &[String]) -> (Vec<String>, i64) {
+/// The lines that repeat none of `sentences`, and how many did
+/// (`_scrub_echo`).
+pub fn scrub_echo(lines: Vec<String>, sentences: &[String]) -> (Vec<String>, i64) {
     if sentences.is_empty() {
         return (lines, 0);
     }
@@ -303,7 +369,7 @@ fn scrub_echo(lines: Vec<String>, sentences: &[String]) -> (Vec<String>, i64) {
 }
 
 /// Sections in the order they first appear.
-type Sections = Vec<(String, Vec<String>)>;
+pub type Sections = Vec<(String, Vec<String>)>;
 
 fn section_mut<'s>(sections: &'s mut Sections, name: &str) -> &'s mut Vec<String> {
     let index = match sections.iter().position(|(n, _)| n == name) {
@@ -316,7 +382,9 @@ fn section_mut<'s>(sections: &'s mut Sections, name: &str) -> &'s mut Vec<String
     &mut sections[index].1
 }
 
-fn sectionise(lines: Vec<String>) -> (Sections, bool) {
+/// The lines under the headings they stand under, and whether any heading
+/// was found (`_sectionise`).
+pub fn sectionise(lines: Vec<String>) -> (Sections, bool) {
     let mut sections: Sections = Vec::new();
     let mut current = NOTES_SECTION.to_string();
     let mut headed = false;
@@ -341,7 +409,9 @@ fn sectionise(lines: Vec<String>) -> (Sections, bool) {
     (sections, headed)
 }
 
-fn cut_line(line: &str, budget: i64, rc: &LoopConstants) -> String {
+/// The longest prefix of `line` within `budget` tokens that ends at a word
+/// boundary (`_cut_line`).
+pub fn cut_line(line: &str, budget: i64, rc: &LoopConstants) -> String {
     let mut kept: Vec<&str> = Vec::new();
     for word in line.split(' ') {
         let mut candidate = kept.join(" ");
@@ -362,7 +432,13 @@ fn cut_line(line: &str, budget: i64, rc: &LoopConstants) -> String {
     }
 }
 
-fn clamp_section(lines: &[String], budget: i64, rc: &LoopConstants) -> (Vec<String>, i64, bool) {
+/// The lines of a section within `budget` tokens, what they cost, and
+/// whether any was cut (`_clamp_section`).
+pub fn clamp_section(
+    lines: &[String],
+    budget: i64,
+    rc: &LoopConstants,
+) -> (Vec<String>, i64, bool) {
     let mut kept = Vec::new();
     let mut spent = 0;
     for line in lines {
@@ -387,7 +463,7 @@ fn clamp_section(lines: &[String], budget: i64, rc: &LoopConstants) -> (Vec<Stri
 
 /// Each section's budget: its share, then the unused remainder in section
 /// order (`_allocate`). `sizes` is in the order the sections appeared.
-fn allocate(sizes: &[(String, i64)], budget: i64) -> Vec<(String, i64)> {
+pub fn allocate(sizes: &[(String, i64)], budget: i64) -> Vec<(String, i64)> {
     let has_notes = sizes.iter().any(|(n, _)| n == NOTES_SECTION);
     let share = |name: &str| -> f64 {
         if name == NOTES_SECTION {

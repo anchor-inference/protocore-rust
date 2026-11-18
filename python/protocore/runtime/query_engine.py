@@ -20,7 +20,6 @@ Persistence: snapshot ↔ resume via
 ``message_stop``.
 """
 from __future__ import annotations
-from protocore._rs import _Unbuilt
 import asyncio
 import contextlib
 import hashlib
@@ -147,18 +146,18 @@ from protocore.runtime.loop_state import (
 from protocore.runtime.request_budget import ExactTokenCountCache
 from protocore.runtime.tool_deferral import ToolDeferral, tool_rules_mark, tool_rules_scope
 from protocore.runtime.usage import TokenUsage
-_logger = _Unbuilt("protocore.runtime.query_engine._logger")
+from protocore._rs.runtime.query_engine import _logger as _logger
 from protocore._rs.runtime.query_engine import RUN_MODES as RUN_MODES
 from protocore._rs.runtime.query_engine import REASONING_EFFORTS as REASONING_EFFORTS
-_READER_TURN_INTERIOR_EVENT_TYPES = _Unbuilt("protocore.runtime.query_engine._READER_TURN_INTERIOR_EVENT_TYPES")
-_as_snapshot_count = _Unbuilt("protocore.runtime.query_engine._as_snapshot_count")
-_REQUIRED_CONTINUITY_FIELDS = _Unbuilt("protocore.runtime.query_engine._REQUIRED_CONTINUITY_FIELDS")
-PromptAnchor = _Unbuilt("protocore.runtime.query_engine.PromptAnchor")
-_parse_prompt_anchor = _Unbuilt("protocore.runtime.query_engine._parse_prompt_anchor")
-_RunContinuity = _Unbuilt("protocore.runtime.query_engine._RunContinuity")
-_parse_request_manifest_reference = _Unbuilt("protocore.runtime.query_engine._parse_request_manifest_reference")
-_parse_step_settings = _Unbuilt("protocore.runtime.query_engine._parse_step_settings")
-_parse_run_continuity = _Unbuilt("protocore.runtime.query_engine._parse_run_continuity")
+from protocore._rs.runtime.query_engine import _READER_TURN_INTERIOR_EVENT_TYPES as _READER_TURN_INTERIOR_EVENT_TYPES
+from protocore._rs.runtime.query_engine import _as_snapshot_count as _as_snapshot_count
+from protocore._rs.runtime.query_engine import _REQUIRED_CONTINUITY_FIELDS as _REQUIRED_CONTINUITY_FIELDS
+from protocore._rs.runtime.query_engine import PromptAnchor as PromptAnchor
+from protocore._rs.runtime.query_engine import _parse_prompt_anchor as _parse_prompt_anchor
+from protocore._rs.runtime.query_engine import _RunContinuity as _RunContinuity
+from protocore._rs.runtime.query_engine import _parse_request_manifest_reference as _parse_request_manifest_reference
+from protocore._rs.runtime.query_engine import _parse_step_settings as _parse_step_settings
+from protocore._rs.runtime.query_engine import _parse_run_continuity as _parse_run_continuity
 from protocore._rs.runtime.query_engine import QueryEngineConfig as QueryEngineConfig
 from protocore._rs.runtime.query_engine import QueryEngine as QueryEngine
 __all__ = [

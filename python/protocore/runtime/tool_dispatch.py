@@ -47,7 +47,6 @@ outcome to mutate engine state (append tool result to history,
 transition to ``AWAITING`` on approval).
 """
 from __future__ import annotations
-from protocore._rs import _Unbuilt
 import asyncio
 import contextlib
 import difflib
@@ -128,13 +127,13 @@ from protocore.runtime.tool_preconditions import (
 )
 from protocore.runtime.tool_retrieval import tool_line
 from protocore.tools.ask_user import AskUserPauseRequested
-_logger = _Unbuilt("protocore.runtime.tool_dispatch._logger")
-_admission_deferred = _Unbuilt("protocore.runtime.tool_dispatch._admission_deferred")
-_metadata_flag = _Unbuilt("protocore.runtime.tool_dispatch._metadata_flag")
-_resolve_max_data_nesting_depth = _Unbuilt("protocore.runtime.tool_dispatch._resolve_max_data_nesting_depth")
-_run_constants = _Unbuilt("protocore.runtime.tool_dispatch._run_constants")
-_coerce_non_negative_int = _Unbuilt("protocore.runtime.tool_dispatch._coerce_non_negative_int")
-_resolve_tool_timeout_seconds = _Unbuilt("protocore.runtime.tool_dispatch._resolve_tool_timeout_seconds")
+from protocore._rs.runtime.tool_dispatch import _logger as _logger
+from protocore._rs.runtime.tool_dispatch import _admission_deferred as _admission_deferred
+from protocore._rs.runtime.tool_dispatch import _metadata_flag as _metadata_flag
+from protocore._rs.runtime.tool_dispatch import _resolve_max_data_nesting_depth as _resolve_max_data_nesting_depth
+from protocore._rs.runtime.tool_dispatch import _run_constants as _run_constants
+from protocore._rs.runtime.tool_dispatch import _coerce_non_negative_int as _coerce_non_negative_int
+from protocore._rs.runtime.tool_dispatch import _resolve_tool_timeout_seconds as _resolve_tool_timeout_seconds
 
 
 class ToolDispatchCancelled(asyncio.CancelledError):
@@ -149,13 +148,13 @@ class ToolDispatchCancelled(asyncio.CancelledError):
     """
 
 
-_run_cancel_event = _Unbuilt("protocore.runtime.tool_dispatch._run_cancel_event")
-_tool_cancel_drain_seconds = _Unbuilt("protocore.runtime.tool_dispatch._tool_cancel_drain_seconds")
-_invoke_tool_raced_with_cancel = _Unbuilt("protocore.runtime.tool_dispatch._invoke_tool_raced_with_cancel")
-_record_tool_call_soft_cap_warning = _Unbuilt("protocore.runtime.tool_dispatch._record_tool_call_soft_cap_warning")
-_append_soft_cap_warning_to_content = _Unbuilt("protocore.runtime.tool_dispatch._append_soft_cap_warning_to_content")
-_merge_soft_cap_warning_metadata = _Unbuilt("protocore.runtime.tool_dispatch._merge_soft_cap_warning_metadata")
-_annotate_tool_result_event = _Unbuilt("protocore.runtime.tool_dispatch._annotate_tool_result_event")
+from protocore._rs.runtime.tool_dispatch import _run_cancel_event as _run_cancel_event
+from protocore._rs.runtime.tool_dispatch import _tool_cancel_drain_seconds as _tool_cancel_drain_seconds
+from protocore._rs.runtime.tool_dispatch import _invoke_tool_raced_with_cancel as _invoke_tool_raced_with_cancel
+from protocore._rs.runtime.tool_dispatch import _record_tool_call_soft_cap_warning as _record_tool_call_soft_cap_warning
+from protocore._rs.runtime.tool_dispatch import _append_soft_cap_warning_to_content as _append_soft_cap_warning_to_content
+from protocore._rs.runtime.tool_dispatch import _merge_soft_cap_warning_metadata as _merge_soft_cap_warning_metadata
+from protocore._rs.runtime.tool_dispatch import _annotate_tool_result_event as _annotate_tool_result_event
 from protocore._rs.runtime.tool_dispatch import _DEFAULT_CONSECUTIVE_ERROR_CAP as _DEFAULT_CONSECUTIVE_ERROR_CAP
 from protocore._rs.runtime.tool_dispatch import TOOL_CALL_SOFT_CAP_METADATA_KEY as TOOL_CALL_SOFT_CAP_METADATA_KEY
 from protocore._rs.runtime.tool_dispatch import TOOL_CALL_SOFT_CAP_WARNINGS_METADATA_KEY as TOOL_CALL_SOFT_CAP_WARNINGS_METADATA_KEY
@@ -163,17 +162,17 @@ from protocore._rs.runtime.tool_dispatch import _TRANSPORT_DOWN_CANONICAL_SUFFIX
 from protocore._rs.runtime.tool_dispatch import _DEFAULT_TRANSPORT_DOWN_THRESHOLD as _DEFAULT_TRANSPORT_DOWN_THRESHOLD
 from protocore._rs.runtime.tool_dispatch import _STRING_TYPE_CANONICAL_MARKER as _STRING_TYPE_CANONICAL_MARKER
 from protocore._rs.runtime.tool_dispatch import _DEFAULT_STRING_TYPE_TERMINAL_CAP as _DEFAULT_STRING_TYPE_TERMINAL_CAP
-_UUID_RE = _Unbuilt("protocore.runtime.tool_dispatch._UUID_RE")
-_HEX_TOKEN_RE = _Unbuilt("protocore.runtime.tool_dispatch._HEX_TOKEN_RE")
-_NUMBER_RE = _Unbuilt("protocore.runtime.tool_dispatch._NUMBER_RE")
-_TIMEOUT_DURATION_RE = _Unbuilt("protocore.runtime.tool_dispatch._TIMEOUT_DURATION_RE")
-_SHELL_CMD_MISSING_PATTERNS = _Unbuilt("protocore.runtime.tool_dispatch._SHELL_CMD_MISSING_PATTERNS")
-_STRING_TYPE_VALIDATION_PATTERN = _Unbuilt("protocore.runtime.tool_dispatch._STRING_TYPE_VALIDATION_PATTERN")
-_QUOTED_REGEX = _Unbuilt("protocore.runtime.tool_dispatch._QUOTED_REGEX")
-_FILE_PATH_REGEX = _Unbuilt("protocore.runtime.tool_dispatch._FILE_PATH_REGEX")
-_ERROR_URL_PATTERN = _Unbuilt("protocore.runtime.tool_dispatch._ERROR_URL_PATTERN")
-_CONTRACT_HALLUCINATION = _Unbuilt("protocore.runtime.tool_dispatch._CONTRACT_HALLUCINATION")
-_contract_hallucination_hint = _Unbuilt("protocore.runtime.tool_dispatch._contract_hallucination_hint")
+from protocore._rs.runtime.tool_dispatch import _UUID_RE as _UUID_RE
+from protocore._rs.runtime.tool_dispatch import _HEX_TOKEN_RE as _HEX_TOKEN_RE
+from protocore._rs.runtime.tool_dispatch import _NUMBER_RE as _NUMBER_RE
+from protocore._rs.runtime.tool_dispatch import _TIMEOUT_DURATION_RE as _TIMEOUT_DURATION_RE
+from protocore._rs.runtime.tool_dispatch import _SHELL_CMD_MISSING_PATTERNS as _SHELL_CMD_MISSING_PATTERNS
+from protocore._rs.runtime.tool_dispatch import _STRING_TYPE_VALIDATION_PATTERN as _STRING_TYPE_VALIDATION_PATTERN
+from protocore._rs.runtime.tool_dispatch import _QUOTED_REGEX as _QUOTED_REGEX
+from protocore._rs.runtime.tool_dispatch import _FILE_PATH_REGEX as _FILE_PATH_REGEX
+from protocore._rs.runtime.tool_dispatch import _ERROR_URL_PATTERN as _ERROR_URL_PATTERN
+from protocore._rs.runtime.tool_dispatch import _CONTRACT_HALLUCINATION as _CONTRACT_HALLUCINATION
+from protocore._rs.runtime.tool_dispatch import _contract_hallucination_hint as _contract_hallucination_hint
 
 
 class DispatchErrorKind(StrEnum):
@@ -206,12 +205,12 @@ from protocore._rs.runtime.tool_dispatch import STRUCTURED_ERROR_FINALIZATION_RE
 from protocore._rs.runtime.tool_dispatch import STRUCTURED_ERROR_REASON_KEY as STRUCTURED_ERROR_REASON_KEY
 from protocore._rs.runtime.tool_dispatch import _TOOL_CANCEL_DRAIN_FALLBACK_SECONDS as _TOOL_CANCEL_DRAIN_FALLBACK_SECONDS
 from protocore._rs.runtime.tool_dispatch import _UNKNOWN_TOOL_SUGGESTIONS as _UNKNOWN_TOOL_SUGGESTIONS
-_dispatch_replay_metadata = _Unbuilt("protocore.runtime.tool_dispatch._dispatch_replay_metadata")
-_nesting_exceeds = _Unbuilt("protocore.runtime.tool_dispatch._nesting_exceeds")
+from protocore._rs.runtime.tool_dispatch import _dispatch_replay_metadata as _dispatch_replay_metadata
+from protocore._rs.runtime.tool_dispatch import _nesting_exceeds as _nesting_exceeds
 from protocore._rs.runtime.tool_dispatch import ToolDispatcher as ToolDispatcher
-_ARGUMENT_ERRORS = _Unbuilt("protocore.runtime.tool_dispatch._ARGUMENT_ERRORS")
-_declared_allowlist = _Unbuilt("protocore.runtime.tool_dispatch._declared_allowlist")
-_unseen_tool_signature = _Unbuilt("protocore.runtime.tool_dispatch._unseen_tool_signature")
+from protocore._rs.runtime.tool_dispatch import _ARGUMENT_ERRORS as _ARGUMENT_ERRORS
+from protocore._rs.runtime.tool_dispatch import _declared_allowlist as _declared_allowlist
+from protocore._rs.runtime.tool_dispatch import _unseen_tool_signature as _unseen_tool_signature
 from protocore._rs.runtime.tool_dispatch import consume_transport_down_injection_signal as consume_transport_down_injection_signal
 __all__ = [
     "DispatchErrorKind",

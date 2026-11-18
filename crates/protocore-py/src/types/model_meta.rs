@@ -24,7 +24,7 @@ use pyo3::types::{PyDict, PyFrozenSet, PyList, PyModule, PySet, PyString, PyTupl
 use serde::Serialize;
 use serde_json::Value;
 
-use crate::types::model_catalog::{ANNOTATIONS, ENUMS, MODELS, MODULES, SHARED};
+use crate::types::model_catalog::{ANNOTATIONS, ENUMS, MODELS, MODULES, SERIALIZED, SHARED};
 use crate::types::pydantic::{dump_value, json_from_py, json_to_py, pydantic_validation_error};
 
 /// One field a model declares.
@@ -58,6 +58,9 @@ pub(crate) struct ModelSpec {
     pub schema_error: Option<&'static str>,
     /// Every model and enumeration the schema names, transitively, sorted.
     pub deps: &'static [&'static str],
+    /// The same for the schema of a dump (`mode="serialization"`), where it
+    /// names others.
+    pub ser_deps: Option<&'static [&'static str]>,
     /// The class's `model_config["extra"]` (`None`: Pydantic's default,
     /// `"ignore"`).
     pub extra: Option<&'static str>,
@@ -170,30 +173,152 @@ fn definition_of(name: &str) -> Option<&'static str> {
         .map(|spec| spec.definition)
 }
 
+/// The definition `name` has in a schema of `mode` (`"validation"` or
+/// `"serialization"`).
+fn definition_in(name: &str, mode: &str) -> Option<&'static str> {
+    if mode == "serialization"
+        && let Some(spec) = SERIALIZED.iter().find(|spec| spec.name == name)
+    {
+        return Some(spec.definition);
+    }
+    definition_of(name)
+}
+
 fn parse(text: &str) -> PyResult<Value> {
     serde_json::from_str(text).map_err(|e| pyo3::exceptions::PyValueError::new_err(e.to_string()))
 }
 
+/// What `model_json_schema` was asked: the schema of an input or of a dump,
+/// and the template its references are written with.
+pub(crate) struct SchemaRequest {
+    /// `"validation"` or `"serialization"`.
+    pub mode: String,
+    /// `ref_template`, with `{model}` where the definition's name goes.
+    pub ref_template: String,
+}
+
+impl Default for SchemaRequest {
+    fn default() -> Self {
+        SchemaRequest {
+            mode: "validation".to_string(),
+            ref_template: "#/$defs/{model}".to_string(),
+        }
+    }
+}
+
+impl SchemaRequest {
+    /// The request `model_json_schema(by_alias, ref_template,
+    /// schema_generator, mode)` makes, positional or by keyword.
+    pub(crate) fn read(
+        args: &Bound<'_, PyTuple>,
+        kwargs: Option<&Bound<'_, PyDict>>,
+    ) -> PyResult<SchemaRequest> {
+        let mut request = SchemaRequest::default();
+        let named = ["by_alias", "ref_template", "schema_generator", "mode"];
+        let mut given: Vec<(String, Bound<'_, PyAny>)> = Vec::new();
+        if args.len() > named.len() {
+            return Err(pyo3::exceptions::PyTypeError::new_err(format!(
+                "model_json_schema() takes from 1 to 5 positional arguments but {} were given",
+                args.len() + 1
+            )));
+        }
+        for (index, value) in args.iter().enumerate() {
+            given.push((named[index].to_string(), value));
+        }
+        if let Some(kwargs) = kwargs {
+            for (key, value) in kwargs.iter() {
+                given.push((key.extract::<String>()?, value));
+            }
+        }
+        for (key, value) in given {
+            match key.as_str() {
+                "mode" => {
+                    let mode: String = value.extract()?;
+                    if mode != "validation" && mode != "serialization" {
+                        return Err(pyo3::exceptions::PyValueError::new_err(format!(
+                            "mode must be 'validation' or 'serialization', not {mode:?}"
+                        )));
+                    }
+                    request.mode = mode;
+                }
+                "ref_template" => request.ref_template = value.extract()?,
+                _ => {}
+            }
+        }
+        Ok(request)
+    }
+}
+
+/// `value` with each `#/$defs/<name>` reference written with `template`.
+fn templated(value: &mut Value, template: &str) {
+    protocore::exec::stack::deep(|| match value {
+        Value::Object(map) => {
+            for (key, item) in map.iter_mut() {
+                if key == "$ref"
+                    && let Value::String(reference) = item
+                    && let Some(name) = reference.strip_prefix("#/$defs/")
+                {
+                    *reference = template.replace("{model}", name);
+                    continue;
+                }
+                templated(item, template);
+            }
+        }
+        Value::Array(items) => {
+            for item in items {
+                templated(item, template);
+            }
+        }
+        _ => {}
+    })
+}
+
 /// The schema of a document of one model, definitions and all.
 pub(crate) fn json_schema(py: Python<'_>, name: &str) -> PyResult<Py<PyAny>> {
+    json_schema_for(py, name, &SchemaRequest::default())
+}
+
+/// The schema of one model as `request` asks for it.
+pub(crate) fn json_schema_for(
+    py: Python<'_>,
+    name: &str,
+    request: &SchemaRequest,
+) -> PyResult<Py<PyAny>> {
     let Some(spec) = model(name) else {
         return Err(pyo3::exceptions::PyKeyError::new_err(name.to_string()));
     };
-    if let Some(error) = spec.schema_error {
+    let mode = request.mode.as_str();
+    let dumped = SERIALIZED.iter().find(|entry| entry.name == spec.name);
+    // A field the schema of an input cannot describe (a callable) may be one a
+    // dump leaves out or writes otherwise.
+    if let Some(error) = spec.schema_error
+        && (mode != "serialization" || dumped.is_none())
+    {
         let kind = py
             .import("pydantic.errors")?
             .getattr("PydanticInvalidForJsonSchema")?;
         return Err(PyErr::from_value(kind.call1((error,))?));
     }
-    let body = parse(spec.definition)?;
-    if spec.deps.is_empty() {
+    let (definition, deps) = match mode {
+        "serialization" => (
+            dumped.map_or(spec.definition, |entry| entry.definition),
+            spec.ser_deps.unwrap_or(spec.deps),
+        ),
+        _ => (spec.definition, spec.deps),
+    };
+    let mut body = parse(definition)?;
+    let plain = request.ref_template == "#/$defs/{model}";
+    if deps.is_empty() {
+        if !plain {
+            templated(&mut body, &request.ref_template);
+        }
         return json_to_py(py, &body);
     }
     // The definitions come first, the way the reference writes them out.
     let mut out = serde_json::Map::new();
     let mut defs = serde_json::Map::new();
-    for dep in spec.deps {
-        let Some(text) = definition_of(dep) else {
+    for dep in deps {
+        let Some(text) = definition_in(dep, mode) else {
             return Err(pyo3::exceptions::PyKeyError::new_err((*dep).to_string()));
         };
         defs.insert((*dep).to_string(), parse(text)?);
@@ -204,7 +329,11 @@ pub(crate) fn json_schema(py: Python<'_>, name: &str) -> PyResult<Py<PyAny>> {
             out.insert(key, value);
         }
     }
-    json_to_py(py, &Value::Object(out))
+    let mut out = Value::Object(out);
+    if !plain {
+        templated(&mut out, &request.ref_template);
+    }
+    json_to_py(py, &out)
 }
 
 /// The definitions a set of named models pulls in, themselves included.
@@ -1218,12 +1347,12 @@ pub(crate) fn model_repr(
     let py = slf.py();
     let kind = slf.get_type();
     if let Ok(shadow) = kind.getattr(pyo3::intern!(py, "__protocore_fields__")) {
-        let held = slf.getattr(pyo3::intern!(py, "__dict__"))?;
+        let held = crate::types::model::instance_dict(slf)?;
         for field in shadow.getattr("model_fields")?.try_iter()? {
             let field = field?;
             let value = held
-                .get_item(&field)
-                .unwrap_or_else(|_| py.None().into_bound(py));
+                .get_item(&field)?
+                .unwrap_or_else(|| py.None().into_bound(py));
             parts.push(format!("{}={}", field.str()?, value.repr()?.to_str()?));
         }
     }
@@ -1296,13 +1425,14 @@ macro_rules! model_class_schema {
         impl $pystruct {
             /// The JSON schema of a document of this model.
             #[classmethod]
-            #[pyo3(signature = (**kwargs))]
+            #[pyo3(signature = (*args, **kwargs))]
             fn model_json_schema(
                 cls: &pyo3::Bound<'_, pyo3::types::PyType>,
+                args: &pyo3::Bound<'_, pyo3::types::PyTuple>,
                 kwargs: Option<&pyo3::Bound<'_, pyo3::types::PyDict>>,
             ) -> pyo3::PyResult<pyo3::Py<pyo3::PyAny>> {
-                let _ = kwargs;
-                $crate::types::model_meta::json_schema(cls.py(), $pyname)
+                let request = $crate::types::model_meta::SchemaRequest::read(args, kwargs)?;
+                $crate::types::model_meta::json_schema_for(cls.py(), $pyname, &request)
             }
 
             /// The same schema with every reference written out, for a host

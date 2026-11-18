@@ -22,6 +22,8 @@ use pyo3::types::{PyDict, PyType};
 
 use crate::types::model_catalog::DATACLASSES;
 
+pub(crate) mod open;
+
 /// One field of a dataclass of the pin.
 pub(crate) struct DataclassField {
     pub name: &'static str,
@@ -493,7 +495,14 @@ pub(crate) fn compared<'py>(
 #[macro_export]
 macro_rules! native_dataclass {
     ($pystruct:ident, $pyname:literal, $module:literal) => {
-        #[pyo3::pyclass(frozen, name = $pyname, module = $module)]
+        $crate::native_dataclass!(@class $pystruct, $pyname, $module, []);
+    };
+    // A class the host may subclass, as it may a dataclass of the pin.
+    ($pystruct:ident, $pyname:literal, $module:literal, subclass) => {
+        $crate::native_dataclass!(@class $pystruct, $pyname, $module, [subclass]);
+    };
+    (@class $pystruct:ident, $pyname:literal, $module:literal, [$($flag:ident)?]) => {
+        #[pyo3::pyclass(frozen, $($flag,)? name = $pyname, module = $module)]
         pub(crate) struct $pystruct {
             pub(crate) values: Vec<pyo3::Py<pyo3::PyAny>>,
         }

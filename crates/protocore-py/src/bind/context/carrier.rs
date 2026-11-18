@@ -10,7 +10,7 @@
 
 use pyo3::prelude::*;
 use pyo3::pyclass::CompareOp;
-use pyo3::types::{PyBool, PyString, PyTuple};
+use pyo3::types::{PyBool, PyDict, PyList, PyString, PyTuple};
 
 use protocore::runtime::context::carrier as core;
 
@@ -264,6 +264,125 @@ fn carrier_header(messages: i64, kind: &str, pointer: &str) -> String {
     core::carrier_header(messages, kind, pointer)
 }
 
+// ---- the module's private helpers ---------------------------------------------
+
+/// `_heading_alternation()`.
+#[pyfunction]
+fn _heading_alternation() -> String {
+    core::heading_alternation()
+}
+
+/// `_canonical_heading(found)`.
+#[pyfunction]
+fn _canonical_heading(found: &str) -> Option<&'static str> {
+    core::canonical_heading(found)
+}
+
+/// `_strip_reasoning(text)`.
+#[pyfunction]
+fn _strip_reasoning(text: &str) -> String {
+    core::strip_reasoning(text)
+}
+
+/// `_strip_fences(text)`.
+#[pyfunction]
+fn _strip_fences(text: &str) -> String {
+    core::strip_fences(text)
+}
+
+/// `_unescape_json_fragment(fragment)`.
+#[pyfunction]
+fn _unescape_json_fragment(fragment: &str) -> String {
+    core::unescape_json_fragment(fragment)
+}
+
+/// `_from_json(text)`.
+#[pyfunction]
+fn _from_json(text: &str) -> Option<(String, &'static str)> {
+    core::from_json(text)
+}
+
+/// `_normalise(sentence)`.
+#[pyfunction]
+fn _normalise(sentence: &str) -> String {
+    core::normalise(sentence)
+}
+
+/// `_scrub_echo(lines, sentences)`: the list it was given when there is no
+/// sentence to look for, a new one otherwise.
+#[pyfunction]
+fn _scrub_echo<'py>(
+    py: Python<'py>,
+    lines: &Bound<'py, PyAny>,
+    sentences: &Bound<'py, PyAny>,
+) -> PyResult<(Py<PyAny>, i64)> {
+    let sentences: Vec<String> = sentences
+        .try_iter()?
+        .map(|s| s?.extract::<String>())
+        .collect::<PyResult<_>>()?;
+    if sentences.is_empty() {
+        return Ok((lines.clone().unbind(), 0));
+    }
+    let lines: Vec<String> = lines
+        .try_iter()?
+        .map(|s| s?.extract::<String>())
+        .collect::<PyResult<_>>()?;
+    let (kept, removed) = core::scrub_echo(lines, &sentences);
+    Ok((PyList::new(py, kept)?.into_any().unbind(), removed))
+}
+
+/// `_sectionise(lines)`: the sections in the order they first appear.
+#[pyfunction]
+fn _sectionise<'py>(py: Python<'py>, lines: Vec<String>) -> PyResult<(Bound<'py, PyDict>, bool)> {
+    let (sections, headed) = core::sectionise(lines);
+    let out = PyDict::new(py);
+    for (name, body) in sections {
+        out.set_item(name, PyList::new(py, body)?)?;
+    }
+    Ok((out, headed))
+}
+
+/// `_cut_line(line, budget, rc)`.
+#[pyfunction]
+fn _cut_line(line: &str, budget: i64, rc: &Bound<'_, PyAny>) -> PyResult<String> {
+    Ok(core::cut_line(line, budget, &*snapshot_of(rc)?))
+}
+
+/// `_clamp_section(lines, budget, rc)`.
+#[pyfunction]
+fn _clamp_section<'py>(
+    py: Python<'py>,
+    lines: Vec<String>,
+    budget: i64,
+    rc: &Bound<'py, PyAny>,
+) -> PyResult<(Bound<'py, PyList>, i64, bool)> {
+    let (kept, spent, clamped) = core::clamp_section(&lines, budget, &*snapshot_of(rc)?);
+    Ok((PyList::new(py, kept)?, spent, clamped))
+}
+
+/// `_allocate(sizes, budget)`: a name that is no section is the `KeyError`
+/// of the pin's share table.
+#[pyfunction]
+fn _allocate<'py>(
+    py: Python<'py>,
+    sizes: &Bound<'py, PyDict>,
+    budget: i64,
+) -> PyResult<Bound<'py, PyDict>> {
+    let mut read = Vec::with_capacity(sizes.len());
+    for (name, size) in sizes.iter() {
+        let text: String = name.extract()?;
+        if text != core::NOTES_SECTION && !core::SECTIONS.iter().any(|(n, _)| *n == text) {
+            return Err(pyo3::exceptions::PyKeyError::new_err(name.unbind()));
+        }
+        read.push((text, size.extract::<i64>()?));
+    }
+    let out = PyDict::new(py);
+    for (name, granted) in core::allocate(&read, budget) {
+        out.set_item(name, granted)?;
+    }
+    Ok(out)
+}
+
 pub(crate) fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
     let py = m.py();
     let ns = namespace::module(m, MODULE)?;
@@ -287,5 +406,50 @@ pub(crate) fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
     add_function(&ns, MODULE, wrap_pyfunction!(request_max_tokens, &ns)?)?;
     add_function(&ns, MODULE, wrap_pyfunction!(instruction_sentences, &ns)?)?;
     add_function(&ns, MODULE, wrap_pyfunction!(carrier_header, &ns)?)?;
+    let names = PyDict::new(py);
+    for (name, _) in core::SECTIONS {
+        names.set_item(name.to_lowercase(), name)?;
+    }
+    ns.add("_HEADING_NAMES", names)?;
+    let re = py.import("re")?;
+    let flag = |name: &str| re.getattr(name);
+    ns.add(
+        "_HEADING_RE",
+        re.call_method1("compile", (core::heading_pattern(), flag("IGNORECASE")?))?,
+    )?;
+    ns.add(
+        "_THINK_RE",
+        re.call_method1(
+            "compile",
+            (
+                core::THINK_PATTERN,
+                flag("DOTALL")?.bitor(&flag("IGNORECASE")?)?,
+            ),
+        )?,
+    )?;
+    ns.add(
+        "_FENCE_RE",
+        re.call_method1("compile", (core::FENCE_PATTERN,))?,
+    )?;
+    ns.add(
+        "_SUMMARY_KEY_RE",
+        re.call_method1("compile", (core::SUMMARY_KEY_PATTERN, flag("DOTALL")?))?,
+    )?;
+    for function in [
+        wrap_pyfunction!(_heading_alternation, &ns)?,
+        wrap_pyfunction!(_canonical_heading, &ns)?,
+        wrap_pyfunction!(_strip_reasoning, &ns)?,
+        wrap_pyfunction!(_strip_fences, &ns)?,
+        wrap_pyfunction!(_unescape_json_fragment, &ns)?,
+        wrap_pyfunction!(_from_json, &ns)?,
+        wrap_pyfunction!(_normalise, &ns)?,
+        wrap_pyfunction!(_scrub_echo, &ns)?,
+        wrap_pyfunction!(_sectionise, &ns)?,
+        wrap_pyfunction!(_cut_line, &ns)?,
+        wrap_pyfunction!(_clamp_section, &ns)?,
+        wrap_pyfunction!(_allocate, &ns)?,
+    ] {
+        add_function(&ns, MODULE, function)?;
+    }
     Ok(())
 }

@@ -256,7 +256,18 @@ pub(crate) fn native_handle(state: &Bound<'_, PyRunScopedState>) -> PyResult<Run
         counts: soft_counts,
         warnings: soft_warnings,
     } = host_soft_cap(&soft)?;
-    let soft_lock = getattr_opt(&soft, "lock")?.and_then(|found| host_value(&found));
+    let soft_lock_object = getattr_opt(&soft, "lock")?.filter(|found| !found.is_none());
+    let soft_lock = soft_lock_object.as_ref().and_then(host_value);
+    // The lock the counter would take (`cap_state.lock`, else the run's
+    // shared lock), when it has one, and whether it can be awaited
+    // (`hasattr(lock, "__aenter__")`, `tool_dispatch.py:366`).
+    let soft_lock_unusable = match soft_lock_object
+        .clone()
+        .or_else(|| Some(get(TOOL_SHARED_STATE_LOCK)).filter(|found| !found.is_none()))
+    {
+        Some(taken) => !taken.hasattr("__aenter__")?,
+        None => false,
+    };
     let consecutive = get(CONSECUTIVE_ERROR);
     let consecutive = (!consecutive.is_none()).then(|| ConsecutiveErrorStreak {
         tool_name: text_of(&consecutive, "tool_name"),
@@ -337,7 +348,13 @@ pub(crate) fn native_handle(state: &Bound<'_, PyRunScopedState>) -> PyResult<Run
             data.tool_call_soft_cap_state.counts = host_cap.counts;
             data.tool_call_soft_cap_state.warnings = host_cap.warnings;
         }
+        // A lock the host's object holds that can be awaited is the one a
+        // minted lock became: nothing is left to mint.
+        if soft_lock.is_some() && !soft_lock_unusable {
+            data.tool_call_soft_cap_state.lock_minted = false;
+        }
         data.tool_call_soft_cap_state.lock = soft_lock;
+        data.tool_call_soft_cap_state.lock_unusable = soft_lock_unusable;
         data.consecutive_error = consecutive;
         data.transport_down = down;
         data.string_type = string_type;
@@ -1240,7 +1257,15 @@ fn push_soft_cap_state(
             )?,),
         )?;
     }
-    if held.getattr("lock")?.is_none()
+    let host_lock = held.getattr("lock")?;
+    if soft_cap.lock_minted {
+        // `lock = asyncio.Lock(); cap_state.lock = lock`: the counter had no
+        // lock it could take. Made once: a lock that can be awaited is not
+        // replaced.
+        if host_lock.is_none() || !host_lock.hasattr("__aenter__")? {
+            held.setattr("lock", py.import("asyncio")?.getattr("Lock")?.call0()?)?;
+        }
+    } else if host_lock.is_none()
         && let Some(lock) = soft_cap
             .lock
             .as_ref()

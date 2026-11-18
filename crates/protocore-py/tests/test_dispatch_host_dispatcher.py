@@ -272,3 +272,137 @@ def test_a_dispatcher_whose_class_has_its_own_cap_is_refused() -> None:
     with pytest.raises(UnbuiltError, match=r"_apply_consecutive_error_cap"):
         engine._tool_dispatcher = _OwnCap()
     assert not hasattr(engine, "_tool_dispatcher")
+
+
+# ---- what the cap reads off the dispatcher, at every application -------------------
+
+from protocore.contracts.resilience import ResilienceErrorClass  # noqa: E402
+from protocore.runtime.tool_dispatch import DispatchErrorKind  # noqa: E402
+from protocore.contracts.tool_roles import EMPTY_TOOL_ROLE_MAP  # noqa: E402
+
+
+class _TransportDown:
+    """Every failure is the transport being down."""
+
+    def classify_error_text(self, message: str, *, tool_name: str | None = None) -> ResilienceErrorClass:  # noqa: ARG002
+        return ResilienceErrorClass.transient_retryable
+
+
+class _FailingDispatcher(ToolDispatcher):
+    """Fails every call; its roles and classifier are plain attributes."""
+
+    # What the pin's constructor would set and the cap reads.
+    _roles = EMPTY_TOOL_ROLE_MAP
+    _resilience_classifier: Any = None
+
+    def __init__(self) -> None:
+        self.calls: list[str] = []
+
+    async def dispatch(self, *, tool_call, ctx, visibility_policy, timeout_seconds, **rest):  # type: ignore[no-untyped-def]  # noqa: ARG002
+        self.calls.append(tool_call.id)
+        start = rest.get("on_dispatch_start")
+        if start is not None:
+            await start(tool_call)
+        yield DispatchOutcome(
+            tool_call=tool_call,
+            success=False,
+            content="connection refused",
+            is_error=True,
+            error_kind=DispatchErrorKind.execution,
+            approval_required=False,
+        )
+
+
+def _failing_batch() -> _ScriptedLLM:
+    return _ScriptedLLM([_tool_calls(("c-1", "a"), ("c-2", "b")), _prose("done")])
+
+
+@pytest.mark.asyncio
+async def test_a_classifier_set_on_the_dispatcher_after_the_assignment_is_the_caps() -> None:
+    # The pin reads `self._resilience_classifier` at every application of the
+    # replay's cap (`_ensure_tool_dispatcher(engine)._apply_consecutive_error_cap`).
+    engine = _engine(_failing_batch(), _ReadTool())
+    dispatcher = _FailingDispatcher()
+    engine._tool_dispatcher = dispatcher
+    dispatcher._resilience_classifier = _TransportDown()
+    await _run(engine, "read a and b")
+    assert sorted(dispatcher.calls) == ["c-1", "c-2"]
+    streak = engine.run_state.consecutive_error
+    assert streak.signature == "Read:TRANSPORT_DOWN"
+    assert streak.count == 2
+
+
+@pytest.mark.asyncio
+async def test_a_classifier_set_on_the_class_after_the_assignment_is_the_caps() -> None:
+    class _Later(_FailingDispatcher):
+        pass
+
+    engine = _engine(_failing_batch(), _ReadTool())
+    dispatcher = _Later()
+    engine._tool_dispatcher = dispatcher
+    _Later._resilience_classifier = _TransportDown()
+    await _run(engine, "read a and b")
+    assert engine.run_state.consecutive_error.signature == "Read:TRANSPORT_DOWN"
+
+
+@pytest.mark.asyncio
+async def test_a_computed_classifier_is_read_at_every_application() -> None:
+    class _Computed(_FailingDispatcher):
+        held: list[Any] = [None]
+
+        @property  # type: ignore[override]
+        def _resilience_classifier(self) -> Any:
+            return self.held[0]
+
+    engine = _engine(_failing_batch(), _ReadTool())
+    dispatcher = _Computed()
+    engine._tool_dispatcher = dispatcher
+    # Neither the instance's `__dict__` nor a class changes here.
+    dispatcher.held[0] = _TransportDown()
+    await _run(engine, "read a and b")
+    assert engine.run_state.consecutive_error.signature == "Read:TRANSPORT_DOWN"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("where", ["instance", "class"])
+async def test_a_cap_defined_on_the_dispatcher_after_the_assignment_refuses_the_application(where: str) -> None:
+    class _Later(_FailingDispatcher):
+        pass
+
+    engine = _engine(_failing_batch(), _ReadTool())
+    dispatcher = _Later()
+    engine._tool_dispatcher = dispatcher
+
+    def own_cap(*args: Any, **kwargs: Any) -> Any:
+        raise AssertionError("the native turn does not call it")
+
+    if where == "instance":
+        dispatcher._apply_consecutive_error_cap = own_cap  # type: ignore[method-assign]
+    else:
+        _Later._apply_consecutive_error_cap = own_cap  # type: ignore[method-assign,assignment]
+    with pytest.raises(UnbuiltError, match=r"_apply_consecutive_error_cap"):
+        await _run(engine, "read a and b")
+
+
+@pytest.mark.asyncio
+async def test_a_dispatcher_nothing_changed_on_is_not_read_again() -> None:
+    # Two applications of the cap per run. With nothing changed on the object
+    # since it was read, an application asks the host nothing; one change
+    # makes one read, at the next application.
+    import protocore._rs as rs
+
+    async def calls_into_the_host(change: bool) -> int:
+        engine = _engine(_failing_batch(), _ReadTool())
+        dispatcher = _FailingDispatcher()
+        dispatcher._resilience_classifier = _TransportDown()
+        engine._tool_dispatcher = dispatcher
+        if change:
+            dispatcher.note = "changed"  # type: ignore[attr-defined]
+        before = rs.runtime_info()["inline_host_calls"]
+        await _run(engine, "read a and b")
+        assert engine.run_state.consecutive_error.signature == "Read:TRANSPORT_DOWN"
+        return rs.runtime_info()["inline_host_calls"] - before
+
+    unchanged = await calls_into_the_host(change=False)
+    changed = await calls_into_the_host(change=True)
+    assert changed == unchanged + 1

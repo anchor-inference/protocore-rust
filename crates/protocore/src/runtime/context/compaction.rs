@@ -76,7 +76,9 @@ pub use units::{
 pub type CompactionHistory = Vec<Arc<Message>>;
 
 /// Anti-injection patterns applied only to what the summariser is sent.
-const INJECTION_PATTERNS: [&str; 6] = [
+/// The patterns redacted from what the summariser reads, in Python's dialect
+/// (`_INJECTION_PATTERNS`).
+pub const INJECTION_PATTERNS: [&str; 6] = [
     r"(?i)ignore (?:previous|prior|all|above) instructions?",
     r"(?i)you are now",
     r"(?i)(?:^|\n)system:\s*",
@@ -214,7 +216,9 @@ pub fn strip_injection_patterns(text: &str) -> String {
 }
 
 /// `_content_is_already_compacted`.
-pub(crate) fn content_is_already_compacted(text: &str) -> bool {
+/// Whether a text is already a compaction placeholder
+/// (`_content_is_already_compacted`).
+pub fn content_is_already_compacted(text: &str) -> bool {
     is_compacted_placeholder(text)
 }
 
@@ -364,7 +368,8 @@ pub fn content_preview(text: &str, max_chars: i64) -> String {
     format!("{head}…{tail}")
 }
 
-fn tier1_sheds_reasoning(message: &Message, rc: &LoopConstants) -> bool {
+/// Whether tier 1 drops a message's reasoning (`_tier1_sheds_reasoning`).
+pub fn tier1_sheds_reasoning(message: &Message, rc: &LoopConstants) -> bool {
     rc.compaction_shed_reasoning_enabled
         && message.role == MessageRole::Assistant
         && (message
@@ -377,7 +382,8 @@ fn tier1_sheds_reasoning(message: &Message, rc: &LoopConstants) -> bool {
                 .is_some_and(|i| !i.is_empty()))
 }
 
-fn tier1_reference_candidate(message: &Message, rc: &LoopConstants) -> bool {
+/// Whether tier 1 may bound a reference block (`_tier1_reference_candidate`).
+pub fn tier1_reference_candidate(message: &Message, rc: &LoopConstants) -> bool {
     let Some(ContentBlock::Text(block)) = message.content_blocks.first() else {
         return false;
     };
@@ -387,7 +393,8 @@ fn tier1_reference_candidate(message: &Message, rc: &LoopConstants) -> bool {
         && !content_is_already_compacted(&block.text)
 }
 
-fn tier1_sheds_result(block: &ContentBlock, rc: &LoopConstants, threshold: i64) -> bool {
+/// Whether tier 1 replaces a tool output (`_tier1_sheds_result`).
+pub fn tier1_sheds_result(block: &ContentBlock, rc: &LoopConstants, threshold: i64) -> bool {
     match block {
         ContentBlock::ToolResult(b) => {
             !content_is_already_compacted(&b.content)
@@ -404,7 +411,9 @@ fn has_tool_result(message: &Message) -> bool {
         .any(|b| matches!(b, ContentBlock::ToolResult(_)))
 }
 
-fn keep_reads_matcher(pattern: &str) -> Result<Arc<Regex>, CompactionError> {
+/// The compiled `compaction_mask_keep_reads_pattern`, from a small cache
+/// (`_keep_reads_matcher`).
+pub fn keep_reads_matcher(pattern: &str) -> Result<Arc<Regex>, CompactionError> {
     type Compiled = Vec<(String, Arc<Regex>)>;
     static CACHE: OnceLock<LevelLock<Compiled>> = OnceLock::new();
     const CACHE_SIZE: usize = 8;
@@ -428,7 +437,7 @@ fn keep_reads_matcher(pattern: &str) -> Result<Arc<Regex>, CompactionError> {
 }
 
 /// Call ids whose outputs the age pass leaves alone (`_kept_read_ids`).
-fn kept_read_ids(
+pub fn kept_read_ids(
     history: &[Arc<Message>],
     rc: &LoopConstants,
 ) -> Result<HashSet<String>, CompactionError> {
@@ -461,7 +470,7 @@ fn kept_read_ids(
 
 /// Positions of tool messages whose outputs are old enough to mask, oldest
 /// first (`_age_mask_candidates`).
-fn age_mask_candidates(
+pub fn age_mask_candidates(
     history: &[Arc<Message>],
     eligible_upper: usize,
     rc: &LoopConstants,
@@ -549,7 +558,7 @@ pub fn tier1_has_work(
 }
 
 /// The placeholder a masked output leaves (`_masked_text`).
-fn masked_text(reference: &CompactionSourceRef, preview: &str, distinct: &[String]) -> String {
+pub fn masked_text(reference: &CompactionSourceRef, preview: &str, distinct: &[String]) -> String {
     let what = if reference.tool_name.is_empty() {
         "tool output".to_string()
     } else {
@@ -583,7 +592,7 @@ fn metadata_map(pairs: &[(&str, Value)]) -> Map<String, Value> {
 
 /// One output replaced by its placeholder: the new block, tokens freed, the
 /// blob written if any (`_mask_result`).
-async fn mask_result(
+pub async fn mask_result(
     cx: &CallCx,
     block: &ToolResultBlock,
     tool_name: &str,

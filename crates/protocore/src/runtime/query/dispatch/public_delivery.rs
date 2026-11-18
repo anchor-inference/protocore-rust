@@ -20,7 +20,7 @@ use crate::runtime::events::types::EventType;
 use crate::runtime::query_engine::QueryEngine;
 
 /// `_READER_TURN_INTERIOR_EVENT_TYPES` (`query_engine.py:166`).
-const READER_TURN_INTERIOR_EVENT_TYPES: [EventType; 9] = [
+pub const READER_TURN_INTERIOR_EVENT_TYPES: [EventType; 9] = [
     EventType::ToolSurfaceAdvertised,
     EventType::ToolDiscovered,
     EventType::ToolUnadvertisedCall,
