@@ -17,7 +17,7 @@ use std::sync::Arc;
 use serde_json::{Map, Value, json};
 
 use super::{HistoryEstimate, obj, turn_event};
-use crate::contracts::llm::{LLMObservabilityContext, LLMRequest, LlmError};
+use crate::contracts::llm::{LLMRequest, LlmError};
 use crate::contracts::recovery::RecoveryKind;
 use crate::contracts::types::{HookEvent, Message};
 use crate::exec::cancel::Detach;
@@ -286,7 +286,6 @@ pub fn unload_tools_over_cap(engine: &QueryEngine, reason: &str) {
 fn compaction_model(engine: &QueryEngine, cx: &CallCx) -> Option<CompactionModel> {
     let manager = engine.context_manager();
     let llm = manager.compaction_llm()?;
-    let config = engine.config();
     // A summariser ladder's whole exchange is one call per rung and one for
     // the fallback (`SummariserLadder.deadline_for`).
     let rungs = cx.ports().compaction_providers.len();
@@ -306,17 +305,11 @@ fn compaction_model(engine: &QueryEngine, cx: &CallCx) -> Option<CompactionModel
         llm,
         deadline_for,
         model_name: engine.effective_model_name(),
-        observability: Some(LLMObservabilityContext {
-            tenant_id: Some(config.tenant_id.clone()),
-            run_id: Some(config.run_id.clone()),
-            parent_run_id: config.parent_run_id.clone(),
-            session_id: Some(config.session_id.clone()),
-            principal_id: None,
-            agent_id: config.subagent_id.clone(),
-            call_purpose: Some("structured".into()),
-            call_category: Some("compaction".into()),
-            cache_key: config.cache_key.clone(),
-        }),
+        observability: Some(super::observability_context(
+            engine,
+            "structured",
+            "compaction",
+        )),
         record_request: Some(record_request),
         prompts: manager.prompts().cloned(),
         timer: Arc::new(TurnTimer(engine.timer())),

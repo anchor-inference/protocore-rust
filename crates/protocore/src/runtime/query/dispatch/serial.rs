@@ -500,8 +500,16 @@ pub fn tool_is_delegation(
             .has_role(Some(&tool_call.name), ToolRole::DelegatesWork))
 }
 
+/// `_pin_keep_flag(engine, tool_call)` (`query.py:1653`): a call that asks
+/// to keep its result pins it.
+pub fn pin_keep_flag(engine: &QueryEngine, tool_call: &ToolCall) {
+    if tool_call.arguments.get("keep") == Some(&Value::Bool(true)) {
+        engine.pin_tool_result(&tool_call.id);
+    }
+}
+
 /// `_safe_finalization_reason_suffix(reason)` (`query.py:7363`).
-fn safe_finalization_reason_suffix(reason: Option<&Value>) -> String {
+pub fn safe_finalization_reason_suffix(reason: Option<&Value>) -> String {
     let Some(Value::String(reason)) = reason else {
         return String::new();
     };
@@ -940,7 +948,7 @@ pub(super) async fn admit_fresh_result(
 }
 
 /// `_record_chunk_write_success(engine, tool_call)` (`query.py:10013`).
-pub(super) fn record_chunk_write_success(engine: &QueryEngine, tool_call: &ToolCall) {
+pub fn record_chunk_write_success(engine: &QueryEngine, tool_call: &ToolCall) {
     let config = engine.config();
     let chunkable =
         crate::contracts::tool_chunking::chunkable_content_mutation_names(&config.tool_roles);
@@ -1146,10 +1154,7 @@ async fn dispatch_tool_in_step(
     }) {
         return answer_with_group_rules(engine, cx, tool_call, &group, sink).await;
     }
-    // `_pin_keep_flag` (`query.py:1653`).
-    if tool_call.arguments.get("keep") == Some(&Value::Bool(true)) {
-        engine.pin_tool_result(&tool_call.id);
-    }
+    pin_keep_flag(engine, tool_call);
     if crate::runtime::query::terminal::terminal_only_blocks(engine, tool_call) {
         let message = terminal_only_error_message(engine, &tool_call.name);
         sink.emit(

@@ -555,25 +555,11 @@ pub async fn drive_one_stream(
         volatile_suffix_messages: volatile_suffix,
         tools: context.tools.to_vec(),
         // `_observability_context(engine, call_purpose="run", ...)` (`query.py:1675`).
-        observability: Some(crate::contracts::llm::LLMObservabilityContext {
-            tenant_id: Some(config.tenant_id.clone()),
-            run_id: Some(config.run_id.clone()),
-            parent_run_id: config.parent_run_id.clone(),
-            session_id: Some(config.session_id.clone()),
-            principal_id: None,
-            agent_id: config.subagent_id.clone(),
-            call_purpose: Some("run".into()),
-            // `_provider_call_category` (`query.py:1952`).
-            call_category: Some(
-                if config.parent_run_id.is_some() {
-                    "subagent_call"
-                } else {
-                    "agent_call"
-                }
-                .into(),
-            ),
-            cache_key: config.cache_key.clone(),
-        }),
+        observability: Some(super::observability_context(
+            engine,
+            "run",
+            super::provider_call_category(engine),
+        )),
         ..request::RequestArgs::default()
     })
     .map_err(|e| TurnError::Internal(e.to_string()))?;
@@ -1480,7 +1466,9 @@ pub const EMPTY_SURFACE_DIGEST: &str =
     "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855";
 
 /// `_tool_policy_digest` (`query.py:1882`).
-fn tool_policy_digest(policy: &crate::contracts::tool_registry::ToolVisibilityPolicy) -> String {
+pub fn tool_policy_digest(
+    policy: &crate::contracts::tool_registry::ToolVisibilityPolicy,
+) -> String {
     crate::contracts::observability::digest_of(&json!({
         "visible": policy.visible,
         "blocked": policy.blocked,
@@ -1558,7 +1546,7 @@ pub async fn manifest_request(
 }
 
 /// `_record_step_settings` (`query.py:1898`).
-fn record_step_settings(
+pub fn record_step_settings(
     engine: &QueryEngine,
     cx: &mut CallCx,
     request: &LLMRequest,
@@ -1650,7 +1638,7 @@ fn block_visibility(
 /// `_tool_call_continues_run(engine, tool_name)` (`query.py:3533`): every
 /// call but the run's terminal one guarantees another turn; an unnamed call
 /// proves it only when the run has no terminal tool.
-fn tool_call_continues_run(engine: &QueryEngine, tool_name: Option<&str>) -> bool {
+pub fn tool_call_continues_run(engine: &QueryEngine, tool_name: Option<&str>) -> bool {
     match engine.config().expected_terminal_tool.as_deref() {
         None => true,
         Some(terminal) => tool_name.is_some_and(|name| name != terminal),
@@ -1667,7 +1655,7 @@ fn answer_narration_split_active(engine: &QueryEngine) -> bool {
 
 /// `_settled_narration_split(engine, text, complete=...)` (`query.py:3452`):
 /// `(narration, answer)` once knowable, `None` while the head may still grow.
-fn settled_narration_split(
+pub fn settled_narration_split(
     engine: &QueryEngine,
     text: &str,
     complete: bool,

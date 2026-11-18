@@ -51,8 +51,9 @@ pub mod soft_cap;
 
 pub use serial::{
     DispatchToolOptions, RoundSink, RoundState, dispatch_tool_preapproved, dispatch_tool_with,
-    history_tool_result_is_terminal, mark_pending_approval, park_pause_interrupt,
-    result_block_from_outcome, tool_is_delegation, tool_result_content_with_finalization_hint,
+    history_tool_result_is_terminal, mark_pending_approval, park_pause_interrupt, pin_keep_flag,
+    record_chunk_write_success, result_block_from_outcome, safe_finalization_reason_suffix,
+    tool_is_delegation, tool_result_content_with_finalization_hint,
 };
 
 const AREA: &str = "dispatch";

@@ -2022,6 +2022,36 @@ pub fn tokens_used_payload(usage: &crate::runtime::usage::TokenUsage) -> Value {
     })
 }
 
+/// `_provider_call_category(engine)` (`query.py:1953`).
+pub fn provider_call_category(engine: &QueryEngine) -> &'static str {
+    if engine.config().parent_run_id.is_some() {
+        "subagent_call"
+    } else {
+        "agent_call"
+    }
+}
+
+/// `_observability_context(engine, *, call_purpose, call_category)`
+/// (`query.py:1675`): who a provider call is made for, and why.
+pub fn observability_context(
+    engine: &QueryEngine,
+    call_purpose: &str,
+    call_category: &str,
+) -> crate::contracts::llm::LLMObservabilityContext {
+    let config = engine.config();
+    crate::contracts::llm::LLMObservabilityContext {
+        tenant_id: Some(config.tenant_id.clone()),
+        run_id: Some(config.run_id.clone()),
+        parent_run_id: config.parent_run_id.clone(),
+        session_id: Some(config.session_id.clone()),
+        principal_id: None,
+        agent_id: config.subagent_id.clone(),
+        call_purpose: Some(call_purpose.into()),
+        call_category: Some(call_category.into()),
+        cache_key: config.cache_key.clone(),
+    }
+}
+
 /// `_policy_message_stop(engine, stop_reason)` (`query.py:902`): the
 /// end-of-turn frame, on a policy that has ended the turn.
 pub fn policy_message_stop(engine: &QueryEngine, stop_reason: &str) -> TurnEvent {
