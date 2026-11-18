@@ -223,6 +223,35 @@ page of the area that has them under "Known differences".
    raises `UnbuiltError` at its first step instead of waiting for ever
    ([`native/bridge.md`](native/bridge.md), "A call of the host that waits
    for the turn").
+10. **A native model is not a `pydantic.BaseModel`.** `isinstance(m,
+    pydantic.BaseModel)` and `issubclass(Message, pydantic.BaseModel)` are
+    `False`, the class has no `__pydantic_fields__`, `__pydantic_core_schema__`
+    or the version 1 methods (`.dict()`, `.json()`, `.copy()`, `parse_obj`),
+    and its MRO has no `BaseModel`. It is loud: code that asks gets `False`
+    or an `AttributeError`, never a wrong value
+    (`crates/protocore-py/tests/test_types_pydantic_boundary.py::test_a_native_model_is_not_a_pydantic_basemodel`).
+    Everything Pydantic itself does with a model works without it: a field of
+    a host model typed with a native class validates, dumps with the host's
+    `include`/`exclude`/`exclude_none`/`exclude_defaults`/`by_alias`/`mode`
+    and writes its `$defs` into the host's schema; a native value in `Any`,
+    `dict[str, Any]` or `Event.payload` serialises (the class carries
+    `__pydantic_serializer__`); `vars()` reads every field.
+    Recipe for a host that branches on the type: test
+    `hasattr(type(x), "__pydantic_serializer__")` (true for a Pydantic model
+    and a native one) instead of `isinstance(x, BaseModel)`, and dump with
+    `x.model_dump(...)` or `pydantic_core.to_jsonable_python(x)`, which both
+    take either. Why not removed: a native class cannot subclass `BaseModel` -
+    `class X(Message, BaseModel)` raises `TypeError: multiple bases have
+    instance lay-out conflict` (the native value is the instance layout) - and
+    Pydantic 2.13 refuses virtual subclasses (`ModelMetaclass.register` warns
+    and `__instancecheck__` is `type.__instancecheck__`). The one remaining
+    way is a Python `BaseModel` that holds the native value: measured on the
+    same host, `Message(**ok)` takes 4.2 µs native, 5.2 µs on the pin and
+    6.7 µs for such a wrapper that validates nothing itself (+60 % over the
+    native constructor, slower than the pin), every instance carries a second
+    object and Pydantic's dictionaries, and every place the crate takes a
+    `Message` from Python would have to unwrap it - against the target that
+    `Model(**ok)` be no slower than before.
 
 No longer a deviation, so as not to be looked for here: a `ToolDispatcher`
 the host puts at `engine._tool_dispatcher` is the one the turn dispatches

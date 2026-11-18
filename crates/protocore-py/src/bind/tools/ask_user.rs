@@ -42,6 +42,7 @@ frozen_py_model!(
     validate = core::check_option,
 );
 crate::model_class_meta!(PyAskUserOption, "AskUserOption");
+crate::model_pydantic_schema!(PyAskUserOption);
 
 frozen_py_model!(
     PyAskUserQuestion,
@@ -53,6 +54,7 @@ frozen_py_model!(
     validate = core::check_question,
 );
 crate::model_class_meta!(PyAskUserQuestion, "AskUserQuestion");
+crate::model_pydantic_schema!(PyAskUserQuestion);
 
 frozen_py_model!(
     PyAskUserInput,
@@ -64,6 +66,7 @@ frozen_py_model!(
     validate = core::check_input,
 );
 crate::model_class_meta!(PyAskUserInput, "AskUserInput");
+crate::model_pydantic_schema!(PyAskUserInput);
 
 frozen_py_model!(
     PyAskUserAnswer,
@@ -76,6 +79,7 @@ frozen_py_model!(
     mutable = true,
 );
 crate::model_class_meta!(PyAskUserAnswer, "AskUserAnswer");
+crate::model_pydantic_schema!(PyAskUserAnswer);
 
 frozen_py_model!(
     PyAskUserOutput,
@@ -88,6 +92,7 @@ frozen_py_model!(
     mutable = true,
 );
 crate::model_class_meta!(PyAskUserOutput, "AskUserOutput");
+crate::model_pydantic_schema!(PyAskUserOutput);
 
 /// `_inline_json_schema(schema)`.
 #[pyfunction]

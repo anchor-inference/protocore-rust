@@ -413,14 +413,37 @@ def core_schema(cls: type) -> Any:
         return value if isinstance(value, cls) else cls.model_validate(value)
 
     def dump(value: Any, info: Any) -> Any:
-        return value.model_dump(mode=info.mode)
+        # The options of the dump around it, as a nested Pydantic model takes them.
+        options: dict[str, Any] = {"mode": info.mode}
+        for name in ("include", "exclude", "context"):
+            if getattr(info, name) is not None:
+                options[name] = getattr(info, name)
+        for name in ("by_alias", "exclude_unset", "exclude_defaults", "exclude_none", "round_trip"):
+            if getattr(info, name, None):
+                options[name] = True
+        return value.model_dump(**options)
 
+    from pydantic._internal._core_utils import get_type_ref
+
+    # A reference of its own, so a schema names the class once among its
+    # definitions, as it names a Pydantic model.
     return cs.no_info_plain_validator_function(
-        check, serialization=cs.plain_serializer_function_ser_schema(dump, info_arg=True))
+        check, ref=get_type_ref(cls), serialization=cs.plain_serializer_function_ser_schema(dump, info_arg=True))
 
 
-def json_schema(cls: type) -> Any:
-    return model_of(cls).model_json_schema()
+def json_schema(cls: type, handler: Any = None) -> Any:
+    """The schema of ``cls``; inside a document a generator writes, the model's
+    own schema generated there, so its definitions land in that document."""
+    model = model_of(cls)
+    if handler is None:
+        return model.model_json_schema()
+    schema = dict(handler.resolve_ref_schema(handler(model.__pydantic_core_schema__)))
+    # The class's own words, which the model answering for it does not carry.
+    stated = cls.model_json_schema()
+    for key in ("title", "description"):
+        if key in stated:
+            schema[key] = stated[key]
+    return schema
 
 
 def refused(native: type, data: Any, json: bool) -> Any:
