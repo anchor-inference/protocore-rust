@@ -41,7 +41,7 @@ use crate::compat::convert::{FromHost, ToHost, facade_class};
 /// A skill store argument must be the engine's own: the crate reaches the
 /// store through the engine's ports.
 fn engines_store(engine: &Bound<'_, PyAny>, store: &Bound<'_, PyAny>, name: &str) -> PyResult<()> {
-    if store.is(&engine.getattr("skill_store")?) {
+    if store.is(&engine.getattr("skills")?) {
         return Ok(());
     }
     Err(PyTypeError::new_err(format!(
@@ -273,6 +273,7 @@ fn with_turn_context_py(
         .try_iter()?
         .map(|m| m.map(Bound::unbind))
         .collect::<PyResult<_>>()?;
+    let original = messages.clone().unbind();
     let crate_messages = given
         .iter()
         .map(|m| message_of(m.bind(py)))
@@ -285,6 +286,15 @@ fn with_turn_context_py(
                 let count = crate_messages.len();
                 let (all, added) = with_turn_context(&engine, &cx, crate_messages).await?;
                 Ok(Value::new(move |py| {
+                    // Nothing added: the list given, itself.
+                    if added == 0 {
+                        return Ok(PyTuple::new(
+                            py,
+                            [original, 0i64.into_pyobject(py)?.into_any().unbind()],
+                        )?
+                        .into_any()
+                        .unbind());
+                    }
                     let mut items = given;
                     for message in all.iter().skip(count) {
                         items.push(message_to_py(py, message)?);

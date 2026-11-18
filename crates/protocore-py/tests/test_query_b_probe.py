@@ -520,6 +520,276 @@ CASES["_rule_files.empty"] = rules(rule_project_roots=None, rule_files=[])
 CASES["_rule_files.engine"] = lambda: [q()._rule_project_roots(engine()), q()._rule_file_tuples(engine())]
 
 
+# Rounds -------------------------------------------------------------------
+
+
+def dumped_history(e):
+    return [m.model_dump(mode="json") for m in e.history]
+
+
+def interrupt_view(interrupt):
+    data = interrupt.to_dict()
+    return {k: data.get(k) for k in ("kind", "tool_call_id", "tool_name")}
+
+
+def park(tool_name, event):
+    def case():
+        from protocore.runtime.events.types import EventType
+        from protocore.runtime.events.envelope import TurnEvent
+
+        e = engine()
+        evt = (
+            TurnEvent(type=EventType.TOOL_CALL_PENDING, run_id="run-1", payload={"tool_name": "Bash", "x": 1})
+            if event
+            else None
+        )
+        interrupt = q()._park_pause_interrupt(e, "c1", event=evt, tool_name=tool_name)
+        return [interrupt_view(interrupt), [interrupt_view(i) for i in e.pending_interrupts]]
+
+    return case
+
+
+for tool_name, with_event in (("Ask", False), ("", True), ("", False)):
+    CASES[f"_park_pause_interrupt.{tool_name or 'none'}.{with_event}"] = park(tool_name, with_event)
+
+
+def partial(text_, reasoning, calls):
+    def case():
+        from protocore.contracts.types import ToolCall
+
+        e = engine()
+        result = q()._StreamAttemptResult()
+        if text_:
+            result.append_text(text_)
+        if reasoning:
+            result.append_reasoning(reasoning)
+        result.tool_calls = [ToolCall(id="t1", name="Read", arguments={"p": "é"})] if calls else []
+        out = q()._persist_partial_attempt_to_history(e, result)
+        return [out, dumped_history(e)]
+
+    return case
+
+
+for args in (("hello", "", False), ("", "", False), ("", "thinking", True), ("text", "r", True)):
+    CASES[f"_persist_partial_attempt_to_history.{args}"] = partial(*args)
+
+
+def strip_repeat(text_):
+    def case():
+        holder = SimpleNamespace(text_buffer=text_, reasoning_buffer="")
+        e = engine(rc={"loop_guard_enabled": True})
+        hit = q()._strip_stream_repeat(e, holder)
+        native = q()._StreamAttemptResult()
+        native.append_text(text_)
+        native_hit = q()._strip_stream_repeat(e, native)
+        return [hit, vars(holder), native_hit, native.text_buffer, native.reasoning_buffer]
+
+    return case
+
+
+CASES["_strip_stream_repeat.plain"] = strip_repeat("An ordinary answer.")
+CASES["_strip_stream_repeat.loop"] = strip_repeat("Start. " + "the same sentence again and again. " * 60)
+
+
+def pair_orphans():
+    e = engine()
+    e.history = [text("user", "go"), use("o1", "Read", {"p": 1}), use("o2", "Read", {"p": 2}), result("o2")]
+    out = q()._policy_pair_orphan_tool_calls(e)
+    return [out, dumped_history(e)]
+
+
+CASES["_policy_pair_orphan_tool_calls"] = pair_orphans
+CASES["_policy_pair_orphan_tool_calls.clean"] = lambda: [q()._policy_pair_orphan_tool_calls(engine()), []]
+
+
+def step_settings(forced):
+    def case():
+        from protocore.contracts.llm import LLMRequest
+
+        e = engine()
+        request = LLMRequest(model="m", messages=[text("user", "hi")], max_tokens=100)
+        settings = q()._record_step_settings(e, request, tool_surface_digest="d1", forced_tool=forced)
+        return settings.model_dump(mode="json")
+
+    return case
+
+
+CASES["_record_step_settings.none"] = step_settings(None)
+CASES["_record_step_settings.forced"] = step_settings("final_answer")
+
+
+def outcome(call_, *, success=True, content="done"):
+    from protocore.runtime.tool_dispatch import DispatchOutcome
+
+    return DispatchOutcome(tool_call=call_, success=success, content=content, is_error=not success)
+
+
+def outcome_view(o):
+    return {
+        "id": o.tool_call.id,
+        "success": o.success,
+        "content": o.content,
+        "is_error": o.is_error,
+        "error_kind": plain(o.error_kind),
+        "metadata": plain(o.metadata),
+    }
+
+
+def replay(success):
+    def case():
+        c = CALLS["read"]()
+        return outcome_view(q()._replay_dispatch_state(engine(), c, outcome(c, success=success)))
+
+    return case
+
+
+CASES["_replay_dispatch_state.ok"] = replay(True)
+CASES["_replay_dispatch_state.failed"] = replay(False)
+CASES["_report_skill_catalog_drift"] = lambda: q()._report_skill_catalog_drift(engine(), "block")
+
+
+def tree_budget():
+    e = engine()
+    first = q()._resolve_subagent_tree_budget(e)
+    second = q()._resolve_subagent_tree_budget(e)
+    return [type(first).__name__, first is second]
+
+
+CASES["_resolve_subagent_tree_budget"] = tree_budget
+CASES["_resolve_subagent_tree_permit"] = lambda: q()._resolve_subagent_tree_permit(engine())
+
+
+def rewrite(success):
+    def case():
+        from protocore.runtime.events.types import EventType
+        from protocore.runtime.events.envelope import TurnEvent
+
+        c = CALLS["read"]()
+        events = [
+            TurnEvent(
+                type=EventType.TOOL_RESULT,
+                run_id="run-1",
+                payload={"tool_call_id": c.id, "success": True, "content_blocks": [{"type": "text", "text": "old"}]},
+            ),
+            TurnEvent(type=EventType.TOOL_RESULT, run_id="run-1", payload={"tool_call_id": "other"}),
+        ]
+        return q()._rewrite_deferred_tool_result_events(events, outcome(c, success=success, content="new"))
+
+    return case
+
+
+CASES["_rewrite_deferred_tool_result_events.ok"] = rewrite(True)
+CASES["_rewrite_deferred_tool_result_events.failed"] = rewrite(False)
+CASES["_run_work_delegation_refusal.read"] = lambda: q()._run_work_delegation_refusal(engine(), CALLS["read"]())
+CASES["_run_work_refusal_text"] = lambda: q()._run_work_refusal_text(engine(), CALLS["read"](), "child_runs")
+
+
+def refusal_dispatch():
+    events, o = q()._run_work_refusal_dispatch(engine(), CALLS["read"](), "no budget", "child_runs")
+    return [events, outcome_view(o)]
+
+
+CASES["_run_work_refusal_dispatch"] = refusal_dispatch
+
+
+def stamp(tool_name):
+    def case():
+        metadata = {"keep": 1}
+        out = q()._stamp_advertised_tools(metadata, engine(), tool_name)
+        return [out, metadata]
+
+    return case
+
+
+CASES["_stamp_advertised_tools.read"] = stamp("Read")
+
+
+# Coroutines and generators ------------------------------------------------
+
+
+def awaited(make):
+    import asyncio
+
+    async def go():
+        return await make()
+
+    return asyncio.run(go())
+
+
+def drained(make):
+    import asyncio
+
+    async def go():
+        return [event async for event in make()]
+
+    return asyncio.run(go())
+
+
+def manifest():
+    from protocore.contracts.llm import LLMRequest
+
+    return awaited(lambda: q()._manifest_request(engine(), LLMRequest(model="m", messages=[]), call_purpose="run"))
+
+
+CASES["_manifest_request.no_sink"] = manifest
+CASES["_merge_pinned_skills.empty"] = lambda: (lambda e: awaited(lambda: q()._merge_pinned_skills(e, e.skills, [])))(engine())
+CASES["_resolve_skill_bundle.missing"] = lambda: (
+    lambda e: awaited(lambda: q()._resolve_skill_bundle(e, e.skills, "nope"))
+)(engine())
+for name in ("_persist_live_control", "_reload_live_control", "_populate_discovered_rules"):
+    CASES[name] = lambda name=name: awaited(lambda: getattr(q(), name)(engine()))
+
+
+def intent():
+    from protocore.runtime.intent import IntentRecord
+
+    return IntentRecord(operation_id="op", tool_name="Read", tool_call_id="read-1", reserved_result_ids=[], replay="never")
+
+
+CASES["_record_outcome_started.no_store"] = lambda: awaited(
+    lambda: q()._record_outcome_started(engine(), CALLS["read"](), intent())
+)
+CASES["_record_outcome_finished.no_store"] = lambda: awaited(
+    lambda: q()._record_outcome_finished(engine(), CALLS["read"](), intent(), outcome(CALLS["read"]()))
+)
+
+
+def hook():
+    from protocore.contracts.types import HookEvent
+
+    return awaited(lambda: q()._safe_hook_invoke(engine(), HookEvent.user_prompt_submit, {"x": 1}))
+
+
+CASES["_safe_hook_invoke"] = hook
+
+
+def turn_context():
+    messages = [text("user", "hi")]
+    out, added = awaited(lambda: q()._with_turn_context(engine(), messages))
+    return [out, added, out[0] is messages[0], out is messages]
+
+
+CASES["_with_turn_context"] = turn_context
+
+
+def over_cap():
+    e = engine()
+    events = drained(lambda: q()._refuse_call_over_cap(e, CALLS["read"]()))
+    return [events, dumped_history(e)]
+
+
+CASES["_refuse_call_over_cap"] = over_cap
+CASES["_settle_interrupted_tool_intents.none"] = lambda: drained(lambda: q()._settle_interrupted_tool_intents(engine()))
+
+
+def background_wakes():
+    out = awaited(lambda: q()._maybe_place_background_wakes(engine()))
+    return [list(out.task_ids), out.detached_reason]
+
+
+CASES["_maybe_place_background_wakes"] = background_wakes
+
+
 # ----------------------------------------------------------------- the runner
 
 

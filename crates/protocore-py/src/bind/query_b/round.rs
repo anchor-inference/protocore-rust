@@ -103,8 +103,8 @@ fn persist_partial_attempt(
 }
 
 /// `_strip_stream_repeat(engine, stream_result)`: the repeated tail taken
-/// off the result's buffers. Any object with `text_buffer` and
-/// `reasoning_buffer` is read and written as the pin does.
+/// off the result's buffers. Any other object is read by its `text_buffer`
+/// and `reasoning_buffer` and written by its fragments, as the pin does.
 #[pyfunction]
 #[pyo3(name = "_strip_stream_repeat")]
 fn strip_stream_repeat_py(
@@ -132,8 +132,16 @@ fn strip_stream_repeat_py(
     };
     let hit = strip_stream_repeat(&native, &mut result).map_err(|e| turn_error(py, e))?;
     if hit.is_some() {
-        stream_result.setattr("text_buffer", result.text_buffer)?;
-        stream_result.setattr("reasoning_buffer", result.reasoning_buffer)?;
+        // The pin writes the fragments the buffers are joined from.
+        let fragments = |text: String| {
+            if text.is_empty() {
+                Vec::new()
+            } else {
+                vec![text]
+            }
+        };
+        stream_result.setattr("_text_fragments", fragments(result.text_buffer))?;
+        stream_result.setattr("_reasoning_fragments", fragments(result.reasoning_buffer))?;
     }
     Ok(hit)
 }
