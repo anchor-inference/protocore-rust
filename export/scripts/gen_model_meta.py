@@ -144,6 +144,14 @@ for modname in names:
             except pydantic.errors.PydanticInvalidForJsonSchema as exc:
                 schema, schema_error = None, str(exc).split("\n")[0]
             defs = (schema or {}).pop("$defs", {})
+            # The schema of a dump (``mode="serialization"``), which a model
+            # with a serializer of its own writes otherwise.
+            serialization, ser_defs = None, {}
+            try:
+                serialization = obj.model_json_schema(mode="serialization")
+                ser_defs = serialization.pop("$defs", {})
+            except pydantic.errors.PydanticInvalidForJsonSchema:
+                pass
             fields = []
             for fname, info in obj.model_fields.items():
                 try:
@@ -175,6 +183,7 @@ for modname in names:
                     problems.append(f"{modname}.{name}: a {decorator.info.mode} field validator")
                 before.extend(f for f in decorator.info.fields if f not in before)
             models.append({"module": modname, "name": name, "definition": schema, "defs": defs,
+                           "serialization": serialization, "ser_defs": ser_defs,
                            "schema_error": schema_error, "fields": fields,
                            "extra": obj.model_config.get("extra"), "before": before,
                            "checked": bool(obj.__pydantic_decorators__.model_validators)})
@@ -386,6 +395,21 @@ def build(pin: dict) -> dict:
     # A shared definition the model or enumeration of that name already
     # carries, word for word, is not stored twice.
     shared = {key: text for key, text in definitions.items() if own.get(key) != text}
+    # The same in the schema of a dump: every definition it names, and each
+    # model's own, kept where it says something else than the definition of
+    # that name in the schema of an input.
+    validation = {**own, **shared}
+    ser_definitions: dict[str, str] = {}
+    for model in models:
+        bodies = dict(model["ser_defs"])
+        if model["serialization"] is not None and model["name"] not in duplicate_names:
+            bodies[model["name"]] = model["serialization"]
+        for key, body in bodies.items():
+            text = compact(body)
+            if ser_definitions.setdefault(key, text) != text:
+                problems.append(f"serialization $defs/{key} differs between models (again in "
+                                f"{model['module']}.{model['name']})")
+    serialized = {key: text for key, text in ser_definitions.items() if validation.get(key) != text}
     rows = []
     for model in models:
         fields = []
@@ -414,7 +438,8 @@ def build(pin: dict) -> dict:
                                     "constraints and wraps no builtin type; no bare spelling for it")
             fields.append({**field, "annotation": annotation, "default": None if field["factory"] else default,
                            "factory": factory if field["factory"] else None})
-        rows.append({**model, "fields": fields, "deps": sorted(model["defs"])})
+        rows.append({**model, "fields": fields, "deps": sorted(model["defs"]),
+                     "ser_deps": sorted(model["ser_defs"])})
     dataclass_rows = []
     for dc in sorted(pin["dataclasses"], key=lambda d: (d["module"], d["name"])):
         fields = []
@@ -436,7 +461,7 @@ def build(pin: dict) -> dict:
             fields.append({**field, "default": default if field["has_default"] else None,
                            "factory": factory if field["has_factory"] else None})
         dataclass_rows.append({**dc, "fields": fields})
-    return {"models": rows, "enums": enums, "shared": shared, "problems": problems,
+    return {"models": rows, "enums": enums, "shared": shared, "serialized": serialized, "problems": problems,
             "duplicate_names": duplicate_names, "pydantic": pin["pydantic"], "dataclasses": dataclass_rows}
 
 
@@ -479,6 +504,10 @@ def render(catalog: dict) -> str:
         lines.append(f"        definition: {rust_raw(definition)},")
         lines.append(f"        schema_error: {rust_opt_str(model['schema_error'])},")
         lines.append("        deps: &[" + ", ".join(rust_str(d) for d in model["deps"]) + "],")
+        if model["ser_deps"] == model["deps"]:
+            lines.append("        ser_deps: None,")
+        else:
+            lines.append("        ser_deps: Some(&[" + ", ".join(rust_str(d) for d in model["ser_deps"]) + "]),")
         lines.append(f"        extra: {rust_opt_str(model['extra'])},")
         lines.append("        before: &[" + ", ".join(rust_str(f) for f in model["before"]) + "],")
         lines.append(f"        checked: {'true' if model['checked'] else 'false'},")
@@ -550,6 +579,16 @@ def render(catalog: dict) -> str:
                      f"name: {rust_str(enum['name'])}, definition: {rust_raw(compact(enum['definition']))} }},")
     lines.append("];")
     lines.append("")
+    serialized = catalog["serialized"]
+    lines.append("/// Definitions in the schema of a dump (`mode=\"serialization\"`) that say")
+    lines.append("/// something else than the definition of the same name in the schema of an")
+    lines.append("/// input: a model's own included, where it is one of them.")
+    lines.append(f"pub(crate) static SERIALIZED: [DefinitionSpec; {len(serialized)}] = [")
+    for key in sorted(serialized):
+        lines.append("    DefinitionSpec { "
+                     f"name: {rust_str(key)}, definition: {rust_raw(serialized[key])} }},")
+    lines.append("];")
+    lines.append("")
     lines.append("/// Definitions a schema refers to that no model or enumeration of the same")
     lines.append("/// name carries word for word: dataclasses, typed dictionaries, and classes")
     lines.append("/// Pydantic had to rename to tell two of one name apart.")
@@ -577,7 +616,8 @@ def summary(catalog: dict) -> str:
     undescribed = sum(1 for m in catalog["models"] if m["schema_error"])
     return (f"{len(catalog['models'])} models ({undescribed} without a JSON schema on the reference too), "
             f"{fields} fields, {len(catalog['enums'])} enumerations, "
-            f"{len(catalog['shared'])} shared definitions, {len(ANNOTATIONS)} annotated classes, "
+            f"{len(catalog['shared'])} shared definitions, "
+            f"{len(catalog['serialized'])} definitions of a dump's schema, {len(ANNOTATIONS)} annotated classes, "
             f"{len(catalog['dataclasses'])} dataclasses; "
             f"names declared by more than one module: {', '.join(catalog['duplicate_names']) or 'none'}")
 

@@ -26,6 +26,12 @@ Reached from the turn (`query/mod.rs` implements the hosts for `QueryEngine`):
 - `correctness_bind::commit_usage` as `_policy_commit_usage` while the usage ledger is off (no row is
   written; with the ledger on the turn raises `Unbuilt`).
 
+`correctness_bind` (`bind/policies/fire_lifecycle.rs`): `fire_lifecycle` and `lifecycle_registry`. As on the
+pin, `fire_lifecycle` asks `lifecycle_registry` by its module name: while the host has replaced it, a direct
+call goes through the replacement (the pin's steps, the dispatch of whatever registry it answers), and a turn
+opened then is refused with `UnbuiltError` - the native turn reads the engine's registry itself and would not
+call it (`test_policies_lifecycle_registry_wheel.py`).
+
 Bound on the engine object (`bind/policies/engine.rs`): `record_tool_call`, `tool_call_ledger`,
 `tool_call_ledger_truncated`, and the slots `_live_reasoning_effort`, `_classified_reasoning_effort`,
 `_reasoning_effort_classified`, `_run_settled_emitted`, `_tool_call_ledger_seq`, `_tool_call_ledger_truncated`.
@@ -71,7 +77,7 @@ Differences from the pin, loud:
   passes the object on.
 
 Still `_Unbuilt` in the facade: `DeepStrategy.prepare_turn` / `_fetch_plan*`, the rest of
-`correctness_bind`.
+`correctness_bind` (`persist_correctness`, `commit_usage`, `mark_intent_recovery`).
 
 ## Files
 

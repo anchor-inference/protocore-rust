@@ -36,6 +36,11 @@ pub(crate) type Work = Box<
 /// however it ended: the host's objects take what the work left.
 pub(crate) type After = Box<dyn FnOnce(Python<'_>) -> PyResult<()> + Send + Sync>;
 
+/// What runs on the loop's thread after each event the generator hands
+/// on, before its consumer has it: the host's objects take what the work
+/// wrote so far.
+pub(crate) type EachEvent = Arc<dyn Fn(Python<'_>) -> PyResult<()> + Send + Sync>;
+
 const NO_VALUE: u8 = 0;
 const FALSE: u8 = 1;
 const TRUE: u8 = 2;
@@ -138,7 +143,7 @@ impl TurnBody for EngineWork {
 fn generator(py: Python<'_>) -> PyResult<&Bound<'_, PyAny>> {
     static CELL: PyOnceLock<Py<PyAny>> = PyOnceLock::new();
     let made = CELL.get_or_try_init(py, || -> PyResult<Py<PyAny>> {
-        let code = c"async def _engine_work_events(opener):\n    turn = opener()\n    try:\n        while True:\n            try:\n                event = await turn.next()\n            except StopAsyncIteration:\n                break\n            yield event\n    finally:\n        try:\n            await turn.close()\n        finally:\n            opener.finish()\n    if opener.has_value():\n        yield opener.value()\n";
+        let code = c"async def _engine_work_events(opener):\n    turn = opener()\n    try:\n        while True:\n            try:\n                event = await turn.next()\n            except StopAsyncIteration:\n                break\n            opener.each_event()\n            yield event\n    finally:\n        try:\n            await turn.close()\n        finally:\n            opener.finish()\n    if opener.has_value():\n        yield opener.value()\n";
         let file: String = py.import("protocore._rs")?.getattr("__file__")?.extract()?;
         let file = std::ffi::CString::new(file)
             .map_err(|e| pyo3::exceptions::PyValueError::new_err(e.to_string()))?;
@@ -156,12 +161,20 @@ struct Opener {
     work: Option<Work>,
     value: Arc<AtomicU8>,
     after: Option<After>,
+    each_event: Option<EachEvent>,
 }
 
 crate::gc::gc_class!(Opener { traverse: [owner] });
 
 #[pymethods]
 impl Opener {
+    fn each_event(&self, py: Python<'_>) -> PyResult<()> {
+        match &self.each_event {
+            Some(each) => each(py),
+            None => Ok(()),
+        }
+    }
+
     fn finish(&mut self, py: Python<'_>) -> PyResult<()> {
         match self.after.take() {
             Some(after) => after(py),
@@ -218,6 +231,18 @@ pub(crate) fn events_then(
     work: Work,
     after: Option<After>,
 ) -> PyResult<Py<PyAny>> {
+    events_reporting(owner, engine, work, after, None)
+}
+
+/// [`events_then`], and `each_event` before each event reaches the
+/// consumer.
+pub(crate) fn events_reporting(
+    owner: &Bound<'_, PyAny>,
+    engine: QueryEngine,
+    work: Work,
+    after: Option<After>,
+    each_event: Option<EachEvent>,
+) -> PyResult<Py<PyAny>> {
     let py = owner.py();
     let opener = Py::new(
         py,
@@ -227,6 +252,7 @@ pub(crate) fn events_then(
             work: Some(work),
             value: Arc::new(AtomicU8::new(NO_VALUE)),
             after,
+            each_event,
         },
     )?;
     Ok(generator(py)?.call1((opener,))?.unbind())

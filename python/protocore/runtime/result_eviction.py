@@ -13,7 +13,6 @@ Persist (engine.history) is never mutated. Only the context-build view
 is rewritten. Compacted-tool-result placeholders are left untouched.
 """
 from __future__ import annotations
-from protocore._rs import _Unbuilt
 import json
 import posixpath
 from collections.abc import Iterable, Sequence
@@ -34,8 +33,8 @@ from protocore._rs.runtime.result_eviction import evictable_tool_names as evicta
 from protocore._rs.runtime.result_eviction import is_compacted_placeholder as is_compacted_placeholder
 from protocore._rs.runtime.result_eviction import tool_names_by_call_id as tool_names_by_call_id
 from protocore._rs.runtime.result_eviction import tool_name_for_result as tool_name_for_result
-_normalised_path = _Unbuilt("protocore.runtime.result_eviction._normalised_path")
-_call_path = _Unbuilt("protocore.runtime.result_eviction._call_path")
+from protocore._rs.runtime.result_eviction import _normalised_path as _normalised_path
+from protocore._rs.runtime.result_eviction import _call_path as _call_path
 from protocore._rs.runtime.result_eviction import pins_invalidated_by_writes as pins_invalidated_by_writes
 from protocore._rs.runtime.result_eviction import is_pinned_result as is_pinned_result
 from protocore._rs.runtime.result_eviction import evict_history_for_llm as evict_history_for_llm

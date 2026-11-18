@@ -31,6 +31,12 @@ const PLACEHOLDER_PROBE: (&str, &str) = (
     " tool images stay in view. Call the tool again for a current one]",
 );
 
+/// `_PLACEHOLDER_PROBE`: the line priced in place of the template's, with
+/// the template's own `{keep}` field left in.
+pub fn placeholder_probe() -> String {
+    format!("{}{{keep}}{}", PLACEHOLDER_PROBE.0, PLACEHOLDER_PROBE.1)
+}
+
 /// Python's `str()` of an optional int.
 fn py_opt_int(value: Option<i64>) -> String {
     value.map_or_else(|| "None".to_string(), |v| v.to_string())

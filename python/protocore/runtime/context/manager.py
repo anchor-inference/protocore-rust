@@ -11,7 +11,6 @@ module-level cache — horizontal scaling rule (no per-pod state for
 correctness-affecting decisions).
 """
 from __future__ import annotations
-from protocore._rs import _Unbuilt
 from collections.abc import Sequence
 from dataclasses import dataclass
 from protocore.contracts.blob import IBlobStore
@@ -46,7 +45,7 @@ from protocore.runtime.context.compaction import (
 )
 from protocore.runtime.context.ledger import Ledger, is_ledger, ledger_from_history
 from protocore.runtime.token_counting import LanguageProfile, detect_profile, estimate_tokens
-_logger = _Unbuilt("protocore.runtime.context.manager._logger")
+from protocore._rs.runtime.context.manager import _logger as _logger
 from protocore._rs.runtime.context.manager import ContextBundle as ContextBundle
 from protocore._rs.runtime.context.manager import detect_active_language as detect_active_language
 from protocore._rs.runtime.context.manager import ContextManager as ContextManager

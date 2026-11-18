@@ -32,6 +32,8 @@ pub(crate) mod records;
 mod registry;
 pub(crate) mod turn_engine;
 
+pub(crate) use fire_lifecycle::registry_replaced as lifecycle_registry_replaced;
+
 pub(crate) fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
     deadline_clock::register(m)?;
     engine::register(m)?;

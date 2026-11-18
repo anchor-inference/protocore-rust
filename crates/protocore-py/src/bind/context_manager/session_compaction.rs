@@ -880,6 +880,492 @@ fn _weak_fallback(py: Python<'_>, engine: &Bound<'_, PyAny>) -> PyResult<WeakFal
     })
 }
 
+// ---- _guard ------------------------------------------------------------------------------------
+
+/// `await _guard(make, cancel)`: what `make()` starts, unless the event is
+/// set first.
+struct GuardCall {
+    make: Py<PyAny>,
+    cancel: Option<Arc<Py<PyAny>>>,
+    ports: Option<protocore::ports::Ports>,
+}
+
+/// The value the host's call answered, handed back as it is.
+struct HostValue(Py<PyAny>);
+
+impl IntoPy for HostValue {
+    fn into_py(self: Box<Self>, _py: Python<'_>) -> PyResult<Py<PyAny>> {
+        Ok(self.0)
+    }
+}
+
+impl TurnBody for GuardCall {
+    fn admit(&mut self, py: Python<'_>) -> PyResult<()> {
+        self.ports = Some(none_ports(py));
+        Ok(())
+    }
+
+    fn events(&self) -> crate::rt::drive::EventToPy {
+        no_events
+    }
+
+    fn is_turn(&self) -> bool {
+        false
+    }
+
+    fn run(self: Box<Self>, drive: Drive) -> BoxFuture<'static, DriveResult> {
+        let GuardCall {
+            make,
+            cancel,
+            ports,
+        } = *self;
+        Box::pin(async move {
+            let cx = cx_of(&drive, ports.expect("admitted"), "");
+            let flag: Option<Arc<dyn core::CancelFlag>> = cancel.map(|event| {
+                Arc::new(PyCancelFlag {
+                    event,
+                    drive: drive.clone(),
+                }) as Arc<dyn core::CancelFlag>
+            });
+            let start = drive.clone();
+            let value = core::guard_call(&cx, flag, move || {
+                // A task of its own beside the event's waiter, as the pin's
+                // `ensure_future` makes it.
+                Box::pin(start.spawn_host(
+                    move |py| Ok(make.bind(py).call0()?.unbind()),
+                    |_py, value| Ok(value.unbind()),
+                )) as PortFuture<'static, Py<PyAny>>
+            })
+            .await
+            .map_err(failure_of)?;
+            Ok(Some(Box::new(HostValue(value)) as Box<dyn IntoPy>))
+        })
+    }
+}
+
+#[pyfunction]
+fn _guard(py: Python<'_>, make: Py<PyAny>, cancel: Option<Py<PyAny>>) -> PyResult<Py<PyAny>> {
+    let cancel = cancel.filter(|c| !c.bind(py).is_none()).map(Arc::new);
+    Ok(host_awaitable(
+        py,
+        Box::new(GuardCall {
+            make,
+            cancel,
+            ports: None,
+        }),
+    )?
+    .into_any())
+}
+
+// ---- _Run --------------------------------------------------------------------------------------
+
+const RUN: &str = "_Run";
+
+fn run_spec() -> &'static crate::types::dataclass::DataclassSpec {
+    crate::types::dataclass::spec(MODULE, RUN).expect("the catalog declares _Run")
+}
+
+/// `_Run`: one compaction's fixed inputs, shared by every call it makes. A
+/// mutable dataclass of the pin: the fields hold the objects assigned to
+/// them; the methods are the crate's, over a run built from the fields when
+/// the call starts, whose counters are written back to the fields when it
+/// ends.
+#[pyclass(
+    subclass,
+    dict,
+    name = "_Run",
+    module = "protocore.runtime.context.session_compaction"
+)]
+pub(crate) struct PyRun {
+    values: Vec<Py<PyAny>>,
+}
+
+crate::gc::gc_class!(PyRun { traverse: [values] });
+
+fn field_index(name: &str) -> Option<usize> {
+    run_spec().fields.iter().position(|f| f.name == name)
+}
+
+/// What a method reads of the run's fields, on the loop's thread.
+struct RunRead {
+    settings: core::SessionCompactionSettings,
+    prompts: core::SummaryPrompts,
+    language: String,
+    focus: String,
+    observability: Option<LLMObservabilityContext>,
+    progress: Option<Arc<Py<PyAny>>>,
+    cancel: Option<Arc<Py<PyAny>>>,
+    sleep: Arc<Py<PyAny>>,
+    counters: core::RunCounters,
+    ports: protocore::ports::Ports,
+}
+
+fn run_read(slf: &Bound<'_, PyRun>) -> PyResult<RunRead> {
+    let py = slf.py();
+    let get = |name: &str| slf.as_any().getattr(name);
+    let held = |name: &str| -> PyResult<Option<Arc<Py<PyAny>>>> {
+        let v = get(name)?;
+        Ok((!v.is_none()).then(|| Arc::new(v.unbind())))
+    };
+    Ok(RunRead {
+        settings: super::records::settings_of(&get("settings")?)?,
+        prompts: super::records::prompts_of(&get("prompts")?)?,
+        language: get("language")?.extract()?,
+        focus: get("focus")?.extract()?,
+        observability: observability_of(Some(&get("observability")?))?,
+        progress: held("progress")?,
+        cancel: held("cancel")?,
+        sleep: Arc::new(get("sleep")?.unbind()),
+        counters: (
+            get("parts")?.extract()?,
+            get("merge_rounds")?.extract()?,
+            get("section_problem")?.extract()?,
+            get("done")?.extract()?,
+        ),
+        ports: none_ports(py),
+    })
+}
+
+fn host_run(read: &RunRead, drive: &Drive) -> core::HostRun {
+    let (parts, merge_rounds, section_problem, done) = read.counters.clone();
+    core::HostRun::new(core::RunParts {
+        settings: read.settings.clone(),
+        prompts: read.prompts.clone(),
+        language: read.language.clone(),
+        focus: read.focus.clone(),
+        observability: read.observability.clone(),
+        progress: read.progress.clone().map(|c| progress_fn(drive, c)),
+        cancel: read.cancel.clone().map(|event| {
+            Arc::new(PyCancelFlag {
+                event,
+                drive: drive.clone(),
+            }) as Arc<dyn core::CancelFlag>
+        }),
+        sleep: sleep_fn(drive, read.sleep.clone()),
+        timer: Arc::new(PyLoopTimer::new(drive.clone())),
+        detach: Arc::new(OnRuntime),
+        parts,
+        merge_rounds,
+        section_problem,
+        done,
+    })
+}
+
+/// Write the run's counters back to the object's fields.
+fn write_back(py: Python<'_>, slf: &Py<PyRun>, counters: &core::RunCounters) -> PyResult<()> {
+    let slf = slf.bind(py).as_any();
+    let (parts, merge_rounds, section_problem, done) = counters;
+    slf.setattr("parts", parts)?;
+    slf.setattr("merge_rounds", merge_rounds)?;
+    slf.setattr("section_problem", section_problem.as_str())?;
+    slf.setattr("done", done)
+}
+
+/// The outcome of a method: the counters written back, then the value or the
+/// error.
+fn run_outcome<T: Send + 'static>(
+    slf: Py<PyRun>,
+    run: &core::HostRun,
+    outcome: Result<T, core::SessionCompactionError>,
+    to_py: impl FnOnce(Python<'_>, T) -> PyResult<Py<PyAny>> + Send + 'static,
+) -> DriveResult {
+    use crate::bind::context::compaction_private::Answer;
+    let counters = run.counters();
+    match outcome {
+        Ok(value) => Ok(Some(Box::new(Answer(Box::new(move |py| {
+            write_back(py, &slf, &counters)?;
+            to_py(py, value)
+        }))) as Box<dyn IntoPy>)),
+        Err(error) => Err(match failure_of(error) {
+            TurnFailure::Port(e) => {
+                TurnFailure::Raise(Box::new(move |py| match write_back(py, &slf, &counters) {
+                    Ok(()) => crate::rt::host_error::port_error_into_py(py, &e),
+                    Err(error) => error,
+                }))
+            }
+            TurnFailure::Raise(make) => {
+                TurnFailure::Raise(Box::new(move |py| match write_back(py, &slf, &counters) {
+                    Ok(()) => make(py),
+                    Err(error) => error,
+                }))
+            }
+            other => other,
+        }),
+    }
+}
+
+fn summariser_of(rung: &Bound<'_, PyAny>) -> PyResult<Summariser> {
+    Ok(Summariser {
+        provider: detect::llm_provider(&rung.getattr("provider")?),
+        model: rung.getattr("model")?.extract()?,
+        label: rung.getattr("label")?.extract()?,
+    })
+}
+
+#[pymethods]
+impl PyRun {
+    #[new]
+    #[pyo3(signature = (*args, **kwargs))]
+    fn new(
+        py: Python<'_>,
+        args: &Bound<'_, PyTuple>,
+        kwargs: Option<&Bound<'_, PyDict>>,
+    ) -> PyResult<Self> {
+        Ok(Self {
+            values: crate::types::dataclass::bind_init(py, run_spec(), args, kwargs)?,
+        })
+    }
+
+    fn __getattr__(&self, py: Python<'_>, name: &str) -> PyResult<Py<PyAny>> {
+        match field_index(name) {
+            Some(index) => Ok(self.values[index].clone_ref(py)),
+            None => Err(pyo3::exceptions::PyAttributeError::new_err(format!(
+                "'_Run' object has no attribute '{name}'"
+            ))),
+        }
+    }
+
+    fn __setattr__(slf: &Bound<'_, Self>, name: &str, value: Bound<'_, PyAny>) -> PyResult<()> {
+        match field_index(name) {
+            Some(index) => {
+                slf.borrow_mut().values[index] = value.unbind();
+                Ok(())
+            }
+            // Any other name goes to the instance's dictionary, as on a
+            // dataclass without slots.
+            None => slf.as_any().getattr("__dict__")?.set_item(name, value),
+        }
+    }
+
+    fn __delattr__(slf: &Bound<'_, Self>, name: &str) -> PyResult<()> {
+        if field_index(name).is_some() {
+            return Err(pyo3::exceptions::PyAttributeError::new_err(format!(
+                "cannot delete the field '{name}' of a _Run"
+            )));
+        }
+        slf.as_any()
+            .getattr("__dict__")?
+            .del_item(name)
+            .map_err(|_| {
+                pyo3::exceptions::PyAttributeError::new_err(format!(
+                    "'_Run' object has no attribute '{name}'"
+                ))
+            })
+    }
+
+    fn __repr__(&self, py: Python<'_>) -> PyResult<String> {
+        crate::types::dataclass::repr_of(py, run_spec(), &self.values)
+    }
+
+    fn __richcmp__(
+        slf: &Bound<'_, Self>,
+        other: &Bound<'_, PyAny>,
+        op: pyo3::pyclass::CompareOp,
+    ) -> PyResult<Py<PyAny>> {
+        let py = slf.py();
+        if !matches!(
+            op,
+            pyo3::pyclass::CompareOp::Eq | pyo3::pyclass::CompareOp::Ne
+        ) || !other.get_type().is(slf.get_type())
+        {
+            return Ok(py.NotImplemented());
+        }
+        let other = other.cast::<Self>()?;
+        let mine = crate::types::dataclass::compared(py, run_spec(), &slf.borrow().values)?;
+        let theirs = crate::types::dataclass::compared(py, run_spec(), &other.borrow().values)?;
+        let equal = mine.eq(theirs)?;
+        Ok(
+            pyo3::types::PyBool::new(py, equal == matches!(op, pyo3::pyclass::CompareOp::Eq))
+                .to_owned()
+                .into_any()
+                .unbind(),
+        )
+    }
+
+    #[classattr]
+    #[allow(non_upper_case_globals)]
+    const __hash__: Option<Py<PyAny>> = None;
+
+    #[classattr]
+    fn __match_args__(py: Python<'_>) -> PyResult<Py<PyTuple>> {
+        Ok(PyTuple::new(
+            py,
+            run_spec()
+                .fields
+                .iter()
+                .filter(|f| f.init && !f.kw_only)
+                .map(|f| f.name)
+                .collect::<Vec<_>>(),
+        )?
+        .unbind())
+    }
+
+    /// `text(template, **fields)`: `str()` of every field, the language and
+    /// the sections beside them.
+    #[pyo3(signature = (template, **fields))]
+    fn text(
+        slf: &Bound<'_, Self>,
+        template: &str,
+        fields: Option<&Bound<'_, PyDict>>,
+    ) -> PyResult<String> {
+        let mut given: Vec<(String, String)> = Vec::new();
+        if let Some(fields) = fields {
+            for (key, value) in fields.iter() {
+                given.push((key.extract()?, value.str()?.to_string()));
+            }
+        }
+        let get = |name: &str| slf.as_any().getattr(name);
+        let language: String = get("language")?.str()?.to_string();
+        let mut values: Vec<(&str, core::FormatValue<'_>)> = given
+            .iter()
+            .map(|(k, v)| (k.as_str(), core::FormatValue::Str(v.as_str())))
+            .collect();
+        if !given.iter().any(|(k, _)| k == "language") {
+            values.push(("language", core::FormatValue::Str(&language)));
+        }
+        let rules;
+        if !given.iter().any(|(k, _)| k == "sections") {
+            rules = get("prompts")?.call_method0("rules")?.extract::<String>()?;
+            values.push(("sections", core::FormatValue::Str(&rules)));
+        }
+        core::format_missing(template, &values).map_err(|e| super::records::format_error(&e))
+    }
+
+    /// `await report(update)`.
+    fn report(slf: &Bound<'_, Self>, update: Py<PyAny>) -> PyResult<Py<PyAny>> {
+        use crate::bind::context::compaction_private::{Answer, awaitable};
+        let py = slf.py();
+        let progress = slf.as_any().getattr("progress")?;
+        let progress = (!progress.is_none()).then(|| progress.unbind());
+        awaitable(
+            py,
+            Box::new(move |_py| Ok((progress, update))),
+            Box::new(|(progress, update), drive| {
+                Box::pin(async move {
+                    if let Some(progress) = progress {
+                        drive
+                            .inline(
+                                move |py| Ok(progress.bind(py).call1((update,))?.unbind()),
+                                |_py, _value| Ok(()),
+                            )
+                            .await
+                            .map_err(TurnFailure::Port)?;
+                    }
+                    Ok(Some(
+                        Box::new(Answer(Box::new(|py| Ok(py.None())))) as Box<dyn IntoPy>
+                    ))
+                })
+            }),
+        )
+    }
+
+    /// `await request(summariser, request)`.
+    fn request(
+        slf: &Bound<'_, Self>,
+        summariser: Py<PyAny>,
+        request: Py<PyAny>,
+    ) -> PyResult<Py<PyAny>> {
+        use crate::bind::context::compaction_private::awaitable;
+        let py = slf.py();
+        let me: Py<PyRun> = slf.clone().unbind();
+        awaitable(
+            py,
+            Box::new(move |py| {
+                let read = run_read(me.bind(py))?;
+                let summariser = summariser_of(summariser.bind(py))?;
+                let request: LLMRequest =
+                    crate::bind::context::models::core_of(request.bind(py), "LLMRequest")?;
+                Ok((me, read, summariser, request))
+            }),
+            Box::new(|(me, read, summariser, request), drive| {
+                Box::pin(async move {
+                    let run = host_run(&read, &drive);
+                    let cx = cx_of(&drive, read.ports.clone(), "");
+                    let outcome = run.request(&cx, &summariser, &request).await;
+                    run_outcome(me, &run, outcome, |py, response: LLMResponse| {
+                        crate::bind::context::models::py_model(
+                            py,
+                            "protocore.contracts.llm",
+                            "LLMResponse",
+                            &response,
+                        )
+                    })
+                })
+            }),
+        )
+    }
+
+    /// `await call(summariser, prompt, body, *, words, strict)`.
+    #[pyo3(signature = (summariser, prompt, body, *, words, strict))]
+    fn call(
+        slf: &Bound<'_, Self>,
+        summariser: Py<PyAny>,
+        prompt: String,
+        body: String,
+        words: i64,
+        strict: bool,
+    ) -> PyResult<Py<PyAny>> {
+        use crate::bind::context::compaction_private::awaitable;
+        let py = slf.py();
+        let me: Py<PyRun> = slf.clone().unbind();
+        awaitable(
+            py,
+            Box::new(move |py| {
+                let read = run_read(me.bind(py))?;
+                let summariser = summariser_of(summariser.bind(py))?;
+                Ok((me, read, summariser))
+            }),
+            Box::new(move |(me, read, summariser), drive| {
+                Box::pin(async move {
+                    let run = host_run(&read, &drive);
+                    let cx = cx_of(&drive, read.ports.clone(), "");
+                    let outcome = run
+                        .call(&cx, &summariser, &prompt, &body, words, strict)
+                        .await;
+                    run_outcome(me, &run, outcome, |py, text: String| {
+                        Ok(PyString::new(py, &text).into_any().unbind())
+                    })
+                })
+            }),
+        )
+    }
+
+    /// `await summarise(summariser, rendered, words)`.
+    fn summarise(
+        slf: &Bound<'_, Self>,
+        summariser: Py<PyAny>,
+        rendered: Py<PyAny>,
+        words: i64,
+    ) -> PyResult<Py<PyAny>> {
+        use crate::bind::context::compaction_private::awaitable;
+        let py = slf.py();
+        let me: Py<PyRun> = slf.clone().unbind();
+        awaitable(
+            py,
+            Box::new(move |py| {
+                let read = run_read(me.bind(py))?;
+                let summariser = summariser_of(summariser.bind(py))?;
+                let rendered = rendered.bind(py);
+                let input = core::SummaryInput {
+                    previous: rendered.getattr("previous")?.extract()?,
+                    transcript: rendered.getattr("transcript")?.extract()?,
+                };
+                Ok((me, read, summariser, input))
+            }),
+            Box::new(move |(me, read, summariser, input), drive| {
+                Box::pin(async move {
+                    let run = host_run(&read, &drive);
+                    let cx = cx_of(&drive, read.ports.clone(), "");
+                    let outcome = run.summarise_input(&cx, &summariser, &input, words).await;
+                    run_outcome(me, &run, outcome, |py, text: String| {
+                        Ok(PyString::new(py, &text).into_any().unbind())
+                    })
+                })
+            }),
+        )
+    }
+}
+
 // ---- the namespace ----------------------------------------------------------------------------------
 
 fn lazy(py: Python<'_>, name: &str) -> PyResult<Option<Py<PyAny>>> {
@@ -935,5 +1421,7 @@ pub(super) fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
     ] {
         add_function(&ns, MODULE, function)?;
     }
+    add_function(&ns, MODULE, wrap_pyfunction!(_guard, &ns)?)?;
+    ns.add_class::<PyRun>()?;
     publish_lazy(m, MODULE, lazy)
 }

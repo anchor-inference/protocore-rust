@@ -139,12 +139,7 @@ impl ToolResult {
 
 impl ContractModel for ToolResult {
     fn validate(&self) -> Result<(), String> {
-        if self.images.len() > crate::contracts::types::MAX_TOOL_RESULT_IMAGES {
-            return Err(format!(
-                "ToolResult.images carries more than {} images",
-                crate::contracts::types::MAX_TOOL_RESULT_IMAGES
-            ));
-        }
+        crate::contracts::types::cap_tool_image_count(self.images.len(), "ToolResult.images")?;
         self.images.iter().try_for_each(ContractModel::validate)?;
         if let Some(payload) = &self.ui_payload {
             reject_runaway_nesting(payload, "ToolResult.ui_payload")?;

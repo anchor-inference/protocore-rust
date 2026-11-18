@@ -1108,6 +1108,79 @@ fn synthetic_recovery_origin<'py>(kind: &Bound<'py, PyAny>) -> PyResult<Bound<'p
     facade_attr(py, MODULE, "MessageOrigin")?.call1((origin.as_str(),))
 }
 
+/// `_reject_non_finite_floats(value, *, field)`: refuse a non-finite float
+/// or runaway nesting anywhere under `value`; `value` itself otherwise.
+#[pyfunction]
+#[pyo3(signature = (value, *, field))]
+fn _reject_non_finite_floats<'py>(
+    value: Bound<'py, PyAny>,
+    field: &Bound<'py, PyAny>,
+) -> PyResult<Bound<'py, PyAny>> {
+    let field = field.str()?.to_string();
+    crate::types::pydantic::scan_for_non_finite(&value, &field, &field)?;
+    Ok(value)
+}
+
+/// `_scan_for_non_finite(value, *, field, path)`.
+#[pyfunction]
+#[pyo3(signature = (value, *, field, path))]
+fn _scan_for_non_finite(
+    value: &Bound<'_, PyAny>,
+    field: &Bound<'_, PyAny>,
+    path: &Bound<'_, PyAny>,
+) -> PyResult<()> {
+    crate::types::pydantic::scan_for_non_finite(
+        value,
+        &field.str()?.to_string(),
+        &path.str()?.to_string(),
+    )
+}
+
+/// `_cap_tool_images(value, *, field)`: the images as a tuple, refused past
+/// the crate's cap.
+#[pyfunction]
+#[pyo3(signature = (value, *, field))]
+fn _cap_tool_images<'py>(
+    value: &Bound<'py, PyAny>,
+    field: &Bound<'py, PyAny>,
+) -> PyResult<Bound<'py, pyo3::types::PyTuple>> {
+    let py = value.py();
+    let count = value.len()?;
+    core::cap_tool_image_count(count, &field.str()?.to_string())
+        .map_err(pyo3::exceptions::PyValueError::new_err)?;
+    py.get_type::<pyo3::types::PyTuple>()
+        .call1((value,))?
+        .cast_into::<pyo3::types::PyTuple>()
+        .map_err(Into::into)
+}
+
+/// The module's names built on first access: the ones that hold members of
+/// `MessageOrigin`, a class of the facade module.
+fn lazy(py: Python<'_>, name: &str) -> PyResult<Option<Py<PyAny>>> {
+    let origin = || facade_attr(py, MODULE, "MessageOrigin");
+    Ok(match name {
+        "_ORIGIN_BY_RECOVERY_KIND" => {
+            let origin = origin()?;
+            let table = pyo3::types::PyDict::new(py);
+            for (kind, member) in core::ORIGIN_BY_RECOVERY_KIND {
+                table.set_item(kind, origin.call1((member.as_str(),))?)?;
+            }
+            Some(table.into_any().unbind())
+        }
+        "_ORIGIN_VALUES" => Some(
+            pyo3::types::PyFrozenSet::new(
+                py,
+                core::MessageOrigin::ALL
+                    .iter()
+                    .map(|member| member.as_str()),
+            )?
+            .into_any()
+            .unbind(),
+        ),
+        _ => None,
+    })
+}
+
 pub(crate) fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
     let ns = crate::surface::namespace::module(m, MODULE)?;
 
@@ -1146,5 +1219,13 @@ pub(crate) fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
         MODULE,
         wrap_pyfunction!(synthetic_recovery_origin, &ns)?,
     )?;
+    add_function(
+        &ns,
+        MODULE,
+        wrap_pyfunction!(_reject_non_finite_floats, &ns)?,
+    )?;
+    add_function(&ns, MODULE, wrap_pyfunction!(_scan_for_non_finite, &ns)?)?;
+    add_function(&ns, MODULE, wrap_pyfunction!(_cap_tool_images, &ns)?)?;
+    crate::bind::leaves::publish_lazy(m, MODULE, lazy)?;
     Ok(())
 }

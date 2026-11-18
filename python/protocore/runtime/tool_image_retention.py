@@ -37,7 +37,6 @@ images, so no decision has to be remembered on the engine or in the snapshot,
 and a run resumed in another process makes the same cut.
 """
 from __future__ import annotations
-from protocore._rs import _Unbuilt
 from collections.abc import Sequence
 from protocore.contracts.prompts import IPromptTemplateProvider
 from protocore.contracts.runtime_constants import LoopConstants
@@ -48,9 +47,9 @@ from protocore.contracts.types import (
     ToolResultBlock,
 )
 from protocore.runtime.token_counting import estimate_tokens
-_PLACEHOLDER_PROBE = _Unbuilt("protocore.runtime.tool_image_retention._PLACEHOLDER_PROBE")
+from protocore._rs.runtime.tool_image_retention import _PLACEHOLDER_PROBE as _PLACEHOLDER_PROBE
 from protocore._rs.runtime.tool_image_retention import evicted_image_count as evicted_image_count
-_evictions = _Unbuilt("protocore.runtime.tool_image_retention._evictions")
+from protocore._rs.runtime.tool_image_retention import _evictions as _evictions
 from protocore._rs.runtime.tool_image_retention import evicted_image_tokens as evicted_image_tokens
 from protocore._rs.runtime.tool_image_retention import retain_recent_tool_images as retain_recent_tool_images
 __all__ = ["evicted_image_count", "evicted_image_tokens", "retain_recent_tool_images"]

@@ -78,7 +78,7 @@ native_dataclass!(
 
 // --- reading the host's objects -----------------------------------------------------------
 
-fn unbuilt(what: &str) -> PyErr {
+pub(super) fn unbuilt(what: &str) -> PyErr {
     note_unbuilt_hit();
     UnbuiltError::new_err(format!(
         "{what} is not built yet: its native translation (area dispatch) has not landed in this \
@@ -138,7 +138,7 @@ fn metadata_of(metadata: &Bound<'_, PyAny>) -> PyResult<MetaMap> {
 }
 
 /// The host's `ToolContext` as the crate's, with the run state's handle.
-fn tool_context_of(ctx: &Bound<'_, PyAny>) -> PyResult<ToolContext> {
+pub(super) fn tool_context_of(ctx: &Bound<'_, PyAny>) -> PyResult<ToolContext> {
     let text = |name: &str| -> PyResult<String> { ctx.getattr(name)?.extract() };
     let evidence = ctx.getattr("evidence")?;
     let evidence = if evidence.is_none() {
@@ -188,12 +188,12 @@ fn python_int(value: &Bound<'_, PyAny>) -> PyResult<Option<i64>> {
     }
 }
 
-fn plain_int(value: &Bound<'_, PyAny>) -> bool {
+pub(super) fn plain_int(value: &Bound<'_, PyAny>) -> bool {
     value.is_instance_of::<pyo3::types::PyInt>() && !value.is_instance_of::<pyo3::types::PyBool>()
 }
 
 /// `_run_constants(ctx)` read the way each `_resolve_*` helper reads it.
-fn constants_of<'py>(ctx: &Bound<'py, PyAny>) -> PyResult<DispatchConstants> {
+pub(super) fn constants_of<'py>(ctx: &Bound<'py, PyAny>) -> PyResult<DispatchConstants> {
     let state = ctx.getattr("run_state")?;
     if state.is_none() {
         return Ok(DispatchConstants::without_run_constants());
@@ -258,6 +258,15 @@ fn constants_of<'py>(ctx: &Bound<'py, PyAny>) -> PyResult<DispatchConstants> {
 /// `_nesting_exceeds(value, max_depth)` over the host's containers (the
 /// ones `json.dumps` descends into).
 fn nesting_exceeds_py(value: &Bound<'_, PyAny>, max_depth: i64) -> PyResult<bool> {
+    nesting_exceeds_by(value, |depth| Ok(depth >= max_depth))
+}
+
+/// The walk of `_nesting_exceeds` with `reached(depth)` saying whether a
+/// container at `depth` is past the limit; asked only of a container.
+pub(super) fn nesting_exceeds_by(
+    value: &Bound<'_, PyAny>,
+    mut reached: impl FnMut(i64) -> PyResult<bool>,
+) -> PyResult<bool> {
     let mut stack: Vec<(Bound<'_, PyAny>, i64)> = vec![(value.clone(), 0)];
     while let Some((item, depth)) = stack.pop() {
         let children: Vec<Bound<'_, PyAny>> = if let Ok(dict) = item.cast::<PyDict>() {
@@ -267,7 +276,7 @@ fn nesting_exceeds_py(value: &Bound<'_, PyAny>, max_depth: i64) -> PyResult<bool
         } else {
             continue;
         };
-        if depth >= max_depth {
+        if reached(depth)? {
             return Ok(true);
         }
         stack.extend(children.into_iter().map(|c| (c, depth + 1)));
@@ -570,7 +579,7 @@ fn opt<'py>(args: &Bound<'py, PyDict>, name: &str) -> PyResult<Option<Bound<'py,
     Ok(args.get_item(name)?.filter(|v| !v.is_none()))
 }
 
-fn roles_of(roles: &Bound<'_, PyAny>) -> PyResult<Arc<ToolRoleMap>> {
+pub(super) fn roles_of(roles: &Bound<'_, PyAny>) -> PyResult<Arc<ToolRoleMap>> {
     match roles.cast::<PyToolRoleMap>() {
         Ok(native) => Ok(Arc::new(native.get().inner.clone())),
         Err(_) => Err(unbuilt(
@@ -875,26 +884,6 @@ crate::gc::gc_class!(PyToolDispatcher {
         registry, gate, hooks, counter, roles, classifier, blob_store
     ]
 });
-
-/// What the consecutive-error cap reads off a dispatcher: its roles and its
-/// classifier.
-pub(super) type CapInputs = (
-    Arc<ToolRoleMap>,
-    Option<Arc<dyn protocore::ports::policy::ResilienceClassifier>>,
-);
-
-impl PyToolDispatcher {
-    /// `self._roles` and `self._resilience_classifier`, what
-    /// `_apply_consecutive_error_cap` reads off the object
-    /// (`tool_dispatch.py:1146-1152`).
-    pub(super) fn cap_inputs(&self, py: Python<'_>) -> PyResult<CapInputs> {
-        let classifier = self.classifier.bind(py);
-        Ok((
-            roles_of(self.roles.bind(py))?,
-            (!classifier.is_none()).then(|| detect::resilience_classifier(classifier)),
-        ))
-    }
-}
 
 #[pymethods]
 impl PyToolDispatcher {

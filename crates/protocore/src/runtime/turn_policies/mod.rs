@@ -509,9 +509,25 @@ impl TurnPolicyRegistry {
         turn: &mut TurnContext,
         out: &mut dyn EventSink,
     ) -> PolicyResult {
+        self.apply_observed(cx, turn, out, &|_| {}).await
+    }
+
+    /// [`apply`](Self::apply), telling `outcome_now` every cell
+    /// `turn.outcome` is set to as it is set: a fresh one before each
+    /// policy, the consultation's granted one after it (one cell for the
+    /// whole consultation, as the reference keeps one `granted` object).
+    pub async fn apply_observed(
+        &self,
+        cx: &CallCx,
+        turn: &mut TurnContext,
+        out: &mut dyn EventSink,
+        outcome_now: &(dyn Fn(&TurnOutcomeCell) + Send + Sync),
+    ) -> PolicyResult {
         let mut granted = TurnPolicyOutcome::default();
+        let granted_cell = TurnOutcomeCell::default();
         for policy in self.at(turn.coordinate) {
             turn.outcome = TurnOutcomeCell::default();
+            outcome_now(&turn.outcome);
             policy.apply(cx, turn, out).await?;
             let spoken = turn.outcome.snapshot();
             granted.extra_turn = granted.extra_turn || spoken.extra_turn;
@@ -526,7 +542,9 @@ impl TurnPolicyRegistry {
                 granted.tool_calls = spoken.tool_calls.clone();
             }
             granted.directive = spoken.directive;
-            turn.outcome = TurnOutcomeCell::new(granted.clone());
+            granted_cell.with(|cell| *cell = granted.clone());
+            turn.outcome = granted_cell.clone();
+            outcome_now(&turn.outcome);
             if spoken.directive != TurnDirective::Proceed {
                 return Ok(());
             }

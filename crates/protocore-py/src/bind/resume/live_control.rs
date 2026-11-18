@@ -484,11 +484,24 @@ fn items_to_py<'py>(py: Python<'py>, items: &[QueuedPrompt]) -> PyResult<Bound<'
 /// The live queues of `engine`: the native engine's own state, or another
 /// object's attributes, read, changed by `f`, and written back.
 fn with_queues<R>(engine: &Bound<'_, PyAny>, f: impl FnOnce(&mut LiveQueues) -> R) -> PyResult<R> {
+    with_queues_assigning(engine, |_| false, f)
+}
+
+/// [`with_queues`] for a function of the reference that assigns the
+/// queues afresh (`engine._steer_queue = [...]`): on the native engine a
+/// queue `f` changed - both, when `both` says so of `f`'s answer - is a new
+/// list, so a host that holds the old one keeps it
+/// (`QueryEngine::replace_live_queues`).
+fn with_queues_assigning<R>(
+    engine: &Bound<'_, PyAny>,
+    both: impl FnOnce(&R) -> bool,
+    f: impl FnOnce(&mut LiveQueues) -> R,
+) -> PyResult<R> {
     if let Ok(core) = engine.cast::<QueryEngineCore>() {
         return Ok(core
             .get()
             .engine("_steer_queue")?
-            .with_state_host(|s| f(&mut s.live_queues)));
+            .replace_live_queues(both, f));
     }
     let py = engine.py();
     let steer = engine.getattr("_steer_queue").ok();
@@ -772,7 +785,8 @@ fn restore_queued_items<'py>(
     py: Python<'py>,
     engine: &Bound<'py, PyAny>,
 ) -> PyResult<Bound<'py, PyList>> {
-    let items = with_queues(engine, LiveQueues::restore)?;
+    // `engine._steer_queue = []; engine._follow_up_queue = []`.
+    let items = with_queues_assigning(engine, |_| true, LiveQueues::restore)?;
     if engine.cast::<QueryEngineCore>().is_err() {
         // `engine._steer_queue = []` even when nothing was queued.
         engine.setattr("_steer_queue", PyList::empty(py))?;
@@ -783,7 +797,8 @@ fn restore_queued_items<'py>(
 
 #[pyfunction]
 fn restore_queued_prompts(engine: &Bound<'_, PyAny>) -> PyResult<Vec<String>> {
-    let items = with_queues(engine, LiveQueues::restore)?;
+    // `engine._steer_queue = []; engine._follow_up_queue = []`.
+    let items = with_queues_assigning(engine, |_| true, LiveQueues::restore)?;
     if engine.cast::<QueryEngineCore>().is_err() {
         let py = engine.py();
         engine.setattr("_steer_queue", PyList::empty(py))?;
@@ -862,12 +877,14 @@ fn queue_input<'py>(
 
 #[pyfunction]
 fn withdraw_queued(engine: &Bound<'_, PyAny>, item_id: &str) -> PyResult<bool> {
-    with_queues(engine, |q| q.withdraw(item_id))
+    // `engine._steer_queue = kept_steer; engine._follow_up_queue = ...`.
+    with_queues_assigning(engine, |_| true, |q| q.withdraw(item_id))
 }
 
 #[pyfunction]
 fn promote_queued(engine: &Bound<'_, PyAny>, item_id: &str) -> PyResult<bool> {
-    with_queues(engine, |q| q.promote(item_id))
+    // Both assigned when the follow-up moved.
+    with_queues_assigning(engine, |moved| *moved, |q| q.promote(item_id))
 }
 
 #[pyfunction]
@@ -878,7 +895,7 @@ fn load_queued(
 ) -> PyResult<()> {
     let steer = entries_of(Some(steer))?;
     let follow_up = entries_of(Some(follow_up))?;
-    with_queues(engine, |q| q.load(&steer, &follow_up))
+    with_queues_assigning(engine, |_| true, |q| q.load(&steer, &follow_up))
 }
 
 #[pyfunction]

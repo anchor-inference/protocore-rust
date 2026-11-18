@@ -587,7 +587,8 @@ pub struct RestoredQueue {
 /// steer and follow-up queues drained, each item whole, steers first;
 /// `_restored_queue_text(items)` (`query.py:1601`) beside them.
 pub fn restore_queued_items(engine: &QueryEngine) -> Result<RestoredQueue, TurnError> {
-    let items = engine.with_state_host(|s| s.live_queues.restore());
+    // `engine._steer_queue = []; engine._follow_up_queue = []`.
+    let items = engine.replace_live_queues(|_| true, |q| q.restore());
     let text = items
         .iter()
         .map(|item| item.stripped())
@@ -631,6 +632,10 @@ pub async fn persist_live_control(engine: &QueryEngine, cx: &mut CallCx) -> Resu
     Ok(())
 }
 
+/// What a placement took out of a queue: the items placed, how many are
+/// left, and the queue as it was before (assigned afresh).
+type Placed = (Vec<QueuedPrompt>, usize, Vec<QueueEntry>);
+
 /// `_inject_queue_into_history(engine, kind=..., raw_queue=..., mode=...)`
 /// (`query.py:1604-1632`): the front of the queue placed as one user
 /// message, the rest left queued.
@@ -645,46 +650,51 @@ fn inject_queue_into_history(
         rc.follow_up_default_mode
     };
     let enabled = rc.steer_follow_up_enabled;
-    let placed = engine.with_state_host(
-        |s| -> Result<Option<(Vec<QueuedPrompt>, usize)>, TurnError> {
-            let queue = if kind == KIND_STEER {
-                &mut s.live_queues.steer
-            } else {
-                &mut s.live_queues.follow_up
-            };
-            if !enabled || queue.is_empty() {
-                return Ok(None);
-            }
-            // `[QueuedPrompt.from_dict(raw) for raw in raw_queue]`.
-            let items = queue
-                .iter()
-                .map(|raw| match raw {
-                    QueueEntry::Dict(map) => QueuedPrompt::from_dict(map).map_err(|missing| {
-                        TurnError::Internal(format!("KeyError: '{}'", missing.0))
-                    }),
-                    QueueEntry::Prompt(item) => Ok(item.clone()),
-                    QueueEntry::Other { .. } => Err(TurnError::Internal(
-                        "a queued entry that is not a dict cannot be placed".into(),
-                    )),
-                })
-                .collect::<Result<Vec<_>, _>>()?;
-            let count = placed_count(items.len(), mode);
-            let Some(message) = placed_as_user_message(&items[..count]) else {
-                return Ok(None);
-            };
-            s.history.push(message);
-            let remaining: Vec<QueueEntry> = items[count..]
-                .iter()
-                .map(|item| QueueEntry::Dict(item.to_dict()))
-                .collect();
-            let left = remaining.len();
-            *queue = remaining;
-            Ok(Some((items[..count].to_vec(), left)))
-        },
-    )?;
-    let Some((placed, remaining)) = placed else {
+    let placed = engine.with_state_host(|s| -> Result<Option<Placed>, TurnError> {
+        let queue = if kind == KIND_STEER {
+            &mut s.live_queues.steer
+        } else {
+            &mut s.live_queues.follow_up
+        };
+        if !enabled || queue.is_empty() {
+            return Ok(None);
+        }
+        // `[QueuedPrompt.from_dict(raw) for raw in raw_queue]`.
+        let items = queue
+            .iter()
+            .map(|raw| match raw {
+                QueueEntry::Dict(map) => QueuedPrompt::from_dict(map)
+                    .map_err(|missing| TurnError::Internal(format!("KeyError: '{}'", missing.0))),
+                QueueEntry::Prompt(item) => Ok(item.clone()),
+                QueueEntry::Other { .. } => Err(TurnError::Internal(
+                    "a queued entry that is not a dict cannot be placed".into(),
+                )),
+            })
+            .collect::<Result<Vec<_>, _>>()?;
+        let count = placed_count(items.len(), mode);
+        let Some(message) = placed_as_user_message(&items[..count]) else {
+            return Ok(None);
+        };
+        s.history.push(message);
+        let remaining: Vec<QueueEntry> = items[count..]
+            .iter()
+            .map(|item| QueueEntry::Dict(item.to_dict()))
+            .collect();
+        let left = remaining.len();
+        // `engine._steer_queue = remaining_dicts` (or the follow-up's).
+        let old = std::mem::replace(queue, remaining);
+        Ok(Some((items[..count].to_vec(), left, old)))
+    })?;
+    let Some((placed, remaining, old)) = placed else {
         return Ok(None);
     };
+    engine.replaced_lists(|r| {
+        if kind == KIND_STEER {
+            r.steer_queue.note(|| old);
+        } else {
+            r.follow_up_queue.note(|| old);
+        }
+    });
     let mut payload = Map::new();
     payload.insert(
         "placed".into(),

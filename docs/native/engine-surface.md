@@ -239,11 +239,13 @@ spends, the snapshot writes, a resume restores and a re-arm starts over
 assignment, and the serial dispatch, the deferred drain of a fanned-out batch
 and the replay's consecutive-error cap go through it as
 `_ensure_tool_dispatcher` (`query.py:13564`) makes them; anything else is
-passed over; `del` and a re-arm drop it. The object is read once, when it is
-assigned, so a turn asks the host nothing to find it. A dispatcher whose class
-defines `_apply_consecutive_error_cap` or `_error_signature` is refused with
-`UnbuiltError` at the assignment (the crate applies the cap itself, with the
-object's roles and classifier). The warning latch
+passed over; `del` and a re-arm drop it. The port is made when it is
+assigned, so a turn asks the host nothing to find it; what the cap reads off
+it is read again when the object changed ([`dispatch.md`](dispatch.md)). A
+dispatcher that defines `_apply_consecutive_error_cap` or `_error_signature`
+(on the instance or a class) is refused with `UnbuiltError` at the
+assignment or at the next application of the cap (the crate applies the cap
+itself, with the object's roles and classifier). The warning latch
 `_outbound_system_normalized_warned` takes any value too: its one reader is a
 normalisation the native turn refuses loudly. The other masked seams
 (`core::NATIVE_UNREAD`, `needs_compaction = None`,
@@ -311,7 +313,12 @@ message allocation it holds and forgets those no longer in the history
 (amortised). A message the turn appended gets one Python object on its
 first read. Differences from the pin's `list`: the sequence is bound to the
 engine, so `h = engine.history; engine.history = []` leaves `h` reading the
-new history; `isinstance(engine.history, list)` is false.
+new history; `isinstance(engine.history, list)` is false. The message
+`engine.run(msg)` admits is `msg` itself: its allocation goes into the
+history with `msg` remembered as its object (`QueryEngine::admit_shared`),
+so `engine.history[-1] is msg`, the provider's request hands `msg`, and a
+change made to it in place is watched as for any message put in
+(`test_engine_surface_user_message.py`).
 
 ### A message changed in place
 
@@ -537,6 +544,18 @@ Each reads as that value; assigning an equal value is no change, and any
 other value is held (above).
 
 ### Live lists
+
+The frozen items of `active_rule_paths`, `discovered_rules` and
+`session_grants` read as one object while the state's value at the place is
+equal to it: the object put in, else the one made at the first read
+(`state_list.rs`, `remembered_object`). The lists the pin's turn assigns
+afresh rather than changes in place - `usage_rows`
+(`engine.usage_rows = append_usage(...)`), `_steer_queue` and
+`_follow_up_queue` (the live-control functions and the queue injection) -
+cut off the sequence handed out before: the crate notes the replacement
+(`QueryEngine::replaced_lists`) and keeps the old items for the first such
+sequence, which becomes a plain list of them, while the attribute reads as a
+new sequence (`test_engine_surface_turn_replaced_lists.py`).
 
 `open_intents`, `active_rule_paths`, `discovered_rules`, `session_grants`,
 `profile_audit`, `usage_rows`, `lanes`, `spans`, `_steer_queue` and
