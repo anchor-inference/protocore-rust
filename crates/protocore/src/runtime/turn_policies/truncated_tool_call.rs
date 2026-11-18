@@ -84,14 +84,23 @@ pub const ESTIMATE_TARGET_BYTES: i64 = 10_240;
 /// The callables [`TruncatedToolCallRecoveryPolicy`] is built from, by their
 /// names in the reference's constructor.
 pub struct TruncatedToolCallArgs {
+    /// Counts the recoveries of the run.
     pub recoveries: RunCounter,
+    /// Ends the run with a model failure.
     pub llm_terminal: TerminalEmitter,
+    /// Dispatches one tool call.
     pub dispatch: ToolDispatcher,
+    /// Parks a call that waits for a person.
     pub park: CallParker,
+    /// Announces a parked call.
     pub parked_event: ParkedAnnouncer,
+    /// Whether a call's result is terminal.
     pub result_is_terminal: ResultIsTerminal,
+    /// Pairs orphan calls with results.
     pub pair_orphans: super::HistoryAppender,
+    /// Emits the `tool_use_stop` of a cut call.
     pub tool_use_stop: ToolUseStop,
+    /// Emits the result of a recovered call.
     pub recovery_result_event: RecoveryResultEvent,
 }
 
@@ -101,9 +110,12 @@ pub struct TruncatedToolCallRecoveryPolicy {
 }
 
 impl TruncatedToolCallRecoveryPolicy {
+    /// The policy's name.
     pub const NAME: &'static str = "truncated_tool_call_recovery";
+    /// The coordinates it is consulted at.
     pub const COORDINATES: [TurnCoordinate; 1] = [TurnCoordinate::ToolCallsReady];
 
+    /// The policy of `args`.
     pub fn new(args: TruncatedToolCallArgs) -> Self {
         Self { args }
     }

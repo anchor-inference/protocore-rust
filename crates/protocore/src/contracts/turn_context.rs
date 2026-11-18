@@ -14,9 +14,15 @@ pub const TURN_CONTEXT_METADATA_KEY: &str = "protocore.turn_context";
 /// What the core tells a provider about the request it is building.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Hash)]
 pub struct TurnContextRequest {
+    /// The run's tenant.
     pub tenant_id: String,
+    /// The run.
     pub run_id: String,
+    /// The run's session.
     pub session_id: String,
+    /// The turn this request belongs to (`QueryEngine.turn_id()`). A host that wants one context
+    /// per turn rather than per request keys on it.
     pub turn_id: String,
+    /// The model the request is addressed to: the live override when one is in force.
     pub model: String,
 }

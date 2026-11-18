@@ -72,7 +72,9 @@ const PATH_MIN_SLASHES: usize = 2;
 
 /// Rank of a source: lower survives longer when the budget is short.
 pub const RANK_OPERATOR: i64 = 0;
+/// Rank of what the model or a tool stated.
 pub const RANK_STATED: i64 = 1;
+/// Rank of what only a tool call's arguments carried.
 pub const RANK_CALL: i64 = 2;
 
 /// The shapes of an identifier in Python's dialect: kind, pattern, and
@@ -474,13 +476,18 @@ fn py_int(value: &Value) -> i64 {
 /// One passage of the operator's, whole, and where it can be read again
 /// (`OperatorQuote`).
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
+#[non_exhaustive]
 pub struct OperatorQuote {
+    /// The passage, whole.
     pub text: String,
+    /// Where it can be read again.
     pub source: String,
+    /// A short label for it in the ledger.
     pub label: String,
 }
 
 impl OperatorQuote {
+    /// A quote of `text` from `source` under `label`.
     pub fn new(
         text: impl Into<String>,
         source: impl Into<String>,
@@ -493,6 +500,7 @@ impl OperatorQuote {
         }
     }
 
+    /// The quote as the JSON object the ledger stores.
     pub fn to_dict(&self) -> Value {
         serde_json::json!({"text": self.text, "source": self.source, "label": self.label})
     }
@@ -572,26 +580,36 @@ pub fn cut_to_tokens(text: &str, room_tokens: i64, rc: &LoopConstants) -> String
 /// One identifier's entry: kind, rank, the line it stood on.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct IdentifierEntry {
+    /// What kind of identifier it is (a path, a URL, ...).
     pub kind: String,
+    /// The rank of its source.
     pub rank: i64,
+    /// The line it stood on.
     pub context: String,
 }
 
 /// The structured state behind the ledger message (`Ledger`).
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct Ledger {
+    /// The operator's passages, whole.
     pub operator: Vec<OperatorQuote>,
+    /// Quotes that fell out of the state at `_MAX_OPERATOR`, oldest first.
     pub operator_dropped: i64,
     /// Path -> last action; order is recency.
     pub files: IndexMap<String, String>,
     /// Value -> entry; order is recency.
     pub identifiers: IndexMap<String, IdentifierEntry>,
+    /// Errors the compacted turns ran into.
     pub errors: Vec<String>,
+    /// What was left to do.
     pub open_items: Vec<String>,
+    /// How many messages the ledger stands for.
     pub compacted_messages: i64,
 }
 
 impl Ledger {
+    /// Whether the ledger holds nothing.
     pub fn is_empty(&self) -> bool {
         self.operator.is_empty()
             && self.files.is_empty()
@@ -600,6 +618,7 @@ impl Ledger {
             && self.open_items.is_empty()
     }
 
+    /// The ledger as the JSON object its message carries.
     pub fn to_dict(&self) -> Value {
         let mut out = Map::new();
         out.insert(

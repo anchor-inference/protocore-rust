@@ -44,14 +44,23 @@ pub type HostDispatchStart = Box<
 /// The keyword arguments of one `dispatcher.dispatch(...)`
 /// (`query.py:6971-6998` for the deferred drain, `:12139-12190` for the
 /// serial dispatch).
+#[non_exhaustive]
 pub struct HostDispatchCall {
+    /// The call.
     pub tool_call: ToolCall,
+    /// Its context.
     pub ctx: ToolContext,
+    /// Which tools the run may see.
     pub visibility_policy: ToolVisibilityPolicy,
+    /// The tool's timeout, in seconds.
     pub timeout_seconds: i64,
+    /// The only tools a subagent may use, for a child run.
     pub subagent_whitelist: Option<Vec<String>>,
+    /// Whether the call is made by a child run.
     pub child_run: bool,
+    /// The call a person already approved, when this is it.
     pub preapproved_tool_call_id: Option<String>,
+    /// What runs when the dispatch starts, when the caller gives it.
     pub on_dispatch_start: Option<HostDispatchStart>,
     /// `admit_evidence=lambda records, producer:
     /// engine.append_tool_evidence(records, producer=producer)`: both
@@ -66,7 +75,9 @@ pub struct HostDispatchCall {
 /// in the order they came and the `DispatchOutcome` that stopped the loop,
 /// `None` when the generator ended without one.
 pub struct HostDispatched {
+    /// The events, in the order they came.
     pub events: Vec<TurnEvent>,
+    /// The outcome, once one came.
     pub outcome: Option<DispatchOutcome>,
 }
 

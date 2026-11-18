@@ -29,29 +29,39 @@ use crate::ports::{CancelEventPort, HostValue, PortError};
 /// How many times in a row the same tool failed the same way.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct ConsecutiveErrorStreak {
+    /// The tool that failed.
     pub tool_name: Option<String>,
+    /// The canonical signature of the failure.
     pub signature: Option<String>,
+    /// How many times in a row it failed so.
     pub count: i64,
 }
 
 /// A streak counted against one canonical error signature.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct SignatureStreak {
+    /// The canonical error signature.
     pub signature: Option<String>,
+    /// How many times in a row it was seen.
     pub count: i64,
 }
 
 /// A streak counted against one tool name.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct ToolStreak {
+    /// The tool.
     pub tool_name: Option<String>,
+    /// How many times in a row it was seen.
     pub count: i64,
 }
 
 /// Per-tool call counts and the advisory warnings they have produced.
 #[derive(Clone, Debug, Default)]
+#[non_exhaustive]
 pub struct ToolCallSoftCapState {
+    /// How many times each tool was called in the run.
     pub counts: IndexMap<String, i64>,
+    /// The warnings the soft caps produced, in order.
     pub warnings: Vec<Map<String, Value>>,
     /// The host's lock object, if it gave one.
     pub lock: Option<HostValue>,
@@ -92,7 +102,9 @@ pub trait RunWorkLedgerState: Send + Sync + fmt::Debug {
 
 /// The concurrency budget shared by a run tree, as the run state snapshots it.
 pub trait SubagentTreeBudgetState: Send + Sync + fmt::Debug {
+    /// How many subagent runs the tree may run at once.
     fn capacity(&self) -> i64;
+    /// How many run now.
     fn in_use(&self) -> i64;
 
     /// The implementor as `Any` (see [`RunWorkLedgerState::as_any_arc`]).
@@ -229,6 +241,7 @@ impl fmt::Debug for NativeRecoveryBudget {
 }
 
 impl NativeRecoveryBudget {
+    /// A budget holding `budget` until it is handed over.
     pub fn new(budget: Option<RecoveryBudget>) -> Arc<Self> {
         Arc::new(Self(LevelLock::new(
             Level::Cell,
@@ -331,28 +344,40 @@ impl RecoveryBudgetState for NativeRecoveryBudget {
 pub struct RunScopedData {
     /// The run's constants as the host gave them.
     pub rc: Option<HostValue>,
+    /// The root run of the tree this run belongs to.
     pub root_run_id: Option<String>,
     /// The host's cancel event; `None` and an event take different paths.
     pub cancel_event: Option<Arc<dyn CancelEventPort>>,
+    /// The lock the run's tools share, as the host gave it.
     pub tool_shared_state_lock: Option<HostValue>,
+    /// The ledger of the run's background work.
     pub run_work_ledger: Option<Arc<dyn RunWorkLedgerState>>,
     /// Where the run's recovery budget lives; `None` until the first use
     /// gives the state a [`NativeRecoveryBudget`] (see
     /// [`RunScopedData::recovery_budget_slot`]).
     pub recovery_budget: Option<Arc<dyn RecoveryBudgetState>>,
+    /// The concurrency budget of the run tree's subagents.
     pub subagent_tree_budget: Option<Arc<dyn SubagentTreeBudgetState>>,
     /// The executing child's tree-budget permit.
     pub subagent_tree_permit: Option<HostValue>,
     /// The same permit as the crate drives it, read off the host's object
     /// when it is the native one; `None` for no permit or a foreign one.
     pub subagent_tree_permit_native: Option<Arc<dyn SubagentTreePermitState>>,
+    /// The advisory per-tool call caps.
     pub tool_call_soft_caps: IndexMap<String, i64>,
+    /// The calls counted against those caps and their warnings.
     pub tool_call_soft_cap_state: ToolCallSoftCapState,
+    /// The current streak of one tool failing the same way.
     pub consecutive_error: Option<ConsecutiveErrorStreak>,
+    /// The current streak of transport failures.
     pub transport_down: Option<SignatureStreak>,
+    /// Whether the transport-down notice is due before the next request.
     pub transport_down_injection_pending: bool,
+    /// The current streak of string-type argument errors of one tool.
     pub string_type: Option<ToolStreak>,
+    /// The run's tool preconditions already met.
     pub satisfied_preconditions: BTreeSet<String>,
+    /// The permission grants the session gave during the run.
     pub session_grants: Vec<HostValue>,
     /// `tool_error_counter`: the host's `IRunToolErrorCounter`, as the
     /// dispatcher calls it.
@@ -360,7 +385,9 @@ pub struct RunScopedData {
     /// The calibrated drift margin the host wired onto the run; `None`
     /// for a run without one.
     pub adaptive_safety_band: Option<Arc<dyn AdaptiveSafetyBandState>>,
+    /// Metadata the run carries for its tools.
     pub run_metadata: MetaMap,
+    /// What the host stored on the state for itself.
     pub host: MetaMap,
     /// The way to the host's own object of this state, when it has one.
     pub host_sync: Option<Arc<dyn RunStateHostSync>>,
@@ -382,7 +409,9 @@ pub struct RunScopedData {
 /// See [`RunScopedData::allowances_on_host`].
 #[derive(Clone, Default)]
 pub struct AllowancesOnHost {
+    /// The ledger of the run's background work.
     pub run_work_ledger: Option<Arc<dyn RunWorkLedgerState>>,
+    /// The concurrency budget of the run tree's subagents.
     pub subagent_tree_budget: Option<Arc<dyn SubagentTreeBudgetState>>,
 }
 
@@ -420,12 +449,19 @@ impl fmt::Debug for RunScopedData {
 
 /// A copy of the cells a parallel batch must not decide the order of.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct TranscriptOrderedState {
+    /// The current streak of one tool failing the same way.
     pub consecutive_error: Option<ConsecutiveErrorStreak>,
+    /// The current streak of transport failures.
     pub transport_down: Option<SignatureStreak>,
+    /// Whether the transport-down notice is due.
     pub transport_down_injection_pending: bool,
+    /// The current streak of string-type argument errors.
     pub string_type: Option<ToolStreak>,
+    /// The tool preconditions already met.
     pub satisfied_preconditions: BTreeSet<String>,
+    /// The calls counted against the soft caps.
     pub soft_cap_counts: IndexMap<String, i64>,
 }
 

@@ -67,6 +67,7 @@ fn names_only(ordered: &[&SkillIndexEntry]) -> Vec<String> {
 
 /// Where `render_skills_catalog` stands before the counter is awaited.
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum CatalogRender {
     /// The answer, with no count needed: `""` for no entries, the full block
     /// for an unbounded budget (`budget_tokens <= 0`).
@@ -74,8 +75,11 @@ pub enum CatalogRender {
     /// The full block has to be counted: `token_counter(full)` is awaited and
     /// handed to [`CatalogRender::settle`].
     Count {
+        /// The full catalogue block.
         full: String,
+        /// The block of skill names only, used when the full one does not fit.
         names_only: String,
+        /// The budget the block must fit, in tokens.
         budget_tokens: i64,
     },
 }

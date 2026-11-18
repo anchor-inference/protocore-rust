@@ -113,14 +113,21 @@ pub const SUMMARY_KEY_PATTERN: &str = r#"^\s*\{\s*"summary"\s*:\s*""#;
 
 /// A summary as it will be committed, and how it got that way (`Carrier`).
 #[derive(Clone, Debug, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct Carrier {
+    /// The headed text, clamped to its budget. Empty means nothing usable.
     pub text: String,
+    /// Its size, in tokens.
     pub tokens: i64,
+    /// The sections that ended up with content, in order.
     pub sections: Vec<String>,
+    /// Whether the reply carried at least one recognised heading.
     pub headed: bool,
+    /// Whether any section was cut to fit its budget.
     pub clamped: bool,
     /// `"json"`, `"unterminated_json"`, `"truncated"` or empty.
     pub recovered: String,
+    /// Lines removed because they repeated the summariser's own instruction.
     pub echoed_lines: i64,
 }
 

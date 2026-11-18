@@ -336,6 +336,7 @@ pub fn stale_trim_batch_chars(rc: &LoopConstants) -> i64 {
 
 /// One block a build rewrites: where it is and its new text.
 #[derive(Clone, Debug, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct TrimRewrite {
     /// The message's index in the history.
     pub message: usize,
@@ -347,6 +348,7 @@ pub struct TrimRewrite {
 
 /// What one build decided.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct TrimPlan {
     /// Every block to rewrite, in transcript order. Empty: the view is the
     /// history as it is.

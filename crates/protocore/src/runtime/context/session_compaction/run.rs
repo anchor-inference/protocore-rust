@@ -150,21 +150,37 @@ pub type SleepFn = Arc<dyn Fn(&CallCx, f64) -> PortFuture<'static, ()> + Send + 
 
 /// The arguments of [`compact_session`] beside the history.
 #[derive(Clone)]
+#[non_exhaustive]
 pub struct CompactArgs {
+    /// The summariser ladder, tried in order.
     pub summarisers: Vec<Summariser>,
+    /// How many recent messages stay outside the summary.
     pub keep_recent_messages: i64,
+    /// How many recent tokens stay outside the summary.
     pub keep_recent_tokens: i64,
+    /// The caller's instructions for the summary.
     pub instructions: String,
+    /// The language it is written in.
     pub language: String,
+    /// The context window the summary must fit.
     pub window: i64,
+    /// The request texts; `None` is the bundled ones.
     pub prompts: Option<SummaryPrompts>,
+    /// The tunables; `None` is the defaults.
     pub settings: Option<SessionCompactionSettings>,
+    /// How a message is rendered into the transcript; `None` is the default.
     pub render: Option<RenderFn>,
+    /// What decorates the summary message; `None` is nothing.
     pub decorate: Option<DecorateFn>,
+    /// Correlation metadata of the calls.
     pub observability: Option<LLMObservabilityContext>,
+    /// What hears each step, for a host that shows it.
     pub progress: Option<ProgressFn>,
+    /// What stops the compaction early.
     pub cancel: Option<Arc<dyn CancelFlag>>,
+    /// Why it runs.
     pub reason: String,
+    /// The run's constants, when the summary obeys them.
     pub rc: Option<Arc<LoopConstants>>,
     /// `None` is `asyncio.sleep` on `timer`.
     pub sleep: Option<SleepFn>,
@@ -586,19 +602,33 @@ impl Run {
 /// `_Run` as a host builds one by hand: one compaction's fixed inputs, and
 /// the counters a call leaves behind.
 pub struct RunParts {
+    /// The tunables.
     pub settings: SessionCompactionSettings,
+    /// The request texts.
     pub prompts: SummaryPrompts,
+    /// The language the summary is written in.
     pub language: String,
+    /// The caller's instructions for the summary.
     pub focus: String,
+    /// Correlation metadata of the calls.
     pub observability: Option<LLMObservabilityContext>,
+    /// What hears each step, for a host that shows it.
     pub progress: Option<ProgressFn>,
+    /// What stops the compaction early.
     pub cancel: Option<Arc<dyn CancelFlag>>,
+    /// How the run waits between retries.
     pub sleep: SleepFn,
+    /// The clock of its timeouts.
     pub timer: Arc<dyn Timer>,
+    /// Where work that outlives a call is spawned.
     pub detach: Arc<dyn Detach>,
+    /// How many parts the transcript was cut into.
     pub parts: i64,
+    /// How many merge rounds ran.
     pub merge_rounds: i64,
+    /// What was wrong with the last summary's sections, or empty.
     pub section_problem: String,
+    /// How many parts are summarised.
     pub done: i64,
 }
 
@@ -611,6 +641,7 @@ pub type RunCounters = (i64, i64, String, i64);
 pub struct HostRun(Arc<Run>);
 
 impl HostRun {
+    /// A run over `parts`.
     pub fn new(parts: RunParts) -> Self {
         Self(Arc::new(Run {
             settings: parts.settings,

@@ -101,7 +101,12 @@ pub enum CompactionError {
     Port(#[from] PortError),
     /// `compaction_mask_keep_reads_pattern` is not a pattern (`re.error`).
     #[error("compaction_mask_keep_reads_pattern {pattern:?}: {message}")]
-    Pattern { pattern: String, message: String },
+    Pattern {
+        /// The text that was given as the pattern.
+        pattern: String,
+        /// Why it does not compile.
+        message: String,
+    },
     /// `CompactionExhaustedError`.
     #[error("{0}")]
     Exhausted(String),
@@ -114,8 +119,11 @@ pub enum CompactionError {
 /// Outcome of tier 1 (`Tier1Result`).
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Tier1Result {
+    /// Tokens the tier freed.
     pub tokens_freed: i64,
+    /// References of the blobs it stored results in.
     pub blob_refs_created: Vec<String>,
+    /// How many messages it changed.
     pub messages_modified: i64,
     /// Outputs masked because they were old, not because they were large.
     pub masked_by_age: i64,
@@ -124,8 +132,12 @@ pub struct Tier1Result {
 /// Outcome of tier 2 (`Tier2Result`).
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Tier2Result {
+    /// How many turns it summarised.
     pub turns_summarised: i64,
+    /// Tokens it freed.
     pub tokens_freed: i64,
+    /// Summariser calls the pass issued. Zero with nothing summarised means the pass found no unit
+    /// it was allowed to send — nothing to do, not a failure.
     pub units_attempted: i64,
     /// Calls that produced no summary, by kind.
     pub failures: indexmap::IndexMap<String, i64>,
@@ -136,17 +148,24 @@ pub struct Tier2Result {
 /// Outcome of tier 2b (`Tier3Result`).
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Tier3Result {
+    /// How many spans it folded.
     pub spans_folded: i64,
+    /// How many messages those spans held.
     pub messages_folded: i64,
+    /// Tokens it freed.
     pub tokens_freed: i64,
+    /// Fold calls the pass issued; zero means no span qualified.
     pub spans_attempted: i64,
+    /// How many folds failed, by reason.
     pub failures: indexmap::IndexMap<String, i64>,
 }
 
 /// Outcome of the floor (`FloorResult`).
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct FloorResult {
+    /// How many messages the floor dropped.
     pub messages_dropped: i64,
+    /// Tokens it freed.
     pub tokens_freed: i64,
     /// Nothing more could be removed and the prompt is still above the target.
     pub reached: bool,
@@ -155,32 +174,57 @@ pub struct FloorResult {
 /// One compaction pass's combined outcome (`CompactionAttempt`).
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct CompactionAttempt {
+    /// What tier 1 (truncating old results) did, when it ran.
     pub tier1: Option<Tier1Result>,
+    /// What tier 2 (summarising turns) did, when it ran.
     pub tier2: Option<Tier2Result>,
+    /// What tier 2b (folding spans) did, when it ran.
     pub tier3: Option<Tier3Result>,
+    /// What the floor (dropping messages) did, when it ran.
     pub floor: Option<FloorResult>,
+    /// The history's tokens before the pass.
     pub tokens_before: i64,
+    /// The history's tokens after it.
     pub tokens_after: i64,
+    /// The prompt's tokens before the pass.
     pub prompt_before: i64,
+    /// The prompt's tokens after it.
     pub prompt_after: i64,
+    /// The prompt size that triggered the pass.
     pub trigger_tokens: i64,
+    /// `model_context_window * compaction_trigger_ratio`; `trigger_tokens` is below it only when
+    /// clamped.
     pub configured_trigger_tokens: i64,
+    /// Why `trigger_tokens` is below the configured trigger; empty when it is not.
     pub trigger_limited_by: String,
+    /// The prompt size the pass aimed for.
     pub target_tokens: i64,
+    /// What no tier could remove: the overhead plus the protected history. The target leaves
+    /// `compaction_target_ratio` of the room above it.
     pub fixed_tokens: i64,
+    /// The tokens of the ledger message the pass wrote.
     pub ledger_tokens: i64,
+    /// `below_target`, `below_trigger`, `floor` (the floor removed spans and reached the target),
+    /// `at_floor` (nothing left to remove, still above the trigger) or `unchanged` (no tier had
+    /// anything to do).
     pub outcome: String,
 }
 
 /// Per-engine compaction state (`CompactionState`).
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct CompactionState {
+    /// Consecutive failed routine and proactive passes.
     pub retry_count: i64,
+    /// Consecutive failed reactive passes — the ones run after a provider rejection, under the
+    /// profile that may also compact seeded history. Kept apart from `retry_count` because a
+    /// proactive pass leaves that history alone: its failures say nothing about what the reactive
+    /// profile can still free, and must not spend the budget the reactive profile is owed.
     pub reactive_retry_count: i64,
-    /// In the order the anchors were summarised: the pin's `set` lists in
-    /// an order its interpreter decides from this one (the binding builds
+    /// The ids of the turns already summarised, in the order the anchors were summarised: the
+    /// pin's `set` lists in an order its interpreter decides from this one (the binding builds
     /// that set where a snapshot reaches Python).
     pub summarised_turn_ids: indexmap::IndexSet<String>,
+    /// References of the blobs compaction stored originals in.
     pub blob_refs_created: Vec<String>,
     /// How many passes the summariser has failed on a unit, by anchor key.
     pub failed_anchor_keys: indexmap::IndexMap<String, i64>,
@@ -661,9 +705,13 @@ pub async fn mask_result(
 /// Options of [`run_tier1_truncation`] beyond the history and the store.
 #[derive(Clone, Debug, Default)]
 pub struct Tier1Options {
+    /// How many recent user turns tier 1 leaves alone; `None` is the constants' value.
     pub keep_recent_turns: Option<i64>,
+    /// The index from which no message is touched (the current tool batch).
     pub protect_tail_from_index: Option<i64>,
+    /// Whether results are truncated oldest first by age rather than all at once.
     pub mask_by_age: bool,
+    /// Stop once this many tokens are freed; `None` truncates everything eligible.
     pub free_target_tokens: Option<i64>,
 }
 

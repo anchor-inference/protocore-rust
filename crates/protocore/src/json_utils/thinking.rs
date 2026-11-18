@@ -25,8 +25,11 @@ use super::pystr::{PyStr, decode_at, is_py_space};
 /// The reference's patterns, as written in its source (for the module's
 /// published `re.Pattern` objects).
 pub const THINK_TAG_PATTERN: &str = r"<think(?:ing)?>[\s\S]*?</think(?:ing)?>";
+/// An opening think tag with no closing one: everything from it to the end is reasoning.
 pub const THINK_TAG_UNCLOSED_PATTERN: &str = r"<think(?:ing)?>[\s\S]*$";
+/// A `Thinking Process:` paragraph before the JSON a model was asked for.
 pub const THINKING_PROCESS_PREFIX_PATTERN: &str = r"^\s*Thinking Process:[\s\S]*?\n\s*\n(?=[\[{])";
+/// A fenced code block of JSON (or JavaScript); the first group is its body.
 pub const JSON_FENCE_PATTERN: &str = r"```(?:json|javascript|js)?\s*([\s\S]*?)```";
 
 /// Python's `\s` (and `str.isspace()`).

@@ -140,6 +140,7 @@ pub struct EngineState {
     pub wire_round_seq: i64,
     /// `_run_started_monotonic` / `_run_started_epoch` (0.0 = not stamped).
     pub run_started_monotonic: f64,
+    /// When the run started, in epoch seconds.
     pub run_started_epoch: f64,
     /// `total_usage`.
     pub total_usage: TokenUsage,
@@ -151,6 +152,7 @@ pub struct EngineState {
     pub pending_interrupts: Vec<PendingInterrupt>,
     /// `compaction_backoff_left` / `compaction_backoff_prompt_tokens`.
     pub compaction_backoff_left: i64,
+    /// The prompt size at which the compaction backoff was set.
     pub compaction_backoff_prompt_tokens: i64,
     /// The counters and latches `_reset_per_turn_state` puts back.
     pub per_turn: PerTurnState,
@@ -195,6 +197,7 @@ pub struct EngineState {
     pub compaction_state: CompactionState,
     /// `_proactive_suspension_gates_left` / `_proactive_suspension_prompt_tokens`.
     pub proactive_suspension_gates_left: i64,
+    /// The prompt size at which proactive compaction was suspended.
     pub proactive_suspension_prompt_tokens: i64,
     /// `_idle_compaction_probe`: `((forced, protected tail, llm tiers),
     /// rc, history)` of the last idle gate that compacted nothing.
@@ -333,8 +336,11 @@ pub struct EngineState {
 /// `_idle_compaction_probe` (`query_engine.py:1314`).
 #[derive(Clone)]
 pub struct IdleCompactionProbe {
+    /// What the probe was asked about (the force flag, the trigger, the llm-tier switch).
     pub key: (bool, Option<i64>, bool),
+    /// The constants it read.
     pub rc: crate::contracts::runtime_constants::SharedLoopConstants,
+    /// The history it looked at.
     pub history: HistorySnapshot,
 }
 
@@ -344,9 +350,13 @@ pub struct IdleCompactionProbe {
 /// tokens. Bound to the constants object it was made under.
 #[derive(Clone)]
 pub struct HistoryEstimateMemo {
+    /// The history sized.
     pub history: HistorySnapshot,
+    /// The constants it was sized under.
     pub rc: crate::contracts::runtime_constants::SharedLoopConstants,
+    /// Its calibrated estimate.
     pub calibrated: i64,
+    /// Its uncalibrated estimate.
     pub uncalibrated: i64,
 }
 
@@ -354,8 +364,11 @@ pub struct HistoryEstimateMemo {
 /// and the history it was built from.
 #[derive(Clone)]
 pub struct PromptAnchor {
+    /// The model that counted.
     pub model: String,
+    /// The tokens it counted.
     pub prompt_tokens: i64,
+    /// The history the counted request was built from.
     pub prefix: HistorySnapshot,
 }
 
@@ -510,6 +523,7 @@ pub struct StopFlag {
 }
 
 impl StopFlag {
+    /// A flag that is down.
     pub fn new() -> Self {
         Self::default()
     }
@@ -546,6 +560,7 @@ impl StopFlag {
 }
 
 /// The engine's state and the flags read outside its lock.
+#[non_exhaustive]
 pub struct StateCell {
     state: LevelLock<EngineState>,
     /// What looks at the messages the host may have changed in place,
@@ -564,6 +579,7 @@ impl Default for StateCell {
 }
 
 impl StateCell {
+    /// A cell of `state` with no drive running.
     pub fn new(state: EngineState) -> Self {
         Self {
             state: LevelLock::new(Level::Engine, state),
@@ -620,10 +636,12 @@ impl StateCell {
         self.state.with(|s| s.state)
     }
 
+    /// Whether a drive runs on the engine.
     pub fn drive_active(&self) -> bool {
         self.drive_active.load(Ordering::Acquire)
     }
 
+    /// Note that a drive started or ended.
     pub fn set_drive_active(&self, active: bool) {
         self.drive_active.store(active, Ordering::Release);
     }

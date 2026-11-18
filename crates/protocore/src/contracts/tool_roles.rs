@@ -16,6 +16,7 @@ use indexmap::IndexMap;
 
 /// One capability a registered tool has (`ToolRole`, a `StrEnum`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+#[non_exhaustive]
 pub enum ToolRole {
     /// Returns the content of one file named by its path argument.
     ReadsPath,
@@ -90,15 +91,22 @@ impl ToolRole {
 
 /// A value the runtime reads out of raw tool arguments (`ToolArgumentSlot`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+#[non_exhaustive]
 pub enum ToolArgumentSlot {
+    /// A file path the call reads or writes.
     Path,
+    /// The content the call writes.
     Content,
+    /// A shell command the call runs.
     ShellCommand,
+    /// A URL the call fetches.
     Url,
+    /// The final answer a terminal tool carries.
     Answer,
 }
 
 impl ToolArgumentSlot {
+    /// Every slot, in declaration order.
     pub const ALL: [ToolArgumentSlot; 5] = [
         ToolArgumentSlot::Path,
         ToolArgumentSlot::Content,
@@ -107,6 +115,7 @@ impl ToolArgumentSlot {
         ToolArgumentSlot::Answer,
     ];
 
+    /// The slot's name as the host spells it (`path`, `content`, ...).
     pub fn as_str(self) -> &'static str {
         match self {
             ToolArgumentSlot::Path => "path",
@@ -117,6 +126,7 @@ impl ToolArgumentSlot {
         }
     }
 
+    /// The slot named `value`, if it is one.
     pub fn from_value(value: &str) -> Option<Self> {
         Self::ALL.into_iter().find(|slot| slot.as_str() == value)
     }
@@ -232,10 +242,12 @@ impl ToolRoleMap {
         }
     }
 
+    /// Whether the tool `name` has `role`; `None` has none.
     pub fn has_role(&self, name: Option<&str>, role: ToolRole) -> bool {
         self.roles_of(name).contains(&role)
     }
 
+    /// Whether the tool `name` has any of `roles`; `None` has none.
     pub fn has_any_role(&self, name: Option<&str>, roles: &[ToolRole]) -> bool {
         let held = self.roles_of(name);
         roles.iter().any(|role| held.contains(role))

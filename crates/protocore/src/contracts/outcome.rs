@@ -21,21 +21,38 @@ pub const RECOVERABLE_AFTER_FIELD: &str = "recoverable_after";
 
 str_enum!(
     /// Whether the run did what it was asked, in one word.
-    RunOutcome { Completed = "completed", Failed = "failed", Stopped = "stopped", WoundDown = "wound_down" }
+    RunOutcome {
+        /// The run finished on its own terms.
+        Completed = "completed",
+        /// The run did not get its job done: the provider failed it, the model made no progress, or
+        /// the process crashed. A run wound down for either of the first two reasons is `failed`
+        /// even when its closing turn wrote prose, because that prose is a report on why the work
+        /// stopped, not the work.
+        Failed = "failed",
+        /// The run was cancelled.
+        Stopped = "stopped",
+        /// The run reached a bound it was given (turns, tool calls, output tokens, wall clock) and
+        /// closed on the evidence it had.
+        WoundDown = "wound_down",
+    }
 );
 
 /// Why a run did not simply complete.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct RunCause {
+    /// What kind of cause it is (`provider_error`, `max_turns`, ...).
     pub kind: String,
+    /// What the cause said in its own words, typically the provider's error text.
     #[serde(default)]
     pub detail: String,
+    /// The provider's verdict, for a cause that is a provider failure.
     #[serde(default)]
     pub failure: Option<ProviderFailure>,
 }
 
 impl RunCause {
+    /// A cause of `kind` without a provider verdict.
     pub fn new(kind: impl Into<String>) -> Self {
         Self {
             kind: kind.into(),

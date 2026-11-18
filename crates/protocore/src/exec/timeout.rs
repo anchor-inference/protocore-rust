@@ -72,6 +72,7 @@ pub enum Timed<O> {
 }
 
 impl<O> Timed<O> {
+    /// The output, or the timeout's error when it elapsed.
     pub fn into_result(self) -> Result<O, Elapsed> {
         match self {
             Timed::Done(o) => Ok(o),

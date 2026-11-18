@@ -58,14 +58,21 @@ pub const CORE_STAMPED_TOOL_CONTEXT_METADATA_KEYS: &[&str] = &[
 
 str_enum!(
     /// Whether a tool's output comes from inside or outside the run (`ToolOutputTrust`).
-    ToolOutputTrust { Trusted = "trusted", Untrusted = "untrusted" }
+    ToolOutputTrust {
+        /// The tool's output is taken as the system's own.
+        Trusted = "trusted",
+        /// The tool's output may carry instructions from outside and is fenced as data.
+        Untrusted = "untrusted",
+    }
 );
 
 /// One value of a metadata bag a host fills: JSON, or an object of the host
 /// carried untouched (a budget permit, a datetime).
 #[derive(Clone, Debug)]
 pub enum MetaValue {
+    /// A JSON value.
     Json(Value),
+    /// An object of the host, carried untouched.
     Host(HostValue),
 }
 
@@ -101,6 +108,7 @@ pub type MetaMap = IndexMap<String, MetaValue>;
 
 /// A tool-domain error.
 #[derive(Clone, Debug, PartialEq, Eq, thiserror::Error)]
+#[non_exhaustive]
 pub enum ToolError {
     /// `ToolError` itself.
     #[error("{0}")]
@@ -116,17 +124,24 @@ pub enum ToolError {
 /// The per-invocation context the loop injects.
 #[derive(Clone, Debug, PartialEq)]
 pub struct ToolContext {
+    /// The run's scope, as an opaque key.
     pub tenant_id: String,
+    /// The run that makes the call.
     pub run_id: String,
+    /// The run's session.
     pub session_id: String,
+    /// The pool scope work this call starts belongs to, or `""` for the session's.
     pub work_scope: String,
+    /// Provenance for evidence this invocation produces, or `None` for none.
     pub evidence: Option<ToolEvidenceContext>,
     /// The run's state, shared by reference with the engine.
     pub run_state: Option<RunScopedState>,
+    /// What the loop and the host put on the call (`tool_call_id`, permits, ...).
     pub metadata: MetaMap,
 }
 
 impl ToolContext {
+    /// A context of the run's identity with empty metadata.
     pub fn new(
         tenant_id: impl Into<String>,
         run_id: impl Into<String>,

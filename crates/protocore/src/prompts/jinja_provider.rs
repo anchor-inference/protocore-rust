@@ -202,6 +202,7 @@ impl std::error::Error for PromptTemplateError {}
 
 /// Where the template files come from.
 #[derive(Debug, Clone)]
+#[non_exhaustive]
 pub enum TemplateRoot {
     /// A directory on disk, read as Jinja2's `FileSystemLoader` reads it
     /// (and reloaded when a file's mtime changes, as `auto_reload` does).

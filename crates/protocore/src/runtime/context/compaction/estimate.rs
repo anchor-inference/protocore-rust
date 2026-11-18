@@ -266,6 +266,7 @@ impl Default for TokenEstimator {
 }
 
 impl TokenEstimator {
+    /// An estimator remembering at most `max_entries` messages.
     pub fn new(max_entries: usize) -> Self {
         Self {
             inner: LevelLock::new(
@@ -367,6 +368,7 @@ impl TokenEstimator {
         self.inner.with(|c| c.entries.len())
     }
 
+    /// Whether it remembers no message.
     pub fn is_empty(&self) -> bool {
         self.len() == 0
     }

@@ -171,6 +171,7 @@ pub struct CodePoints<'a> {
 }
 
 impl<'a> CodePoints<'a> {
+    /// The code points of `bytes`.
     pub fn new(bytes: &'a [u8]) -> Self {
         Self { bytes, index: 0 }
     }
@@ -199,6 +200,7 @@ pub struct PyStr {
 }
 
 impl PyStr {
+    /// The empty string.
     pub const fn new() -> Self {
         Self { bytes: Vec::new() }
     }
@@ -263,10 +265,12 @@ impl PyStr {
         }
     }
 
+    /// The string's bytes (generalised UTF-8).
     pub fn as_bytes(&self) -> &[u8] {
         &self.bytes
     }
 
+    /// The string's bytes, taking it apart.
     pub fn into_bytes(self) -> Vec<u8> {
         self.bytes
     }
@@ -293,6 +297,7 @@ impl PyStr {
         self.as_str().is_none()
     }
 
+    /// Whether the string is empty.
     pub fn is_empty(&self) -> bool {
         self.bytes.is_empty()
     }
@@ -307,6 +312,7 @@ impl PyStr {
         self.bytes.len()
     }
 
+    /// The string's code points, in order.
     pub fn code_points(&self) -> impl Iterator<Item = u32> + '_ {
         CodePoints::new(&self.bytes).map(|(_, cp)| cp)
     }
@@ -316,14 +322,17 @@ impl PyStr {
         push_code_point(&mut self.bytes, cp);
     }
 
+    /// Append `text`.
     pub fn push_str(&mut self, text: &str) {
         self.bytes.extend_from_slice(text.as_bytes());
     }
 
+    /// Append another Python string.
     pub fn push_pystr(&mut self, text: &Self) {
         self.bytes.extend_from_slice(&text.bytes);
     }
 
+    /// Empty the string.
     pub fn clear(&mut self) {
         self.bytes.clear();
     }

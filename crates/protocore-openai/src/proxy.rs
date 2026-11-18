@@ -32,6 +32,7 @@ use std::net::{Ipv4Addr, Ipv6Addr};
 
 /// Why the environment's proxies cannot be used.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+#[non_exhaustive]
 pub enum ProxyError {
     /// `Proxy(url=...)` of `httpx`: `ValueError` at construction.
     #[error("Unknown scheme for proxy URL URL('{0}')")]

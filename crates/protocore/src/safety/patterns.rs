@@ -131,6 +131,7 @@ pub const DENY_PATTERNS: &[(&str, &str)] = &[
 ];
 
 /// One interpreter's translation of the list.
+#[non_exhaustive]
 pub struct Table {
     /// `major.minor` of the interpreter.
     pub python: &'static str,

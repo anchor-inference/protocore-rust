@@ -31,23 +31,32 @@ use crate::ports::{PortError, PortFuture};
 /// already built, and its own limits (`None` is unknown).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct RungSpec {
+    /// The rung's label.
     pub name: String,
+    /// Its model.
     pub model: String,
+    /// Whether its provider is built already, rather than made on first use.
     pub built: bool,
+    /// The model's context window, when known.
     pub context_window: Option<i64>,
+    /// The model's output limit, when known.
     pub max_output_tokens: Option<i64>,
 }
 
 /// Why a chain or a rung was refused.
 #[derive(Clone, Debug, PartialEq, Eq, thiserror::Error)]
+#[non_exhaustive]
 pub enum ChainError {
+    /// The rung named here carries both a provider and a factory, or neither.
     #[error("chain rung {0} needs exactly one of provider and factory")]
     RungSource(String),
+    /// The chain has no rung.
     #[error("a provider chain needs at least one rung")]
     Empty,
     #[error(
         "the first rung must carry a built provider: current() is synchronous and the run asks for it before any advance"
     )]
+    /// The first rung has no built provider.
     FirstUnbuilt,
 }
 
@@ -156,10 +165,12 @@ impl<P> ChainState<P> {
         })
     }
 
+    /// The chain's rungs, in order.
     pub fn rungs(&self) -> &[RungSpec] {
         &self.rungs
     }
 
+    /// The index of the rung in use.
     pub fn position(&self) -> usize {
         self.index
     }
@@ -169,10 +180,12 @@ impl<P> ChainState<P> {
         &self.providers[&self.index]
     }
 
+    /// The model of the rung in use.
     pub fn current_model_name(&self) -> &str {
         &self.rungs[self.index].model
     }
 
+    /// The `(name, model)` of every rung tried so far, in order.
     pub fn attempted(&self) -> Vec<(String, String)> {
         self.ruled_out.clone()
     }
@@ -188,6 +201,7 @@ impl<P> ChainState<P> {
 }
 
 impl<P: Clone> ChainState<P> {
+    /// The provider of the rung in use.
     pub fn current(&self) -> P {
         self.current_ref().clone()
     }
@@ -203,18 +217,27 @@ pub type ProviderFactory = Arc<
 
 /// How a Rust host gets a rung's provider.
 #[derive(Clone)]
+#[non_exhaustive]
 pub enum RungSource {
+    /// A provider already built.
     Built(Arc<dyn LlmProvider>),
+    /// A factory that builds the provider when the chain reaches the rung.
     Factory(ProviderFactory),
 }
 
 /// `ChainRung` for a Rust host.
 #[derive(Clone)]
+#[non_exhaustive]
 pub struct ChainRung {
+    /// The rung's label.
     pub name: String,
+    /// Its model.
     pub model: String,
+    /// Its provider, or how to build it.
     pub source: RungSource,
+    /// The model's context window, when known.
     pub context_window: Option<i64>,
+    /// The model's output limit, when known.
     pub max_output_tokens: Option<i64>,
 }
 
@@ -253,6 +276,7 @@ pub struct ListProviderChain {
 }
 
 impl ListProviderChain {
+    /// A chain of `rungs`, refused when it is empty or its first rung is not built.
     pub fn new(
         rungs: Vec<ChainRung>,
         prompt_tokens: Option<PromptSize>,
@@ -279,10 +303,12 @@ impl ListProviderChain {
         self.prompt_tokens.with(|slot| *slot = Some(prompt_tokens));
     }
 
+    /// The index of the rung serving now.
     pub fn position(&self) -> usize {
         self.state.with(|state| state.position())
     }
 
+    /// Every rung, in preference order.
     pub fn rungs(&self) -> &[ChainRung] {
         &self.rungs
     }

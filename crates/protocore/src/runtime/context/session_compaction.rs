@@ -71,14 +71,23 @@ pub const DEFAULT_SECTION_RULES: &str = "Markdown with exactly these level-2 sec
 /// The texts a session summary is asked with (`SummaryPrompts`, `:136`).
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub struct SummaryPrompts {
+    /// The section headings the summary is written under.
     pub sections: Vec<String>,
+    /// The rules for those sections.
     pub section_rules: String,
+    /// The request for a summary of the whole transcript at once.
     pub single: String,
+    /// The request for a summary of one part of it.
     pub part: String,
+    /// Notes for merging part summaries.
     pub merge_notes: String,
+    /// The request to merge part summaries.
     pub merge: String,
+    /// The rule every request carries.
     pub base_rule: String,
+    /// The line that carries the caller's focus.
     pub focus: String,
+    /// The request after a summary that broke the rules.
     pub retry: String,
 }
 
@@ -117,22 +126,42 @@ impl SummaryPrompts {
 /// The tunables of a session compaction (`SessionCompactionSettings`, `:189`).
 #[derive(Clone, Debug, PartialEq)]
 pub struct SessionCompactionSettings {
+    /// The summary's floor in words; a large window raises it (`words_for`).
     pub max_words: i64,
+    /// One word of summary per this many tokens of window: 4,000 words on a 400k window. The
+    /// summary is the only memory of what it replaces; a fixed 1,200 words for a session of five
+    /// parallel tasks kept only the latest one.
     pub words_per_window_tokens: i64,
+    /// The most words a summary may have.
     pub words_cap: i64,
+    /// Output tokens a summary word may take; some languages run at two and a half.
     pub tokens_per_word: i64,
+    /// The fewest output tokens a summary call is given.
     pub min_output_tokens: i64,
+    /// The most output tokens a summary call is given.
     pub max_output_tokens: i64,
+    /// The size of one part. A transcript up to this is summarised in one call.
     pub chunk_tokens: i64,
+    /// Parts in flight at once. Thirty at once is what a provider answers with a rate limit.
     pub parallel_calls: i64,
+    /// At most this many rounds of merging part summaries.
     pub merge_rounds_max: i64,
+    /// One summariser call's deadline; a stalled call gets one more try at twice this.
     pub call_timeout_seconds: f64,
+    /// The pauses before a transiently failed call is asked again, one per retry.
     pub retry_pauses: Vec<f64>,
+    /// The temperature of summary calls.
     pub temperature: f64,
+    /// The user's passages a summary carries forward in its metadata for the next compaction and
+    /// the in-run ledger to quote again.
     pub operator_passages_kept: i64,
+    /// How much of an assistant message the transcript keeps, in characters.
     pub assistant_chars: i64,
+    /// How much of a note it keeps.
     pub note_chars: i64,
+    /// How much of a tool call's arguments it keeps.
     pub tool_argument_chars: i64,
+    /// How much of a tool result it keeps.
     pub tool_result_chars: i64,
 }
 
@@ -189,22 +218,29 @@ impl SessionCompactionSettings {
 /// since, both whole (`SummaryInput`, `:246`).
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub struct SummaryInput {
+    /// The memory as it stood.
     pub previous: String,
+    /// What happened since, as a transcript.
     pub transcript: String,
 }
 
 /// One step of a compaction, for a host that shows it (`CompactionProgress`,
 /// `:254`).
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
+#[non_exhaustive]
 pub struct CompactionProgress {
     /// `summarising`, `merging` or `writing`.
     pub stage: String,
+    /// How many parts the transcript was cut into.
     pub parts_total: i64,
+    /// How many are summarised.
     pub parts_done: i64,
+    /// The summariser at work.
     pub summariser: String,
 }
 
 impl CompactionProgress {
+    /// A step `stage` of `parts_total` parts with `parts_done` done, by `summariser`.
     pub fn new(stage: &str, parts_total: i64, parts_done: i64, summariser: &str) -> Self {
         Self {
             stage: stage.to_string(),
@@ -223,21 +259,30 @@ impl CompactionProgress {
 /// `source` is the summarised prefix, held strongly: it is the revision the
 /// summary was made against, compared by identity when the result is applied.
 #[derive(Clone, Debug)]
+#[non_exhaustive]
 pub struct SessionCompaction {
+    /// The summary message.
     pub summary: Arc<Message>,
+    /// Its text.
     pub summary_text: String,
+    /// The messages it summarises (the prefix it replaces).
     pub source: Vec<Arc<Message>>,
     /// Messages of the prefix carried past the summariser unchanged: the
     /// newest compaction ledger.
     pub carried: Vec<Arc<Message>>,
+    /// The messages kept after it.
     pub tail: Vec<Arc<Message>>,
+    /// The summariser that wrote it.
     pub summariser: String,
     /// Rungs of the ladder that failed before `summariser` answered.
     pub failures: Vec<String>,
+    /// How many parts were summarised.
     pub parts: i64,
+    /// How many merge rounds ran.
     pub merge_rounds: i64,
     /// Why the accepted summary failed the section check, or empty.
     pub section_problem: String,
+    /// Why the compaction ran.
     pub reason: String,
 }
 
@@ -298,8 +343,11 @@ pub const STALE_COMPACTION: &str =
 /// (`CompactionHold`, `:345`). `until` is wall-clock seconds.
 #[derive(Clone, Debug, PartialEq)]
 pub struct CompactionHold {
+    /// The prompt's tokens when the hold began.
     pub prompt_tokens: i64,
+    /// How many compactions failed in a row.
     pub failures: i64,
+    /// Until when compaction waits (wall-clock seconds); `None` until the prompt grows.
     pub until: Option<f64>,
     /// `failed` or `freed_little`.
     pub reason: String,
@@ -309,9 +357,13 @@ pub struct CompactionHold {
 /// (`CompactionHoldPolicy`, `:379`).
 #[derive(Clone, Debug, PartialEq)]
 pub struct CompactionHoldPolicy {
+    /// The prompt must grow by this share of the window to end a hold.
     pub growth_ratio: f64,
+    /// A failure holds this long, doubling with each failure in a row.
     pub retry_seconds: f64,
+    /// The longest wait after failures, in seconds.
     pub retry_max_seconds: f64,
+    /// A pass that took less than this share off the prompt freed nothing.
     pub min_freed_ratio: f64,
 }
 

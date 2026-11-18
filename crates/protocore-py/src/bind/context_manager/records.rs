@@ -301,6 +301,15 @@ macro_rules! record {
                 eq_tuple(py, &self.values)?.hash()
             }
 
+            /// The field values, the caller's objects; frozen, so a cycle is
+            /// broken elsewhere, as a tuple's is.
+            fn __traverse__(
+                &self,
+                visit: pyo3::PyVisit<'_>,
+            ) -> Result<(), pyo3::PyTraverseError> {
+                crate::gc::guarded(|| crate::gc::Trace::trace(&self.values, &visit))
+            }
+
             fn __repr__(&self, py: Python<'_>) -> PyResult<String> {
                 let mut parts = Vec::new();
                 for ((name, _, _), value) in $fields.iter().zip(&self.values) {

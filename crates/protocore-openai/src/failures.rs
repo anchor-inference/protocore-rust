@@ -67,6 +67,7 @@ const MODEL_MARKERS: &[&str] = &[
 /// `ErrorBody`: what an error body says. Empty strings for what it does not
 /// say.
 #[derive(Clone, Debug, Default, PartialEq)]
+#[non_exhaustive]
 pub struct ErrorBody {
     /// The error's `type` field.
     pub r#type: String,
@@ -170,6 +171,7 @@ fn number(captures: &Captures<'_, str>, group: usize) -> i64 {
 /// The sizes a context refusal states, under the keyword names of
 /// `LLMContextWindowExceeded`.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct OverflowSizes {
     /// The model's context window, in tokens, when the refusal states it.
     pub context_window: Option<i64>,

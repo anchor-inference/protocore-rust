@@ -55,6 +55,7 @@ pub fn tool_document(name: &str, definition: &ToolDefinition, search_hint: &str)
 
 /// Which query expansion a registry uses (`lexicon=`).
 #[derive(Clone, Debug)]
+#[non_exhaustive]
 pub enum LexiconChoice {
     /// `"bundled"`: the one shipped with the package, built once per process.
     Bundled,
@@ -82,7 +83,9 @@ struct IndexCache {
 /// A snapshot of the catalogue: its generation and its tools, by name, in
 /// the order they were registered.
 pub struct Snapshot<T> {
+    /// The catalogue's generation; it grows with every change.
     pub generation: u64,
+    /// The tools, by name, in the order they were registered.
     pub tools: IndexMap<String, T>,
 }
 
@@ -108,8 +111,11 @@ pub type BundledLexicon<'a, E> = &'a dyn Fn() -> Result<Arc<Lexicon>, E>;
 /// once per build. A hook left out builds natively, as the registry always
 /// did; a hook builds only what the cache missed, and runs outside every lock.
 pub struct Builders<'a, E> {
+    /// What builds the analysed catalogue, when a host replaces the crate's.
     pub catalogue: Option<BuildCatalogue<'a, E>>,
+    /// What builds the index, when a host replaces the crate's.
     pub index: Option<BuildIndex<'a, E>>,
+    /// What makes the bundled lexicon, when a host replaces the crate's.
     pub lexicon: Option<BundledLexicon<'a, E>>,
 }
 
@@ -153,6 +159,7 @@ impl<T> RegistryCore<T> {
 }
 
 impl<T: Clone> RegistryCore<T> {
+    /// An empty registry with `lexicon`.
     pub fn new(lexicon: LexiconChoice) -> Self {
         let index = IndexCache {
             lexicon: match &lexicon {
@@ -177,6 +184,7 @@ impl<T: Clone> RegistryCore<T> {
         }
     }
 
+    /// Which lexicon retrieval uses.
     pub fn lexicon_choice(&self) -> &LexiconChoice {
         &self.lexicon_choice
     }
@@ -214,6 +222,7 @@ impl<T: Clone> RegistryCore<T> {
         self.state.with(|state| state.tools.len())
     }
 
+    /// Whether no tool is registered.
     pub fn is_empty(&self) -> bool {
         self.len() == 0
     }
@@ -722,6 +731,7 @@ pub struct ToolRegistry {
 }
 
 impl ToolRegistry {
+    /// An empty registry with `lexicon` and, when given, the host's retriever.
     pub fn new(lexicon: LexiconChoice, retriever: Option<Arc<dyn ToolRetriever>>) -> Self {
         Self {
             core: RegistryCore::new(lexicon),
@@ -729,6 +739,7 @@ impl ToolRegistry {
         }
     }
 
+    /// The registry's logic over its tools.
     pub fn core(&self) -> &RegistryCore<Arc<dyn Tool>> {
         &self.core
     }

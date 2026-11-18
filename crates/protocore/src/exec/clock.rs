@@ -112,6 +112,7 @@ pub struct TokioTimer {
 }
 
 impl TokioTimer {
+    /// The tokio clock.
     pub fn new() -> Self {
         Self {
             origin: tokio::time::Instant::now(),
@@ -151,6 +152,7 @@ struct ManualInner {
 }
 
 impl ManualTimer {
+    /// A timer at time zero.
     pub fn new() -> Self {
         Self::default()
     }

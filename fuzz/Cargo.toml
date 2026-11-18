@@ -18,7 +18,7 @@ cargo-fuzz = true
 
 [dependencies]
 libfuzzer-sys = "0.4.12"
-protocore = { path = "../crates/protocore" }
+protocore = { path = "../crates/protocore", features = ["test-support"] }
 protocore-openai = { path = "../crates/protocore-openai" }
 serde_json = { version = "1.0.151", features = ["preserve_order", "unbounded_depth", "float_roundtrip"] }
 tokio = { version = "1.53.1", default-features = false, features = ["rt", "macros"] }

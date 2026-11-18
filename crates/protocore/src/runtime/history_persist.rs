@@ -57,6 +57,7 @@ pub const WRITE_FAILED_MESSAGE: &str =
 /// What changed in the working history since the store last saw it
 /// (`HistoryDelta`, a frozen dataclass).
 #[derive(Clone, Debug)]
+#[non_exhaustive]
 pub struct HistoryDelta {
     /// The whole working history as it stands.
     pub history: HistorySnapshot,
@@ -103,7 +104,9 @@ fn same(before: &Weak<Message>, now: &Arc<Message>) -> bool {
 /// The shape of a hand-over: whether it rewrites, and from where the
 /// appended messages start.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct DeltaShape {
+    /// Whether the hand-over rewrites messages the store already holds.
     pub rewritten: bool,
     /// `len(known)`: the messages the store was told about.
     pub known: usize,
@@ -301,6 +304,7 @@ pub fn prefer_live(live_len: usize, delta_len: usize) -> bool {
 
 /// What a write does once its turn has come.
 #[derive(Debug)]
+#[non_exhaustive]
 pub enum WriteStart {
     /// A repair whose work a hand-over queued behind the failure already did.
     Skip,
@@ -320,6 +324,7 @@ impl Default for WriteChain {
 }
 
 impl WriteChain {
+    /// A chain with no write queued.
     pub fn new() -> Self {
         Self {
             state: LevelLock::new(Level::Cell, ChainState::default()),
@@ -458,6 +463,7 @@ pub struct OrderedHistoryPersister {
 }
 
 impl OrderedHistoryPersister {
+    /// A persister that hands writes to `write`, each spawned with `spawn`.
     pub fn new(write: HistoryWrite, spawn: Spawn) -> Arc<Self> {
         Arc::new(Self {
             write,
@@ -640,6 +646,7 @@ impl OrderedHistoryPersister {
 /// the store's own error is the cause.
 #[derive(Debug, thiserror::Error)]
 #[error("{PERSIST_BEHIND_MESSAGE}")]
+#[non_exhaustive]
 pub struct PersistBehind(pub Option<PortError>);
 
 #[cfg(test)]

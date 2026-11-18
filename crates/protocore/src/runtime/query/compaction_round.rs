@@ -145,8 +145,6 @@ pub fn suspend_proactive_compaction(engine: &QueryEngine) {
     });
 }
 
-/// `_proactive_llm_tiers_allowed(engine)` (`query.py:2784`): whether this
-/// gate visit may use the summariser tiers; counts the visit down.
 /// `_current_prompt_tokens(engine)` (`query.py:2779`): the calibrated size
 /// of the run's prompt as it stands.
 pub fn current_prompt_tokens(engine: &QueryEngine) -> i64 {
@@ -164,6 +162,8 @@ pub fn lift_proactive_suspension(engine: &QueryEngine) {
     });
 }
 
+/// `_proactive_llm_tiers_allowed(engine)` (`query.py:2784`): whether this
+/// gate visit may use the summariser tiers; counts the visit down.
 pub fn proactive_llm_tiers_allowed(engine: &QueryEngine) -> bool {
     let gates_left = engine.with_state_host(|s| s.proactive_suspension_gates_left);
     if gates_left <= 0 {

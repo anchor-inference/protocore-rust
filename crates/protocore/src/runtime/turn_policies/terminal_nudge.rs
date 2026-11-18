@@ -137,10 +137,13 @@ pub struct TerminalNudgePolicy {
 }
 
 impl TerminalNudgePolicy {
+    /// The policy's name.
     pub const NAME: &'static str = "terminal_nudge";
+    /// The coordinates it is consulted at.
     pub const COORDINATES: [TurnCoordinate; 2] =
         [TurnCoordinate::TurnStart, TurnCoordinate::FinishNudge];
 
+    /// The policy over the engine's terminal-tool callables.
     pub fn new(
         required: RunPredicate,
         append: HistoryAppender,

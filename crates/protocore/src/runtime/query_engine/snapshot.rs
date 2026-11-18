@@ -114,6 +114,7 @@ pub const HOST_SNAPSHOT_ATTRS: &[&str] = &[
 
 /// Why a native snapshot cannot be taken honestly yet.
 #[derive(Clone, Debug, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum SnapshotGap {
     /// `_live_background_task_ids` with a pool: a port call without a drive
     /// context.
@@ -163,6 +164,7 @@ pub struct EngineSnapshot {
 }
 
 impl EngineSnapshot {
+    /// A snapshot source with an empty cache.
     pub fn new() -> Self {
         Self::default()
     }
@@ -292,6 +294,7 @@ impl HistoryJsonCache {
 /// by the caller as the reference reads them (`query_engine.py:3399`,
 /// `:3407-3411`, `_live_background_task_ids` at `:3532`).
 #[derive(Debug, Clone, Default)]
+#[non_exhaustive]
 pub struct HostReads {
     /// `_live_background_task_ids()`: sorted, unfinished only.
     pub background_task_ids: Vec<String>,

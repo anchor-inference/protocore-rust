@@ -10,6 +10,8 @@
 //! The last test holds every self-recursive function of the crates to one of
 //! the guards.
 
+use std::alloc::{GlobalAlloc, Layout, System};
+use std::cell::Cell;
 use std::path::Path;
 
 use protocore::contracts::snapshot::{migrate_snapshot, python_compact_json};
@@ -18,6 +20,59 @@ use protocore::json_utils::{
     RobustStreamingJSONParser, StreamingJSONParser,
 };
 use serde_json::{Map, Value, json};
+
+/// The system allocator, counting per thread the bytes that thread
+/// allocated and has not freed, and their peak: what one walk holds, with
+/// the other tests of the binary running beside it.
+struct PerThread;
+
+thread_local! {
+    static LIVE: Cell<isize> = const { Cell::new(0) };
+    static PEAK: Cell<isize> = const { Cell::new(0) };
+}
+
+// SAFETY: every call is the system allocator's with the same arguments; the
+// counters are thread-local cells without destructors, only added to and
+// read (`try_with`: nothing is counted while a thread is torn down).
+unsafe impl GlobalAlloc for PerThread {
+    unsafe fn alloc(&self, layout: Layout) -> *mut u8 {
+        // SAFETY: the caller's contract, passed on.
+        let ptr = unsafe { System.alloc(layout) };
+        if !ptr.is_null() {
+            let size = layout.size() as isize;
+            let _ = LIVE.try_with(|live| {
+                live.set(live.get() + size);
+                let _ = PEAK.try_with(|peak| peak.set(peak.get().max(live.get())));
+            });
+        }
+        ptr
+    }
+
+    unsafe fn dealloc(&self, ptr: *mut u8, layout: Layout) {
+        let _ = LIVE.try_with(|live| live.set(live.get() - layout.size() as isize));
+        // SAFETY: the caller's contract, passed on.
+        unsafe { System.dealloc(ptr, layout) }
+    }
+}
+
+#[global_allocator]
+static ALLOCATOR: PerThread = PerThread;
+
+/// The most this thread held at once, in bytes, since the counters were reset.
+fn reset_peak() {
+    let live = LIVE.with(Cell::get);
+    PEAK.with(|peak| peak.set(live));
+}
+
+fn held_at_peak(since: isize) -> usize {
+    (PEAK.with(Cell::get) - since).max(0) as usize
+}
+
+/// What a walk of a [`PATHOLOGICAL`] document may hold at once in any build:
+/// the document itself, a copy or two of it and the walk's own stack
+/// segments, linear in the depth. (A walk that kept a copy of its path per
+/// level held about 10 GB in a debug build.)
+const WALK_MEMORY_CEILING: usize = 1024 * 1024 * 1024;
 
 /// The stack of every thread a test runs its walk on.
 const SMALL_STACK: usize = 256 * 1024;
@@ -137,7 +192,9 @@ fn a_python_literal_nested_past_the_stack_is_refused() {
 #[test]
 #[cfg_attr(miri, ignore = "megabytes of input")]
 fn json_values_nested_past_the_stack_are_walked_whole() {
-    on_small_stack(|| {
+    let held = on_small_stack(|| {
+        let since = LIVE.with(Cell::get);
+        reset_peak();
         for deep in [Deep::object(PATHOLOGICAL), Deep::array(PATHOLOGICAL)] {
             let value = deep.value();
             let own = json_utils::Value::from_serde(value);
@@ -155,7 +212,12 @@ fn json_values_nested_past_the_stack_are_walked_whole() {
             assert!(copy == own);
             drop((copy, own));
         }
+        held_at_peak(since)
     });
+    assert!(
+        held < WALK_MEMORY_CEILING,
+        "the walks of a document {PATHOLOGICAL} levels deep held {held} bytes at once"
+    );
 }
 
 /// A tokio worker's stack.

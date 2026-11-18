@@ -17,6 +17,7 @@ use serde_json::{Map, Value};
 /// `ThinkingDialect`: how a request says "think" and "do not think".
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Deserialize)]
 #[serde(rename_all = "snake_case")]
+#[non_exhaustive]
 pub enum ThinkingDialect {
     /// Send no thinking control at all.
     None,
@@ -50,6 +51,7 @@ impl ThinkingDialect {
 /// `ReasoningReplay`: whether an assistant turn's reasoning text goes back.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Deserialize)]
 #[serde(rename_all = "snake_case")]
+#[non_exhaustive]
 pub enum ReasoningReplay {
     #[default]
     /// Never send reasoning back.
@@ -75,6 +77,7 @@ pub struct ImageLimits {
 /// The markups in which a model writes a tool call as reply text.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize)]
 #[serde(rename_all = "snake_case")]
+#[non_exhaustive]
 pub enum TextGrammar {
     /// The DSML markup (DeepSeek models).
     Dsml,
@@ -84,6 +87,7 @@ pub enum TextGrammar {
 /// supports. Every field defaults to the plain OpenAI behaviour or "absent".
 #[derive(Clone, Debug, PartialEq, Deserialize)]
 #[serde(default)]
+#[non_exhaustive]
 pub struct ProviderCapabilities {
     /// How thinking is switched on and off.
     pub thinking: ThinkingDialect,
@@ -163,6 +167,7 @@ impl ProviderCapabilities {
 /// `TokenizeDialect`: which counting route an endpoint exposes.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Deserialize)]
 #[serde(rename_all = "snake_case")]
+#[non_exhaustive]
 pub enum TokenizeDialect {
     /// `POST /tokenize` with the chat messages and tools (vLLM).
     Vllm,
@@ -204,6 +209,7 @@ impl fmt::Debug for ApiKey {
 /// system store.
 #[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
 #[serde(default)]
+#[non_exhaustive]
 pub struct HttpOptions {
     /// A PEM bundle trusted besides the system roots.
     pub ca_file: Option<String>,
@@ -234,6 +240,7 @@ impl Default for HttpOptions {
 /// `EndpointSpec`: one chat-completions endpoint.
 #[derive(Clone, Debug, PartialEq, Deserialize)]
 #[serde(default)]
+#[non_exhaustive]
 pub struct EndpointSpec {
     /// The label errors, logs and observations name the endpoint by.
     pub name: String,
@@ -297,6 +304,7 @@ impl Default for EndpointSpec {
 /// Why an [`EndpointSpec`] was refused: the `ValueError` of `__post_init__`.
 #[derive(Clone, Debug, PartialEq, Eq, thiserror::Error)]
 #[error("{0}")]
+#[non_exhaustive]
 pub struct SpecError(pub String);
 
 impl EndpointSpec {

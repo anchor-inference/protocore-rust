@@ -63,8 +63,11 @@ pub type AroundHandler = Arc<
 
 /// What `ILifecycleRegistry.register` takes as its handler.
 #[derive(Clone)]
+#[non_exhaustive]
 pub enum Handler {
+    /// A decide, transform or observe handler.
     Lifecycle(LifecycleHandler),
+    /// A handler that runs around the action.
     Around(AroundHandler),
 }
 
@@ -73,9 +76,14 @@ pub enum Handler {
 /// passed".
 #[derive(Clone, Debug, Default)]
 pub struct RegisterArgs {
+    /// Who registers; a disposer removes by owner.
     pub owner: String,
+    /// Where it applies; `None` leaves it to the registry.
     pub scope: Option<LifecycleScope>,
+    /// The order among registrations; `None` leaves it to the registry.
     pub priority: Option<i64>,
+    /// The handler's timeout in seconds (`Some(None)` is no limit); `None` leaves it to the
+    /// registry.
     pub timeout_s: Option<Option<f64>>,
 }
 
@@ -86,7 +94,9 @@ pub trait Disposer: Send + Sync {
     fn dispose(&self) -> bool;
     /// `disposer.disposed`.
     fn disposed(&self) -> bool;
+    /// The owner of the registration.
     fn owner(&self) -> &str;
+    /// Its coordinate.
     fn point(&self) -> &HookEvent;
 }
 

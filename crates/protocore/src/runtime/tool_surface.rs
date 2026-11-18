@@ -48,8 +48,11 @@ pub struct ToolSurface {
 /// its description and its serialised definition.
 #[derive(Clone, Debug)]
 pub struct SurfaceItem {
+    /// The tool's name.
     pub name: String,
+    /// Its description.
     pub description: String,
+    /// Its definition, serialised as it goes on the wire.
     pub serialised: String,
 }
 
@@ -247,6 +250,7 @@ pub fn forget_claims_for(digest: &str) {
 
 /// The keys of the three caches, oldest first.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct CacheKeys {
     /// The digest of each remembered estimate (one per ratios it was costed under).
     pub estimates: Vec<String>,

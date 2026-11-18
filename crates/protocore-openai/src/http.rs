@@ -25,6 +25,7 @@ use crate::spec::EndpointSpec;
 
 /// Why a client could not be built.
 #[derive(Debug, thiserror::Error)]
+#[non_exhaustive]
 pub enum ClientError {
     #[error("ca_file {path:?} could not be read: {source}")]
     /// The `ca_file` could not be read.

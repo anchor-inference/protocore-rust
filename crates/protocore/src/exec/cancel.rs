@@ -71,6 +71,7 @@ impl Default for CancelSignal {
 }
 
 impl CancelSignal {
+    /// A signal with no request.
     pub fn new() -> Self {
         Self::default()
     }
@@ -230,12 +231,14 @@ where
 
 /// Whether the outcome of an [`Interruptible`] is "it was cancelled".
 pub trait CancelOutcome {
+    /// Whether this outcome means the operation was cancelled.
     fn is_cancelled(&self) -> bool;
 }
 
 /// Errors that can say they are a cancellation (a `CancelledError` raised by
 /// the host, a [`Cancelled`] of the crate).
 pub trait IsCancelled {
+    /// Whether this error is a cancellation.
     fn is_cancelled(&self) -> bool;
 }
 
@@ -254,7 +257,9 @@ impl<T, E: IsCancelled> CancelOutcome for Result<T, E> {
 /// How a native operation run as an [`Interruptible`] ended.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Settled<T> {
+    /// It finished with this value.
     Done(T),
+    /// It was cancelled before it finished.
     Cancelled,
 }
 
@@ -339,6 +344,7 @@ pub struct Native<F> {
 }
 
 impl<F: Future> Native<F> {
+    /// The future `f` as an interruptible operation.
     pub fn new(f: F) -> Self {
         Self {
             inner: Some(Box::pin(f)),
@@ -458,6 +464,7 @@ where
 /// [`CallCx`](crate::ports::CallCx) hands over to); the crate only hands
 /// them over, as work on its own ([`OnItsOwn`]).
 pub trait Detach: Send + Sync {
+    /// Run `work` to its end, apart from the await that started it.
     fn detach(&self, work: futures::future::BoxFuture<'static, ()>);
 }
 

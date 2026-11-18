@@ -82,6 +82,7 @@ pub fn tools_to_wire(tools: &[ToolDefinition], capabilities: &ProviderCapabiliti
 /// in it. `index_map[i]` is the position of the LAST wire entry core message
 /// `i` produced, or `-1` when it produced none.
 #[derive(Clone, Debug, PartialEq)]
+#[non_exhaustive]
 pub struct WireMessages {
     /// The wire entries, in order.
     pub entries: Vec<Entry>,

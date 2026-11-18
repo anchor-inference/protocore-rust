@@ -44,9 +44,12 @@ fn default_one() -> i64 {
 /// dump of the call carries, and the one a Rust value can hold.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct ToolCall {
+    /// The call's id.
     #[serde(default = "new_uuid")]
     pub id: String,
+    /// The tool called.
     pub name: String,
+    /// The call's arguments.
     #[serde(default)]
     pub arguments: Map<String, Value>,
     /// The provider ended the turn on its output cap while these arguments
@@ -75,11 +78,16 @@ impl ContractModel for ToolCall {}
 
 /// The canonical value one tool invocation produced.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
 pub struct ToolResult {
+    /// The call this result answers.
     pub tool_call_id: String,
+    /// The canonical value. Never shortened by the tool for the model's sake.
     pub content: String,
+    /// Whether the tool failed.
     #[serde(default, deserialize_with = "lax::boolean")]
     pub is_error: bool,
+    /// What the tool and the runtime note on the result.
     #[serde(default)]
     pub metadata: Map<String, Value>,
     /// Typed evidence a successful tool observed. The reference accepts only
@@ -96,14 +104,19 @@ pub struct ToolResult {
         deserialize_with = "count_json_evidence"
     )]
     pub evidence_given: usize,
+    /// What the transcript carries instead of `content`, if anything.
     #[serde(default)]
     pub model_projection: Option<String>,
+    /// Structured detail for whoever is watching, which the model never sees.
     #[serde(default)]
     pub ui_payload: Option<Map<String, Value>>,
+    /// Where `content` can be fetched back from, if the tool stored it.
     #[serde(default)]
     pub canonical_ref: Option<String>,
+    /// Images for the model to look at, beside the text.
     #[serde(default)]
     pub images: Vec<ToolResultImage>,
+    /// The workspace path this result is a view of, when it is a view of one.
     #[serde(default)]
     pub path: Option<String>,
 }
@@ -115,6 +128,7 @@ fn count_json_evidence<'de, D: serde::Deserializer<'de>>(
 }
 
 impl ToolResult {
+    /// A successful result of `tool_call_id` with `content` and nothing else.
     pub fn new(tool_call_id: impl Into<String>, content: impl Into<String>) -> Self {
         Self {
             tool_call_id: tool_call_id.into(),
@@ -159,7 +173,9 @@ impl ContractModel for ToolResult {
 /// One tool a run must call before the agent is free to answer.
 #[derive(Clone, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub struct ToolPrecondition {
+    /// The tool's exact registered name, as advertised to the model.
     pub tool: String,
+    /// How many SUCCESSFUL calls satisfy this entry.
     #[serde(default = "default_one", deserialize_with = "lax::int")]
     pub calls: i64,
 }
@@ -176,12 +192,17 @@ impl ContractModel for ToolPrecondition {
 /// In-flight event envelope.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Event {
+    /// The event's id.
     #[serde(default = "new_uuid")]
     pub id: String,
+    /// The run it belongs to.
     pub run_id: String,
+    /// Its name.
     pub name: String,
+    /// Its payload.
     #[serde(default)]
     pub payload: Map<String, Value>,
+    /// When it was made.
     #[serde(default = "Timestamp::now_utc")]
     pub created_at: Timestamp,
 }
@@ -194,16 +215,24 @@ impl ContractModel for Event {
 
 /// Persistent run record.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
 pub struct Run {
+    /// The run's id.
     pub id: String,
+    /// Its tenant.
     pub tenant_id: String,
+    /// Its session.
     pub session_id: String,
+    /// Its status.
     #[serde(default = "queued")]
     pub status: RunStatus,
+    /// When it was created.
     #[serde(default = "Timestamp::now_utc")]
     pub created_at: Timestamp,
+    /// When it last changed.
     #[serde(default = "Timestamp::now_utc")]
     pub updated_at: Timestamp,
+    /// Reference to S3 zstd blob (messages + events + tool_calls bundle).
     #[serde(default)]
     pub detail_blob_ref: Option<String>,
 }
@@ -216,18 +245,27 @@ impl ContractModel for Run {}
 
 /// Ephemeral run state (mutable in the reference).
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
 pub struct RunState {
+    /// The run's id.
     pub run_id: String,
+    /// Its tenant.
     pub tenant_id: String,
+    /// Its status.
     pub status: RunStatus,
+    /// The turn it is on.
     #[serde(default, deserialize_with = "lax::int")]
     pub current_turn: i64,
+    /// Input tokens it has used.
     #[serde(default, deserialize_with = "lax::int")]
     pub total_tokens_in: i64,
+    /// Output tokens it has used.
     #[serde(default, deserialize_with = "lax::int")]
     pub total_tokens_out: i64,
+    /// The last event it emitted.
     #[serde(default)]
     pub last_event_id: Option<String>,
+    /// When it started.
     #[serde(default = "Timestamp::now_utc")]
     pub started_at: Timestamp,
 }
@@ -236,15 +274,22 @@ impl ContractModel for RunState {}
 
 /// User conversation session.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
 pub struct Session {
+    /// The session's id.
     pub id: String,
+    /// Its tenant.
     pub tenant_id: String,
+    /// Its title.
     #[serde(default)]
     pub title: String,
+    /// When it was created.
     #[serde(default = "Timestamp::now_utc")]
     pub created_at: Timestamp,
+    /// When its last message was written.
     #[serde(default = "Timestamp::now_utc")]
     pub last_message_at: Timestamp,
+    /// What the host notes on it.
     #[serde(default)]
     pub metadata: Map<String, Value>,
 }
@@ -253,12 +298,17 @@ impl ContractModel for Session {}
 
 /// One todo item.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
 pub struct Todo {
+    /// The item's id.
     #[serde(default = "new_uuid")]
     pub id: String,
+    /// What is to be done.
     pub content: String,
+    /// Whether it is pending, in progress or done.
     #[serde(default = "pending")]
     pub status: TodoStatus,
+    /// When it was created.
     #[serde(default = "Timestamp::now_utc")]
     pub created_at: Timestamp,
 }
@@ -271,12 +321,18 @@ impl ContractModel for Todo {}
 
 /// Front matter and body description of a skill.
 #[derive(Clone, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[non_exhaustive]
 pub struct SkillManifest {
+    /// The skill's id.
     pub id: String,
+    /// Its name.
     pub name: String,
+    /// What it is for.
     pub description: String,
+    /// The tenant it belongs to; `None` for a skill every tenant sees.
     #[serde(default)]
     pub tenant_id: Option<String>,
+    /// Where its file bundle is stored, when it has files.
     #[serde(default)]
     pub bundle_ref: Option<String>,
 }
@@ -302,30 +358,46 @@ impl ContractModel for SkillManifest {}
 
 /// A subagent registry entry.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
 pub struct SubagentDef {
+    /// The subagent's id.
     pub id: String,
+    /// Its tenant.
     pub tenant_id: String,
+    /// Its name.
     pub name: String,
+    /// What it does, as the parent model reads it.
     pub description: String,
+    /// Its system prompt.
     pub system_prompt: String,
+    /// The only tools it may use; empty is every tool.
     #[serde(default)]
     pub tool_whitelist: Vec<String>,
+    /// Tools always advertised to it, whatever deferral hides.
     #[serde(default)]
     pub pinned_tools: Vec<String>,
+    /// Tools it may never use.
     #[serde(default)]
     pub blocked_tools: Vec<String>,
+    /// Advisory per-tool call caps of its runs.
     #[serde(default, deserialize_with = "lax::int_map")]
     pub tool_call_soft_caps: IndexMap<String, i64>,
+    /// The only skills it may load; empty is every skill.
     #[serde(default)]
     pub skill_whitelist: Vec<String>,
+    /// Model this agent answers with, or empty to inherit the parent's.
     #[serde(default)]
     pub model: String,
+    /// Turn ceiling for one child run; `0` inherits the parent's bound.
     #[serde(default, deserialize_with = "lax::int")]
     pub max_turns: i64,
+    /// Wall-clock ceiling for one child run; `None` inherits the parent's.
     #[serde(default, deserialize_with = "lax::opt_float")]
     pub timeout_seconds: Option<f64>,
+    /// Permission strictness for the child, or empty to inherit the parent's.
     #[serde(default)]
     pub permission_mode: String,
+    /// Whether a call on this agent returns as soon as the child is launched.
     #[serde(default, deserialize_with = "lax::boolean")]
     pub background: bool,
 }
@@ -334,12 +406,18 @@ impl ContractModel for SubagentDef {}
 
 /// The result of a synchronous subagent dispatch.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
 pub struct SubagentResult {
+    /// The subagent that ran.
     pub subagent_id: String,
+    /// The run that dispatched it.
     pub parent_run_id: String,
+    /// Its answer.
     pub output: String,
+    /// Whether it succeeded.
     #[serde(deserialize_with = "lax::boolean")]
     pub success: bool,
+    /// What the dispatch notes on the result.
     #[serde(default)]
     pub metadata: Map<String, Value>,
     /// What the subagent claims it produced; verified independently.
@@ -358,15 +436,22 @@ impl ContractModel for SubagentResult {
 /// A blob index entry.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct BlobMetadata {
+    /// The blob's reference.
     #[serde(rename = "ref")]
     pub reference: String,
+    /// Its tenant.
     pub tenant_id: String,
+    /// Its media type.
     pub content_type: String,
+    /// Its size in bytes.
     #[serde(deserialize_with = "lax::int")]
     pub size_bytes: i64,
+    /// The SHA-256 of its content.
     pub sha256: String,
+    /// When it was stored.
     #[serde(default = "Timestamp::now_utc")]
     pub created_at: Timestamp,
+    /// What the host notes on it.
     #[serde(default)]
     pub metadata: Map<String, Value>,
 }
@@ -375,13 +460,19 @@ impl ContractModel for BlobMetadata {}
 
 /// The single ingress contract for cross-component messaging.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
 pub struct AgentEnvelope {
+    /// The envelope's id.
     #[serde(default = "new_uuid")]
     pub id: String,
+    /// What kind of message it carries.
     pub kind: EnvelopeKind,
+    /// The message, serialised.
     pub payload: String,
+    /// When it was made.
     #[serde(default = "Timestamp::now_utc")]
     pub created_at: Timestamp,
+    /// What the sender notes on it.
     #[serde(default)]
     pub metadata: Map<String, Value>,
 }
@@ -404,18 +495,26 @@ impl ContractModel for AgentEnvelope {
 
 /// One LLM call's telemetry.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
 pub struct LLMCallRecord {
+    /// The call's id.
     #[serde(default = "new_uuid")]
     pub call_id: String,
+    /// The model called.
     pub model: String,
+    /// Input tokens used.
     #[serde(default, deserialize_with = "lax::int")]
     pub input_tokens: i64,
+    /// Output tokens used.
     #[serde(default, deserialize_with = "lax::int")]
     pub output_tokens: i64,
+    /// How long it took, in milliseconds.
     #[serde(default, deserialize_with = "lax::int")]
     pub duration_ms: i64,
+    /// Why the model stopped, when it answered.
     #[serde(default)]
     pub stop_reason: Option<StopReason>,
+    /// Why the call failed, when it did.
     #[serde(default)]
     pub error: Option<String>,
 }
@@ -424,14 +523,21 @@ impl ContractModel for LLMCallRecord {}
 
 /// One tool call's telemetry.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
 pub struct ToolCallRecord {
+    /// The call's id.
     pub tool_call_id: String,
+    /// The tool called.
     pub name: String,
+    /// The arguments, as JSON text.
     pub arguments_json: String,
+    /// Whether it succeeded.
     #[serde(deserialize_with = "lax::boolean")]
     pub success: bool,
+    /// How long it took, in milliseconds.
     #[serde(default, deserialize_with = "lax::int")]
     pub duration_ms: i64,
+    /// Why it failed, when it did.
     #[serde(default)]
     pub error: Option<String>,
 }
@@ -454,19 +560,28 @@ impl ContractModel for ToolCallRecord {
 
 /// Per-run summary with structural caps.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
 pub struct ExecutionReport {
+    /// The run.
     pub run_id: String,
+    /// How it ended.
     pub status: RunStatus,
+    /// Its events, up to the cap.
     #[serde(default)]
     pub events: Vec<Event>,
+    /// Its tool calls, up to the cap.
     #[serde(default)]
     pub tool_calls: Vec<ToolCallRecord>,
+    /// Its model calls, up to the cap.
     #[serde(default)]
     pub llm_calls: Vec<LLMCallRecord>,
+    /// Warnings, including what the caps left out.
     #[serde(default)]
     pub warnings: Vec<String>,
+    /// The results of the subagents it dispatched.
     #[serde(default)]
     pub subagent_runs: Vec<SubagentResult>,
+    /// References of the artifacts it produced.
     #[serde(default)]
     pub artifacts: Vec<String>,
     /// The run's attempt ledger, when the finalization gate kept one.
@@ -505,15 +620,22 @@ impl ContractModel for ExecutionReport {
 
 /// Pointer to a compacted tool-result blob.
 #[derive(Clone, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[non_exhaustive]
 pub struct CompactionSourceRef {
+    /// Where the original result is stored.
     pub blob_ref: String,
+    /// Its size in tokens.
     #[serde(deserialize_with = "lax::int")]
     pub original_tokens: i64,
+    /// The SHA-256 of its content.
     pub sha256: String,
+    /// A short label of what it was.
     #[serde(default = "default_compaction_label")]
     pub label: String,
+    /// Originating tool name. Empty when unknown / disabled.
     #[serde(default)]
     pub tool_name: String,
+    /// Short head/tail preview of the original content.
     #[serde(default)]
     pub preview: String,
 }
@@ -522,15 +644,19 @@ impl ContractModel for CompactionSourceRef {}
 
 /// The JSON Schema of a tool's parameter list.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
 pub struct ToolParameterSchema {
     #[serde(
         rename = "type",
         default = "object_type",
         deserialize_with = "object_literal"
     )]
+    /// The schema type; always `object`.
     pub schema_type: String,
+    /// The schema of each parameter, by name.
     #[serde(default)]
     pub properties: Map<String, Value>,
+    /// The parameters that must be given.
     #[serde(default)]
     pub required: Vec<String>,
     /// JSON Schema `additionalProperties`; `None` keeps the schema permissive.
@@ -574,8 +700,11 @@ impl ContractModel for ToolParameterSchema {}
 /// The public surface of a registered tool.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct ToolDefinition {
+    /// The tool's name.
     pub name: String,
+    /// What it does, as the model reads it.
     pub description: String,
+    /// Its parameters.
     pub parameters: ToolParameterSchema,
     /// Prerequisite tool-call patterns that must be satisfied before this tool runs.
     #[serde(default)]
@@ -586,6 +715,7 @@ pub struct ToolDefinition {
 }
 
 impl ToolDefinition {
+    /// A definition of `name`, `description` and `parameters`.
     pub fn new(
         name: impl Into<String>,
         description: impl Into<String>,
@@ -605,16 +735,24 @@ impl ContractModel for ToolDefinition {}
 
 /// The payload submitted to a subagent dispatch.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
 pub struct SubagentTask {
+    /// The subagent to dispatch.
     pub subagent_id: String,
+    /// The run that dispatches it.
     pub parent_run_id: String,
+    /// The task, as the subagent's first user message.
     pub task_prompt: String,
+    /// Return the task id as soon as the child is launched, rather than waiting.
     #[serde(default, deserialize_with = "lax::boolean")]
     pub background: bool,
+    /// Wake the session with the outcome when the child settles.
     #[serde(default, deserialize_with = "lax::boolean")]
     pub notify_on_finish: bool,
+    /// How long the caller expects this to take; shapes the hard timeout.
     #[serde(default, deserialize_with = "lax::opt_float")]
     pub expected_seconds: Option<f64>,
+    /// Hard ceiling for this call, or `None` to take the definition's.
     #[serde(default, deserialize_with = "lax::opt_float")]
     pub timeout_seconds: Option<f64>,
 }

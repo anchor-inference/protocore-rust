@@ -34,6 +34,7 @@ use pyo3::types::{PyDict, PyFrozenSet, PyList, PyModule, PySet, PyTuple, PyType}
 
 use crate::bind::leaves::{add_function, facade_attr};
 use crate::bind::tools::text::compile;
+use crate::gc::TracedCell;
 use crate::surface::namespace;
 
 pub(crate) const MODULE: &str = "protocore.runtime.tool_retrieval";
@@ -556,13 +557,20 @@ pub(crate) struct PyAnalyzedCatalogue {
     pub(crate) inner: Arc<core::AnalyzedCatalogue>,
     /// The documents given, in name order; for a catalogue a registry built,
     /// facade `ToolDocument`s of the crate's copies, made on first read.
-    documents: PyOnceLock<Py<PyTuple>>,
-    fallback: PyOnceLock<Py<PyFallbackMatcher>>,
+    documents: TracedCell<Py<PyTuple>>,
+    fallback: TracedCell<Py<PyFallbackMatcher>>,
     /// The address of the object `__new__` read the documents from (0 for
     /// a catalogue made otherwise): an iterator it consumed is the same
     /// object a subclass may pass up again, and cannot be read twice.
     made_from: usize,
 }
+
+// The documents a host gave (its own objects, which may refer back to the
+// catalogue) and the fallback matcher. Frozen: nothing to clear; a cycle is
+// broken by the host objects' own clear, as a tuple's is.
+crate::gc::gc_class!(PyAnalyzedCatalogue {
+    traverse: [documents, fallback]
+});
 
 impl PyAnalyzedCatalogue {
     /// A catalogue over `documents`, the objects given kept in name order.
@@ -579,12 +587,12 @@ impl PyAnalyzedCatalogue {
         let inner = Arc::new(core::AnalyzedCatalogue::new(
             documents.into_iter().map(|(document, _)| document),
         ));
-        let given = PyOnceLock::new();
-        let _ = given.set(py, PyTuple::new(py, objects)?.unbind());
+        let given = TracedCell::new();
+        let _ = given.set(PyTuple::new(py, objects)?.unbind());
         Ok(Self {
             inner,
             documents: given,
-            fallback: PyOnceLock::new(),
+            fallback: TracedCell::new(),
             made_from: 0,
         })
     }
@@ -593,24 +601,23 @@ impl PyAnalyzedCatalogue {
     pub(crate) fn of(inner: Arc<core::AnalyzedCatalogue>) -> Self {
         Self {
             inner,
-            documents: PyOnceLock::new(),
-            fallback: PyOnceLock::new(),
+            documents: TracedCell::new(),
+            fallback: TracedCell::new(),
             made_from: 0,
         }
     }
 
     fn documents_tuple(&self, py: Python<'_>) -> PyResult<Py<PyTuple>> {
-        if let Some(found) = self.documents.get(py) {
-            return Ok(found.clone_ref(py));
-        }
-        let made = self
-            .inner
-            .documents()
-            .iter()
-            .map(|document| py_document(py, document))
-            .collect::<PyResult<Vec<_>>>()?;
-        let made = PyTuple::new(py, made)?.unbind();
-        Ok(self.documents.get_or_init(py, || made).clone_ref(py))
+        let made = self.documents.get_or_try_init(|| {
+            let made = self
+                .inner
+                .documents()
+                .iter()
+                .map(|document| py_document(py, document))
+                .collect::<PyResult<Vec<_>>>()?;
+            PyResult::Ok(PyTuple::new(py, made)?.unbind())
+        })?;
+        Ok(made.clone_ref(py))
     }
 }
 
@@ -715,19 +722,21 @@ impl PyAnalyzedCatalogue {
     fn _fallback(slf: &Bound<'_, Self>) -> PyResult<Option<Py<PyFallbackMatcher>>> {
         let py = slf.py();
         let this = slf.get();
-        if let Some(found) = this.fallback.get(py) {
+        if let Some(found) = this.fallback.get() {
             return Ok(Some(found.clone_ref(py)));
         }
         if this.inner.fallback_matcher().is_none() {
             return Ok(None);
         }
-        let made = Py::new(
-            py,
-            PyFallbackMatcher {
-                source: Matcher::Catalogue(this.inner.clone()),
-            },
-        )?;
-        Ok(Some(this.fallback.get_or_init(py, || made).clone_ref(py)))
+        let made = this.fallback.get_or_try_init(|| {
+            Py::new(
+                py,
+                PyFallbackMatcher {
+                    source: Matcher::Catalogue(this.inner.clone()),
+                },
+            )
+        })?;
+        Ok(Some(made.clone_ref(py)))
     }
 
     /// Stems of ``query``'s content words, repeats kept, in query order.

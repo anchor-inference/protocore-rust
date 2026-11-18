@@ -50,8 +50,11 @@ const FOLD_MIN_BOUNDED_MEMBERS: usize = 2;
 /// Options of the fold beyond the history, the model and the state.
 #[derive(Clone, Debug, Default)]
 pub struct FoldOptions {
+    /// How many recent user turns the fold leaves alone; `None` is the constants' value.
     pub keep_recent_turns: Option<i64>,
+    /// The index from which no message is folded.
     pub protect_tail_from_index: Option<i64>,
+    /// Whether turns seeded from earlier runs may be folded too.
     pub compact_seeded_history: bool,
 }
 

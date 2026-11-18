@@ -128,6 +128,7 @@ pub fn settings_from_constants(rc: &LoopConstants) -> RetrievalSettings {
 pub struct SettingsKey([u64; 9]);
 
 impl SettingsKey {
+    /// The key of `settings`.
     pub fn of(settings: &RetrievalSettings) -> Self {
         let bits = |value: f64| if value == 0.0 { 0 } else { value.to_bits() };
         Self([
@@ -411,6 +412,7 @@ impl Lexicon {
         self.expansions.len()
     }
 
+    /// Whether it has no entry.
     pub fn is_empty(&self) -> bool {
         self.expansions.is_empty()
     }
@@ -446,6 +448,7 @@ pub type Frequencies = [u32; FIELD_COUNT];
 
 /// What analysis makes of one tool, independent of any catalogue (`_AnalyzedDocument`).
 #[derive(Clone, Debug, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct AnalyzedDocument {
     /// Terms in each field.
     pub lengths: [u32; FIELD_COUNT],
@@ -642,9 +645,13 @@ fn analyze_uncached(document: &ToolDocument) -> AnalyzedDocument {
 /// The hits and misses of the analysed-document cache (`cache_info()`).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct CacheInfo {
+    /// Lookups the cache answered.
     pub hits: u64,
+    /// Lookups it did not.
     pub misses: u64,
+    /// The most documents it keeps.
     pub maxsize: usize,
+    /// How many it keeps now.
     pub currsize: usize,
 }
 
@@ -735,6 +742,7 @@ pub struct AnalyzedCatalogue {
 }
 
 impl AnalyzedCatalogue {
+    /// The analysed catalogue of `documents`.
     pub fn new(documents: impl IntoIterator<Item = ToolDocument>) -> Self {
         let mut documents: Vec<ToolDocument> = documents.into_iter().collect();
         // sorted() is stable: equal names keep their order.
@@ -774,22 +782,27 @@ impl AnalyzedCatalogue {
         }
     }
 
+    /// The documents, in name order.
     pub fn documents(&self) -> &[ToolDocument] {
         &self.documents
     }
 
+    /// Their names, in the same order.
     pub fn names(&self) -> &[String] {
         &self.names
     }
 
+    /// The length of each field of each document, in terms.
     pub fn field_lengths(&self) -> &[[u32; FIELD_COUNT]] {
         &self.field_lengths
     }
 
+    /// The average length of each field.
     pub fn average_lengths(&self) -> &[f64; FIELD_COUNT] {
         &self.average_lengths
     }
 
+    /// Each term's postings: the documents it occurs in and how often in each field.
     pub fn postings(&self) -> &HashMap<String, Vec<(u32, Frequencies)>> {
         &self.postings
     }
@@ -829,6 +842,7 @@ pub struct ToolIndex {
 }
 
 impl ToolIndex {
+    /// The index of `catalogue` under `settings`, with the lexicon when given.
     pub fn new(
         catalogue: Arc<AnalyzedCatalogue>,
         settings: RetrievalSettings,
@@ -895,30 +909,37 @@ impl ToolIndex {
         }
     }
 
+    /// The catalogue it scores.
     pub fn catalogue(&self) -> &Arc<AnalyzedCatalogue> {
         &self.catalogue
     }
 
+    /// The settings it scores under.
     pub fn settings(&self) -> &RetrievalSettings {
         &self.settings
     }
 
+    /// The lexicon of query expansion, when one is used.
     pub fn lexicon(&self) -> Option<&Arc<Lexicon>> {
         self.lexicon.as_ref()
     }
 
+    /// Each term's inverse document frequency.
     pub fn idf(&self) -> &HashMap<String, f64> {
         &self.idf
     }
 
+    /// Each term's weighted contribution to each document's score.
     pub fn contributions(&self) -> &HashMap<String, Vec<(u32, f64)>> {
         &self.contributions
     }
 
+    /// The documents' names, in name order.
     pub fn names(&self) -> &[String] {
         &self.catalogue.names
     }
 
+    /// The documents, in name order.
     pub fn documents(&self) -> &[ToolDocument] {
         &self.catalogue.documents
     }
@@ -1064,6 +1085,7 @@ pub struct FallbackMatcher {
 }
 
 impl FallbackMatcher {
+    /// A matcher over `documents`.
     pub fn new(documents: &[ToolDocument]) -> Self {
         let names = documents
             .iter()
@@ -1100,6 +1122,7 @@ impl FallbackMatcher {
             .map(|(word, _, positions)| (word.as_str(), positions.as_slice()))
     }
 
+    /// The documents' names.
     pub fn names(&self) -> &[String] {
         &self.names
     }

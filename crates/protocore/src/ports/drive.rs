@@ -77,6 +77,7 @@ impl DriveId {
         DriveId(NEXT.fetch_add(1, Ordering::Relaxed))
     }
 
+    /// The number.
     pub fn get(self) -> u64 {
         self.0
     }
@@ -125,6 +126,7 @@ pub struct CallCx {
 /// How the events a turn yields reach the drive's consumer, chosen once when
 /// the drive is opened.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum Delivery {
     /// Through the engine's public delivery boundary
     /// (`_project_public_turn_event`): what `QueryEngine.run` and `_query`
@@ -201,18 +203,22 @@ impl CallCx {
         }
     }
 
+    /// The drive's scope: its cancellation and what runs beside it.
     pub fn scope(&self) -> &Arc<dyn DriveScope> {
         &self.scope
     }
 
+    /// The drive's cancellation signal.
     pub fn cancel(&self) -> &CancelSignal {
         self.scope.cancel()
     }
 
+    /// The host's own context of the call, when it gave one.
     pub fn host(&self) -> Option<&(dyn Any + Send + Sync)> {
         self.scope.host()
     }
 
+    /// The drive the call is made in.
     pub fn drive(&self) -> DriveId {
         self.ids.drive
     }
@@ -222,10 +228,12 @@ impl CallCx {
         self.branch
     }
 
+    /// The run the call is made for.
     pub fn run_id(&self) -> &str {
         &self.ids.run_id
     }
 
+    /// The tenant of that run.
     pub fn tenant_id(&self) -> &str {
         &self.ids.tenant_id
     }

@@ -113,7 +113,10 @@ def check_import_boundary() -> None:
     members = {p["name"] for p in packages}
     for package in packages:
         if package["name"] == "protocore":
-            above = sorted(d["name"] for d in package["dependencies"] if d["name"] in members)
+            # A dev-dependency on the crate itself (to build its own tests
+            # with a feature) is not a crate above it.
+            above = sorted(d["name"] for d in package["dependencies"]
+                           if d["name"] in members and d["name"] != package["name"])
             if above:
                 fail(name, f"the runtime crate depends on workspace crates above it: {above}")
 

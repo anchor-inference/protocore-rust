@@ -40,6 +40,7 @@ pub trait CorrectnessHost {
     fn tenant_id(&self) -> String;
     /// `engine.usage_rows`.
     fn usage_rows(&self) -> Vec<UsageRow>;
+    /// Replace the engine's usage rows.
     fn set_usage_rows(&self, rows: Vec<UsageRow>);
     /// `engine.persist_correctness(engine)`; an engine with no such writer
     /// answers `Ok(())`.
@@ -58,10 +59,15 @@ pub fn persist_correctness(engine: &dyn CorrectnessHost) -> Result<(), PortError
 /// The fields of `commit_usage`'s keyword arguments.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct CommitUsage {
+    /// What the usage is for (`llm`, `tool`, ...).
     pub kind: String,
+    /// Input tokens used.
     pub input_tokens: i64,
+    /// Output tokens used.
     pub output_tokens: i64,
+    /// Whether the operation succeeded.
     pub success: bool,
+    /// The operation the usage belongs to.
     pub operation_id: Option<String>,
 }
 
@@ -151,8 +157,11 @@ pub async fn fire_lifecycle(
 /// The run's identity a lifecycle context carries.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct LifecycleIdentity {
+    /// The run.
     pub run_id: String,
+    /// Its session.
     pub session_id: String,
+    /// Its tenant.
     pub tenant_id: String,
 }
 
@@ -213,7 +222,9 @@ pub async fn fire_lifecycle_through(
 /// (`getattr(intent, "tool_name", "")`, `getattr(intent, "operation_id", "")`).
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct IntentView {
+    /// The intent's tool.
     pub tool_name: String,
+    /// Its operation.
     pub operation_id: String,
 }
 

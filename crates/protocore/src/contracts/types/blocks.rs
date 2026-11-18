@@ -40,7 +40,9 @@ fn check_kind(map: &Map<String, Value>, expected: ContentBlockKind) -> Result<()
 
 /// Plain text content block.
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
+#[non_exhaustive]
 pub struct TextBlock {
+    /// The text.
     pub text: String,
     /// Where the block belongs in a reader's prose stream; left out of the
     /// dump when it is the default `public`.
@@ -48,6 +50,7 @@ pub struct TextBlock {
 }
 
 impl TextBlock {
+    /// A text block of `text`.
     pub fn new(text: impl Into<String>) -> Self {
         Self {
             text: text.into(),
@@ -98,6 +101,7 @@ impl ContractModel for TextBlock {}
 /// Model "thinking" reasoning - usually stripped before persistence.
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub struct ThinkingBlock {
+    /// The reasoning text.
     pub text: String,
 }
 
@@ -130,7 +134,9 @@ impl ContractModel for ThinkingBlock {}
 /// Image reference - the content lives in the blob store.
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub struct ImageRefBlock {
+    /// Where the image is stored.
     pub blob_ref: String,
+    /// The image's media type.
     pub mime_type: String,
 }
 
@@ -170,11 +176,19 @@ impl ContractModel for ImageRefBlock {}
 /// (`blob_ref`) or inline (`data`, base64 in JSON), never both.
 #[derive(Clone, Debug, PartialEq)]
 pub struct ToolResultImage {
+    /// Where the bytes are kept, as a key in the run's blob store.
     pub blob_ref: Option<String>,
+    /// The bytes themselves, while nothing has stored them. Base64 in JSON.
     pub data: Option<Vec<u8>>,
+    /// The image's media type.
     pub mime_type: String,
+    /// The image's width in pixels, when the tool knows it.
     pub width: Option<i64>,
+    /// The image's height in pixels, when the tool knows it.
     pub height: Option<i64>,
+    /// What else a reader of the image needs: the geometry a computer-use tool took it under (the
+    /// display it shows, the scale from screen to image pixels, the origin of a cropped region), a
+    /// caption. Never sent to the model as such; an adapter may say part of it in words.
     pub metadata: Map<String, Value>,
 }
 
@@ -355,8 +369,11 @@ fn cap_tool_images(images: &[ToolResultImage], field: &str) -> Result<(), String
 /// Assistant-emitted tool invocation.
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub struct ToolUseBlock {
+    /// The call's id, which its result quotes.
     pub tool_call_id: String,
+    /// The tool called.
     pub name: String,
+    /// The call's arguments as the JSON text the model wrote.
     pub arguments_json: String,
 }
 
@@ -400,19 +417,28 @@ impl ContractModel for ToolUseBlock {
 
 /// The model projection of one tool result, as it sits in the transcript.
 #[derive(Clone, Debug, PartialEq)]
+#[non_exhaustive]
 pub struct ToolResultBlock {
+    /// The call this result answers.
     pub tool_call_id: String,
+    /// The text the model reads. A projection — shrinkable, and shrunk.
     pub content: String,
+    /// Whether the tool failed.
     pub is_error: bool,
+    /// What the runtime and the host note on the result.
     pub metadata: Map<String, Value>,
+    /// Where the full canonical value is kept, when it is kept anywhere.
     pub canonical_ref: Option<String>,
+    /// The value `content` is a projection of, while it is nowhere else.
     pub canonical_content: Option<String>,
+    /// The workspace path this result describes, when it describes one.
     pub path: Option<String>,
     /// Left out of the dump when empty.
     pub images: Vec<ToolResultImage>,
 }
 
 impl ToolResultBlock {
+    /// A successful result of `tool_call_id` with `content` and nothing else.
     pub fn new(tool_call_id: impl Into<String>, content: impl Into<String>) -> Self {
         Self {
             tool_call_id: tool_call_id.into(),
@@ -491,11 +517,17 @@ impl ContractModel for ToolResultBlock {
 
 /// One content block of a message (`ContentBlock`, a plain union).
 #[derive(Clone, Debug, PartialEq)]
+#[non_exhaustive]
 pub enum ContentBlock {
+    /// Text.
     Text(TextBlock),
+    /// The model's reasoning.
     Thinking(ThinkingBlock),
+    /// A stored image.
     ImageRef(ImageRefBlock),
+    /// A tool call.
     ToolUse(ToolUseBlock),
+    /// A tool result.
     ToolResult(ToolResultBlock),
 }
 
@@ -625,13 +657,18 @@ fn from_block_value<T: ContractModel>(value: &Value) -> Result<T, String> {
 /// A single conversation turn.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Message {
+    /// Who wrote the message.
     pub role: MessageRole,
+    /// The blocks that make up this message, held as an immutable sequence.
     pub content_blocks: Vec<ContentBlock>,
+    /// Persisted chain-of-thought for thinking-capable providers.
     pub reasoning_content: Option<String>,
     /// Opaque reasoning records of an assistant message; an empty list is
     /// stored as `None`, and `None` is left out of the dump.
     pub reasoning_items: Option<Vec<Map<String, Value>>>,
+    /// When it was made.
     pub created_at: Timestamp,
+    /// Out-of-band per-turn annotations that are NOT sent to the model.
     pub metadata: Map<String, Value>,
 }
 

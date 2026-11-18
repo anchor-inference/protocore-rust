@@ -64,6 +64,10 @@ pub const LOGGER: &str = "protocore.runtime.loop_strategies";
 // Internal Deep-mode forced call only - never in the standing surface; the
 // REASONING_STEP payload keys (`plan`/`next_tool`/`task_complete`) are field
 // names, not this tool name.
+/// PascalCase per the tool-naming convention (tools-initiative A1, 2026-06-06). Internal Deep-mode
+/// forced call only — never in the standing surface; the REASONING_STEP payload keys
+/// (`plan`/`next_tool`/`task_complete`) are field names, not this tool name, and stay
+/// unchanged.
 pub const PLAN_TOOL_NAME: &str = "Plan";
 /// `reasoning_summary` cap (chars) - measured at roughly +27 plan tokens.
 pub const PLAN_SUMMARY_MAX_LENGTH: usize = 280;
@@ -172,9 +176,13 @@ pub fn plan_tool_definition(surface_names: &[String], include_summary: bool) -> 
 /// What one Deep plan request asks of the loop's request builder
 /// (`build_llm_request` plus `_observability_context`).
 #[derive(Clone, Debug, PartialEq)]
+#[non_exhaustive]
 pub struct PlanRequestSpec {
+    /// The messages of the plan request.
     pub messages: Vec<Message>,
+    /// The tools it advertises.
     pub tools: Vec<ToolDefinition>,
+    /// Its output limit.
     pub max_tokens: i64,
     /// `forced_tool_choice=PLAN_TOOL_NAME` on the forced call, none on the
     /// fallback rungs.
@@ -195,9 +203,13 @@ pub struct PlanRequestSpec {
 /// [`StrategyEngine::charge_plan_usage`].
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct PlanUsage {
+    /// Input tokens.
     pub input_tokens: i64,
+    /// Output tokens.
     pub output_tokens: i64,
+    /// Input tokens read from the cache.
     pub cache_read_tokens: i64,
+    /// Input tokens written to the cache.
     pub cache_creation_tokens: i64,
 }
 
@@ -322,6 +334,9 @@ pub fn is_fallback_worthy(error: &LlmError) -> bool {
 /// ONCE per turn, before the shared assistant-message loop; it hands any
 /// pre-action events to `out` and leaves its work in the engine's history.
 pub trait AgentLoop: Send + Sync {
+    /// Yield any pre-action events; the returned context is read via `engine` state mutated here
+    /// (history) + a fresh `ContextManager.build_context`. Declared without `async def` per the
+    /// async-iterator Protocol convention.
     fn prepare_turn<'a>(
         &'a self,
         cx: &'a CallCx,
@@ -1066,6 +1081,7 @@ pub struct NormalisedDeltas<'u> {
 }
 
 impl<'u> NormalisedDeltas<'u> {
+    /// The deltas of `upstream`, events turned into deltas by `bridge`.
     pub fn new(upstream: &'u mut dyn PortStream<StreamItem>, bridge: EventToDelta) -> Self {
         Self {
             upstream,

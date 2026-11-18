@@ -40,7 +40,9 @@ rt-profile = []
 gate = ["rt-testing", "count-gil", "rt-wakeup-fallback"]
 
 [dependencies]
-protocore = { workspace = true }
+# `test-support`: the binding ships the in-memory adapters as
+# `protocore.tests_support`, as the reference package does.
+protocore = { workspace = true, features = ["test-support"] }
 protocore-openai = { workspace = true }
 pyo3 = { workspace = true, features = ["extension-module", "abi3-py312", "multiple-pymethods"] }
 pythonize = { workspace = true }

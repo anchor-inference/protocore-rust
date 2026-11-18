@@ -27,6 +27,38 @@ use protocore::runtime::query::terminal::{
 use protocore::runtime::soft_stop::{has_notice, has_notice_by_pass, without_notices};
 use serde_json::{Value, json};
 
+/// The entries of `integration_history_run_boundary.rs`'s registry that a
+/// test of this file pins: each is a function that reaches the session
+/// transcript and answers about one run, and the registry names the test
+/// back. The two sides must agree.
+#[allow(
+    dead_code,
+    reason = "read as text by integration_history_run_boundary.rs"
+)]
+const PINNED_ENTRIES: &[(&str, &[&str])] = &[(
+    "the_kept_activity_answers_what_a_pass_over_the_history_answers",
+    &[
+        "runtime/query/mod.rs::has_terminal_tool_result",
+        "runtime/query/mod.rs::pointer_evidence",
+        "runtime/query/mod.rs::run_ceilings",
+        "runtime/query/terminal.rs::finalize_prose_gate_applies",
+        "runtime/query/terminal.rs::forced_terminal_working_again",
+        "runtime/query/terminal.rs::has_visible_assistant_prose_after_work",
+        "runtime/query/terminal.rs::history_has_terminal_tool_result",
+        "runtime/query/terminal.rs::plain_stop_answer_floor_applies",
+        "runtime/query/terminal.rs::pointer_answer_evidence",
+        "runtime/query/terminal.rs::prose_after_work",
+        "runtime/query/terminal.rs::release_pointer_answer_repair",
+        "runtime/query/terminal.rs::run_did_non_terminal_work",
+        "runtime/query/terminal.rs::suppress_terminal_only_meta_text",
+        "runtime/query/terminal.rs::terminal_answer_delivered",
+        "runtime/query/terminal.rs::terminal_call_gate",
+        "runtime/query/terminal.rs::terminal_only_blocks",
+        "runtime/query/terminal.rs::terminal_tool_nudge_required",
+        "runtime/query/terminal.rs::visible_answer_after_work",
+    ],
+)];
+
 /// A small generator of the same numbers on every run.
 struct Numbers(u64);
 

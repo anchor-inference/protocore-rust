@@ -98,6 +98,10 @@ macro_rules! store_class {
                 Ok(instance.cast::<$rust>()?.clone().unbind())
             }
         }
+
+        // The records the store keeps are the host's objects, which may
+        // refer back to the store.
+        crate::gc::gc_class!($rust { traverse: [state], clear_shared: [state] });
     };
 }
 
@@ -108,6 +112,8 @@ struct Sessions {
     sessions: IndexMap<Key, Py<PyAny>>,
     messages: HashMap<Key, Vec<Py<PyAny>>>,
 }
+
+crate::gc::trace_fields!(Sessions { sessions, messages });
 
 store_class!(PyInMemorySessionStore, "InMemorySessionStore", Sessions);
 
@@ -193,6 +199,8 @@ fn session_list_messages(i: &Bound<'_, PyAny>, a: &Bound<'_, PyDict>) -> PyResul
 struct Runs {
     runs: IndexMap<Key, Py<PyAny>>,
 }
+
+crate::gc::trace_fields!(Runs { runs });
 
 store_class!(PyInMemoryRunStore, "InMemoryRunStore", Runs);
 
@@ -296,6 +304,8 @@ struct Todos {
     store: HashMap<Key, Vec<Py<PyAny>>>,
 }
 
+crate::gc::trace_fields!(Todos { store });
+
 store_class!(PyInMemoryTodoStorage, "InMemoryTodoStorage", Todos);
 
 fn todo_read(i: &Bound<'_, PyAny>, a: &Bound<'_, PyDict>) -> PyResult<Py<PyAny>> {
@@ -329,6 +339,8 @@ fn todo_write(i: &Bound<'_, PyAny>, a: &Bound<'_, PyDict>) -> PyResult<Py<PyAny>
 struct Docs {
     docs: IndexMap<Key, Py<PyAny>>,
 }
+
+crate::gc::trace_fields!(Docs { docs });
 
 store_class!(PyInMemorySearchIndex, "InMemorySearchIndex", Docs);
 
@@ -409,6 +421,8 @@ struct Skills {
     files: HashMap<Key, IndexMap<String, Vec<u8>>>,
     enabled: HashMap<Key, bool>,
 }
+
+crate::gc::trace_fields!(Skills { store });
 
 store_class!(PyInMemorySkillStore, "InMemorySkillStore", Skills);
 

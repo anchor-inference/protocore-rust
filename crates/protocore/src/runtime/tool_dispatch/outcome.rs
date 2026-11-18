@@ -20,13 +20,21 @@ use crate::contracts::types::{ToolCall, ToolResultImage};
 /// Why a dispatch failed.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
+#[non_exhaustive]
 pub enum DispatchErrorKind {
+    /// The arguments were refused.
     Validation,
+    /// The permission gate refused the call.
     Permission,
+    /// The tool failed.
     Execution,
+    /// The tool timed out.
     Timeout,
+    /// The tool was rate-limited.
     RateLimit,
+    /// No tool of that name.
     UnknownTool,
+    /// The tool's circuit breaker is open.
     ConsecutiveErrorCap,
 }
 
@@ -55,6 +63,7 @@ impl DispatchErrorKind {
         }
     }
 
+    /// The kind named `value`, if it is one.
     pub fn parse(value: &str) -> Option<Self> {
         Self::ALL.into_iter().find(|kind| kind.as_str() == value)
     }
@@ -78,25 +87,45 @@ impl std::fmt::Display for DispatchErrorKind {
 /// text as written before such a hook rewrote it: it lives on this value
 /// only, and two outcomes that differ only there are equal.
 #[derive(Debug, Clone)]
+#[non_exhaustive]
 pub struct DispatchOutcome {
+    /// The call.
     pub tool_call: ToolCall,
+    /// Whether the tool succeeded.
     pub success: bool,
+    /// What goes into the transcript as the result.
     pub content: String,
+    /// Whether the result is an error.
     pub is_error: bool,
+    /// Why the dispatch failed, when it did.
     pub error_kind: Option<DispatchErrorKind>,
+    /// Whether the call waits for approval.
     pub approval_required: bool,
+    /// The token an approver quotes.
     pub approval_token: Option<String>,
+    /// Whether the call waits for the user's answer.
     pub ask_user_required: bool,
+    /// The question, for the host to show.
     pub ask_user_payload: Option<Map<String, Value>>,
+    /// How long the call took, in milliseconds.
     pub duration_ms: i64,
+    /// What the tool and the dispatcher note on the result.
     pub metadata: Option<Map<String, Value>>,
+    /// The evidence the call produced.
     pub evidence_records: Vec<EvidenceRecord>,
+    /// The trusted producer of that evidence.
     pub evidence_producer: Option<EvidenceProducerBinding>,
+    /// The full result, when `content` is shortened.
     pub canonical_content: Option<String>,
+    /// What a host shows of the result.
     pub ui_payload: Option<Map<String, Value>>,
+    /// Where the full result is stored.
     pub canonical_ref: Option<String>,
+    /// The path the call wrote, when it wrote one.
     pub path: Option<String>,
+    /// The images the result carries.
     pub images: Vec<ToolResultImage>,
+    /// The message a replay of the call puts in place of running it.
     pub replay_message: Option<String>,
 }
 

@@ -298,6 +298,7 @@ pub fn rule_bodies_for_prompt(engine: &QueryEngine) -> Result<Vec<String>, TurnE
 /// turn's user message triggered, rebuilt every turn. An engine slot (a
 /// re-arm empties it, as the reference's `__init__` does).
 #[derive(Debug, Default, Clone)]
+#[non_exhaustive]
 pub struct SkillLoadedBundles(pub Vec<crate::contracts::skills::SkillBundle>);
 
 /// The source of `_COMMAND_NAME_PATTERN` (`query.py:13271`), compiled

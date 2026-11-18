@@ -50,19 +50,28 @@ const LOGGER: &str = "protocore.runtime.context.manager";
 /// Output of [`ContextManager::build_context`] (`ContextBundle`).
 #[derive(Clone, Debug)]
 pub struct ContextBundle {
+    /// The system prompt's sections, in order.
     pub system_prompt_sections: Vec<String>,
+    /// The tools advertised.
     pub tools: Vec<ToolDefinition>,
+    /// The messages sent.
     pub messages: Vec<Arc<Message>>,
+    /// The language the prompt is rendered in.
     pub active_language: String,
+    /// The budgets the turn was sized with.
     pub budgets: TokenBudgets,
 }
 
 /// A [`ContextBundle`] without the lists its caller handed in
 /// ([`ContextManager::context_frame`]).
 #[derive(Clone, Debug)]
+#[non_exhaustive]
 pub struct ContextFrame {
+    /// The system prompt's sections, in order.
     pub system_prompt_sections: Vec<String>,
+    /// The language the prompt is rendered in.
     pub active_language: String,
+    /// The budgets the turn was sized with.
     pub budgets: TokenBudgets,
 }
 
@@ -85,24 +94,35 @@ pub fn detect_active_language(latest_message: Option<&Message>) -> &'static str 
 /// One discovered-tool row as [`ContextManager::discovered_tool_state`]
 /// writes it and [`ContextManager::restore_discovered_tools`] reads it.
 #[derive(Clone, Debug, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct DiscoveredToolRow {
+    /// The tool's name.
     pub name: String,
+    /// The turn it was last used on.
     pub last_used: i64,
+    /// Whether the model called it.
     pub called: bool,
+    /// The group it was discovered in, if any.
     pub group: Option<String>,
 }
 
 /// A row to restore: a bare name (a host's seed) or a row of the state.
 #[derive(Clone, Debug, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum RestoreRow {
+    /// A bare tool name, as a host seeds one.
     Name(String),
     /// `name` (absent or not a non-empty string: the row is skipped),
     /// `last_used` (not an int: 0), `group`, and `called` (`None` when the
     /// row does not say: taken as called).
     Row {
+        /// The tool's name.
         name: Option<String>,
+        /// The turn it was last used on.
         last_used: Option<i64>,
+        /// The group it was discovered in.
         group: Option<String>,
+        /// Whether the model called it.
         called: Option<bool>,
     },
     /// Anything else: skipped.
@@ -137,18 +157,26 @@ impl Discovered {
 /// What one pass works on: the history it compacts, the state it charges
 /// and the summariser of its model tiers (`None` runs none).
 pub struct PassTarget<'a> {
+    /// The history the pass compacts.
     pub history: &'a mut CompactionHistory,
+    /// The compaction state it charges.
     pub state: &'a mut CompactionState,
+    /// The summariser of the model tiers.
     pub model: Option<&'a CompactionModel>,
 }
 
 /// The keyword arguments of one compaction pass.
 #[derive(Clone, Debug, Default)]
 pub struct PassRequest {
+    /// The tenant the pass runs for.
     pub tenant_id: String,
+    /// The index from which no message is touched.
     pub protect_tail_from_index: Option<i64>,
+    /// Whether the summariser tiers may run.
     pub llm_tiers: bool,
+    /// Tokens of the prompt outside the history (system prompt, tools).
     pub overhead_tokens: i64,
+    /// Whether the pass answers a context-window refusal rather than the trigger.
     pub reactive: bool,
 }
 
@@ -165,17 +193,24 @@ impl PassRequest {
 
 /// What a pass hands the tiers it calls: the same arguments the reference
 /// passes by keyword.
+#[non_exhaustive]
 pub struct TierArgs<'a> {
+    /// The call's context.
     pub cx: &'a CallCx,
+    /// The run's constants.
     pub rc: &'a SharedLoopConstants,
+    /// The blob store originals go to.
     pub blob_store: &'a Arc<dyn BlobStore>,
+    /// The store and tenant of the pass.
     pub store: &'a CompactionStore,
+    /// What the host's tools do.
     pub roles: &'a ToolRoleMap,
 }
 
 /// The tiers a pass runs. [`NativeTiers`] calls the crate's; a test puts a
 /// failing one in its place ([`ContextManager::with_tiers`]).
 pub trait PassTiers: Send + Sync {
+    /// Tier 1: truncate old tool results.
     fn tier1<'a>(
         &'a self,
         args: &'a TierArgs<'a>,
@@ -186,6 +221,7 @@ pub trait PassTiers: Send + Sync {
     ) -> BoxFuture<'a, Result<Tier1Result, CompactionError>>;
 
     // The reference's keyword arguments, one each.
+    /// Tier 2: summarise old turns.
     fn tier2<'a>(
         &'a self,
         args: &'a TierArgs<'a>,
@@ -196,6 +232,7 @@ pub trait PassTiers: Send + Sync {
         ledger: Option<&'a mut Ledger>,
     ) -> BoxFuture<'a, Result<Tier2Result, CompactionError>>;
 
+    /// Tier 2b: fold spans of tool traffic.
     fn fold<'a>(
         &'a self,
         args: &'a TierArgs<'a>,
@@ -206,6 +243,7 @@ pub trait PassTiers: Send + Sync {
         ledger: Option<&'a mut Ledger>,
     ) -> BoxFuture<'a, Result<Tier3Result, CompactionError>>;
 
+    /// The floor: drop the oldest messages.
     fn floor<'a>(
         &'a self,
         args: &'a TierArgs<'a>,
@@ -300,7 +338,9 @@ pub enum PassError {
     /// was one. The state has been charged.
     #[error("{message}")]
     Exhausted {
+        /// The error text.
         message: String,
+        /// The tier's failure it is chained to, when there was one.
         cause: Option<TierFailure>,
     },
 }
@@ -404,6 +444,7 @@ pub struct ContextManager {
 }
 
 impl ContextManager {
+    /// A manager over `blob_store`, the prompts and the host's tool roles.
     pub fn new(
         rc: SharedLoopConstants,
         blob_store: Arc<dyn BlobStore>,
@@ -444,14 +485,17 @@ impl ContextManager {
         self.rc.store(rc);
     }
 
+    /// The blob store compaction keeps originals in.
     pub fn blob_store(&self) -> &Arc<dyn BlobStore> {
         &self.blob_store
     }
 
+    /// The prompt templates, when the host gave them.
     pub fn prompts(&self) -> Option<&Arc<dyn PromptTemplateProvider>> {
         self.prompts.as_ref()
     }
 
+    /// What the host's tools do.
     pub fn tool_roles(&self) -> &ToolRoleMap {
         &self.tool_roles
     }

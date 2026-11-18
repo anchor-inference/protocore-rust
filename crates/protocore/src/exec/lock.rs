@@ -35,6 +35,7 @@ use std::cell::Cell;
 /// none.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 #[repr(u8)]
+#[non_exhaustive]
 pub enum Level {
     /// The engine's state.
     Engine = 1,
@@ -141,6 +142,7 @@ pub struct LevelLock<T> {
 // call a port: under a native lock hold neither a port call nor the GIL.
 #[allow(clippy::disallowed_methods)]
 impl<T> LevelLock<T> {
+    /// A lock of `value` at `level` of the lock order.
     pub const fn new(level: Level, value: T) -> Self {
         Self {
             level,
@@ -148,6 +150,7 @@ impl<T> LevelLock<T> {
         }
     }
 
+    /// The lock's level in the lock order.
     pub fn level(&self) -> Level {
         self.level
     }
@@ -176,12 +179,14 @@ impl<T> LevelLock<T> {
         }
     }
 
+    /// The value, taking the lock apart.
     pub fn into_inner(self) -> T {
         self.inner.into_inner()
     }
 }
 
 impl<T: Default> LevelLock<T> {
+    /// A lock of the value's default at `level`.
     pub fn with_default(level: Level) -> Self {
         Self::new(level, T::default())
     }

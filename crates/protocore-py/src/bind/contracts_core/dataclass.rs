@@ -229,6 +229,17 @@ macro_rules! mutable_dataclass {
                 py.None()
             }
 
+            /// The field values, the caller's objects. Not cleared: every
+            /// field is always present (a getter reads it by position), so
+            /// a cycle through the instance alone is broken by its
+            /// `__dict__` or by another member's clear, as a tuple's is.
+            fn __traverse__(
+                &self,
+                visit: pyo3::PyVisit<'_>,
+            ) -> Result<(), pyo3::PyTraverseError> {
+                $crate::gc::guarded(|| $crate::gc::Trace::trace(&self.values, &visit))
+            }
+
             fn __reduce__<'py>(
                 slf: &pyo3::Bound<'py, Self>,
             ) -> pyo3::PyResult<(pyo3::Bound<'py, pyo3::PyAny>, pyo3::Bound<'py, pyo3::types::PyTuple>)> {

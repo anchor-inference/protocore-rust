@@ -22,7 +22,9 @@ use crate::runtime::chain_parser::parse_chain;
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum ShellPolicyVerdict {
+    /// The command may run.
     Allow,
+    /// The command is refused.
     Deny,
 }
 
@@ -46,10 +48,14 @@ impl ShellPolicyVerdict {
 
 /// Result of evaluating one command line against the policy.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
 pub struct ShellPolicyDecision {
+    /// Whether the command may run.
     pub verdict: ShellPolicyVerdict,
+    /// Why, for the model and the logs.
     #[serde(default)]
     pub reason: String,
+    /// The pattern that matched, when one did.
     #[serde(default)]
     pub matched_pattern: String,
 }
@@ -175,6 +181,7 @@ pub struct DefaultShellSafetyPolicy {
 }
 
 impl DefaultShellSafetyPolicy {
+    /// The default policy.
     pub fn new() -> Self {
         Self::default()
     }

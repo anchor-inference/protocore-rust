@@ -109,9 +109,13 @@ const MAX_DATA_NESTING_DEPTH_FALLBACK: i64 = crate::constants::MAX_DATA_NESTING_
 /// compiled with `re.IGNORECASE`. The crate compiles the same text (with
 /// `(?i)` for the flag); the binding hands the host `re.compile` of it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct ModulePattern {
+    /// The pattern's name in the reference.
     pub name: &'static str,
+    /// The pattern, as the reference writes it.
     pub pattern: &'static str,
+    /// Whether it is compiled case-insensitively.
     pub ignore_case: bool,
 }
 
@@ -132,29 +136,39 @@ impl ModulePattern {
     }
 }
 
+/// A UUID.
 pub const UUID_PATTERN: ModulePattern = ModulePattern::new(
     "_UUID_RE",
     r"\b[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}\b",
     false,
 );
+/// A run of 16 or more hex digits.
 pub const HEX_TOKEN_PATTERN: ModulePattern =
     ModulePattern::new("_HEX_TOKEN_RE", r"\b[0-9a-fA-F]{16,}\b", false);
+/// A whole number.
 pub const NUMBER_PATTERN: ModulePattern = ModulePattern::new("_NUMBER_RE", r"\b\d+\b", false);
+/// A timeout's duration in an error message.
 pub const TIMEOUT_DURATION_PATTERN: ModulePattern =
     ModulePattern::new("_TIMEOUT_DURATION_RE", r"timed out after \d+s", false);
+/// A shell's "command not found".
 pub const SHELL_CMD_MISSING_PATTERN: ModulePattern =
     ModulePattern::new("_SHELL_CMD_MISSING_PATTERNS", r"command not found", true);
+/// A string-type validation error of an argument.
 pub const STRING_TYPE_VALIDATION_PATTERN: ModulePattern = ModulePattern::new(
     "_STRING_TYPE_VALIDATION_PATTERN",
     r"'type'\s*:\s*'(?:string_type|missing)'",
     false,
 );
+/// A quoted string.
 pub const QUOTED_PATTERN: ModulePattern =
     ModulePattern::new("_QUOTED_REGEX", r#"'[^']*'|\"[^\"]*\"|`[^`]*`"#, false);
+/// A file path.
 pub const FILE_PATH_PATTERN: ModulePattern =
     ModulePattern::new("_FILE_PATH_REGEX", r"(?:/[a-zA-Z0-9_.-]+)+", false);
+/// A URL.
 pub const ERROR_URL_PATTERN: ModulePattern =
     ModulePattern::new("_ERROR_URL_PATTERN", r"\b[a-z][a-z0-9+.-]*://\S+", true);
+/// A made-up `*_contract` name.
 pub const CONTRACT_HALLUCINATION_PATTERN: ModulePattern =
     ModulePattern::new("_CONTRACT_HALLUCINATION", r"^[a-z_]+_contract$", false);
 
@@ -475,13 +489,21 @@ pub struct RawDispatchConstants {
 /// The run constants one dispatch reads (`_run_constants(ctx)` and the
 /// `_resolve_*` helpers over it), resolved once per call.
 #[derive(Clone, Copy, Debug, PartialEq)]
+#[non_exhaustive]
 pub struct DispatchConstants {
+    /// Whether the finalize tool ends the run.
     pub agent_finalize_tool_as_terminal: bool,
+    /// The deepest nesting of arguments accepted.
     pub max_data_nesting_depth: i64,
+    /// How many errors in a row of one tool trip its circuit breaker.
     pub consecutive_error_cap: i64,
+    /// How many transport failures in a row count as the transport being down.
     pub transport_down_threshold: i64,
+    /// How many string-type argument errors in a row end the calls of a tool.
     pub string_type_terminal_cap: i64,
+    /// Whether tool preconditions are checked.
     pub tool_preconditions_enabled: bool,
+    /// How long a cancelled call is given to finish, in seconds.
     pub tool_cancel_drain_seconds: f64,
 }
 
@@ -585,6 +607,7 @@ fn raised_reader() -> Option<&'static Arc<dyn RaisedReader>> {
 
 /// The dispatcher's `tool_error_counter`.
 #[derive(Clone)]
+#[non_exhaustive]
 pub enum ErrorCounter {
     /// The turn's dispatcher: the counter of the run's state
     /// (`tool_error_counter=engine.run_state.tool_error_counter`).
@@ -596,6 +619,7 @@ pub enum ErrorCounter {
 /// What `self._gate.check(...)` is to the dispatcher: the crate's gate, or
 /// the object a host handed in.
 pub trait DispatchGate: Send + Sync {
+    /// The permission decision on calling `tool` with `arguments`.
     fn check<'a>(
         &'a self,
         cx: &'a CallCx,
@@ -709,10 +733,15 @@ pub fn error_signature(
 /// The run-scoped answer to "how was this call started": what
 /// `ToolDispatcher.dispatch` takes besides the call.
 pub struct DispatchArgs<'a> {
+    /// Which tools the run may see.
     pub visibility_policy: &'a ToolVisibilityPolicy,
+    /// The tool's timeout, in seconds.
     pub timeout_seconds: i64,
+    /// The only tools a subagent may use, for a child run.
     pub subagent_whitelist: Option<&'a [String]>,
+    /// Whether the call is made by a child run.
     pub child_run: bool,
+    /// The call a person already approved, when this is it.
     pub preapproved_tool_call_id: Option<&'a str>,
     /// `on_dispatch_start`, awaited once past every gate, just before the
     /// tool is invoked; a future is lazy, so one never reached never runs.
@@ -740,6 +769,7 @@ pub type EvidenceAdmitter<'f> = dyn Fn(&[EvidenceRecord], &EvidenceProducerBindi
 
 /// Why an admission did not take the records.
 #[derive(Debug)]
+#[non_exhaustive]
 pub enum EvidenceRefusal {
     /// `ValueError(message)`: the ledger refused the batch; the call fails
     /// with the message.
@@ -762,6 +792,7 @@ fn admission_deferred(ctx: &ToolContext) -> bool {
 
 /// Why a call's arguments never reached the crate.
 #[derive(Clone, Debug, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum ArgumentRefusal {
     /// Nested deeper than the run's ceiling.
     TooDeep,
@@ -773,15 +804,25 @@ pub enum ArgumentRefusal {
 /// tool_error_counter=..., roles=..., resilience_classifier=...,
 /// blob_store=...)` over the crate's ports.
 pub struct ToolDispatcher {
+    /// The tools.
     pub registry: Arc<dyn ToolRegistry>,
+    /// The permission gate.
     pub gate: Arc<dyn DispatchGate>,
+    /// The hooks, when the host has them.
     pub hooks: Option<Arc<dyn HookManager>>,
+    /// The counter of errors per tool.
     pub tool_error_counter: ErrorCounter,
+    /// What the host's tools do.
     pub roles: Arc<ToolRoleMap>,
+    /// The classifier of transport failures, when the host gives one.
     pub classifier: Option<Arc<dyn ResilienceClassifier>>,
+    /// Where large results are stored, when the host gives a store.
     pub blob_store: Option<Arc<dyn BlobStore>>,
+    /// The lifecycle middleware, when the host gives one.
     pub lifecycle: Option<Arc<dyn LifecycleRegistry>>,
+    /// The run's constants.
     pub rc: Arc<LoopConstants>,
+    /// The timer of call timeouts.
     pub timer: Arc<Box<dyn Timer>>,
 }
 

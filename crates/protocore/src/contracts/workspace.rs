@@ -43,6 +43,7 @@ const B64: GeneralPurpose = GeneralPurpose::new(
 
 /// The workspace subsystem's errors (`WorkspaceError` and its subclasses).
 #[derive(Clone, Debug, PartialEq, Eq, thiserror::Error)]
+#[non_exhaustive]
 pub enum WorkspaceError {
     /// `WorkspaceError` itself.
     #[error("{0}")]
@@ -91,10 +92,15 @@ impl WorkspaceError {
 
 /// The scope a unit is filed under (`WorkspaceScope`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+#[non_exhaustive]
 pub enum WorkspaceScope {
+    /// One session's.
     Session,
+    /// One task's.
     Task,
+    /// One project's.
     Project,
+    /// A knowledge base's.
     KnowledgeBase,
 }
 
@@ -141,6 +147,7 @@ pub const DEFAULT_WORKSPACE_LIFECYCLE: WorkspaceLifecycle = WorkspaceLifecycle::
 
 /// Which branch an idempotent write took (`WorkspaceWriteDecision`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[non_exhaustive]
 pub enum WorkspaceWriteDecision {
     /// No unit at the path: a new one was stored.
     Created,
@@ -183,7 +190,9 @@ serialize_as_value!(WorkspaceScope, WorkspaceLifecycle, WorkspaceWriteDecision);
 /// A resolved `(scope, scope_key)` address (`WorkspaceScopeRef`, frozen);
 /// the key is required for every scope.
 #[derive(Clone, Debug, PartialEq, Eq, Hash, Serialize)]
+#[non_exhaustive]
 pub struct WorkspaceScopeRef {
+    /// The scope.
     pub scope: WorkspaceScope,
     /// At least one character.
     pub scope_key: String,
@@ -216,31 +225,58 @@ pub const DEFAULT_WORKSPACE_CONTENT_TYPE: &str = "text/plain; charset=utf-8";
 /// bounded body. `content` is populated only by a read (and on a write's
 /// echo when asked for); list and search return the manifest alone.
 #[derive(Clone, Debug, PartialEq, Serialize)]
+#[non_exhaustive]
 pub struct WorkspaceUnit {
+    /// Store-assigned surrogate id (UUID).
     pub id: String,
+    /// The tenant the unit belongs to.
     pub tenant_id: String,
+    /// The scope it is filed under.
     pub scope: WorkspaceScope,
     /// At least one character.
     pub scope_key: String,
     /// Workspace-relative, forward slashes; unique in its scope.
     pub path: String,
+    /// scratch (GC-eligible) or durable (kept). Default scratch for dump-once data.
     pub lifecycle: WorkspaceLifecycle,
     /// At least 0.
     pub size_bytes: i64,
+    /// Hex sha256 of the body bytes. Lets a caller detect an unchanged re-write (idempotent no-op)
+    /// and verify integrity on read.
     pub sha256: String,
+    /// Best-effort MIME type of the body. Text bodies are FTS-indexed; binary bodies are stored but
+    /// not text-searchable (their PATH still is).
     pub content_type: String,
+    /// The text that `IWorkspace.search` indexes (FTS/BM25). For a text body this is (a bounded
+    /// prefix of) the body; for a binary body it is empty (only the path/metadata are searchable).
+    /// The store sets this from the body on write; callers never invent it.
     pub searchable_text: String,
+    /// Optional one-line human/agent summary of what the unit contains (e.g. 'Top-50 orders by
+    /// revenue, 2026 Q1'). Indexed alongside `searchable_text` so a search can match the gist of a
+    /// dump even when the exact body tokens differ. Caller-supplied or None.
     pub summary: Option<String>,
+    /// Arbitrary structured side-channel (e.g. the SQL that produced the dump, row counts, source
+    /// table). NOT a fallback body store; search ranks `searchable_text`/`summary`, not `metadata`.
     pub metadata: JsonObject,
+    /// Provenance: canonical source references the dump was derived from (file paths, run ids,
+    /// query ids). Dovetails with the grounding / citation discipline. Never invented by the store.
     pub source_refs: Vec<String>,
     /// Reserved for dense retrieval.
     pub embedding: Option<Vec<f64>>,
+    /// The body bytes. ONLY populated on `IWorkspace.read` (and on the `WorkspaceWriteOutcome` echo
+    /// when the caller asked for it). `IWorkspace.list` / `IWorkspace.search` return units with
+    /// `content=None` (manifest-only) — the whole point is files-over-inline: you fetch the body
+    /// only when you actually need it.
     #[serde(serialize_with = "serialize_content")]
     pub content: Option<Vec<u8>>,
     /// At least 1.
     pub version: i64,
+    /// When it was first written.
     pub created_at: Timestamp,
+    /// When it was last written.
     pub updated_at: Timestamp,
+    /// Set when the unit is returned by `IWorkspace.read` / `IWorkspace.search` (recency signal for
+    /// the scratch GC's least-recently-accessed eviction). `None` = never read.
     pub last_accessed_at: Option<Timestamp>,
     /// At least 0.
     pub access_count: i64,
@@ -357,9 +393,15 @@ impl Document for WorkspaceUnit {
 /// Outcome of a write (`WorkspaceWriteOutcome`, frozen): the surviving unit,
 /// the branch, and the scratch paths the soft-cap collector evicted.
 #[derive(Clone, Debug, PartialEq, Serialize)]
+#[non_exhaustive]
 pub struct WorkspaceWriteOutcome {
+    /// The unit that survives the write.
     pub unit: WorkspaceUnit,
+    /// Which branch the write took.
     pub decision: WorkspaceWriteDecision,
+    /// Paths of scratch units the soft-cap GC evicted as a side effect of this write
+    /// (least-recently-accessed first). Empty when the scope was within its cap. Lets the
+    /// caller/model know a stale dump was reclaimed.
     pub evicted_paths: Vec<String>,
 }
 
@@ -380,8 +422,12 @@ impl Document for WorkspaceWriteOutcome {
 
 /// A ranked search result (`WorkspaceHit`, frozen), shaped as a memory hit.
 #[derive(Clone, Debug, PartialEq, Serialize)]
+#[non_exhaustive]
 pub struct WorkspaceHit {
+    /// The unit found.
     pub unit: WorkspaceUnit,
+    /// Opaque relevance score, higher = better. v1 = lexical rank (`ts_rank` + trgm similarity).
+    /// NOT stable across backends — use only for ORDER BY / thresholding within one result set.
     pub score: f64,
 }
 

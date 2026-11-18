@@ -138,11 +138,13 @@ pub struct ToolDeferral {
 /// A tool as the deferral reads it.
 #[derive(Clone, Debug, PartialEq)]
 pub struct DeferralTool {
+    /// The tool's name.
     pub name: String,
     /// `getattr(tool, "tool_group", None)`.
     pub own_group: Option<String>,
     /// Its own `tool_roles` include `discovers_tools`.
     pub discovers_tools: bool,
+    /// Its definition.
     pub definition: ToolDefinition,
 }
 
@@ -165,6 +167,7 @@ pub fn discovery_tool_names(
         .collect()
 }
 
+/// The estimated tokens of a tool's definition.
 pub fn definition_tokens(definition: &ToolDefinition, rc: &LoopConstants) -> i64 {
     estimate_tokens(&definition_json(definition), rc)
 }
@@ -208,6 +211,7 @@ pub fn load_of(
         .map_or_else(|| "auto".to_owned(), |group| group.load.as_str().to_owned())
 }
 
+/// Whether `name` belongs to a dynamic group of `declared`.
 pub fn is_dynamic(declared: &HashMap<&str, &ToolGroup>, name: &str) -> bool {
     declared.get(name).is_some_and(|group| group.dynamic)
 }
@@ -215,15 +219,21 @@ pub fn is_dynamic(declared: &HashMap<&str, &ToolGroup>, name: &str) -> bool {
 /// The arguments of [`plan_tool_deferral`] past the tools and the groups.
 #[derive(Clone, Debug)]
 pub struct PlanArgs<'a> {
+    /// Tools never deferred.
     pub protected: &'a BTreeSet<String>,
+    /// The tools that discover deferred ones (the search tool, ...).
     pub discovery_names: &'a BTreeSet<String>,
     /// `restored`: `None` for none.
     pub restored: Option<&'a [String]>,
     /// `restored_reasons`, default `("restored",)`.
     pub restored_reasons: Option<&'a [String]>,
+    /// How each group loads, by name; `None` is every group's declared mode.
     pub loads: Option<&'a BTreeMap<String, String>>,
+    /// The groups already loaded.
     pub loaded: &'a [String],
+    /// The groups whose rules were already put into the prompt.
     pub ruled: &'a [String],
+    /// The key under which a message notes that it carries tool rules.
     pub mark: &'a str,
 }
 
@@ -349,6 +359,7 @@ pub fn plan_tool_deferral(
     }
 }
 
+/// The groups to hold back, in the order they go, and why.
 #[allow(clippy::too_many_arguments)]
 pub fn choose_deferred(
     tools: &[DeferralTool],
@@ -675,12 +686,19 @@ pub fn render_tool_catalogue(
 /// The arguments of [`held_call_text`] past the name and the group.
 #[derive(Clone, Debug, Default)]
 pub struct HeldCall<'a> {
+    /// The group's rules.
     pub rules: &'a str,
+    /// The tool's signature line.
     pub signature: &'a str,
+    /// The groups already loaded.
     pub loaded: &'a [String],
+    /// Whether this is the first held call of the group.
     pub first: bool,
+    /// The key a message notes tool rules under.
     pub mark: &'a str,
+    /// The groups not loaded yet.
     pub unloaded: &'a [String],
+    /// The tool that discovers deferred ones.
     pub discovery_tool: &'a str,
 }
 
@@ -778,15 +796,25 @@ pub fn group_states(
 /// declared tool set. The pins the run adds for the tools it loaded are not
 /// part of it: loading a tool must not reopen the decision.
 #[derive(Clone, Debug, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct CatalogueKey {
+    /// The registered tool names.
     pub names: Vec<String>,
+    /// The declared groups.
     pub groups: Vec<ToolGroup>,
+    /// How each group loads.
     pub loads: Vec<(String, String)>,
+    /// The tools the visibility policy shows.
     pub visible: BTreeSet<String>,
+    /// The tools it blocks.
     pub blocked: BTreeSet<String>,
+    /// The tools pinned onto the surface.
     pub pinned: BTreeSet<String>,
+    /// The tools pinned whatever the deferral decides.
     pub forced_pinned: BTreeSet<String>,
+    /// The execution profile.
     pub execution_profile: String,
+    /// The tools a subagent may use.
     pub subagent_tool_allowlist: BTreeSet<String>,
 }
 
@@ -825,6 +853,7 @@ impl DeferralState {
 /// The attributes this module keeps on the engine that `rearm` drops
 /// (they are not in `_REARM_PRESERVED_ATTRS`): the engine's slots.
 #[derive(Clone, Debug, Default)]
+#[non_exhaustive]
 pub struct DeferralSlots {
     /// `_advertised_tool_names`: `None` until a request was built.
     pub advertised_tool_names: Option<BTreeSet<String>>,

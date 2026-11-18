@@ -92,12 +92,16 @@ const LEDGER_HEADING: &str =
 
 /// The file registry built from tool-call arguments (`ArtifactLedger`).
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct ArtifactLedger {
+    /// The files tool calls touched, in order.
     pub files: Vec<String>,
+    /// What was written to each, by path.
     pub content: IndexMap<String, String>,
 }
 
 impl ArtifactLedger {
+    /// Whether it holds nothing.
     pub fn is_empty(&self) -> bool {
         self.files.is_empty()
     }
@@ -106,14 +110,20 @@ impl ArtifactLedger {
 /// The durable per-session memory (`SessionMemory`).
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct SessionMemory {
+    /// The summary of the session so far.
     pub running_summary: String,
+    /// The files the session touched.
     pub ledger: ArtifactLedger,
+    /// How many turns it covers.
     pub turn_index: i64,
+    /// The tokens of everything it summarises.
     pub cumulative_raw_tokens: i64,
+    /// How many folds left the summary unchanged in a row.
     pub stale_fold_count: i64,
 }
 
 impl SessionMemory {
+    /// Whether it holds nothing.
     pub fn is_empty(&self) -> bool {
         self.turn_index == 0
             && self.running_summary.is_empty()
@@ -269,9 +279,13 @@ pub fn render_ledger(ledger: &ArtifactLedger) -> String {
 /// What [`fold_run`] produced (`FoldResult`). `notes` keeps the
 /// reference's key order.
 #[derive(Clone, Debug, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct FoldResult {
+    /// The memory after the fold.
     pub memory: SessionMemory,
+    /// Whether the summary changed.
     pub summary_updated: bool,
+    /// Counts the fold reports, by name.
     pub notes: IndexMap<String, i64>,
 }
 

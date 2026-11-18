@@ -129,6 +129,7 @@ where
 
 /// Whether a branch's output is a failure that ends a fail-fast gather.
 pub trait BranchOutcome {
+    /// Whether this output is a failure, which ends a fail-fast gather.
     fn is_failure(&self) -> bool;
 }
 
@@ -154,7 +155,12 @@ pub enum GatherError<O> {
     Cancelled,
     /// The first branch to fail, with its index and its output; the branches
     /// still running were detached.
-    Failed { index: usize, output: O },
+    Failed {
+        /// The branch's position among the branches given.
+        index: usize,
+        /// What it failed with.
+        output: O,
+    },
 }
 
 impl<O> From<Cancelled> for GatherError<O> {

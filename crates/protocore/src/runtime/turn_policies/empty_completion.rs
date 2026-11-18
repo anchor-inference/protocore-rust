@@ -42,13 +42,21 @@ pub type RedriveCount = RunFn<i64>;
 /// The callables [`EmptyCompletionGuardPolicy`] is built from, by their names
 /// in the reference's constructor.
 pub struct EmptyCompletionGuardArgs {
+    /// Whether the run has a terminal tool's result.
     pub has_terminal_tool_result: RunPredicate,
+    /// Whether the run has a final answer.
     pub has_final_answer: RunPredicate,
+    /// How many re-drives the run spent.
     pub redrives_spent: RedriveCount,
+    /// Charges one re-drive.
     pub charge_redrive: HistoryAppender,
+    /// Appends the nudge of a re-drive.
     pub append_redrive_nudge: HistoryAppender,
+    /// Ends the run on an empty completion.
     pub empty_terminal: TerminalEmitter,
+    /// Ends the run as a voluntary completion.
     pub voluntary_completion: TerminalEmitter,
+    /// Emits the state change.
     pub state_change: StateChangeEmitter,
 }
 
@@ -58,12 +66,15 @@ pub struct EmptyCompletionGuardPolicy {
 }
 
 impl EmptyCompletionGuardPolicy {
+    /// The policy's name.
     pub const NAME: &'static str = "empty_completion_guard";
+    /// The coordinates it is consulted at.
     pub const COORDINATES: [TurnCoordinate; 2] = [
         TurnCoordinate::VoluntaryFinish,
         TurnCoordinate::TerminalToolFinish,
     ];
 
+    /// The policy of `args`.
     pub fn new(args: EmptyCompletionGuardArgs) -> Self {
         Self { args }
     }

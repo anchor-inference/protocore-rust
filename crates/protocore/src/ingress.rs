@@ -20,6 +20,7 @@ use crate::json_utils::{DumpOptions, PyStr};
 /// reference's: `envelope is not valid UTF-8: …`, `invalid JSON envelope: …`
 /// or `envelope schema mismatch: …`.
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct EnvelopeParseError(pub String);
 
 impl fmt::Display for EnvelopeParseError {
@@ -32,6 +33,7 @@ impl std::error::Error for EnvelopeParseError {}
 
 /// What a parse can end with besides an envelope.
 #[derive(Debug)]
+#[non_exhaustive]
 pub enum IngressError {
     /// `EnvelopeParseError`.
     Envelope(EnvelopeParseError),

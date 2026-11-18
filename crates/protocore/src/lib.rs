@@ -17,6 +17,8 @@
 // One call needs unsafe code (the monotonic clock, `exec::clock`); it is
 // allowed where it is made and nowhere else.
 #![deny(unsafe_code)]
+// Every public item says what it is: the crate is a library for Rust hosts.
+#![deny(missing_docs)]
 
 pub mod constants;
 pub mod contracts;
@@ -30,6 +32,10 @@ pub mod prompts;
 pub mod providers;
 pub mod runtime;
 pub mod safety;
+/// In-memory adapters and test doubles (feature `test-support`): what tests
+/// build a turn from. Outside the crate's semver promise.
+#[cfg(any(test, feature = "test-support"))]
+#[doc(hidden)]
 pub mod tests_support;
 pub mod tools;
 
@@ -46,6 +52,30 @@ mod tests {
     #[test]
     fn version_matches_the_reference_package() {
         assert_eq!(crate::VERSION, "2.0.0a26");
+    }
+
+    #[test]
+    fn the_test_doubles_are_built_only_on_request() {
+        let manifest = include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/Cargo.toml"));
+        let features = manifest
+            .split("[features]")
+            .nth(1)
+            .and_then(|rest| rest.split("\n[").next())
+            .expect("the manifest declares features");
+        assert!(features.contains("test-support = []"));
+        assert!(
+            !features
+                .lines()
+                .any(|line| line.trim_start().starts_with("default")),
+            "no default feature turns the test doubles on"
+        );
+        let lib = include_str!("lib.rs");
+        let gated =
+            "#[cfg(any(test, feature = \"test-support\"))]\n#[doc(hidden)]\npub mod tests_support;";
+        assert!(
+            lib.contains(gated),
+            "tests_support is gated on the feature and hidden"
+        );
     }
 
     #[test]

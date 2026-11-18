@@ -50,6 +50,19 @@ pub(crate) struct PyCompactCheckpoint {
     store: Store,
 }
 
+/// The objects given to a free checkpoint, or the live list of an engine's
+/// facts once read.
+impl crate::gc::Trace for Store {
+    fn trace(&self, visit: &pyo3::PyVisit<'_>) -> Result<(), pyo3::PyTraverseError> {
+        match self {
+            Store::Free(values) => crate::gc::Trace::trace(values, visit),
+            Store::Shared { facts, .. } => crate::gc::Trace::trace(facts, visit),
+        }
+    }
+}
+
+crate::gc::gc_class!(PyCompactCheckpoint { traverse: [store] });
+
 /// Where a checkpoint's fields are.
 enum Store {
     /// The objects given, in field order.

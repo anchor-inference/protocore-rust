@@ -42,8 +42,11 @@ pub struct StreamAttemptResult {
     /// `result.finish_reason`: `None` for a stream that ended without a
     /// finish, or one the stop flag cut short.
     pub finish_reason: Option<String>,
+    /// The tool calls completed in the attempt.
     pub tool_calls: Vec<ToolCall>,
+    /// The visible text it streamed.
     pub text_buffer: String,
+    /// The reasoning it streamed.
     pub reasoning_buffer: String,
     /// The provider's opaque reasoning records for this message.
     pub reasoning_items: Vec<Map<String, Value>>,
@@ -58,6 +61,7 @@ pub struct StreamAttemptResult {
 /// whoever iterates it sees the result so far). One object either way; the
 /// shared one is locked for each change only, never across an await.
 pub trait AttemptAccumulator: Send {
+    /// Run `f` on the attempt's result.
     fn with<R>(&mut self, f: impl FnOnce(&mut StreamAttemptResult) -> R) -> R;
 }
 
@@ -881,10 +885,15 @@ fn tool_surface_advertisement(
 /// surface's digest, the reader it is for, and whether it describes the
 /// tools.
 #[derive(Clone, Debug)]
+#[non_exhaustive]
 pub struct ToolSurfaceAdvert {
+    /// The `tool_surface_advertised` event's payload.
     pub payload: Map<String, Value>,
+    /// The digest of the surface it describes.
     pub digest: String,
+    /// The reader the advertisement is for.
     pub audience: String,
+    /// Whether it carries the tools' descriptions.
     pub describes: bool,
 }
 
@@ -1188,6 +1197,7 @@ impl IdleWatchdog {
 const TIMEOUT_ERROR: &str = "builtins.TimeoutError";
 
 /// What [`next_watched_delta`] read.
+#[non_exhaustive]
 pub enum WatchedDelta {
     /// The next delta, already observed by the watchdog.
     Delta(StreamItem),
@@ -1797,6 +1807,7 @@ fn suppress_terminal_only_meta_text(engine: &QueryEngine, cx: &CallCx) -> Result
 /// streamed call announced at its start, by call id, for the stop that
 /// closes it. Not in `_REARM_PRESERVED_ATTRS`: an engine slot.
 #[derive(Clone, Debug, Default)]
+#[non_exhaustive]
 pub struct PendingToolCallNames(pub std::collections::HashMap<String, String>);
 
 /// `engine.remember_tool_name(tool_call_id, tool_name)` (`:2814`).

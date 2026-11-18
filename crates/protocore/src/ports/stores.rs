@@ -281,25 +281,37 @@ pub trait SearchIndex: Send + Sync {
 /// The arguments of `IMemory.write` (`contracts/memory.py:449`) and
 /// `IProvenanceMemory.write` (`:703`, which adds `provenance`).
 #[derive(Clone, Debug, PartialEq)]
+#[non_exhaustive]
 pub struct MemoryWrite {
+    /// The tenant the memory is for.
     pub tenant_id: String,
+    /// The scope to file it under.
     pub scope: MemoryScope,
+    /// The key within the scope.
     pub scope_key: String,
+    /// The memory's text.
     pub text: String,
     /// `"fact"` by default.
     pub kind: String,
+    /// What the caller notes on it.
     pub metadata: Option<Map<String, Value>>,
+    /// References of the sources it was learned from.
     pub source_refs: Option<Vec<String>>,
     /// `0.0` by default.
     pub salience: f64,
+    /// How similar an existing memory must be to be merged into rather than added beside; `None` is
+    /// the store's default.
     pub similarity_threshold: Option<f64>,
+    /// At most this many memories in the scope; `None` is the store's default.
     pub max_records_per_scope: Option<i64>,
+    /// The version the caller expects to replace, for an optimistic write.
     pub expected_version: Option<i64>,
     /// Passed only to an `IProvenanceMemory`.
     pub provenance: Option<MemoryProvenance>,
 }
 
 impl MemoryWrite {
+    /// A write of `text` for the tenant in the scope, every option at the store's default.
     pub fn new(
         tenant_id: impl Into<String>,
         scope: MemoryScope,
@@ -326,11 +338,15 @@ impl MemoryWrite {
 /// The keyword arguments of `IMemory.recall` (`limit=10`) and
 /// `IMemory.search` (`limit=20`).
 #[derive(Clone, Debug, PartialEq)]
+#[non_exhaustive]
 pub struct MemoryQuery {
+    /// The scopes to look in; `None` is every scope.
     pub scopes: Option<Vec<MemoryScope>>,
     /// `dict[MemoryScope, str]`, keyed by the scope's value.
     pub scope_keys: Option<BTreeMap<String, String>>,
+    /// The kinds to look for; `None` is every kind.
     pub kinds: Option<Vec<String>>,
+    /// At most this many results.
     pub limit: i64,
 }
 
@@ -340,6 +356,7 @@ pub const MEMORY_RECALL_DEFAULT_LIMIT: i64 = 10;
 pub const MEMORY_SEARCH_DEFAULT_LIMIT: i64 = 20;
 
 impl MemoryQuery {
+    /// A query of every scope and kind, returning at most `limit` results.
     pub fn with_limit(limit: i64) -> Self {
         Self {
             scopes: None,
@@ -352,11 +369,17 @@ impl MemoryQuery {
 
 /// The keyword arguments of `IMemory.list` (`limit=100, offset=0`).
 #[derive(Clone, Debug, PartialEq)]
+#[non_exhaustive]
 pub struct MemoryListing {
+    /// The scope to list; `None` is every scope.
     pub scope: Option<MemoryScope>,
+    /// The key within the scope; `None` is every key.
     pub scope_key: Option<String>,
+    /// The kinds to list; `None` is every kind.
     pub kinds: Option<Vec<String>>,
+    /// At most this many records.
     pub limit: i64,
+    /// How many records to skip first.
     pub offset: i64,
 }
 
@@ -444,32 +467,51 @@ pub trait MemoryContentScanner: Send + Sync {
 
 /// The arguments of `IWorkspace.write` (`contracts/workspace.py:536`).
 #[derive(Clone, Debug, PartialEq)]
+#[non_exhaustive]
 pub struct WorkspaceWrite {
+    /// The tenant the unit belongs to.
     pub tenant_id: String,
+    /// The scope to file it under.
     pub scope: WorkspaceScope,
+    /// The key within the scope.
     pub scope_key: String,
+    /// The unit's path within the scope.
     pub path: String,
+    /// Its content.
     pub content: Vec<u8>,
     /// `None` is `DEFAULT_WORKSPACE_LIFECYCLE` (`scratch`, `:230`).
     pub lifecycle: Option<WorkspaceLifecycle>,
+    /// Its media type, when the caller knows it.
     pub content_type: Option<String>,
+    /// A short summary for listings and search.
     pub summary: Option<String>,
+    /// What the caller notes on it.
     pub metadata: Option<Map<String, Value>>,
+    /// References of the sources it was made from.
     pub source_refs: Option<Vec<String>>,
+    /// The largest content accepted, in bytes; `None` is the store's default.
     pub max_bytes: Option<i64>,
+    /// At most this many units in the scope; `None` is the store's default.
     pub max_units_per_scope: Option<i64>,
+    /// At most this many bytes in the scope; `None` is the store's default.
     pub max_scope_bytes: Option<i64>,
+    /// How much of the content is indexed for search, in bytes; `None` is the store's default.
     pub searchable_text_max_bytes: Option<i64>,
+    /// The version the caller expects to replace, for an optimistic write.
     pub expected_version: Option<i64>,
 }
 
 /// The keyword arguments of `IWorkspace.search` (`limit=20`).
 #[derive(Clone, Debug, PartialEq)]
+#[non_exhaustive]
 pub struct WorkspaceQuery {
+    /// The scopes to search; `None` is every scope.
     pub scopes: Option<Vec<WorkspaceScope>>,
     /// `dict[WorkspaceScope, str]`, keyed by the scope's value.
     pub scope_keys: Option<BTreeMap<String, String>>,
+    /// The lifecycles to search (scratch, durable, ...); `None` is every one.
     pub lifecycles: Option<Vec<WorkspaceLifecycle>>,
+    /// At most this many results.
     pub limit: i64,
 }
 

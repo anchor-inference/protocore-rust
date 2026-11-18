@@ -137,7 +137,9 @@ pub type SelfVerifyTrigger =
 /// `_REARM_PRESERVED_ATTRS`.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct SelfVerifyState {
+    /// Whether the one self-verify turn was used.
     pub used: bool,
+    /// How many extra turns self-verification used.
     pub extra_turns_used: i64,
     /// `_pre_dispatch_terminal_verify_used`.
     pub pre_dispatch_used: bool,
@@ -434,6 +436,7 @@ pub fn prose_after_work_by_pass(
 
 /// What the forced-tool slot of one request came to (`query.py:5057-5205`).
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct ForcedToolSlot {
     /// `forced_tool_choice`: the one tool the request names.
     pub forced_tool_choice: Option<String>,
@@ -919,6 +922,7 @@ pub fn resolve_pre_dispatch_terminal_veto(
 
 /// Which gate withheld a terminal call, and what its log line carries.
 #[derive(Clone, Debug, PartialEq)]
+#[non_exhaustive]
 pub enum TerminalVetoKind {
     /// The prose gate over a payload-only terminal.
     ProseGate,
@@ -934,7 +938,9 @@ pub enum TerminalVetoKind {
 /// A terminal call withheld before it was dispatched: the error result it
 /// is answered with and the corrective user turn after it.
 #[derive(Clone, Debug, PartialEq)]
+#[non_exhaustive]
 pub struct TerminalVeto {
+    /// Which gate withheld the call.
     pub kind: TerminalVetoKind,
     /// `error.kind` of the `tool_result` event.
     pub error_kind: &'static str,

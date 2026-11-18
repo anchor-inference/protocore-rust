@@ -74,11 +74,15 @@ pub type DeadlineFor = Arc<dyn Fn(f64) -> Result<f64, PortError> + Send + Sync>;
 /// arguments of `run_tier2_summarisation` / `run_tier3_fold`).
 #[derive(Clone)]
 pub struct CompactionModel {
+    /// The provider the summaries are asked of.
     pub llm: Arc<dyn LlmProvider>,
     /// Present when the provider has a callable `deadline_for`.
     pub deadline_for: Option<DeadlineFor>,
+    /// The model asked.
     pub model_name: String,
+    /// Correlation metadata of the calls.
     pub observability: Option<LLMObservabilityContext>,
+    /// What records each call's request for observability, when the host does.
     pub record_request: Option<RequestRecorder>,
     /// `None` renders with the bundled templates.
     pub prompts: Option<Arc<dyn PromptTemplateProvider>>,
@@ -100,20 +104,33 @@ impl CompactionModel {
 /// The blob store a pass keeps originals in, and the tenant.
 #[derive(Clone, Default)]
 pub struct CompactionStore {
+    /// Where originals are stored before they are replaced; `None` keeps none.
     pub blob_store: Option<Arc<dyn BlobStore>>,
+    /// The tenant the blobs belong to.
     pub tenant_id: String,
 }
 
 /// What one summariser call produced (`_SummaryOutcome`).
 #[derive(Clone, Debug, PartialEq)]
+#[non_exhaustive]
 pub struct SummaryOutcome {
+    /// The key of the unit the summary replaces.
     pub anchor_key: String,
+    /// The summary message; `None` when the call produced none.
     pub replacement: Option<Message>,
+    /// Tokens the replacement frees.
     pub tokens_freed: i64,
+    /// The call failed for a reason that belongs to THIS UNIT, so repeating it produces the same
+    /// failure: the request does not fit the summariser's own window, or the reply carried no
+    /// usable text at all.
     pub repeatable_failure: bool,
     /// `transport`, `timeout`, `empty`, `too_large`, `not_smaller`, or empty.
     pub failure: String,
+    /// On success, how the text was recovered when the reply was not plain headed text (see
+    /// `protocore.runtime.context.carrier.Carrier`).
     pub recovered: String,
+    /// On success, where the replaced messages were kept (`blob <ref>`), or empty when no copy
+    /// could be made. The ledger points a cut quote here.
     pub pointer: String,
 }
 
@@ -238,15 +255,25 @@ pub fn budget_words(budget_tokens: i64) -> i64 {
 
 /// One summariser exchange's inputs (`_run_summariser`'s arguments).
 pub struct Exchange<'a> {
+    /// The summariser's system prompt.
     pub system_prompt: String,
+    /// The text to summarise.
     pub material: String,
+    /// The line that asks for the summary.
     pub request_line: &'a str,
+    /// The key of the unit summarised.
     pub anchor_key: String,
+    /// The unit's label, for logs and events.
     pub unit_label: String,
+    /// The unit's tokens before the summary.
     pub before_tokens: i64,
+    /// The tokens the summary may have.
     pub budget_tokens: i64,
+    /// Which tier asks (`summary` or `fold`).
     pub kind: &'a str,
+    /// How many messages the unit holds.
     pub messages_count: usize,
+    /// Where the originals are stored, for the summary to point at.
     pub pointer: String,
 }
 

@@ -49,12 +49,16 @@ pub const UNBOUND_PATH_DISPLAY: &str = "the target file";
 
 /// The two decisions the driver can reach (`ForcedRole`): roles, not names.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[non_exhaustive]
 pub enum ForcedRole {
+    /// The tool appends to the file.
     AppendsPath,
+    /// The tool finalises the file.
     FinalizesPath,
 }
 
 impl ForcedRole {
+    /// The tool role the decision forces.
     pub fn role(self) -> ToolRole {
         match self {
             ForcedRole::AppendsPath => ToolRole::AppendsPath,
@@ -112,6 +116,7 @@ pub struct LongfileState {
 
 /// The engine state's stall clock.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct StallClock {
     /// `_turns_since_last_byte_adding_mutation`.
     pub turns_since_last_byte_adding_mutation: i64,
@@ -121,9 +126,13 @@ pub struct StallClock {
 
 /// What the decisions read of the engine's configuration.
 #[derive(Clone, Copy)]
+#[non_exhaustive]
 pub struct LongfileCx<'a> {
+    /// The run.
     pub run_id: &'a str,
+    /// Its constants.
     pub rc: &'a LoopConstants,
+    /// What the host's tools do.
     pub roles: &'a ToolRoleMap,
 }
 
@@ -169,6 +178,9 @@ pub fn int_field(payload: &serde_json::Map<String, Value>, key: &str) -> Option<
     }
 }
 
+/// True iff the host declared `name` as continuing a file rather than replacing it. The two report
+/// their bytes differently — an append states a delta and a cumulative total, an overwrite states
+/// one number that is both.
 pub fn appends(roles: &ToolRoleMap, name: &str) -> bool {
     roles.has_role(Some(name), ToolRole::AppendsPath)
 }
@@ -198,6 +210,7 @@ pub fn parse_byte_result(
     ))
 }
 
+/// The path a write call writes to, read through its path slot.
 pub fn write_path<'a>(roles: &ToolRoleMap, tool_call: &'a ToolCall) -> Option<&'a str> {
     map_string_argument(&tool_call.arguments, ToolArgumentSlot::Path, roles)
 }
@@ -389,6 +402,7 @@ impl LongfileState {
         self.active_file_bytes() >= finalize_floor(rc)
     }
 
+    /// Whether the file written is still below the size the run expects.
     pub fn below_expected_floor(&self, rc: &LoopConstants) -> bool {
         self.active_file_bytes() < rc.longfile_expected_floor_bytes
     }
@@ -640,8 +654,11 @@ fn py_tail(text: &str, chars: i64) -> String {
 
 /// A value of the continue message's mapping.
 #[derive(Clone, Copy, Debug)]
+#[non_exhaustive]
 pub enum FormatValue<'a> {
+    /// A string.
     Str(&'a str),
+    /// An integer.
     Int(i64),
 }
 
@@ -650,6 +667,7 @@ pub enum FormatValue<'a> {
 /// than rendered differently.
 #[derive(Clone, Debug, PartialEq, Eq, thiserror::Error)]
 #[error("{0}")]
+#[non_exhaustive]
 pub struct FormatError(pub String);
 
 /// `template.format_map(_SafeFormatDict(fields))`: an unknown name renders
@@ -666,6 +684,7 @@ pub fn format_map(
 
 /// What `str.format(**fields)` raises.
 #[derive(Clone, Debug, PartialEq, Eq, thiserror::Error)]
+#[non_exhaustive]
 pub enum StrictFormatError {
     /// `ValueError`.
     #[error("{0}")]

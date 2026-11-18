@@ -502,7 +502,9 @@ pub fn has_terminal_tool_result(engine: &QueryEngine) -> bool {
 
 /// The engine as `correctness_bind` sees it, inside one drive.
 pub struct EngineCorrectness<'a> {
+    /// The engine.
     pub engine: &'a QueryEngine,
+    /// The call's context.
     pub cx: &'a CallCx,
 }
 
@@ -900,7 +902,9 @@ pub async fn drive_turn(engine: &QueryEngine, cx: &mut CallCx) -> Result<(), Tur
 /// the round's compaction gate and request size read.
 #[derive(Clone)]
 pub struct RoundContext {
+    /// The history the round sends.
     pub history: Vec<Arc<Message>>,
+    /// Its estimate.
     pub estimate: HistoryEstimate,
     /// `context.tools`: the definitions `build_tool_surface` gave, the list
     /// the request advertises.
@@ -2012,12 +2016,16 @@ impl run_settled::SettledHost for QueryEngine {
 /// the compaction gate reads and the uncalibrated one the request's prompt
 /// estimate is built from.
 #[derive(Clone, Copy, Debug)]
+#[non_exhaustive]
 pub struct HistoryEstimate {
+    /// The estimate scaled by the provider's calibration, which the compaction gate reads.
     pub calibrated: i64,
+    /// The estimate without the calibration, which the provider-side budget reads.
     pub uncalibrated: i64,
 }
 
 impl HistoryEstimate {
+    /// The estimate of `history` under the engine's calibration.
     pub fn of(
         history: &[Arc<Message>],
         rc: &crate::contracts::runtime_constants::LoopConstants,
@@ -2402,7 +2410,9 @@ pub mod policies {
     /// where it would, the consultation refuses loudly rather than answer
     /// `proceed` for it. A host that installs a policy under the name takes
     /// the decision over, and nothing is refused.
+    #[non_exhaustive]
     pub struct NotBuilt {
+        /// The policy's name.
         pub name: &'static str,
         /// The reference's class.
         pub class: &'static str,

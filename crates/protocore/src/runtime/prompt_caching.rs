@@ -24,6 +24,7 @@ pub const DEFAULT_CACHE_TTL: CacheControlType = CacheControlType::FiveMinutes;
 
 /// Why a breakpoint stands where it does (`CacheBreakpoint.rationale`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[non_exhaustive]
 pub enum Placement {
     /// The system prompt at index 0.
     SystemPrefix,

@@ -53,6 +53,7 @@ const SECONDS_PER_DAY: i32 = 86_400;
 
 /// Why a value is not a date-time; the text is Pydantic's.
 #[derive(Clone, Debug, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct TimestampError {
     /// Pydantic's error type: `datetime_type`, `datetime_parsing` or
     /// `datetime_from_date_parsing`.

@@ -102,8 +102,11 @@ const SENTENCE_TERMINATORS: [char; 4] = ['.', '!', '?', '…'];
 /// `NarrationSpan` (`:133`): how much leading narration the text has, in
 /// characters, and whether more text can still change that.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[non_exhaustive]
 pub struct NarrationSpan {
+    /// The narration's length, in characters.
     pub length: usize,
+    /// Whether more text cannot change it.
     pub settled: bool,
 }
 

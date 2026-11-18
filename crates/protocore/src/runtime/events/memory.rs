@@ -23,18 +23,22 @@ impl<E> Default for InMemoryTurnEventBuffer<E> {
 }
 
 impl<E> InMemoryTurnEventBuffer<E> {
+    /// An empty buffer.
     pub fn new() -> Self {
         Self::default()
     }
 
+    /// Append `event`.
     pub fn append(&mut self, event: E) {
         self.events.push(event);
     }
 
+    /// The events, in order.
     pub fn events(&self) -> &[E] {
         &self.events
     }
 
+    /// Forget every event.
     pub fn clear(&mut self) {
         self.events.clear();
     }
