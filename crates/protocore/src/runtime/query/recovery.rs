@@ -15,7 +15,7 @@
 //! touching the loop. What is not built is [`TurnError::Unbuilt`] or an
 //! `UnbuiltError` raised through the policy, never another answer.
 
-use std::sync::{Arc, OnceLock};
+use std::sync::Arc;
 
 use super::RoundContext;
 use super::stream::{StreamAttemptResult, split_answer_text_blocks};
@@ -84,42 +84,28 @@ pub fn persist_partial_attempt_to_history(
     Ok(())
 }
 
-/// What `record_partial_attempt` could not do. In the reference the
-/// callback is `functools.partial(_persist_partial_attempt_to_history, ...)`
-/// and its exception leaves the policy that called it; a native
-/// refusal is a [`TurnError`], which a [`TurnCallback`] cannot carry, so
-/// the first refusal is kept here and the loop raises it once the
-/// consultation is over ([`Self::raise`]).
-#[derive(Clone, Default)]
-pub struct PartialRefusal(Arc<OnceLock<TurnError>>);
-
-impl PartialRefusal {
-    /// The consultation's outcome, unless the partial was refused: the
-    /// refusal wins over whatever the policy did after it.
-    pub fn raise<T>(&self, outcome: Result<T, TurnError>) -> Result<T, TurnError> {
-        match self.0.get() {
-            Some(refused) => Err(refused.clone()),
-            None => outcome,
-        }
-    }
-}
-
 /// The `record_partial_attempt` the loop offers a coordinate
 /// (`partial(_persist_partial_attempt_to_history, engine, stream_result)`,
-/// `query.py:3859`, `:3961`), with the slot its refusal goes to.
-pub fn partial_recorder(
+/// `query.py:3859`, `:3961`). A refused write is the callback's error: the
+/// `TurnError` travels inside the `PortError` (`From<TurnError> for
+/// PortError` carries it) and leaves the policy at the call, as the
+/// reference's exception does; whatever the policy then does with it -
+/// raise it on, which ends the turn with the refusal itself, or go on - is
+/// the policy's.
+pub fn partial_recorder(engine: &QueryEngine, result: &StreamAttemptResult) -> TurnCallback {
+    partial_recorder_with(engine, result, persist_partial_attempt_to_history)
+}
+
+/// [`partial_recorder`] over the write `persist` (a test's refusal: the
+/// crate's own write refuses nothing the reference accepts).
+#[doc(hidden)]
+pub fn partial_recorder_with(
     engine: &QueryEngine,
     result: &StreamAttemptResult,
-) -> (TurnCallback, PartialRefusal) {
-    let refusal = PartialRefusal::default();
-    let (engine, result, slot) = (engine.clone(), result.clone(), refusal.clone());
-    let callback: TurnCallback = Arc::new(move || {
-        if let Err(e) = persist_partial_attempt_to_history(&engine, &result) {
-            let _ = slot.0.set(e);
-        }
-        Ok(())
-    });
-    (callback, refusal)
+    persist: fn(&QueryEngine, &StreamAttemptResult) -> Result<(), TurnError>,
+) -> TurnCallback {
+    let (engine, result) = (engine.clone(), result.clone());
+    Arc::new(move || persist(&engine, &result).map_err(PortError::from))
 }
 
 /// `_rebuild_context_for_recovery(engine)` (`query.py:6434`): the context a
@@ -700,3 +686,4 @@ pub fn output_cap_policy(
         },
     })
 }
+
