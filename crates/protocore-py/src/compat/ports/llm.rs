@@ -262,6 +262,14 @@ impl VisionCapability for PyLlmProvider {
 /// reference's warning - and is dropped later.
 fn read_stream_item(value: &Bound<'_, PyAny>, first: bool) -> PyResult<Item<StreamItem>> {
     let py = value.py();
+    // An instance of the extension's own class: its value, without a dump
+    // and a parse (every item of every host stream comes here).
+    if let Some(event) = crate::types::contracts::llm::plain_stream_event(value) {
+        return Ok(Item::Value(StreamItem::Event(event)));
+    }
+    if let Some(delta) = crate::types::contracts::llm::plain_provider_delta(value) {
+        return Ok(Item::Value(StreamItem::Delta(delta)));
+    }
     if value.is_instance(&facade_class(py, DELTA)?)? {
         return Ok(Item::Value(StreamItem::Delta(model_from_host::<
             ProviderDelta,

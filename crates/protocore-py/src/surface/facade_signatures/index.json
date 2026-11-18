@@ -1,0 +1,421 @@
+{
+ "callables": {
+  "protocore.contracts.middleware:LifecycleDisposer.__call__": [
+   "method",
+   null
+  ],
+  "protocore.events:EventBus.publish": [
+   "method",
+   "co"
+  ],
+  "protocore.hooks.manager:HookManager.around": [
+   "method",
+   "co"
+  ],
+  "protocore.hooks.manager:HookManager.dispatch": [
+   "method",
+   "co"
+  ],
+  "protocore.runtime.context.compaction:run_floor": [
+   "function",
+   "co"
+  ],
+  "protocore.runtime.context.compaction:run_tier1_truncation": [
+   "function",
+   "co"
+  ],
+  "protocore.runtime.context.compaction:run_tier2_summarisation": [
+   "function",
+   "co"
+  ],
+  "protocore.runtime.context.compaction:run_tier3_fold": [
+   "function",
+   "co"
+  ],
+  "protocore.runtime.context.manager:ContextManager.force_compaction": [
+   "method",
+   "co"
+  ],
+  "protocore.runtime.context.manager:ContextManager.run_compaction": [
+   "method",
+   "co"
+  ],
+  "protocore.runtime.context.session_compaction:SummariserLadder.complete_structured": [
+   "method",
+   "co"
+  ],
+  "protocore.runtime.context.session_compaction:SummariserLadder.complete_text": [
+   "method",
+   "co"
+  ],
+  "protocore.runtime.context.session_compaction:commit_session_compaction": [
+   "function",
+   "co"
+  ],
+  "protocore.runtime.context.session_compaction:compact_session": [
+   "function",
+   "co"
+  ],
+  "protocore.runtime.deadline_clock:restore_deadline_clock": [
+   "function",
+   null
+  ],
+  "protocore.runtime.history_persist:OrderedHistoryPersister.flush": [
+   "method",
+   "co"
+  ],
+  "protocore.runtime.llm.delta_bridge:stream_events_to_provider_deltas": [
+   "function",
+   "ag"
+  ],
+  "protocore.runtime.loop_strategies:DeepStrategy.prepare_turn": [
+   "method",
+   "ag"
+  ],
+  "protocore.runtime.loop_strategies:DirectStrategy.prepare_turn": [
+   "method",
+   "ag"
+  ],
+  "protocore.runtime.query:resume_approved_tool": [
+   "function",
+   "ag"
+  ],
+  "protocore.runtime.query:resume_interrupts": [
+   "function",
+   "ag"
+  ],
+  "protocore.runtime.query_engine:QueryEngine.answer_pending": [
+   "method",
+   "co"
+  ],
+  "protocore.runtime.query_engine:QueryEngine.resume_from_snapshot": [
+   "method",
+   "co"
+  ],
+  "protocore.runtime.request_budget:count_request_tokens_exactly": [
+   "function",
+   "co"
+  ],
+  "protocore.runtime.request_budget:fit_request_to_context_measured": [
+   "function",
+   "co"
+  ],
+  "protocore.runtime.resilience:TokenBucketRetryBudget.charge": [
+   "method",
+   "co"
+  ],
+  "protocore.runtime.resilience:TokenBucketRetryBudget.consume_or_suppress": [
+   "method",
+   "co"
+  ],
+  "protocore.runtime.resilience:TokenBucketRetryBudget.deposit_success": [
+   "method",
+   "co"
+  ],
+  "protocore.runtime.resilience:TokenBucketRetryBudget.would_suppress": [
+   "method",
+   "co"
+  ],
+  "protocore.runtime.resilience:resilient_transport_call": [
+   "function",
+   "co"
+  ],
+  "protocore.runtime.runtime_constants:StaticRuntimeConstantsProvider.get": [
+   "method",
+   "co"
+  ],
+  "protocore.runtime.skill_index:render_skills_catalog": [
+   "function",
+   "co"
+  ],
+  "protocore.runtime.subagent_budget:SubagentTreeBudget.acquire": [
+   "method",
+   "co"
+  ],
+  "protocore.runtime.subagent_budget:SubagentTreePermit.reacquire": [
+   "method",
+   "co"
+  ],
+  "protocore.runtime.subagent_budget:SubagentTreePermit.release": [
+   "method",
+   "co"
+  ],
+  "protocore.runtime.subagent_budget:SubagentTreePermit.release_while_waiting": [
+   "method",
+   "co"
+  ],
+  "protocore.runtime.tool_dispatch:ToolDispatcher.dispatch": [
+   "method",
+   "ag"
+  ],
+  "protocore.runtime.tool_permission:ToolPermissionGate.check": [
+   "method",
+   "co"
+  ],
+  "protocore.runtime.tool_result_entry_cap:cap_fresh_result": [
+   "function",
+   "co"
+  ],
+  "protocore.runtime.turn_policies.answer_floor:AnswerFloorPolicy.apply": [
+   "method",
+   "ag"
+  ],
+  "protocore.runtime.turn_policies.cancellation:CancellationPolicy.apply": [
+   "method",
+   "ag"
+  ],
+  "protocore.runtime.turn_policies.compaction:PerIterationCompactionPolicy.apply": [
+   "method",
+   "ag"
+  ],
+  "protocore.runtime.turn_policies.empty_completion:EmptyCompletionGuardPolicy.apply": [
+   "method",
+   "ag"
+  ],
+  "protocore.runtime.turn_policies.empty_model_turn:EmptyModelTurnPolicy.apply": [
+   "method",
+   "ag"
+  ],
+  "protocore.runtime.turn_policies.longfile:LongFileConvergencePolicy.apply": [
+   "method",
+   "ag"
+  ],
+  "protocore.runtime.turn_policies.output_cap:OutputCapRecoveryPolicy.apply": [
+   "method",
+   "ag"
+  ],
+  "protocore.runtime.turn_policies.provider_failure:ProviderFailurePolicy.apply": [
+   "method",
+   "ag"
+  ],
+  "protocore.runtime.turn_policies.repeat_guard:StreamLoopGuardPolicy.apply": [
+   "method",
+   "ag"
+  ],
+  "protocore.runtime.turn_policies.run_ceilings:RunCeilingsPolicy.apply": [
+   "method",
+   "ag"
+  ],
+  "protocore.runtime.turn_policies.sibling_walk:dispatch_parking_holds": [
+   "function",
+   "ag"
+  ],
+  "protocore.runtime.turn_policies.sibling_walk:park_deferred_hold": [
+   "function",
+   "ag"
+  ],
+  "protocore.runtime.turn_policies.terminal_nudge:TerminalNudgePolicy.apply": [
+   "method",
+   "ag"
+  ],
+  "protocore.runtime.turn_policies.terminal_tool_finish:TerminalToolFinishPolicy.apply": [
+   "method",
+   "ag"
+  ],
+  "protocore.runtime.turn_policies.truncated_tool_call:TruncatedToolCallRecoveryPolicy.apply": [
+   "method",
+   "ag"
+  ],
+  "protocore.runtime.turn_policies:TurnPolicyRegistry.apply": [
+   "method",
+   "ag"
+  ],
+  "protocore.runtime.usage:TokenUsage.add": [
+   "method",
+   null
+  ]
+ },
+ "class_keys": [
+  "protocore.contracts.attempt_ledger:AttemptLedger",
+  "protocore.contracts.attempt_ledger:AttemptRecord",
+  "protocore.contracts.attempt_ledger:DeliverableDeclaration",
+  "protocore.contracts.attempt_ledger:VerificationRecord",
+  "protocore.contracts.background:AgentRef",
+  "protocore.contracts.background:TaskRecord",
+  "protocore.contracts.background:WorkSpec",
+  "protocore.contracts.config:ConstantSpec",
+  "protocore.contracts.config:ConstantsRegistry",
+  "protocore.contracts.config:CrossGroupInvariant",
+  "protocore.contracts.config:GroupInvariant",
+  "protocore.contracts.config:InvariantViolation",
+  "protocore.contracts.config:SpecOverlay",
+  "protocore.contracts.events:ByReferenceField",
+  "protocore.contracts.events:PayloadReference",
+  "protocore.contracts.evidence:ArtifactDeclaration",
+  "protocore.contracts.evidence:CandidateBundle",
+  "protocore.contracts.evidence:CandidateReleasedProjection",
+  "protocore.contracts.evidence:CitationSpan",
+  "protocore.contracts.evidence:EvidenceLedger",
+  "protocore.contracts.evidence:EvidenceLedgerReference",
+  "protocore.contracts.evidence:EvidenceProducerBinding",
+  "protocore.contracts.evidence:EvidenceRecord",
+  "protocore.contracts.evidence:InheritedEvidencePrefix",
+  "protocore.contracts.evidence:RequirementsManifest",
+  "protocore.contracts.evidence:RunTreeOrigin",
+  "protocore.contracts.evidence:ToolEvidenceContext",
+  "protocore.contracts.evidence:VerificationCheckResult",
+  "protocore.contracts.evidence:VerificationFinding",
+  "protocore.contracts.evidence:VerificationLifecycle",
+  "protocore.contracts.evidence:VerificationReport",
+  "protocore.contracts.evidence:VerificationResourceUse",
+  "protocore.contracts.hooks:HookInvocation",
+  "protocore.contracts.hooks:HookResult",
+  "protocore.contracts.hooks:HookSpec",
+  "protocore.contracts.interrupt:InterruptResolution",
+  "protocore.contracts.interrupt:PendingInterrupt",
+  "protocore.contracts.llm:CacheBreakpoint",
+  "protocore.contracts.llm:LLMObservabilityContext",
+  "protocore.contracts.llm:LLMRequest",
+  "protocore.contracts.llm:LLMResponse",
+  "protocore.contracts.llm:LLMResponseUsage",
+  "protocore.contracts.llm:LLMStreamEvent",
+  "protocore.contracts.llm:ProviderDelta",
+  "protocore.contracts.llm:ProviderFailure",
+  "protocore.contracts.llm:VisionSupport",
+  "protocore.contracts.memory:MemoryHit",
+  "protocore.contracts.memory:MemoryProvenance",
+  "protocore.contracts.memory:MemoryRecord",
+  "protocore.contracts.memory:MemoryWriteRequest",
+  "protocore.contracts.memory:MemoryWriteResult",
+  "protocore.contracts.memory:MemoryWriteVerdict",
+  "protocore.contracts.memory:ScopeRef",
+  "protocore.contracts.middleware:LifecycleContext",
+  "protocore.contracts.middleware:LifecycleDecision",
+  "protocore.contracts.middleware:LifecycleDisposer",
+  "protocore.contracts.middleware:LifecycleFailure",
+  "protocore.contracts.middleware:LifecycleOutcome",
+  "protocore.contracts.middleware:LifecycleRegistration",
+  "protocore.contracts.middleware:LifecycleScope",
+  "protocore.contracts.observability:ManifestValue",
+  "protocore.contracts.observability:RequestManifest",
+  "protocore.contracts.outcome:RunCause",
+  "protocore.contracts.reasoning_effort:EffortRequest",
+  "protocore.contracts.recovery:RecoveryBudget",
+  "protocore.contracts.resilience:ResilienceDecision",
+  "protocore.contracts.resilience:RetryBudgetState",
+  "protocore.contracts.resilience:TransportCallSpec",
+  "protocore.contracts.run_state:ConsecutiveErrorStreak",
+  "protocore.contracts.run_state:RunScopedState",
+  "protocore.contracts.run_state:SignatureStreak",
+  "protocore.contracts.run_state:ToolCallSoftCapState",
+  "protocore.contracts.run_state:ToolStreak",
+  "protocore.contracts.run_state:TranscriptOrderedState",
+  "protocore.contracts.runtime_constants:LoopConstants",
+  "protocore.contracts.search:Hit",
+  "protocore.contracts.search:IndexDoc",
+  "protocore.contracts.skills:SkillBundle",
+  "protocore.contracts.skills:SkillFileRef",
+  "protocore.contracts.skills:SkillIndexEntry",
+  "protocore.contracts.skills:SkillUpsertInput",
+  "protocore.contracts.step_settings:StepSettings",
+  "protocore.contracts.tool_outcome:ToolInvocationRecord",
+  "protocore.contracts.tool_registry:ToolGroup",
+  "protocore.contracts.tool_registry:ToolVisibilityPolicy",
+  "protocore.contracts.tool_retrieval:RetrievalSettings",
+  "protocore.contracts.tool_retrieval:ToolDocument",
+  "protocore.contracts.tools:ToolContext",
+  "protocore.contracts.turn_context:TurnContextRequest",
+  "protocore.contracts.turn_policy:TurnContext",
+  "protocore.contracts.turn_policy:TurnFlags",
+  "protocore.contracts.turn_policy:TurnPolicyOutcome",
+  "protocore.contracts.types:AgentEnvelope",
+  "protocore.contracts.types:BlobMetadata",
+  "protocore.contracts.types:CompactionSourceRef",
+  "protocore.contracts.types:Event",
+  "protocore.contracts.types:ExecutionReport",
+  "protocore.contracts.types:ImageRefBlock",
+  "protocore.contracts.types:LLMCallRecord",
+  "protocore.contracts.types:Message",
+  "protocore.contracts.types:Run",
+  "protocore.contracts.types:RunState",
+  "protocore.contracts.types:Session",
+  "protocore.contracts.types:SkillManifest",
+  "protocore.contracts.types:SubagentDef",
+  "protocore.contracts.types:SubagentResult",
+  "protocore.contracts.types:SubagentTask",
+  "protocore.contracts.types:TextBlock",
+  "protocore.contracts.types:ThinkingBlock",
+  "protocore.contracts.types:Todo",
+  "protocore.contracts.types:ToolCall",
+  "protocore.contracts.types:ToolCallRecord",
+  "protocore.contracts.types:ToolDefinition",
+  "protocore.contracts.types:ToolParameterSchema",
+  "protocore.contracts.types:ToolPrecondition",
+  "protocore.contracts.types:ToolResult",
+  "protocore.contracts.types:ToolResultBlock",
+  "protocore.contracts.types:ToolResultImage",
+  "protocore.contracts.types:ToolUseBlock",
+  "protocore.contracts.workspace:WorkspaceHit",
+  "protocore.contracts.workspace:WorkspaceScopeRef",
+  "protocore.contracts.workspace:WorkspaceUnit",
+  "protocore.contracts.workspace:WorkspaceWriteOutcome",
+  "protocore.runtime.answer_narration:NarrationSpan",
+  "protocore.runtime.candidate_delivery:CandidateDeliveryGate",
+  "protocore.runtime.child_capabilities:ChildCapabilities",
+  "protocore.runtime.child_capabilities:ParentCapabilities",
+  "protocore.runtime.context.budgets:TokenBudgets",
+  "protocore.runtime.context.session_compaction:CompactionHold",
+  "protocore.runtime.context.session_compaction:CompactionHoldPolicy",
+  "protocore.runtime.context.session_compaction:CompactionProgress",
+  "protocore.runtime.context.session_compaction:SessionCompaction",
+  "protocore.runtime.context.session_compaction:SessionCompactionSettings",
+  "protocore.runtime.context.session_compaction:Summariser",
+  "protocore.runtime.context.session_compaction:SummaryInput",
+  "protocore.runtime.context.session_compaction:SummaryPrompts",
+  "protocore.runtime.events.envelope:TurnEvent",
+  "protocore.runtime.intent:IntentRecord",
+  "protocore.runtime.lanes:Lane",
+  "protocore.runtime.permission_widen:CommandGrant",
+  "protocore.runtime.query_engine:PromptAnchor",
+  "protocore.runtime.query_engine:QueryEngineConfig",
+  "protocore.runtime.request_budget:CountAnchor",
+  "protocore.runtime.request_budget:FittedRequest",
+  "protocore.runtime.request_budget:RequestDigests",
+  "protocore.runtime.runtime_constants:StaticRuntimeConstantsProvider",
+  "protocore.runtime.telemetry:Span",
+  "protocore.runtime.tool_deferral:ToolDeferral",
+  "protocore.runtime.tool_dispatch:DispatchOutcome",
+  "protocore.runtime.tool_permission:HttpDnsAllowlistPolicy",
+  "protocore.runtime.tool_permission:ShellSafetyPolicyAdapter",
+  "protocore.runtime.tool_permission:ToolPermissionDecision",
+  "protocore.runtime.tool_permission:WorkspacePathPolicy",
+  "protocore.runtime.turn_policies.answer_floor:AnswerFloorPolicy",
+  "protocore.runtime.turn_policies.cancellation:CancellationPolicy",
+  "protocore.runtime.turn_policies.empty_completion:EmptyCompletionGuardPolicy",
+  "protocore.runtime.turn_policies.empty_model_turn:EmptyModelTurnPolicy",
+  "protocore.runtime.turn_policies.longfile:LongFileConvergencePolicy",
+  "protocore.runtime.turn_policies.output_cap:OutputCapRecoveryPolicy",
+  "protocore.runtime.turn_policies.output_cap:TruncationSalvage",
+  "protocore.runtime.turn_policies.provider_failure:ProviderFailurePolicy",
+  "protocore.runtime.turn_policies.repeat_guard:StreamLoopGuardPolicy",
+  "protocore.runtime.turn_policies.run_ceilings:RunCeilingsPolicy",
+  "protocore.runtime.turn_policies.terminal_nudge:ForcedTerminalCall",
+  "protocore.runtime.turn_policies.terminal_tool_finish:TerminalToolFinishPolicy",
+  "protocore.runtime.turn_policies.truncated_tool_call:TruncatedToolCallRecoveryPolicy",
+  "protocore.runtime.usage:TokenUsage",
+  "protocore.runtime.usage_ledger:UsageRow",
+  "protocore.tests_support.adapters:InMemoryBlobStore",
+  "protocore.tests_support.adapters:InMemoryEventStream",
+  "protocore.tests_support.adapters:InMemoryHookManager",
+  "protocore.tests_support.adapters:InMemoryMemory",
+  "protocore.tests_support.adapters:InMemoryRequestManifestSink",
+  "protocore.tests_support.adapters:InMemoryRunStore",
+  "protocore.tests_support.adapters:InMemorySearchIndex",
+  "protocore.tests_support.adapters:InMemorySessionStore",
+  "protocore.tests_support.adapters:InMemorySkillStore",
+  "protocore.tests_support.adapters:InMemoryTodoStorage",
+  "protocore.tests_support.adapters:InMemoryToolRegistry",
+  "protocore.tests_support.adapters:InMemoryWorkPool",
+  "protocore.tests_support.adapters:InMemoryWorkspace",
+  "protocore.tests_support.runtime:InMemoryRuntime",
+  "protocore.tools.ask_user:AskUserAnswer",
+  "protocore.tools.ask_user:AskUserInput",
+  "protocore.tools.ask_user:AskUserOption",
+  "protocore.tools.ask_user:AskUserOutput",
+  "protocore.tools.ask_user:AskUserQuestion",
+  "protocore.tools.memory:ForgetInput",
+  "protocore.tools.memory:RecallInput",
+  "protocore.tools.memory:RememberInput",
+  "protocore.tools.tool_search:ToolSearchInput"
+ ]
+}
