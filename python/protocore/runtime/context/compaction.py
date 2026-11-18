@@ -38,7 +38,6 @@ Cyrillic-in-JSON-escape safety preserved via
 :mod:`protocore.runtime.token_counting`.
 """
 from __future__ import annotations
-from protocore._rs import _Unbuilt
 import asyncio
 import functools
 import hashlib
@@ -94,9 +93,9 @@ from protocore.runtime.wire_format import (
     is_compacted_placeholder,
     render_compacted_placeholder,
 )
-_logger = _Unbuilt("protocore.runtime.context.compaction._logger")
-_INJECTION_PATTERNS = _Unbuilt("protocore.runtime.context.compaction._INJECTION_PATTERNS")
-_INJECTION_REPLACEMENT = _Unbuilt("protocore.runtime.context.compaction._INJECTION_REPLACEMENT")
+from protocore._rs.runtime.context.compaction import _logger as _logger
+from protocore._rs.runtime.context.compaction import _INJECTION_PATTERNS as _INJECTION_PATTERNS
+from protocore._rs.runtime.context.compaction import _INJECTION_REPLACEMENT as _INJECTION_REPLACEMENT
 
 
 class CompactionExhaustedError(RuntimeError):
@@ -191,79 +190,79 @@ class CompactionAttempt:
 
 from protocore._rs.runtime.context.compaction import CompactionState as CompactionState
 from protocore._rs.runtime.context.compaction import _strip_injection_patterns as _strip_injection_patterns
-_block_text_for_estimation = _Unbuilt("protocore.runtime.context.compaction._block_text_for_estimation")
+from protocore._rs.runtime.context.compaction import _block_text_for_estimation as _block_text_for_estimation
 from protocore._rs.runtime.context.compaction import _message_text_for_estimation as _message_text_for_estimation
-_token_estimate_signature = _Unbuilt("protocore.runtime.context.compaction._token_estimate_signature")
-_estimate_message_tokens_uncached = _Unbuilt("protocore.runtime.context.compaction._estimate_message_tokens_uncached")
-_reasoning_items_tokens = _Unbuilt("protocore.runtime.context.compaction._reasoning_items_tokens")
-_CachedEstimate = _Unbuilt("protocore.runtime.context.compaction._CachedEstimate")
+from protocore._rs.runtime.context.compaction import _token_estimate_signature as _token_estimate_signature
+from protocore._rs.runtime.context.compaction import _estimate_message_tokens_uncached as _estimate_message_tokens_uncached
+from protocore._rs.runtime.context.compaction import _reasoning_items_tokens as _reasoning_items_tokens
+from protocore._rs.runtime.context.compaction import _CachedEstimate as _CachedEstimate
 from protocore._rs.runtime.context.compaction import TokenEstimator as TokenEstimator
-_shared_estimator = _Unbuilt("protocore.runtime.context.compaction._shared_estimator")
+from protocore._rs.runtime.context.compaction import _shared_estimator as _shared_estimator
 from protocore._rs.runtime.context.compaction import estimate_message_tokens as estimate_message_tokens
 from protocore._rs.runtime.context.compaction import estimate_history_tokens as estimate_history_tokens
 from protocore._rs.runtime.context.compaction import estimate_history_tokens_uncalibrated as estimate_history_tokens_uncalibrated
-_content_is_already_compacted = _Unbuilt("protocore.runtime.context.compaction._content_is_already_compacted")
+from protocore._rs.runtime.context.compaction import _content_is_already_compacted as _content_is_already_compacted
 from protocore._rs.runtime.context.compaction import _stable_turn_key as _stable_turn_key
 from protocore._rs.runtime.context.compaction import current_tool_batch_protect_index as current_tool_batch_protect_index
-_effective_eligible_upper = _Unbuilt("protocore.runtime.context.compaction._effective_eligible_upper")
+from protocore._rs.runtime.context.compaction import _effective_eligible_upper as _effective_eligible_upper
 from protocore._rs.runtime.context.compaction import _is_compaction_summary as _is_compaction_summary
-_content_preview = _Unbuilt("protocore.runtime.context.compaction._content_preview")
-_tier1_sheds_reasoning = _Unbuilt("protocore.runtime.context.compaction._tier1_sheds_reasoning")
-_tier1_reference_candidate = _Unbuilt("protocore.runtime.context.compaction._tier1_reference_candidate")
-_tier1_sheds_result = _Unbuilt("protocore.runtime.context.compaction._tier1_sheds_result")
-_age_mask_candidates = _Unbuilt("protocore.runtime.context.compaction._age_mask_candidates")
-_kept_read_ids = _Unbuilt("protocore.runtime.context.compaction._kept_read_ids")
-_keep_reads_matcher = _Unbuilt("protocore.runtime.context.compaction._keep_reads_matcher")
+from protocore._rs.runtime.context.compaction import _content_preview as _content_preview
+from protocore._rs.runtime.context.compaction import _tier1_sheds_reasoning as _tier1_sheds_reasoning
+from protocore._rs.runtime.context.compaction import _tier1_reference_candidate as _tier1_reference_candidate
+from protocore._rs.runtime.context.compaction import _tier1_sheds_result as _tier1_sheds_result
+from protocore._rs.runtime.context.compaction import _age_mask_candidates as _age_mask_candidates
+from protocore._rs.runtime.context.compaction import _kept_read_ids as _kept_read_ids
+from protocore._rs.runtime.context.compaction import _keep_reads_matcher as _keep_reads_matcher
 from protocore._rs.runtime.context.compaction import tier1_has_work as tier1_has_work
-_masked_text = _Unbuilt("protocore.runtime.context.compaction._masked_text")
-_mask_result = _Unbuilt("protocore.runtime.context.compaction._mask_result")
+from protocore._rs.runtime.context.compaction import _masked_text as _masked_text
+from protocore._rs.runtime.context.compaction import _mask_result as _mask_result
 from protocore._rs.runtime.context.compaction import run_tier1_truncation as run_tier1_truncation
-_tool_use_ids = _Unbuilt("protocore.runtime.context.compaction._tool_use_ids")
-_tool_result_ids = _Unbuilt("protocore.runtime.context.compaction._tool_result_ids")
+from protocore._rs.runtime.context.compaction import _tool_use_ids as _tool_use_ids
+from protocore._rs.runtime.context.compaction import _tool_result_ids as _tool_result_ids
 from protocore._rs.runtime.context.compaction import _SummarisationUnit as _SummarisationUnit
 from protocore._rs.runtime.context.compaction import _first_user_turn_index as _first_user_turn_index
 from protocore._rs.runtime.context.compaction import _session_history_seed_indices as _session_history_seed_indices
-_compaction_reference_indices = _Unbuilt("protocore.runtime.context.compaction._compaction_reference_indices")
+from protocore._rs.runtime.context.compaction import _compaction_reference_indices as _compaction_reference_indices
 from protocore._rs.runtime.context.compaction import _build_summarisation_units as _build_summarisation_units
 from protocore._rs.runtime.context.compaction import _wrap_compaction_summary as _wrap_compaction_summary
-_compaction_wrapper_floor_tokens = _Unbuilt("protocore.runtime.context.compaction._compaction_wrapper_floor_tokens")
+from protocore._rs.runtime.context.compaction import _compaction_wrapper_floor_tokens as _compaction_wrapper_floor_tokens
 RequestRecorder = Callable[[LLMRequest], Awaitable[Any]]
-_SummaryOutcome = _Unbuilt("protocore.runtime.context.compaction._SummaryOutcome")
+from protocore._rs.runtime.context.compaction import _SummaryOutcome as _SummaryOutcome
 from protocore._rs.runtime.context.compaction import _is_plain_operator_turn as _is_plain_operator_turn
-_operator_turn_indices = _Unbuilt("protocore.runtime.context.compaction._operator_turn_indices")
+from protocore._rs.runtime.context.compaction import _operator_turn_indices as _operator_turn_indices
 from protocore._rs.runtime.context.compaction import _is_compaction_artefact as _is_compaction_artefact
 from protocore._rs.runtime.context.compaction import summariser_input_cap as summariser_input_cap
-_clip_middle = _Unbuilt("protocore.runtime.context.compaction._clip_middle")
+from protocore._rs.runtime.context.compaction import _clip_middle as _clip_middle
 from protocore._rs.runtime.context.compaction import render_span_for_summary as render_span_for_summary
-_originals_for = _Unbuilt("protocore.runtime.context.compaction._originals_for")
-_store_originals = _Unbuilt("protocore.runtime.context.compaction._store_originals")
-_SPAN_REQUEST_LINE = _Unbuilt("protocore.runtime.context.compaction._SPAN_REQUEST_LINE")
-_FOLD_REQUEST_LINE = _Unbuilt("protocore.runtime.context.compaction._FOLD_REQUEST_LINE")
-_budget_words = _Unbuilt("protocore.runtime.context.compaction._budget_words")
-_run_summariser = _Unbuilt("protocore.runtime.context.compaction._run_summariser")
-_summarise_unit = _Unbuilt("protocore.runtime.context.compaction._summarise_unit")
-_prune_failed_anchor_keys = _Unbuilt("protocore.runtime.context.compaction._prune_failed_anchor_keys")
-_Tier2Plan = _Unbuilt("protocore.runtime.context.compaction._Tier2Plan")
-_plan_tier2 = _Unbuilt("protocore.runtime.context.compaction._plan_tier2")
-_group_small_units = _Unbuilt("protocore.runtime.context.compaction._group_small_units")
+from protocore._rs.runtime.context.compaction import _originals_for as _originals_for
+from protocore._rs.runtime.context.compaction import _store_originals as _store_originals
+from protocore._rs.runtime.context.compaction import _SPAN_REQUEST_LINE as _SPAN_REQUEST_LINE
+from protocore._rs.runtime.context.compaction import _FOLD_REQUEST_LINE as _FOLD_REQUEST_LINE
+from protocore._rs.runtime.context.compaction import _budget_words as _budget_words
+from protocore._rs.runtime.context.compaction import _run_summariser as _run_summariser
+from protocore._rs.runtime.context.compaction import _summarise_unit as _summarise_unit
+from protocore._rs.runtime.context.compaction import _prune_failed_anchor_keys as _prune_failed_anchor_keys
+from protocore._rs.runtime.context.compaction import _Tier2Plan as _Tier2Plan
+from protocore._rs.runtime.context.compaction import _plan_tier2 as _plan_tier2
+from protocore._rs.runtime.context.compaction import _group_small_units as _group_small_units
 from protocore._rs.runtime.context.compaction import tier2_has_work as tier2_has_work
 from protocore._rs.runtime.context.compaction import run_tier2_summarisation as run_tier2_summarisation
 from protocore._rs.runtime.context.compaction import COMPACTION_FOLD_METADATA_KEY as COMPACTION_FOLD_METADATA_KEY
 from protocore._rs.runtime.context.compaction import _foldable_indices as _foldable_indices
-_fold_spans = _Unbuilt("protocore.runtime.context.compaction._fold_spans")
-_fold_item_text = _Unbuilt("protocore.runtime.context.compaction._fold_item_text")
-_fold_anchor_key = _Unbuilt("protocore.runtime.context.compaction._fold_anchor_key")
-_bounded_span = _Unbuilt("protocore.runtime.context.compaction._bounded_span")
-_fold_span = _Unbuilt("protocore.runtime.context.compaction._fold_span")
+from protocore._rs.runtime.context.compaction import _fold_spans as _fold_spans
+from protocore._rs.runtime.context.compaction import _fold_item_text as _fold_item_text
+from protocore._rs.runtime.context.compaction import _fold_anchor_key as _fold_anchor_key
+from protocore._rs.runtime.context.compaction import _bounded_span as _bounded_span
+from protocore._rs.runtime.context.compaction import _fold_span as _fold_span
 from protocore._rs.runtime.context.compaction import tier3_has_work as tier3_has_work
 from protocore._rs.runtime.context.compaction import run_tier3_fold as run_tier3_fold
 from protocore._rs.runtime.context.compaction import COMPACTION_FLOOR_METADATA_KEY as COMPACTION_FLOOR_METADATA_KEY
-_floor_units = _Unbuilt("protocore.runtime.context.compaction._floor_units")
+from protocore._rs.runtime.context.compaction import _floor_units as _floor_units
 from protocore._rs.runtime.context.compaction import removable_indices as removable_indices
 from protocore._rs.runtime.context.compaction import floor_has_work as floor_has_work
-_floor_digest = _Unbuilt("protocore.runtime.context.compaction._floor_digest")
+from protocore._rs.runtime.context.compaction import _floor_digest as _floor_digest
 from protocore._rs.runtime.context.compaction import run_floor as run_floor
-_ledger_position = _Unbuilt("protocore.runtime.context.compaction._ledger_position")
+from protocore._rs.runtime.context.compaction import _ledger_position as _ledger_position
 from protocore._rs.runtime.context.compaction import place_ledger as place_ledger
 from protocore._rs.runtime.context.compaction import compaction_event_payload as compaction_event_payload
 __all__ = [

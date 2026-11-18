@@ -7,6 +7,7 @@ finds each way a workflow can stop calling what this repository has, fail
 softly, or publish."""
 from __future__ import annotations
 
+import re
 import shutil
 import subprocess
 import sys
@@ -108,7 +109,7 @@ SELF = "    runs-on: [self-hosted, linux, x64, protocore-rust]\n"
     (RELEASE, "python3 protocore-rust/export/scripts/gate_manifest.py verify \"built/wheels-$arch\"",
      "true \"built/wheels-$arch\"", "manifest"),
     (SETUP, "GATE_TOOLS=\"$tools\" scripts/gate_tools.sh",
-     "GATE_TOOLS=\"$tools\" scripts/gate_tools.sh\n        uv tool install \"maturin==1.14.0\"", "one fixed version"),
+     "GATE_TOOLS=\"$tools\" scripts/gate_tools.sh\n        uv tool install \"maturin==1.14.0\"", "installed by a workflow"),
     (SETUP, "GATE_TOOLS=\"$tools\" scripts/gate_tools.sh",
      "curl -sSf https://sh.rustup.rs | sh -s -- -y", "unpinned download"),
 ])
@@ -124,7 +125,7 @@ def test_a_script_that_cannot_run_is_found(tmp_path: Path) -> None:
                      "scripts/gate_debug.sh", "export/scripts/gate_manifest.py",
                      "export/scripts/run_upstream_tests.py", "export/UPSTREAM", "rust-toolchain.toml", "Cargo.lock",
                      "pyproject.toml", "deny.toml", "crates/protocore-py/Cargo.toml",
-                     "export/gate/reference_env.toml"):
+                     "export/gate/reference_env.toml", "export/gate/build_tools.lock"):
         target = tmp_path / relative
         target.parent.mkdir(parents=True, exist_ok=True)
         shutil.copy2(ROOT / relative, target)
@@ -153,6 +154,48 @@ def test_the_check_finds_a_pin_that_moved(tmp_path: Path, old: str, new: str, co
     assert old in text
     pins.write_text(text.replace(old, new, 1), encoding="utf-8")
     problems = check_workflow.check(TEXTS, tmp_path / "repo")
+    assert any(complaint in p for p in problems), problems
+
+
+def _repo_copy(tmp_path: Path) -> Path:
+    shutil.copytree(ROOT, tmp_path / "repo", ignore=shutil.ignore_patterns("target", ".git", "export/pinned",
+                                                                             "__pycache__", "fuzz", "crates"))
+    (tmp_path / "repo" / "crates" / "protocore-py").mkdir(parents=True)
+    shutil.copy2(ROOT / "crates/protocore-py/Cargo.toml", tmp_path / "repo" / "crates/protocore-py/Cargo.toml")
+    return tmp_path / "repo"
+
+
+def _edit(path: Path, change) -> None:
+    path.write_text(change(path.read_text(encoding="utf-8")), encoding="utf-8")
+
+
+def _maturin_pin() -> str:
+    return next(line for line in (ROOT / "scripts/gate_pins.sh").read_text(encoding="utf-8").splitlines()
+                if line.startswith("GATE_MATURIN_VERSION="))
+
+
+@pytest.mark.parametrize(("file", "change", "complaint"), [
+    ("scripts/gate_pins.sh", lambda t: t.replace(_maturin_pin(), "GATE_MATURIN_VERSION=1.15.1"),
+     "not the version of export/gate/build_tools.lock"),
+    ("scripts/gate_pins.sh", lambda t: t.replace("GATE_AUDITWHEEL_VERSION=", "GATE_AUDITWHEEL_VERSION=0.0.1 #"),
+     "auditwheel is not one fixed version"),
+    # A file of a package with its sha256 taken away, and a package with none at all.
+    ("export/gate/build_tools.lock",
+     lambda t: re.sub(r"(maturin==[^\n]*\\\n)(    --hash=sha256:[0-9a-f]{64} \\\n)+", r"\1    # via x\n", t, count=1),
+     "build_tools.lock"),
+    ("export/gate/build_tools.lock", lambda t: t.replace("packaging==", "packaging>=", 1),
+     "without a pinned version and sha256"),
+    ("export/gate/build_tools.lock", lambda t: t + "wheel==0.45.1\n", "without a pinned version and sha256"),
+    ("scripts/gate_tools.sh", lambda t: t.replace("--require-hashes --no-build export/gate/build_tools.lock",
+                                                    "export/gate/build_tools.lock"),
+     "not installed by hash"),
+    ("scripts/gate_tools.sh", lambda t: t + '\nuv tool install -q --force "maturin==$GATE_MATURIN_VERSION"\n',
+     "not installed by hash"),
+])
+def test_the_check_finds_maturin_or_auditwheel_not_held_by_hash(tmp_path: Path, file: str, change, complaint: str) -> None:
+    repo = _repo_copy(tmp_path)
+    _edit(repo / file, change)
+    problems = check_workflow.check(TEXTS, repo)
     assert any(complaint in p for p in problems), problems
 
 

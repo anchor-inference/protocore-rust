@@ -300,13 +300,14 @@ pub fn rule_bodies_for_prompt(engine: &QueryEngine) -> Result<Vec<String>, TurnE
 #[derive(Debug, Default, Clone)]
 pub struct SkillLoadedBundles(pub Vec<crate::contracts::skills::SkillBundle>);
 
-/// `_COMMAND_NAME_PATTERN` (`query.py:13271`).
+/// The source of `_COMMAND_NAME_PATTERN` (`query.py:13271`), compiled
+/// case-insensitively (`re.IGNORECASE`).
+pub const COMMAND_NAME_PATTERN_SOURCE: &str = r"<command-name>([^<\s][^<]*?)</command-name>";
+
+/// `_COMMAND_NAME_PATTERN`.
 static COMMAND_NAME_PATTERN: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
-    crate::runtime::text_analysis::pyre::compile(
-        r"(?i)<command-name>([^<\s][^<]*?)</command-name>",
-        false,
-    )
-    .expect("the command-name pattern compiles")
+    crate::runtime::text_analysis::pyre::compile(COMMAND_NAME_PATTERN_SOURCE, true)
+        .expect("the command-name pattern compiles")
 });
 
 /// The opening tag every match of [`COMMAND_NAME_PATTERN`] starts with.

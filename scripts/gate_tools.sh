@@ -15,7 +15,7 @@
 #               installed again), the toolchain of rust-toolchain.toml with
 #               rustfmt and clippy, the targets of GATE_TOOLS_RUST_TARGETS
 #   nightly     the pinned nightly (GATE_NIGHTLY) with miri and rust-src
-#   maturin     maturin (uv tool), auditwheel too
+#   maturin     maturin and auditwheel, by sha256 of every file (export/gate/build_tools.lock)
 #   python      python3 for the gate's own scripts: a venv of reference_env.toml's
 #               `python` (installed by uv) with PyYAML (by hash), first on PATH -
 #               the scripts need 3.12, check_workflow.py reads YAML
@@ -112,10 +112,18 @@ if want nightly; then
 fi
 
 if want maturin; then
-    uv tool install -q --force "maturin==$GATE_MATURIN_VERSION"
-    uv tool install -q --force "auditwheel==$GATE_AUDITWHEEL_VERSION"
+    # maturin and auditwheel with their dependencies, only the files of export/gate/build_tools.lock (by sha256, wheels
+    # only), in a venv of their own on the gate's interpreter; the two commands are linked into $bin.
+    reference=$(sed -n 's/^python = "\(.*\)"$/\1/p' export/gate/reference_env.toml)
+    uv python install -q "$reference"
+    uv venv -q --allow-existing --python "$reference" "$HOME/.local/gate-build-tools"
+    uv pip sync -q --python "$HOME/.local/gate-build-tools/bin/python" --require-hashes --no-build export/gate/build_tools.lock
+    ln -sf "$HOME/.local/gate-build-tools/bin/maturin" "$bin/maturin"
+    ln -sf "$HOME/.local/gate-build-tools/bin/auditwheel" "$bin/auditwheel"
     [ "$(maturin --version)" = "maturin $GATE_MATURIN_VERSION" ] || { echo "gate_tools: maturin is not $GATE_MATURIN_VERSION" >&2; exit 1; }
-    echo "tool $(maturin --version); auditwheel $(auditwheel --version | head -n1 | cut -d' ' -f2)"
+    [ "$(auditwheel --version | head -n1 | cut -d' ' -f2)" = "$GATE_AUDITWHEEL_VERSION" ] \
+        || { echo "gate_tools: auditwheel is not $GATE_AUDITWHEEL_VERSION" >&2; exit 1; }
+    echo "tool $(maturin --version); auditwheel $GATE_AUDITWHEEL_VERSION (export/gate/build_tools.lock, sha256 $(sha256_of export/gate/build_tools.lock | cut -c1-16))"
 fi
 
 if want python; then
