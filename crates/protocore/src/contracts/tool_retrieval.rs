@@ -12,23 +12,36 @@ use std::collections::{HashMap, HashSet};
 /// Everything retrieval may read about one tool.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Hash)]
 pub struct ToolDocument {
+    /// The tool's name.
     pub name: String,
+    /// The tool's description.
     pub description: String,
+    /// Words that find the tool without being shown to the model.
     pub search_hint: String,
+    /// Parameter names and parameter descriptions, flattened to one text.
     pub parameters: String,
 }
 
 /// The tunable part of lexical tool retrieval.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct RetrievalSettings {
+    /// The weight of a match in the tool's name.
     pub name_weight: f64,
+    /// The weight of a match in its search hint.
     pub search_hint_weight: f64,
+    /// The weight of a match in the first sentence of its description.
     pub summary_weight: f64,
+    /// The weight of a match in the rest of its description.
     pub description_weight: f64,
+    /// The weight of a match in its parameters.
     pub parameters_weight: f64,
+    /// BM25's term-frequency saturation `k1`.
     pub bm25_k1: f64,
+    /// BM25's length normalisation `b`.
     pub bm25_b: f64,
+    /// The weight of a match found through the lexicon of synonyms.
     pub lexicon_weight: f64,
+    /// The `k` of reciprocal-rank fusion of the lexical and the semantic ranking.
     pub fusion_rank_constant: i64,
 }
 

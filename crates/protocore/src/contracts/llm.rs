@@ -22,25 +22,48 @@ use crate::ports::Raised;
 str_enum!(
     /// What kind of failure a provider reported, as far as the loop acts on it.
     ProviderFailureReason {
+        /// The credentials were refused; another key or vendor may accept.
         Auth = "auth",
+        /// The credentials are revoked or invalid for good.
         AuthPermanent = "auth_permanent",
+        /// The account is out of balance at this vendor.
         Billing = "billing",
+        /// A spend cap the HOST enforces refused the call before or instead of the vendor. Every
+        /// rung of the chain and every narrowed request meets the same cap, so nothing in the loop
+        /// retries or moves past it.
         Budget = "budget",
+        /// The endpoint could not be reached: refused, reset, unreachable, a name that does not
+        /// resolve. Says nothing about the request, so a sibling provider gets the next try.
         Connection = "connection",
+        /// The prompt does not fit the model's window; fixed by compaction.
         ContextOverflow = "context_overflow",
+        /// The structured-output form of the request was rejected.
         FormatError = "format_error",
+        /// An attached image is over the endpoint's limit.
         ImageTooLarge = "image_too_large",
+        /// A grammar the endpoint compiles from the tool schemas was refused.
         LlamaCppGrammarPattern = "llama_cpp_grammar_pattern",
+        /// The request needs a long-context tier this account does not have.
         LongContextTier = "long_context_tier",
+        /// The endpoint does not serve the model name.
         ModelNotFound = "model_not_found",
+        /// A long-context beta refused for the account's credential type.
         OauthLongContextBetaForbidden = "oauth_long_context_beta_forbidden",
+        /// The endpoint is over capacity right now.
         Overloaded = "overloaded",
+        /// The request body is over the endpoint's size limit.
         PayloadTooLarge = "payload_too_large",
+        /// The vendor refused the content on policy grounds.
         ProviderPolicyBlocked = "provider_policy_blocked",
+        /// A quota or rate window is closed.
         RateLimit = "rate_limit",
+        /// A 5xx, or a reply the endpoint could not finish.
         ServerError = "server_error",
+        /// A reasoning payload replayed from another model was refused.
         ThinkingSignature = "thinking_signature",
+        /// The request or the stream ran out of time.
         Timeout = "timeout",
+        /// The adapter could not place the failure.
         Unknown = "unknown",
     }
 );
@@ -92,14 +115,17 @@ pub const SURFACE_INDEPENDENT_FAILURE_REASONS: &[ProviderFailureReason] = &[
 ];
 
 impl ProviderFailureReason {
+    /// Whether the failure moves a provider chain on to its next rung.
     pub fn advances_provider(self) -> bool {
         PROVIDER_ADVANCE_REASONS.contains(&self)
     }
 
+    /// Whether retrying the same request cannot succeed.
     pub fn is_permanent(self) -> bool {
         PERMANENT_FAILURE_REASONS.contains(&self)
     }
 
+    /// Whether the failure holds for any request, whatever tools or messages it carries.
     pub fn is_surface_independent(self) -> bool {
         SURFACE_INDEPENDENT_FAILURE_REASONS.contains(&self)
     }
@@ -109,18 +135,30 @@ impl ProviderFailureReason {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct ProviderFailure {
+    /// Why the provider failed.
     pub reason: ProviderFailureReason,
+    /// Whether sending the SAME request to the same endpoint again could work. Outranks the reason
+    /// when the two disagree: the adapter set both from one response, and the flag is its answer to
+    /// exactly this question.
     #[serde(deserialize_with = "lax::boolean")]
     pub retryable: bool,
+    /// The request's structured-output form (a forced tool, a JSON schema) was refused, and the
+    /// same question asked as prompted JSON may be answered. Read only by the strategies that have
+    /// such a fallback.
     #[serde(default, deserialize_with = "lax::boolean")]
     pub should_fallback: bool,
+    /// A server-stated wait (`Retry-After`, a rate-limit reset header), in seconds from now.
+    /// Lengthens the backoff before a retry on the same endpoint, never past the configured
+    /// ceiling.
     #[serde(default, deserialize_with = "lax::opt_float")]
     pub retry_after_seconds: Option<f64>,
+    /// The provider's own words, for a person reading why the run ended.
     #[serde(default)]
     pub provider_message: String,
 }
 
 impl ProviderFailure {
+    /// A verdict of `reason` with the retry, compress and fallback flags it implies.
     pub fn new(
         reason: ProviderFailureReason,
         retryable: bool,
@@ -228,9 +266,13 @@ impl LlmErrorKind {
 /// [`LlmError::classified`].
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct ClassifiedFields {
+    /// The verdict's `reason`, as the error carried it.
     pub reason: Option<serde_json::Value>,
+    /// Its `retryable` flag.
     pub retryable: Option<bool>,
+    /// Its `should_compress` flag.
     pub should_compress: Option<bool>,
+    /// Its `should_fallback` flag.
     pub should_fallback: Option<bool>,
 }
 
@@ -238,9 +280,13 @@ pub struct ClassifiedFields {
 #[derive(Clone, Debug, PartialEq)]
 #[non_exhaustive]
 pub struct LlmError {
+    /// Which error of the family it is.
     pub kind: LlmErrorKind,
+    /// The error text.
     pub message: String,
+    /// Whether retrying the request may succeed.
     pub retryable: bool,
+    /// The adapter's verdict, when the adapter classified the failure.
     pub classified: Option<ProviderFailure>,
     /// The verdict object's own fields, when it was not a [`ProviderFailure`].
     pub classified_fields: Option<Box<ClassifiedFields>>,
@@ -253,8 +299,11 @@ pub struct LlmError {
 /// The sizes of a context-window rejection (`LLMContextWindowExceeded`).
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct WindowSizes {
+    /// The model's context window, when the provider said.
     pub context_window: Option<i64>,
+    /// The input tokens of the request, when the provider said.
     pub input_tokens: Option<i64>,
+    /// The output tokens the request asked for, when the provider said.
     pub requested_output_tokens: Option<i64>,
 }
 
@@ -433,22 +482,38 @@ pub fn classify_transport_exception(raised: &Raised) -> Option<ProviderFailure> 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[non_exhaustive]
 pub struct LLMObservabilityContext {
+    /// The tenant of the run.
     #[serde(default)]
     pub tenant_id: Option<String>,
+    /// The run that made the call.
     #[serde(default)]
     pub run_id: Option<String>,
+    /// The run that started it, for a child run.
     #[serde(default)]
     pub parent_run_id: Option<String>,
+    /// The session of the run.
     #[serde(default)]
     pub session_id: Option<String>,
+    /// Who the run acts for.
     #[serde(default)]
     pub principal_id: Option<String>,
+    /// The agent the run belongs to.
     #[serde(default)]
     pub agent_id: Option<String>,
+    /// What the call is for (the turn, a summary, a judge, ...).
     #[serde(default)]
     pub call_purpose: Option<String>,
+    /// The category the purpose falls under, for cost accounting.
     #[serde(default)]
     pub call_category: Option<String>,
+    /// The key a provider routes this conversation's prompt cache by, when it is not the session's
+    /// own. Providers that keep a prompt cache per machine route by a key the client names (a body
+    /// field such as `prompt_cache_key`, or a header), and a request that reaches another machine
+    /// pays for its whole prefix again. A fork that starts with its source's history is cached with
+    /// the source only when it is routed by the source's key, so the run states it here (from
+    /// :attr:`~protocore.runtime.query_engine.QueryEngineConfig.cache_key`) rather than the adapter
+    /// learning it through a side channel. `None` means "route by the session"; read it through
+    /// :meth:`routing_key`.
     #[serde(default)]
     pub cache_key: Option<String>,
 }
@@ -476,21 +541,45 @@ fn default_max_tokens() -> i64 {
 /// A single inference request.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct LLMRequest {
+    /// The model to call.
     pub model: String,
+    /// The conversation sent, in order.
     pub messages: Vec<std::sync::Arc<Message>>,
+    /// The tools the model may call.
     #[serde(default)]
     pub tools: Vec<ToolDefinition>,
+    /// The most output tokens the model may produce.
     #[serde(default = "default_max_tokens", deserialize_with = "lax::int")]
     pub max_tokens: i64,
+    /// `None` means the caller has no opinion: an adapter omits the field and the host (a
+    /// per-model setting, or the server's own generation config) decides. A number is the caller's
+    /// explicit choice and wins over both.
     #[serde(default, deserialize_with = "lax::opt_float")]
     pub temperature: Option<f64>,
+    /// Provider-neutral control keys; an adapter reads the ones it knows and never sends them to
+    /// the wire verbatim. Two of them constrain the tool choice, and a request carries at most one:
+    ///
+    /// * `forced_tool_choice`: a tool NAME the reply must call; render it as the provider's
+    ///   native single-tool choice (OpenAI-compatible:
+    ///   `{"type": "function", "function": {"name": ...}}`);
+    /// * `tool_choice_required`: `True` when the reply must call SOME advertised tool and may
+    ///   not answer in prose; render it as the native "any tool" choice (OpenAI-compatible:
+    ///   `tool_choice="required"`).
+    ///
+    /// An adapter without support for either ignores it: the runtime drops what a constrained
+    /// turn returns beyond what it admits, so the request is merely less efficient. A provider
+    /// that rejects the constraint outright should surface that as a non-retryable error, not a
+    /// transient one. `enable_thinking` travels with `reasoning_effort`; an explicit `False`
+    /// must reach the wire as thinking off, not as "provider default".
     #[serde(default)]
     pub extra: Map<String, Value>,
+    /// Correlation metadata for the provider's logs.
     #[serde(default)]
     pub observability: Option<LLMObservabilityContext>,
 }
 
 impl LLMRequest {
+    /// A request of `messages` to `model` with every other field at its default.
     pub fn new(model: impl Into<String>, messages: Vec<Message>) -> Self {
         Self::from_shared(
             model,
@@ -524,18 +613,26 @@ impl ContractModel for LLMRequest {
 /// Token usage summary.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct LLMResponseUsage {
+    /// Input tokens billed.
     #[serde(default, deserialize_with = "lax::int")]
     pub input_tokens: i64,
+    /// Output tokens billed.
     #[serde(default, deserialize_with = "lax::int")]
     pub output_tokens: i64,
+    /// Input tokens read from the provider's prompt cache.
     #[serde(default, deserialize_with = "lax::int")]
     pub cache_read_tokens: i64,
+    /// Anthropic-shape — tokens served from cache this turn.
     #[serde(default, deserialize_with = "lax::opt_int")]
     pub cache_read_input_tokens: Option<i64>,
+    /// Anthropic-shape — tokens written to cache this turn.
     #[serde(default, deserialize_with = "lax::opt_int")]
     pub cache_creation_input_tokens: Option<i64>,
+    /// OpenAI / vLLM shape — cached prompt tokens (mirrors `prompt_tokens_details.cached_tokens`).
     #[serde(default, deserialize_with = "lax::opt_int")]
     pub cached_tokens: Option<i64>,
+    /// Best-effort response cost in USD when the adapter can source it from provider metadata or
+    /// configured local-model pricing.
     #[serde(default, deserialize_with = "lax::opt_float")]
     pub response_cost_usd: Option<f64>,
 }
@@ -545,7 +642,9 @@ impl ContractModel for LLMResponseUsage {}
 /// An Anthropic-aligned streaming event.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct LLMStreamEvent {
+    /// The event's name (`message_start`, `content_block_delta`, ...).
     pub name: String,
+    /// The event's payload.
     #[serde(default)]
     pub payload: Map<String, Value>,
 }
@@ -555,41 +654,67 @@ impl ContractModel for LLMStreamEvent {}
 str_enum!(
     /// Normalised provider-stream delta kinds.
     ProviderDeltaKind {
+        /// Visible text.
         Text = "text",
+        /// Reasoning text.
         Thinking = "thinking",
+        /// A sign of life of a provider that is still working, without content.
         Progress = "progress",
+        /// A tool call opens.
         ToolUseStart = "tool_use_start",
+        /// More of a tool call's arguments.
         ToolUseInput = "tool_use_input",
+        /// A tool call closes.
         ToolUseStop = "tool_use_stop",
+        /// The model stopped; the delta carries why.
         Finish = "finish",
+        /// Token usage.
         Usage = "usage",
     }
 );
 
 str_enum!(
     /// Why the provider ended the stream (`ProviderDelta.finish_reason`).
-    FinishReason { Stop = "stop", ToolUse = "tool_use", Length = "length", ContentFilter = "content_filter" }
+    FinishReason {
+        /// The model finished on its own.
+        Stop = "stop",
+        /// The model stopped to call tools.
+        ToolUse = "tool_use",
+        /// The output limit cut the model off.
+        Length = "length",
+        /// The provider's content filter stopped the model.
+        ContentFilter = "content_filter",
+    }
 );
 
 /// A normalised provider streaming envelope.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[non_exhaustive]
 pub struct ProviderDelta {
+    /// Which kind of delta it is.
     pub kind: ProviderDeltaKind,
+    /// Text the delta carries.
     #[serde(default)]
     pub content: Option<String>,
+    /// The tool call the delta belongs to.
     #[serde(default)]
     pub tool_call_id: Option<String>,
+    /// The tool's name, on the delta that opens a call.
     #[serde(default)]
     pub tool_name: Option<String>,
+    /// A fragment of the call's JSON arguments.
     #[serde(default)]
     pub tool_input_delta: Option<String>,
+    /// The call's arguments, once complete.
     #[serde(default)]
     pub tool_input_final: Option<Map<String, Value>>,
+    /// Why the provider stopped, on the last delta.
     #[serde(default)]
     pub finish_reason: Option<FinishReason>,
+    /// Token usage, when the provider reports it.
     #[serde(default)]
     pub usage: Option<Map<String, Value>>,
+    /// Whether the delta closes the current block.
     #[serde(default, deserialize_with = "lax::boolean")]
     pub is_block_end: bool,
     /// The open call was cut by the output-token cap (`finish_reason="length"`).
@@ -636,8 +761,11 @@ impl ContractModel for ProviderDelta {}
 /// The final response after stream completion.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct LLMResponse {
+    /// The assistant message the stream produced.
     pub message: Message,
+    /// Why the model stopped.
     pub stop_reason: StopReason,
+    /// The tokens the request used.
     #[serde(default)]
     pub usage: LLMResponseUsage,
 }
@@ -650,27 +778,42 @@ impl ContractModel for LLMResponse {
 
 str_enum!(
     /// The lifetime a cache breakpoint asks for.
-    CacheControlType { Ephemeral = "ephemeral", FiveMinutes = "5m", OneHour = "1h" }
+    CacheControlType {
+        /// The provider's default cache lifetime.
+        Ephemeral = "ephemeral",
+        /// A five-minute cache lifetime.
+        FiveMinutes = "5m",
+        /// A one-hour cache lifetime.
+        OneHour = "1h",
+    }
 );
 
 /// A single cache-control placement hint for prompt caching (a dataclass).
 #[derive(Clone, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[non_exhaustive]
 pub struct CacheBreakpoint {
+    /// The message the breakpoint goes on, by index.
     pub message_index: i64,
+    /// The cache-control type to set.
     pub cache_control_type: CacheControlType,
+    /// Why the breakpoint is there, for logs.
     pub rationale: String,
 }
 
 /// What a provider's model can do with images.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub struct VisionSupport {
+    /// The model reads images at all.
     #[serde(default, deserialize_with = "lax::boolean")]
     pub images: bool,
+    /// Images a tool returns reach the model, wherever the adapter places them.
     #[serde(default, deserialize_with = "lax::boolean")]
     pub tool_result_images: bool,
+    /// They are placed inside the tool result itself, as Anthropic's `tool_result` content takes
+    /// them, rather than in a turn that follows it.
     #[serde(default, deserialize_with = "lax::boolean")]
     pub native_tool_result_images: bool,
+    /// How many images one request may carry, when a limit is known.
     #[serde(default, deserialize_with = "lax::opt_int")]
     pub max_images: Option<i64>,
 }

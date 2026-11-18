@@ -40,44 +40,67 @@ fn first_attempt() -> i64 {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[non_exhaustive]
 pub struct StepSettings {
+    /// The wire round the request belongs to, as every frame of it is stamped.
     pub turn_id: String,
+    /// Which request of the step this is. A second request in the same round — a reactive retry, a
+    /// fallback rung — is a second attempt, and its record says what changed for it.
     #[serde(default = "first_attempt", deserialize_with = "lax::int")]
     pub attempt: i64,
+    /// The model the request named.
     pub model: String,
+    /// The model of the provider chain's current rung, when a chain is wired.
     #[serde(default)]
     pub provider_model: Option<String>,
+    /// How many times the provider chain has advanced in this run.
     #[serde(default, deserialize_with = "lax::int")]
     pub provider_rung: i64,
+    /// Whether extended thinking was on; `None` when the model has no such switch.
     #[serde(default, deserialize_with = "lax::opt_boolean")]
     pub thinking_enabled: Option<bool>,
+    /// The reasoning effort asked for, when one was.
     #[serde(default)]
     pub reasoning_effort: Option<String>,
+    /// The tool the request forced, when it forced one.
     #[serde(default)]
     pub forced_tool: Option<String>,
+    /// The digest of the tool definitions the request advertised.
     #[serde(default)]
     pub tool_surface_digest: String,
+    /// How many tools were advertised.
     #[serde(default, deserialize_with = "lax::int")]
     pub tool_count: i64,
+    /// The digest of the visibility policy the step's calls are checked against.
     #[serde(default)]
     pub tool_policy_digest: String,
+    /// The run's mark for the tool-group rules it has given so far.
     #[serde(default)]
     pub rules_mark: String,
+    /// The execution profile of the run.
     #[serde(default)]
     pub execution_profile: String,
+    /// The run mode (`direct`, `deep`).
     #[serde(default)]
     pub run_mode: String,
+    /// The output token limit, when the step set one.
     #[serde(default, deserialize_with = "lax::opt_int")]
     pub max_output_tokens: Option<i64>,
+    /// The model's context window.
     #[serde(default, deserialize_with = "lax::int")]
     pub context_window: i64,
+    /// The run's turn cap.
     #[serde(default, deserialize_with = "lax::int")]
     pub max_turns_per_run: i64,
+    /// The tool timeout, in seconds.
     #[serde(default, deserialize_with = "lax::float")]
     pub tool_timeout_seconds: f64,
+    /// The manifest of the request, when the host keeps manifests.
     #[serde(default)]
     pub request_manifest_id: Option<String>,
+    /// SHA-256 over `SETTINGS_FIELDS`, so two steps compare by one value.
     #[serde(default)]
     pub digest: String,
+    /// The settings fields that differ from the step before, in `SETTINGS_FIELDS` order. Empty for
+    /// a run's first step, and for one resumed from a snapshot that recorded no step.
     #[serde(default)]
     pub changed: Vec<String>,
 }

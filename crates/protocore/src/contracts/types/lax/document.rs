@@ -40,7 +40,9 @@ pub type JsonObject = Map<String, Value>;
 #[derive(Clone, Debug, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum LocItem {
+    /// A field name.
     Key(String),
+    /// A list index.
     Index(usize),
 }
 
@@ -68,9 +70,13 @@ impl fmt::Display for LocItem {
 pub struct ErrorLine {
     /// Pydantic's error type (`missing`, `string_type`, `greater_than_equal`, ...).
     pub error_type: &'static str,
+    /// Where in the document the failure is.
     pub loc: Vec<LocItem>,
+    /// Pydantic's message.
     pub msg: String,
+    /// The value that failed.
     pub input: Value,
+    /// The error's context (the limit broken, ...), when it has one.
     pub ctx: Option<JsonObject>,
 }
 
@@ -118,7 +124,9 @@ impl ErrorLine {
 #[derive(Clone, Debug, PartialEq)]
 #[non_exhaustive]
 pub struct ValidationError {
+    /// The model's name.
     pub title: String,
+    /// Every failure, in the order Pydantic reports them.
     pub errors: Vec<ErrorLine>,
 }
 
@@ -282,6 +290,7 @@ impl Fields<'_> {
 
 /// How one field's value is read.
 pub trait Kind<T> {
+    /// Read `value` at `at`, adding a failure to `errors` instead of a value when it cannot.
     fn read(&self, value: &Value, at: &[LocItem], errors: &mut Vec<ErrorLine>) -> Option<T>;
 }
 

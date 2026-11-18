@@ -15,11 +15,19 @@ use crate::contracts::types::str_enum;
 str_enum!(
     /// Which layer drew from the budget.
     RecoveryKind {
+        /// The same provider tried again: a rate limit, a timeout, a stalled stream, a server
+        /// error.
         TransientRetry = "transient_retry",
+        /// The next rung of the provider chain.
         ChainAdvance = "chain_advance",
+        /// A re-ask after a round that came back with nothing usable in it.
         EmptyResponse = "empty_response",
+        /// A request shrunk (its output cap lowered, or the history compacted) after the context
+        /// window refused it.
         ContextOverflow = "context_overflow",
+        /// A host re-driving a run that failed on an outage, as a new run.
         Redrive = "redrive",
+        /// A host re-driving a run that failed on an overflow, after compacting.
         OverflowRedrive = "overflow_redrive",
     }
 );
@@ -55,14 +63,20 @@ fn now_or(now: Option<f64>) -> f64 {
 #[derive(Clone, Debug, Default, PartialEq)]
 #[non_exhaustive]
 pub struct RecoveryBudget {
+    /// How many draws a stretch may make; `None` counts without a bound.
     pub max_attempts: Option<i64>,
+    /// How long a stretch may last from its first draw; `None` is no bound.
     pub max_seconds: Option<f64>,
+    /// Draws made in this stretch.
     pub attempts: i64,
+    /// The same draws by :class:`RecoveryKind` value.
     pub by_kind: IndexMap<String, i64>,
+    /// The epoch second of the stretch's first draw, or `None` before it.
     pub started_at: Option<f64>,
 }
 
 impl RecoveryBudget {
+    /// A budget of `max_attempts` attempts and `max_seconds` seconds; `None` is no bound.
     pub fn new(max_attempts: Option<i64>, max_seconds: Option<f64>) -> Self {
         Self {
             max_attempts,
@@ -185,10 +199,15 @@ fn seconds_of(value: Option<&Value>) -> Option<f64> {
 /// The bounds and backoff a run's constants state for recovery.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct RecoveryBounds {
+    /// At most this many recovery attempts; `None` is no bound.
     pub budget_max_attempts: Option<i64>,
+    /// At most this many seconds of recovery; `None` is no bound.
     pub budget_max_seconds: Option<f64>,
+    /// At most this many re-drives of an overflowed request.
     pub overflow_redrive_max_attempts: i64,
+    /// The first re-drive's backoff, in seconds; each next one doubles.
     pub redrive_backoff_base_seconds: f64,
+    /// The longest backoff of a re-drive, in seconds.
     pub redrive_backoff_max_seconds: f64,
 }
 

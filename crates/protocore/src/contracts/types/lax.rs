@@ -51,7 +51,9 @@ use serde_json::Value;
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[non_exhaustive]
 pub struct Fault {
+    /// Pydantic's error type (`int_parsing`, `string_type`, ...).
     pub kind: &'static str,
+    /// Pydantic's message for it.
     pub msg: &'static str,
 }
 

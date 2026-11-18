@@ -12,12 +12,28 @@ use crate::contracts::types::str_enum;
 
 str_enum!(
     /// What kind of wait an interrupt stands for.
-    InterruptKind { Approval = "approval", Question = "question", ExternalCall = "external_call" }
+    InterruptKind {
+        /// A gate parked the call before the tool was reached. Nothing ran.
+        Approval = "approval",
+        /// The tool ran far enough to ask a person something and is holding.
+        Question = "question",
+        /// The call was handed outside the run; its result arrives by another route.
+        ExternalCall = "external_call",
+    }
 );
 
 str_enum!(
     /// What was decided about one open interrupt.
-    InterruptDecision { Approve = "approve", Deny = "deny", Answer = "answer", Abandon = "abandon" }
+    InterruptDecision {
+        /// Run the parked call, optionally with corrected arguments.
+        Approve = "approve",
+        /// Do not run it. The refusal is recorded as the call's result.
+        Deny = "deny",
+        /// The answer to what was asked, or the result that arrived from outside.
+        Answer = "answer",
+        /// No decision will ever come. The call is closed as never having run.
+        Abandon = "abandon",
+    }
 );
 
 impl InterruptKind {
@@ -54,12 +70,19 @@ fn int_of(value: Option<&Value>) -> Option<i64> {
 /// One thing a run is waiting for, with an identity a host can quote.
 #[derive(Clone, Debug, PartialEq)]
 pub struct PendingInterrupt {
+    /// The interrupt's id, which a resolution quotes.
     pub interrupt_id: String,
+    /// What the run waits for: an approval or an answer.
     pub kind: InterruptKind,
+    /// The tool call the run parked.
     pub tool_call_id: String,
+    /// The name of that tool.
     pub tool_name: String,
+    /// What the host shows the person deciding (arguments, question, ...).
     pub payload: Map<String, Value>,
+    /// When the interrupt was opened, in epoch milliseconds.
     pub created_at_ms: i64,
+    /// When it lapses, in epoch milliseconds; `None` is never.
     pub expires_at_ms: Option<i64>,
 }
 
@@ -69,6 +92,7 @@ impl PendingInterrupt {
         self.expires_at_ms.is_some_and(|expires| now_ms >= expires)
     }
 
+    /// The interrupt as the JSON object the reference writes.
     pub fn to_dict(&self) -> Map<String, Value> {
         let mut out = Map::new();
         out.insert("interrupt_id".into(), self.interrupt_id.clone().into());
@@ -154,14 +178,20 @@ fn python_repr(value: &Value) -> String {
 /// The decision on one open interrupt.
 #[derive(Clone, Debug, PartialEq)]
 pub struct InterruptResolution {
+    /// The interrupt this resolves.
     pub interrupt_id: String,
+    /// Approve, deny or answer.
     pub decision: InterruptDecision,
+    /// The tool's arguments as approved, when the approver changed them.
     pub updated_input: Option<Map<String, Value>>,
+    /// The answer to the tool's question.
     pub answer: Option<String>,
+    /// Why the decision was taken, passed to the model with a denial.
     pub reason: Option<String>,
 }
 
 impl InterruptResolution {
+    /// A resolution of `interrupt_id` with `decision` and nothing else.
     pub fn new(interrupt_id: impl Into<String>, decision: InterruptDecision) -> Self {
         Self {
             interrupt_id: interrupt_id.into(),
@@ -172,6 +202,7 @@ impl InterruptResolution {
         }
     }
 
+    /// The resolution as the JSON object the reference writes.
     pub fn to_dict(&self) -> Map<String, Value> {
         let mut out = Map::new();
         out.insert("interrupt_id".into(), self.interrupt_id.clone().into());
@@ -193,6 +224,7 @@ impl InterruptResolution {
         out
     }
 
+    /// A resolution from its JSON object, refused when a field has the wrong type.
     pub fn from_dict(data: &Map<String, Value>) -> Result<Self, InterruptResolutionError> {
         let raw = data.get("decision").cloned().unwrap_or(Value::Null);
         let decision = python_str(&raw).parse::<InterruptDecision>().map_err(|_| {
@@ -321,6 +353,7 @@ pub fn release_interrupt(
         .collect()
 }
 
+/// The interrupt with id `interrupt_id` among `interrupts`.
 pub fn find_interrupt<'a>(
     interrupts: &'a [PendingInterrupt],
     interrupt_id: &str,
@@ -330,6 +363,7 @@ pub fn find_interrupt<'a>(
         .find(|item| item.interrupt_id == interrupt_id)
 }
 
+/// The interrupt that parked the tool call `tool_call_id`.
 pub fn find_interrupt_for_call<'a>(
     interrupts: &'a [PendingInterrupt],
     tool_call_id: &str,
@@ -339,6 +373,7 @@ pub fn find_interrupt_for_call<'a>(
         .find(|item| item.tool_call_id == tool_call_id)
 }
 
+/// The interrupts of one kind, in order.
 pub fn interrupts_of_kind(
     interrupts: &[PendingInterrupt],
     kind: InterruptKind,

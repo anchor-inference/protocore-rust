@@ -26,26 +26,53 @@ use crate::ports::policy::TurnState;
 str_enum!(
     /// The seams of one turn at which policies are consulted.
     TurnCoordinate {
+        /// Before the turn opens its stream — where the bounds of a run are read.
         TurnStart = "turn_start",
+        /// Just after this assistant message is counted, where the turn cap bites.
         TurnBudget = "turn_budget",
+        /// The stream closed having produced nothing usable.
         EmptyModelTurn = "empty_model_turn",
+        /// The round ended because the output budget ran out, mid-sentence or mid-way through a
+        /// tool call's arguments.
         OutputTruncated = "output_truncated",
+        /// A stream attempt raised instead of finishing — the seam where a run decides between
+        /// another endpoint, another attempt, and giving up.
         StreamFailed = "stream_failed",
+        /// An assistant turn completed, whether or not it called tools.
         TurnEnd = "turn_end",
+        /// The round came back usable, before anything is read off it — where a run decides whether
+        /// what came back is the model working or the model repeating itself.
         StreamSettled = "stream_settled",
+        /// The round's tool calls are in the transcript and none has been dispatched — the last
+        /// moment a call can be refused rather than run.
         ToolCallsReady = "tool_calls_ready",
+        /// The model finished with prose and no tool call, before anything is sealed.
         FinishNudge = "finish_nudge",
+        /// A finish that carries an answer, before that answer is accepted.
         AnswerFloor = "answer_floor",
+        /// The run is about to complete because the model chose to finish.
         VoluntaryFinish = "voluntary_finish",
+        /// The run is about to complete because a terminal tool ended the turn.
         TerminalToolFinish = "terminal_tool_finish",
+        /// The bottom of a dispatch iteration, before the next one opens.
         IterationEnd = "iteration_end",
+        /// Any seam where the turn's next step would be a NEW side effect, and a stop that landed
+        /// in the await before it must be seen first.
         CancelCheckpoint = "cancel_checkpoint",
     }
 );
 
 str_enum!(
     /// What the loop does after a policy has been consulted.
-    TurnDirective { Proceed = "proceed", RestartTurn = "restart_turn", EndTurn = "end_turn" }
+    TurnDirective {
+        /// Nothing happened. Carry on exactly as if the policy were not installed.
+        Proceed = "proceed",
+        /// Start another assistant message. The loop applies the turn budget and rebuilds the
+        /// context the policy asked for, then continues.
+        RestartTurn = "restart_turn",
+        /// The turn is over. The policy has already emitted its terminal events.
+        EndTurn = "end_turn",
+    }
 );
 
 #[allow(clippy::derivable_impls)] // the enum is declared by str_enum!, which takes no #[default]
@@ -58,22 +85,36 @@ impl Default for TurnDirective {
 /// Turn-local state that both the loop and its policies read.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct TurnFlags {
+    /// How many assistant messages this turn has opened.
     pub assistant_message_idx: i64,
+    /// Whether a terminal answer has already gone out on this round.
     pub terminal_yielded: bool,
+    /// Whether the forced best-effort turn after a stream failure is armed.
     pub backstop_armed: bool,
+    /// Whether a dispatched call is parked at an approval gate.
     pub approval_pending: bool,
+    /// Whether a terminal tool ended the turn.
     pub terminal_tool_completed: bool,
+    /// Whether the one nudge towards the terminal tool has been spent.
     pub terminal_nudge_used: bool,
 }
 
 /// What one consulted policy asks the loop to do next.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct TurnPolicyOutcome {
+    /// The control-flow statement. Everything else here refines it.
     pub directive: TurnDirective,
+    /// Grant one more assistant message than the budget currently allows.
     pub extra_turn: bool,
+    /// Replace the turn budget outright (a wind-down sets its own).
     pub turn_budget: Option<i64>,
+    /// Rebuild the context before the next assistant message opens.
     pub rebuild_context: bool,
+    /// Why, for the log — never for control flow.
     pub reason: String,
+    /// The calls the turn will actually dispatch, when a policy refused some of what the model
+    /// asked for. `None` means "whatever the round produced" — the loop must be able to tell that
+    /// apart from an empty list, which is a policy saying the run runs none of them.
     pub tool_calls: Option<Vec<ToolCall>>,
 }
 
@@ -82,10 +123,12 @@ pub struct TurnPolicyOutcome {
 pub struct TurnFlagsCell(Arc<LevelLock<TurnFlags>>);
 
 impl TurnFlagsCell {
+    /// A cell holding `flags`.
     pub fn new(flags: TurnFlags) -> Self {
         Self(Arc::new(LevelLock::new(Level::Turn, flags)))
     }
 
+    /// Run `f` on the flags, under the cell's lock.
     pub fn with<R>(&self, f: impl FnOnce(&mut TurnFlags) -> R) -> R {
         self.0.with(f)
     }
@@ -107,10 +150,12 @@ impl fmt::Debug for TurnFlagsCell {
 pub struct TurnOutcomeCell(Arc<LevelLock<TurnPolicyOutcome>>);
 
 impl TurnOutcomeCell {
+    /// A cell holding `outcome`.
     pub fn new(outcome: TurnPolicyOutcome) -> Self {
         Self(Arc::new(LevelLock::new(Level::Turn, outcome)))
     }
 
+    /// Run `f` on the outcome, under the cell's lock.
     pub fn with<R>(&self, f: impl FnOnce(&mut TurnPolicyOutcome) -> R) -> R {
         self.0.with(f)
     }
@@ -154,24 +199,57 @@ pub type StreamRepeatGuard = Arc<dyn Fn() -> Option<(String, i64)> + Send + Sync
 #[derive(Clone)]
 #[non_exhaustive]
 pub struct TurnContext {
+    /// The run, narrowed to what a policy may touch.
     pub engine: Arc<dyn TurnState>,
+    /// The turn-local state shared with the loop.
     pub flags: TurnFlagsCell,
+    /// Which seam this consultation is at.
     pub coordinate: TurnCoordinate,
+    /// The answer. Each policy writes into a fresh one, so none reads the policy before it; what
+    /// the loop reads when the consultation is over is the accumulation — one directive, from the
+    /// policy that took the turn, over the grants every policy at the coordinate asked for.
     pub outcome: TurnOutcomeCell,
+    /// Whether the round that just closed put visible text in the transcript.
     pub text_emitted: bool,
+    /// Whether it produced reasoning.
     pub reasoning_emitted: bool,
+    /// Whether a terminal tool is what ended the turn.
     pub terminal_tool_finished: bool,
+    /// The number of assistant messages this turn is currently allowed.
     pub turn_budget: i64,
+    /// A typed provider failure the turn stored to surface if it ends with no answer, carried with
+    /// the terminal kind it should be reported under.
     pub stored_stream_error: Option<(PortError, String)>,
+    /// Whether the round that just closed produced tool calls to dispatch.
     pub tool_calls_pending: bool,
+    /// The calls themselves, in the order the model asked for them. Empty at every coordinate but
+    /// the one that sits between the round and its dispatch, where a policy may still refuse one.
     pub pending_tool_calls: Vec<ToolCall>,
+    /// How the round ended, as the provider reported it.
     pub finish_reason: String,
+    /// What the stream attempt raised, at the seam that answers for it.
     pub stream_error: Option<PortError>,
+    /// How much reasoning it produced, in characters.
     pub reasoning_chars: i64,
+    /// Whether this round followed tool results — the shape a model that mistakes a tool result for
+    /// the last word answers emptily in.
     pub tool_results_ready: bool,
+    /// Keep what the round produced before it is retried rather than accepted. A policy that sends
+    /// the round round again calls this first, or what the model did produce is lost between
+    /// attempts.
     pub record_partial_attempt: Option<TurnCallback>,
+    /// Ask the installed policies whether the run has been told to stop, at a seam inside a policy
+    /// whose next step would be a NEW side effect. Drains to nothing at every coordinate the loop
+    /// does not offer it at; a policy that used it reads :attr:`TurnFlags.terminal_yielded`
+    /// afterwards.
     pub cancel_checkpoint: Option<CancelCheckpoint>,
+    /// Strip a repeated tail off the round the loop just took, and say what was stripped: the kind
+    /// of repetition and how many characters went. The rewrite of the buffers is the loop's — where
+    /// the round is held — and what a repetition MEANS for the run is the policy's.
     pub stream_repeat_guard: Option<StreamRepeatGuard>,
+    /// Whether the round that just closed dispatched tools. The loop rebuilds the context on its
+    /// own way round from one that did, so a policy that asks it to restart there would skip what
+    /// that rebuild is bracketed by.
     pub dispatched_tools: bool,
 }
 

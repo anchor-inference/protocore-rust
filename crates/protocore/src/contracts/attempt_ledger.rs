@@ -30,9 +30,12 @@ pub const DEFAULT_VERIFIER_ID: &str = "workspace_stat";
 #[serde(rename_all = "snake_case")]
 #[non_exhaustive]
 pub enum DeliverableKind {
+    /// A single file.
     #[default]
     File,
+    /// A directory and what it holds.
     Directory,
+    /// An artifact the host stores under an id rather than a path.
     ArtifactId,
 }
 
@@ -41,9 +44,13 @@ pub enum DeliverableKind {
 #[serde(rename_all = "snake_case")]
 #[non_exhaustive]
 pub enum SelfReportedStatus {
+    /// The subagent says it finished the task.
     Success,
+    /// The subagent says it finished part of the task.
     Partial,
+    /// The subagent says it failed.
     Failure,
+    /// The subagent did not classify its attempt.
     #[default]
     Unknown,
 }
@@ -53,9 +60,13 @@ pub enum SelfReportedStatus {
 #[serde(rename_all = "snake_case")]
 #[non_exhaustive]
 pub enum RuntimeAttemptStatus {
+    /// The attempt ran to a normal end.
     Succeeded,
+    /// The attempt stopped at its iteration ceiling.
     FailedMaxIter,
+    /// The attempt stopped on a provider failure.
     FailedProvider,
+    /// The attempt stopped for any other reason.
     FailedOther,
 }
 
@@ -64,9 +75,13 @@ pub enum RuntimeAttemptStatus {
 #[serde(rename_all = "snake_case")]
 #[non_exhaustive]
 pub enum LedgerOutcome {
+    /// Every required deliverable was verified.
     Completed,
+    /// Some deliverables were verified, not all required ones.
     Partial,
+    /// No required deliverable was verified.
     Failed,
+    /// Nothing was declared or verified to decide on.
     Unknown,
 }
 
@@ -126,20 +141,25 @@ fn require_digest(value: Option<&str>, field: &str) -> Result<(), String> {
 pub struct DeliverableDeclaration {
     /// Workspace-relative path or artifact id.
     pub path: String,
+    /// Whether the deliverable is a file, a directory or a stored artifact.
     #[serde(default)]
     pub kind: DeliverableKind,
     /// When true, the run cannot be `completed` unless this verifies as existing.
     #[serde(default = "default_true", deserialize_with = "lax::boolean")]
     pub required: bool,
+    /// Minimum acceptable size, when known in advance. Optional.
     #[serde(default, deserialize_with = "lax::opt_int")]
     pub min_size_bytes: Option<i64>,
+    /// Expected content hash, when known in advance. Optional.
     #[serde(default)]
     pub sha256_expected: Option<String>,
     /// Agent id that produced the declaration; filled by the runtime.
     #[serde(default)]
     pub declared_by_agent: String,
+    /// When the subagent declared it.
     #[serde(default = "Timestamp::now_utc")]
     pub declared_at: Timestamp,
+    /// Optional short description of what this deliverable contains.
     #[serde(default)]
     pub summary: Option<String>,
 }
@@ -177,22 +197,30 @@ impl DeliverableDeclaration {
 #[serde(deny_unknown_fields)]
 #[non_exhaustive]
 pub struct VerificationRecord {
+    /// When the verification ran.
     #[serde(default = "Timestamp::now_utc")]
     pub when: Timestamp,
+    /// The path of the declared deliverable that was checked.
     pub deliverable_path: String,
+    /// Whether the deliverable was found.
     #[serde(deserialize_with = "lax::boolean")]
     pub exists: bool,
+    /// Its size in bytes, when it was found and could be measured.
     #[serde(default, deserialize_with = "lax::opt_int")]
     pub size_bytes: Option<i64>,
+    /// The hash of its content, when it was read.
     #[serde(default)]
     pub content_hash: Option<String>,
     /// Content validation result; `None` when no schema-level check ran.
     #[serde(default, deserialize_with = "lax::opt_boolean")]
     pub valid_by_schema: Option<bool>,
+    /// Identifier of the schema validator used (e.g. 'html', 'json').
     #[serde(default)]
     pub schema_kind: Option<String>,
+    /// Identifier of who/what performed the verification.
     #[serde(default = "default_verifier_id")]
     pub verifier_id: String,
+    /// Verification error message when the check itself failed.
     #[serde(default)]
     pub error: Option<String>,
 }
@@ -227,21 +255,30 @@ impl VerificationRecord {
 #[serde(deny_unknown_fields)]
 #[non_exhaustive]
 pub struct AttemptRecord {
+    /// The subagent that made the attempt.
     pub agent_id: String,
+    /// The parent's tool call that started the attempt, when it was started by one.
     #[serde(default)]
     pub parent_call_id: Option<String>,
+    /// When the attempt started.
     #[serde(default = "Timestamp::now_utc")]
     pub started_at: Timestamp,
+    /// When it ended; `None` while it runs.
     #[serde(default)]
     pub ended_at: Option<Timestamp>,
+    /// How many iterations of its loop the attempt ran.
     #[serde(default, deserialize_with = "lax::int")]
     pub iteration_count: i64,
+    /// How the subagent classified its own attempt.
     #[serde(default)]
     pub self_reported_status: SelfReportedStatus,
+    /// How the runtime classified the attempt, once it ended.
     #[serde(default)]
     pub runtime_status: Option<RuntimeAttemptStatus>,
+    /// Paths of the deliverables the attempt wrote or changed.
     #[serde(default)]
     pub deliverables_touched: Vec<String>,
+    /// The failure's class name, when the attempt failed.
     #[serde(default)]
     pub failure_class: Option<String>,
 }
@@ -259,13 +296,16 @@ impl AttemptRecord {
 #[serde(deny_unknown_fields)]
 #[non_exhaustive]
 pub struct AttemptLedger {
+    /// The run the ledger belongs to.
     pub run_id: String,
     /// Keyed by path; a JSON list of declarations is read into this map,
     /// the last entry for a path winning and an entry without a path dropped.
     #[serde(default, deserialize_with = "declarations_from_json")]
     pub declared_deliverables: IndexMap<String, DeliverableDeclaration>,
+    /// The attempts, in the order they were recorded.
     #[serde(default)]
     pub attempts: Vec<AttemptRecord>,
+    /// The verifications, in the order they ran.
     #[serde(default)]
     pub verifications: Vec<VerificationRecord>,
     /// Batch order of an ordered declaration, per path (`_declared_order`, private).
@@ -369,14 +409,17 @@ impl AttemptLedger {
         }
     }
 
+    /// Append an attempt.
     pub fn record_attempt(&mut self, record: AttemptRecord) {
         self.attempts.push(record);
     }
 
+    /// Append a verification.
     pub fn record_verification(&mut self, record: VerificationRecord) {
         self.verifications.push(record);
     }
 
+    /// The latest verification of the deliverable at `path`, if one ran.
     pub fn latest_verification_for(&self, path: &str) -> Option<&VerificationRecord> {
         self.verifications
             .iter()
@@ -384,6 +427,7 @@ impl AttemptLedger {
             .find(|record| record.deliverable_path == path)
     }
 
+    /// The declarations marked required.
     pub fn required_declarations(&self) -> Vec<&DeliverableDeclaration> {
         self.declared_deliverables
             .values()
@@ -427,12 +471,14 @@ impl AttemptLedger {
             .collect()
     }
 
+    /// Whether any attempt reported success itself.
     pub fn any_self_reported_success(&self) -> bool {
         self.attempts
             .iter()
             .any(|attempt| attempt.self_reported_status == SelfReportedStatus::Success)
     }
 
+    /// Whether some declared deliverable was verified to exist although the run did not succeed.
     pub fn any_partial_deliverable_exists(&self) -> bool {
         self.declared_deliverables.values().any(|declaration| {
             self.latest_verification_for(&declaration.path)

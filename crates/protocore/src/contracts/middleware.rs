@@ -18,17 +18,31 @@ use crate::ports::hooks::Handler;
 str_enum!(
     /// What a registration is allowed to do at its coordinate.
     RegistrationKind {
+        /// Sees the coordinate and changes nothing.
         Observe = "observe",
+        /// Gives a verdict on the action.
         Decide = "decide",
+        /// Changes what the coordinate carries.
         Transform = "transform",
+        /// Runs around the action and may replace it.
         Around = "around",
+        /// Is told after the fact, without waiting for it.
         Notify = "notify",
     }
 );
 
 str_enum!(
     /// The answer a coordinate carries back to the loop.
-    LifecycleVerdict { Allow = "allow", Deny = "deny", RequireApproval = "require_approval", FailRun = "fail_run" }
+    LifecycleVerdict {
+        /// Let the action go ahead.
+        Allow = "allow",
+        /// Refuse the action.
+        Deny = "deny",
+        /// Hold the action until a person approves it.
+        RequireApproval = "require_approval",
+        /// Fail the run.
+        FailRun = "fail_run",
+    }
 );
 
 #[allow(clippy::derivable_impls)] // the enum is declared by str_enum!, which takes no #[default]
@@ -55,6 +69,7 @@ pub const FAIL_ISOLATED_KINDS: &[RegistrationKind] =
     &[RegistrationKind::Observe, RegistrationKind::Notify];
 
 impl LifecycleVerdict {
+    /// Whether the verdict stops the action (a denial or an ask).
     pub fn is_blocking(self) -> bool {
         BLOCKING_VERDICTS.contains(&self)
     }
@@ -63,10 +78,13 @@ impl LifecycleVerdict {
 /// Where a registration applies; an unset field means "any".
 #[derive(Clone, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub struct LifecycleScope {
+    /// The tenant it applies to; `None` is any.
     #[serde(default)]
     pub tenant_id: Option<String>,
+    /// The session it applies to; `None` is any.
     #[serde(default)]
     pub session_id: Option<String>,
+    /// The run it applies to; `None` is any.
     #[serde(default)]
     pub run_id: Option<String>,
 }
@@ -96,18 +114,24 @@ impl ContractModel for LifecycleScope {}
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[non_exhaustive]
 pub struct LifecycleContext {
+    /// The coordinate being dispatched.
     pub point: HookEvent,
+    /// The run's id.
     #[serde(default)]
     pub run_id: String,
+    /// The run's session.
     #[serde(default)]
     pub session_id: String,
+    /// The run's tenant.
     #[serde(default)]
     pub tenant_id: String,
+    /// What the coordinate carries (the tool call, the message, ...).
     #[serde(default)]
     pub payload: Map<String, Value>,
 }
 
 impl LifecycleContext {
+    /// A context of `point` with empty identity and payload.
     pub fn new(point: HookEvent) -> Self {
         Self {
             point,
@@ -132,12 +156,16 @@ impl ContractModel for LifecycleContext {}
 /// What a `decide`, `transform` or `around` registration returns.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct LifecycleDecision {
+    /// What the registration decided.
     #[serde(default)]
     pub verdict: LifecycleVerdict,
+    /// Why, for the model and the logs.
     #[serde(default)]
     pub reason: String,
+    /// The token an approver quotes, when the verdict asks for approval.
     #[serde(default)]
     pub approval_token: Option<String>,
+    /// Payload that supersedes the one the handler was given.
     #[serde(default)]
     pub replacement: Option<Map<String, Value>>,
 }
@@ -147,10 +175,15 @@ impl ContractModel for LifecycleDecision {}
 /// A registration that could not answer, and what was done about it.
 #[derive(Clone, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub struct LifecycleFailure {
+    /// The owner of the registration that failed.
     pub owner: String,
+    /// The coordinate it was on.
     pub point: HookEvent,
+    /// Its kind (decide, transform, around, observe).
     pub kind: RegistrationKind,
+    /// What went wrong.
     pub error: String,
+    /// `True` when the failure was logged and the outcome left untouched.
     #[serde(deserialize_with = "lax::boolean")]
     pub isolated: bool,
 }
@@ -160,21 +193,28 @@ impl ContractModel for LifecycleFailure {}
 /// The aggregate the loop reads after a coordinate has been dispatched.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct LifecycleOutcome {
+    /// The verdict the coordinate came to.
     #[serde(default)]
     pub verdict: LifecycleVerdict,
+    /// Why, from the registration that decided.
     #[serde(default)]
     pub reason: String,
+    /// The token an approver quotes, when the verdict asks for approval.
     #[serde(default)]
     pub approval_token: Option<String>,
+    /// The payload as it stands after every applied `transform`.
     #[serde(default)]
     pub payload: Map<String, Value>,
+    /// Owner of the registration that produced a non-`allow` verdict.
     #[serde(default)]
     pub decided_by: String,
+    /// The registrations that could not answer.
     #[serde(default)]
     pub failures: Vec<LifecycleFailure>,
 }
 
 impl LifecycleOutcome {
+    /// Whether the action may go ahead.
     pub fn allowed(&self) -> bool {
         self.verdict == LifecycleVerdict::Allow
     }
@@ -187,11 +227,14 @@ impl ContractModel for LifecycleOutcome {}
 pub struct LifecycleDisposer {
     remove: Box<dyn Fn() -> bool + Send + Sync>,
     disposed: AtomicBool,
+    /// The owner of the registration it removes.
     pub owner: String,
+    /// The coordinate of that registration.
     pub point: HookEvent,
 }
 
 impl LifecycleDisposer {
+    /// A disposer that runs `remove` once.
     pub fn new(
         remove: impl Fn() -> bool + Send + Sync + 'static,
         owner: impl Into<String>,
@@ -205,6 +248,7 @@ impl LifecycleDisposer {
         }
     }
 
+    /// Whether it has run.
     pub fn disposed(&self) -> bool {
         self.disposed.load(Ordering::SeqCst)
     }
@@ -237,17 +281,26 @@ pub const DEFAULT_REGISTRATION_PRIORITY: i64 = 100;
 /// does (`compare=False` on `seq`; functions compare by identity).
 #[derive(Clone)]
 pub struct LifecycleRegistration {
+    /// The coordinate the handler is placed on.
     pub point: HookEvent,
+    /// How the handler takes part (decide, transform, around, observe).
     pub kind: RegistrationKind,
+    /// Who placed it; a disposer removes by owner.
     pub owner: String,
+    /// The handler.
     pub handler: Handler,
+    /// Where it applies.
     pub scope: LifecycleScope,
+    /// The order among registrations of one coordinate; lower runs first.
     pub priority: i64,
+    /// How long the handler may take, in seconds; `None` is no limit.
     pub timeout_s: Option<f64>,
+    /// Registration order; breaks priority ties so the chain is deterministic.
     pub seq: i64,
 }
 
 impl LifecycleRegistration {
+    /// Whether a failure of the handler refuses the action rather than letting it through.
     pub fn fail_closed(&self) -> bool {
         FAIL_CLOSED_KINDS.contains(&self.kind)
     }

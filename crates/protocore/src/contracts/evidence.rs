@@ -24,43 +24,94 @@ use crate::json_utils::{DumpOptions, dumps_serde};
 
 str_enum!(
     /// How a candidate is intended to be delivered to its reader.
-    DeliveryMode { Inline = "inline", Artifact = "artifact", Both = "both" }
+    DeliveryMode {
+        /// The candidate's content is delivered in the answer itself.
+        Inline = "inline",
+        /// The candidate is delivered as stored artifacts.
+        Artifact = "artifact",
+        /// The content in the answer and the artifacts beside it.
+        Both = "both",
+    }
 );
 
 str_enum!(
     /// Visibility policy for candidate content while checks execute.
-    VerificationDelivery { Optimistic = "optimistic", Gated = "gated" }
+    VerificationDelivery {
+        /// The candidate is shown at once; verification runs behind it.
+        Optimistic = "optimistic",
+        /// The candidate is held until verification releases it.
+        Gated = "gated",
+    }
 );
 
 str_enum!(
     /// Outcome of one verification check.
-    VerificationCheckStatus { Passed = "pass", Failed = "fail", Error = "error", Skipped = "skip" }
+    VerificationCheckStatus {
+        /// The check passed.
+        Passed = "pass",
+        /// The check found the candidate wanting.
+        Failed = "fail",
+        /// The check could not run to a verdict.
+        Error = "error",
+        /// The check did not apply.
+        Skipped = "skip",
+    }
 );
 
 str_enum!(
     /// Ordered impact label supplied by a check implementation.
-    VerificationSeverity { Info = "info", Low = "low", Medium = "medium", High = "high", Critical = "critical" }
+    VerificationSeverity {
+        /// Informational; nothing to fix.
+        Info = "info",
+        /// A minor defect.
+        Low = "low",
+        /// A defect worth a repair.
+        Medium = "medium",
+        /// A defect that should block release.
+        High = "high",
+        /// A defect that must block release.
+        Critical = "critical",
+    }
 );
 
 str_enum!(
     /// The policy outcome recorded after verification.
-    ReleaseDecision { Release = "release", Warn = "warn", Block = "block" }
+    ReleaseDecision {
+        /// The candidate is released.
+        Release = "release",
+        /// The candidate is released with a warning.
+        Warn = "warn",
+        /// The candidate is withheld.
+        Block = "block",
+    }
 );
 
 str_enum!(
     /// Durable phase of an optional verification lifecycle.
     VerificationState {
+        /// The run asked for no verification.
         NotRequested = "not_requested",
+        /// The run is still producing its candidate.
         Executing = "executing",
+        /// A candidate is sealed and waits for verification.
         CandidateReady = "candidate_ready",
+        /// The checks are running.
         Verifying = "verifying",
+        /// A repair turn was asked for after a failed check.
         RepairRequested = "repair_requested",
+        /// The run waits for the host to pick the verdict up.
         Pickup = "pickup",
+        /// The candidate was released.
         Released = "released",
+        /// The candidate was released with a warning.
         Warned = "warned",
+        /// The candidate was withheld.
         Blocked = "blocked",
+        /// Verification failed to reach a verdict.
         Failed = "failed",
+        /// Verification was cancelled.
         Cancelled = "cancelled",
+        /// The repair budget ran out before a release.
         BudgetExhausted = "budget_exhausted",
     }
 );
@@ -127,7 +178,9 @@ impl VerificationState {
 #[derive(Clone, Debug, PartialEq, Eq)]
 #[non_exhaustive]
 pub struct InvalidVerificationTransitionError {
+    /// The phase the verification was in.
     pub from_state: VerificationState,
+    /// The phase the change asked for.
     pub to_state: VerificationState,
 }
 
@@ -206,7 +259,9 @@ fn require_non_negative(value: i64, field: &str) -> Result<(), String> {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[non_exhaustive]
 pub struct RequirementsManifest {
+    /// The revision of the requirements, compared when a candidate is verified again.
     pub revision: String,
+    /// The requirements themselves, as the caller wrote them.
     #[serde(default, deserialize_with = "canonical_object_field")]
     pub requirements: Map<String, Value>,
 }
@@ -217,11 +272,16 @@ impl ContractModel for RequirementsManifest {}
 #[derive(Clone, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[non_exhaustive]
 pub struct ArtifactDeclaration {
+    /// The artifact's id within the candidate.
     pub artifact_id: String,
+    /// Where the artifact is stored.
     pub reference: String,
+    /// Its media type.
     pub media_type: String,
+    /// Its size in bytes.
     #[serde(deserialize_with = "lax::int")]
     pub size_bytes: i64,
+    /// The digest of its content.
     pub digest: String,
 }
 
@@ -235,10 +295,14 @@ impl ContractModel for ArtifactDeclaration {
 #[derive(Clone, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[non_exhaustive]
 pub struct CitationSpan {
+    /// The claim in the candidate's text.
     pub claim_id: String,
+    /// The evidence record the claim cites.
     pub evidence_record_id: String,
+    /// Where the claim starts in the candidate's text.
     #[serde(deserialize_with = "lax::int")]
     pub start_offset: i64,
+    /// Where it ends.
     #[serde(deserialize_with = "lax::int")]
     pub end_offset: i64,
 }
@@ -258,12 +322,17 @@ impl ContractModel for CitationSpan {
 #[derive(Clone, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[non_exhaustive]
 pub struct RunTreeOrigin {
+    /// The run that observed the evidence.
     pub run_id: String,
+    /// The root run of its tree.
     pub root_run_id: String,
+    /// How far below the root run it is (0 for the root).
     #[serde(deserialize_with = "lax::int")]
     pub depth: i64,
+    /// The run that started it, for a child run.
     #[serde(default)]
     pub parent_run_id: Option<String>,
+    /// The subagent the run belongs to, for a child run.
     #[serde(default)]
     pub subagent_id: Option<String>,
 }
@@ -322,13 +391,21 @@ impl ContractModel for RunTreeOrigin {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[non_exhaustive]
 pub struct EvidenceRecord {
+    /// The record's id within the ledger.
     pub record_id: String,
+    /// Where in the run tree it was observed.
     pub origin: RunTreeOrigin,
+    /// The trusted producer that wrote it.
     pub producer_id: String,
+    /// The revision of that producer.
     pub producer_revision: String,
+    /// The id of the thing observed.
     pub subject_id: String,
+    /// Where the thing observed is.
     pub subject_reference: String,
+    /// The digest of the observation.
     pub digest: String,
+    /// When it was observed.
     #[serde(default = "Timestamp::now_utc")]
     pub observed_at: Timestamp,
     /// Canonical: keys sorted, recursively.
@@ -346,7 +423,9 @@ impl ContractModel for EvidenceRecord {
 #[derive(Clone, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[non_exhaustive]
 pub struct EvidenceProducerBinding {
+    /// The producer's id.
     pub producer_id: String,
+    /// The producer's revision.
     pub producer_revision: String,
 }
 
@@ -361,10 +440,13 @@ impl ContractModel for EvidenceProducerBinding {
 #[derive(Clone, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[non_exhaustive]
 pub struct ToolEvidenceContext {
+    /// Trusted immutable run-tree identity for evidence produced here.
     #[serde(default)]
     pub origin: Option<RunTreeOrigin>,
+    /// Registered producer binding for this execution.
     #[serde(default)]
     pub producer_binding: Option<EvidenceProducerBinding>,
+    /// Whether a parallel replay owns ordered admission for this invocation.
     #[serde(default, deserialize_with = "lax::boolean")]
     pub admission_deferred: bool,
 }
@@ -395,8 +477,11 @@ impl ContractModel for ToolEvidenceContext {
 #[derive(Clone, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[non_exhaustive]
 pub struct InheritedEvidencePrefix {
+    /// The ledger the prefix was taken from.
     pub source_id: String,
+    /// The ids of the records it carries, in order.
     pub record_ids: Vec<String>,
+    /// The digest of those records.
     pub digest: String,
 }
 
@@ -422,10 +507,19 @@ impl ContractModel for InheritedEvidencePrefix {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[non_exhaustive]
 pub struct EvidenceLedger {
+    /// The ledger's id.
     pub ledger_id: String,
+    /// An open ledger belongs to the exact engine attempt that created it.  The binding is
+    /// independent of its records so a ledger cannot be moved to a sibling before the first
+    /// observation is appended.
     pub attempt_owner: RunTreeOrigin,
+    /// The records, in the order they were appended.
     #[serde(default)]
     pub records: Vec<EvidenceRecord>,
+    /// Evidence this ledger opened on top of rather than observed.  Its records were produced
+    /// outside this run tree, so they cannot enter `records` without breaking the owner binding
+    /// above; carrying them by reference keeps the binding exact and still lets a candidate cite
+    /// them.
     #[serde(default)]
     pub inherited: Option<InheritedEvidencePrefix>,
 }
@@ -552,7 +646,9 @@ impl ContractModel for EvidenceLedger {
 #[derive(Clone, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[non_exhaustive]
 pub struct EvidenceLedgerReference {
+    /// The ledger's id.
     pub ledger_id: String,
+    /// The ledger's digest when the candidate used it.
     pub digest: String,
 }
 
@@ -564,7 +660,9 @@ impl ContractModel for EvidenceLedgerReference {}
 #[serde(untagged)]
 #[non_exhaustive]
 pub enum CandidateBlock {
+    /// A text block.
     Text(TextBlock),
+    /// A reference to a stored image.
     ImageRef(ImageRefBlock),
 }
 
@@ -606,20 +704,32 @@ fn reader_visible(blocks: &[CandidateBlock]) -> bool {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[non_exhaustive]
 pub struct CandidateBundle {
+    /// The candidate's id.
     pub candidate_id: String,
+    /// The run that produced it.
     pub run_id: String,
+    /// Which generation attempt of the run produced it (1 for the first).
     #[serde(deserialize_with = "lax::int")]
     pub generation_attempt: i64,
+    /// Where the candidate's content is stored, when it is not inline.
     #[serde(default)]
     pub content_reference: Option<String>,
+    /// Candidates contain only reader-facing blocks with scalar immutable fields. Operational tool
+    /// blocks retain mutable metadata by contract and belong to run history, not to a sealed
+    /// deliverable.
     #[serde(default)]
     pub content_blocks: Vec<CandidateBlock>,
+    /// The artifacts the candidate declares.
     #[serde(default)]
     pub artifacts: Vec<ArtifactDeclaration>,
+    /// The requirements it is verified against.
     pub requirements: RequirementsManifest,
+    /// The evidence ledger it used.
     pub evidence_ledger: EvidenceLedgerReference,
+    /// The citations of its claims.
     #[serde(default)]
     pub citations: Vec<CitationSpan>,
+    /// How it is delivered to the reader.
     pub delivery_mode: DeliveryMode,
     /// A set in the reference: serialised in the order the set iterates,
     /// which Python does not fix; kept here sorted and without duplicates.
@@ -662,12 +772,17 @@ impl ContractModel for CandidateBundle {
 #[derive(Clone, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[non_exhaustive]
 pub struct VerificationFinding {
+    /// A machine-readable code of the finding.
     pub code: String,
+    /// How serious it is.
     pub severity: VerificationSeverity,
+    /// The evidence records the finding rests on.
     #[serde(default)]
     pub evidence_record_ids: Vec<String>,
+    /// The citations the finding is about.
     #[serde(default)]
     pub citation_spans: Vec<CitationSpan>,
+    /// What a repair turn should change, when the check can say.
     #[serde(default)]
     pub repair_hint: Option<String>,
 }
@@ -684,10 +799,13 @@ impl ContractModel for VerificationFinding {
 #[derive(Clone, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[non_exhaustive]
 pub struct VerificationResourceUse {
+    /// Model tokens the check spent.
     #[serde(deserialize_with = "lax::int")]
     pub tokens: i64,
+    /// How long the check ran, in milliseconds.
     #[serde(deserialize_with = "lax::int")]
     pub duration_ms: i64,
+    /// What the check cost, in millionths of the currency unit.
     #[serde(deserialize_with = "lax::int")]
     pub cost_microunits: i64,
 }
@@ -704,16 +822,22 @@ impl ContractModel for VerificationResourceUse {
 #[derive(Clone, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[non_exhaustive]
 pub struct VerificationCheckResult {
+    /// The check's id.
     pub check_id: String,
+    /// The check's revision.
     pub revision: String,
+    /// Whether it passed, failed or could not decide.
     pub status: VerificationCheckStatus,
+    /// How serious its outcome is.
     pub severity: VerificationSeverity,
+    /// What it found.
     #[serde(default)]
     pub findings: Vec<VerificationFinding>,
     /// A strict bool: only `true` / `false`.
     pub deterministic: bool,
     /// A strict bool: only `true` / `false`.
     pub idempotent: bool,
+    /// What it spent.
     pub resource_use: VerificationResourceUse,
 }
 
@@ -728,11 +852,17 @@ impl ContractModel for VerificationCheckResult {
 #[derive(Clone, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[non_exhaustive]
 pub struct VerificationReport {
+    /// The report's id.
     pub report_id: String,
+    /// The candidate verified.
     pub candidate_id: String,
+    /// The verification profile used.
     pub profile_id: String,
+    /// The profile's revision.
     pub profile_revision: String,
+    /// The result of each check.
     pub results: Vec<VerificationCheckResult>,
+    /// Whether the candidate may be released.
     pub decision: ReleaseDecision,
 }
 
@@ -746,18 +876,27 @@ impl ContractModel for VerificationReport {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[non_exhaustive]
 pub struct CandidateReleasedProjection {
+    /// The candidate released.
     pub candidate_id: String,
+    /// The report that approved it.
     pub report_id: String,
+    /// The decision of that report.
     pub decision: ReleaseDecision,
+    /// Where the content is stored, when it is not inline.
     #[serde(default)]
     pub content_reference: Option<String>,
+    /// The content the reader sees.
     #[serde(default)]
     pub content_blocks: Vec<CandidateBlock>,
+    /// The artifacts released with it.
     #[serde(default)]
     pub artifacts: Vec<ArtifactDeclaration>,
+    /// The citations of its claims.
     #[serde(default)]
     pub citations: Vec<CitationSpan>,
+    /// The evidence ledger it used.
     pub evidence_ledger: EvidenceLedgerReference,
+    /// How it is delivered to the reader.
     pub delivery_mode: DeliveryMode,
 }
 
@@ -842,16 +981,22 @@ pub fn exclude_none(value: &Value) -> Value {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct VerificationLifecycle {
+    /// The phase the verification is in.
     #[serde(default = "not_requested")]
     pub state: VerificationState,
+    /// The evidence ledger, once one is open.
     #[serde(default)]
     pub ledger: Option<EvidenceLedger>,
+    /// The sealed candidate, once there is one.
     #[serde(default)]
     pub candidate: Option<CandidateBundle>,
+    /// The latest verification report.
     #[serde(default)]
     pub report: Option<VerificationReport>,
+    /// How many repair cycles ran.
     #[serde(default, deserialize_with = "lax::int")]
     pub repair_cycles: i64,
+    /// Why the state could not be restored from a snapshot, when it could not.
     #[serde(default)]
     pub restore_error: Option<String>,
 }
