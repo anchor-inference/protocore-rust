@@ -254,7 +254,7 @@ page of the area that has them under "Known differences".
     `Model(**ok)` be no slower than before.
 11. **The text of a `TypeError` for wrong arguments of a native method that
     PyO3 binds.** The exception and its type are the pin's on every bad call
-    of every native public callable (2 474 calls of 428 callables, held by
+    of every native public callable (2 487 calls of 617 callables, held by
     `crates/protocore-py/tests/test_types_call_error_type.py` against the
     pin), and the error is raised before the method does anything. Where the
     native method binds its arguments by the pin's signature (the
@@ -262,13 +262,13 @@ page of the area that has them under "Known differences".
     `ToolDispatcher` and `super().__init__` of a subclass of it,
     `restore_deadline_clock`, `TokenBudgets`, the native dataclasses, the
     memory tools, ...) the text is the interpreter's too. Elsewhere PyO3
-    writes it (905 of the 2 474 texts on 3.12): a constructor is named
+    writes it (911 of the 2 487 texts on 3.12, of 431 callables): a constructor is named
     `X.__new__()` where the pin names `X.__init__()`, `self` is not counted
     (`takes 0 positional arguments but 1 was given` where the pin has
     `takes 1 positional argument but 2 were given`), "positional arguments"
     stays plural for one, the keyword-only arguments given with too many
     positional ones are not named, too many positional arguments are
-    reported before an unknown keyword - so in 390 texts the name of the
+    reported before an unknown keyword - so in 393 texts the name of the
     argument the pin's text names (`'zz'` of `got an unexpected keyword
     argument 'zz'`) is not in PyO3's - and 3.13's "Did you mean" is missing.
     Recipe for a host: catch the `TypeError` and do not parse its text.
