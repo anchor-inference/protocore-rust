@@ -307,6 +307,38 @@ fn left_at_end(
     drop(displaced);
 }
 
+/// `async for evt in policy.apply(turn)` for the crate's policy `make`
+/// builds for the engine of the host's `turn`: its events yielded as they
+/// happen, what it writes into the turn's flags and outcome written into
+/// the host's `turn` as it goes.
+pub(crate) fn apply_native(
+    turn: &Bound<'_, PyAny>,
+    make: impl FnOnce(
+        &protocore::runtime::query_engine::QueryEngine,
+    ) -> PyResult<Arc<dyn protocore::runtime::turn_policies::NativeTurnPolicy>>,
+) -> PyResult<Py<PyAny>> {
+    let owner = turn.getattr("engine")?;
+    let engine = native_engine(&owner)?;
+    let native = native_turn(turn, &engine)?;
+    let policy = make(&engine)?;
+    let (write_back, left) = WriteBack::new(turn, &native);
+    let (after, each) = write_back.hooks();
+    events_reporting(
+        &owner,
+        engine,
+        Box::new(move |_engine, cx| {
+            Box::pin(async move {
+                let ran =
+                    core::apply_policy_reporting(&cx, &*policy, &native, report_into(&left)).await;
+                left_at_end(&ran, &native, &left);
+                ran.map(|()| None)
+            })
+        }),
+        Some(after),
+        Some(each),
+    )
+}
+
 // ---- _turn_at -------------------------------------------------------------------------
 
 /// `_turn_at(engine, flags, coordinate, *, ...)` (`query.py:1024`): one
@@ -565,34 +597,11 @@ impl PyTerminalNudgePolicy {
     }
 
     /// `async for evt in policy.apply(turn)`.
-    fn apply(&self, turn: &Bound<'_, PyAny>) -> PyResult<Py<PyAny>> {
+    fn apply(slf: &Bound<'_, Self>, turn: &Bound<'_, PyAny>) -> PyResult<Py<PyAny>> {
         let py = turn.py();
         let owner = turn.getattr("engine")?;
-        let engine = native_engine(&owner)?;
-        let native = native_turn(turn, &engine)?;
-        let policy = self.native(py, &owner)?;
-        let (write_back, left) = WriteBack::new(turn, &native);
-        let (after, each) = write_back.hooks();
-        events_reporting(
-            &owner,
-            engine,
-            Box::new(move |engine, cx| {
-                Box::pin(async move {
-                    let ran = core::apply_policy_reporting(
-                        &engine,
-                        &cx,
-                        &policy,
-                        &native,
-                        report_into(&left),
-                    )
-                    .await;
-                    left_at_end(&ran, &native, &left);
-                    ran.map(|()| None)
-                })
-            }),
-            Some(after),
-            Some(each),
-        )
+        let policy = slf.get().native(py, &owner)?;
+        apply_native(turn, move |_| Ok(Arc::new(policy)))
     }
 }
 
