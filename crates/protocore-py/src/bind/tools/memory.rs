@@ -29,6 +29,7 @@ frozen_py_model!(
     load = core::load_remember,
 );
 crate::model_class_meta!(PyRememberInput, "RememberInput");
+crate::model_pydantic_schema!(PyRememberInput);
 
 frozen_py_model!(
     PyRecallInput,
@@ -41,6 +42,7 @@ frozen_py_model!(
     load = core::load_recall,
 );
 crate::model_class_meta!(PyRecallInput, "RecallInput");
+crate::model_pydantic_schema!(PyRecallInput);
 
 frozen_py_model!(
     PyForgetInput,
@@ -52,6 +54,7 @@ frozen_py_model!(
     validate = core::check_forget,
 );
 crate::model_class_meta!(PyForgetInput, "ForgetInput");
+crate::model_pydantic_schema!(PyForgetInput);
 
 /// `_normalise_kind(value)`.
 #[pyfunction]
