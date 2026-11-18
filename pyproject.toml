@@ -63,7 +63,11 @@ module-name = "protocore._rs"
 data = "dist-data"
 features = ["pyo3/extension-module"]
 # The sdist builds with the toolchain the wheels are built with.
-include = [{ path = "rust-toolchain.toml", format = "sdist" }]
+include = [
+    { path = "rust-toolchain.toml", format = "sdist" },
+    # `data` is not part of an sdist unless it is named: a wheel built from the archive carries the record too.
+    { path = "dist-data/**/*", format = "sdist" },
+]
 
 [tool.pytest.ini_options]
 asyncio_mode = "auto"
