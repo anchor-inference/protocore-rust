@@ -257,18 +257,24 @@ fn is_default(value: &Bound<'_, PyAny>, default: &str) -> PyResult<bool> {
 }
 
 /// The facade's `turn` as the crate's, its engine the host's object.
-fn read_turn(turn: &Bound<'_, PyAny>, ctx: &HostCtx) -> PyResult<(TurnContext, Written)> {
+fn read_turn(
+    turn: &Bound<'_, PyAny>,
+    ctx: &HostCtx,
+    native_engine: Option<&protocore::runtime::query_engine::QueryEngine>,
+) -> PyResult<(TurnContext, Written)> {
     let engine = turn.getattr("engine")?;
+    // The run a native engine object stands for is read natively; any other
+    // object member by member.
+    let state: Arc<dyn protocore::ports::policy::TurnState> = match native_engine {
+        Some(native) => native.turn_state(),
+        None => Arc::new(HostEngine(Arc::new(engine.unbind()))),
+    };
     let coordinate: TurnCoordinate = enum_value(&turn.getattr("coordinate")?)?
         .parse()
         .map_err(pyo3::exceptions::PyValueError::new_err)?;
     let flags = flags_from_host(&turn.getattr("flags")?)?;
     let outcome = outcome_from_host(&turn.getattr("outcome")?)?;
-    let mut native = TurnContext::new(
-        Arc::new(HostEngine(Arc::new(engine.unbind()))),
-        TurnFlagsCell::new(flags.clone()),
-        coordinate,
-    );
+    let mut native = TurnContext::new(state, TurnFlagsCell::new(flags.clone()), coordinate);
     native.outcome = TurnOutcomeCell::new(outcome.clone());
     native.text_emitted = turn.getattr("text_emitted")?.is_truthy()?;
     native.reasoning_emitted = turn.getattr("reasoning_emitted")?.is_truthy()?;
@@ -350,6 +356,7 @@ fn read_turn(turn: &Bound<'_, PyAny>, ctx: &HostCtx) -> PyResult<(TurnContext, W
 
 /// One application, as a drive of its own.
 struct Apply {
+    native_engine: Option<protocore::runtime::query_engine::QueryEngine>,
     policy: Py<PyAny>,
     turn: Arc<Py<PyAny>>,
     build: Option<Build>,
@@ -374,21 +381,28 @@ impl TurnBody for Apply {
 
     fn run(self: Box<Self>, drive: Drive) -> BoxFuture<'static, DriveResult> {
         let Apply {
+            native_engine,
             policy,
             turn,
             build,
             stored,
         } = *self;
         Box::pin(async move {
-            let ports = crate::rt::gil::py_enter(crate::rt::callable::no_ports);
             let scope: Arc<dyn protocore::ports::DriveScope> = drive.clone();
-            let cx = CallCx::new(scope, ports, drive.id(), String::new(), String::new());
+            let cx = match &native_engine {
+                Some(engine) => engine.call_cx(scope, drive.id()),
+                None => {
+                    let ports = crate::rt::gil::py_enter(crate::rt::callable::no_ports);
+                    CallCx::new(scope, ports, drive.id(), String::new(), String::new())
+                }
+            };
             let build = build.expect("an application runs once");
             let turn_obj = turn.clone();
+            let native_engine = native_engine.clone();
             let built = on_host(&cx, &turn_obj, move |turn| {
                 let py = turn.py();
                 let ctx = HostCtx::new(turn.getattr("engine")?.unbind());
-                let (native, written) = read_turn(turn, &ctx)?;
+                let (native, written) = read_turn(turn, &ctx, native_engine.as_ref())?;
                 let made = build(policy.bind(py), &ctx, &native)?;
                 Ok((ctx, native, written, made))
             });
@@ -434,6 +448,7 @@ pub(crate) fn apply(
     let stream = Py::new(
         py,
         TurnStream::new(Box::new(Apply {
+            native_engine: crate::engine::view::native_engine(&turn.getattr("engine")?).ok(),
             policy: policy.clone().unbind(),
             turn: Arc::new(turn.clone().unbind()),
             build: Some(build),
