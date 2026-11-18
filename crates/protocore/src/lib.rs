@@ -17,6 +17,8 @@
 // One call needs unsafe code (the monotonic clock, `exec::clock`); it is
 // allowed where it is made and nowhere else.
 #![deny(unsafe_code)]
+// Every public item says what it is: the crate is a library for Rust hosts.
+#![deny(missing_docs)]
 
 pub mod constants;
 pub mod contracts;
