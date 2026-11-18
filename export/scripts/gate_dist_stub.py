@@ -104,8 +104,13 @@ def check() -> list[str]:
     elif expected.read_text(encoding="utf-8") != stub_metadata(project):
         problems.append(f"{expected.relative_to(REPO_ROOT).as_posix()} is out of date with pyproject.toml "
                         "(export/scripts/gate_dist_stub.py write)")
-    if 'data = "dist-data"' not in (REPO_ROOT / "pyproject.toml").read_text(encoding="utf-8"):
+    maturin = tomllib.loads((REPO_ROOT / "pyproject.toml").read_text(encoding="utf-8")).get("tool", {}).get("maturin", {})
+    if maturin.get("data") != "dist-data":
         problems.append('pyproject.toml: [tool.maturin] does not ship `data = "dist-data"`')
+    # `data` is not in an sdist unless named: a wheel built from the archive would lack the record.
+    if not any(item.get("format") == "sdist" and str(item.get("path", "")).startswith("dist-data")
+               for item in maturin.get("include", [])):
+        problems.append('pyproject.toml: [tool.maturin] include does not put dist-data/ into the sdist')
     return problems
 
 

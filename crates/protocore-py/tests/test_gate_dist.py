@@ -149,6 +149,18 @@ def test_a_stub_of_the_tree_that_drifted_from_pyproject_is_found(tmp_path: Path,
     assert any("out of date" in p for p in gate_dist_stub.check())
 
 
+def test_the_sdist_carries_the_record_too(tmp_path: Path, monkeypatch) -> None:
+    """``data`` is left out of an sdist unless ``include`` names it: a wheel built from the archive would not answer."""
+    shutil.copytree(ROOT / "dist-data", tmp_path / "dist-data")
+    text = (ROOT / "pyproject.toml").read_text(encoding="utf-8")
+    assert '{ path = "dist-data/**/*", format = "sdist" }' in text
+    (tmp_path / "pyproject.toml").write_text(text.replace('{ path = "dist-data/**/*", format = "sdist" },', ""),
+                                             encoding="utf-8")
+    monkeypatch.setattr(gate_dist_stub, "REPO_ROOT", tmp_path)
+    monkeypatch.setattr(gate_dist_stub, "DATA_DIR", tmp_path / "dist-data")
+    assert any("into the sdist" in p for p in gate_dist_stub.check())
+
+
 @pytest.mark.parametrize("extra", ["testing", "openai", "mcp", "dev"])
 def test_every_extra_of_the_project_is_in_the_record(extra: str) -> None:
     assert extra in PYPROJECT["optional-dependencies"]
