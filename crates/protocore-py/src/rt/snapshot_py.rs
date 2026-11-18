@@ -185,6 +185,9 @@ fn shape_key<'a>(scratch: &'a mut String, map: &Map<String, Value>) -> &'a str {
 /// down, the strings and numbers the kept objects. The depth is the one
 /// [`MessageViews::compile`] admitted.
 fn run<'py>(py: Python<'py>, ops: &mut std::slice::Iter<'_, Op>) -> PyResult<Bound<'py, PyAny>> {
+    // The interpreter's limit was taken when the program was made; the
+    // stack of this thread is checked again, as it may be another's.
+    crate::rt::depth::room(c" while converting a snapshot")?;
     let Some(op) = ops.next() else {
         return Err(pyo3::exceptions::PyRuntimeError::new_err(
             "a kept snapshot program ended early",
