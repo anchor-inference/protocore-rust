@@ -985,11 +985,28 @@ impl RoundContext {
 
 /// `_turn_budget_after(outcome, max_messages, flags)` (`query.py:985`).
 fn turn_budget_after(outcome: &TurnPolicyOutcome, max_messages: i64, flags: &TurnFlagsCell) -> i64 {
-    if let Some(budget) = outcome.turn_budget {
+    budget_after_restart(
+        outcome.turn_budget,
+        outcome.extra_turn,
+        max_messages,
+        flags.snapshot().assistant_message_idx,
+    )
+}
+
+/// [`turn_budget_after`] over the values it reads: the budget a policy set,
+/// whether it asked for one more message, the loop's budget and where the
+/// loop is.
+pub fn budget_after_restart(
+    turn_budget: Option<i64>,
+    extra_turn: bool,
+    max_messages: i64,
+    assistant_message_idx: i64,
+) -> i64 {
+    if let Some(budget) = turn_budget {
         return budget;
     }
-    if outcome.extra_turn {
-        return max_messages.max(flags.snapshot().assistant_message_idx + 1);
+    if extra_turn {
+        return max_messages.max(assistant_message_idx + 1);
     }
     max_messages
 }
@@ -3177,7 +3194,7 @@ pub mod policies {
     }
 
     /// `_preserve_completed_answer_on_stream_error` (`query.py:8478`).
-    fn preserve_completed_answer_on_stream_error(
+    pub fn preserve_completed_answer_on_stream_error(
         engine: &QueryEngine,
     ) -> Result<bool, crate::ports::PortError> {
         use crate::contracts::types::{

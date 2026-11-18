@@ -652,6 +652,12 @@ pub(super) fn rehydrate_satisfied_from_history(engine: &QueryEngine) {
     }
 }
 
+/// `_is_runtime_internal_metadata_key(key)` (`query.py:10707`): a name of
+/// the runtime's own that a run's metadata envelope may not set on a tool.
+pub fn is_runtime_internal_metadata_key(key: &str) -> bool {
+    key == TOOL_CALL_ID_METADATA_KEY || key.starts_with(RUNTIME_INTERNAL_METADATA_PREFIX)
+}
+
 /// `_merge_run_metadata_into(metadata, engine.run_state)` and
 /// `_stamp_advertised_tools(metadata, engine, tool_name)`.
 pub(super) fn tool_metadata(
@@ -663,7 +669,7 @@ pub(super) fn tool_metadata(
     let mut metadata = MetaMap::new();
     let run_metadata = engine.run_state().with(|d| d.run_metadata.clone());
     for (key, value) in run_metadata {
-        if key == TOOL_CALL_ID_METADATA_KEY || key.starts_with(RUNTIME_INTERNAL_METADATA_PREFIX) {
+        if is_runtime_internal_metadata_key(&key) {
             continue;
         }
         metadata.insert(key, value);

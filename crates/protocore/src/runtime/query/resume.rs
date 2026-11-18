@@ -583,17 +583,23 @@ pub struct RestoredQueue {
     pub items: Vec<Value>,
 }
 
+/// `_restored_queue_text(items)` (`query.py:1600`): the stripped texts of
+/// the items that have any, a blank line between two.
+pub fn restored_queue_text<'a>(texts: impl IntoIterator<Item = &'a str>) -> String {
+    texts
+        .into_iter()
+        .map(crate::runtime::skill_index::py_strip)
+        .filter(|text| !text.is_empty())
+        .collect::<Vec<_>>()
+        .join("\n\n")
+}
+
 /// `restore_queued_items(engine)` (`runtime/live_control.py:182`): the
 /// steer and follow-up queues drained, each item whole, steers first;
 /// `_restored_queue_text(items)` (`query.py:1601`) beside them.
 pub fn restore_queued_items(engine: &QueryEngine) -> Result<RestoredQueue, TurnError> {
     let items = engine.with_state_host(|s| s.live_queues.restore());
-    let text = items
-        .iter()
-        .map(|item| item.stripped())
-        .filter(|text| !text.is_empty())
-        .collect::<Vec<_>>()
-        .join("\n\n");
+    let text = restored_queue_text(items.iter().map(|item| item.text.as_str()));
     Ok(RestoredQueue {
         text,
         items: items
