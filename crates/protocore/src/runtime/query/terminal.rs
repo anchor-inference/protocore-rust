@@ -1228,7 +1228,7 @@ pub fn forced_terminal_working_again(engine: &QueryEngine) -> bool {
 }
 
 /// `_is_needs_work_refusal(block, terminal_tool, call_names)` (`query.py:9661`).
-fn is_needs_work_refusal(
+pub fn is_needs_work_refusal(
     block: &crate::contracts::types::ToolResultBlock,
     terminal_tool: &str,
     call_names: &std::collections::HashMap<&str, &str>,
@@ -2027,7 +2027,7 @@ fn json_truthy(value: &Value) -> bool {
 }
 
 /// `_answer_names_file(answer, path)` (`query.py:9196`).
-fn answer_names_file(answer: &str, path: &str) -> bool {
+pub fn answer_names_file(answer: &str, path: &str) -> bool {
     use crate::runtime::text_analysis::pystr::casefold;
     let haystack = casefold(&answer.replace('\\', "/"));
     let mut needle = py_strip(path).replace('\\', "/");
