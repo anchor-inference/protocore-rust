@@ -55,6 +55,17 @@ floor, the wind-down notice, outcome and narrowed policy);
 `crates/protocore/tests/terminal_golden.rs` replays them; the gate runs
 `--check` (`export/gate/gate.d/terminal.toml`).
 
+A consultation the host drives (`_CORE_TURN_POLICIES.apply(turn)`, a
+native policy's `apply(turn)`) writes into the host's `TurnContext` as it
+goes, as the pin's policies do: before each event reaches the consumer the
+binding writes the flags in place and the outcome - in place while it is the
+same outcome, as a new `TurnPolicyOutcome` assigned to `turn.outcome` where
+the pin assigns one (a fresh one before each policy of the set, the
+consultation's granted one after it); the crate reports the state before
+each event (`terminal::apply_*_reporting`, `TurnPolicyRegistry::apply_observed`).
+A consumer that closes the generator keeps what was written before the
+event it had (`test_terminal_consultation_writes.py`).
+
 ## Boundary
 
 - The module functions that take an `engine` take the native engine; any

@@ -96,19 +96,8 @@ when it is part of the same mechanism: every one of those is in the next
 section, "Silent differences the owner decides on". Both are detailed in the
 page of the area that has them under "Known differences".
 
-1. **A refused write of a failed attempt's partial ends the turn after the
-   policy** ([`native/stream.md`](native/stream.md)). A `TurnCallback`
-   returns a `Result`: a host's `record_partial_attempt` that raises makes
-   the policy that called it raise, at the call, as in the pin. The loop's
-   own write of a failed attempt's partial
-   (`partial(_persist_partial_attempt_to_history, ...)`) is refused with a
-   `TurnError`, which the callback cannot carry: the refusal is kept and
-   raised by the loop as soon as the consultation of the policy returns, and
-   it wins over the policy's outcome, so the turn fails with it. Why not
-   removed: the callback's signature is the crate's, shared by every policy,
-   and carrying a `TurnError` through it would put the loop's error type into
-   every policy. What the policy does after the refused write is in the next
-   section.
+1. *Fixed since `14acf136`* (a refused write of a failed attempt's partial):
+   see "Fixed since `14acf136`" below.
 2. **Replacing a part the native turn calls directly is refused, not ignored.**
    A method replaced on the instance or the class of an engine's
    `ContextManager` other than its compaction (`force_compaction`,
@@ -122,9 +111,12 @@ page of the area that has them under "Known differences".
    instance are called; `None` there is refused. A compaction pass through
    the host's manager in a run with a request manifest sink is refused (the
    summariser's requests would be the manager's to record). A
-   `ToolDispatcher` subclass at `engine._tool_dispatcher` that overrides
-   `_apply_consecutive_error_cap` or `_error_signature` is refused at the
-   assignment. Why not removed: the turn calls these parts as Rust; reaching
+   `ToolDispatcher` at `engine._tool_dispatcher` that defines
+   `_apply_consecutive_error_cap` or `_error_signature` (on the instance or a
+   class of its MRO) is refused at the assignment, or at the next
+   application of the cap when it is defined later. A host that replaced
+   `correctness_bind.lifecycle_registry` has its turns refused when they
+   open (a direct `fire_lifecycle` call does call it). Why not removed: the turn calls these parts as Rust; reaching
    a replacement would put a call into Python on every round of every turn.
    Tests that patch module functions the crate calls itself are *native
    exceptions* with a substitute test in the crate or the binding
@@ -314,11 +306,7 @@ depends on the pin's behaviour here gets the wheel's without a word.
    runtime, or the loop's own thread when the consumer polls
    ([`native/compat.md`](native/compat.md)). Which of the two is not part of
    the contract; that the object may be called off the loop's thread is.
-4. **A policy runs to its end past a refused write of the partial** (the
-   silent part of deviation 1): what the policy does after the loop's write
-   was refused - its further calls into the host, its writes to the turn's
-   context - happens, where in the pin the exception leaves the policy at the
-   call and the rest does not run.
+4. *Fixed since `14acf136`* (a policy past a refused write of the partial): see "Fixed since `14acf136`" below.
 5. **Values the native types hold differently**
    ([`native/bridge.md`](native/bridge.md),
    [`native/context-manager.md`](native/context-manager.md),
@@ -333,50 +321,20 @@ depends on the pin's behaviour here gets the wheel's without a word.
 6. **Rust's Unicode tables** for case folding and `\s`/IGNORECASE (U+001C..U+001F,
    U+0130/U+0131); the stemmers and tool-name ordering are checked against
    golden files recorded on the pin.
-7. **What the engine's typed state hands out** (the silent parts of
-   deviation 7): `RuleFile`, `CommandGrant` and the paths are frozen values,
-   read as new objects of the state's values each time
-   (`engine.discovered_rules[0] is engine.discovered_rules[0]` is false); a
-   list the turn itself replaces (the usage ledger's append, the live-control
-   queue operations) keeps the sequence handed out, so the host's sequence
-   stays live where the pin's old list would be cut off; the `file_op_facts`
-   list of a `CompactCheckpoint` the host made and kept before assigning the
-   checkpoint is copied without a warning (a field of a model, not an
-   attribute of the engine).
-8. **The per-tool soft cap's lock** ([`native/dispatch.md`](native/dispatch.md)).
-   The cap counts under the run state's native lock instead of awaiting the
-   host's `cap_state.lock`; where the pin would mint a fresh `asyncio.Lock`,
-   `cap_state.lock` stays `None`. Counts are serialised either way; a
-   dispatch that starts while another has counted and not written back keeps
-   that count, and a run state the dispatch cannot read in or write back
-   fails the dispatch.
+7. **What the engine's typed state hands out** (the silent part of
+   deviation 7 left): the `file_op_facts` list of a `CompactCheckpoint` the
+   host made and kept before assigning the checkpoint is copied without a
+   warning (a field of a model, not an attribute of the engine). The
+   identity of the frozen list items and the lists the turn assigns afresh
+   are fixed since `14acf136` (below).
+8. *Fixed since `14acf136`* (the per-tool soft cap's lock): see "Fixed since `14acf136`" below.
 9. **The documents of a replaced `AnalyzedCatalogue` / `ToolIndex`** the
    registry builds through are handed over in name order, not in
    registration order ([`native/tools.md`](native/tools.md)).
-10. **What the turn reads off a host's `ToolDispatcher`, and when**
-    ([`native/dispatch.md`](native/dispatch.md)). The dispatcher at
-    `engine._tool_dispatcher` is read once, when it is assigned: its
-    `_roles` and `_resilience_classifier` as they are then, and its
-    `_apply_consecutive_error_cap` / `_error_signature` looked for in the
-    `__dict__` of the classes of its MRO only. An override set on the
-    instance, a class changed after the assignment, or roles replaced later
-    are not seen; the pin reads
-    `_ensure_tool_dispatcher(engine)._apply_consecutive_error_cap` at every
-    application.
-11. **`correctness_bind.fire_lifecycle` on an engine that is not the
-    wheel's** runs the logic of `lifecycle_registry` inline: a host that
-    replaced `correctness_bind.lifecycle_registry` is not called there,
-    where the pin calls it by its module name.
-12. **Policy consultations driven by the host** (`_CORE_TURN_POLICIES.apply`,
-    a native policy's `apply`): the flags and the outcome are written back
-    onto the host's `TurnContext` when the consultation's drive ends - at
-    its end, or when a consumer that closed the generator early (`aclose`,
-    `break`) had it cancelled - not as each policy goes. A consumer that
-    stops after an event the drive has already gone past gets the state the
-    drive reached, which can be further than the pin's step.
-13. **The user message a turn admits** is a new object in `engine.history`
-    and in the provider's request, not the object passed to `run()`; a
-    change the provider makes to it in place reaches neither.
+10. *Fixed since `14acf136`* (what the cap reads off a host's `ToolDispatcher`): see "Fixed since `14acf136`" below.
+11. *Fixed since `14acf136`* (`fire_lifecycle` and `lifecycle_registry`): see "Fixed since `14acf136`" below.
+12. *Fixed since `14acf136`* (policy consultations driven by the host): see "Fixed since `14acf136`" below.
+13. *Fixed since `14acf136`* (the user message a turn admits): see "Fixed since `14acf136`" below.
 14. **The text of a `TypeError` for wrong arguments of a native method.**
     The type is the pin's, and it is raised before the method does
     anything. Where the native method binds its arguments by the pin's
@@ -396,6 +354,54 @@ Not deviations but still open, so as not to be read as accepted: the
 `source_shape` nodes that have no substitute test yet and the one `stub` node
 counted at the top of this page. The benchmark targets and the node counts are
 reported by the gate on every run ([`native/gate.md`](native/gate.md)).
+
+### Fixed since `14acf136`
+
+Each was a silent difference (or, for the first, the loud deviation 1); each
+now behaves as the pin, with a test that fails on `14acf136` and passes on
+the pin's reference interpreter.
+
+- **A refused write of the partial** (deviation 1, silent 4;
+  [`native/stream.md`](native/stream.md)). The loop's own write of a failed
+  attempt's partial, when refused, is the `record_partial_attempt`
+  callback's error: the `TurnError` travels inside the `PortError` and
+  leaves the policy at the call, as the pin's exception does. A policy that
+  raises it on ends the turn with the loop's own error; one that catches it
+  goes on. Test: `stream_partial_attempt.rs`
+  (`a_refused_write_of_the_partial_is_raised_at_the_call`).
+- **What the engine's typed state hands out** (silent 7;
+  [`native/engine-surface.md`](native/engine-surface.md), "Live lists").
+  `RuleFile`, `CommandGrant` and the paths read as one object between reads
+  (the object put in, else the one first read); `usage_rows` and the
+  live-control queues, which the pin's turn assigns afresh, leave a host
+  that kept the old sequence with the old list. Test:
+  `test_engine_surface_turn_replaced_lists.py`.
+- **The soft cap's lock** (silent 8; [`native/dispatch.md`](native/dispatch.md)).
+  `cap_state.lock` ends as on the pin: the lock it had, the run's shared
+  lock, or a fresh `asyncio.Lock` when neither can be awaited. Test:
+  `test_dispatch_soft_cap_lock.py`.
+- **A host's `ToolDispatcher`** (silent 10; [`native/dispatch.md`](native/dispatch.md)).
+  `_roles`, `_resilience_classifier` and an override of the cap are seen at
+  each application of the cap, as the pin's lookup does. Without a change
+  to the object's type or instance `__dict__` since the last read the check
+  is one atomic load (the interpreter's type and dictionary watchers move a
+  counter); no call into Python on a round. Test:
+  `test_dispatch_host_dispatcher.py`.
+- **`fire_lifecycle` and `lifecycle_registry`** (silent 11;
+  [`native/policies.md`](native/policies.md)). `lifecycle_registry` is
+  built; `fire_lifecycle` asks it by its module name, so a replacement is
+  called; a turn opened while it is replaced is refused (deviation 2).
+  Tests: `test_policies_fire_lifecycle_engine.py`,
+  `test_policies_lifecycle_registry_wheel.py`.
+- **Policy consultations driven by the host** (silent 12;
+  [`native/terminal.md`](native/terminal.md)). The flags and the outcome
+  reach the host's `TurnContext` before each event the consultation yields,
+  with a new outcome object where the pin assigns one. Test:
+  `test_terminal_consultation_writes.py`.
+- **The user message a turn admits** (silent 13;
+  [`native/engine-surface.md`](native/engine-surface.md), "`engine.history`").
+  `engine.run(msg)` puts `msg` itself into the history and the provider's
+  request. Test: `test_engine_surface_user_message.py`.
 
 ## Where each area stands
 

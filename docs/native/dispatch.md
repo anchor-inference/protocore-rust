@@ -132,9 +132,15 @@ in the three modules.
   (`_mark_in_flight` of the drain, `_durable_dispatch_start` of the serial
   path) on a drive of its own in the task of the host's code that awaits it.
   The replay's consecutive-error cap stays the crate's, with the object's
-  `_roles` and `_resilience_classifier`; a class that defines its own
-  `_apply_consecutive_error_cap` or `_error_signature` is refused at the
-  assignment. A generator that ends without a `DispatchOutcome` is
+  `_roles` and `_resilience_classifier` as the object answers them at each
+  application, as the pin's `_ensure_tool_dispatcher(engine)._apply_consecutive_error_cap`
+  reads them: `HostToolDispatcher::settle` reads the object again only when
+  its type (or a base) or its instance `__dict__` changed since the last
+  read, which the interpreter's type and dictionary watchers tell
+  (`host_dispatcher/watch.rs`, one atomic load when nothing changed). An
+  `_apply_consecutive_error_cap` or `_error_signature` defined on the
+  object or a class of its MRO is refused at the assignment, or - defined
+  later - at the next application. A generator that ends without a `DispatchOutcome` is
   `UnbuiltError`.
 - **The round** (`query/dispatch.rs`, `query/dispatch/serial.rs`).
   `dispatch_tool_calls` is the inline block of
@@ -268,9 +274,11 @@ and two delegations of one message overlapping.
 ## Known differences
 
 - The soft cap counts under the run state's own lock rather than awaiting the
-  host's lock object; it stores the run's shared tool lock as
-  `cap_state.lock` as the pin does, and leaves it `None` where the pin would
-  mint a fresh `asyncio.Lock` (no shared lock on the run state). The run
+  host's lock object. What `cap_state.lock` holds afterwards is the pin's:
+  the lock it had, else the run's shared tool lock, else - when neither is
+  there or neither has `__aenter__` - a fresh `asyncio.Lock` made by the
+  binding when it writes the state back
+  (`ToolCallSoftCapState::lock_minted`; `test_dispatch_soft_cap_lock.py`). The run
   state is read from the host's object when a dispatch starts and written
   back when it ends; the soft cap's counts and warnings are taken from the
   host's object only when the host changed them since the last write-back,
