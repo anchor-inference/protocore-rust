@@ -25,7 +25,6 @@ filing notice is the one outcome this mechanism exists to make visible, and
 it is invisible everywhere else.
 """
 from __future__ import annotations
-from protocore._rs import _Unbuilt
 from collections.abc import AsyncIterator, Callable
 from typing import Any
 from protocore.contracts.turn_policy import (
@@ -43,5 +42,5 @@ PointerEvidence = tuple[str, int, int]
 PointerReader = Callable[[Any], PointerEvidence | None]
 AttemptCharge = Callable[[Any], int]
 RepairLogger = Callable[[Any, "PointerEvidence | None", int], None]
-AnswerFloorPolicy = _Unbuilt("protocore.runtime.turn_policies.answer_floor.AnswerFloorPolicy")
+from protocore._rs.runtime.turn_policies.answer_floor import AnswerFloorPolicy as AnswerFloorPolicy
 __all__ = ["AnswerFloorPolicy", "PointerEvidence", "PointerReader"]
