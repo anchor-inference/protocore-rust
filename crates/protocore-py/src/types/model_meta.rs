@@ -848,6 +848,14 @@ fn as_annotated(
     module: &str,
 ) -> PyResult<Option<Py<PyAny>>> {
     let text = annotation.trim();
+    // What JSON reads back is already what these declare (a payload's
+    // `dict[str, Any]` asks this of every value).
+    if matches!(
+        text,
+        "Any" | "object" | "str" | "int" | "float" | "bool" | "None"
+    ) {
+        return Ok(None);
+    }
     if let Some(("Annotated", args)) = subscript(text)
         && let Some(first) = args.first()
     {
@@ -914,7 +922,7 @@ fn as_annotated(
             .map_err(pyo3::exceptions::PyValueError::new_err)?;
         return Ok(Some(crate::types::pydantic::datetime_to_py(py, moment)?));
     }
-    if let Some(spec) = MODELS.iter().find(|spec| spec.name == text) {
+    if let Some(spec) = model_spec(text) {
         if value.cast::<PyDict>().is_err() {
             return Ok(None);
         }
@@ -1011,13 +1019,11 @@ fn as_annotated(
             }
         }
     }
-    if ENUMS.iter().any(|spec| spec.name == text) {
-        let Ok(member) = value.extract::<String>() else {
+    if is_enum(text) {
+        let Ok(member) = value.cast::<PyString>() else {
             return Ok(None);
         };
-        return Ok(Some(
-            enumeration(py, text, module)?.call1((member,))?.unbind(),
-        ));
+        return Ok(Some(enum_member(py, text, module, member)?.unbind()));
     }
     Ok(None)
 }
@@ -1135,6 +1141,58 @@ fn as_mapping(
         true => Some(out.into_any().unbind()),
         false => None,
     })
+}
+
+/// The model of the catalog named `name` (the first, as a scan finds it).
+fn model_spec(name: &str) -> Option<&'static ModelSpec> {
+    static BY_NAME: OnceLock<std::collections::HashMap<&'static str, usize>> = OnceLock::new();
+    let index = BY_NAME.get_or_init(|| {
+        let mut index = std::collections::HashMap::new();
+        for (i, spec) in MODELS.iter().enumerate() {
+            index.entry(spec.name).or_insert(i);
+        }
+        index
+    });
+    index.get(name).map(|i| &MODELS[*i])
+}
+
+/// Whether the catalog declares an enumeration named `name`.
+fn is_enum(name: &str) -> bool {
+    static NAMES: OnceLock<std::collections::HashSet<&'static str>> = OnceLock::new();
+    NAMES
+        .get_or_init(|| ENUMS.iter().map(|spec| spec.name).collect())
+        .contains(name)
+}
+
+/// `Enum(value)` of the enumeration `name` that `module`'s annotation names,
+/// the class looked up once per pair and the member read from its
+/// `_value2member_map_` (what `Enum.__call__` reads first).
+fn enum_member<'py>(
+    py: Python<'py>,
+    name: &str,
+    module: &str,
+    value: &Bound<'py, PyString>,
+) -> PyResult<Bound<'py, PyAny>> {
+    static CLASSES: pyo3::sync::PyOnceLock<Py<PyDict>> = pyo3::sync::PyOnceLock::new();
+    let classes = CLASSES
+        .get_or_init(py, || PyDict::new(py).unbind())
+        .bind(py);
+    let key = (module, name);
+    let class = match classes.get_item(key)? {
+        Some(class) => class,
+        None => {
+            let class = enumeration(py, name, module)?;
+            classes.set_item(key, &class)?;
+            class
+        }
+    };
+    if let Ok(members) = class.getattr(pyo3::intern!(py, "_value2member_map_"))
+        && let Ok(members) = members.cast::<PyDict>()
+        && let Some(member) = members.get_item(value)?
+    {
+        return Ok(member);
+    }
+    class.call1((value,))
 }
 
 /// One enumeration by name, out of the module whose annotation named it.

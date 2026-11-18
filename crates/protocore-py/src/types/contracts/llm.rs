@@ -121,6 +121,18 @@ crate::model_pydantic_schema!(PyLLMRequest);
 /// Every message of `kwargs` is an instance of `Message`, which Pydantic
 /// takes for the field as it is, unvalidated; the tools are checked as the
 /// model checks them.
+/// The crate's `LLMStreamEvent` an instance of the class itself holds, read
+/// without a dump (`None` for any other object; the caller dumps it).
+pub(crate) fn plain_stream_event(obj: &Bound<'_, PyAny>) -> Option<LLMStreamEvent> {
+    PyLLMStreamEvent::plain_inner(obj).map(|inner| (*inner).clone())
+}
+
+/// The crate's `ProviderDelta` an instance of the class itself holds, read
+/// without a dump (`None` for any other object; the caller dumps it).
+pub(crate) fn plain_provider_delta(obj: &Bound<'_, PyAny>) -> Option<ProviderDelta> {
+    PyProviderDelta::plain_inner(obj).map(|inner| (*inner).clone())
+}
+
 pub(crate) fn llm_request_from_native(
     py: Python<'_>,
     request: LLMRequest,
