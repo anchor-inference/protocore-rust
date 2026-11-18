@@ -44,6 +44,7 @@ pub type HostDispatchStart = Box<
 /// The keyword arguments of one `dispatcher.dispatch(...)`
 /// (`query.py:6971-6998` for the deferred drain, `:12139-12190` for the
 /// serial dispatch).
+#[non_exhaustive]
 pub struct HostDispatchCall {
     pub tool_call: ToolCall,
     pub ctx: ToolContext,

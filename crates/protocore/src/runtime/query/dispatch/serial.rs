@@ -83,6 +83,7 @@ static FINALIZATION_REASON_TOKEN_RE: LazyLock<Regex> =
 /// `_mid_chunked_write_paths`, `_truncation_recovery_prompt_counts`). None
 /// is in `_REARM_PRESERVED_ATTRS`: an engine slot.
 #[derive(Clone, Debug, Default)]
+#[non_exhaustive]
 pub struct RoundState {
     pub over_cap_tool_call_ids: BTreeSet<String>,
     pub rules_first_tool_call_ids: BTreeMap<String, String>,
@@ -123,6 +124,7 @@ pub(super) fn with_round<R>(engine: &QueryEngine, f: impl FnOnce(&mut RoundState
 /// Where the events of a round go: through the public boundary to the
 /// consumer, the first `tool_call_pending` of a call parked before it is
 /// announced (`dispatch_parking_holds`, `turn_policies/sibling_walk.py`).
+#[non_exhaustive]
 pub struct RoundSink<'s> {
     pub parked: Vec<PendingInterrupt>,
     /// The current call was parked: nothing more of it is read.

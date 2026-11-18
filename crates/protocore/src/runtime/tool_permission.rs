@@ -239,6 +239,7 @@ pub fn slot_string<'a>(
 
 /// `ShellSafetyPolicyAdapter` (`tool_permission.py:208`).
 #[derive(Clone, Debug)]
+#[non_exhaustive]
 pub struct ShellSafetyPolicyAdapter {
     pub policy: DefaultShellSafetyPolicy,
     pub roles: Arc<ToolRoleMap>,
@@ -331,6 +332,7 @@ impl ToolSafetyPolicy for ShellSafetyPolicyAdapter {
 /// network location, whose checks need the interpreter's `ipaddress` and
 /// NFKC tables).
 #[derive(Clone, Debug, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum UrlHost {
     Host(Option<String>),
     Deferred,
@@ -553,6 +555,7 @@ impl ToolSafetyPolicy for HttpDnsAllowlistPolicy {
 
 /// `WorkspacePathPolicy` (`tool_permission.py:361`).
 #[derive(Clone, Debug, Default)]
+#[non_exhaustive]
 pub struct WorkspacePathPolicy {
     pub denied_path_prefixes: BTreeSet<String>,
     pub roles: Arc<ToolRoleMap>,
@@ -793,6 +796,7 @@ pub fn hook_payload(
 
 /// The keyword arguments of `ToolPermissionGate.check` after `ctx`.
 #[derive(Clone, Copy, Default)]
+#[non_exhaustive]
 pub struct CheckArgs<'a> {
     pub visibility_policy: Option<&'a ToolVisibilityPolicy>,
     pub subagent_whitelist: Option<&'a [String]>,

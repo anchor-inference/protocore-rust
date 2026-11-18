@@ -26,6 +26,7 @@ pub struct ParentCapabilities {
 
 /// `ChildCapabilities`: a subset of its parent's, always.
 #[derive(Clone, Debug, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct ChildCapabilities {
     pub tools: BTreeSet<String>,
     pub permission_mode: String,

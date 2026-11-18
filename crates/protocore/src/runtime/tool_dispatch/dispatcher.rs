@@ -109,6 +109,7 @@ const MAX_DATA_NESTING_DEPTH_FALLBACK: i64 = crate::constants::MAX_DATA_NESTING_
 /// compiled with `re.IGNORECASE`. The crate compiles the same text (with
 /// `(?i)` for the flag); the binding hands the host `re.compile` of it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct ModulePattern {
     pub name: &'static str,
     pub pattern: &'static str,
@@ -476,6 +477,7 @@ pub struct RawDispatchConstants {
 /// The run constants one dispatch reads (`_run_constants(ctx)` and the
 /// `_resolve_*` helpers over it), resolved once per call.
 #[derive(Clone, Copy, Debug, PartialEq)]
+#[non_exhaustive]
 pub struct DispatchConstants {
     pub agent_finalize_tool_as_terminal: bool,
     pub max_data_nesting_depth: i64,
@@ -586,6 +588,7 @@ fn raised_reader() -> Option<&'static Arc<dyn RaisedReader>> {
 
 /// The dispatcher's `tool_error_counter`.
 #[derive(Clone)]
+#[non_exhaustive]
 pub enum ErrorCounter {
     /// The turn's dispatcher: the counter of the run's state
     /// (`tool_error_counter=engine.run_state.tool_error_counter`).
@@ -741,6 +744,7 @@ pub type EvidenceAdmitter<'f> = dyn Fn(&[EvidenceRecord], &EvidenceProducerBindi
 
 /// Why an admission did not take the records.
 #[derive(Debug)]
+#[non_exhaustive]
 pub enum EvidenceRefusal {
     /// `ValueError(message)`: the ledger refused the batch; the call fails
     /// with the message.
@@ -763,6 +767,7 @@ fn admission_deferred(ctx: &ToolContext) -> bool {
 
 /// Why a call's arguments never reached the crate.
 #[derive(Clone, Debug, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum ArgumentRefusal {
     /// Nested deeper than the run's ceiling.
     TooDeep,

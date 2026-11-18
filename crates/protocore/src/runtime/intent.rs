@@ -56,6 +56,7 @@ const RESERVED_ID_PREFIX: &str = "res_";
 /// durable intent it claims to pause (a `ValueError` in the reference).
 #[derive(Clone, Debug, PartialEq, Eq, thiserror::Error)]
 #[error("{0}")]
+#[non_exhaustive]
 pub struct IntentPauseMismatch(pub String);
 
 /// `refuse_intent_when_disabled` (`:352`): `ValueError("intent_settlement_disabled")`.

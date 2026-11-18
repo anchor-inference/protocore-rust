@@ -26,6 +26,7 @@ const METACHARS: &[char] = &['|', '&', ';', '<', '>', '`', '$', '(', ')', '{', '
 /// the dataclass does not check it, and [`grant_covers`] answers `false`
 /// for a kind it does not know.
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
+#[non_exhaustive]
 pub struct CommandGrant {
     pub kind: String,
     pub value: String,

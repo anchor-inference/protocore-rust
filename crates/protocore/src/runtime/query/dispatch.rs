@@ -62,6 +62,7 @@ const INTENT_RESULT_PREVIEW_CHARS: usize = 200;
 
 /// What one tool round left for the loop.
 #[derive(Clone, Debug, Default)]
+#[non_exhaustive]
 pub struct DispatchRound {
     /// `parked_calls`: every call of the message a gate held, in the order
     /// the model asked for them.
@@ -332,6 +333,7 @@ pub fn is_delegation_parallel_safe(
 
 /// A predicate over tool names: "could an enabled `pre_tool_use` hook match
 /// this name?".
+#[non_exhaustive]
 pub enum HookMatch {
     /// The hooks could not be listed: every tool could match.
     Everything,
@@ -718,6 +720,7 @@ pub async fn settle_interrupted_tool_intents(
 /// `_policy_pair_orphan_tool_calls` (`query.py:13813-13895`, the same
 /// callables `OutputCapRecoveryPolicy` and `TruncatedToolCallRecoveryPolicy`
 /// are built with).
+#[non_exhaustive]
 pub struct SiblingPrimitives {
     pub dispatch: crate::runtime::turn_policies::sibling_walk::ToolDispatcher,
     pub park: crate::runtime::turn_policies::sibling_walk::CallParker,
