@@ -644,17 +644,14 @@ type Placed = (Vec<QueuedPrompt>, usize, Vec<QueueEntry>);
 
 /// `_inject_queue_into_history(engine, kind=..., raw_queue=..., mode=...)`
 /// (`query.py:1604-1632`): the front of the queue placed as one user
-/// message, the rest left queued.
-fn inject_queue_into_history(
+/// message, the rest left queued: the steer queue for `kind` `"steer"`,
+/// the follow-up queue for any other.
+pub fn inject_queue_into_history(
     engine: &QueryEngine,
-    kind: &'static str,
+    kind: &str,
+    mode: crate::contracts::runtime_constants::QueueDrainMode,
 ) -> Result<Option<TurnEvent>, TurnError> {
     let rc = engine.rc();
-    let mode = if kind == KIND_STEER {
-        rc.steer_default_mode
-    } else {
-        rc.follow_up_default_mode
-    };
     let enabled = rc.steer_follow_up_enabled;
     let placed = engine.with_state_host(|s| -> Result<Option<Placed>, TurnError> {
         let queue = if kind == KIND_STEER {
@@ -722,12 +719,12 @@ fn inject_queue_into_history(
 
 /// `_inject_steer_into_history(engine)` (`query.py:1635`).
 pub fn inject_steer_into_history(engine: &QueryEngine) -> Result<Option<TurnEvent>, TurnError> {
-    inject_queue_into_history(engine, KIND_STEER)
+    inject_queue_into_history(engine, KIND_STEER, engine.rc().steer_default_mode)
 }
 
 /// `_inject_follow_up_into_history(engine)` (`query.py:1644`).
 pub fn inject_follow_up_into_history(engine: &QueryEngine) -> Result<Option<TurnEvent>, TurnError> {
-    inject_queue_into_history(engine, KIND_FOLLOW_UP)
+    inject_queue_into_history(engine, KIND_FOLLOW_UP, engine.rc().follow_up_default_mode)
 }
 
 /// `_model_changed_event(engine, *restored_rung, reason="snapshot_restore")`

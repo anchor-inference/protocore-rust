@@ -42,7 +42,8 @@ pub mod delegation;
 mod fanout;
 
 pub use fanout::{
-    Drained, apply_deferred_tool_history, drain_deferred as drain_dispatch_tool_deferred,
+    Drained, apply_deferred_tool_history, dispatch_outcome_is_terminal,
+    drain_deferred as drain_dispatch_tool_deferred, ingest_tool_evidence,
     record_batch_tool_intents, replay_dispatch_state, resolve_subagent_tree_budget,
     synthesize_delegation_error_result,
 };
@@ -51,11 +52,14 @@ mod serial;
 pub mod soft_cap;
 
 pub use serial::{
-    DispatchToolOptions, RoundSink, RoundState, dispatch_tool_preapproved, dispatch_tool_with,
-    history_tool_result_is_terminal, is_runtime_internal_metadata_key, mark_pending_approval,
-    park_pause_interrupt, pin_keep_flag, record_chunk_write_success, record_outcome_finished,
-    record_outcome_started, result_block_from_outcome, rewrite_tool_result_events,
-    safe_finalization_reason_suffix, tool_is_delegation,
+    DispatchToolOptions, FINALIZATION_REASON_MAX_LEN, FINALIZATION_REASON_TOKEN,
+    RUNTIME_INTERNAL_METADATA_PREFIX, RoundSink, RoundState, TOOL_CALL_ID_METADATA_KEY,
+    assert_pause_envelope_matches_intent, calls_over_cap, circuit_breaker_corrective_text,
+    circuit_breaker_track_and_maybe_trip, dispatch_tool_preapproved, dispatch_tool_with,
+    history_tool_result_is_terminal, invocation_record, is_runtime_internal_metadata_key,
+    mark_pending_approval, park_pause_interrupt, pin_keep_flag, record_chunk_write_success,
+    record_outcome_finished, record_outcome_started, replay_metadata, result_block_from_outcome,
+    rewrite_tool_result_events, safe_finalization_reason_suffix, tool_is_delegation,
     tool_result_content_with_finalization_hint,
 };
 

@@ -151,7 +151,7 @@ def test_hits_count_refusals(stub: _Unbuilt) -> None:
 
 
 def test_facade_names_are_stand_ins() -> None:
-    from protocore.runtime.query import _logger
+    from protocore.runtime.query import _as_provider_deltas
 
-    assert isinstance(_logger, _Unbuilt)
-    assert "protocore.runtime.query._logger" in _rs.unbuilt_names()
+    assert isinstance(_as_provider_deltas, _Unbuilt)
+    assert "protocore.runtime.query._as_provider_deltas" in _rs.unbuilt_names()

@@ -64,7 +64,7 @@ crate::gc::gc_class!(PyChildRunGrant {
 });
 
 impl PyChildRunGrant {
-    fn from_core(py: Python<'_>, grant: ChildRunGrant) -> PyResult<Py<Self>> {
+    pub(crate) fn from_core(py: Python<'_>, grant: ChildRunGrant) -> PyResult<Py<Self>> {
         Py::new(
             py,
             Self {

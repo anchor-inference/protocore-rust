@@ -301,7 +301,7 @@ pub async fn drain_deferred(
 }
 
 /// `_dispatch_outcome_is_terminal(outcome, engine=, tool_name=)` (`:7594`).
-fn dispatch_outcome_is_terminal(
+pub fn dispatch_outcome_is_terminal(
     engine: &QueryEngine,
     tool_name: &str,
     outcome: &DispatchOutcome,

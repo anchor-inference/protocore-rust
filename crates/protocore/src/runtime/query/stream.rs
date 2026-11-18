@@ -1652,7 +1652,7 @@ pub fn record_step_settings(
 /// (`query.py:3369`): reasoning is collapsed, and so is text that shares a
 /// message with a call that continues the run or that is a narration cut off
 /// the answer; prose is public otherwise.
-fn block_visibility(
+pub fn block_visibility(
     kind: ProviderDeltaKind,
     tool_interleaved: bool,
     narration_prefix: bool,
@@ -1675,7 +1675,7 @@ pub fn tool_call_continues_run(engine: &QueryEngine, tool_name: Option<&str>) ->
 }
 
 /// `_answer_narration_split_active(engine)` (`query.py:3434`).
-fn answer_narration_split_active(engine: &QueryEngine) -> bool {
+pub fn answer_narration_split_active(engine: &QueryEngine) -> bool {
     let rc = engine.rc();
     rc.delegated_answer_narration_split_enabled
         && rc.delegated_answer_narration_scan_chars > 0

@@ -40,14 +40,13 @@ mod widen;
 
 pub(crate) use deferred::outcome_from_py;
 pub(crate) use dispatcher::outcome_to_py;
-pub(crate) use intent::record_of as intent_record_of;
-
 pub(crate) use host_dispatcher::host_dispatcher;
 #[allow(
     unused_imports,
     reason = "installed by the engine area, which may land after this"
 )]
 pub(crate) use intent::install_record_hooks;
+pub(crate) use intent::record_of as intent_record_of;
 
 pub(crate) fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
     widen::register(m)?;
