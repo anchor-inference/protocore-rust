@@ -116,6 +116,7 @@ pub type RetryAnnouncer = Arc<
 
 /// The arguments of a [`ModelChangeAnnouncer`]: the model the run left, the one
 /// it is on now, and why.
+#[non_exhaustive]
 pub struct ModelChange<'a> {
     pub left: &'a str,
     pub advanced_to: &'a str,

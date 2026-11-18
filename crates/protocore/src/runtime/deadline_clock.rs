@@ -19,10 +19,12 @@ use serde_json::Value;
 /// (`InvalidDeadlineSnapshot`, a `ValueError`).
 #[derive(Clone, Debug, PartialEq, Eq, thiserror::Error)]
 #[error("{0}")]
+#[non_exhaustive]
 pub struct InvalidDeadlineSnapshot(pub String);
 
 /// Validated epoch and the monotonic anchor that preserves consumed time.
 #[derive(Clone, Copy, Debug, PartialEq)]
+#[non_exhaustive]
 pub struct DeadlineClockRestore {
     pub epoch: f64,
     pub monotonic_anchor: f64,
@@ -32,6 +34,7 @@ pub struct DeadlineClockRestore {
 /// A persisted number as the reference's `object` parameter can be: a `bool`
 /// and anything that is not an `int` or a `float` are refused.
 #[derive(Clone, Copy, Debug, PartialEq)]
+#[non_exhaustive]
 pub enum DeadlineValue {
     Bool(bool),
     Int(i64),

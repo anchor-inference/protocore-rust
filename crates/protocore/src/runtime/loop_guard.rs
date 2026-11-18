@@ -17,6 +17,7 @@ use crate::json_utils::{Value, loads};
 
 /// `GuardKind = Literal["stream_repeat", "identical_tool"]`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum GuardKind {
     StreamRepeat,
     IdenticalTool,
@@ -33,6 +34,7 @@ impl GuardKind {
 
 /// One firing of the loop guard.
 #[derive(Clone, Debug, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct LoopGuardHit {
     pub kind: GuardKind,
     pub nudge_index: i64,
@@ -146,6 +148,7 @@ pub fn inspect_stream_repeat(
 /// The `arguments` of a call as the fingerprint reads them: a string (which
 /// may hold JSON) or an already-parsed value.
 #[derive(Clone, Debug)]
+#[non_exhaustive]
 pub enum FingerprintArguments {
     Str(PyStr),
     Value(Value),

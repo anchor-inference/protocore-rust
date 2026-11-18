@@ -172,6 +172,7 @@ pub fn plan_tool_definition(surface_names: &[String], include_summary: bool) -> 
 /// What one Deep plan request asks of the loop's request builder
 /// (`build_llm_request` plus `_observability_context`).
 #[derive(Clone, Debug, PartialEq)]
+#[non_exhaustive]
 pub struct PlanRequestSpec {
     pub messages: Vec<Message>,
     pub tools: Vec<ToolDefinition>,

@@ -121,6 +121,7 @@ impl std::error::Error for UnknownTurnPolicyError {}
     coordinate = coordinate.as_str(),
     directive = directive.as_str()
 )]
+#[non_exhaustive]
 pub struct UnsupportedTurnDirectiveError {
     pub coordinate: TurnCoordinate,
     pub directive: TurnDirective,
@@ -251,6 +252,7 @@ impl EventSink for DriveSink<'_> {
 
 /// A sink that keeps what it is given. The sink of the policies' own tests.
 #[derive(Debug, Default)]
+#[non_exhaustive]
 pub struct VecSink {
     pub events: Vec<TurnEvent>,
 }

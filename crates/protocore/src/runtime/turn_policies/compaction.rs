@@ -43,6 +43,7 @@ use futures::future::BoxFuture as Fut;
 /// How one compaction pass is asked for (`Compactor(engine, force=...,
 /// reason=..., protect_tail_from_index=...)`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct CompactRequest<'r> {
     pub force: bool,
     pub reason: &'r str,

@@ -22,6 +22,7 @@ pub const MAIN: &str = "main";
 
 /// A lane failed with one of the reference's `ValueError` texts.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, thiserror::Error)]
+#[non_exhaustive]
 pub enum LaneError {
     #[error("lanes_disabled")]
     Disabled,
