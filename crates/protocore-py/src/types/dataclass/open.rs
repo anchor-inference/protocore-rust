@@ -270,14 +270,15 @@ pub(crate) fn install(class: &Bound<'_, PyType>) -> PyResult<()> {
     static INSTALL: PyOnceLock<Py<PyAny>> = PyOnceLock::new();
     let py = class.py();
     let installer = INSTALL.get_or_try_init(py, || -> PyResult<_> {
-        Ok(PyModule::from_code(
-            py,
-            CODE,
-            c"<protocore._rs: frozen dataclass>",
-            c"protocore._rs._frozen_dataclass",
-        )?
-        .getattr("install")?
-        .unbind())
+        // Run in a namespace of its own rather than as a module: nothing is
+        // added to `sys.modules`, so no module claims a file it is not.
+        let globals = pyo3::types::PyDict::new(py);
+        globals.set_item("__builtins__", py.import("builtins")?)?;
+        py.run(CODE, Some(&globals), None)?;
+        Ok(globals
+            .get_item("install")?
+            .ok_or_else(|| pyo3::exceptions::PyRuntimeError::new_err("install is not defined"))?
+            .unbind())
     })?;
     installer
         .bind(py)
