@@ -72,7 +72,8 @@ fn seconds(value: f64) -> Duration {
 }
 
 /// The client for `endpoint`: connect and read timeouts from the spec, the
-/// trust roots, HTTP/1.1 unless `http2` is asked for, and the proxy.
+/// trust roots, HTTP/1.1 unless `http2` is asked for, the proxy, and no
+/// redirects followed.
 ///
 /// The roots are the system's plus the bundle of `ca_file`; with `trust_env`
 /// `SSL_CERT_FILE`, or failing that `SSL_CERT_DIR`, replaces the system's, as
@@ -91,6 +92,10 @@ pub fn build_client_in(
     let mut builder = reqwest::Client::builder()
         .connect_timeout(seconds(endpoint.connect_timeout_seconds))
         .read_timeout(seconds(endpoint.timeout_seconds))
+        // `httpx.AsyncClient()` does not follow redirects: a 3xx is the
+        // reply, and the request body (the whole history) never leaves for
+        // an address the endpoint did not name.
+        .redirect(reqwest::redirect::Policy::none())
         .no_proxy();
     if !endpoint.http.http2 {
         builder = builder.http1_only();

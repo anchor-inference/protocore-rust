@@ -58,14 +58,14 @@ use crate::safety::shell::DefaultShellSafetyPolicy;
 
 use super::{LOGGER, delegation};
 
-/// `TOOL_CALL_ID_METADATA_KEY` of the run-metadata merge.
-const TOOL_CALL_ID_METADATA_KEY: &str = "tool_call_id";
+/// `_TOOL_CALL_ID_METADATA_KEY` of the run-metadata merge.
+pub const TOOL_CALL_ID_METADATA_KEY: &str = "tool_call_id";
 /// `_RUNTIME_INTERNAL_METADATA_PREFIX`.
-const RUNTIME_INTERNAL_METADATA_PREFIX: &str = "protocore.";
+pub const RUNTIME_INTERNAL_METADATA_PREFIX: &str = "protocore.";
 /// `block.content[:200]`: what a settled intent keeps of its result.
 const INTENT_RESULT_PREVIEW_CHARS: usize = 200;
 /// `_FINALIZATION_REASON_MAX_LEN`.
-const FINALIZATION_REASON_MAX_LEN: usize = 64;
+pub const FINALIZATION_REASON_MAX_LEN: usize = 64;
 /// `STRUCTURED_ERROR_FINALIZATION_RECOMMENDED_KEY`.
 const STRUCTURED_ERROR_FINALIZATION_RECOMMENDED_KEY: &str = "finalization_recommended";
 /// `STRUCTURED_ERROR_REASON_KEY`.
@@ -73,8 +73,13 @@ const STRUCTURED_ERROR_REASON_KEY: &str = "reason";
 /// The breaker's fallback when the constant is out of range.
 const DEFAULT_MAX_CONSECUTIVE_TOOL_ERRORS: i64 = 3;
 
-static FINALIZATION_REASON_TOKEN_RE: LazyLock<Regex> =
-    LazyLock::new(|| Regex::new(r"\A[A-Za-z0-9][A-Za-z0-9 _.-]*\z").expect("reason token pattern"));
+/// The body of `_FINALIZATION_REASON_TOKEN_RE`: anchored at both ends, `\A…\Z`
+/// in Python's syntax, `\A…\z` in the crate's.
+pub const FINALIZATION_REASON_TOKEN: &str = "[A-Za-z0-9][A-Za-z0-9 _.-]*";
+
+static FINALIZATION_REASON_TOKEN_RE: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(&format!(r"\A{FINALIZATION_REASON_TOKEN}\z")).expect("reason token pattern")
+});
 
 /// The per-message ids `_stream_one_assistant_message` keeps on the engine
 /// for the round (`_over_cap_tool_call_ids`, `_rules_first_tool_call_ids`)
@@ -383,7 +388,7 @@ pub(super) fn error_result_event(
 }
 
 /// `_refuse_call_over_cap(engine, tool_call)` (`query.py:11536`).
-async fn refuse_call_over_cap(
+pub async fn refuse_call_over_cap(
     engine: &QueryEngine,
     cx: &CallCx,
     tool_call: &ToolCall,
@@ -451,6 +456,34 @@ async fn answer_with_group_rules(
     persist_snapshot(engine, cx).await
 }
 
+/// `async for evt in _answer_with_group_rules(engine, tool_call)` as the
+/// host calls it (`query.py:11580`): the group is
+/// `engine._rules_first_tool_call_ids.pop(tool_call.id)`, a `KeyError` for
+/// a call that holds none.
+pub async fn answer_with_group_rules_held(
+    engine: &QueryEngine,
+    cx: &CallCx,
+    tool_call: &ToolCall,
+    sink: &mut RoundSink<'_>,
+) -> Result<(), TurnError> {
+    let Some(group) = with_round(engine, |r| {
+        r.rules_first_tool_call_ids.get(&tool_call.id).cloned()
+    }) else {
+        return Err(PortError::exception(
+            [
+                "builtins.KeyError",
+                "builtins.LookupError",
+                "builtins.Exception",
+                "builtins.BaseException",
+            ],
+            tool_call.id.clone(),
+        )
+        .into());
+    };
+    sink.begin(&tool_call.id);
+    answer_with_group_rules(engine, cx, tool_call, &group, sink).await
+}
+
 /// `_terminal_only_error_message(engine, tool_name)`.
 pub(super) fn terminal_only_error_message(engine: &QueryEngine, tool_name: &str) -> String {
     let terminal = resolved_terminal_tool_name(engine)
@@ -509,8 +542,16 @@ pub fn tool_is_delegation(
             .has_role(Some(&tool_call.name), ToolRole::DelegatesWork))
 }
 
+/// `_pin_keep_flag(engine, tool_call)` (`query.py:1653`): a call that asks
+/// to keep its result pins it.
+pub fn pin_keep_flag(engine: &QueryEngine, tool_call: &ToolCall) {
+    if tool_call.arguments.get("keep") == Some(&Value::Bool(true)) {
+        engine.pin_tool_result(&tool_call.id);
+    }
+}
+
 /// `_safe_finalization_reason_suffix(reason)` (`query.py:7363`).
-fn safe_finalization_reason_suffix(reason: Option<&Value>) -> String {
+pub fn safe_finalization_reason_suffix(reason: Option<&Value>) -> String {
     let Some(Value::String(reason)) = reason else {
         return String::new();
     };
@@ -653,6 +694,27 @@ pub(super) fn rehydrate_satisfied_from_history(engine: &QueryEngine) {
     }
 }
 
+/// `_is_runtime_internal_metadata_key(key)` (`query.py:10707`): a key
+/// operator-supplied run metadata may not set on `ToolContext.metadata` - the
+/// call's id and every `protocore.*` control key.
+pub fn is_runtime_internal_metadata_key(key: &str) -> bool {
+    key == TOOL_CALL_ID_METADATA_KEY || key.starts_with(RUNTIME_INTERNAL_METADATA_PREFIX)
+}
+
+/// `_build_replay_metadata(engine, tool_name)` (`query.py:10732`): the
+/// `ToolContext.metadata` a replayed call's context carries - the
+/// satisfaction set rehydrated first, then the run's envelope without the
+/// runtime-internal names, and the advertised tools.
+pub fn replay_metadata(
+    engine: &QueryEngine,
+    cx: &CallCx,
+    tool_name: &str,
+) -> Result<MetaMap, TurnError> {
+    rehydrate_satisfied_from_history(engine);
+    let tool = cx.ports().tools.get(cx, tool_name)?;
+    tool_metadata(engine, cx, tool.as_ref(), tool_name)
+}
+
 /// `_merge_run_metadata_into(metadata, engine.run_state)` and
 /// `_stamp_advertised_tools(metadata, engine, tool_name)`.
 pub(super) fn tool_metadata(
@@ -664,24 +726,17 @@ pub(super) fn tool_metadata(
     let mut metadata = MetaMap::new();
     let run_metadata = engine.run_state().with(|d| d.run_metadata.clone());
     for (key, value) in run_metadata {
-        if key == TOOL_CALL_ID_METADATA_KEY || key.starts_with(RUNTIME_INTERNAL_METADATA_PREFIX) {
+        if is_runtime_internal_metadata_key(&key) {
             continue;
         }
         metadata.insert(key, value);
     }
-    let (advertised, given, mark) = engine.with_deferral(|state, slots| {
-        (
-            slots.advertised_tool_names.clone(),
-            state.tool_group_rules_given.clone(),
-            state.tool_rules_mark.clone(),
-        )
-    });
-    if let Some(advertised) = advertised {
+    let stamp = advertised_stamp(engine, cx, tool, tool_name)?;
+    if let Some((advertised, loaded)) = stamp.advertised {
         metadata.insert(
             crate::runtime::tool_dispatch::ADVERTISED_TOOLS_METADATA_KEY.into(),
             MetaValue::Json(Value::from(advertised.into_iter().collect::<Vec<_>>())),
         );
-        let loaded = tools_loaded_this_step(engine, cx)?;
         metadata.insert(
             TOOLS_LOADED_THIS_STEP_METADATA_KEY.into(),
             MetaValue::Json(Value::from(loaded.into_iter().collect::<Vec<_>>())),
@@ -689,8 +744,55 @@ pub(super) fn tool_metadata(
     }
     metadata.insert(
         TOOL_GROUP_RULES_GIVEN_METADATA_KEY.into(),
-        MetaValue::Json(Value::from(given.into_iter().collect::<Vec<_>>())),
+        MetaValue::Json(Value::from(
+            stamp.rules_given.into_iter().collect::<Vec<_>>(),
+        )),
     );
+    if let Some(mark) = stamp.rules_mark {
+        metadata.insert(
+            TOOL_GROUP_RULES_MARK_METADATA_KEY.into(),
+            MetaValue::Json(Value::from(mark)),
+        );
+    }
+    Ok(metadata)
+}
+
+/// What `_stamp_advertised_tools(metadata, engine, tool_name)`
+/// (`query.py:10750`) stamps on a tool's metadata.
+#[derive(Clone, Debug, Default)]
+#[non_exhaustive]
+pub struct AdvertisedStamp {
+    /// The names the request advertised and the tools loaded since, once a
+    /// surface has been advertised.
+    pub advertised: Option<(
+        std::collections::BTreeSet<String>,
+        std::collections::BTreeSet<String>,
+    )>,
+    /// The groups whose rules were given, stamped always.
+    pub rules_given: std::collections::BTreeSet<String>,
+    /// The rules mark, for a tool that discovers tools.
+    pub rules_mark: Option<String>,
+}
+
+/// [`AdvertisedStamp`] of `tool_name` (`tool`, when the registry has it).
+pub fn advertised_stamp(
+    engine: &QueryEngine,
+    cx: &CallCx,
+    tool: Option<&std::sync::Arc<dyn Tool>>,
+    tool_name: &str,
+) -> Result<AdvertisedStamp, TurnError> {
+    let (advertised, rules_given, mark) = engine.with_deferral(|state, slots| {
+        (
+            slots.advertised_tool_names.clone(),
+            state.tool_group_rules_given.clone(),
+            state.tool_rules_mark.clone(),
+        )
+    });
+    let advertised = match advertised {
+        Some(names) => Some((names, tools_loaded_this_step(engine, cx)?)),
+        None => None,
+    };
+    let mut rules_mark = None;
     if let Some(tool) = tool {
         let discovers = engine
             .config()
@@ -698,13 +800,14 @@ pub(super) fn tool_metadata(
             .has_role(Some(tool_name), ToolRole::DiscoversTools)
             || tool.discovers_tools(cx)?;
         if discovers {
-            metadata.insert(
-                TOOL_GROUP_RULES_MARK_METADATA_KEY.into(),
-                MetaValue::Json(Value::from(mark)),
-            );
+            rules_mark = Some(mark);
         }
     }
-    Ok(metadata)
+    Ok(AdvertisedStamp {
+        advertised,
+        rules_given,
+        rules_mark,
+    })
 }
 
 /// `IntentPauseMismatch(ValueError)` raised as itself.
@@ -723,7 +826,7 @@ fn pause_mismatch(e: intent::IntentPauseMismatch) -> TurnError {
 /// `_assert_pause_envelope_matches_intent(intent, buffered)`
 /// (`query.py:11145`): every `tool_call_pending` the dispatch buffered that
 /// names a call must describe the recorded intent, or the run stops.
-pub(super) fn assert_pause_envelope_matches_intent(
+pub fn assert_pause_envelope_matches_intent(
     record: &intent::IntentRecord,
     buffered: &[TurnEvent],
 ) -> Result<(), TurnError> {
@@ -828,7 +931,7 @@ pub(super) async fn host_dispatch(
 }
 
 /// `_invocation_record(engine, tool_call, intent, outcome=)` (`:11282`).
-pub(super) fn invocation_record(
+pub fn invocation_record(
     engine: &QueryEngine,
     tool_call: &ToolCall,
     intent: &IntentRecord,
@@ -862,7 +965,7 @@ pub(super) fn invocation_record(
 }
 
 /// `_record_outcome_finished(engine, tool_call, intent, outcome)` (`:11330`).
-pub(super) async fn record_outcome_finished(
+pub async fn record_outcome_finished(
     engine: &QueryEngine,
     cx: &CallCx,
     tool_call: &ToolCall,
@@ -884,6 +987,36 @@ pub(super) async fn record_outcome_finished(
     Ok(())
 }
 
+/// The step of `_durable_dispatch_start(engine, intent)` (`:11174`) as the
+/// host awaits it with `intent`, which the host marked dispatched itself:
+/// the engine's own record of the operation is marked as well, the call is
+/// put on record as started (`_record_outcome_started`, `:11313`) and the
+/// snapshot written.
+pub async fn durable_dispatch_start_with(
+    engine: &QueryEngine,
+    cx: &CallCx,
+    tool_call: &ToolCall,
+    intent: &IntentRecord,
+) -> Result<(), TurnError> {
+    engine.with_state_host(|s| {
+        if let Some(at) = s
+            .open_intents
+            .iter()
+            .position(|i| i.operation_id == intent.operation_id)
+        {
+            intent::mark_dispatched(&mut s.open_intents[at]);
+        }
+    });
+    if let Some(store) = cx.ports().tool_outcome_store.clone()
+        && !intent.repeat_is_safe()
+    {
+        store
+            .record_started(cx, invocation_record(engine, tool_call, intent, None))
+            .await?;
+    }
+    persist_snapshot(engine, cx).await
+}
+
 /// `_durable_dispatch_start(engine, intent)` (`:11174`): the intent made
 /// durable before the tool runs, for a tool whose repeat is not harmless.
 async fn durable_dispatch_start(
@@ -900,15 +1033,31 @@ async fn durable_dispatch_start(
         intent::mark_dispatched(&mut s.open_intents[at]);
         Some(s.open_intents[at].clone())
     });
-    if let Some(record) = record
-        && let Some(store) = cx.ports().tool_outcome_store.clone()
-        && !record.repeat_is_safe()
-    {
-        store
-            .record_started(cx, invocation_record(&engine, &tool_call, &record, None))
-            .await?;
+    if let Some(record) = record {
+        record_outcome_started(&engine, cx, &tool_call, &record).await?;
     }
     persist_snapshot(&engine, cx).await
+}
+
+/// `_record_outcome_started(engine, tool_call, intent)` (`query.py:11313`):
+/// a call whose repeat is not harmless on record as handed to its tool,
+/// when a store is wired.
+pub async fn record_outcome_started(
+    engine: &QueryEngine,
+    cx: &CallCx,
+    tool_call: &ToolCall,
+    intent: &IntentRecord,
+) -> Result<(), TurnError> {
+    let Some(store) = cx.ports().tool_outcome_store.clone() else {
+        return Ok(());
+    };
+    if intent.repeat_is_safe() {
+        return Ok(());
+    }
+    store
+        .record_started(cx, invocation_record(engine, tool_call, intent, None))
+        .await?;
+    Ok(())
 }
 
 /// `_admit_fresh_result(engine, outcome)` (`query.py:7014`).
@@ -917,6 +1066,19 @@ pub(super) async fn admit_fresh_result(
     cx: &CallCx,
     outcome: DispatchOutcome,
 ) -> Result<DispatchOutcome, TurnError> {
+    Ok(admit_fresh_result_changed(engine, cx, &outcome)
+        .await?
+        .unwrap_or(outcome))
+}
+
+/// `_admit_fresh_result(engine, outcome)` (`query.py:7014`): `None` when
+/// neither the cut nor the fence changed the outcome, which the reference
+/// then returns as the object it was given.
+pub async fn admit_fresh_result_changed(
+    engine: &QueryEngine,
+    cx: &CallCx,
+    outcome: &DispatchOutcome,
+) -> Result<Option<DispatchOutcome>, TurnError> {
     use crate::runtime::untrusted_output::{fence_overhead_text, fence_untrusted_result};
     let config = engine.config();
     let render =
@@ -937,19 +1099,19 @@ pub(super) async fn admit_fresh_result(
     let blobs = cx.ports().blobs.clone();
     let capped = crate::runtime::tool_result_entry_cap::cap_fresh_result(
         cx,
-        &outcome,
+        outcome,
         &config.rc,
         blobs.as_ref(),
         &config.tenant_id,
         reserve,
     )
-    .await?
-    .unwrap_or(outcome);
-    Ok(fence_untrusted_result(&capped, Some(&render))?.unwrap_or(capped))
+    .await?;
+    let fenced = fence_untrusted_result(capped.as_ref().unwrap_or(outcome), Some(&render))?;
+    Ok(fenced.or(capped))
 }
 
 /// `_record_chunk_write_success(engine, tool_call)` (`query.py:10013`).
-pub(super) fn record_chunk_write_success(engine: &QueryEngine, tool_call: &ToolCall) {
+pub fn record_chunk_write_success(engine: &QueryEngine, tool_call: &ToolCall) {
     let config = engine.config();
     let chunkable =
         crate::contracts::tool_chunking::chunkable_content_mutation_names(&config.tool_roles);
@@ -972,7 +1134,7 @@ pub(super) fn record_chunk_write_success(engine: &QueryEngine, tool_call: &ToolC
 
 /// `_circuit_breaker_track_and_maybe_trip(engine, tool_call, outcome)`
 /// (`query.py:10885`): the corrective text when the tool is disabled now.
-pub(super) fn circuit_breaker_track_and_maybe_trip(
+pub fn circuit_breaker_track_and_maybe_trip(
     engine: &QueryEngine,
     tool_call: &ToolCall,
     outcome: &DispatchOutcome,
@@ -1057,17 +1219,21 @@ pub(super) fn circuit_breaker_track_and_maybe_trip(
     let first = with_round(engine, |r| {
         r.circuit_breaker_notified_tools.insert(tool_name.clone())
     });
-    first.then(|| {
-        format!(
-            "The '{tool_name}' tool repeatedly failed with the same error and has been disabled for \
-             the rest of this run — do NOT call it again. Answer the user's request now using what \
-             you already know from this conversation; if you cannot, say so plainly and finish. | \
-             Инструмент '{tool_name}' несколько раз подряд завершился одной и той же ошибкой и \
-             отключён до конца этого запуска — НЕ вызывай его снова. Ответь на запрос \
-             пользователя сейчас, используя то, что уже известно из этого разговора; если не \
-             можешь — прямо скажи об этом и заверши."
-        )
-    })
+    first.then(|| circuit_breaker_corrective_text(tool_name))
+}
+
+/// `_circuit_breaker_corrective_text(tool_name)` (`query.py:10864`): the
+/// bilingual convergence turn for a tool the breaker disabled.
+pub fn circuit_breaker_corrective_text(tool_name: &str) -> String {
+    format!(
+        "The '{tool_name}' tool repeatedly failed with the same error and has been disabled for \
+         the rest of this run — do NOT call it again. Answer the user's request now using what \
+         you already know from this conversation; if you cannot, say so plainly and finish. | \
+         Инструмент '{tool_name}' многократно завершался одной и той же ошибкой и отключён до \
+         конца этого запуска — больше не вызывайте его. Ответьте на запрос пользователя сейчас, \
+         используя то, что уже известно из этого диалога; если это невозможно, прямо сообщите \
+         об этом и завершите работу."
+    )
 }
 
 /// `_dispatch_tool(engine, tool_call)` (`query.py:11618`) for a call the
@@ -1155,10 +1321,7 @@ async fn dispatch_tool_in_step(
     }) {
         return answer_with_group_rules(engine, cx, tool_call, &group, sink).await;
     }
-    // `_pin_keep_flag` (`query.py:1653`).
-    if tool_call.arguments.get("keep") == Some(&Value::Bool(true)) {
-        engine.pin_tool_result(&tool_call.id);
-    }
+    pin_keep_flag(engine, tool_call);
     if crate::runtime::query::terminal::terminal_only_blocks(engine, tool_call) {
         let message = terminal_only_error_message(engine, &tool_call.name);
         sink.emit(

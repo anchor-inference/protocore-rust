@@ -3,19 +3,20 @@
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
 //! A consultation of the turn policies the host makes itself:
-//! `_turn_at(engine, flags, coordinate, ...)` (`query.py:1024`), the
-//! core's set `_CORE_TURN_POLICIES` (`query.py:13740`) and the terminal
-//! nudge built from the host's callables (`TerminalNudgePolicy`,
-//! `ForcedTerminalCall`, `turn_policies/terminal_nudge.py`).
+//! `_turn_at(engine, flags, coordinate, ...)` (`query.py:1024`), one
+//! crate policy applied to the host's turn ([`apply_native`], which the
+//! policies of the core's set `_CORE_TURN_POLICIES` run on,
+//! `bind::query_a::core_policies`) and the terminal nudge built from the
+//! host's callables (`TerminalNudgePolicy`, `ForcedTerminalCall`,
+//! `turn_policies/terminal_nudge.py`).
 //!
 //! `apply(turn)` reads the facade's `TurnContext` into the crate's, runs
-//! the crate's policies as a drive of the engine `turn.engine` (their
-//! events yielded as they happen), and writes what they wrote into the
-//! host's `turn` as they go: before each event reaches the consumer, and
-//! once more when the drive ends, the flags into `turn.flags` in place and
-//! the outcome into `turn.outcome` - in place while it is the same outcome,
-//! and as a new object where the reference assigns one (a fresh outcome
-//! before each policy of the set, the consultation's granted one after it).
+//! the crate's policy as a drive of the engine `turn.engine` (its events
+//! yielded as they happen), and writes what it wrote into the host's
+//! `turn` as it goes: before each event reaches the consumer, and once
+//! more when the drive ends, the flags into `turn.flags` in place and the
+//! outcome into `turn.outcome` - in place while it is the same outcome,
+//! and as a new object where the crate assigns one.
 //! A callback of the context the crate cannot call on the host's turn (a
 //! cancel checkpoint or a repeat probe other than the default) is a loud
 //! `UnbuiltError`.
@@ -307,6 +308,38 @@ fn left_at_end(
     drop(displaced);
 }
 
+/// `async for evt in policy.apply(turn)` for the crate's policy `make`
+/// builds for the engine of the host's `turn`: its events yielded as they
+/// happen, what it writes into the turn's flags and outcome written into
+/// the host's `turn` as it goes.
+pub(crate) fn apply_native(
+    turn: &Bound<'_, PyAny>,
+    make: impl FnOnce(
+        &protocore::runtime::query_engine::QueryEngine,
+    ) -> PyResult<Arc<dyn protocore::runtime::turn_policies::NativeTurnPolicy>>,
+) -> PyResult<Py<PyAny>> {
+    let owner = turn.getattr("engine")?;
+    let engine = native_engine(&owner)?;
+    let native = native_turn(turn, &engine)?;
+    let policy = make(&engine)?;
+    let (write_back, left) = WriteBack::new(turn, &native);
+    let (after, each) = write_back.hooks();
+    events_reporting(
+        &owner,
+        engine,
+        Box::new(move |_engine, cx| {
+            Box::pin(async move {
+                let ran =
+                    core::apply_policy_reporting(&cx, &*policy, &native, report_into(&left)).await;
+                left_at_end(&ran, &native, &left);
+                ran.map(|()| None)
+            })
+        }),
+        Some(after),
+        Some(each),
+    )
+}
+
 // ---- _turn_at -------------------------------------------------------------------------
 
 /// `_turn_at(engine, flags, coordinate, *, ...)` (`query.py:1024`): one
@@ -383,66 +416,6 @@ fn _turn_at<'py>(
     }
     Ok(turn)
 }
-
-// ---- _CORE_TURN_POLICIES --------------------------------------------------------------
-
-/// `_CORE_TURN_POLICIES`: the core's policies over the engine of the turn
-/// they are consulted on.
-#[pyclass(name = "_CoreTurnPolicies", module = "protocore.runtime.query", frozen)]
-struct CoreTurnPolicies;
-
-#[pymethods]
-impl CoreTurnPolicies {
-    /// `async for evt in _CORE_TURN_POLICIES.apply(turn)`.
-    fn apply(&self, turn: &Bound<'_, PyAny>) -> PyResult<Py<PyAny>> {
-        let owner = turn.getattr("engine")?;
-        let engine = native_engine(&owner)?;
-        let mut native = native_turn(turn, &engine)?;
-        let (write_back, left) = WriteBack::new(turn, &native);
-        let (after, each) = write_back.hooks();
-        events_reporting(
-            &owner,
-            engine,
-            Box::new(move |engine, cx| {
-                Box::pin(async move {
-                    let ran = core::apply_core_policies_reporting(
-                        &engine,
-                        &cx,
-                        &mut native,
-                        report_into(&left),
-                    )
-                    .await;
-                    left_at_end(&ran, &native, &left);
-                    ran.map(|()| None)
-                })
-            }),
-            Some(after),
-            Some(each),
-        )
-    }
-
-    /// The rest of the reference's `TurnPolicyRegistry` (`policies`, `at`,
-    /// `merged_with`): the core's policies are the crate's, not objects a
-    /// host can be handed, so a read of one is a loud `UnbuiltError` - which
-    /// `hasattr` passes on rather than answering `False` - and any other
-    /// name is the usual `AttributeError`.
-    fn __getattr__(&self, name: &str) -> PyResult<Py<PyAny>> {
-        if REGISTRY_API.contains(&name) {
-            crate::surface::unbuilt::note_unbuilt_hit();
-            return Err(UnbuiltError::new_err(format!(
-                "_CORE_TURN_POLICIES.{name} is not built yet: the core's turn policies are the \
-                 native ones, which are not handed to the host as policy objects"
-            )));
-        }
-        Err(pyo3::exceptions::PyAttributeError::new_err(format!(
-            "'_CoreTurnPolicies' object has no attribute '{name}'"
-        )))
-    }
-}
-
-/// The members of `TurnPolicyRegistry` (`turn_policies/__init__.py:112`)
-/// beside `apply`.
-const REGISTRY_API: [&str; 3] = ["policies", "at", "merged_with"];
 
 // ---- TerminalNudgePolicy --------------------------------------------------------------
 
@@ -565,42 +538,21 @@ impl PyTerminalNudgePolicy {
     }
 
     /// `async for evt in policy.apply(turn)`.
-    fn apply(&self, turn: &Bound<'_, PyAny>) -> PyResult<Py<PyAny>> {
+    fn apply(slf: &Bound<'_, Self>, turn: &Bound<'_, PyAny>) -> PyResult<Py<PyAny>> {
+        if let Some(made) = crate::bind::query_a::core_policies::apply_if_core(slf.as_any(), turn)?
+        {
+            return Ok(made);
+        }
         let py = turn.py();
         let owner = turn.getattr("engine")?;
-        let engine = native_engine(&owner)?;
-        let native = native_turn(turn, &engine)?;
-        let policy = self.native(py, &owner)?;
-        let (write_back, left) = WriteBack::new(turn, &native);
-        let (after, each) = write_back.hooks();
-        events_reporting(
-            &owner,
-            engine,
-            Box::new(move |engine, cx| {
-                Box::pin(async move {
-                    let ran = core::apply_policy_reporting(
-                        &engine,
-                        &cx,
-                        &policy,
-                        &native,
-                        report_into(&left),
-                    )
-                    .await;
-                    left_at_end(&ran, &native, &left);
-                    ran.map(|()| None)
-                })
-            }),
-            Some(after),
-            Some(each),
-        )
+        let policy = slf.get().native(py, &owner)?;
+        apply_native(turn, move |_| Ok(Arc::new(policy)))
     }
 }
 
 pub(super) fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
     let ns = namespace::module(m, QUERY)?;
     ns.add_function(wrap_pyfunction!(_turn_at, &ns)?)?;
-    ns.add_class::<CoreTurnPolicies>()?;
-    ns.add("_CORE_TURN_POLICIES", Py::new(m.py(), CoreTurnPolicies)?)?;
     let nudge = namespace::module(m, NUDGE)?;
     nudge.add_class::<PyForcedTerminalCall>()?;
     nudge.add_class::<PyTerminalNudgePolicy>()?;

@@ -17,6 +17,8 @@ pub mod leaves;
 pub mod policies;
 pub mod prompts;
 pub mod providers;
+pub mod query_a;
+pub mod query_b;
 pub mod rc;
 pub mod resume;
 pub mod snapshot;
@@ -44,5 +46,7 @@ pub(crate) fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
     dispatch::register(m)?;
     terminal::register(m)?;
     resume::register(m)?;
+    query_a::register(m)?;
+    query_b::register(m)?;
     Ok(())
 }

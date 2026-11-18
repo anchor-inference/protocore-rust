@@ -42,18 +42,29 @@ pub mod delegation;
 mod fanout;
 
 pub use fanout::{
-    Drained, apply_deferred_tool_history, drain_deferred as drain_dispatch_tool_deferred,
-    record_batch_tool_intents, synthesize_delegation_error_result,
+    Drained, apply_deferred_tool_history, dispatch_outcome_is_terminal,
+    drain_deferred as drain_dispatch_tool_deferred, ingest_tool_evidence,
+    record_batch_tool_intents, replay_dispatch_state, resolve_subagent_tree_budget,
+    synthesize_delegation_error_result,
 };
 pub mod public_delivery;
 mod serial;
 pub mod soft_cap;
 
 pub use serial::{
-    DispatchToolOptions, RoundSink, RoundState, dispatch_tool_preapproved, dispatch_tool_with,
-    history_tool_result_is_terminal, mark_pending_approval, park_pause_interrupt,
-    result_block_from_outcome, tool_is_delegation, tool_result_content_with_finalization_hint,
+    DispatchToolOptions, FINALIZATION_REASON_MAX_LEN, FINALIZATION_REASON_TOKEN,
+    RUNTIME_INTERNAL_METADATA_PREFIX, RoundSink, RoundState, TOOL_CALL_ID_METADATA_KEY,
+    admit_fresh_result_changed, answer_with_group_rules_held, assert_pause_envelope_matches_intent,
+    calls_over_cap, circuit_breaker_corrective_text, circuit_breaker_track_and_maybe_trip,
+    dispatch_tool_preapproved, dispatch_tool_with, durable_dispatch_start_with,
+    history_tool_result_is_terminal, invocation_record, is_runtime_internal_metadata_key,
+    mark_pending_approval, park_pause_interrupt, pin_keep_flag, record_chunk_write_success,
+    record_outcome_finished, record_outcome_started, replay_metadata, result_block_from_outcome,
+    rewrite_tool_result_events, safe_finalization_reason_suffix, tool_is_delegation,
+    tool_result_content_with_finalization_hint,
 };
+
+pub use serial::{AdvertisedStamp, advertised_stamp, refuse_call_over_cap};
 
 const AREA: &str = "dispatch";
 
@@ -774,31 +785,16 @@ pub fn sibling_primitives(engine: &QueryEngine) -> SiblingPrimitives {
 pub fn truncated_tool_call_policy(
     engine: &QueryEngine,
 ) -> crate::runtime::turn_policies::truncated_tool_call::TruncatedToolCallRecoveryPolicy {
-    use crate::runtime::turn_policies::RunCounter;
     use crate::runtime::turn_policies::truncated_tool_call::{
         TruncatedToolCallArgs, TruncatedToolCallRecoveryPolicy,
     };
     let e = || engine.clone();
-    let (r1, r2, r3, t, us, re) = (e(), e(), e(), e(), e(), e());
+    let (t, us, re) = (e(), e(), e());
     let siblings = sibling_primitives(engine);
     TruncatedToolCallRecoveryPolicy::new(TruncatedToolCallArgs {
         // `_truncation_recoveries_spent` / `_charge_truncation_recovery` /
         // `_reset_truncation_recoveries` (`query.py:753-763`).
-        recoveries: RunCounter {
-            read: Arc::new(move |_, _| {
-                Ok(r1.with_state_host(|s| s.per_turn.tool_call_truncated_recovery_count))
-            }),
-            charge: Arc::new(move |_, _| {
-                Ok(r2.with_state_host(|s| {
-                    s.per_turn.tool_call_truncated_recovery_count += 1;
-                    s.per_turn.tool_call_truncated_recovery_count
-                }))
-            }),
-            reset: Arc::new(move |_, _| {
-                r3.with_state_host(|s| s.per_turn.tool_call_truncated_recovery_count = 0);
-                Ok(())
-            }),
-        },
+        recoveries: super::recovery::RunCount::TruncationRecoveries.counter(engine),
         llm_terminal: Arc::new(move |_, _, exc, kind, out| {
             let engine = t.clone();
             Box::pin(async move { super::emit_llm_terminal(&engine, exc, kind, out).await })
@@ -809,33 +805,10 @@ pub fn truncated_tool_call_policy(
         result_is_terminal: siblings.result_is_terminal,
         pair_orphans: siblings.pair_orphans,
         // `_policy_tool_use_message_stop` (`query.py:790`).
-        tool_use_stop: Arc::new(move |_, _| {
-            let usage = us.total_usage();
-            let mut payload = Map::new();
-            payload.insert("turn_id".into(), Value::from(us.turn_id()));
-            payload.insert("stop_reason".into(), Value::from("tool_use"));
-            payload.insert("tokens_used".into(), super::tokens_used_payload(&usage));
-            payload.insert(
-                "cache_hit_rate".into(),
-                Value::from(usage.this_turn_cache_hit_rate()),
-            );
-            Ok(super::turn_event(&us, EventType::MessageStop, payload))
-        }),
+        tool_use_stop: Arc::new(move |_, _| Ok(super::policy_tool_use_message_stop(&us))),
         // `_policy_truncation_result_event` (`query.py:766`).
         recovery_result_event: Arc::new(move |_, _, call_id, message| {
-            let mut error = Map::new();
-            error.insert("kind".into(), Value::from("tool_call_truncated"));
-            error.insert("message".into(), Value::from(message));
-            let mut payload = Map::new();
-            payload.insert("tool_call_id".into(), Value::from(call_id));
-            payload.insert("success".into(), Value::Bool(false));
-            payload.insert("is_error".into(), Value::Bool(true));
-            payload.insert("error".into(), Value::Object(error));
-            payload.insert(
-                "content_blocks".into(),
-                serde_json::json!([{"type": "text", "text": message}]),
-            );
-            Ok(super::turn_event(&re, EventType::ToolResult, payload))
+            Ok(super::policy_truncation_result_event(&re, call_id, message))
         }),
     })
 }

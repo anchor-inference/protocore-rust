@@ -327,6 +327,19 @@ async fn guard<'a, T>(
     .await?
 }
 
+/// `_guard(make, cancel)` as a call of its own: the call `make` starts runs
+/// to its end unless the event is set first. A cancellation of the caller
+/// drops the future, and the call with it.
+pub async fn guard_call<T: Send + 'static>(
+    cx: &CallCx,
+    cancel: Option<Arc<dyn CancelFlag>>,
+    make: impl FnOnce() -> PortFuture<'static, T> + Send,
+) -> Result<T, SessionCompactionError> {
+    let sig = CancelSignal::new();
+    let started = move || -> PortFuture<'_, T> { make() };
+    guard(cx, &sig, cancel.as_ref(), started).await
+}
+
 /// `asyncio.wait_for(call, timeout)`.
 struct TimedCall<'a, T> {
     inner: Pin<Box<TimeoutTask<PortFuture<'a, T>>>>,
@@ -583,6 +596,129 @@ impl Run {
         }
         self.section_problem.with(|slot| *slot = problem);
         Ok(candidate)
+    }
+}
+
+/// `_Run` as a host builds one by hand: one compaction's fixed inputs, and
+/// the counters a call leaves behind.
+pub struct RunParts {
+    /// The tunables.
+    pub settings: SessionCompactionSettings,
+    /// The request texts.
+    pub prompts: SummaryPrompts,
+    /// The language the summary is written in.
+    pub language: String,
+    /// The caller's instructions for the summary.
+    pub focus: String,
+    /// Correlation metadata of the calls.
+    pub observability: Option<LLMObservabilityContext>,
+    /// What hears each step, for a host that shows it.
+    pub progress: Option<ProgressFn>,
+    /// What stops the compaction early.
+    pub cancel: Option<Arc<dyn CancelFlag>>,
+    /// How the run waits between retries.
+    pub sleep: SleepFn,
+    /// The clock of its timeouts.
+    pub timer: Arc<dyn Timer>,
+    /// Where work that outlives a call is spawned.
+    pub detach: Arc<dyn Detach>,
+    /// How many parts the transcript was cut into.
+    pub parts: i64,
+    /// How many merge rounds ran.
+    pub merge_rounds: i64,
+    /// What was wrong with the last summary's sections, or empty.
+    pub section_problem: String,
+    /// How many parts are summarised.
+    pub done: i64,
+}
+
+/// The counters of a [`HostRun`]: `parts`, `merge_rounds`,
+/// `section_problem`, `done`.
+pub type RunCounters = (i64, i64, String, i64);
+
+/// A `_Run` of the host's: the compaction's own methods over inputs the host
+/// gave, each on the call's cancel signal.
+pub struct HostRun(Arc<Run>);
+
+impl HostRun {
+    /// A run over `parts`.
+    pub fn new(parts: RunParts) -> Self {
+        Self(Arc::new(Run {
+            settings: parts.settings,
+            prompts: parts.prompts,
+            language: parts.language,
+            focus: parts.focus,
+            observability: parts.observability,
+            progress: parts.progress,
+            cancel: parts.cancel,
+            sleep: parts.sleep,
+            timer: parts.timer,
+            detach: parts.detach,
+            parts: AtomicI64::new(parts.parts),
+            merge_rounds: AtomicI64::new(parts.merge_rounds),
+            section_problem: LevelLock::new(Level::Cell, parts.section_problem),
+            done: AtomicI64::new(parts.done),
+        }))
+    }
+
+    /// The counters now.
+    pub fn counters(&self) -> RunCounters {
+        (
+            self.0.parts.load(Ordering::SeqCst),
+            self.0.merge_rounds.load(Ordering::SeqCst),
+            self.0.section_problem.with(|p| p.clone()),
+            self.0.done.load(Ordering::SeqCst),
+        )
+    }
+
+    /// `report(update)`.
+    pub async fn report(&self, cx: &CallCx, update: CompactionProgress) -> Outcome<()> {
+        self.0.report(cx, cx.cancel(), update).await
+    }
+
+    /// `text(template, **fields)`.
+    pub fn text(&self, template: &str, fields: &[(&str, String)]) -> Outcome<String> {
+        self.0.text(template, fields)
+    }
+
+    /// `request(summariser, request)`.
+    pub async fn request(
+        &self,
+        cx: &CallCx,
+        summariser: &Summariser,
+        request: &LLMRequest,
+    ) -> Outcome<LLMResponse> {
+        self.0.request(cx, cx.cancel(), summariser, request).await
+    }
+
+    /// `call(summariser, prompt, body, *, words, strict)`.
+    pub async fn call(
+        &self,
+        cx: &CallCx,
+        summariser: &Summariser,
+        prompt: &str,
+        body: &str,
+        words: i64,
+        strict: bool,
+    ) -> Outcome<String> {
+        let ask = Ask {
+            prompt,
+            body,
+            words,
+            strict,
+        };
+        self.0.call(cx, cx.cancel(), summariser, ask).await
+    }
+
+    /// `summarise(summariser, rendered, words)`.
+    pub async fn summarise_input(
+        &self,
+        cx: &CallCx,
+        summariser: &Summariser,
+        rendered: &SummaryInput,
+        words: i64,
+    ) -> Outcome<String> {
+        summarise(&self.0, cx, cx.cancel(), summariser, rendered, words).await
     }
 }
 

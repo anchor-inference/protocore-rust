@@ -780,7 +780,7 @@ impl Detach for OnRuntime {
     }
 }
 
-fn tier_error(error: CompactionError) -> TurnFailure {
+pub(crate) fn tier_error(error: CompactionError) -> TurnFailure {
     match error {
         CompactionError::Port(e) => TurnFailure::Port(e),
         CompactionError::Value(message) => {
@@ -1525,6 +1525,16 @@ pub(crate) struct PySummarisationUnit {
 crate::gc::gc_class!(PySummarisationUnit {
     traverse: [anchor_idx, indices]
 });
+
+impl PySummarisationUnit {
+    /// A unit of the two values its fields hold.
+    pub(crate) fn of(anchor_idx: Py<PyAny>, indices: Py<PyAny>) -> Self {
+        Self {
+            anchor_idx,
+            indices,
+        }
+    }
+}
 
 #[pymethods]
 impl PySummarisationUnit {

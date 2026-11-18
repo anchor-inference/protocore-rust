@@ -71,6 +71,7 @@ GATE_TOOLS_RUST_TARGETS=$targets GATE_BUILD_ARCH=$arch GATE_BUILD_FEATURES=$feat
             maturin build --release --locked --compatibility manylinux_2_28 "${target_args[@]}" \
                 -i python3.12 ${GATE_BUILD_FEATURES:+--features "$GATE_BUILD_FEATURES"} --out /w/out/out
             for wheel in /w/out/out/*.whl; do
+                python3.12 export/scripts/gate_dist_stub.py finish "$wheel"
                 auditwheel show "$wheel"
             done
         fi

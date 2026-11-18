@@ -51,14 +51,16 @@ pub(crate) fn truthy(value: Option<&Value>) -> bool {
     }
 }
 
-fn tool_use_ids(message: &Message) -> impl Iterator<Item = &str> {
+/// The call ids of a message's tool calls (`_tool_use_ids`).
+pub fn tool_use_ids(message: &Message) -> impl Iterator<Item = &str> {
     message.content_blocks.iter().filter_map(|b| match b {
         ContentBlock::ToolUse(u) => Some(u.tool_call_id.as_str()),
         _ => None,
     })
 }
 
-fn tool_result_ids(message: &Message) -> impl Iterator<Item = &str> {
+/// The call ids of a message's tool results (`_tool_result_ids`).
+pub fn tool_result_ids(message: &Message) -> impl Iterator<Item = &str> {
     message.content_blocks.iter().filter_map(|b| match b {
         ContentBlock::ToolResult(r) => Some(r.tool_call_id.as_str()),
         _ => None,
@@ -75,7 +77,6 @@ pub(crate) fn has_tool_result(message: &Message) -> bool {
 /// One atomic compaction unit (`_SummarisationUnit`): history positions that
 /// are summarised or skipped together.
 #[derive(Clone, Debug, PartialEq, Eq)]
-#[non_exhaustive]
 pub struct SummarisationUnit {
     /// The position the summary goes to.
     pub anchor_idx: usize,
@@ -100,7 +101,8 @@ pub fn session_history_seed_indices(history: &[Arc<Message>]) -> HashSet<usize> 
 }
 
 /// Frozen reference blocks (`_compaction_reference_indices`).
-pub(crate) fn compaction_reference_indices(history: &[Arc<Message>]) -> HashSet<usize> {
+/// The positions of frozen reference blocks (`_compaction_reference_indices`).
+pub fn compaction_reference_indices(history: &[Arc<Message>]) -> HashSet<usize> {
     flagged(history, COMPACTION_REFERENCE_METADATA_KEY)
 }
 

@@ -41,6 +41,7 @@ GATE_PYYAML_SHA256_CP312=ba1cc08a7ccde2d2ec775841541641e4548226580ab850948cbfda6
 # qemu-aarch64-static (multiarch/qemu-user-static v7.2.0-1) for the aarch64 smoke.
 GATE_QEMU_URL=https://github.com/multiarch/qemu-user-static/releases/download/v7.2.0-1/qemu-aarch64-static
 GATE_QEMU_SHA256=dce64b2dc6b005485c7aa735a7ea39cb0006bf7e5badc28b324b2cd0c73d883f
-# Python tools of the build, by version (installed with uv into the job's own HOME).
+# Python tools of the build, by version; the sha256 of every file of them and of their dependencies is in
+# export/gate/build_tools.lock (scripts/gate_tools.sh installs exactly that, with uv, into the job's own HOME).
 GATE_MATURIN_VERSION=1.15.0
 GATE_AUDITWHEEL_VERSION=6.8.2

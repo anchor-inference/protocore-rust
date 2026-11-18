@@ -597,7 +597,16 @@ pub(crate) const HOSTED_METHODS: [&str; 3] =
 fn replaced_on_class_all(cls: &Bound<'_, pyo3::types::PyType>) -> PyResult<Vec<String>> {
     let mut out = Vec::new();
     for (name, original) in original_methods(cls.py())? {
-        let unchanged = class_value(cls, name)?.is_some_and(|value| value.is(original));
+        // The pin's signature put a Python function over the native method
+        // (`surface::facade_signatures`): it is still the class's own.
+        let unchanged = class_value(cls, name)?.is_some_and(|value| {
+            value.is(original)
+                || value
+                    .getattr_opt("__protocore_native__")
+                    .ok()
+                    .flatten()
+                    .is_some_and(|native| native.is(original))
+        });
         if !unchanged {
             out.push(name.clone());
         }
@@ -1290,5 +1299,17 @@ pub(super) fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
     original_methods(m.py())?;
     ns.add_class::<PyContextBundle>()?;
     crate::bind::leaves::add_function(&ns, MODULE, wrap_pyfunction!(detect_active_language, &ns)?)?;
-    Ok(())
+    crate::bind::leaves::publish_lazy(m, MODULE, lazy)
+}
+
+/// The module's logger, made when the facade module first imports it.
+fn lazy(py: Python<'_>, name: &str) -> PyResult<Option<Py<PyAny>>> {
+    Ok(match name {
+        "_logger" => Some(
+            py.import("protocore.logging_utils")?
+                .call_method1("get_logger", (MODULE,))?
+                .unbind(),
+        ),
+        _ => None,
+    })
 }

@@ -35,7 +35,6 @@ instruction echoed into the reply is removed, and the carrier says, in its own
 header, that it was written by the runtime.
 """
 from __future__ import annotations
-from protocore._rs import _Unbuilt
 import json
 import re
 from collections.abc import Sequence
@@ -45,27 +44,27 @@ from protocore.contracts.runtime_constants import LoopConstants
 from protocore.runtime.token_counting import estimate_tokens
 from protocore._rs.runtime.context.carrier import SECTIONS as SECTIONS
 from protocore._rs.runtime.context.carrier import NOTES_SECTION as NOTES_SECTION
-_HEADING_NAMES = _Unbuilt("protocore.runtime.context.carrier._HEADING_NAMES")
-_heading_alternation = _Unbuilt("protocore.runtime.context.carrier._heading_alternation")
-_HEADING_RE = _Unbuilt("protocore.runtime.context.carrier._HEADING_RE")
-_canonical_heading = _Unbuilt("protocore.runtime.context.carrier._canonical_heading")
-_THINK_RE = _Unbuilt("protocore.runtime.context.carrier._THINK_RE")
-_FENCE_RE = _Unbuilt("protocore.runtime.context.carrier._FENCE_RE")
-_SUMMARY_KEY_RE = _Unbuilt("protocore.runtime.context.carrier._SUMMARY_KEY_RE")
+from protocore._rs.runtime.context.carrier import _HEADING_NAMES as _HEADING_NAMES
+from protocore._rs.runtime.context.carrier import _heading_alternation as _heading_alternation
+from protocore._rs.runtime.context.carrier import _HEADING_RE as _HEADING_RE
+from protocore._rs.runtime.context.carrier import _canonical_heading as _canonical_heading
+from protocore._rs.runtime.context.carrier import _THINK_RE as _THINK_RE
+from protocore._rs.runtime.context.carrier import _FENCE_RE as _FENCE_RE
+from protocore._rs.runtime.context.carrier import _SUMMARY_KEY_RE as _SUMMARY_KEY_RE
 from protocore._rs.runtime.context.carrier import Carrier as Carrier
 from protocore._rs.runtime.context.carrier import summary_output_budget as summary_output_budget
 from protocore._rs.runtime.context.carrier import request_max_tokens as request_max_tokens
-_strip_reasoning = _Unbuilt("protocore.runtime.context.carrier._strip_reasoning")
-_strip_fences = _Unbuilt("protocore.runtime.context.carrier._strip_fences")
-_unescape_json_fragment = _Unbuilt("protocore.runtime.context.carrier._unescape_json_fragment")
-_from_json = _Unbuilt("protocore.runtime.context.carrier._from_json")
-_normalise = _Unbuilt("protocore.runtime.context.carrier._normalise")
+from protocore._rs.runtime.context.carrier import _strip_reasoning as _strip_reasoning
+from protocore._rs.runtime.context.carrier import _strip_fences as _strip_fences
+from protocore._rs.runtime.context.carrier import _unescape_json_fragment as _unescape_json_fragment
+from protocore._rs.runtime.context.carrier import _from_json as _from_json
+from protocore._rs.runtime.context.carrier import _normalise as _normalise
 from protocore._rs.runtime.context.carrier import instruction_sentences as instruction_sentences
-_scrub_echo = _Unbuilt("protocore.runtime.context.carrier._scrub_echo")
-_sectionise = _Unbuilt("protocore.runtime.context.carrier._sectionise")
-_cut_line = _Unbuilt("protocore.runtime.context.carrier._cut_line")
-_clamp_section = _Unbuilt("protocore.runtime.context.carrier._clamp_section")
-_allocate = _Unbuilt("protocore.runtime.context.carrier._allocate")
+from protocore._rs.runtime.context.carrier import _scrub_echo as _scrub_echo
+from protocore._rs.runtime.context.carrier import _sectionise as _sectionise
+from protocore._rs.runtime.context.carrier import _cut_line as _cut_line
+from protocore._rs.runtime.context.carrier import _clamp_section as _clamp_section
+from protocore._rs.runtime.context.carrier import _allocate as _allocate
 from protocore._rs.runtime.context.carrier import read_carrier as read_carrier
 from protocore._rs.runtime.context.carrier import carrier_header as carrier_header
 __all__ = [

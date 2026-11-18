@@ -263,6 +263,12 @@ const REGISTRY: &[Declaration] = &[
         &[],
     ),
     entry(
+        "runtime/query/compaction_round.rs::current_prompt_tokens",
+        Claim::Whole,
+        "the calibrated size of the whole prompt, which is what must fit the window",
+        &[],
+    ),
+    entry(
         "runtime/query/compaction_round.rs::handle_context_window_exceeded",
         Claim::Whole,
         "reactive compaction of the whole transcript that overflowed the window",

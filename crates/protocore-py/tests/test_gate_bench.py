@@ -158,6 +158,28 @@ def test_the_bench_counts_the_turns_of_each_row():
     assert not bench._native_code(object(), "snapshot")
 
 
+def test_a_sample_starts_after_a_full_collection_outside_its_timing(monkeypatch):
+    bench = _turn_bench()
+    events: list[str] = []
+    monkeypatch.setattr(bench.gc, "collect", lambda *a: events.append("collect") or 0)
+
+    def once() -> float:
+        events.append("call")
+        return 1.0
+
+    bench._measure("x", "ms", 3, once)
+    # The warm-up and every sample: the collector is emptied before each call, never inside one.
+    assert events == ["collect", "call"] * 4
+
+
+def test_the_components_measure_what_a_full_collection_costs_beside_the_pin():
+    sys.path.insert(0, str(ROOT / "bench"))
+    source = (ROOT / "bench" / "components.py").read_text(encoding="utf-8")
+    assert "_collector_rows(repeat)" in source
+    assert 'f"gc full collect h={SNAPSHOT_HISTORY}"' in source
+    assert 'f"gc tracked objects h={SNAPSHOT_HISTORY}"' in source
+
+
 def test_the_gate_runs_the_bench_smoke_after_the_upstream_step():
     text = (ROOT / "scripts" / "gate.sh").read_text(encoding="utf-8")
     step = '\nrun bench python3 bench/bench_gate.py --quick --report --json "$LOG_DIR/bench.json"\n'

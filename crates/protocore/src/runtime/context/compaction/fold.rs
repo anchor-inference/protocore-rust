@@ -190,7 +190,12 @@ pub fn fold_anchor_key<'m>(members: impl IntoIterator<Item = &'m Message>) -> St
 
 /// The end of the longest prefix of `[start, end)` the summariser may be
 /// shown whole (`_bounded_span`).
-fn bounded_span(history: &[Arc<Message>], start: usize, end: usize, rc: &LoopConstants) -> usize {
+pub fn bounded_span(
+    history: &[Arc<Message>],
+    start: usize,
+    end: usize,
+    rc: &LoopConstants,
+) -> usize {
     let cap = summariser_input_cap(rc);
     let mut spent = 0;
     for (idx, message) in history.iter().enumerate().take(end).skip(start) {
@@ -204,7 +209,7 @@ fn bounded_span(history: &[Arc<Message>], start: usize, end: usize, rc: &LoopCon
 }
 
 /// Fold one run into a single summary (`_fold_span`).
-async fn fold_span(
+pub async fn fold_span(
     cx: &CallCx,
     model: &CompactionModel,
     store: &CompactionStore,

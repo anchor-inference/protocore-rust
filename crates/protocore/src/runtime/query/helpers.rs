@@ -37,20 +37,14 @@ pub fn insert_tool_result_after_use(
     metadata: Map<String, Value>,
 ) -> bool {
     let history = engine.history();
-    let Some(index) = history.iter().position(|m| {
-        m.role == MessageRole::Assistant
-            && m.content_blocks
-                .iter()
-                .any(|b| matches!(b, ContentBlock::ToolUse(u) if u.tool_call_id == tool_call_id))
-    }) else {
+    let Some(index) = tool_use_position(history.iter(), tool_call_id) else {
         return false;
     };
-    let mut block = ToolResultBlock::new(tool_call_id.to_owned(), content.to_owned());
-    block.is_error = is_error;
-    block.metadata = metadata;
-    let result = Arc::new(Message::new(
-        MessageRole::Tool,
-        vec![ContentBlock::ToolResult(block)],
+    let result = Arc::new(tool_result_message(
+        tool_call_id,
+        content,
+        is_error,
+        metadata,
     ));
     let mut rebuilt = HistorySnapshot::new();
     for (i, message) in history.iter_shared().enumerate() {
@@ -61,6 +55,33 @@ pub fn insert_tool_result_after_use(
     }
     engine.set_history(rebuilt);
     true
+}
+
+/// Where `_insert_tool_result_after_use` finds the call: the index of the
+/// first assistant message with a `tool_use` of `tool_call_id`.
+pub fn tool_use_position<'m>(
+    messages: impl IntoIterator<Item = &'m Message>,
+    tool_call_id: &str,
+) -> Option<usize> {
+    messages.into_iter().position(|m| {
+        m.role == MessageRole::Assistant
+            && m.content_blocks
+                .iter()
+                .any(|b| matches!(b, ContentBlock::ToolUse(u) if u.tool_call_id == tool_call_id))
+    })
+}
+
+/// The tool message `_insert_tool_result_after_use` places after the call.
+pub fn tool_result_message(
+    tool_call_id: &str,
+    content: &str,
+    is_error: bool,
+    metadata: Map<String, Value>,
+) -> Message {
+    let mut block = ToolResultBlock::new(tool_call_id.to_owned(), content.to_owned());
+    block.is_error = is_error;
+    block.metadata = metadata;
+    Message::new(MessageRole::Tool, vec![ContentBlock::ToolResult(block)])
 }
 
 /// Whether the history carries a `tool_use` no result answers - the case

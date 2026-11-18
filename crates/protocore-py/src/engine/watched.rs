@@ -138,6 +138,18 @@ impl BlobStore for Watched<dyn BlobStore> {
             .put(cx, tenant_id, content, content_type, metadata)
     }
 
+    fn put_positional<'a>(
+        &'a self,
+        cx: &CallCx,
+        tenant_id: &str,
+        content: Vec<u8>,
+        content_type: &str,
+        metadata: Option<Map<String, Value>>,
+    ) -> PortFuture<'a, BlobMetadata> {
+        self.pick()
+            .put_positional(cx, tenant_id, content, content_type, metadata)
+    }
+
     fn get<'a>(&'a self, cx: &CallCx, tenant_id: &str, reference: &str) -> PortFuture<'a, Vec<u8>> {
         self.pick().get(cx, tenant_id, reference)
     }

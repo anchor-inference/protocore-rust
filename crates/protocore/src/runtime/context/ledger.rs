@@ -35,22 +35,36 @@ use crate::runtime::wire_format::{is_compacted_placeholder, py_strip};
 /// On the ledger message: its structured state (`LEDGER_METADATA_KEY`).
 pub const LEDGER_METADATA_KEY: &str = COMPACTION_LEDGER_METADATA_KEY;
 
-const OPEN_TAG: &str = "<compaction-ledger>";
-const CLOSE_TAG: &str = "</compaction-ledger>";
+/// The ledger message's opening tag (`_OPEN_TAG`).
+pub const OPEN_TAG: &str = "<compaction-ledger>";
+/// The ledger message's closing tag (`_CLOSE_TAG`).
+pub const CLOSE_TAG: &str = "</compaction-ledger>";
 
-const MAX_OPERATOR: usize = 40;
-const MAX_FILES: usize = 120;
-const MAX_IDENTIFIERS: usize = 600;
-const MAX_ERRORS: usize = 40;
-const MAX_OPEN: usize = 30;
-const OPERATOR_CUT_MIN_TOKENS: i64 = 48;
-const TRANSCRIPT_SOURCE: &str = "the session transcript";
-const ERROR_LINE_MAX_CHARS: usize = 240;
-const OPEN_ITEM_MAX_CHARS: usize = 400;
-const IDENTIFIER_MAX_CHARS: usize = 200;
+/// How many operator quotes the state keeps (`_MAX_OPERATOR`).
+pub const MAX_OPERATOR: usize = 40;
+/// How many files the state keeps (`_MAX_FILES`).
+pub const MAX_FILES: usize = 120;
+/// How many identifiers the state keeps (`_MAX_IDENTIFIERS`).
+pub const MAX_IDENTIFIERS: usize = 600;
+/// How many error lines the state keeps (`_MAX_ERRORS`).
+pub const MAX_ERRORS: usize = 40;
+/// How many open items the state keeps (`_MAX_OPEN`).
+pub const MAX_OPEN: usize = 30;
+/// The least room worth spending on the head of a cut quote (`_OPERATOR_CUT_MIN_TOKENS`).
+pub const OPERATOR_CUT_MIN_TOKENS: i64 = 48;
+/// Where a quote's full text is when no copy was kept (`_TRANSCRIPT_SOURCE`).
+pub const TRANSCRIPT_SOURCE: &str = "the session transcript";
+/// The longest error line kept (`_ERROR_LINE_MAX_CHARS`).
+pub const ERROR_LINE_MAX_CHARS: usize = 240;
+/// The longest open item kept (`_OPEN_ITEM_MAX_CHARS`).
+pub const OPEN_ITEM_MAX_CHARS: usize = 400;
+/// The longest identifier kept (`_IDENTIFIER_MAX_CHARS`).
+pub const IDENTIFIER_MAX_CHARS: usize = 200;
 const IDENTIFIER_MIN_CHARS: usize = 3;
-const DISTINCT_LINES_READ: usize = 24;
-const CONTEXT_MAX_CHARS: usize = 120;
+/// How many distinct lines a tool output gives the ledger (`_DISTINCT_LINES_READ`).
+pub const DISTINCT_LINES_READ: usize = 24;
+/// The widest window kept around a value (`_CONTEXT_MAX_CHARS`).
+pub const CONTEXT_MAX_CHARS: usize = 120;
 const NOISE_YEAR_FIRST: i64 = 1900;
 const NOISE_YEAR_LAST: i64 = 2100;
 const ID_MIN_CHARS: usize = 5;
@@ -63,8 +77,10 @@ pub const RANK_STATED: i64 = 1;
 /// Rank of what only a tool call's arguments carried.
 pub const RANK_CALL: i64 = 2;
 
-const SHAPE_SOURCES: [(&str, &str, bool); 12] = [
-    ("url", r#"\bhttps?://[^\s'"<>)\]}`,]+"#, true),
+/// The shapes of an identifier in Python's dialect: kind, pattern, and
+/// whether a tool output is read for it too (`_SHAPES`).
+pub const SHAPE_SOURCES: [(&str, &str, bool); 12] = [
+    ("url", r#"\bhttps?://[^\s'\"<>)\]}`,]+"#, true),
     (
         "uuid",
         r"\b[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}\b",
@@ -110,13 +126,15 @@ const SHAPE_SOURCES: [(&str, &str, bool); 12] = [
     ("number", r"(?<![\w.:/-])\d{4,6}(?![\w.:/-])", false),
 ];
 
-const FILE_SUFFIXES: [&str; 30] = [
+/// What a file name ends in (`_FILE_SUFFIXES`).
+pub const FILE_SUFFIXES: [&str; 30] = [
     "py", "md", "json", "txt", "toml", "yaml", "yml", "ts", "tsx", "js", "jsx", "sh", "log", "cfg",
     "ini", "lock", "csv", "sql", "html", "css", "go", "rs", "java", "kt", "c", "h", "cpp", "rb",
     "php", "xml",
 ];
 
-const PATH_KEYS: [&str; 6] = [
+/// The argument names read as a path (`_PATH_KEYS`).
+pub const PATH_KEYS: [&str; 6] = [
     "path",
     "file_path",
     "filepath",
@@ -125,7 +143,8 @@ const PATH_KEYS: [&str; 6] = [
     "target",
 ];
 
-const ROLE_ACTIONS: [(ToolRole, &str); 6] = [
+/// The verb a tool's role gives a file (`_ROLE_ACTIONS`).
+pub const ROLE_ACTIONS: [(ToolRole, &str); 6] = [
     (ToolRole::WritesPath, "wrote"),
     (ToolRole::AppendsPath, "appended"),
     (ToolRole::EditsPath, "edited"),
@@ -150,9 +169,13 @@ fn shapes() -> &'static [(&'static str, Regex, bool)] {
     })
 }
 
+/// A line's shape: every number and hex run (`_SIGNATURE_RE`, Python's
+/// dialect).
+pub const SIGNATURE_PATTERN: &str = r"\b[0-9a-fA-F]{6,}\b|[0-9]+";
+
 fn signature_re() -> &'static regex::Regex {
     static RE: OnceLock<regex::Regex> = OnceLock::new();
-    RE.get_or_init(|| regex::Regex::new(r"\b[0-9a-fA-F]{6,}\b|[0-9]+").expect("compiles"))
+    RE.get_or_init(|| regex::Regex::new(SIGNATURE_PATTERN).expect("compiles"))
 }
 
 fn chars(text: &str) -> Vec<char> {
@@ -169,7 +192,7 @@ fn rfind_char(haystack: &[char], needle: char) -> Option<usize> {
 }
 
 /// `text` cut to `limit` characters at a line, else a word, boundary (`_clip`).
-pub(crate) fn clip(text: &str, limit: usize) -> String {
+pub fn clip(text: &str, limit: usize) -> String {
     let text = py_strip(text);
     let all = chars(text);
     if all.len() <= limit {
@@ -191,7 +214,8 @@ fn py_isdigit(c: char) -> bool {
     c.is_ascii_digit() || (!c.is_ascii() && c.is_numeric())
 }
 
-fn is_noise(kind: &str, value: &str) -> bool {
+/// Whether a value of `kind` is noise rather than an identifier (`_is_noise`).
+pub fn is_noise(kind: &str, value: &str) -> bool {
     match kind {
         "number" => {
             let number = crate::runtime::wire_format::decimal_value(value).unwrap_or(0);
@@ -329,7 +353,7 @@ fn find_from(haystack: &[char], needle: &[char], start: usize) -> Option<usize> 
 }
 
 /// The line a value stood on, cut to a window around it (`_context`).
-fn context(line: &str, value: &str) -> String {
+pub fn context(line: &str, value: &str) -> String {
     let line = chars(&py_split_join(line));
     if line.len() <= CONTEXT_MAX_CHARS {
         return string_of(&line);
@@ -374,7 +398,8 @@ fn context(line: &str, value: &str) -> String {
     )
 }
 
-fn tool_action(name: &str, roles: &ToolRoleMap) -> &'static str {
+/// The verb the ledger gives a file a tool touched (`_tool_action`).
+pub fn tool_action(name: &str, roles: &ToolRoleMap) -> &'static str {
     let held = roles.roles_of(Some(name));
     ROLE_ACTIONS
         .iter()
@@ -382,7 +407,9 @@ fn tool_action(name: &str, roles: &ToolRoleMap) -> &'static str {
         .map_or("touched", |(_, action)| action)
 }
 
-fn arguments(block: &ToolUseBlock) -> Map<String, Value> {
+/// A call's arguments as an object; empty when they are not one
+/// (`_arguments`).
+pub fn arguments(block: &ToolUseBlock) -> Map<String, Value> {
     let text = if block.arguments_json.is_empty() {
         "{}"
     } else {
@@ -394,7 +421,8 @@ fn arguments(block: &ToolUseBlock) -> Map<String, Value> {
     }
 }
 
-fn path_argument(arguments: &Map<String, Value>, roles: &ToolRoleMap) -> String {
+/// The path a call names, or empty (`_path_argument`).
+pub fn path_argument(arguments: &Map<String, Value>, roles: &ToolRoleMap) -> String {
     let wrapped = Value::Object(arguments.clone());
     if let Some(value) = string_argument(&wrapped, ToolArgumentSlot::Path, roles) {
         return value.to_string();
@@ -410,7 +438,8 @@ fn path_argument(arguments: &Map<String, Value>, roles: &ToolRoleMap) -> String 
     String::new()
 }
 
-fn first_line(text: &str) -> String {
+/// The first non-blank line of `text`, clipped (`_first_line`).
+pub fn first_line(text: &str) -> String {
     py_splitlines(text)
         .into_iter()
         .map(py_strip)
@@ -521,7 +550,7 @@ pub fn operator_words(message: &Message, is_operator: &dyn Fn(&Message) -> bool)
 
 /// The longest head of `text` within `room_tokens`, ended at a line, else a
 /// word, boundary (`_cut_to_tokens`).
-fn cut_to_tokens(text: &str, room_tokens: i64, rc: &LoopConstants) -> String {
+pub fn cut_to_tokens(text: &str, room_tokens: i64, rc: &LoopConstants) -> String {
     let all = chars(text);
     let (mut low, mut high) = (0usize, all.len());
     while low < high {
@@ -547,7 +576,6 @@ fn cut_to_tokens(text: &str, room_tokens: i64, rc: &LoopConstants) -> String {
 
 /// One identifier's entry: kind, rank, the line it stood on.
 #[derive(Clone, Debug, PartialEq, Eq)]
-#[non_exhaustive]
 pub struct IdentifierEntry {
     /// What kind of identifier it is (a path, a URL, ...).
     pub kind: String,
@@ -1110,7 +1138,8 @@ impl Ledger {
     }
 }
 
-fn quote_line(quote: &OperatorQuote, text: &str) -> String {
+/// One quote's line in the rendered ledger (`_quote_line`).
+pub fn quote_line(quote: &OperatorQuote, text: &str) -> String {
     if quote.label.is_empty() {
         format!("- {text}")
     } else {
@@ -1118,7 +1147,8 @@ fn quote_line(quote: &OperatorQuote, text: &str) -> String {
     }
 }
 
-fn cut_marker(quote: &OperatorQuote, missing: usize) -> String {
+/// What stands for the cut tail of a quote (`_cut_marker`).
+pub fn cut_marker(quote: &OperatorQuote, missing: impl std::fmt::Display) -> String {
     let source = if quote.source.is_empty() {
         TRANSCRIPT_SOURCE
     } else {
@@ -1127,7 +1157,8 @@ fn cut_marker(quote: &OperatorQuote, missing: usize) -> String {
     format!("[… {missing} more characters of the operator's words — full text in {source}]")
 }
 
-fn identifier_lines(ordered: &[(usize, (&String, &IdentifierEntry))]) -> Vec<String> {
+/// One entry per source line, in priority order (`_identifier_lines`).
+pub fn identifier_lines(ordered: &[(usize, (&String, &IdentifierEntry))]) -> Vec<String> {
     let mut lines = Vec::new();
     let mut seen: std::collections::HashSet<String> = std::collections::HashSet::new();
     for (_, (value, entry)) in ordered {

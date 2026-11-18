@@ -595,6 +595,41 @@ macro_rules! wire_enum {
     )*};
 }
 
+/// `Event`: the extension's own model over the crate's value, its payload a
+/// dict made once, without a dump and a parse of the whole envelope (a
+/// snapshot event carries the run's history); a class the host put in the
+/// facade's place is made from the dump.
+impl ToHost for c::Event {
+    fn to_host(self, py: Python<'_>) -> PyResult<Py<PyAny>> {
+        use crate::types::contracts::types;
+        use std::borrow::Cow;
+        let class = facade_class(py, EVENT)?;
+        if !types::is_event_class(&class) {
+            return model_to_host(py, EVENT, &self);
+        }
+        let kwargs = PyDict::new(py);
+        kwargs.set_item(
+            "payload",
+            json_to_py(py, &Value::Object(self.payload.clone()))?,
+        )?;
+        // What a dump of every field read back records as supplied.
+        let given = crate::types::pydantic::GivenFields::flat(
+            EVENT_DUMPED.iter().map(|n| Cow::Borrowed(*n)).collect(),
+        );
+        types::event_over(py, Arc::new(self), &kwargs, given)
+    }
+}
+
+impl FromHost for c::Event {
+    fn from_host(value: &Bound<'_, PyAny>) -> PyResult<Self> {
+        model_from_host(value, EVENT)
+    }
+}
+
+const EVENT: &str = "protocore.contracts.types.Event";
+/// The fields an `Event`'s dump writes.
+const EVENT_DUMPED: [&str; 5] = ["id", "run_id", "name", "payload", "created_at"];
+
 model! {
     c::EvidenceProducerBinding => "protocore.contracts.evidence.EvidenceProducerBinding",
     c::HookResult => "protocore.contracts.hooks.HookResult",
@@ -624,7 +659,6 @@ model! {
     c::ToolGroup => "protocore.contracts.tool_registry.ToolGroup",
     c::ToolVisibilityPolicy => "protocore.contracts.tool_registry.ToolVisibilityPolicy",
     c::BlobMetadata => "protocore.contracts.types.BlobMetadata",
-    c::Event => "protocore.contracts.types.Event",
     c::Message => "protocore.contracts.types.Message",
     c::Run => "protocore.contracts.types.Run",
     c::Session => "protocore.contracts.types.Session",
@@ -1041,6 +1075,46 @@ impl FromHost for c::TurnContextRequest {
 /// `ToolContext(tenant_id=, run_id=, session_id=, work_scope=, evidence=,
 /// run_state=, metadata=)`: the run state is the host's own object for the
 /// crate's handle, written first with what the crate's dispatch changed.
+/// `ToolContext.metadata` as the host reads it: the names the crate states as
+/// lists are the pin's frozensets, and the live policy is the pin's model.
+pub(crate) fn meta_map_to_host<'py>(
+    py: Python<'py>,
+    map: protocore::contracts::tools::MetaMap,
+) -> PyResult<Bound<'py, PyDict>> {
+    const SETS: [&str; 4] = [
+        "protocore.tool_allowlist",
+        "protocore.advertised_tools",
+        "protocore.tools_loaded_this_step",
+        "protocore.tool_group_rules_given",
+    ];
+    let metadata = PyDict::new(py);
+    for (key, value) in map {
+        let value = match value {
+            protocore::contracts::tools::MetaValue::Json(Value::Array(items))
+                if SETS.contains(&key.as_str()) =>
+            {
+                let items = Value::Array(items).to_host(py)?;
+                pyo3::types::PyFrozenSet::new(py, items.bind(py).try_iter()?.flatten())?
+                    .into_any()
+                    .unbind()
+            }
+            protocore::contracts::tools::MetaValue::Json(v)
+                if key == "protocore.tool_visibility_policy" && v.is_object() =>
+            {
+                model_to_host(
+                    py,
+                    "protocore.contracts.tool_registry.ToolVisibilityPolicy",
+                    &v,
+                )?
+            }
+            protocore::contracts::tools::MetaValue::Json(v) => v.to_host(py)?,
+            protocore::contracts::tools::MetaValue::Host(h) => h.to_host(py)?,
+        };
+        metadata.set_item(key, value)?;
+    }
+    Ok(metadata)
+}
+
 impl ToHost for c::ToolContext {
     fn to_host(self, py: Python<'_>) -> PyResult<Py<PyAny>> {
         use crate::bind::contracts_core::run_state::{host_state, push_native_writes};
@@ -1073,39 +1147,7 @@ impl ToHost for c::ToolContext {
             }
             None => kwargs.set_item("run_state", py.None())?,
         }
-        // The names the crate states as lists are the pin's frozensets, and
-        // the live policy is the pin's model.
-        const SETS: [&str; 4] = [
-            "protocore.tool_allowlist",
-            "protocore.advertised_tools",
-            "protocore.tools_loaded_this_step",
-            "protocore.tool_group_rules_given",
-        ];
-        let metadata = PyDict::new(py);
-        for (key, value) in self.metadata {
-            let value = match value {
-                protocore::contracts::tools::MetaValue::Json(Value::Array(items))
-                    if SETS.contains(&key.as_str()) =>
-                {
-                    let items = Value::Array(items).to_host(py)?;
-                    pyo3::types::PyFrozenSet::new(py, items.bind(py).try_iter()?.flatten())?
-                        .into_any()
-                        .unbind()
-                }
-                protocore::contracts::tools::MetaValue::Json(v)
-                    if key == "protocore.tool_visibility_policy" && v.is_object() =>
-                {
-                    model_to_host(
-                        py,
-                        "protocore.contracts.tool_registry.ToolVisibilityPolicy",
-                        &v,
-                    )?
-                }
-                protocore::contracts::tools::MetaValue::Json(v) => v.to_host(py)?,
-                protocore::contracts::tools::MetaValue::Host(h) => h.to_host(py)?,
-            };
-            metadata.set_item(key, value)?;
-        }
+        let metadata = meta_map_to_host(py, self.metadata)?;
         kwargs.set_item("metadata", metadata)?;
         Ok(facade_class(py, "protocore.contracts.tools.ToolContext")?
             .call((), Some(&kwargs))?

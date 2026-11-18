@@ -54,7 +54,8 @@ pub struct FloorOptions {
 }
 
 /// The spans the floor may remove, in removal order (`_floor_units`).
-pub(crate) fn floor_units(
+/// The spans the floor may remove, oldest first (`_floor_units`).
+pub fn floor_units(
     history: &[Arc<Message>],
     rc: &LoopConstants,
     options: &FloorOptions,

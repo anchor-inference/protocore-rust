@@ -60,7 +60,7 @@ pub enum WireFormatError {
 }
 
 /// URL-safe base64 of `text` (`_b64`); empty for empty text.
-fn b64(text: &str) -> String {
+pub fn b64(text: &str) -> String {
     if text.is_empty() {
         return String::new();
     }
@@ -70,7 +70,7 @@ fn b64(text: &str) -> String {
 /// `base64.urlsafe_b64decode(token).decode("utf-8")` (`_unb64`), with the
 /// non-strict decoder's rules: characters outside the alphabet are skipped,
 /// the data stops at the first pad, and a short final quantum needs its pads.
-fn unb64(token: &str) -> Result<String, WireFormatError> {
+pub fn unb64(token: &str) -> Result<String, WireFormatError> {
     if token.is_empty() {
         return Ok(String::new());
     }
@@ -156,6 +156,14 @@ pub fn render_compacted_placeholder(
     )
 }
 
+/// `_PARSE_RE`'s pattern in Python's dialect.
+pub fn parse_pattern() -> String {
+    format!(
+        r"^{}:(?P<variant>SNAPSHOT|RERUN)\|(?P<blob_ref>[^|]+)\|(?P<sha256>[a-fA-F0-9]*)\|(?P<tokens>\d+)\|(?P<label>[^|]*)(?:\|(?P<tool_name>[^|]*)\|(?P<preview>[^|]*))?$",
+        crate::runtime::context::carrier::py_re_escape(PROTOCOL_COMPACTED_TOOL_RESULT_V1)
+    )
+}
+
 fn parse_re() -> &'static Regex {
     static RE: OnceLock<Regex> = OnceLock::new();
     RE.get_or_init(|| {
@@ -168,12 +176,17 @@ fn parse_re() -> &'static Regex {
 }
 
 /// `str.strip()` with Python's whitespace.
-pub(crate) fn py_strip(text: &str) -> &str {
+pub fn py_strip(text: &str) -> &str {
     text.trim_matches(py_isspace)
 }
 
+/// `str.rstrip()` with Python's whitespace.
+pub fn py_rstrip(text: &str) -> &str {
+    text.trim_end_matches(py_isspace)
+}
+
 /// The value of a run of Unicode decimal digits, as `int()` reads it.
-pub(crate) fn decimal_value(digits: &str) -> Option<i64> {
+pub fn decimal_value(digits: &str) -> Option<i64> {
     let mut value: i64 = 0;
     for c in digits.chars() {
         let digit = c.to_digit(10).or_else(|| unicode_digit(c))?;

@@ -509,6 +509,12 @@ const ASSIGNED_IS_READ: &[&str] = &["compaction_state", "compact_checkpoint"];
 /// methods the native turn would not call, which is a seam, not a type.)
 const HELD_PROPERTIES: &[&str] = &["_stop_requested", "total_usage", "turn_count"];
 
+std::thread_local! {
+    /// The object `__copy__` hands the next native `__new__` on this thread.
+    static COPYING: std::cell::RefCell<Option<QueryEngineCore>> =
+        const { std::cell::RefCell::new(None) };
+}
+
 /// The engine `__init__` built.
 struct Built {
     /// The crate's engine: ports, config, state, the stop flag, the turn.
@@ -1038,16 +1044,20 @@ impl QueryEngineCore {
             // `engine.turn_policies = TurnPolicyRegistry([...])`: the
             // registry's policies, which the turn merges into the core's set
             // by name at its start (`_effective_policies`, `query.py:1003`);
-            // `None` is the core's set alone.
+            // `None` is the core's set alone. An object of
+            // `_CORE_TURN_POLICIES` as it was built is the core's own policy
+            // of its name, which the merge keeps in its place: it is left to
+            // the core's set.
             TURN_POLICIES => {
-                let listed: Vec<_> = if obj.is_none() {
-                    Vec::new()
-                } else {
-                    obj.getattr("policies")?
-                        .try_iter()?
-                        .map(|p| p.map(|p| detect::turn_policy(&p)))
-                        .collect::<PyResult<_>>()?
-                };
+                let mut listed = Vec::new();
+                if !obj.is_none() {
+                    for policy in obj.getattr("policies")?.try_iter()? {
+                        let policy = policy?;
+                        if crate::bind::query_a::core_policies::pristine(&policy)?.is_none() {
+                            listed.push(detect::turn_policy(&policy));
+                        }
+                    }
+                }
                 let listed: Arc<[_]> = Arc::from(listed);
                 self.rcu(slot, |n| n.turn_policies = listed.clone())?;
             }
@@ -1155,6 +1165,9 @@ impl QueryEngineCore {
         _kwargs: Option<&Bound<'_, PyDict>>,
     ) -> Self {
         let py = cls.py();
+        if let Some(alias) = COPYING.with(|c| c.borrow_mut().take()) {
+            return alias;
+        }
         Self {
             built: OnceLock::new(),
             cell: Arc::new(EngineCell {
@@ -1172,6 +1185,45 @@ impl QueryEngineCore {
             held: Arc::new(super::held::Held::new(py)),
             host_refs: crate::gc::HostRefs::new(),
         }
+    }
+
+    /// `copy.copy(engine)`: the pin's shallow copy is an object of the same
+    /// class whose attributes are the original's objects - the history, the
+    /// ports, the state's containers are the same objects. The native
+    /// engine is one object with its state inside, so the copy is a second
+    /// object over the same engine: every attribute reads and writes what
+    /// the original's does, and the instance `__dict__` (attributes the host
+    /// added) is copied as the pin copies it.
+    fn __copy__(slf: &Bound<'_, Self>) -> PyResult<Py<PyAny>> {
+        let py = slf.py();
+        let this = slf.get();
+        let built = OnceLock::new();
+        if let Some(b) = this.built.get() {
+            let _ = built.set(Built {
+                engine: b.engine.clone(),
+                watch: b.watch.clone(),
+                stop_event: b.stop_event.clone_ref(py),
+                weak: b.weak.clone_ref(py),
+            });
+        }
+        let alias = Self {
+            built,
+            cell: this.cell.clone(),
+            objects: this.objects.clone_ref(py),
+            held: this.held.clone(),
+            host_refs: this.host_refs.clone(),
+        };
+        let cls = slf.get_type();
+        COPYING.with(|c| *c.borrow_mut() = Some(alias));
+        let made = cls.call_method1("__new__", (&cls,));
+        // A `__new__` of a subclass that did not reach the native one leaves
+        // the alias unused: drop it rather than hand it to the next object.
+        COPYING.with(|c| c.borrow_mut().take());
+        let made = made?;
+        if let (Ok(from), Ok(to)) = (slf.getattr("__dict__"), made.getattr("__dict__")) {
+            to.call_method1("update", (from,))?;
+        }
+        Ok(made.unbind())
     }
 
     /// The body of the pin's `__init__` (`query_engine.py:1130`), keyword

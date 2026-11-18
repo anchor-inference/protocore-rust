@@ -8,6 +8,8 @@
 //! is handed and registers the names the facade imports from the extension.
 
 mod attempt;
+
+pub(crate) use attempt::{PyRoundContext, PyStreamAttemptResult};
 mod calibration;
 mod compaction_names;
 mod delta_bridge;

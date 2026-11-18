@@ -26,7 +26,12 @@ median and p95 of ``--repeat`` runs after one warm-up):
   3 000-message history dumped as JSON, and validated back;
 * ``render prompts``: every recorded case of the pin's prompt goldens that
   renders a bundled template (``export/gate/golden/prompts.jsonl``), and
-  ``render leader_system`` the system prompt's cases alone.
+  ``render leader_system`` the system prompt's cases alone;
+* ``host turn ...``: a whole short turn on the path a migration takes first -
+  a provider written in Python (an async generator of ``LLMStreamEvent``s,
+  a text delta every 7 characters with an ``await asyncio.sleep(0)`` between
+  them) and a tool written in Python (``@tool``): a text answer of 2 000
+  characters, and 10 rounds of one tool call each before a short answer.
 
 A component that reaches a part of the wheel not built yet is
 ``unavailable`` with the stand-in that stopped it. The snapshot payload is
@@ -38,6 +43,7 @@ from __future__ import annotations
 
 import argparse
 import copy
+import gc
 import json
 import logging
 import platform
@@ -222,11 +228,100 @@ def _prompt_rows(repeat: int) -> list[dict]:
             _measure(f"render leader_system ({len(leader)} cases)", repeat, lambda: render(leader))]
 
 
+#: The short turns of ``host turn``: (name, tool rounds, characters of the answer).
+HOST_TURNS = (("host turn text 2000 chars", 0, 2_000), ("host turn 10 tool rounds", 10, 200))
+
+
+def _host_turn_rows(repeat: int) -> list[dict]:
+    import asyncio  # noqa: PLC0415
+
+    from protocore import ToolContext, ToolResult, tool  # noqa: PLC0415
+    from protocore.contracts.llm import ILLMProvider, LLMResponse, LLMStreamEvent  # noqa: PLC0415
+    from protocore.contracts.runtime_constants import LoopConstants  # noqa: PLC0415
+    from protocore.contracts.types import Message, MessageRole, TextBlock  # noqa: PLC0415
+    from protocore.runtime.query_engine import QueryEngine, QueryEngineConfig  # noqa: PLC0415
+    from protocore.tests_support.adapters import (InMemoryBlobStore, InMemoryEventStream,  # noqa: PLC0415
+                                                  InMemoryHookManager, InMemorySkillStore,
+                                                  InMemoryToolRegistry)
+
+    class Provider(ILLMProvider):
+        def __init__(self, rounds: int, chars: int) -> None:
+            self.rounds = rounds
+            self.chars = chars
+            self.calls = 0
+
+        async def stream_with_tools(self, request):
+            self.calls += 1
+            yield LLMStreamEvent(name="message_start", payload={})
+            if self.calls <= self.rounds:
+                cid = f"call_{self.calls}"
+                args = {"a": self.calls, "b": 1}
+                yield LLMStreamEvent(name="tool_use_start", payload={"tool_call_id": cid, "tool_name": "add"})
+                yield LLMStreamEvent(name="tool_use_input_delta",
+                                     payload={"tool_call_id": cid, "partial_input_json": json.dumps(args)})
+                yield LLMStreamEvent(name="tool_use_stop", payload={"tool_call_id": cid, "final_input": args})
+                yield LLMStreamEvent(name="message_stop", payload={"stop_reason": "tool_use"})
+                return
+            text = "x" * self.chars
+            yield LLMStreamEvent(name="content_block_start", payload={"kind": "text"})
+            for i in range(0, len(text), 7):
+                yield LLMStreamEvent(name="content_block_delta", payload={"text": text[i:i + 7]})
+                await asyncio.sleep(0)
+            yield LLMStreamEvent(name="content_block_stop", payload={})
+            yield LLMStreamEvent(name="message_stop", payload={"stop_reason": "end_turn",
+                                                                "usage": {"input_tokens": 10, "output_tokens": 5}})
+
+        async def complete_structured(self, request, schema):
+            raise NotImplementedError
+
+        async def complete_text(self, request) -> LLMResponse:
+            raise NotImplementedError
+
+    @tool(name="add", description="Add two integers.")
+    async def add(context: ToolContext, a: int, b: int) -> ToolResult:
+        return ToolResult(tool_call_id="x", content=str(a + b))
+
+    def turn(rounds: int, chars: int) -> None:
+        registry = InMemoryToolRegistry()
+        registry.register(add())
+        engine = QueryEngine(
+            config=QueryEngineConfig(run_id="bench", tenant_id="t", session_id="s", model_name="bench-model",
+                                     rc=LoopConstants(model_context_window=200_000)),
+            llm_provider=Provider(rounds, chars), tool_registry=registry, event_stream=InMemoryEventStream(),
+            hook_manager=InMemoryHookManager(), skill_store=InMemorySkillStore(), blob_store=InMemoryBlobStore())
+
+        async def drive() -> None:
+            async for event in engine.run(Message(role=MessageRole.user, content_blocks=[TextBlock(text="go")])):
+                event.type  # noqa: B018 - a host reads every event
+
+        asyncio.run(drive())
+
+    return [_measure(name, repeat, lambda rounds=rounds, chars=chars: turn(rounds, chars))
+            for name, rounds, chars in HOST_TURNS]
+
+
+def _collector_rows(repeat: int) -> list[dict]:
+    """What a full collection costs with a history of 3k messages alive, and how many objects it walks.
+
+    The turn's measurements keep a collection out of their timing
+    (``turn_bench._measure``); this row is where its cost is seen, beside the
+    pin's. ``gc tracked objects`` is a count, not a time.
+    """
+    history = _history(SNAPSHOT_HISTORY)
+    gc.collect()
+    tracked = {"name": f"gc tracked objects h={SNAPSHOT_HISTORY}", "unit": "objects",
+               "median": float(len(gc.get_objects())), "p95": float(len(gc.get_objects())), "n": 1}
+    row = _measure(f"gc full collect h={SNAPSHOT_HISTORY}", repeat, gc.collect)
+    del history
+    return [row, tracked]
+
+
 def run(repeat: int, quick: bool) -> list[dict]:
     sizes = QUICK_SIZES if quick else HISTORY_SIZES
     rows: list[dict] = []
     for part in (lambda: _request_rows(repeat, sizes), lambda: _trim_rows(repeat, sizes),
-                 lambda: _snapshot_rows(repeat), lambda: _model_rows(repeat), lambda: _prompt_rows(repeat)):
+                 lambda: _snapshot_rows(repeat), lambda: _model_rows(repeat), lambda: _prompt_rows(repeat),
+                 lambda: _host_turn_rows(max(repeat, 9)), lambda: _collector_rows(repeat)):
         started = time.perf_counter()
         try:
             got = part()

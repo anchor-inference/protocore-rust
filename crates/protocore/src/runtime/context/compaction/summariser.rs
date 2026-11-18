@@ -38,7 +38,7 @@ use crate::runtime::token_counting::estimate_tokens;
 use crate::runtime::wire_format::is_compacted_placeholder;
 
 /// The Python logger compaction writes to.
-pub(crate) const LOGGER: &str = "protocore.runtime.context.compaction";
+pub const LOGGER: &str = "protocore.runtime.context.compaction";
 
 /// The line after the fenced material of a span summary (`_SPAN_REQUEST_LINE`).
 pub const SPAN_REQUEST_LINE: &str =
@@ -254,16 +254,26 @@ pub fn budget_words(budget_tokens: i64) -> i64 {
 }
 
 /// One summariser exchange's inputs (`_run_summariser`'s arguments).
-pub(crate) struct Exchange<'a> {
+pub struct Exchange<'a> {
+    /// The summariser's system prompt.
     pub system_prompt: String,
+    /// The text to summarise.
     pub material: String,
+    /// The line that asks for the summary.
     pub request_line: &'a str,
+    /// The key of the unit summarised.
     pub anchor_key: String,
+    /// The unit's label, for logs and events.
     pub unit_label: String,
+    /// The unit's tokens before the summary.
     pub before_tokens: i64,
+    /// The tokens the summary may have.
     pub budget_tokens: i64,
+    /// Which tier asks (`summary` or `fold`).
     pub kind: &'a str,
+    /// How many messages the unit holds.
     pub messages_count: usize,
+    /// Where the originals are stored, for the summary to point at.
     pub pointer: String,
 }
 
@@ -277,7 +287,7 @@ fn deadline(seconds: f64) -> Option<Duration> {
 
 /// One summariser exchange, from built instructions to a committable
 /// replacement (`_run_summariser`).
-pub(crate) async fn run_summariser(
+pub async fn run_summariser(
     cx: &CallCx,
     model: &CompactionModel,
     rc: &LoopConstants,
@@ -440,7 +450,7 @@ pub(crate) fn prompt_context(pairs: &[(&str, Value)]) -> Map<String, Value> {
 
 /// Summarise one span (`_summarise_unit`).
 #[allow(clippy::too_many_arguments)]
-pub(crate) async fn summarise_unit(
+pub async fn summarise_unit(
     cx: &CallCx,
     model: &CompactionModel,
     store: &CompactionStore,

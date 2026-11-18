@@ -126,7 +126,7 @@ pub async fn ensure_run_skill_catalog(
 /// `list_enabled_subset` (a disabled skill stays off however it is pinned)
 /// and appended once; a store that fails the fetch leaves the list as it
 /// was.
-async fn merge_pinned_skills(
+pub async fn merge_pinned_skills(
     engine: &QueryEngine,
     cx: &mut CallCx,
     entries: Vec<crate::contracts::skills::SkillIndexEntry>,
@@ -179,7 +179,7 @@ async fn merge_pinned_skills(
 /// `_report_skill_catalog_drift(engine, block)` (`query.py:13367-13392`):
 /// once, after a resume, say when the rebuilt block differs from the one the
 /// previous process recorded.
-fn report_skill_catalog_drift(engine: &QueryEngine, cx: &mut CallCx, block: &str) {
+pub fn report_skill_catalog_drift(engine: &QueryEngine, cx: &mut CallCx, block: &str) {
     let Some(expected) = engine.with_state(cx, |s| s.resumed_skill_catalog_sha256.take()) else {
         return;
     };
@@ -301,9 +301,13 @@ pub fn rule_bodies_for_prompt(engine: &QueryEngine) -> Result<Vec<String>, TurnE
 #[non_exhaustive]
 pub struct SkillLoadedBundles(pub Vec<crate::contracts::skills::SkillBundle>);
 
-/// `_COMMAND_NAME_PATTERN` (`query.py:13271`).
+/// The source of `_COMMAND_NAME_PATTERN` (`query.py:13271`), compiled
+/// case-insensitively (`re.IGNORECASE`).
+pub const COMMAND_NAME_PATTERN_SOURCE: &str = r"<command-name>([^<\s][^<]*?)</command-name>";
+
+/// `_COMMAND_NAME_PATTERN`.
 static COMMAND_NAME_PATTERN: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
-    regex::Regex::new(r"(?i)<command-name>([^<\s][^<]*?)</command-name>")
+    regex::Regex::new(&format!("(?i){COMMAND_NAME_PATTERN_SOURCE}"))
         .expect("the command-name pattern compiles")
 });
 
@@ -354,7 +358,10 @@ pub async fn load_triggered_skill_bodies(
     cx: &mut CallCx,
 ) -> Result<(), TurnError> {
     let bundles = match engine.latest_user_message() {
-        Some(latest) => triggered_skill_bodies(engine, cx, &latest.text()).await?,
+        Some(latest) => {
+            let store = cx.ports().skills.clone();
+            triggered_skill_bodies(engine, cx, store, &latest.text()).await?
+        }
         None => Vec::new(),
     };
     engine
@@ -374,9 +381,10 @@ pub fn skill_loaded_bundles(engine: &QueryEngine) -> Vec<crate::contracts::skill
 /// (`query.py:13451-13492`): every `<command-name>NAME</command-name>`,
 /// first occurrence of each, up to `max_skills_per_run`, resolved to its
 /// bundle; a skill that cannot be resolved is skipped.
-async fn triggered_skill_bodies(
+pub async fn triggered_skill_bodies(
     engine: &QueryEngine,
     cx: &mut CallCx,
+    store: std::sync::Arc<dyn crate::ports::stores::SkillStore>,
     user_text: &str,
 ) -> Result<Vec<crate::contracts::skills::SkillBundle>, TurnError> {
     let unique = command_names(user_text);
@@ -386,7 +394,7 @@ async fn triggered_skill_bodies(
     let cap = usize::try_from(engine.rc().max_skills_per_run.max(0)).unwrap_or(usize::MAX);
     let mut out = Vec::new();
     for name in unique.into_iter().take(cap) {
-        if let Some(bundle) = resolve_skill_bundle(engine, cx, &name).await? {
+        if let Some(bundle) = resolve_skill_bundle(engine, cx, &*store, &name).await? {
             out.push(bundle);
         }
     }
@@ -405,15 +413,15 @@ fn is_load_miss(error: &crate::ports::PortError) -> bool {
 /// `_resolve_skill_bundle(engine, store, skill_name)`
 /// (`query.py:13495-13561`): a direct load, else `list_subset` and a load
 /// by id; every failure is a warning and no bundle.
-async fn resolve_skill_bundle(
+pub async fn resolve_skill_bundle(
     engine: &QueryEngine,
     cx: &mut CallCx,
+    store: &dyn crate::ports::stores::SkillStore,
     skill_name: &str,
 ) -> Result<Option<crate::contracts::skills::SkillBundle>, TurnError> {
     use crate::ports::PortError;
     const LOG: &str = "protocore.runtime.query";
     let account_id = engine.config().account_id.clone();
-    let store = cx.ports().skills.clone();
     match cancellable_task(cx.cancel(), store.load(cx, &account_id, skill_name)).await? {
         Ok(bundle) => return Ok(Some(bundle)),
         Err(e @ PortError::Exception(_)) if !is_unbuilt(&e) && is_load_miss(&e) => {}

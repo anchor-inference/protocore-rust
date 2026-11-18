@@ -17,7 +17,7 @@ use std::sync::Arc;
 use serde_json::{Map, Value, json};
 
 use super::{HistoryEstimate, obj, turn_event};
-use crate::contracts::llm::{LLMObservabilityContext, LLMRequest, LlmError};
+use crate::contracts::llm::{LLMRequest, LlmError};
 use crate::contracts::recovery::RecoveryKind;
 use crate::contracts::types::{HookEvent, Message};
 use crate::exec::cancel::Detach;
@@ -145,6 +145,23 @@ pub fn suspend_proactive_compaction(engine: &QueryEngine) {
     });
 }
 
+/// `_current_prompt_tokens(engine)` (`query.py:2779`): the calibrated size
+/// of the run's prompt as it stands.
+pub fn current_prompt_tokens(engine: &QueryEngine) -> i64 {
+    engine
+        .context_manager()
+        .current_prompt_tokens(&history_vec(&engine.history()))
+}
+
+/// `_lift_proactive_suspension(engine)` (`query.py:2773`).
+pub fn lift_proactive_suspension(engine: &QueryEngine) {
+    engine.with_state_host(|s| {
+        s.proactive_suspension_gates_left = 0;
+        s.proactive_suspension_prompt_tokens = 0;
+        s.idle_compaction_probe = None;
+    });
+}
+
 /// `_proactive_llm_tiers_allowed(engine)` (`query.py:2784`): whether this
 /// gate visit may use the summariser tiers; counts the visit down.
 pub fn proactive_llm_tiers_allowed(engine: &QueryEngine) -> bool {
@@ -157,12 +174,7 @@ pub fn proactive_llm_tiers_allowed(engine: &QueryEngine) -> bool {
     let grown_past = engine.with_state_host(|s| s.proactive_suspension_prompt_tokens) as f64
         * (1.0 + rc.compaction_proactive_suspension_growth_ratio);
     if manager.current_prompt_tokens(&history_vec(&engine.history())) as f64 >= grown_past {
-        // `_lift_proactive_suspension(engine)`.
-        engine.with_state_host(|s| {
-            s.proactive_suspension_gates_left = 0;
-            s.proactive_suspension_prompt_tokens = 0;
-            s.idle_compaction_probe = None;
-        });
+        lift_proactive_suspension(engine);
         return true;
     }
     engine.with_state_host(|s| {
@@ -286,7 +298,6 @@ pub fn unload_tools_over_cap(engine: &QueryEngine, reason: &str) {
 fn compaction_model(engine: &QueryEngine, cx: &CallCx) -> Option<CompactionModel> {
     let manager = engine.context_manager();
     let llm = manager.compaction_llm()?;
-    let config = engine.config();
     // A summariser ladder's whole exchange is one call per rung and one for
     // the fallback (`SummariserLadder.deadline_for`).
     let rungs = cx.ports().compaction_providers.len();
@@ -299,6 +310,7 @@ fn compaction_model(engine: &QueryEngine, cx: &CallCx) -> Option<CompactionModel
         crate::ports::native(async move {
             super::stream::manifest_request(&engine, &cx, &request, "compaction_summary")
                 .await
+                .map(drop)
                 .map_err(PortError::from)
         })
     });
@@ -306,17 +318,11 @@ fn compaction_model(engine: &QueryEngine, cx: &CallCx) -> Option<CompactionModel
         llm,
         deadline_for,
         model_name: engine.effective_model_name(),
-        observability: Some(LLMObservabilityContext {
-            tenant_id: Some(config.tenant_id.clone()),
-            run_id: Some(config.run_id.clone()),
-            parent_run_id: config.parent_run_id.clone(),
-            session_id: Some(config.session_id.clone()),
-            principal_id: None,
-            agent_id: config.subagent_id.clone(),
-            call_purpose: Some("structured".into()),
-            call_category: Some("compaction".into()),
-            cache_key: config.cache_key.clone(),
-        }),
+        observability: Some(super::observability_context(
+            engine,
+            "structured",
+            "compaction",
+        )),
         record_request: Some(record_request),
         prompts: manager.prompts().cloned(),
         timer: Arc::new(TurnTimer(engine.timer())),
@@ -547,7 +553,7 @@ pub async fn run_compaction_into(
 
 /// `_context_overflow_rejected_wire_cap(engine, exc)` (`query.py`): the
 /// output cap the rejected request went out with.
-fn rejected_wire_cap(engine: &QueryEngine, exc: &LlmError) -> Option<i64> {
+pub fn rejected_wire_cap(engine: &QueryEngine, exc: &LlmError) -> Option<i64> {
     let rejected = engine.with_state_host(|s| s.last_fitted_request_max_tokens)?;
     Some(match exc.requested_output_tokens() {
         Some(requested) => rejected.min(requested),
@@ -557,7 +563,7 @@ fn rejected_wire_cap(engine: &QueryEngine, exc: &LlmError) -> Option<i64> {
 
 /// `_context_overflow_retry_cap(engine, exc)`: the smaller cap to retry
 /// with, inside what the provider said is left.
-fn retry_cap(engine: &QueryEngine, exc: &LlmError) -> Option<i64> {
+pub fn retry_cap(engine: &QueryEngine, exc: &LlmError) -> Option<i64> {
     let rejected = rejected_wire_cap(engine, exc)?;
     let rc = engine.rc();
     let mut retry = (rejected as f64 * rc.context_overflow_retry_output_ratio) as i64;
@@ -573,7 +579,7 @@ fn retry_cap(engine: &QueryEngine, exc: &LlmError) -> Option<i64> {
 /// `_calibrate_from_context_rejection(engine, exc)`: raise the estimate
 /// factor to the floor a provider's rejection proves; a refusal the loop
 /// made itself, before anything was sent, proves nothing.
-fn calibrate_from_context_rejection(engine: &QueryEngine, exc: &LlmError) {
+pub fn calibrate_from_context_rejection(engine: &QueryEngine, exc: &LlmError) {
     let Some((model_name, raw)) = engine.with_state_host(|s| s.last_dispatched_prompt.clone())
     else {
         return;

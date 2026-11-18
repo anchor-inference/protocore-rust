@@ -86,7 +86,6 @@ per-tenant overridable; the scale itself is pinned by
 ``tests/unit/runtime/test_session_memory_token_scale.py``.
 """
 from __future__ import annotations
-from protocore._rs import _Unbuilt
 import json
 from collections.abc import Sequence
 from dataclasses import dataclass, field
@@ -121,24 +120,24 @@ from protocore._rs.runtime.context.session_memory import _SERIALIZE_TOOL_RESULT_
 from protocore._rs.runtime.context.session_memory import SUMMARY_SYSTEM as SUMMARY_SYSTEM
 from protocore._rs.runtime.context.session_memory import ArtifactLedger as ArtifactLedger
 from protocore._rs.runtime.context.session_memory import SessionMemory as SessionMemory
-_serialize_message = _Unbuilt("protocore.runtime.context.session_memory._serialize_message")
-_serialize_turns = _Unbuilt("protocore.runtime.context.session_memory._serialize_turns")
+from protocore._rs.runtime.context.session_memory import _serialize_message as _serialize_message
+from protocore._rs.runtime.context.session_memory import _serialize_turns as _serialize_turns
 from protocore._rs.runtime.context.session_memory import build_summary_user_message as build_summary_user_message
-_parse_args = _Unbuilt("protocore.runtime.context.session_memory._parse_args")
-_is_file_write_tool = _Unbuilt("protocore.runtime.context.session_memory._is_file_write_tool")
+from protocore._rs.runtime.context.session_memory import _parse_args as _parse_args
+from protocore._rs.runtime.context.session_memory import _is_file_write_tool as _is_file_write_tool
 from protocore._rs.runtime.context.session_memory import extract_artifacts as extract_artifacts
 from protocore._rs.runtime.context.session_memory import render_ledger as render_ledger
 from protocore._rs.runtime.context.session_memory import FoldResult as FoldResult
-_cap_running_summary = _Unbuilt("protocore.runtime.context.session_memory._cap_running_summary")
+from protocore._rs.runtime.context.session_memory import _cap_running_summary as _cap_running_summary
 from protocore._rs.runtime.context.session_memory import fold_run as fold_run
 from protocore._rs.runtime.context.session_memory import summary_fold_threshold_tokens as summary_fold_threshold_tokens
 from protocore._rs.runtime.context.session_memory import running_summary_needed as running_summary_needed
 from protocore._rs.runtime.context.session_memory import bound_catchup_source as bound_catchup_source
-_tail_by_budget = _Unbuilt("protocore.runtime.context.session_memory._tail_by_budget")
-_tag_seeded = _Unbuilt("protocore.runtime.context.session_memory._tag_seeded")
-_tag_seeded_reference = _Unbuilt("protocore.runtime.context.session_memory._tag_seeded_reference")
-_summary_message = _Unbuilt("protocore.runtime.context.session_memory._summary_message")
-_ledger_message = _Unbuilt("protocore.runtime.context.session_memory._ledger_message")
+from protocore._rs.runtime.context.session_memory import _tail_by_budget as _tail_by_budget
+from protocore._rs.runtime.context.session_memory import _tag_seeded as _tag_seeded
+from protocore._rs.runtime.context.session_memory import _tag_seeded_reference as _tag_seeded_reference
+from protocore._rs.runtime.context.session_memory import _summary_message as _summary_message
+from protocore._rs.runtime.context.session_memory import _ledger_message as _ledger_message
 from protocore._rs.runtime.context.session_memory import build_seed as build_seed
 __all__ = [
     "END_OF_SUMMARY_MARKER",
