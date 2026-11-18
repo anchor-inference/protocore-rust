@@ -562,7 +562,7 @@ impl EngineHistory {
     }
 
     /// The crate's message of a Python one, remembered as its object.
-    fn message_of(&self, obj: &Bound<'_, PyAny>) -> PyResult<Arc<Message>> {
+    pub(crate) fn message_of(&self, obj: &Bound<'_, PyAny>) -> PyResult<Arc<Message>> {
         let message = match shared_message(obj) {
             Some(shared) => shared,
             None => Arc::new(model_from_host::<Message>(obj, MESSAGE)?),
