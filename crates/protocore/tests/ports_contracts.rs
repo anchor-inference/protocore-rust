@@ -212,6 +212,17 @@ fn a_fork_is_a_new_branch_of_the_same_drive() {
     );
 }
 
+#[test]
+fn the_delivery_chosen_at_the_open_is_kept_by_every_branch() {
+    use protocore::ports::drive::Delivery;
+    let (cx, _) = cx_for(ports_with(scripted("p", vec![])));
+    assert_eq!(cx.delivery(), Delivery::Projected);
+    let raw = cx.with_delivery(Delivery::Raw);
+    assert_eq!(raw.delivery(), Delivery::Raw);
+    assert_eq!(raw.fork().delivery(), Delivery::Raw);
+    assert_eq!(raw.fork().fork().delivery(), Delivery::Raw);
+}
+
 #[tokio::test]
 async fn the_turn_scope_tells_code_of_the_drive_from_other_code() {
     let id = DriveId::next();

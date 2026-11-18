@@ -58,7 +58,7 @@ use crate::contracts::types::{
 };
 use crate::exec::cancel::cancellable_task;
 use crate::exec::lock::{Level, LevelLock};
-use crate::ports::drive::{CallCx, TurnScope};
+use crate::ports::drive::{CallCx, Delivery, TurnScope};
 use crate::ports::history::HistorySnapshot;
 use crate::runtime::context::budgets::derive_budgets;
 use crate::runtime::context::compaction::estimate::estimate_history_tokens_both;
@@ -85,12 +85,18 @@ fn obj(value: Value) -> Map<String, Value> {
 
 /// `yield event` of `QueryEngine.run`: the event goes through the public
 /// delivery boundary (`_project_public_turn_event`) and each projected event
-/// to the consumer, lockstep.
+/// to the consumer, lockstep. A drive opened for raw delivery
+/// (`_query_raw`, `_stream_one_assistant_message`) hands the event on as it
+/// is: the boundary is its consumer's.
 pub async fn yield_event(
     engine: &QueryEngine,
     cx: &CallCx,
     event: TurnEvent,
 ) -> Result<(), TurnError> {
+    if cx.delivery() == Delivery::Raw {
+        cx.emit(event).await?;
+        return Ok(());
+    }
     for projected in project_public_turn_event(engine, Some(cx), event)? {
         cx.emit(projected).await?;
     }
@@ -249,6 +255,22 @@ pub async fn drive_prepared(engine: QueryEngine, mut cx: CallCx) -> Result<(), T
         query_raw(&engine, &mut cx).await
     } else {
         TurnScope::run(id, query_raw(&engine, &mut cx)).await
+    }
+}
+
+/// `_stream_one_assistant_message(engine, context)` (`query.py:3559`) as a
+/// drive of its own: the loop of assistant messages for `context`, under
+/// the drive's scope, its events delivered as the call context says.
+pub async fn drive_assistant_messages(
+    engine: QueryEngine,
+    mut cx: CallCx,
+    context: RoundContext,
+) -> Result<(), TurnError> {
+    let id = cx.drive();
+    if TurnScope::current() == Some(id) {
+        stream_one_assistant_message(&engine, &mut cx, context).await
+    } else {
+        TurnScope::run(id, stream_one_assistant_message(&engine, &mut cx, context)).await
     }
 }
 
