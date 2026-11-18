@@ -221,6 +221,7 @@ pub trait HostObject: fmt::Debug + Send + Sync {
 
 /// A [`HostObject`] as a template value.
 #[derive(Debug, Clone)]
+#[non_exhaustive]
 pub struct HostValue(pub Arc<dyn HostObject>);
 
 impl HostValue {
