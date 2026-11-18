@@ -390,7 +390,7 @@ from protocore._rs.runtime.query import _turn_at as _turn_at
 _turn_budget_after = _Unbuilt("protocore.runtime.query._turn_budget_after")
 from protocore._rs.runtime.query import _effective_policies as _effective_policies
 from protocore._rs.runtime.query import _finish_taken_over as _finish_taken_over
-_emit_voluntary_completion = _Unbuilt("protocore.runtime.query._emit_voluntary_completion")
+from protocore._rs.runtime.query import _emit_voluntary_completion as _emit_voluntary_completion
 from protocore._rs.runtime.query import _FINISH_SEAMS as _FINISH_SEAMS
 _finalise_or_verify_first = _Unbuilt("protocore.runtime.query._finalise_or_verify_first")
 _cancel_checkpoint = _Unbuilt("protocore.runtime.query._cancel_checkpoint")
@@ -439,7 +439,7 @@ _projected_turn_events = _Unbuilt("protocore.runtime.query._projected_turn_event
 from protocore._rs.runtime.query import _hook_denied_stop as _hook_denied_stop
 from protocore._rs.runtime.query import _apply_context_transform as _apply_context_transform
 _query_raw = _Unbuilt("protocore.runtime.query._query_raw")
-_drive_turn = _Unbuilt("protocore.runtime.query._drive_turn")
+from protocore._rs.runtime.query import _drive_turn as _drive_turn
 from protocore._rs.runtime.query import _suspend_proactive_compaction as _suspend_proactive_compaction
 from protocore._rs.runtime.query import _lift_proactive_suspension as _lift_proactive_suspension
 from protocore._rs.runtime.query import _current_prompt_tokens as _current_prompt_tokens
@@ -448,7 +448,7 @@ from protocore._rs.runtime.query import _proactive_pass_is_idle as _proactive_pa
 from protocore._rs.runtime.query import _run_compaction as _run_compaction
 _classify_reasoning_effort = _Unbuilt("protocore.runtime.query._classify_reasoning_effort")
 from protocore._rs.runtime.query import _emit_state_change as _emit_state_change
-_emit_dispatch_cancel_teardown = _Unbuilt("protocore.runtime.query._emit_dispatch_cancel_teardown")
+from protocore._rs.runtime.query import _emit_dispatch_cancel_teardown as _emit_dispatch_cancel_teardown
 from protocore._rs.runtime.query import _classified_failure_reason as _classified_failure_reason
 _reason_permits_provider_advance = _Unbuilt("protocore.runtime.query._reason_permits_provider_advance")
 _advance_provider_chain = _Unbuilt("protocore.runtime.query._advance_provider_chain")
@@ -467,7 +467,7 @@ from protocore._rs.runtime.query import _calibrate_from_context_rejection as _ca
 from protocore._rs.runtime.query import _calibrate_near_compaction_trigger as _calibrate_near_compaction_trigger
 from protocore._rs.runtime.query import _context_overflow_rejected_wire_cap as _context_overflow_rejected_wire_cap
 from protocore._rs.runtime.query import _context_overflow_retry_cap as _context_overflow_retry_cap
-_handle_context_window_exceeded = _Unbuilt("protocore.runtime.query._handle_context_window_exceeded")
+from protocore._rs.runtime.query import _handle_context_window_exceeded as _handle_context_window_exceeded
 from protocore._rs.runtime.query import _first_delta_budget as _first_delta_budget
 from protocore._rs.runtime.query import _iter_with_idle_watchdog as _iter_with_idle_watchdog
 from protocore._rs.runtime.query import _emit_llm_terminal as _emit_llm_terminal
@@ -535,8 +535,8 @@ from protocore._rs.runtime.query import _transient_retry_backoff_seconds as _tra
 _this_run_model_turns = _Unbuilt("protocore.runtime.query._this_run_model_turns")
 from protocore._rs.runtime.query import run_has_final_answer as run_has_final_answer
 from protocore._rs.runtime.query import _append_empty_completion_redrive_nudge as _append_empty_completion_redrive_nudge
-_emit_empty_completion_terminal = _Unbuilt("protocore.runtime.query._emit_empty_completion_terminal")
-_emit_tool_precondition_terminal = _Unbuilt("protocore.runtime.query._emit_tool_precondition_terminal")
+from protocore._rs.runtime.query import _emit_empty_completion_terminal as _emit_empty_completion_terminal
+from protocore._rs.runtime.query import _emit_tool_precondition_terminal as _emit_tool_precondition_terminal
 from protocore._rs.runtime.query import _prose_gate_just_injected as _prose_gate_just_injected
 from protocore._rs.runtime.query import _terminal_tool_carries_answer_field as _terminal_tool_carries_answer_field
 from protocore._rs.runtime.query import _finalize_prose_gate_applies as _finalize_prose_gate_applies
