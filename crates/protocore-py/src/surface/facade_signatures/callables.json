@@ -1,0 +1,2670 @@
+{
+ "callables": {
+  "protocore.contracts.middleware:LifecycleDisposer.__call__": {
+   "async": null,
+   "kind": "method",
+   "params": [
+    [
+     "self",
+     1,
+     null,
+     null
+    ]
+   ],
+   "ret": [
+    "str",
+    "bool"
+   ],
+   "sig": "(self) -> 'bool'"
+  },
+  "protocore.events:EventBus.publish": {
+   "async": "co",
+   "kind": "method",
+   "params": [
+    [
+     "self",
+     1,
+     null,
+     null
+    ],
+    [
+     "name",
+     1,
+     [
+      "str",
+      "EventName"
+     ],
+     null
+    ],
+    [
+     "payload",
+     1,
+     [
+      "str",
+      "dict[str, Any]"
+     ],
+     null
+    ]
+   ],
+   "ret": [
+    "str",
+    "None"
+   ],
+   "sig": "(self, name: 'EventName', payload: 'dict[str, Any]') -> 'None'"
+  },
+  "protocore.hooks.manager:HookManager.around": {
+   "async": "co",
+   "kind": "method",
+   "params": [
+    [
+     "self",
+     1,
+     null,
+     null
+    ],
+    [
+     "context",
+     1,
+     [
+      "str",
+      "LifecycleContext"
+     ],
+     null
+    ],
+    [
+     "next_",
+     1,
+     [
+      "str",
+      "AroundNext"
+     ],
+     null
+    ]
+   ],
+   "ret": [
+    "str",
+    "LifecycleOutcome"
+   ],
+   "sig": "(self, context: 'LifecycleContext', next_: 'AroundNext') -> 'LifecycleOutcome'"
+  },
+  "protocore.hooks.manager:HookManager.dispatch": {
+   "async": "co",
+   "kind": "method",
+   "params": [
+    [
+     "self",
+     1,
+     null,
+     null
+    ],
+    [
+     "context",
+     1,
+     [
+      "str",
+      "LifecycleContext"
+     ],
+     null
+    ]
+   ],
+   "ret": [
+    "str",
+    "LifecycleOutcome"
+   ],
+   "sig": "(self, context: 'LifecycleContext') -> 'LifecycleOutcome'"
+  },
+  "protocore.runtime.context.compaction:run_floor": {
+   "async": "co",
+   "kind": "function",
+   "params": [
+    [
+     "history",
+     1,
+     [
+      "str",
+      "list[Message]"
+     ],
+     null
+    ],
+    [
+     "rc",
+     1,
+     [
+      "str",
+      "LoopConstants"
+     ],
+     null
+    ],
+    [
+     "free_target_tokens",
+     3,
+     [
+      "str",
+      "int"
+     ],
+     null
+    ],
+    [
+     "keep_recent_turns",
+     3,
+     [
+      "str",
+      "int | None"
+     ],
+     [
+      "lit",
+      "None"
+     ]
+    ],
+    [
+     "protect_tail_from_index",
+     3,
+     [
+      "str",
+      "int | None"
+     ],
+     [
+      "lit",
+      "None"
+     ]
+    ],
+    [
+     "compact_seeded_history",
+     3,
+     [
+      "str",
+      "bool"
+     ],
+     [
+      "lit",
+      "False"
+     ]
+    ],
+    [
+     "ledger",
+     3,
+     [
+      "str",
+      "Ledger | None"
+     ],
+     [
+      "lit",
+      "None"
+     ]
+    ],
+    [
+     "roles",
+     3,
+     [
+      "str",
+      "ToolRoleMap"
+     ],
+     [
+      "repr",
+      "ToolRoleMap(roles=mappingproxy({}), argument_aliases=mappingproxy({}))"
+     ]
+    ],
+    [
+     "blob_store",
+     3,
+     [
+      "str",
+      "IBlobStore | None"
+     ],
+     [
+      "lit",
+      "None"
+     ]
+    ],
+    [
+     "tenant_id",
+     3,
+     [
+      "str",
+      "str"
+     ],
+     [
+      "lit",
+      "''"
+     ]
+    ]
+   ],
+   "ret": [
+    "str",
+    "FloorResult"
+   ],
+   "sig": "(history: 'list[Message]', rc: 'LoopConstants', *, free_target_tokens: 'int', keep_recent_turns: 'int | None' = None, protect_tail_from_index: 'int | None' = None, compact_seeded_history: 'bool' = False, ledger: 'Ledger | None' = None, roles: 'ToolRoleMap' = ToolRoleMap(roles=mappingproxy({}), argument_aliases=mappingproxy({})), blob_store: 'IBlobStore | None' = None, tenant_id: 'str' = '') -> 'FloorResult'"
+  },
+  "protocore.runtime.context.compaction:run_tier1_truncation": {
+   "async": "co",
+   "kind": "function",
+   "params": [
+    [
+     "history",
+     1,
+     [
+      "str",
+      "list[Message]"
+     ],
+     null
+    ],
+    [
+     "blob_store",
+     1,
+     [
+      "str",
+      "IBlobStore"
+     ],
+     null
+    ],
+    [
+     "tenant_id",
+     1,
+     [
+      "str",
+      "str"
+     ],
+     null
+    ],
+    [
+     "rc",
+     1,
+     [
+      "str",
+      "LoopConstants"
+     ],
+     null
+    ],
+    [
+     "truncation_threshold_tokens",
+     1,
+     [
+      "str",
+      "int"
+     ],
+     null
+    ],
+    [
+     "keep_recent_turns",
+     3,
+     [
+      "str",
+      "int | None"
+     ],
+     [
+      "lit",
+      "None"
+     ]
+    ],
+    [
+     "protect_tail_from_index",
+     3,
+     [
+      "str",
+      "int | None"
+     ],
+     [
+      "lit",
+      "None"
+     ]
+    ],
+    [
+     "mask_by_age",
+     3,
+     [
+      "str",
+      "bool"
+     ],
+     [
+      "lit",
+      "False"
+     ]
+    ],
+    [
+     "free_target_tokens",
+     3,
+     [
+      "str",
+      "int | None"
+     ],
+     [
+      "lit",
+      "None"
+     ]
+    ],
+    [
+     "ledger",
+     3,
+     [
+      "str",
+      "Ledger | None"
+     ],
+     [
+      "lit",
+      "None"
+     ]
+    ]
+   ],
+   "ret": [
+    "str",
+    "Tier1Result"
+   ],
+   "sig": "(history: 'list[Message]', blob_store: 'IBlobStore', tenant_id: 'str', rc: 'LoopConstants', truncation_threshold_tokens: 'int', *, keep_recent_turns: 'int | None' = None, protect_tail_from_index: 'int | None' = None, mask_by_age: 'bool' = False, free_target_tokens: 'int | None' = None, ledger: 'Ledger | None' = None) -> 'Tier1Result'"
+  },
+  "protocore.runtime.context.compaction:run_tier2_summarisation": {
+   "async": "co",
+   "kind": "function",
+   "params": [
+    [
+     "history",
+     1,
+     [
+      "str",
+      "list[Message]"
+     ],
+     null
+    ],
+    [
+     "compaction_llm",
+     1,
+     [
+      "str",
+      "ILLMProvider"
+     ],
+     null
+    ],
+    [
+     "state",
+     1,
+     [
+      "str",
+      "CompactionState"
+     ],
+     null
+    ],
+    [
+     "rc",
+     1,
+     [
+      "str",
+      "LoopConstants"
+     ],
+     null
+    ],
+    [
+     "model_name",
+     3,
+     [
+      "str",
+      "str"
+     ],
+     null
+    ],
+    [
+     "observability",
+     3,
+     [
+      "str",
+      "LLMObservabilityContext | None"
+     ],
+     [
+      "lit",
+      "None"
+     ]
+    ],
+    [
+     "protect_tail_from_index",
+     3,
+     [
+      "str",
+      "int | None"
+     ],
+     [
+      "lit",
+      "None"
+     ]
+    ],
+    [
+     "free_target_tokens",
+     3,
+     [
+      "str",
+      "int | None"
+     ],
+     [
+      "lit",
+      "None"
+     ]
+    ],
+    [
+     "record_request",
+     3,
+     [
+      "str",
+      "RequestRecorder | None"
+     ],
+     [
+      "lit",
+      "None"
+     ]
+    ],
+    [
+     "prompts",
+     3,
+     [
+      "str",
+      "IPromptTemplateProvider | None"
+     ],
+     [
+      "lit",
+      "None"
+     ]
+    ],
+    [
+     "keep_recent_turns",
+     3,
+     [
+      "str",
+      "int | None"
+     ],
+     [
+      "lit",
+      "None"
+     ]
+    ],
+    [
+     "compact_seeded_history",
+     3,
+     [
+      "str",
+      "bool"
+     ],
+     [
+      "lit",
+      "False"
+     ]
+    ],
+    [
+     "retry_failed_units",
+     3,
+     [
+      "str",
+      "bool"
+     ],
+     [
+      "lit",
+      "False"
+     ]
+    ],
+    [
+     "blob_store",
+     3,
+     [
+      "str",
+      "IBlobStore | None"
+     ],
+     [
+      "lit",
+      "None"
+     ]
+    ],
+    [
+     "tenant_id",
+     3,
+     [
+      "str",
+      "str"
+     ],
+     [
+      "lit",
+      "''"
+     ]
+    ],
+    [
+     "ledger",
+     3,
+     [
+      "str",
+      "Ledger | None"
+     ],
+     [
+      "lit",
+      "None"
+     ]
+    ],
+    [
+     "roles",
+     3,
+     [
+      "str",
+      "ToolRoleMap"
+     ],
+     [
+      "repr",
+      "ToolRoleMap(roles=mappingproxy({}), argument_aliases=mappingproxy({}))"
+     ]
+    ]
+   ],
+   "ret": [
+    "str",
+    "Tier2Result"
+   ],
+   "sig": "(history: 'list[Message]', compaction_llm: 'ILLMProvider', state: 'CompactionState', rc: 'LoopConstants', *, model_name: 'str', observability: 'LLMObservabilityContext | None' = None, protect_tail_from_index: 'int | None' = None, free_target_tokens: 'int | None' = None, record_request: 'RequestRecorder | None' = None, prompts: 'IPromptTemplateProvider | None' = None, keep_recent_turns: 'int | None' = None, compact_seeded_history: 'bool' = False, retry_failed_units: 'bool' = False, blob_store: 'IBlobStore | None' = None, tenant_id: 'str' = '', ledger: 'Ledger | None' = None, roles: 'ToolRoleMap' = ToolRoleMap(roles=mappingproxy({}), argument_aliases=mappingproxy({}))) -> 'Tier2Result'"
+  },
+  "protocore.runtime.context.compaction:run_tier3_fold": {
+   "async": "co",
+   "kind": "function",
+   "params": [
+    [
+     "history",
+     1,
+     [
+      "str",
+      "list[Message]"
+     ],
+     null
+    ],
+    [
+     "compaction_llm",
+     1,
+     [
+      "str",
+      "ILLMProvider"
+     ],
+     null
+    ],
+    [
+     "state",
+     1,
+     [
+      "str",
+      "CompactionState"
+     ],
+     null
+    ],
+    [
+     "rc",
+     1,
+     [
+      "str",
+      "LoopConstants"
+     ],
+     null
+    ],
+    [
+     "model_name",
+     3,
+     [
+      "str",
+      "str"
+     ],
+     null
+    ],
+    [
+     "observability",
+     3,
+     [
+      "str",
+      "LLMObservabilityContext | None"
+     ],
+     [
+      "lit",
+      "None"
+     ]
+    ],
+    [
+     "protect_tail_from_index",
+     3,
+     [
+      "str",
+      "int | None"
+     ],
+     [
+      "lit",
+      "None"
+     ]
+    ],
+    [
+     "record_request",
+     3,
+     [
+      "str",
+      "RequestRecorder | None"
+     ],
+     [
+      "lit",
+      "None"
+     ]
+    ],
+    [
+     "prompts",
+     3,
+     [
+      "str",
+      "IPromptTemplateProvider | None"
+     ],
+     [
+      "lit",
+      "None"
+     ]
+    ],
+    [
+     "keep_recent_turns",
+     3,
+     [
+      "str",
+      "int | None"
+     ],
+     [
+      "lit",
+      "None"
+     ]
+    ],
+    [
+     "compact_seeded_history",
+     3,
+     [
+      "str",
+      "bool"
+     ],
+     [
+      "lit",
+      "False"
+     ]
+    ],
+    [
+     "blob_store",
+     3,
+     [
+      "str",
+      "IBlobStore | None"
+     ],
+     [
+      "lit",
+      "None"
+     ]
+    ],
+    [
+     "tenant_id",
+     3,
+     [
+      "str",
+      "str"
+     ],
+     [
+      "lit",
+      "''"
+     ]
+    ],
+    [
+     "ledger",
+     3,
+     [
+      "str",
+      "Ledger | None"
+     ],
+     [
+      "lit",
+      "None"
+     ]
+    ],
+    [
+     "roles",
+     3,
+     [
+      "str",
+      "ToolRoleMap"
+     ],
+     [
+      "repr",
+      "ToolRoleMap(roles=mappingproxy({}), argument_aliases=mappingproxy({}))"
+     ]
+    ]
+   ],
+   "ret": [
+    "str",
+    "Tier3Result"
+   ],
+   "sig": "(history: 'list[Message]', compaction_llm: 'ILLMProvider', state: 'CompactionState', rc: 'LoopConstants', *, model_name: 'str', observability: 'LLMObservabilityContext | None' = None, protect_tail_from_index: 'int | None' = None, record_request: 'RequestRecorder | None' = None, prompts: 'IPromptTemplateProvider | None' = None, keep_recent_turns: 'int | None' = None, compact_seeded_history: 'bool' = False, blob_store: 'IBlobStore | None' = None, tenant_id: 'str' = '', ledger: 'Ledger | None' = None, roles: 'ToolRoleMap' = ToolRoleMap(roles=mappingproxy({}), argument_aliases=mappingproxy({}))) -> 'Tier3Result'"
+  },
+  "protocore.runtime.context.manager:ContextManager.force_compaction": {
+   "async": "co",
+   "kind": "method",
+   "params": [
+    [
+     "self",
+     1,
+     null,
+     null
+    ],
+    [
+     "history",
+     3,
+     [
+      "str",
+      "list[Message]"
+     ],
+     null
+    ],
+    [
+     "compaction_state",
+     3,
+     [
+      "str",
+      "CompactionState"
+     ],
+     null
+    ],
+    [
+     "tenant_id",
+     3,
+     [
+      "str",
+      "str"
+     ],
+     null
+    ],
+    [
+     "model_name",
+     3,
+     [
+      "str",
+      "str"
+     ],
+     null
+    ],
+    [
+     "observability",
+     3,
+     [
+      "str",
+      "LLMObservabilityContext | None"
+     ],
+     [
+      "lit",
+      "None"
+     ]
+    ],
+    [
+     "protect_tail_from_index",
+     3,
+     [
+      "str",
+      "int | None"
+     ],
+     [
+      "lit",
+      "None"
+     ]
+    ],
+    [
+     "record_request",
+     3,
+     [
+      "str",
+      "RequestRecorder | None"
+     ],
+     [
+      "lit",
+      "None"
+     ]
+    ],
+    [
+     "reactive",
+     3,
+     [
+      "str",
+      "bool"
+     ],
+     [
+      "lit",
+      "False"
+     ]
+    ],
+    [
+     "llm_tiers",
+     3,
+     [
+      "str",
+      "bool"
+     ],
+     [
+      "lit",
+      "True"
+     ]
+    ],
+    [
+     "overhead_tokens",
+     3,
+     [
+      "str",
+      "int"
+     ],
+     [
+      "lit",
+      "0"
+     ]
+    ]
+   ],
+   "ret": [
+    "str",
+    "CompactionAttempt"
+   ],
+   "sig": "(self, *, history: 'list[Message]', compaction_state: 'CompactionState', tenant_id: 'str', model_name: 'str', observability: 'LLMObservabilityContext | None' = None, protect_tail_from_index: 'int | None' = None, record_request: 'RequestRecorder | None' = None, reactive: 'bool' = False, llm_tiers: 'bool' = True, overhead_tokens: 'int' = 0) -> 'CompactionAttempt'"
+  },
+  "protocore.runtime.context.manager:ContextManager.run_compaction": {
+   "async": "co",
+   "kind": "method",
+   "params": [
+    [
+     "self",
+     1,
+     null,
+     null
+    ],
+    [
+     "history",
+     3,
+     [
+      "str",
+      "list[Message]"
+     ],
+     null
+    ],
+    [
+     "compaction_state",
+     3,
+     [
+      "str",
+      "CompactionState"
+     ],
+     null
+    ],
+    [
+     "tenant_id",
+     3,
+     [
+      "str",
+      "str"
+     ],
+     null
+    ],
+    [
+     "model_name",
+     3,
+     [
+      "str",
+      "str"
+     ],
+     null
+    ],
+    [
+     "observability",
+     3,
+     [
+      "str",
+      "LLMObservabilityContext | None"
+     ],
+     [
+      "lit",
+      "None"
+     ]
+    ],
+    [
+     "protect_tail_from_index",
+     3,
+     [
+      "str",
+      "int | None"
+     ],
+     [
+      "lit",
+      "None"
+     ]
+    ],
+    [
+     "record_request",
+     3,
+     [
+      "str",
+      "RequestRecorder | None"
+     ],
+     [
+      "lit",
+      "None"
+     ]
+    ],
+    [
+     "llm_tiers",
+     3,
+     [
+      "str",
+      "bool"
+     ],
+     [
+      "lit",
+      "True"
+     ]
+    ],
+    [
+     "overhead_tokens",
+     3,
+     [
+      "str",
+      "int"
+     ],
+     [
+      "lit",
+      "0"
+     ]
+    ]
+   ],
+   "ret": [
+    "str",
+    "CompactionAttempt"
+   ],
+   "sig": "(self, *, history: 'list[Message]', compaction_state: 'CompactionState', tenant_id: 'str', model_name: 'str', observability: 'LLMObservabilityContext | None' = None, protect_tail_from_index: 'int | None' = None, record_request: 'RequestRecorder | None' = None, llm_tiers: 'bool' = True, overhead_tokens: 'int' = 0) -> 'CompactionAttempt'"
+  },
+  "protocore.runtime.context.session_compaction:SummariserLadder.complete_structured": {
+   "async": "co",
+   "kind": "method",
+   "params": [
+    [
+     "self",
+     1,
+     null,
+     null
+    ],
+    [
+     "request",
+     1,
+     [
+      "str",
+      "LLMRequest"
+     ],
+     null
+    ],
+    [
+     "response_schema",
+     1,
+     [
+      "str",
+      "dict[str, Any]"
+     ],
+     null
+    ]
+   ],
+   "ret": [
+    "str",
+    "LLMResponse"
+   ],
+   "sig": "(self, request: 'LLMRequest', response_schema: 'dict[str, Any]') -> 'LLMResponse'"
+  },
+  "protocore.runtime.context.session_compaction:SummariserLadder.complete_text": {
+   "async": "co",
+   "kind": "method",
+   "params": [
+    [
+     "self",
+     1,
+     null,
+     null
+    ],
+    [
+     "request",
+     1,
+     [
+      "str",
+      "LLMRequest"
+     ],
+     null
+    ]
+   ],
+   "ret": [
+    "str",
+    "LLMResponse"
+   ],
+   "sig": "(self, request: 'LLMRequest') -> 'LLMResponse'"
+  },
+  "protocore.runtime.context.session_compaction:commit_session_compaction": {
+   "async": "co",
+   "kind": "function",
+   "params": [
+    [
+     "engine",
+     1,
+     [
+      "str",
+      "QueryEngine"
+     ],
+     null
+    ],
+    [
+     "compaction",
+     1,
+     [
+      "str",
+      "SessionCompaction"
+     ],
+     null
+    ]
+   ],
+   "ret": [
+    "str",
+    "TurnEvent | None"
+   ],
+   "sig": "(engine: 'QueryEngine', compaction: 'SessionCompaction') -> 'TurnEvent | None'"
+  },
+  "protocore.runtime.context.session_compaction:compact_session": {
+   "async": "co",
+   "kind": "function",
+   "params": [
+    [
+     "history",
+     1,
+     [
+      "str",
+      "Sequence[Message]"
+     ],
+     null
+    ],
+    [
+     "summarisers",
+     3,
+     [
+      "str",
+      "Sequence[Summariser]"
+     ],
+     null
+    ],
+    [
+     "keep_recent_messages",
+     3,
+     [
+      "str",
+      "int"
+     ],
+     [
+      "lit",
+      "0"
+     ]
+    ],
+    [
+     "keep_recent_tokens",
+     3,
+     [
+      "str",
+      "int"
+     ],
+     [
+      "lit",
+      "0"
+     ]
+    ],
+    [
+     "instructions",
+     3,
+     [
+      "str",
+      "str"
+     ],
+     [
+      "lit",
+      "''"
+     ]
+    ],
+    [
+     "language",
+     3,
+     [
+      "str",
+      "str"
+     ],
+     [
+      "lit",
+      "'the language of the conversation'"
+     ]
+    ],
+    [
+     "window",
+     3,
+     [
+      "str",
+      "int"
+     ],
+     [
+      "lit",
+      "0"
+     ]
+    ],
+    [
+     "prompts",
+     3,
+     [
+      "str",
+      "SummaryPrompts | None"
+     ],
+     [
+      "lit",
+      "None"
+     ]
+    ],
+    [
+     "settings",
+     3,
+     [
+      "str",
+      "SessionCompactionSettings | None"
+     ],
+     [
+      "lit",
+      "None"
+     ]
+    ],
+    [
+     "render",
+     3,
+     [
+      "str",
+      "Callable[[Sequence[Message]], SummaryInput] | None"
+     ],
+     [
+      "lit",
+      "None"
+     ]
+    ],
+    [
+     "decorate",
+     3,
+     [
+      "str",
+      "Callable[[str, Sequence[Message]], str] | None"
+     ],
+     [
+      "lit",
+      "None"
+     ]
+    ],
+    [
+     "observability",
+     3,
+     [
+      "str",
+      "LLMObservabilityContext | None"
+     ],
+     [
+      "lit",
+      "None"
+     ]
+    ],
+    [
+     "progress",
+     3,
+     [
+      "str",
+      "Callable[[CompactionProgress], Awaitable[None]] | None"
+     ],
+     [
+      "lit",
+      "None"
+     ]
+    ],
+    [
+     "cancel",
+     3,
+     [
+      "str",
+      "asyncio.Event | None"
+     ],
+     [
+      "lit",
+      "None"
+     ]
+    ],
+    [
+     "reason",
+     3,
+     [
+      "str",
+      "str"
+     ],
+     [
+      "lit",
+      "'session'"
+     ]
+    ],
+    [
+     "rc",
+     3,
+     [
+      "str",
+      "LoopConstants | None"
+     ],
+     [
+      "lit",
+      "None"
+     ]
+    ],
+    [
+     "sleep",
+     3,
+     [
+      "str",
+      "Callable[[float], Awaitable[None]]"
+     ],
+     [
+      "repr",
+      "<function sleep at 0x71818e031bc0>"
+     ]
+    ]
+   ],
+   "ret": [
+    "str",
+    "SessionCompaction"
+   ],
+   "sig": "(history: 'Sequence[Message]', *, summarisers: 'Sequence[Summariser]', keep_recent_messages: 'int' = 0, keep_recent_tokens: 'int' = 0, instructions: 'str' = '', language: 'str' = 'the language of the conversation', window: 'int' = 0, prompts: 'SummaryPrompts | None' = None, settings: 'SessionCompactionSettings | None' = None, render: 'Callable[[Sequence[Message]], SummaryInput] | None' = None, decorate: 'Callable[[str, Sequence[Message]], str] | None' = None, observability: 'LLMObservabilityContext | None' = None, progress: 'Callable[[CompactionProgress], Awaitable[None]] | None' = None, cancel: 'asyncio.Event | None' = None, reason: 'str' = 'session', rc: 'LoopConstants | None' = None, sleep: 'Callable[[float], Awaitable[None]]' = <function sleep at 0x71818e031bc0>) -> 'SessionCompaction'"
+  },
+  "protocore.runtime.deadline_clock:restore_deadline_clock": {
+   "async": null,
+   "kind": "function",
+   "params": [
+    [
+     "persisted_epoch",
+     3,
+     [
+      "str",
+      "object"
+     ],
+     [
+      "lit",
+      "0.0"
+     ]
+    ],
+    [
+     "persisted_elapsed",
+     3,
+     [
+      "str",
+      "object"
+     ],
+     [
+      "lit",
+      "0.0"
+     ]
+    ],
+    [
+     "now_wall",
+     3,
+     [
+      "str",
+      "float"
+     ],
+     null
+    ],
+    [
+     "now_monotonic",
+     3,
+     [
+      "str",
+      "float"
+     ],
+     null
+    ]
+   ],
+   "ret": [
+    "str",
+    "DeadlineClockRestore"
+   ],
+   "sig": "(*, persisted_epoch: 'object' = 0.0, persisted_elapsed: 'object' = 0.0, now_wall: 'float', now_monotonic: 'float') -> 'DeadlineClockRestore'"
+  },
+  "protocore.runtime.history_persist:OrderedHistoryPersister.flush": {
+   "async": "co",
+   "kind": "method",
+   "params": [
+    [
+     "self",
+     1,
+     null,
+     null
+    ]
+   ],
+   "ret": [
+    "str",
+    "None"
+   ],
+   "sig": "(self) -> 'None'"
+  },
+  "protocore.runtime.llm.delta_bridge:stream_events_to_provider_deltas": {
+   "async": "ag",
+   "kind": "function",
+   "params": [
+    [
+     "upstream",
+     1,
+     [
+      "str",
+      "AsyncIterator[LLMStreamEvent]"
+     ],
+     null
+    ]
+   ],
+   "ret": [
+    "str",
+    "AsyncIterator[ProviderDelta]"
+   ],
+   "sig": "(upstream: 'AsyncIterator[LLMStreamEvent]') -> 'AsyncIterator[ProviderDelta]'"
+  },
+  "protocore.runtime.loop_strategies:DeepStrategy.prepare_turn": {
+   "async": "ag",
+   "kind": "method",
+   "params": [
+    [
+     "self",
+     1,
+     null,
+     null
+    ],
+    [
+     "engine",
+     1,
+     [
+      "str",
+      "QueryEngine"
+     ],
+     null
+    ],
+    [
+     "context",
+     1,
+     [
+      "str",
+      "ContextBundle"
+     ],
+     null
+    ]
+   ],
+   "ret": [
+    "str",
+    "AsyncIterator[TurnEvent]"
+   ],
+   "sig": "(self, engine: 'QueryEngine', context: 'ContextBundle') -> 'AsyncIterator[TurnEvent]'"
+  },
+  "protocore.runtime.loop_strategies:DirectStrategy.prepare_turn": {
+   "async": "ag",
+   "kind": "method",
+   "params": [
+    [
+     "self",
+     1,
+     null,
+     null
+    ],
+    [
+     "engine",
+     1,
+     [
+      "str",
+      "QueryEngine"
+     ],
+     null
+    ],
+    [
+     "context",
+     1,
+     [
+      "str",
+      "ContextBundle"
+     ],
+     null
+    ]
+   ],
+   "ret": [
+    "str",
+    "AsyncIterator[TurnEvent]"
+   ],
+   "sig": "(self, engine: 'QueryEngine', context: 'ContextBundle') -> 'AsyncIterator[TurnEvent]'"
+  },
+  "protocore.runtime.query:resume_approved_tool": {
+   "async": "ag",
+   "kind": "function",
+   "params": [
+    [
+     "engine",
+     1,
+     [
+      "str",
+      "QueryEngine"
+     ],
+     null
+    ],
+    [
+     "tool_call",
+     1,
+     [
+      "str",
+      "ToolCall"
+     ],
+     null
+    ]
+   ],
+   "ret": [
+    "str",
+    "AsyncIterator[TurnEvent]"
+   ],
+   "sig": "(engine: 'QueryEngine', tool_call: 'ToolCall') -> 'AsyncIterator[TurnEvent]'"
+  },
+  "protocore.runtime.query:resume_interrupts": {
+   "async": "ag",
+   "kind": "function",
+   "params": [
+    [
+     "engine",
+     1,
+     [
+      "str",
+      "QueryEngine"
+     ],
+     null
+    ],
+    [
+     "resolutions",
+     1,
+     [
+      "str",
+      "Mapping[str, InterruptResolution]"
+     ],
+     null
+    ],
+    [
+     "allow_partial",
+     3,
+     [
+      "str",
+      "bool"
+     ],
+     [
+      "lit",
+      "False"
+     ]
+    ]
+   ],
+   "ret": [
+    "str",
+    "AsyncIterator[TurnEvent]"
+   ],
+   "sig": "(engine: 'QueryEngine', resolutions: 'Mapping[str, InterruptResolution]', *, allow_partial: 'bool' = False) -> 'AsyncIterator[TurnEvent]'"
+  },
+  "protocore.runtime.query_engine:QueryEngine.answer_pending": {
+   "async": "co",
+   "kind": "method",
+   "params": [
+    [
+     "self",
+     1,
+     null,
+     null
+    ],
+    [
+     "tool_call_id",
+     1,
+     [
+      "str",
+      "str"
+     ],
+     null
+    ],
+    [
+     "content",
+     1,
+     [
+      "str",
+      "str"
+     ],
+     null
+    ],
+    [
+     "is_error",
+     3,
+     [
+      "str",
+      "bool"
+     ],
+     [
+      "lit",
+      "False"
+     ]
+    ],
+    [
+     "operator_words",
+     3,
+     [
+      "str",
+      "bool"
+     ],
+     [
+      "lit",
+      "True"
+     ]
+    ]
+   ],
+   "ret": [
+    "str",
+    "None"
+   ],
+   "sig": "(self, tool_call_id: 'str', content: 'str', *, is_error: 'bool' = False, operator_words: 'bool' = True) -> 'None'"
+  },
+  "protocore.runtime.query_engine:QueryEngine.resume_from_snapshot": {
+   "async": "co",
+   "kind": "method",
+   "params": [
+    [
+     "self",
+     1,
+     null,
+     null
+    ],
+    [
+     "snapshot",
+     1,
+     [
+      "str",
+      "dict[str, Any]"
+     ],
+     null
+    ]
+   ],
+   "ret": [
+    "str",
+    "None"
+   ],
+   "sig": "(self, snapshot: 'dict[str, Any]') -> 'None'"
+  },
+  "protocore.runtime.request_budget:count_request_tokens_exactly": {
+   "async": "co",
+   "kind": "function",
+   "params": [
+    [
+     "request",
+     1,
+     [
+      "str",
+      "LLMRequest"
+     ],
+     null
+    ],
+    [
+     "provider",
+     1,
+     [
+      "str",
+      "object"
+     ],
+     null
+    ],
+    [
+     "rc",
+     1,
+     [
+      "str",
+      "LoopConstants"
+     ],
+     null
+    ],
+    [
+     "cache",
+     3,
+     [
+      "str",
+      "ExactTokenCountCache | None"
+     ],
+     [
+      "lit",
+      "None"
+     ]
+    ],
+    [
+     "estimate",
+     3,
+     [
+      "str",
+      "int | None"
+     ],
+     [
+      "lit",
+      "None"
+     ]
+    ],
+    [
+     "digests",
+     3,
+     [
+      "str",
+      "RequestDigests | None"
+     ],
+     [
+      "lit",
+      "None"
+     ]
+    ]
+   ],
+   "ret": [
+    "str",
+    "int | None"
+   ],
+   "sig": "(request: 'LLMRequest', provider: 'object', rc: 'LoopConstants', *, cache: 'ExactTokenCountCache | None' = None, estimate: 'int | None' = None, digests: 'RequestDigests | None' = None) -> 'int | None'"
+  },
+  "protocore.runtime.request_budget:fit_request_to_context_measured": {
+   "async": "co",
+   "kind": "function",
+   "params": [
+    [
+     "request",
+     1,
+     [
+      "str",
+      "LLMRequest"
+     ],
+     null
+    ],
+    [
+     "rc",
+     1,
+     [
+      "str",
+      "LoopConstants"
+     ],
+     null
+    ],
+    [
+     "provider",
+     1,
+     [
+      "str",
+      "object"
+     ],
+     null
+    ],
+    [
+     "cache",
+     3,
+     [
+      "str",
+      "ExactTokenCountCache | None"
+     ],
+     [
+      "lit",
+      "None"
+     ]
+    ],
+    [
+     "on_measured",
+     3,
+     [
+      "str",
+      "Callable[[int], None] | None"
+     ],
+     [
+      "lit",
+      "None"
+     ]
+    ]
+   ],
+   "ret": [
+    "str",
+    "FittedRequest"
+   ],
+   "sig": "(request: 'LLMRequest', rc: 'LoopConstants', provider: 'object', *, cache: 'ExactTokenCountCache | None' = None, on_measured: 'Callable[[int], None] | None' = None) -> 'FittedRequest'"
+  },
+  "protocore.runtime.resilience:TokenBucketRetryBudget.charge": {
+   "async": "co",
+   "kind": "method",
+   "params": [
+    [
+     "self",
+     1,
+     null,
+     null
+    ],
+    [
+     "host_key",
+     1,
+     [
+      "str",
+      "str"
+     ],
+     null
+    ]
+   ],
+   "ret": [
+    "str",
+    "None"
+   ],
+   "sig": "(self, host_key: 'str') -> 'None'"
+  },
+  "protocore.runtime.resilience:TokenBucketRetryBudget.consume_or_suppress": {
+   "async": "co",
+   "kind": "method",
+   "params": [
+    [
+     "self",
+     1,
+     null,
+     null
+    ],
+    [
+     "host_key",
+     1,
+     [
+      "str",
+      "str"
+     ],
+     null
+    ]
+   ],
+   "ret": [
+    "str",
+    "bool"
+   ],
+   "sig": "(self, host_key: 'str') -> 'bool'"
+  },
+  "protocore.runtime.resilience:TokenBucketRetryBudget.deposit_success": {
+   "async": "co",
+   "kind": "method",
+   "params": [
+    [
+     "self",
+     1,
+     null,
+     null
+    ],
+    [
+     "host_key",
+     1,
+     [
+      "str",
+      "str"
+     ],
+     null
+    ]
+   ],
+   "ret": [
+    "str",
+    "None"
+   ],
+   "sig": "(self, host_key: 'str') -> 'None'"
+  },
+  "protocore.runtime.resilience:TokenBucketRetryBudget.would_suppress": {
+   "async": "co",
+   "kind": "method",
+   "params": [
+    [
+     "self",
+     1,
+     null,
+     null
+    ],
+    [
+     "host_key",
+     1,
+     [
+      "str",
+      "str"
+     ],
+     null
+    ]
+   ],
+   "ret": [
+    "str",
+    "bool"
+   ],
+   "sig": "(self, host_key: 'str') -> 'bool'"
+  },
+  "protocore.runtime.resilience:resilient_transport_call": {
+   "async": "co",
+   "kind": "function",
+   "params": [
+    [
+     "transport",
+     1,
+     [
+      "str",
+      "IToolTransport"
+     ],
+     null
+    ],
+    [
+     "spec",
+     1,
+     [
+      "str",
+      "TransportCallSpec"
+     ],
+     null
+    ],
+    [
+     "policy",
+     3,
+     [
+      "str",
+      "ResiliencePolicy"
+     ],
+     null
+    ],
+    [
+     "max_attempts",
+     3,
+     [
+      "str",
+      "int"
+     ],
+     null
+    ],
+    [
+     "budget",
+     3,
+     [
+      "str",
+      "TokenBucketRetryBudget | None"
+     ],
+     [
+      "lit",
+      "None"
+     ]
+    ],
+    [
+     "remaining_seconds_fn",
+     3,
+     [
+      "str",
+      "Callable[[], float | None] | None"
+     ],
+     [
+      "lit",
+      "None"
+     ]
+    ],
+    [
+     "on_attempt",
+     3,
+     [
+      "str",
+      "Callable[[int, ResilienceErrorClass, ResilienceDecision], None] | None"
+     ],
+     [
+      "lit",
+      "None"
+     ]
+    ],
+    [
+     "sleep",
+     3,
+     [
+      "str",
+      "Callable[[float], Awaitable[None]] | None"
+     ],
+     [
+      "lit",
+      "None"
+     ]
+    ],
+    [
+     "rng",
+     3,
+     [
+      "str",
+      "random.Random | None"
+     ],
+     [
+      "lit",
+      "None"
+     ]
+    ]
+   ],
+   "ret": [
+    "str",
+    "Any"
+   ],
+   "sig": "(transport: 'IToolTransport', spec: 'TransportCallSpec', *, policy: 'ResiliencePolicy', max_attempts: 'int', budget: 'TokenBucketRetryBudget | None' = None, remaining_seconds_fn: 'Callable[[], float | None] | None' = None, on_attempt: 'Callable[[int, ResilienceErrorClass, ResilienceDecision], None] | None' = None, sleep: 'Callable[[float], Awaitable[None]] | None' = None, rng: 'random.Random | None' = None) -> 'Any'"
+  },
+  "protocore.runtime.runtime_constants:StaticRuntimeConstantsProvider.get": {
+   "async": "co",
+   "kind": "method",
+   "params": [
+    [
+     "self",
+     1,
+     null,
+     null
+    ],
+    [
+     "tenant_id",
+     1,
+     [
+      "str",
+      "str"
+     ],
+     null
+    ]
+   ],
+   "ret": [
+    "str",
+    "LoopConstants"
+   ],
+   "sig": "(self, tenant_id: 'str') -> 'LoopConstants'"
+  },
+  "protocore.runtime.skill_index:render_skills_catalog": {
+   "async": "co",
+   "kind": "function",
+   "params": [
+    [
+     "entries",
+     1,
+     [
+      "str",
+      "Iterable[SkillIndexEntry]"
+     ],
+     null
+    ],
+    [
+     "token_counter",
+     3,
+     [
+      "str",
+      "TokenCounter"
+     ],
+     null
+    ],
+    [
+     "budget_tokens",
+     3,
+     [
+      "str",
+      "int"
+     ],
+     null
+    ]
+   ],
+   "ret": [
+    "str",
+    "str"
+   ],
+   "sig": "(entries: 'Iterable[SkillIndexEntry]', *, token_counter: 'TokenCounter', budget_tokens: 'int') -> 'str'"
+  },
+  "protocore.runtime.subagent_budget:SubagentTreeBudget.acquire": {
+   "async": "co",
+   "kind": "method",
+   "params": [
+    [
+     "self",
+     1,
+     null,
+     null
+    ]
+   ],
+   "ret": [
+    "str",
+    "SubagentTreePermit"
+   ],
+   "sig": "(self) -> 'SubagentTreePermit'"
+  },
+  "protocore.runtime.subagent_budget:SubagentTreePermit.reacquire": {
+   "async": "co",
+   "kind": "method",
+   "params": [
+    [
+     "self",
+     1,
+     null,
+     null
+    ]
+   ],
+   "ret": [
+    "str",
+    "None"
+   ],
+   "sig": "(self) -> 'None'"
+  },
+  "protocore.runtime.subagent_budget:SubagentTreePermit.release": {
+   "async": "co",
+   "kind": "method",
+   "params": [
+    [
+     "self",
+     1,
+     null,
+     null
+    ]
+   ],
+   "ret": [
+    "str",
+    "None"
+   ],
+   "sig": "(self) -> 'None'"
+  },
+  "protocore.runtime.subagent_budget:SubagentTreePermit.release_while_waiting": {
+   "async": "co",
+   "kind": "method",
+   "params": [
+    [
+     "self",
+     1,
+     null,
+     null
+    ]
+   ],
+   "ret": [
+    "str",
+    "None"
+   ],
+   "sig": "(self) -> 'None'"
+  },
+  "protocore.runtime.tool_dispatch:ToolDispatcher.dispatch": {
+   "async": "ag",
+   "kind": "method",
+   "params": [
+    [
+     "self",
+     1,
+     null,
+     null
+    ],
+    [
+     "tool_call",
+     3,
+     [
+      "str",
+      "ToolCall"
+     ],
+     null
+    ],
+    [
+     "ctx",
+     3,
+     [
+      "str",
+      "ToolContext"
+     ],
+     null
+    ],
+    [
+     "visibility_policy",
+     3,
+     [
+      "str",
+      "ToolVisibilityPolicy"
+     ],
+     null
+    ],
+    [
+     "timeout_seconds",
+     3,
+     [
+      "str",
+      "int"
+     ],
+     null
+    ],
+    [
+     "subagent_whitelist",
+     3,
+     [
+      "str",
+      "Iterable[str] | None"
+     ],
+     [
+      "lit",
+      "None"
+     ]
+    ],
+    [
+     "child_run",
+     3,
+     [
+      "str",
+      "bool"
+     ],
+     [
+      "lit",
+      "False"
+     ]
+    ],
+    [
+     "preapproved_tool_call_id",
+     3,
+     [
+      "str",
+      "str | None"
+     ],
+     [
+      "lit",
+      "None"
+     ]
+    ],
+    [
+     "admit_evidence",
+     3,
+     [
+      "str",
+      "Callable[[tuple[EvidenceRecord, ...], EvidenceProducerBinding], None] | None"
+     ],
+     [
+      "lit",
+      "None"
+     ]
+    ],
+    [
+     "on_dispatch_start",
+     3,
+     [
+      "str",
+      "Callable[[ToolCall], Awaitable[None]] | None"
+     ],
+     [
+      "lit",
+      "None"
+     ]
+    ],
+    [
+     "lifecycle",
+     3,
+     [
+      "str",
+      "ILifecycleRegistry | None"
+     ],
+     [
+      "lit",
+      "None"
+     ]
+    ]
+   ],
+   "ret": [
+    "str",
+    "AsyncIterator[TurnEvent | DispatchOutcome]"
+   ],
+   "sig": "(self, *, tool_call: 'ToolCall', ctx: 'ToolContext', visibility_policy: 'ToolVisibilityPolicy', timeout_seconds: 'int', subagent_whitelist: 'Iterable[str] | None' = None, child_run: 'bool' = False, preapproved_tool_call_id: 'str | None' = None, admit_evidence: 'Callable[[tuple[EvidenceRecord, ...], EvidenceProducerBinding], None] | None' = None, on_dispatch_start: 'Callable[[ToolCall], Awaitable[None]] | None' = None, lifecycle: 'ILifecycleRegistry | None' = None) -> 'AsyncIterator[TurnEvent | DispatchOutcome]'"
+  },
+  "protocore.runtime.tool_permission:ToolPermissionGate.check": {
+   "async": "co",
+   "kind": "method",
+   "params": [
+    [
+     "self",
+     1,
+     null,
+     null
+    ],
+    [
+     "tool",
+     3,
+     [
+      "str",
+      "Tool"
+     ],
+     null
+    ],
+    [
+     "arguments",
+     3,
+     [
+      "str",
+      "dict[str, Any]"
+     ],
+     null
+    ],
+    [
+     "ctx",
+     3,
+     [
+      "str",
+      "ToolContext"
+     ],
+     null
+    ],
+    [
+     "visibility_policy",
+     3,
+     [
+      "str",
+      "ToolVisibilityPolicy"
+     ],
+     null
+    ],
+    [
+     "subagent_whitelist",
+     3,
+     [
+      "str",
+      "Iterable[str] | None"
+     ],
+     [
+      "lit",
+      "None"
+     ]
+    ],
+    [
+     "child_run",
+     3,
+     [
+      "str",
+      "bool"
+     ],
+     [
+      "lit",
+      "False"
+     ]
+    ],
+    [
+     "hook_manager",
+     3,
+     [
+      "str",
+      "IHookManager | None"
+     ],
+     [
+      "lit",
+      "None"
+     ]
+    ],
+    [
+     "skip_pre_tool_approval",
+     3,
+     [
+      "str",
+      "bool"
+     ],
+     [
+      "lit",
+      "False"
+     ]
+    ]
+   ],
+   "ret": [
+    "str",
+    "ToolPermissionDecision"
+   ],
+   "sig": "(self, *, tool: 'Tool', arguments: 'dict[str, Any]', ctx: 'ToolContext', visibility_policy: 'ToolVisibilityPolicy', subagent_whitelist: 'Iterable[str] | None' = None, child_run: 'bool' = False, hook_manager: 'IHookManager | None' = None, skip_pre_tool_approval: 'bool' = False) -> 'ToolPermissionDecision'"
+  },
+  "protocore.runtime.tool_result_entry_cap:cap_fresh_result": {
+   "async": "co",
+   "kind": "function",
+   "params": [
+    [
+     "outcome",
+     1,
+     [
+      "str",
+      "DispatchOutcome"
+     ],
+     null
+    ],
+    [
+     "rc",
+     3,
+     [
+      "str",
+      "LoopConstants"
+     ],
+     null
+    ],
+    [
+     "blob_store",
+     3,
+     [
+      "str",
+      "IBlobStore"
+     ],
+     null
+    ],
+    [
+     "tenant_id",
+     3,
+     [
+      "str",
+      "str"
+     ],
+     null
+    ],
+    [
+     "reserve_tokens",
+     3,
+     [
+      "str",
+      "int"
+     ],
+     [
+      "lit",
+      "0"
+     ]
+    ]
+   ],
+   "ret": [
+    "str",
+    "DispatchOutcome"
+   ],
+   "sig": "(outcome: 'DispatchOutcome', *, rc: 'LoopConstants', blob_store: 'IBlobStore', tenant_id: 'str', reserve_tokens: 'int' = 0) -> 'DispatchOutcome'"
+  },
+  "protocore.runtime.turn_policies.compaction:PerIterationCompactionPolicy.apply": {
+   "async": "ag",
+   "kind": "method",
+   "params": [
+    [
+     "self",
+     1,
+     null,
+     null
+    ],
+    [
+     "turn",
+     1,
+     [
+      "str",
+      "TurnContext"
+     ],
+     null
+    ]
+   ],
+   "ret": [
+    "str",
+    "AsyncIterator[TurnEvent]"
+   ],
+   "sig": "(self, turn: 'TurnContext') -> 'AsyncIterator[TurnEvent]'"
+  },
+  "protocore.runtime.turn_policies.terminal_nudge:TerminalNudgePolicy.apply": {
+   "async": "ag",
+   "kind": "method",
+   "params": [
+    [
+     "self",
+     1,
+     null,
+     null
+    ],
+    [
+     "turn",
+     1,
+     [
+      "str",
+      "TurnContext"
+     ],
+     null
+    ]
+   ],
+   "ret": [
+    "str",
+    "AsyncIterator[TurnEvent]"
+   ],
+   "sig": "(self, turn: 'TurnContext') -> 'AsyncIterator[TurnEvent]'"
+  },
+  "protocore.runtime.turn_policies:TurnPolicyRegistry.apply": {
+   "async": "ag",
+   "kind": "method",
+   "params": [
+    [
+     "self",
+     1,
+     null,
+     null
+    ],
+    [
+     "turn",
+     1,
+     [
+      "str",
+      "TurnContext"
+     ],
+     null
+    ]
+   ],
+   "ret": [
+    "str",
+    "AsyncIterator[TurnEvent]"
+   ],
+   "sig": "(self, turn: 'TurnContext') -> 'AsyncIterator[TurnEvent]'"
+  },
+  "protocore.runtime.usage:TokenUsage.add": {
+   "async": null,
+   "kind": "method",
+   "params": [
+    [
+     "self",
+     1,
+     null,
+     null
+    ],
+    [
+     "input_tokens",
+     3,
+     [
+      "str",
+      "int"
+     ],
+     [
+      "lit",
+      "0"
+     ]
+    ],
+    [
+     "output_tokens",
+     3,
+     [
+      "str",
+      "int"
+     ],
+     [
+      "lit",
+      "0"
+     ]
+    ],
+    [
+     "cache_read_tokens",
+     3,
+     [
+      "str",
+      "int"
+     ],
+     [
+      "lit",
+      "0"
+     ]
+    ],
+    [
+     "cache_creation_tokens",
+     3,
+     [
+      "str",
+      "int"
+     ],
+     [
+      "lit",
+      "0"
+     ]
+    ]
+   ],
+   "ret": [
+    "str",
+    "None"
+   ],
+   "sig": "(self, *, input_tokens: 'int' = 0, output_tokens: 'int' = 0, cache_read_tokens: 'int' = 0, cache_creation_tokens: 'int' = 0) -> 'None'"
+  }
+ },
+ "class_keys": [
+  "protocore.contracts.attempt_ledger:AttemptLedger",
+  "protocore.contracts.attempt_ledger:AttemptRecord",
+  "protocore.contracts.attempt_ledger:DeliverableDeclaration",
+  "protocore.contracts.attempt_ledger:VerificationRecord",
+  "protocore.contracts.background:AgentRef",
+  "protocore.contracts.background:TaskRecord",
+  "protocore.contracts.background:WorkSpec",
+  "protocore.contracts.config:ConstantSpec",
+  "protocore.contracts.config:ConstantsRegistry",
+  "protocore.contracts.config:CrossGroupInvariant",
+  "protocore.contracts.config:GroupInvariant",
+  "protocore.contracts.config:InvariantViolation",
+  "protocore.contracts.config:SpecOverlay",
+  "protocore.contracts.events:ByReferenceField",
+  "protocore.contracts.events:PayloadReference",
+  "protocore.contracts.evidence:ArtifactDeclaration",
+  "protocore.contracts.evidence:CandidateBundle",
+  "protocore.contracts.evidence:CandidateReleasedProjection",
+  "protocore.contracts.evidence:CitationSpan",
+  "protocore.contracts.evidence:EvidenceLedger",
+  "protocore.contracts.evidence:EvidenceLedgerReference",
+  "protocore.contracts.evidence:EvidenceProducerBinding",
+  "protocore.contracts.evidence:EvidenceRecord",
+  "protocore.contracts.evidence:InheritedEvidencePrefix",
+  "protocore.contracts.evidence:RequirementsManifest",
+  "protocore.contracts.evidence:RunTreeOrigin",
+  "protocore.contracts.evidence:ToolEvidenceContext",
+  "protocore.contracts.evidence:VerificationCheckResult",
+  "protocore.contracts.evidence:VerificationFinding",
+  "protocore.contracts.evidence:VerificationLifecycle",
+  "protocore.contracts.evidence:VerificationReport",
+  "protocore.contracts.evidence:VerificationResourceUse",
+  "protocore.contracts.hooks:HookInvocation",
+  "protocore.contracts.hooks:HookResult",
+  "protocore.contracts.hooks:HookSpec",
+  "protocore.contracts.interrupt:InterruptResolution",
+  "protocore.contracts.interrupt:PendingInterrupt",
+  "protocore.contracts.llm:CacheBreakpoint",
+  "protocore.contracts.llm:LLMObservabilityContext",
+  "protocore.contracts.llm:LLMRequest",
+  "protocore.contracts.llm:LLMResponse",
+  "protocore.contracts.llm:LLMResponseUsage",
+  "protocore.contracts.llm:LLMStreamEvent",
+  "protocore.contracts.llm:ProviderDelta",
+  "protocore.contracts.llm:ProviderFailure",
+  "protocore.contracts.llm:VisionSupport",
+  "protocore.contracts.memory:MemoryHit",
+  "protocore.contracts.memory:MemoryProvenance",
+  "protocore.contracts.memory:MemoryRecord",
+  "protocore.contracts.memory:MemoryWriteRequest",
+  "protocore.contracts.memory:MemoryWriteResult",
+  "protocore.contracts.memory:MemoryWriteVerdict",
+  "protocore.contracts.memory:ScopeRef",
+  "protocore.contracts.middleware:LifecycleContext",
+  "protocore.contracts.middleware:LifecycleDecision",
+  "protocore.contracts.middleware:LifecycleDisposer",
+  "protocore.contracts.middleware:LifecycleFailure",
+  "protocore.contracts.middleware:LifecycleOutcome",
+  "protocore.contracts.middleware:LifecycleRegistration",
+  "protocore.contracts.middleware:LifecycleScope",
+  "protocore.contracts.observability:ManifestValue",
+  "protocore.contracts.observability:RequestManifest",
+  "protocore.contracts.outcome:RunCause",
+  "protocore.contracts.reasoning_effort:EffortRequest",
+  "protocore.contracts.recovery:RecoveryBudget",
+  "protocore.contracts.resilience:ResilienceDecision",
+  "protocore.contracts.resilience:RetryBudgetState",
+  "protocore.contracts.resilience:TransportCallSpec",
+  "protocore.contracts.run_state:ConsecutiveErrorStreak",
+  "protocore.contracts.run_state:RunScopedState",
+  "protocore.contracts.run_state:SignatureStreak",
+  "protocore.contracts.run_state:ToolCallSoftCapState",
+  "protocore.contracts.run_state:ToolStreak",
+  "protocore.contracts.run_state:TranscriptOrderedState",
+  "protocore.contracts.runtime_constants:LoopConstants",
+  "protocore.contracts.search:Hit",
+  "protocore.contracts.search:IndexDoc",
+  "protocore.contracts.skills:SkillBundle",
+  "protocore.contracts.skills:SkillFileRef",
+  "protocore.contracts.skills:SkillIndexEntry",
+  "protocore.contracts.skills:SkillUpsertInput",
+  "protocore.contracts.step_settings:StepSettings",
+  "protocore.contracts.tool_outcome:ToolInvocationRecord",
+  "protocore.contracts.tool_registry:ToolGroup",
+  "protocore.contracts.tool_registry:ToolVisibilityPolicy",
+  "protocore.contracts.tool_retrieval:RetrievalSettings",
+  "protocore.contracts.tool_retrieval:ToolDocument",
+  "protocore.contracts.tools:ToolContext",
+  "protocore.contracts.turn_context:TurnContextRequest",
+  "protocore.contracts.turn_policy:TurnContext",
+  "protocore.contracts.turn_policy:TurnFlags",
+  "protocore.contracts.turn_policy:TurnPolicyOutcome",
+  "protocore.contracts.types:AgentEnvelope",
+  "protocore.contracts.types:BlobMetadata",
+  "protocore.contracts.types:CompactionSourceRef",
+  "protocore.contracts.types:Event",
+  "protocore.contracts.types:ExecutionReport",
+  "protocore.contracts.types:ImageRefBlock",
+  "protocore.contracts.types:LLMCallRecord",
+  "protocore.contracts.types:Message",
+  "protocore.contracts.types:Run",
+  "protocore.contracts.types:RunState",
+  "protocore.contracts.types:Session",
+  "protocore.contracts.types:SkillManifest",
+  "protocore.contracts.types:SubagentDef",
+  "protocore.contracts.types:SubagentResult",
+  "protocore.contracts.types:SubagentTask",
+  "protocore.contracts.types:TextBlock",
+  "protocore.contracts.types:ThinkingBlock",
+  "protocore.contracts.types:Todo",
+  "protocore.contracts.types:ToolCall",
+  "protocore.contracts.types:ToolCallRecord",
+  "protocore.contracts.types:ToolDefinition",
+  "protocore.contracts.types:ToolParameterSchema",
+  "protocore.contracts.types:ToolPrecondition",
+  "protocore.contracts.types:ToolResult",
+  "protocore.contracts.types:ToolResultBlock",
+  "protocore.contracts.types:ToolResultImage",
+  "protocore.contracts.types:ToolUseBlock",
+  "protocore.contracts.workspace:WorkspaceHit",
+  "protocore.contracts.workspace:WorkspaceScopeRef",
+  "protocore.contracts.workspace:WorkspaceUnit",
+  "protocore.contracts.workspace:WorkspaceWriteOutcome",
+  "protocore.runtime.answer_narration:NarrationSpan",
+  "protocore.runtime.candidate_delivery:CandidateDeliveryGate",
+  "protocore.runtime.child_capabilities:ChildCapabilities",
+  "protocore.runtime.child_capabilities:ParentCapabilities",
+  "protocore.runtime.context.budgets:TokenBudgets",
+  "protocore.runtime.context.session_compaction:CompactionHold",
+  "protocore.runtime.context.session_compaction:CompactionHoldPolicy",
+  "protocore.runtime.context.session_compaction:CompactionProgress",
+  "protocore.runtime.context.session_compaction:SessionCompaction",
+  "protocore.runtime.context.session_compaction:SessionCompactionSettings",
+  "protocore.runtime.context.session_compaction:Summariser",
+  "protocore.runtime.context.session_compaction:SummaryInput",
+  "protocore.runtime.context.session_compaction:SummaryPrompts",
+  "protocore.runtime.events.envelope:TurnEvent",
+  "protocore.runtime.intent:IntentRecord",
+  "protocore.runtime.lanes:Lane",
+  "protocore.runtime.permission_widen:CommandGrant",
+  "protocore.runtime.query_engine:QueryEngineConfig",
+  "protocore.runtime.request_budget:CountAnchor",
+  "protocore.runtime.request_budget:FittedRequest",
+  "protocore.runtime.request_budget:RequestDigests",
+  "protocore.runtime.runtime_constants:StaticRuntimeConstantsProvider",
+  "protocore.runtime.telemetry:Span",
+  "protocore.runtime.tool_deferral:ToolDeferral",
+  "protocore.runtime.tool_dispatch:DispatchOutcome",
+  "protocore.runtime.tool_permission:HttpDnsAllowlistPolicy",
+  "protocore.runtime.tool_permission:ShellSafetyPolicyAdapter",
+  "protocore.runtime.tool_permission:ToolPermissionDecision",
+  "protocore.runtime.tool_permission:WorkspacePathPolicy",
+  "protocore.runtime.turn_policies.terminal_nudge:ForcedTerminalCall",
+  "protocore.runtime.usage:TokenUsage",
+  "protocore.runtime.usage_ledger:UsageRow",
+  "protocore.tests_support.adapters:InMemoryBlobStore",
+  "protocore.tests_support.adapters:InMemoryEventStream",
+  "protocore.tests_support.adapters:InMemoryHookManager",
+  "protocore.tests_support.adapters:InMemoryMemory",
+  "protocore.tests_support.adapters:InMemoryRequestManifestSink",
+  "protocore.tests_support.adapters:InMemoryRunStore",
+  "protocore.tests_support.adapters:InMemorySearchIndex",
+  "protocore.tests_support.adapters:InMemorySessionStore",
+  "protocore.tests_support.adapters:InMemorySkillStore",
+  "protocore.tests_support.adapters:InMemoryTodoStorage",
+  "protocore.tests_support.adapters:InMemoryToolRegistry",
+  "protocore.tests_support.adapters:InMemoryWorkPool",
+  "protocore.tests_support.adapters:InMemoryWorkspace",
+  "protocore.tests_support.runtime:InMemoryRuntime",
+  "protocore.tools.ask_user:AskUserAnswer",
+  "protocore.tools.ask_user:AskUserInput",
+  "protocore.tools.ask_user:AskUserOption",
+  "protocore.tools.ask_user:AskUserOutput",
+  "protocore.tools.ask_user:AskUserQuestion",
+  "protocore.tools.memory:ForgetInput",
+  "protocore.tools.memory:RecallInput",
+  "protocore.tools.memory:RememberInput",
+  "protocore.tools.tool_search:ToolSearchInput"
+ ]
+}

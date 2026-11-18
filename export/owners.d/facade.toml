@@ -83,6 +83,8 @@ files = [
     "crates/protocore-py/src/surface/kinds*.rs",
     "crates/protocore-py/src/surface/kinds/**",
     "crates/protocore-py/src/surface/facade_*.rs",
+    "crates/protocore-py/src/surface/facade_signatures/**",
+    "export/scripts/gen_pin_signatures.py",
     "crates/protocore-py/tests/test_unbuilt*.py",
     "crates/protocore-py/tests/test_namespace*.py",
     "crates/protocore/tests/facade_*.rs",
