@@ -41,6 +41,7 @@ pub const STORED_STAGE: &str = "entry";
 
 /// What `cap_fresh_result` decided before any await.
 #[derive(Clone, Debug, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct EntryCapPlan {
     /// The per-result limit less the reserve, at least 1.
     pub limit: i64,

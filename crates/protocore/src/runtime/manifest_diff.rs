@@ -85,6 +85,7 @@ impl ManifestDiff {
 }
 
 /// Message bodies as a sink stored them or decoded (`MessageBodies`).
+#[non_exhaustive]
 pub enum MessageBodies<'a> {
     /// The canonical JSON, `bytes` or `str`.
     Json(&'a [u8]),

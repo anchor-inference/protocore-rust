@@ -255,6 +255,7 @@ pub fn build_checkpoint(
 /// What `build_checkpoint` raises: a negative `keep_recent_turns` that
 /// reads past the user turns (`user_indexes[-keep_recent_turns]`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, thiserror::Error)]
+#[non_exhaustive]
 pub enum CheckpointError {
     #[error("IndexError: list index out of range")]
     IndexOutOfRange,
