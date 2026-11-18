@@ -2880,7 +2880,7 @@ pub mod policies {
     /// `_emit_tool_precondition_terminal(engine)` (`query.py:8759`): the
     /// run asked for a tool before its answer and the attempts are spent;
     /// `state_changed -> error -> message_stop`, the run FAILED.
-    async fn tool_precondition_terminal(
+    pub async fn tool_precondition_terminal(
         engine: &QueryEngine,
         out: &mut dyn EventSink,
     ) -> Result<(), PolicyStop> {
@@ -3243,7 +3243,7 @@ pub mod policies {
     }
 
     /// `_emit_empty_completion_terminal` (`query.py:8710`).
-    async fn empty_completion_terminal(
+    pub async fn empty_completion_terminal(
         engine: &QueryEngine,
         out: &mut dyn EventSink,
     ) -> Result<(), PolicyStop> {
@@ -3306,7 +3306,7 @@ pub mod policies {
     }
 
     /// `_emit_dispatch_cancel_teardown` (`query.py:3191`).
-    async fn cancel_teardown(
+    pub async fn cancel_teardown(
         engine: &QueryEngine,
         _cx: &CallCx,
         out: &mut dyn EventSink,
