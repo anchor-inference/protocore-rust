@@ -937,14 +937,13 @@ fn parse_compaction(snapshot: &Map<String, Value>) -> Result<CompactionState, Re
         }
         // `dict(value)`: what does not iterate is a `TypeError`; an empty
         // sequence or string is an empty dict.
-        Some(value) => {
-            if !py_iter(value)?.is_empty() {
-                return Err(refused(format!(
-                    "dictionary update sequence element #0 is not a key and a value: {}",
-                    json_type(value)
-                )));
-            }
+        Some(value) if !py_iter(value)?.is_empty() => {
+            return Err(refused(format!(
+                "dictionary update sequence element #0 is not a key and a value: {}",
+                json_type(value)
+            )));
         }
+        Some(_) => {}
     }
     Ok(CompactionState {
         retry_count: int_or(compaction, "retry_count", 0)?,
