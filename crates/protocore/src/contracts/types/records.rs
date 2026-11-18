@@ -386,14 +386,19 @@ pub struct AgentEnvelope {
     pub metadata: Map<String, Value>,
 }
 
+/// `AgentEnvelope._cap_payload`: the payload's length in characters is capped.
+pub fn cap_envelope_payload(payload: &str) -> Result<(), String> {
+    if payload.chars().count() > MAX_ENVELOPE_PAYLOAD_CHARS {
+        return Err(format!(
+            "envelope payload exceeds {MAX_ENVELOPE_PAYLOAD_CHARS} chars"
+        ));
+    }
+    Ok(())
+}
+
 impl ContractModel for AgentEnvelope {
     fn validate(&self) -> Result<(), String> {
-        if self.payload.chars().count() > MAX_ENVELOPE_PAYLOAD_CHARS {
-            return Err(format!(
-                "envelope payload exceeds {MAX_ENVELOPE_PAYLOAD_CHARS} chars"
-            ));
-        }
-        Ok(())
+        cap_envelope_payload(&self.payload)
     }
 }
 
@@ -431,14 +436,19 @@ pub struct ToolCallRecord {
     pub error: Option<String>,
 }
 
+/// `ToolCallRecord._cap_arguments`: the arguments' UTF-8 size is capped.
+pub fn cap_record_arguments(arguments_json: &str) -> Result<(), String> {
+    if arguments_json.len() > MAX_TOOL_CALL_ARGUMENT_BYTES {
+        return Err(format!(
+            "tool-call record arguments exceed {MAX_TOOL_CALL_ARGUMENT_BYTES} bytes"
+        ));
+    }
+    Ok(())
+}
+
 impl ContractModel for ToolCallRecord {
     fn validate(&self) -> Result<(), String> {
-        if self.arguments_json.len() > MAX_TOOL_CALL_ARGUMENT_BYTES {
-            return Err(format!(
-                "tool-call record arguments exceed {MAX_TOOL_CALL_ARGUMENT_BYTES} bytes"
-            ));
-        }
-        Ok(())
+        cap_record_arguments(&self.arguments_json)
     }
 }
 
@@ -609,14 +619,19 @@ pub struct SubagentTask {
     pub timeout_seconds: Option<f64>,
 }
 
+/// `SubagentTask._cap_task`: the task's length in characters is capped.
+pub fn cap_delegate_task(task_prompt: &str) -> Result<(), String> {
+    if task_prompt.chars().count() > MAX_DELEGATE_TASK_CHARS {
+        return Err(format!(
+            "task_prompt exceeds {MAX_DELEGATE_TASK_CHARS} chars"
+        ));
+    }
+    Ok(())
+}
+
 impl ContractModel for SubagentTask {
     fn validate(&self) -> Result<(), String> {
-        if self.task_prompt.chars().count() > MAX_DELEGATE_TASK_CHARS {
-            return Err(format!(
-                "task_prompt exceeds {MAX_DELEGATE_TASK_CHARS} chars"
-            ));
-        }
-        Ok(())
+        cap_delegate_task(&self.task_prompt)
     }
 }
 
