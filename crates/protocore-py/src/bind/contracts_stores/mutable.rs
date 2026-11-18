@@ -293,10 +293,12 @@ macro_rules! mutable_dataclass {
                 &self,
                 visit: pyo3::PyVisit<'_>,
             ) -> Result<(), pyo3::PyTraverseError> {
-                for value in self.values.iter().flatten() {
-                    visit.call(value)?;
-                }
-                Ok(())
+                $crate::gc::guarded(|| {
+                    for value in self.values.iter().flatten() {
+                        visit.call(value)?;
+                    }
+                    Ok(())
+                })
             }
 
             fn __clear__(&mut self) {
