@@ -44,6 +44,7 @@ pub struct RuleFile {
 
 /// A path as `PurePosixPath` parses it.
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct PosixPath<'a> {
     /// `""`, `"/"` or `"//"`.
     pub root: &'static str,

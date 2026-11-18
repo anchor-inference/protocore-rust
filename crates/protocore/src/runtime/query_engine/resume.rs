@@ -207,6 +207,7 @@ fn refused(message: impl Into<String>) -> ResumeError {
 /// What a resume changed on the engine's configuration, which the host
 /// keeps a copy of (`self.config = replace(self.config, ...)`).
 #[derive(Debug, Clone, PartialEq)]
+#[non_exhaustive]
 pub struct ResumeOutcome {
     pub model_name: String,
     pub token_estimate_calibration: f64,

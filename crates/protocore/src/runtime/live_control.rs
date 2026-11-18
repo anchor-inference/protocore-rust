@@ -91,6 +91,7 @@ impl QueuedPrompt {
 
 /// A `KeyError(key)` of `from_dict`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct MissingKey(pub &'static str);
 
 /// `str(value)` for a JSON value as Python's `str` renders the same object.
@@ -238,6 +239,7 @@ pub fn image_ref(attachment: &Map<String, Value>) -> Option<ImageRefBlock> {
 /// What `placed_as_user_message(items)` decides: the joined text (no
 /// block when there are no words) and the images, in order.
 #[derive(Debug, Clone, PartialEq)]
+#[non_exhaustive]
 pub struct Placement {
     pub text: Option<String>,
     pub images: Vec<ImageRefBlock>,
@@ -361,6 +363,7 @@ impl QueueSync {
 /// `QueueMerge` (frozen): what a host writes back, and what it may say the
 /// model read. `steer` / `follow_up` index the entries they are made of.
 #[derive(Debug, Clone, PartialEq)]
+#[non_exhaustive]
 pub struct QueueMerge<T> {
     pub steer: Vec<T>,
     pub follow_up: Vec<T>,
@@ -378,6 +381,7 @@ pub struct LiveQueues {
 
 /// Why an engine-level queue call refused.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct QueueRefusal(pub &'static str);
 
 impl LiveQueues {

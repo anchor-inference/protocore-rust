@@ -11,6 +11,7 @@
 /// An engine slot: the name is not in `_REARM_PRESERVED_ATTRS`, so a re-arm
 /// lowers it, as the reference's `__init__` does.
 #[derive(Debug, Default, Clone, Copy)]
+#[non_exhaustive]
 pub struct SessionStateNotice {
     pub dirty: bool,
 }

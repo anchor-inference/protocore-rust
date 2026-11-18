@@ -67,6 +67,7 @@ fn names_only(ordered: &[&SkillIndexEntry]) -> Vec<String> {
 
 /// Where `render_skills_catalog` stands before the counter is awaited.
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum CatalogRender {
     /// The answer, with no count needed: `""` for no entries, the full block
     /// for an unbounded budget (`budget_tokens <= 0`).

@@ -35,6 +35,7 @@ const AREA: &str = "resume";
 
 /// The keyword arguments of `resume(engine, snapshot, *, ...)`.
 #[derive(Clone, Debug, Default)]
+#[non_exhaustive]
 pub struct ResumeArgs {
     pub approved_tool_call: Option<ToolCall>,
     pub message: Option<Message>,
@@ -578,6 +579,7 @@ pub async fn resume_approved_tool(
 /// What `restore_queued_items(engine)` handed back: `_restored_queue_text`
 /// of the items, and each item's `to_dict()`.
 #[derive(Clone, Debug, Default)]
+#[non_exhaustive]
 pub struct RestoredQueue {
     pub text: String,
     pub items: Vec<Value>,
