@@ -154,6 +154,7 @@ pub const OBSERVER_FAILED_WARNING: &str =
 
 /// A host's reason, as `getattr(reason, "value", reason)` reads it.
 #[derive(Clone, Debug, PartialEq)]
+#[non_exhaustive]
 pub enum ReasonValue {
     /// A `str` (a `StrEnum` member's value included).
     Str(String),
@@ -198,6 +199,7 @@ pub fn any_marker(haystack: &str, markers: &[&str]) -> bool {
 /// The neutral classes of a raised failure that the classifier tells apart
 /// structurally (`isinstance`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum FailureKind {
     /// `ToolTransportRetryBudgetExhausted`.
     RetryBudgetExhausted,
@@ -679,6 +681,7 @@ pub fn effective_max_attempts(max_attempts: i64) -> i64 {
 
 /// How a failure of `transport.invoke` is caught (`resilience.py:842-847`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum FailureCatch {
     /// `ToolTransportRetryBudgetExhausted`, a cancellation, `GeneratorExit`,
     /// or no `Exception` at all: propagate unchanged.

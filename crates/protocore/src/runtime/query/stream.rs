@@ -1163,6 +1163,7 @@ impl IdleWatchdog {
 }
 
 /// What [`next_watched_delta`] read.
+#[non_exhaustive]
 pub enum WatchedDelta {
     /// The next delta, already observed by the watchdog.
     Delta(StreamItem),
@@ -1762,6 +1763,7 @@ fn suppress_terminal_only_meta_text(engine: &QueryEngine, cx: &CallCx) -> Result
 /// streamed call announced at its start, by call id, for the stop that
 /// closes it. Not in `_REARM_PRESERVED_ATTRS`: an engine slot.
 #[derive(Clone, Debug, Default)]
+#[non_exhaustive]
 pub struct PendingToolCallNames(pub std::collections::HashMap<String, String>);
 
 /// `engine.remember_tool_name(tool_call_id, tool_name)` (`:2814`).

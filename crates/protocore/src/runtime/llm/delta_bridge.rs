@@ -70,6 +70,7 @@ pub fn finish_reason_of_value(value: &Value) -> FinishReason {
 /// A payload value `ProviderDelta` refuses, named by its field.
 #[derive(Clone, Debug, PartialEq, thiserror::Error)]
 #[error("1 validation error for ProviderDelta\n{field}\n  {expected}")]
+#[non_exhaustive]
 pub struct DeltaValueError {
     pub field: &'static str,
     pub expected: &'static str,
