@@ -1254,7 +1254,7 @@
      ],
      [
       "repr",
-      "<function sleep at 0x71818e031bc0>"
+      "<function sleep at 0x78872aa31bc0>"
      ]
     ]
    ],
@@ -1262,7 +1262,7 @@
     "str",
     "SessionCompaction"
    ],
-   "sig": "(history: 'Sequence[Message]', *, summarisers: 'Sequence[Summariser]', keep_recent_messages: 'int' = 0, keep_recent_tokens: 'int' = 0, instructions: 'str' = '', language: 'str' = 'the language of the conversation', window: 'int' = 0, prompts: 'SummaryPrompts | None' = None, settings: 'SessionCompactionSettings | None' = None, render: 'Callable[[Sequence[Message]], SummaryInput] | None' = None, decorate: 'Callable[[str, Sequence[Message]], str] | None' = None, observability: 'LLMObservabilityContext | None' = None, progress: 'Callable[[CompactionProgress], Awaitable[None]] | None' = None, cancel: 'asyncio.Event | None' = None, reason: 'str' = 'session', rc: 'LoopConstants | None' = None, sleep: 'Callable[[float], Awaitable[None]]' = <function sleep at 0x71818e031bc0>) -> 'SessionCompaction'"
+   "sig": "(history: 'Sequence[Message]', *, summarisers: 'Sequence[Summariser]', keep_recent_messages: 'int' = 0, keep_recent_tokens: 'int' = 0, instructions: 'str' = '', language: 'str' = 'the language of the conversation', window: 'int' = 0, prompts: 'SummaryPrompts | None' = None, settings: 'SessionCompactionSettings | None' = None, render: 'Callable[[Sequence[Message]], SummaryInput] | None' = None, decorate: 'Callable[[str, Sequence[Message]], str] | None' = None, observability: 'LLMObservabilityContext | None' = None, progress: 'Callable[[CompactionProgress], Awaitable[None]] | None' = None, cancel: 'asyncio.Event | None' = None, reason: 'str' = 'session', rc: 'LoopConstants | None' = None, sleep: 'Callable[[float], Awaitable[None]]' = <function sleep at 0x78872aa31bc0>) -> 'SessionCompaction'"
   },
   "protocore.runtime.deadline_clock:restore_deadline_clock": {
    "async": null,
@@ -2343,6 +2343,58 @@
    ],
    "sig": "(outcome: 'DispatchOutcome', *, rc: 'LoopConstants', blob_store: 'IBlobStore', tenant_id: 'str', reserve_tokens: 'int' = 0) -> 'DispatchOutcome'"
   },
+  "protocore.runtime.turn_policies.answer_floor:AnswerFloorPolicy.apply": {
+   "async": "ag",
+   "kind": "method",
+   "params": [
+    [
+     "self",
+     1,
+     null,
+     null
+    ],
+    [
+     "turn",
+     1,
+     [
+      "str",
+      "TurnContext"
+     ],
+     null
+    ]
+   ],
+   "ret": [
+    "str",
+    "AsyncIterator[TurnEvent]"
+   ],
+   "sig": "(self, turn: 'TurnContext') -> 'AsyncIterator[TurnEvent]'"
+  },
+  "protocore.runtime.turn_policies.cancellation:CancellationPolicy.apply": {
+   "async": "ag",
+   "kind": "method",
+   "params": [
+    [
+     "self",
+     1,
+     null,
+     null
+    ],
+    [
+     "turn",
+     1,
+     [
+      "str",
+      "TurnContext"
+     ],
+     null
+    ]
+   ],
+   "ret": [
+    "str",
+    "AsyncIterator[TurnEvent]"
+   ],
+   "sig": "(self, turn: 'TurnContext') -> 'AsyncIterator[TurnEvent]'"
+  },
   "protocore.runtime.turn_policies.compaction:PerIterationCompactionPolicy.apply": {
    "async": "ag",
    "kind": "method",
@@ -2369,7 +2421,353 @@
    ],
    "sig": "(self, turn: 'TurnContext') -> 'AsyncIterator[TurnEvent]'"
   },
+  "protocore.runtime.turn_policies.empty_completion:EmptyCompletionGuardPolicy.apply": {
+   "async": "ag",
+   "kind": "method",
+   "params": [
+    [
+     "self",
+     1,
+     null,
+     null
+    ],
+    [
+     "turn",
+     1,
+     [
+      "str",
+      "TurnContext"
+     ],
+     null
+    ]
+   ],
+   "ret": [
+    "str",
+    "AsyncIterator[TurnEvent]"
+   ],
+   "sig": "(self, turn: 'TurnContext') -> 'AsyncIterator[TurnEvent]'"
+  },
+  "protocore.runtime.turn_policies.empty_model_turn:EmptyModelTurnPolicy.apply": {
+   "async": "ag",
+   "kind": "method",
+   "params": [
+    [
+     "self",
+     1,
+     null,
+     null
+    ],
+    [
+     "turn",
+     1,
+     [
+      "str",
+      "TurnContext"
+     ],
+     null
+    ]
+   ],
+   "ret": [
+    "str",
+    "AsyncIterator[TurnEvent]"
+   ],
+   "sig": "(self, turn: 'TurnContext') -> 'AsyncIterator[TurnEvent]'"
+  },
+  "protocore.runtime.turn_policies.longfile:LongFileConvergencePolicy.apply": {
+   "async": "ag",
+   "kind": "method",
+   "params": [
+    [
+     "self",
+     1,
+     null,
+     null
+    ],
+    [
+     "turn",
+     1,
+     [
+      "str",
+      "TurnContext"
+     ],
+     null
+    ]
+   ],
+   "ret": [
+    "str",
+    "AsyncIterator[TurnEvent]"
+   ],
+   "sig": "(self, turn: 'TurnContext') -> 'AsyncIterator[TurnEvent]'"
+  },
+  "protocore.runtime.turn_policies.output_cap:OutputCapRecoveryPolicy.apply": {
+   "async": "ag",
+   "kind": "method",
+   "params": [
+    [
+     "self",
+     1,
+     null,
+     null
+    ],
+    [
+     "turn",
+     1,
+     [
+      "str",
+      "TurnContext"
+     ],
+     null
+    ]
+   ],
+   "ret": [
+    "str",
+    "AsyncIterator[TurnEvent]"
+   ],
+   "sig": "(self, turn: 'TurnContext') -> 'AsyncIterator[TurnEvent]'"
+  },
+  "protocore.runtime.turn_policies.provider_failure:ProviderFailurePolicy.apply": {
+   "async": "ag",
+   "kind": "method",
+   "params": [
+    [
+     "self",
+     1,
+     null,
+     null
+    ],
+    [
+     "turn",
+     1,
+     [
+      "str",
+      "TurnContext"
+     ],
+     null
+    ]
+   ],
+   "ret": [
+    "str",
+    "AsyncIterator[TurnEvent]"
+   ],
+   "sig": "(self, turn: 'TurnContext') -> 'AsyncIterator[TurnEvent]'"
+  },
+  "protocore.runtime.turn_policies.repeat_guard:StreamLoopGuardPolicy.apply": {
+   "async": "ag",
+   "kind": "method",
+   "params": [
+    [
+     "self",
+     1,
+     null,
+     null
+    ],
+    [
+     "turn",
+     1,
+     [
+      "str",
+      "TurnContext"
+     ],
+     null
+    ]
+   ],
+   "ret": [
+    "str",
+    "AsyncIterator[TurnEvent]"
+   ],
+   "sig": "(self, turn: 'TurnContext') -> 'AsyncIterator[TurnEvent]'"
+  },
+  "protocore.runtime.turn_policies.run_ceilings:RunCeilingsPolicy.apply": {
+   "async": "ag",
+   "kind": "method",
+   "params": [
+    [
+     "self",
+     1,
+     null,
+     null
+    ],
+    [
+     "turn",
+     1,
+     [
+      "str",
+      "TurnContext"
+     ],
+     null
+    ]
+   ],
+   "ret": [
+    "str",
+    "AsyncIterator[TurnEvent]"
+   ],
+   "sig": "(self, turn: 'TurnContext') -> 'AsyncIterator[TurnEvent]'"
+  },
+  "protocore.runtime.turn_policies.sibling_walk:dispatch_parking_holds": {
+   "async": "ag",
+   "kind": "function",
+   "params": [
+    [
+     "engine",
+     1,
+     [
+      "str",
+      "Any"
+     ],
+     null
+    ],
+    [
+     "call",
+     1,
+     [
+      "str",
+      "ToolCall"
+     ],
+     null
+    ],
+    [
+     "dispatch",
+     3,
+     [
+      "str",
+      "ToolDispatcher"
+     ],
+     null
+    ],
+    [
+     "park",
+     3,
+     [
+      "str",
+      "CallParker"
+     ],
+     null
+    ],
+    [
+     "parked",
+     3,
+     [
+      "str",
+      "list[Any]"
+     ],
+     null
+    ]
+   ],
+   "ret": [
+    "str",
+    "AsyncIterator[TurnEvent]"
+   ],
+   "sig": "(engine: 'Any', call: 'ToolCall', *, dispatch: 'ToolDispatcher', park: 'CallParker', parked: 'list[Any]') -> 'AsyncIterator[TurnEvent]'"
+  },
+  "protocore.runtime.turn_policies.sibling_walk:park_deferred_hold": {
+   "async": "ag",
+   "kind": "function",
+   "params": [
+    [
+     "engine",
+     1,
+     [
+      "str",
+      "Any"
+     ],
+     null
+    ],
+    [
+     "call_id",
+     1,
+     [
+      "str",
+      "str"
+     ],
+     null
+    ],
+    [
+     "events",
+     1,
+     [
+      "str",
+      "list[TurnEvent]"
+     ],
+     null
+    ],
+    [
+     "park",
+     3,
+     [
+      "str",
+      "CallParker"
+     ],
+     null
+    ],
+    [
+     "parked",
+     3,
+     [
+      "str",
+      "list[Any]"
+     ],
+     null
+    ]
+   ],
+   "ret": [
+    "str",
+    "AsyncIterator[TurnEvent]"
+   ],
+   "sig": "(engine: 'Any', call_id: 'str', events: 'list[TurnEvent]', *, park: 'CallParker', parked: 'list[Any]') -> 'AsyncIterator[TurnEvent]'"
+  },
   "protocore.runtime.turn_policies.terminal_nudge:TerminalNudgePolicy.apply": {
+   "async": "ag",
+   "kind": "method",
+   "params": [
+    [
+     "self",
+     1,
+     null,
+     null
+    ],
+    [
+     "turn",
+     1,
+     [
+      "str",
+      "TurnContext"
+     ],
+     null
+    ]
+   ],
+   "ret": [
+    "str",
+    "AsyncIterator[TurnEvent]"
+   ],
+   "sig": "(self, turn: 'TurnContext') -> 'AsyncIterator[TurnEvent]'"
+  },
+  "protocore.runtime.turn_policies.terminal_tool_finish:TerminalToolFinishPolicy.apply": {
+   "async": "ag",
+   "kind": "method",
+   "params": [
+    [
+     "self",
+     1,
+     null,
+     null
+    ],
+    [
+     "turn",
+     1,
+     [
+      "str",
+      "TurnContext"
+     ],
+     null
+    ]
+   ],
+   "ret": [
+    "str",
+    "AsyncIterator[TurnEvent]"
+   ],
+   "sig": "(self, turn: 'TurnContext') -> 'AsyncIterator[TurnEvent]'"
+  },
+  "protocore.runtime.turn_policies.truncated_tool_call:TruncatedToolCallRecoveryPolicy.apply": {
    "async": "ag",
    "kind": "method",
    "params": [
@@ -2640,7 +3038,19 @@
   "protocore.runtime.tool_permission:ShellSafetyPolicyAdapter",
   "protocore.runtime.tool_permission:ToolPermissionDecision",
   "protocore.runtime.tool_permission:WorkspacePathPolicy",
+  "protocore.runtime.turn_policies.answer_floor:AnswerFloorPolicy",
+  "protocore.runtime.turn_policies.cancellation:CancellationPolicy",
+  "protocore.runtime.turn_policies.empty_completion:EmptyCompletionGuardPolicy",
+  "protocore.runtime.turn_policies.empty_model_turn:EmptyModelTurnPolicy",
+  "protocore.runtime.turn_policies.longfile:LongFileConvergencePolicy",
+  "protocore.runtime.turn_policies.output_cap:OutputCapRecoveryPolicy",
+  "protocore.runtime.turn_policies.output_cap:TruncationSalvage",
+  "protocore.runtime.turn_policies.provider_failure:ProviderFailurePolicy",
+  "protocore.runtime.turn_policies.repeat_guard:StreamLoopGuardPolicy",
+  "protocore.runtime.turn_policies.run_ceilings:RunCeilingsPolicy",
   "protocore.runtime.turn_policies.terminal_nudge:ForcedTerminalCall",
+  "protocore.runtime.turn_policies.terminal_tool_finish:TerminalToolFinishPolicy",
+  "protocore.runtime.turn_policies.truncated_tool_call:TruncatedToolCallRecoveryPolicy",
   "protocore.runtime.usage:TokenUsage",
   "protocore.runtime.usage_ledger:UsageRow",
   "protocore.tests_support.adapters:InMemoryBlobStore",
