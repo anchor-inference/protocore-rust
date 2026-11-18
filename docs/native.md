@@ -81,7 +81,7 @@ is a Python exception, a memory rule or a message, and each has a test.
   compares 25 230 answers over the 110 models of the pin.
 - **`TypeError` for wrong arguments** is raised before the call acts, with the type
   and, where the call takes the pin's signature, the text of the interpreter. The
-  places where PyO3 words the text itself are item 14 of "Silent differences the owner decides on" below.
+  places where PyO3 words the text itself are deviation 11 below.
 
 ## Deviations from the pin that are accepted
 
@@ -252,6 +252,30 @@ page of the area that has them under "Known differences".
     object and Pydantic's dictionaries, and every place the crate takes a
     `Message` from Python would have to unwrap it - against the target that
     `Model(**ok)` be no slower than before.
+11. **The text of a `TypeError` for wrong arguments of a native method that
+    PyO3 binds.** The exception and its type are the pin's on every bad call
+    of every native public callable (2 474 calls of 428 callables, held by
+    `crates/protocore-py/tests/test_types_call_error_type.py` against the
+    pin), and the error is raised before the method does anything. Where the
+    native method binds its arguments by the pin's signature (the
+    constructors and methods a host calls with keywords: `TokenUsage.add`,
+    `ToolDispatcher` and `super().__init__` of a subclass of it,
+    `restore_deadline_clock`, `TokenBudgets`, the native dataclasses, the
+    memory tools, ...) the text is the interpreter's too. Elsewhere PyO3
+    writes it (905 of the 2 474 texts on 3.12): a constructor is named
+    `X.__new__()` where the pin names `X.__init__()`, `self` is not counted
+    (`takes 0 positional arguments but 1 was given` where the pin has
+    `takes 1 positional argument but 2 were given`), "positional arguments"
+    stays plural for one, the keyword-only arguments given with too many
+    positional ones are not named, too many positional arguments are
+    reported before an unknown keyword - so in 390 texts the name of the
+    argument the pin's text names (`'zz'` of `got an unexpected keyword
+    argument 'zz'`) is not in PyO3's - and 3.13's "Did you mean" is missing.
+    Recipe for a host: catch the `TypeError` and do not parse its text.
+    Why not removed: PyO3 writes the text inside its generated argument
+    parser, which has no hook; binding all of them by hand would add a
+    signature check to every successful call, and a patched PyO3 was
+    declined for the cost of keeping the dependency up to date.
 
 No longer a deviation, so as not to be looked for here: a `ToolDispatcher`
 the host puts at `engine._tool_dispatcher` is the one the turn dispatches
@@ -336,20 +360,13 @@ depends on the pin's behaviour here gets the wheel's without a word.
    ([`native/compat.md`](native/compat.md)). Which of the two is not part of
    the contract; that the object may be called off the loop's thread is.
 4. *Fixed since `14acf136`* (a policy past a refused write of the partial): see "Fixed since `14acf136`" below.
-5. **Values the native types hold differently**
-   ([`native/bridge.md`](native/bridge.md),
-   [`native/context-manager.md`](native/context-manager.md),
-   [`native/resume.md`](native/resume.md)):
-   sets reach a tool's metadata as sorted JSON lists, and the live sets are
-   not `set` instances; `summarised_turn_ids` is listed sorted;
-   `classified_reason` of the terminal error event is always a string; a
-   regular expression the `regex` crate cannot compile reads as one that
-   could match (the call goes the serial way); floats outside the finite
-   set, a lone surrogate in a command and an integer beyond `i64` in a
-   payload outside a snapshot behave as the area pages say.
-6. **Rust's Unicode tables** for case folding and `\s`/IGNORECASE (U+001C..U+001F,
-   U+0130/U+0131); the stemmers and tool-name ordering are checked against
-   golden files recorded on the pin.
+5. **Values the native types hold differently**, what is left: a non-finite
+   float in the argument text of a model's tool call reaches
+   `ToolCall.arguments` as `null` ([`native/contracts-core.md`](native/contracts-core.md)),
+   and `_parse_byte_result` reads a payload integer beyond `i64` as no bytes
+   ([`native/terminal.md`](native/terminal.md)); the rest is fixed since
+   `33f8970a` (below).
+6. *Fixed since `33f8970a`* (Python's tables for `\s` and IGNORECASE): see "Fixed since `33f8970a`" below.
 7. **What the engine's typed state hands out** (the silent part of
    deviation 7 left): the `file_op_facts` list of a `CompactCheckpoint` the
    host made and kept before assigning the checkpoint is copied without a
@@ -357,32 +374,56 @@ depends on the pin's behaviour here gets the wheel's without a word.
    identity of the frozen list items and the lists the turn assigns afresh
    are fixed since `14acf136` (below).
 8. *Fixed since `14acf136`* (the per-tool soft cap's lock): see "Fixed since `14acf136`" below.
-9. **The documents of a replaced `AnalyzedCatalogue` / `ToolIndex`** the
-   registry builds through are handed over in name order, not in
-   registration order ([`native/tools.md`](native/tools.md)).
+9. *Fixed since `33f8970a`* (the registry's order): see "Fixed since `33f8970a`" below.
 10. *Fixed since `14acf136`* (what the cap reads off a host's `ToolDispatcher`): see "Fixed since `14acf136`" below.
 11. *Fixed since `14acf136`* (`fire_lifecycle` and `lifecycle_registry`): see "Fixed since `14acf136`" below.
 12. *Fixed since `14acf136`* (policy consultations driven by the host): see "Fixed since `14acf136`" below.
 13. *Fixed since `14acf136`* (the user message a turn admits): see "Fixed since `14acf136`" below.
-14. **The text of a `TypeError` for wrong arguments of a native method.**
-    The type is the pin's, and it is raised before the method does
-    anything. Where the native method binds its arguments by the pin's
-    signature (the constructors and methods a host calls with keywords:
-    `TokenUsage.add`, `ToolDispatcher`, `restore_deadline_clock`,
-    `TokenBudgets`, the native dataclasses, the memory tools, ...) the text
-    is the interpreter's too. Elsewhere PyO3 writes it: a constructor is
-    named `X.__new__()` where the pin names `X.__init__()`, `self` is not
-    counted (`takes 0 positional arguments but 1 was given` where the pin
-    has `takes 1 positional argument but 2 were given`), "positional
-    arguments" stays plural for one, the keyword-only arguments given with
-    too many positional ones are not named, too many positional arguments
-    are reported before an unknown keyword, and 3.13's "Did you mean" is
-    missing.
+14. *An accepted deviation since `33f8970a`* (the text of a `TypeError` PyO3
+    writes): deviation 11 above.
 
 Not deviations but still open, so as not to be read as accepted: the
 `source_shape` nodes that have no substitute test yet and the one `stub` node
 counted at the top of this page. The benchmark targets and the node counts are
 reported by the gate on every run ([`native/gate.md`](native/gate.md)).
+
+### Fixed since `33f8970a`
+
+Each was a silent difference; each now behaves as the pin, or says so where
+it cannot, with a test that fails on `33f8970a` and passes on the pin's
+reference interpreter.
+
+- **Values the native types hold** (silent 5). The engine's set attributes
+  (`_pending_reads_satisfied`, `_longfile_truncated_paths`,
+  `_circuit_broken_tools`, ...) are live sets that `isinstance(x, set)`
+  takes for sets, with every operation and method of a `set` (a copy is a
+  plain `set`; `type(x)` is the extension's class) -
+  `test_terminal_live_sets.py`; `snapshot()["compaction"]["summarised_turn_ids"]`
+  is the interpreter's order of the pin's set (the engine keeps the order the
+  anchors were summarised in and lists a `set` made of them) -
+  `test_resume_summarised_turn_ids_order.py`; `classified_reason` keeps the
+  verdict's own value when it is JSON data, and an object that is not is
+  carried as its text with a WARNING `DIAG query.classified_reason_not_data`
+  naming its type - `test_stream_classified_reason.py`,
+  `test_bridge_classified_reason_object.py`; a hook's `$regex` the `regex`
+  crate cannot read (a look-around, a backreference) is taken as one that
+  could match with a WARNING `DIAG query.hook_matcher.regex_unread` naming
+  the pattern - `test_dispatch_hook_regex_unread.py`. The advertised and
+  loaded tool names reach a tool's metadata as the pin's `frozenset`s.
+- **Python's tables** (silent 6). Every pattern of the reference is read
+  through `runtime::text_analysis::pyre`: `\s` and `\S` with U+001C..U+001F,
+  and under IGNORECASE every `i`/`I` a pattern matches (a literal, a class, a
+  range) matching `İ` and `ı` as `re` folds them - the narration, carrier,
+  compaction, ledger and session-heading patterns, the stated-window and
+  provider-refusal phrasings, the dispatcher's module patterns, the
+  command-name tag and a hook's `$regex`. Tests: `text_analysis.rs`
+  (`translated_patterns_match_what_python_matches`),
+  `test_tools_python_regex_tables.py`.
+- **The registry's order** (silent 9). The registry keeps its tools in the
+  order they were registered (a tool registered again keeps its place, an
+  unregistered one leaves the others in theirs), so `_snapshot()` and a
+  replaced `AnalyzedCatalogue` see them as the pin's dict does. Test:
+  `test_tools_registry_order.py`.
 
 ### Fixed since `14acf136`
 

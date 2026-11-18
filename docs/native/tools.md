@@ -125,8 +125,8 @@ build 6–16×, a query 1.2–5×.
   no longer the native class (a counting subclass a test or a host put there), builds
   through that class and keeps what it returns. The crate's `Builders` is the seam
   (`index_for_with`, `rank_with`, `search_with`, `compute_effective_surface_with`);
-  without one the build is the crate's own. The documents are handed over in name
-  order (the registry does not keep registration order), and a subclass counts or
+  without one the build is the crate's own. The documents are handed over in the
+  order the tools were registered, as the reference's dict holds them, and a subclass counts or
   wraps a construction: its `__init__` runs after the native `__new__` made the state.
   What the native object cannot honour is refused with `UnbuiltError`, never ignored:
   a subclass of `AnalyzedCatalogue`, `ToolIndex` or `Lexicon` that passes up to
