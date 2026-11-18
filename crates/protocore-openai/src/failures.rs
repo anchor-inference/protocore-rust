@@ -133,7 +133,11 @@ pub fn is_context_overflow(status: i64, text: &str) -> bool {
 }
 
 fn ci(pattern: &str) -> Regex {
-    RegexBuilder::new(&format!("(?i){pattern}"))
+    // Python's folding of `i` (`pyre`).
+    RegexBuilder::new(&format!(
+        "(?i){}",
+        protocore::runtime::text_analysis::pyre::translate(pattern, true)
+    ))
         .build()
         .expect("the pattern is a literal of this file")
 }
