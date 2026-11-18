@@ -30,7 +30,6 @@ Such a round is the forcing's to retry, on its own budget, so it passes through
 untouched.
 """
 from __future__ import annotations
-from protocore._rs import _Unbuilt
 from collections.abc import AsyncIterator, Callable
 from typing import Any
 from protocore.contracts.llm import LLMProviderError
@@ -56,7 +55,7 @@ ContinuePromptEvent = Callable[[Any, int, int], TurnEvent]
 ReasoningCutStep = Callable[[Any, int], str | None]
 ReasoningCutRestore = Callable[[Any], None]
 ReasoningCutEvent = Callable[[Any, int, str, int], TurnEvent]
-EmptyModelTurnPolicy = _Unbuilt("protocore.runtime.turn_policies.empty_model_turn.EmptyModelTurnPolicy")
+from protocore._rs.runtime.turn_policies.empty_model_turn import EmptyModelTurnPolicy as EmptyModelTurnPolicy
 __all__ = [
     "ContinuePromptEvent",
     "EmptyModelTurnPolicy",
