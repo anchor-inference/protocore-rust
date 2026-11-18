@@ -1305,6 +1305,7 @@ dependencies = [
  "minijinja",
  "parking_lot",
  "proc-macro2",
+ "protocore",
  "regex",
  "serde",
  "serde_json",
