@@ -1342,7 +1342,7 @@ impl PyRun {
                 Box::pin(async move {
                     let run = host_run(&read, &drive);
                     let cx = cx_of(&drive, read.ports.clone(), "");
-                    let outcome = run.summarise(&cx, &summariser, &input, words).await;
+                    let outcome = run.summarise_input(&cx, &summariser, &input, words).await;
                     run_outcome(me, &run, outcome, |py, text: String| {
                         Ok(PyString::new(py, &text).into_any().unbind())
                     })

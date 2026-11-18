@@ -695,8 +695,11 @@ fn _ledger_position(
 
 // ---- the coroutines ---------------------------------------------------------------
 
+/// Makes the answer of a coroutine on the loop's thread.
+pub(crate) type MakeAnswer = Box<dyn FnOnce(Python<'_>) -> PyResult<Py<PyAny>> + Send>;
+
 /// What a coroutine answers, made on the loop's thread.
-pub(crate) struct Answer(pub(crate) Box<dyn FnOnce(Python<'_>) -> PyResult<Py<PyAny>> + Send>);
+pub(crate) struct Answer(pub(crate) MakeAnswer);
 
 impl IntoPy for Answer {
     fn into_py(self: Box<Self>, py: Python<'_>) -> PyResult<Py<PyAny>> {
@@ -726,8 +729,8 @@ pub(crate) struct Helper<R: Send + 'static> {
 
 impl<R: Send + 'static> TurnBody for Helper<R> {
     fn admit(&mut self, py: Python<'_>) -> PyResult<()> {
-        let admit = self.admit.take().expect("admitted once");
-        self.read = Some(admit(py)?);
+        let read_args = self.admit.take().expect("admitted once");
+        self.read = Some(read_args(py)?);
         Ok(())
     }
 
@@ -740,8 +743,10 @@ impl<R: Send + 'static> TurnBody for Helper<R> {
     }
 
     fn run(self: Box<Self>, drive: Drive) -> BoxFuture<'static, DriveResult> {
-        let Helper { read, run, .. } = *self;
-        run(read.expect("admitted"), drive)
+        let Helper {
+            read, run: body, ..
+        } = *self;
+        body(read.expect("admitted"), drive)
     }
 }
 

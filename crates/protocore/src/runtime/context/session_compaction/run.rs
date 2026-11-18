@@ -680,7 +680,7 @@ impl HostRun {
     }
 
     /// `summarise(summariser, rendered, words)`.
-    pub async fn summarise(
+    pub async fn summarise_input(
         &self,
         cx: &CallCx,
         summariser: &Summariser,

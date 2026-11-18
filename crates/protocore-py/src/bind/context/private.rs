@@ -132,7 +132,7 @@ fn _clip(text: &str, limit: i64) -> String {
             let at = head
                 .iter()
                 .rposition(|c| *c == '\n')
-                .map_or_else(|| head.len().saturating_sub(1), |at| at);
+                .unwrap_or_else(|| head.len().saturating_sub(1));
             let cut: String = head[..at.min(head.len())].iter().collect();
             format!("{} …", wf::py_rstrip(&cut))
         }
