@@ -321,6 +321,9 @@ def test_finish_reason_normalisation_matches_the_pin() -> None:
 
 
 def test_the_two_sides_are_different_code() -> None:
-    assert type(native.resilient_transport_call) is not type(pinned.resilient_transport_call)
+    # The coroutine function the facade binds stands over the native one
+    # (it carries the pin's signature); the code under it is the extension's.
+    call = native.resilient_transport_call
+    assert type(getattr(call, "__protocore_native__", call)) is not type(pinned.resilient_transport_call)
     assert native.TokenBucketRetryBudget is not pinned.TokenBucketRetryBudget
     assert type(native_bridge.delta_to_turn_events) is not type(pinned_bridge.delta_to_turn_events)
