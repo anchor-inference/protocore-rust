@@ -2022,6 +2022,152 @@ pub fn tokens_used_payload(usage: &crate::runtime::usage::TokenUsage) -> Value {
     })
 }
 
+/// `_policy_message_stop(engine, stop_reason)` (`query.py:902`): the
+/// end-of-turn frame, on a policy that has ended the turn.
+pub fn policy_message_stop(engine: &QueryEngine, stop_reason: &str) -> TurnEvent {
+    turn_event(
+        engine,
+        EventType::MessageStop,
+        obj(json!({"turn_id": engine.turn_id(), "stop_reason": stop_reason})),
+    )
+}
+
+/// `_policy_tool_use_message_stop(engine)` (`query.py:789`): the
+/// assistant-message window a policy dispatched tools inside, closed with
+/// the usage figures the loop's own frame carries.
+pub fn policy_tool_use_message_stop(engine: &QueryEngine) -> TurnEvent {
+    let usage = engine.total_usage();
+    turn_event(
+        engine,
+        EventType::MessageStop,
+        obj(json!({
+            "turn_id": engine.turn_id(),
+            "stop_reason": "tool_use",
+            "tokens_used": tokens_used_payload(&usage),
+            "cache_hit_rate": usage.this_turn_cache_hit_rate(),
+        })),
+    )
+}
+
+/// `_policy_truncation_result_event(engine, tool_call_id, message)`
+/// (`query.py:766`): the error result a call that was never dispatched
+/// leaves on the wire.
+pub fn policy_truncation_result_event(
+    engine: &QueryEngine,
+    tool_call_id: &str,
+    message: &str,
+) -> TurnEvent {
+    turn_event(
+        engine,
+        EventType::ToolResult,
+        obj(json!({
+            "tool_call_id": tool_call_id,
+            "success": false,
+            "is_error": true,
+            "error": {"kind": "tool_call_truncated", "message": message},
+            "content_blocks": [{"type": "text", "text": message}],
+        })),
+    )
+}
+
+/// `_policy_loop_guard_event(engine, kind, nudge_index, stripped_chars)`
+/// (`query.py:1290`).
+pub fn policy_loop_guard_event(
+    engine: &QueryEngine,
+    kind: &str,
+    nudge_index: i64,
+    stripped_chars: i64,
+) -> TurnEvent {
+    turn_event(
+        engine,
+        EventType::LoopGuardFired,
+        obj(json!({
+            "kind": kind,
+            "nudge_index": nudge_index,
+            "stripped_chars": stripped_chars,
+        })),
+    )
+}
+
+/// `_policy_state_payload_event(engine, payload)` (`query.py:729`): a
+/// state change carrying the payload a policy composed.
+pub fn policy_state_payload_event(engine: &QueryEngine, payload: Map<String, Value>) -> TurnEvent {
+    turn_event(engine, EventType::StateChanged, payload)
+}
+
+/// `_policy_state_change(engine, reason)` (`query.py:928`): a state change
+/// that reports no transition.
+pub fn policy_state_change(engine: &QueryEngine, reason: &str) -> TurnEvent {
+    let state = engine.state().as_str();
+    turn_event(
+        engine,
+        EventType::StateChanged,
+        obj(json!({"from": state, "to": state, "reason": reason})),
+    )
+}
+
+/// `_spend_short_answer_repair(engine)` (`query.py:897`): the run's single
+/// repair of an answer that was merely too short.
+pub fn spend_short_answer_repair(engine: &QueryEngine) {
+    engine.with_state_host(|s| s.finalize_prose_gate_used = true);
+}
+
+/// `_policy_commit_usage(engine, kind=..., input_tokens=..., output_tokens=...,
+/// success=...)` (`query.py:546`): what a failed attempt spent, on the usage
+/// ledger.
+pub fn policy_commit_usage(
+    engine: &QueryEngine,
+    cx: &CallCx,
+    kind: &str,
+    input_tokens: i64,
+    output_tokens: i64,
+    success: bool,
+) -> Result<Option<TurnEvent>, TurnError> {
+    commit_usage(
+        engine,
+        cx,
+        usage(kind, input_tokens, output_tokens, success),
+    )
+}
+
+/// `_policy_log_stream_failure(engine, exc)` (`query.py:674`, `name`
+/// `query.stream_failed`) and `_policy_log_stream_crash(engine, exc)`
+/// (`:692`, `query.stream_crashed`, with the traceback).
+pub fn policy_log_stream_error(
+    engine: &QueryEngine,
+    name: &str,
+    exc: &crate::ports::PortError,
+    traceback: bool,
+) {
+    let raised = exc.raised();
+    let config = engine.config();
+    let exception = raised.class().rsplit('.').next().unwrap_or("Exception");
+    if traceback {
+        tracing::warn!(
+            target: "protocore.runtime.query",
+            exc_info = exc as &(dyn std::error::Error + 'static),
+            "DIAG {} run={} tenant={} turn={} exception={} message={}",
+            name,
+            config.run_id,
+            config.tenant_id,
+            engine.turn_id(),
+            exception,
+            raised.message()
+        );
+    } else {
+        tracing::warn!(
+            target: "protocore.runtime.query",
+            "DIAG {} run={} tenant={} turn={} exception={} message={}",
+            name,
+            config.run_id,
+            config.tenant_id,
+            engine.turn_id(),
+            exception,
+            raised.message()
+        );
+    }
+}
+
 /// `tool_defs = build_tool_surface(engine)` (`tool_deferral.py:856`,
 /// called `query.py:2601` and `:4865`): the definitions the next request
 /// advertises.
@@ -2244,12 +2390,7 @@ pub mod policies {
 
     /// `_policy_state_change` (`query.py:928`).
     fn policy_state_change(engine: &QueryEngine, reason: &str) -> TurnEvent {
-        let state = engine.state().as_str();
-        turn_event(
-            engine,
-            EventType::StateChanged,
-            super::obj(serde_json::json!({"from": state, "to": state, "reason": reason})),
-        )
+        super::policy_state_change(engine, reason)
     }
 
     /// The skeleton's share of `_CORE_TURN_POLICIES`.
@@ -2380,14 +2521,11 @@ pub mod policies {
                   kind: &str,
                   nudge_index: i64,
                   stripped_chars: i64| {
-                Ok(turn_event(
+                Ok(super::policy_loop_guard_event(
                     &e5,
-                    EventType::LoopGuardFired,
-                    super::obj(serde_json::json!({
-                        "kind": kind,
-                        "nudge_index": nudge_index,
-                        "stripped_chars": stripped_chars,
-                    })),
+                    kind,
+                    nudge_index,
+                    stripped_chars,
                 ))
             },
         );
@@ -2625,7 +2763,7 @@ pub mod policies {
             }),
             // `_spend_short_answer_repair` (`query.py:897`).
             spend_short_answer_repair: Arc::new(move |_, _| {
-                e5.with_state_host(|s| s.finalize_prose_gate_used = true);
+                super::spend_short_answer_repair(&e5);
                 Ok(())
             }),
             // `_append_answer_floor_repair_turn` (`query.py:9421`).
@@ -2866,14 +3004,7 @@ pub mod policies {
             message_stop: {
                 let engine = engine.clone();
                 Arc::new(move |_, _, stop_reason| {
-                    Ok(turn_event(
-                        &engine,
-                        EventType::MessageStop,
-                        super::obj(serde_json::json!({
-                            "turn_id": engine.turn_id(),
-                            "stop_reason": stop_reason,
-                        })),
-                    ))
+                    Ok(super::policy_message_stop(&engine, stop_reason))
                 })
             },
             // `_log_output_token_budget_exhausted` (`query.py:820`).
@@ -2902,34 +3033,7 @@ pub mod policies {
         use crate::runtime::turn_policies::provider_failure::ErrorLogger;
         let logger = |engine: QueryEngine, name: &'static str, traceback: bool| -> ErrorLogger {
             Arc::new(move |_, _, exc| {
-                let raised = exc.raised();
-                let config = engine.config();
-                let exception = raised.class().rsplit('.').next().unwrap_or("Exception");
-                if traceback {
-                    // `_policy_log_stream_crash` logs with `exc_info=exc`.
-                    tracing::warn!(
-                        target: "protocore.runtime.query",
-                        exc_info = exc as &(dyn std::error::Error + 'static),
-                        "DIAG {} run={} tenant={} turn={} exception={} message={}",
-                        name,
-                        config.run_id,
-                        config.tenant_id,
-                        engine.turn_id(),
-                        exception,
-                        raised.message()
-                    );
-                } else {
-                    tracing::warn!(
-                        target: "protocore.runtime.query",
-                        "DIAG {} run={} tenant={} turn={} exception={} message={}",
-                        name,
-                        config.run_id,
-                        config.tenant_id,
-                        engine.turn_id(),
-                        exception,
-                        raised.message()
-                    );
-                }
+                super::policy_log_stream_error(&engine, name, exc, traceback);
                 Ok(())
             })
         };
@@ -2965,7 +3069,7 @@ pub mod policies {
             commit_usage: {
                 let engine = engine.clone();
                 Arc::new(move |cx, _, kind, input, output, success| {
-                    super::commit_usage(&engine, cx, super::usage(kind, input, output, success))
+                    super::policy_commit_usage(&engine, cx, kind, input, output, success)
                         .map_err(crate::ports::PortError::from)
                 })
             },

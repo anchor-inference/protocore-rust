@@ -785,33 +785,10 @@ pub fn truncated_tool_call_policy(
         result_is_terminal: siblings.result_is_terminal,
         pair_orphans: siblings.pair_orphans,
         // `_policy_tool_use_message_stop` (`query.py:790`).
-        tool_use_stop: Arc::new(move |_, _| {
-            let usage = us.total_usage();
-            let mut payload = Map::new();
-            payload.insert("turn_id".into(), Value::from(us.turn_id()));
-            payload.insert("stop_reason".into(), Value::from("tool_use"));
-            payload.insert("tokens_used".into(), super::tokens_used_payload(&usage));
-            payload.insert(
-                "cache_hit_rate".into(),
-                Value::from(usage.this_turn_cache_hit_rate()),
-            );
-            Ok(super::turn_event(&us, EventType::MessageStop, payload))
-        }),
+        tool_use_stop: Arc::new(move |_, _| Ok(super::policy_tool_use_message_stop(&us))),
         // `_policy_truncation_result_event` (`query.py:766`).
         recovery_result_event: Arc::new(move |_, _, call_id, message| {
-            let mut error = Map::new();
-            error.insert("kind".into(), Value::from("tool_call_truncated"));
-            error.insert("message".into(), Value::from(message));
-            let mut payload = Map::new();
-            payload.insert("tool_call_id".into(), Value::from(call_id));
-            payload.insert("success".into(), Value::Bool(false));
-            payload.insert("is_error".into(), Value::Bool(true));
-            payload.insert("error".into(), Value::Object(error));
-            payload.insert(
-                "content_blocks".into(),
-                serde_json::json!([{"type": "text", "text": message}]),
-            );
-            Ok(super::turn_event(&re, EventType::ToolResult, payload))
+            Ok(super::policy_truncation_result_event(&re, call_id, message))
         }),
     })
 }
