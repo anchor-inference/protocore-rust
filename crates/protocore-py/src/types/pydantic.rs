@@ -2779,16 +2779,19 @@ impl AskedFor {
 
     /// Pydantic's text of the object.
     fn __repr__(&self, py: Python<'_>) -> PyResult<String> {
-        let repr = |value: Py<PyAny>| -> PyResult<String> {
-            Ok(value.bind(py).repr()?.to_string())
-        };
+        let repr =
+            |value: Py<PyAny>| -> PyResult<String> { Ok(value.bind(py).repr()?.to_string()) };
         let flag = |value: bool| if value { "True" } else { "False" };
         Ok(format!(
             "SerializationInfo(include=None, exclude=None, context={}, mode={}, by_alias={}, \
              exclude_unset={}, exclude_defaults={}, exclude_none={}, exclude_computed_fields={}, \
              round_trip={}, serialize_as_any={})",
             repr(self.given(py, "context")?)?,
-            repr(pyo3::types::PyString::new(py, &self.mode).into_any().unbind())?,
+            repr(
+                pyo3::types::PyString::new(py, &self.mode)
+                    .into_any()
+                    .unbind()
+            )?,
             flag(self.stated(py, "by_alias")?),
             flag(self.exclude_unset),
             flag(self.exclude_defaults),

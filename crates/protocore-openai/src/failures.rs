@@ -138,8 +138,8 @@ fn ci(pattern: &str) -> Regex {
         "(?i){}",
         protocore::runtime::text_analysis::pyre::translate(pattern, true)
     ))
-        .build()
-        .expect("the pattern is a literal of this file")
+    .build()
+    .expect("the pattern is a literal of this file")
 }
 
 /// `pattern.search(text)`: a pattern that fails at run time (a backtrack

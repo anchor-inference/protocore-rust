@@ -86,14 +86,23 @@ fn commit_usage<'py>(
     let append_usage = py
         .import("protocore.runtime.usage_ledger")?
         .getattr("append_usage")?;
-    let rows = PyList::new(py, engine.getattr("usage_rows")?.try_iter()?.collect::<PyResult<Vec<_>>>()?)?;
+    let rows = PyList::new(
+        py,
+        engine
+            .getattr("usage_rows")?
+            .try_iter()?
+            .collect::<PyResult<Vec<_>>>()?,
+    )?;
     let kwargs = PyDict::new(py);
     kwargs.set_item("kind", kind)?;
     kwargs.set_item("run_id", config.getattr("run_id")?)?;
     kwargs.set_item("input_tokens", input_tokens)?;
     kwargs.set_item("output_tokens", output_tokens)?;
     kwargs.set_item("success", success)?;
-    kwargs.set_item("operation_id", operation_id.unwrap_or_else(|| py.None().into_bound(py)))?;
+    kwargs.set_item(
+        "operation_id",
+        operation_id.unwrap_or_else(|| py.None().into_bound(py)),
+    )?;
     kwargs.set_item("rc", rc)?;
     engine.setattr("usage_rows", append_usage.call((rows,), Some(&kwargs))?)?;
     facade_attr(py, MODULE, "persist_correctness")?.call1((engine,))?;
@@ -142,7 +151,9 @@ fn mark_intent_recovery<'py>(
         .getattr("mark_recovery")?
         .call((span,), Some(&mark_kwargs))?;
     if !marked.is_none() {
-        engine.getattr("spans")?.call_method1("append", (&marked,))?;
+        engine
+            .getattr("spans")?
+            .call_method1("append", (&marked,))?;
         events.append(turn_event(
             engine,
             "RECOVERY_MARKED",

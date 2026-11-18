@@ -484,7 +484,8 @@ pub mod pyre {
     /// inline flags and `\p{...}` names are kept as written.
     pub fn translate(pattern: &str, ignorecase: bool) -> String {
         let chars: Vec<char> = pattern.chars().collect();
-        let ignorecase = ignorecase || leading_flags(&chars).is_some_and(|flags| flags.contains('i'));
+        let ignorecase =
+            ignorecase || leading_flags(&chars).is_some_and(|flags| flags.contains('i'));
         let mut out = String::with_capacity(pattern.len() + 16);
         let mut at = 0;
         // In a class: whether it covers `i` or `I` (so `İ` and `ı` join it).
@@ -497,7 +498,10 @@ pub mod pyre {
                     's' => out.push_str(r"[\s\x1c-\x1f]"),
                     'S' => out.push_str(r"[\S&&[^\x1c-\x1f]]"),
                     'p' | 'P' | 'x' if chars.get(at + 2) == Some(&'{') => {
-                        let end = chars[at..].iter().position(|&c| c == '}').map_or(chars.len(), |p| at + p + 1);
+                        let end = chars[at..]
+                            .iter()
+                            .position(|&c| c == '}')
+                            .map_or(chars.len(), |p| at + p + 1);
                         out.extend(&chars[at..end]);
                         at = end;
                         continue;
@@ -574,7 +578,10 @@ pub mod pyre {
         if chars.first() != Some(&'(') || chars.get(1) != Some(&'?') {
             return None;
         }
-        let flags: String = chars[2..].iter().take_while(|c| c.is_ascii_alphabetic()).collect();
+        let flags: String = chars[2..]
+            .iter()
+            .take_while(|c| c.is_ascii_alphabetic())
+            .collect();
         (chars.get(2 + flags.len()) == Some(&')')).then_some(flags)
     }
 
@@ -589,7 +596,10 @@ pub mod pyre {
             _ => None,
         };
         if let Some(from) = named {
-            return chars[from..].iter().position(|&c| c == '>').map_or(chars.len(), |p| from + p + 1);
+            return chars[from..]
+                .iter()
+                .position(|&c| c == '>')
+                .map_or(chars.len(), |p| from + p + 1);
         }
         while at < chars.len() && (chars[at].is_ascii_alphabetic() || chars[at] == '-') {
             at += 1;
@@ -598,7 +608,8 @@ pub mod pyre {
             at += 1;
         } else if matches!(chars.get(at), Some('=') | Some('!')) {
             at += 1;
-        } else if chars.get(at) == Some(&'<') && matches!(chars.get(at + 1), Some('=') | Some('!')) {
+        } else if chars.get(at) == Some(&'<') && matches!(chars.get(at + 1), Some('=') | Some('!'))
+        {
             at += 2;
         }
         at
@@ -634,7 +645,12 @@ mod tests {
             (r"THINK", true, "th\u{131}nk", true),
             (r"think", false, "th\u{131}nk", false),
             (r"(?i)think", false, "TH\u{130}NK", true),
-            (r"(?si)<think>.*?</think>", false, "<th\u{131}nk>x</think>", true),
+            (
+                r"(?si)<think>.*?</think>",
+                false,
+                "<th\u{131}nk>x</think>",
+                true,
+            ),
             (r"[a-z]+", true, "\u{130}", true),
             (r"[hi]", true, "\u{131}", true),
             (r"[^a-z]", true, "\u{130}", false),

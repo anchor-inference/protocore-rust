@@ -2298,7 +2298,10 @@ fn refusal_module(py: Python<'_>) -> PyResult<Bound<'_, pyo3::types::PyModule>> 
                 (spec.extra, before, spec.checked, after),
             )?;
         }
-        module.setattr("native_field_check", wrap_pyfunction!(field_check, &module)?)?;
+        module.setattr(
+            "native_field_check",
+            wrap_pyfunction!(field_check, &module)?,
+        )?;
         module.call_method1("install", (catalog,))?;
         Ok(module.unbind())
     })?;

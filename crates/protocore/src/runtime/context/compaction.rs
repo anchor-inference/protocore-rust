@@ -427,10 +427,12 @@ pub fn keep_reads_matcher(pattern: &str) -> Result<Arc<Regex>, CompactionError> 
         return Ok(found);
     }
     let translated = crate::runtime::text_analysis::pyre::translate(pattern, false);
-    let compiled = Arc::new(Regex::new(&translated).map_err(|e| CompactionError::Pattern {
-        pattern: pattern.to_string(),
-        message: e.to_string(),
-    })?);
+    let compiled = Arc::new(
+        Regex::new(&translated).map_err(|e| CompactionError::Pattern {
+            pattern: pattern.to_string(),
+            message: e.to_string(),
+        })?,
+    );
     cache.with(|c| {
         c.push((pattern.to_string(), compiled.clone()));
         if c.len() > CACHE_SIZE {

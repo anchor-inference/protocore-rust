@@ -644,7 +644,7 @@ pub fn validate_sections(summary: &str, sections: &[String]) -> String {
             &format!(r"(?mi)^##\s+{}\s*$", regex::escape(name)),
             false,
         )
-            .expect("an escaped name is a valid pattern");
+        .expect("an escaped name is a valid pattern");
         let found: Vec<_> = pattern.find_iter(summary).collect();
         if found.len() != 1 {
             return format!(
