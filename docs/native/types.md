@@ -245,8 +245,23 @@ What the base does now, beyond the description above (which it keeps):
   fields are validated by a Pydantic model of just those fields, held in the
   instance dictionary and recorded in `model_fields_set`; dumps,
   `model_fields`, `model_json_schema` and `model_construct` put them after
-  the native ones. Equality, the hash and every copy are the base's and read
-  the whole dictionary, so they cover a subclass's fields too.
+  the native ones (and before the computed ones in a dump). Equality, the
+  hash and every copy are the base's and read the whole dictionary, so they
+  cover a subclass's fields too. The subclass's `@field_validator`,
+  `@model_validator` (and version 1 `@validator`), `@computed_field` and
+  `@model_serializer` run as Pydantic runs them, collected by Pydantic's own
+  `DecoratorInfos`; `@root_validator` and `@validator(each_item=True)` are
+  refused when the class is made.
+- **Inside a Pydantic model** (`model/pydantic_protocol.py`): a field of a
+  host model typed with a native class has a core schema with the class's
+  Pydantic reference, dumps through the instance's `model_dump` with the
+  options of the host's dump (`include`/`exclude` of the field, `mode`,
+  `by_alias`, `exclude_*`, `round_trip`, `context`), and writes its schema
+  into the generator's `$defs` under the reference Pydantic gives each class
+  it names. The class carries `__pydantic_serializer__`, so a value in an
+  `Any` field serialises. `model_json_schema` takes `mode` (the catalog holds
+  the pin's schema of a dump where it differs) and `ref_template`. `__dict__`
+  (`vars()`) hands every field in declaration order.
 - **Equality, hash and copies as Pydantic's.** `==` needs the same class
   (a subclass instance is never equal to a base one) and compares every
   field's object. The hash of a frozen model is the hash of its fields'
