@@ -12,6 +12,7 @@
 //! turn calls the crate's functions directly.
 
 mod carrier;
+mod compaction_private;
 pub(crate) mod engine_state;
 mod history;
 mod ledger;
@@ -196,6 +197,7 @@ pub(crate) fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
     ledger::register(m)?;
     tiers::register(m)?;
     private::register(m)?;
+    compaction_private::register(m)?;
     engine_state::register(m.py())?;
 
     let ns = namespace::module(m, LEDGER)?;

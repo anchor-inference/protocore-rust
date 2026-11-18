@@ -285,7 +285,35 @@ fn estimated_message(message: &Bound<'_, PyAny>) -> PyResult<Arc<Message>> {
     module = "protocore.runtime.context.compaction"
 )]
 pub(crate) struct PyTokenEstimator {
-    inner: CoreEstimator,
+    inner: Estimator,
+}
+
+/// An estimator of its own, or the process-wide one the native compaction
+/// uses (`_shared_estimator`).
+enum Estimator {
+    Own(CoreEstimator),
+    Shared(&'static CoreEstimator),
+}
+
+impl std::ops::Deref for Estimator {
+    type Target = CoreEstimator;
+
+    fn deref(&self) -> &CoreEstimator {
+        match self {
+            Self::Own(estimator) => estimator,
+            Self::Shared(estimator) => estimator,
+        }
+    }
+}
+
+/// `_shared_estimator`: the process-wide estimator, as a `TokenEstimator`.
+pub(crate) fn shared_estimator_object(py: Python<'_>) -> PyResult<Py<PyTokenEstimator>> {
+    Py::new(
+        py,
+        PyTokenEstimator {
+            inner: Estimator::Shared(shared_estimator()),
+        },
+    )
 }
 
 #[pymethods]
@@ -296,7 +324,7 @@ impl PyTokenEstimator {
         let max =
             max_entries.unwrap_or(protocore::constants::MAX_TOKEN_ESTIMATE_CACHE_ENTRIES as i64);
         Self {
-            inner: CoreEstimator::new(usize::try_from(max).unwrap_or(0)),
+            inner: Estimator::Own(CoreEstimator::new(usize::try_from(max).unwrap_or(0))),
         }
     }
 
