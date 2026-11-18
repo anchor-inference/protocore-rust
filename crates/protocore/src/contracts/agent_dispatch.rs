@@ -18,9 +18,13 @@
 #[derive(Clone, Debug, Default, PartialEq, Eq, thiserror::Error)]
 #[error("{message}")]
 pub struct SubagentNotFoundError {
+    /// The error text, naming the id that was asked for.
     pub message: String,
+    /// The subagent id the caller asked for, when it named one.
     pub requested: Option<String>,
+    /// The subagent ids registered for the tenant, which the caller may use instead.
     pub available: Vec<String>,
+    /// The registered id closest to the requested one, offered as the likely intended name.
     pub suggestion: Option<String>,
 }
 

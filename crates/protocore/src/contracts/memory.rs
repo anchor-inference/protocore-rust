@@ -71,11 +71,17 @@ impl MemoryError {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 #[non_exhaustive]
 pub enum MemoryScope {
+    /// Shared by the whole installation (`global`).
     Global,
+    /// One user's.
     User,
+    /// One project's.
     Project,
+    /// One session's.
     Session,
+    /// One agent's.
     Agent,
+    /// A scope the host names itself.
     Custom,
 }
 
@@ -129,7 +135,9 @@ pub const DEFAULT_RECALL_SCOPES: [MemoryScope; 4] = [
 #[derive(Clone, Debug, PartialEq, Eq, Hash, Serialize)]
 #[non_exhaustive]
 pub struct ScopeRef {
+    /// The scope.
     pub scope: MemoryScope,
+    /// The key within the scope (a user id, a project id, ...).
     pub scope_key: String,
 }
 
@@ -164,13 +172,22 @@ pub const MEMORY_SOURCE_KIND_MAX_LENGTH: usize = 64;
 #[derive(Clone, Debug, PartialEq, Serialize)]
 #[non_exhaustive]
 pub struct MemoryProvenance {
+    /// What kind of writer this was: conventionally one of `MEMORY_SOURCE_KINDS` — the agent
+    /// through its tool, the operator by hand, an import, or the system itself.
     pub source_kind: String,
+    /// The run that wrote it.
     pub run_id: Option<String>,
+    /// The root of that run's tree, when the writer was a subagent.
     pub root_run_id: Option<String>,
+    /// The session the write was made in.
     pub session_id: Option<String>,
+    /// The subagent that wrote it, when one did.
     pub subagent_id: Option<String>,
+    /// The message the fact was taken from, when the writer knows it.
     pub message_id: Option<String>,
+    /// The tool call that wrote it, when one did.
     pub tool_call_id: Option<String>,
+    /// When the writer observed the fact. `None` = not known.
     pub observed_at: Option<Timestamp>,
 }
 
@@ -227,14 +244,33 @@ impl Document for MemoryProvenance {
 #[derive(Clone, Debug, PartialEq, Serialize)]
 #[non_exhaustive]
 pub struct MemoryRecord {
+    /// Store-assigned surrogate id (UUID).
     pub id: String,
+    /// The tenant the memory belongs to.
     pub tenant_id: String,
+    /// The scope it is filed under.
     pub scope: MemoryScope,
+    /// Empty for MemoryScope.global_; the user/project/session/agent/custom id otherwise.
     pub scope_key: String,
+    /// Typed category. v1 free-form string; the conventional taxonomy (non-exhaustive, see
+    /// `MEMORY_KINDS`) is profile / preference / fact / decision / entity / reflection / skill /
+    /// observation / other. The store does NOT reject unknown kinds (forward-compatible); callers
+    /// SHOULD use a value from `MEMORY_KINDS`.
     pub kind: String,
+    /// The memory body in natural language. This is what FTS/BM25 indexes and what is injected on
+    /// recall. Keep it a single self-contained fact/note; large dumps belong in
+    /// IWorkspace/IBlobStore, not here.
     pub text: String,
+    /// Arbitrary structured side-channel (e.g. S-R-O triplet, entity ids, confidence). NOT a
+    /// fallback content store; retrieval ranks `text`, not `metadata`.
     pub metadata: JsonObject,
+    /// Provenance: canonical source references this memory was derived from (e.g.
+    /// `CompactionSourceRef` ids, file paths, run ids). Lets a recalled memory be traced back to
+    /// evidence and dovetails with the grounding/citation discipline. Never invented by the store.
     pub source_refs: Vec<String>,
+    /// Who wrote the record and from where (see `MemoryProvenance`). `None` for a record written by
+    /// a store or a caller that does not record provenance — including every record written before
+    /// the field existed, which therefore still loads.
     pub provenance: Option<MemoryProvenance>,
     /// Importance hint in `[0, 1]`.
     pub salience: f64,
@@ -242,8 +278,12 @@ pub struct MemoryRecord {
     pub embedding: Option<Vec<f64>>,
     /// At least 1.
     pub version: i64,
+    /// When it was first written.
     pub created_at: Timestamp,
+    /// When it was last written.
     pub updated_at: Timestamp,
+    /// Set when the record is returned by `IMemory.recall` / `IMemory.search` (reinforcement signal
+    /// for v2 decay). v1 MAY update it best-effort; `None` = never recalled.
     pub last_accessed_at: Option<Timestamp>,
     /// At least 0.
     pub access_count: i64,
@@ -376,8 +416,12 @@ impl Serialize for MemoryWriteDecision {
 #[derive(Clone, Debug, PartialEq, Serialize)]
 #[non_exhaustive]
 pub struct MemoryWriteResult {
+    /// The record that survives the write.
     pub record: MemoryRecord,
+    /// Which branch the write took (new, merged, unchanged, ...).
     pub decision: MemoryWriteDecision,
+    /// Similarity score of the best prior match considered by the gate (0.0 when `created` with no
+    /// candidate). Lets callers / tests inspect why a branch was chosen.
     pub similarity: f64,
 }
 
@@ -401,7 +445,11 @@ impl Document for MemoryWriteResult {
 #[derive(Clone, Debug, PartialEq, Serialize)]
 #[non_exhaustive]
 pub struct MemoryHit {
+    /// The memory found.
     pub record: MemoryRecord,
+    /// Opaque relevance score, higher = better. v1 = lexical rank (`ts_rank` + trgm similarity).
+    /// The scale is NOT stable across backends/versions — use only for ORDER BY / thresholding
+    /// within a single result set, never as an absolute.
     pub score: f64,
 }
 
@@ -426,15 +474,21 @@ impl Document for MemoryHit {
 #[derive(Clone, Debug, PartialEq, Serialize)]
 #[non_exhaustive]
 pub struct MemoryWriteRequest {
+    /// The tenant the memory is for.
     pub tenant_id: String,
+    /// The resolved scope.
     pub scope: MemoryScope,
+    /// The resolved key within the scope.
     pub scope_key: String,
+    /// The memory's text, after the content scan.
     pub text: String,
+    /// The kind of memory (a fact, a preference, ...).
     pub kind: String,
     /// Whether the caller named `kind` (`false`: it is the default).
     pub kind_given: bool,
     /// The fields the tool's input model adds, as the model sent them.
     pub extra: JsonObject,
+    /// Who is writing, when the tool records provenance.
     pub provenance: Option<MemoryProvenance>,
 }
 
@@ -469,13 +523,20 @@ impl Document for MemoryWriteRequest {
 #[derive(Clone, Debug, PartialEq, Serialize)]
 #[non_exhaustive]
 pub struct MemoryWriteVerdict {
+    /// Whether the write is refused.
     pub refused: bool,
+    /// The refusal the model reads. Required when `refused`.
     pub message: String,
+    /// A replacement `kind` for the write; `None` keeps the request's.
     pub kind: Option<String>,
+    /// Metadata to store with the write.
     pub metadata: JsonObject,
+    /// Source references to store with the write.
     pub source_refs: Vec<String>,
     /// In `[0, 1]` when given.
     pub salience: Option<f64>,
+    /// Merged into the tool result's metadata, refused or not, for the host's own readers of the
+    /// result.
     pub result_metadata: JsonObject,
 }
 

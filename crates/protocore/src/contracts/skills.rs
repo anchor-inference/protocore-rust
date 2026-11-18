@@ -58,9 +58,13 @@ impl SkillStoreError {
 /// A skill's index entry, without its body (`SkillIndexEntry`, frozen).
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 pub struct SkillIndexEntry {
+    /// The skill's id.
     pub id: String,
+    /// Its name.
     pub name: String,
+    /// What it is for, as the model reads it in the catalogue.
     pub description: String,
+    /// Whether it is offered to the model.
     pub enabled: bool,
 }
 
@@ -85,9 +89,13 @@ impl Document for SkillIndexEntry {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 #[non_exhaustive]
 pub struct SkillUpsertInput {
+    /// The skill's name.
     pub name: String,
+    /// What it is for.
     pub description: String,
+    /// Its body, in Markdown.
     pub body_md: String,
+    /// Whether it is offered to the model.
     pub enabled: bool,
 }
 
@@ -117,6 +125,7 @@ pub struct SkillFileRef {
     pub path: String,
     /// At least 0.
     pub size_bytes: i64,
+    /// The file's media type.
     pub mime_type: String,
     /// Lowercase hex SHA-256 of the body.
     pub content_hash: String,
@@ -164,7 +173,9 @@ impl Document for SkillManifest {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 #[non_exhaustive]
 pub struct SkillBundle {
+    /// The skill's manifest.
     pub manifest: SkillManifest,
+    /// Its body, in Markdown.
     pub body: String,
 }
 

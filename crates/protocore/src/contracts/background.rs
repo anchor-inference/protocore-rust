@@ -43,6 +43,7 @@ pub enum TaskKind {
 }
 
 impl TaskKind {
+    /// Both kinds, in declaration order.
     pub const ALL: [TaskKind; 2] = [TaskKind::Command, TaskKind::Agent];
 
     /// The literal the reference spells this kind with.
@@ -70,7 +71,9 @@ impl Serialize for TaskKind {
 /// run has an id of its own.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Hash, Serialize)]
 pub struct AgentRef {
+    /// The agent's registered name.
     pub name: String,
+    /// The child run's id; empty until the child run has one.
     pub child_run_id: String,
 }
 
@@ -109,13 +112,21 @@ pub trait BackgroundTaskView {
 /// (`WorkSpec`, a frozen dataclass).
 #[derive(Clone, Debug, Default, PartialEq, Serialize)]
 pub struct WorkSpec {
+    /// The session the work belongs to.
     pub session_id: String,
+    /// Whether it is a command or an agent.
     pub kind: TaskKind,
+    /// A short label for listings and notifications.
     pub label: String,
+    /// The tool call that started the work.
     pub tool_call_id: String,
+    /// Whether the session is notified when the work finishes.
     pub notify_on_finish: bool,
+    /// How long the work is expected to take, in seconds, when the caller knows.
     pub expected_seconds: Option<f64>,
+    /// After how many seconds the work is stopped; `None` is no limit.
     pub timeout_seconds: Option<f64>,
+    /// The agent and child run, for work of kind `agent`.
     pub agent: Option<AgentRef>,
     /// Which run's obligation this work is, when not the session's; empty
     /// means the session owns it.
@@ -136,20 +147,35 @@ impl WorkSpec {
 /// dataclass): minted pending, then running, then terminal.
 #[derive(Clone, Debug, PartialEq, Serialize)]
 pub struct TaskRecord {
+    /// The record's id, minted by the pool.
     pub id: String,
+    /// The session the work belongs to.
     pub session_id: String,
+    /// Whether it is a command or an agent.
     pub kind: TaskKind,
+    /// The scope that owns the record; only that scope may see or stop it.
     pub owner_scope: String,
+    /// `pending`, `running` or a terminal status.
     pub status: String,
+    /// A short label for listings and notifications.
     pub label: String,
+    /// When the work started (epoch seconds), once it has.
     pub started_at: Option<f64>,
+    /// When the work finished (epoch seconds), once it has.
     pub finished_at: Option<f64>,
+    /// A command's exit code, once it has one.
     pub exit_code: Option<i64>,
+    /// Why the work failed; empty when it did not.
     pub error: String,
+    /// After how many seconds the work is stopped; `None` is no limit.
     pub timeout_seconds: Option<f64>,
+    /// How long the work was expected to take, in seconds.
     pub expected_seconds: Option<f64>,
+    /// Whether the session is notified when the work finishes.
     pub notify_on_finish: bool,
+    /// The tool call that started the work.
     pub tool_call_id: String,
+    /// The agent and child run, for work of kind `agent`.
     pub agent: Option<AgentRef>,
 }
 
