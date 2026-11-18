@@ -1066,18 +1066,20 @@ impl QueryEngineCore {
 impl QueryEngineCore {
     fn __traverse__(&self, visit: pyo3::PyVisit<'_>) -> Result<(), pyo3::PyTraverseError> {
         use crate::gc::Trace;
-        self.objects.trace(&visit)?;
-        if Arc::strong_count(&self.held) == 1 {
-            self.held.values().trace(&visit)?;
-        }
-        if let Some(built) = self.built.get() {
-            built.stop_event.trace(&visit)?;
-            built.weak.trace(&visit)?;
-            if !built.engine.drive_active() {
-                self.host_refs.trace(&visit)?;
+        crate::gc::guarded(|| {
+            self.objects.trace(&visit)?;
+            if Arc::strong_count(&self.held) == 1 {
+                self.held.values().trace(&visit)?;
             }
-        }
-        Ok(())
+            if let Some(built) = self.built.get() {
+                built.stop_event.trace(&visit)?;
+                built.weak.trace(&visit)?;
+                if !built.engine.drive_active() {
+                    self.host_refs.trace(&visit)?;
+                }
+            }
+            Ok(())
+        })
     }
 
     /// The objects of the slots and the held values go: the crate's engine
