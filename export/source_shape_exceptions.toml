@@ -134,8 +134,14 @@ reads = [
     "read protocore/conformance/provider_failure.py",
     "read protocore/conformance/request_manifest.py",
 ]
-reason = "reads the package's own text on the reference; to be answered by a substitute"
-native_substitute = ""
+reason = """Sweeps the git index of the package for every reader of engine.history and checks a
+registry of their scopes. The same seven properties are asserted over the git index of
+crates/protocore/src by crates/protocore/tests/integration_history_run_boundary.rs, one test
+per node of the same name: the_real_sweeps_clear_their_floors,
+the_sweep_is_the_index_and_not_the_directory, every_direct_history_reader_is_declared,
+the_registry_has_no_stale_entries, the_run_boundary_is_derived_only_where_declared,
+every_run_scoped_claim_names_a_test_that_pins_it, every_pinning_test_still_pins_what_it_claims."""
+native_substitute = "crates/protocore/tests/integration_history_run_boundary.rs::every_direct_history_reader_is_declared"
 
 [[exceptions]]
 upstream_test = "tests/unit/runtime/test_injected_message_origin.py"
@@ -150,8 +156,10 @@ reads = [
     "read protocore/runtime/chain_parser.py",
     "read protocore/runtime/child_capabilities.py",
 ]
-reason = "reads the package's own text on the reference; to be answered by a substitute"
-native_substitute = ""
+reason = """Parses protocore/runtime/*.py for Message(role=user|assistant) built without metadata.
+The same scan over crates/protocore/src/runtime: every user or assistant message the runtime
+builds has its metadata written in its function, or is listed with its reason."""
+native_substitute = "crates/protocore/tests/integration_injected_message_origin.rs::every_user_or_assistant_message_the_runtime_builds_is_marked_or_listed"
 
 [[exceptions]]
 upstream_test = "tests/unit/runtime/test_query_parallel_subagents.py"
