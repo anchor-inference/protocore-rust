@@ -49,7 +49,7 @@ pub fn prune_failed_anchor_keys(state: &mut CompactionState, history: &[Arc<Mess
 
 /// One span a pass would send.
 #[derive(Clone, Debug)]
-pub(crate) struct Tier2Job {
+pub struct Tier2Job {
     pub unit: SummarisationUnit,
     pub anchor_key: String,
     pub messages: Vec<Arc<Message>>,
@@ -58,7 +58,7 @@ pub(crate) struct Tier2Job {
 }
 
 /// What a tier-2 pass would do, before any call (`_Tier2Plan`).
-pub(crate) struct Tier2Plan {
+pub struct Tier2Plan {
     pub synthetic_removed: usize,
     pub synthetic_tokens_freed: i64,
     pub jobs: Vec<Tier2Job>,
@@ -76,7 +76,7 @@ pub struct Tier2Options {
 
 /// Decide which units a pass would send (`_plan_tier2`). Removes aged
 /// recovery nudges from `history`, the pass's working copy.
-pub(crate) fn plan_tier2(
+pub fn plan_tier2(
     history: &mut CompactionHistory,
     state: &CompactionState,
     rc: &LoopConstants,
@@ -183,7 +183,7 @@ pub(crate) fn plan_tier2(
 
 /// Adjacent units joined into spans of up to
 /// `compaction_summary_group_max_tokens` (`_group_small_units`).
-pub(crate) fn group_small_units(
+pub fn group_small_units(
     history: &[Arc<Message>],
     candidates: Vec<Tier2Job>,
     rc: &LoopConstants,

@@ -55,7 +55,6 @@ them, and so does one that wants another rendering of the transcript
 (``render``) or code-written additions to the summary (``decorate``).
 """
 from __future__ import annotations
-from protocore._rs import _Unbuilt
 import asyncio
 import contextlib
 import re
@@ -137,8 +136,8 @@ from protocore._rs.runtime.context.session_compaction import _with_base as _with
 from protocore._rs.runtime.context.session_compaction import validate_sections as validate_sections
 from protocore._rs.runtime.context.session_compaction import session_compaction_cut as session_compaction_cut
 from protocore._rs.runtime.context.session_compaction import _operator_passages as _operator_passages
-_guard = _Unbuilt("protocore.runtime.context.session_compaction._guard")
-_Run = _Unbuilt("protocore.runtime.context.session_compaction._Run")
+from protocore._rs.runtime.context.session_compaction import _guard as _guard
+from protocore._rs.runtime.context.session_compaction import _Run as _Run
 from protocore._rs.runtime.context.session_compaction import compact_session as compact_session
 from protocore._rs.runtime.context.session_compaction import commit_session_compaction as commit_session_compaction
 from protocore._rs.runtime.context.session_compaction import SummariserLadder as SummariserLadder

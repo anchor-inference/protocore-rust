@@ -1290,5 +1290,17 @@ pub(super) fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
     original_methods(m.py())?;
     ns.add_class::<PyContextBundle>()?;
     crate::bind::leaves::add_function(&ns, MODULE, wrap_pyfunction!(detect_active_language, &ns)?)?;
-    Ok(())
+    crate::bind::leaves::publish_lazy(m, MODULE, lazy)
+}
+
+/// The module's logger, made when the facade module first imports it.
+fn lazy(py: Python<'_>, name: &str) -> PyResult<Option<Py<PyAny>>> {
+    Ok(match name {
+        "_logger" => Some(
+            py.import("protocore.logging_utils")?
+                .call_method1("get_logger", (MODULE,))?
+                .unbind(),
+        ),
+        _ => None,
+    })
 }
