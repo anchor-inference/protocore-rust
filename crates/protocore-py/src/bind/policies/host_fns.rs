@@ -362,8 +362,11 @@ impl EventSink for OriginSink<'_> {
     }
 }
 
+/// What makes an argument on the loop's thread.
+type MakeArg = Box<dyn FnOnce(Python<'_>) -> PyResult<Py<PyAny>> + Send>;
+
 /// An argument made on the loop's thread.
-pub(crate) struct Lazy(Box<dyn FnOnce(Python<'_>) -> PyResult<Py<PyAny>> + Send>);
+pub(crate) struct Lazy(MakeArg);
 
 impl Lazy {
     pub(crate) fn new(f: impl FnOnce(Python<'_>) -> PyResult<Py<PyAny>> + Send + 'static) -> Self {
@@ -663,13 +666,4 @@ pub(crate) fn event_with(
     args: Args,
 ) -> Result<TurnEvent, PortError> {
     ctx.call(cx, f, args, ctx.event())
-}
-
-/// `ToHost` of a host object kept as it is.
-pub(crate) struct Obj(pub(crate) Py<PyAny>);
-
-impl ToHost for Obj {
-    fn to_host(self, _py: Python<'_>) -> PyResult<Py<PyAny>> {
-        Ok(self.0)
-    }
 }

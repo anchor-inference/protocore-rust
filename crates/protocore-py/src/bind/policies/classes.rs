@@ -188,22 +188,14 @@ macro_rules! policy_class {
                 $coords
             }
             const FACADE_MODULE: &'static str = $module;
-            fn steps() -> &'static [&'static str] {
-                Self::STEPS
-            }
-            fn builder() -> Builder {
-                Self::BUILD
-            }
         }
     };
 }
 
-/// What the registration and the turn's direct path read of a class.
+/// What the registration reads of a class.
 pub(crate) trait NativeClass: pyo3::PyTypeInfo {
     fn coordinates() -> &'static [protocore::contracts::turn_policy::TurnCoordinate];
     const FACADE_MODULE: &'static str;
-    fn steps() -> &'static [&'static str];
-    fn builder() -> Builder;
 }
 
 // ---- the primitives of several policies ------------------------------------------
