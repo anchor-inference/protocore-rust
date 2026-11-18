@@ -10,10 +10,14 @@
 //! The counts and warnings live on the run's state
 //! (`RunScopedData::tool_call_soft_cap_state`); one `with` of that state
 //! counts a call, so two calls of one run never count the same slot. The
-//! reference takes `cap_state.lock` (or the run's shared tool lock, which
-//! it then stores as `cap_state.lock`) around the same step; the crate
-//! keeps the storing and counts under the state's own lock instead of
-//! awaiting the host's lock object.
+//! reference takes `cap_state.lock` (or the run's shared tool lock, or a
+//! fresh `asyncio.Lock()` when neither can be awaited, which it then stores
+//! as `cap_state.lock`) around the same step; the crate stores the same
+//! lock (a fresh one is made by the host's side, [`ToolCallSoftCapState::lock_minted`])
+//! and counts under the state's own lock instead of awaiting the host's
+//! lock object.
+//!
+//! [`ToolCallSoftCapState::lock_minted`]: crate::contracts::run_state::ToolCallSoftCapState::lock_minted
 
 use serde_json::{Map, Value};
 
@@ -41,10 +45,17 @@ pub fn record_tool_call_soft_cap_warning(
         if limit == 0 {
             return None;
         }
-        // `lock = cap_state.lock or state.tool_shared_state_lock;
-        // cap_state.lock = lock`.
-        if data.tool_call_soft_cap_state.lock.is_none() {
-            data.tool_call_soft_cap_state.lock = data.tool_shared_state_lock.clone();
+        // `lock = cap_state.lock or state.tool_shared_state_lock`; one that
+        // is missing or cannot be awaited is `asyncio.Lock()`, minted by the
+        // host's side; `cap_state.lock = lock`.
+        let cap = &mut data.tool_call_soft_cap_state;
+        if cap.lock.is_none() {
+            cap.lock = data.tool_shared_state_lock.clone();
+        }
+        if cap.lock.is_none() || cap.lock_unusable {
+            cap.lock = None;
+            cap.lock_unusable = false;
+            cap.lock_minted = true;
         }
         let counts = &mut data.tool_call_soft_cap_state.counts;
         let count =
@@ -181,6 +192,32 @@ mod tests {
             assert_eq!(d.tool_call_soft_cap_state.counts["Read"], 3);
             assert_eq!(d.tool_call_soft_cap_state.warnings.len(), 2);
         });
+    }
+
+    #[test]
+    fn a_count_without_a_lock_it_can_take_mints_one() {
+        let state = state_with_cap(5);
+        record_tool_call_soft_cap_warning(&state, "Read");
+        state.with(|d| {
+            assert!(d.tool_call_soft_cap_state.lock.is_none());
+            assert!(d.tool_call_soft_cap_state.lock_minted);
+        });
+        // A lock of the host's that cannot be awaited is replaced too.
+        let state = state_with_cap(5);
+        state.with(|d| {
+            d.tool_call_soft_cap_state.lock = Some(crate::ports::HostValue::new(7_i64));
+            d.tool_call_soft_cap_state.lock_unusable = true;
+        });
+        record_tool_call_soft_cap_warning(&state, "Read");
+        state.with(|d| {
+            assert!(d.tool_call_soft_cap_state.lock.is_none());
+            assert!(d.tool_call_soft_cap_state.lock_minted);
+            assert!(!d.tool_call_soft_cap_state.lock_unusable);
+        });
+        // No count, no lock.
+        let state = state_with_cap(0);
+        record_tool_call_soft_cap_warning(&state, "Read");
+        state.with(|d| assert!(!d.tool_call_soft_cap_state.lock_minted));
     }
 
     #[test]
