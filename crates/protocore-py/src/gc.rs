@@ -50,8 +50,9 @@
 //! taken from. A lock is read once per collection, without waiting: the
 //! first time the collection asks, and only if it is free then; what that
 //! read visited is kept, each object with a reference of the collection's
-//! own, and visited in every later pass, whoever holds the lock by then
-//! ([`traverse_locked`]). A lock found busy is not read in the whole
+//! own, and visited in every later pass, whoever holds the lock by then -
+//! once more in each pass that counts the kept reference, so a cycle through
+//! the lock is still freed ([`traverse_locked`]). A lock found busy is not read in the whole
 //! collection. Either way the answer cannot change between passes, a holder
 //! that waits for the GIL included, and a lock made at a freed one's address
 //! is answered with what was kept of the freed one - visits its own kept
@@ -497,10 +498,23 @@ impl<T: Trace> Trace for LevelLock<T> {
 /// Visiting the kept objects is visiting what the lock held when the
 /// collection first read it: within one pass of the collector nothing frees
 /// an object (a thread without the GIL that drops one under the lock only
-/// defers the decrement), and in a later pass, after finalizers ran Python,
-/// the kept reference is counted among the object's references and the
-/// visit takes off exactly that one. The answer, read or not, holds for the
-/// whole collection, a holder of the lock that waits for the GIL included.
+/// defers the decrement), and the kept references keep every one of them
+/// alive until the collection ends. The visits keep the counts the collector
+/// takes balanced. The first traversal comes after the collector copied the
+/// counts (`update_refs`) and before the kept references were made, so each
+/// object is visited once, for the lock's reference. Every count the
+/// collector takes after it - the one CPython takes again after the
+/// finalizers ran (`handle_resurrected_objects`), on every collection - has
+/// the kept reference in it: a later traversal visits each kept object for
+/// it, and again for the lock's own reference when a read without waiting
+/// finds the lock still holding the object. Visited once there, a cycle
+/// through the lock would look referenced from outside and be put back into
+/// the old generation by every collection, never freed. A lock busy in that
+/// read has its own references left out, which only keeps its objects alive
+/// for this collection. An object the lock took after the first read is
+/// never visited in the collection: a later pass that finds the lock busy
+/// could not visit it again. The answer, read or not, holds for the whole
+/// collection, a holder of the lock that waits for the GIL included.
 pub(crate) fn traverse_locked(
     key: usize,
     visit: &PyVisit<'_>,
@@ -516,18 +530,47 @@ pub(crate) fn traverse_locked(
             return f(visit).unwrap_or(Ok(()));
         }
         let mut read = None;
-        let (_, first_time) = decided(Question::Lock(key), || {
+        let (was_read, first_time) = decided(Question::Lock(key), || {
             read = read_recorded(&mut f);
             read.is_some()
         });
-        if first_time && let Some((objects, _)) = &read {
-            let kept = keep(objects);
+        if first_time {
+            // The first traversal: the counts the collector took
+            // (`update_refs`) were taken before the kept references were
+            // made, so each object is visited once, for the lock's own.
+            let Some((objects, outcome)) = read else {
+                return Ok(());
+            };
+            let kept = keep(&objects);
             DECISIONS.with(|d| {
                 d.borrow_mut().snapshots.insert(key, kept);
             });
+            visit_kept(key, visit)?;
+            return outcome;
         }
-        let outcome = read.map_or(Ok(()), |(_, outcome)| outcome);
+        if !was_read {
+            return Ok(());
+        }
+        // A later traversal: every count the collector takes from now on
+        // has the kept reference in it, so that one is visited, and the
+        // lock's own is visited again for each kept object the lock still
+        // holds, which a read without waiting tells; a lock busy now is not
+        // read, and its own references are left out (the safe side: they
+        // only keep the objects alive in this collection).
         visit_kept(key, visit)?;
+        let held = DECISIONS.with(|d| {
+            d.borrow()
+                .snapshots
+                .get(&key)
+                .is_some_and(|k| !k.is_empty())
+        });
+        if !held {
+            return Ok(());
+        }
+        let Some((now, outcome)) = read_recorded(&mut f) else {
+            return Ok(());
+        };
+        visit_still_held(key, &now, visit)?;
         outcome
     })
 }
@@ -540,6 +583,46 @@ fn visit_kept(key: usize, visit: &PyVisit<'_>) -> Result<(), PyTraverseError> {
             Some(kept) => kept.iter().try_for_each(|obj| visit.call(obj)),
             None => Ok(()),
         }
+    })
+}
+
+/// Visit, once for each reference the lock at `key` holds now, the kept
+/// objects it still holds: the multiset common to what the first read kept
+/// and what a read now (`now`) visited. An object the lock took since the
+/// first read is left out - a later pass of the collection may find the
+/// lock busy and could not visit it again.
+fn visit_still_held(
+    key: usize,
+    now: &[std::ptr::NonNull<pyo3::ffi::PyObject>],
+    visit: &PyVisit<'_>,
+) -> Result<(), PyTraverseError> {
+    if now.is_empty() {
+        return Ok(());
+    }
+    let mut now: Vec<usize> = now.iter().map(|o| o.as_ptr() as usize).collect();
+    now.sort_unstable();
+    DECISIONS.with(|d| {
+        let d = d.borrow();
+        let Some(kept) = d.snapshots.get(&key) else {
+            return Ok(());
+        };
+        // A kept object is alive (the collection's own reference keeps it),
+        // so its address names no other object in `now`.
+        let mut order: Vec<&Py<PyAny>> = kept.iter().collect();
+        order.sort_unstable_by_key(|o| o.as_ptr() as usize);
+        let (mut i, mut j) = (0, 0);
+        while i < order.len() && j < now.len() {
+            match (order[i].as_ptr() as usize).cmp(&now[j]) {
+                std::cmp::Ordering::Less => i += 1,
+                std::cmp::Ordering::Greater => j += 1,
+                std::cmp::Ordering::Equal => {
+                    visit.call(order[i])?;
+                    i += 1;
+                    j += 1;
+                }
+            }
+        }
+        Ok(())
     })
 }
 

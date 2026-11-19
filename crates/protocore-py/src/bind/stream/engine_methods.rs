@@ -31,28 +31,44 @@ const AREA: &str = "stream";
 
 /// A getter and a setter of one integer field of `EngineState`.
 macro_rules! int_slot {
-    ($get:ident, $set:ident, $field:ident) => {
+    ($get:ident, $set:ident, $field:ident, $attr:literal) => {
         fn $get(engine: &QueryEngine, py: Python<'_>) -> PyResult<Py<PyAny>> {
             engine
                 .with_state_host(|s: &mut EngineState| s.$field)
                 .into_py_any(py)
         }
         fn $set(engine: &QueryEngine, value: &Bound<'_, PyAny>) -> PyResult<()> {
-            let value = crate::engine::slot_attrs::engine_count(stringify!($field), value)?;
+            let value = crate::engine::slot_attrs::engine_count($attr, value)?;
             engine.with_state_host(|s: &mut EngineState| s.$field = value);
             Ok(())
         }
     };
 }
 
-int_slot!(get_observed, set_observed, last_observed_prompt_tokens);
-int_slot!(get_backoff_left, set_backoff_left, compaction_backoff_left);
+int_slot!(
+    get_observed,
+    set_observed,
+    last_observed_prompt_tokens,
+    "last_observed_prompt_tokens"
+);
+int_slot!(
+    get_backoff_left,
+    set_backoff_left,
+    compaction_backoff_left,
+    "compaction_backoff_left"
+);
 int_slot!(
     get_backoff_prompt,
     set_backoff_prompt,
-    compaction_backoff_prompt_tokens
+    compaction_backoff_prompt_tokens,
+    "compaction_backoff_prompt_tokens"
 );
-int_slot!(get_cut_count, set_cut_count, reasoning_length_cut_count);
+int_slot!(
+    get_cut_count,
+    set_cut_count,
+    reasoning_length_cut_count,
+    "_reasoning_length_cut_count"
+);
 
 fn get_retry_count(engine: &QueryEngine, py: Python<'_>) -> PyResult<Py<PyAny>> {
     engine

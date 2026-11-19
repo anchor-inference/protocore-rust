@@ -19,9 +19,12 @@ use serde_json::{Map, Number, Value};
 /// rather than counted in an `i64` that a later sum would overflow.
 pub const USAGE_COUNT_LIMIT: i64 = (1 << 53) - 1;
 
-/// The largest magnitude a run's usage counter may reach: half of `i64`, so
-/// that any sum of two counters is exact.
-pub const USAGE_TOTAL_LIMIT: i64 = i64::MAX / 2;
+/// The largest magnitude a run's usage counter may reach: the range a
+/// snapshot carries a counter in and a resume takes it back
+/// (`query_engine::resume::SNAPSHOT_NUMBER_LIMIT`, `2**53 - 1`), so a run
+/// never counts to a total its own snapshot cannot be resumed from, and any
+/// sum of two counters is exact in an `i64`.
+pub const USAGE_TOTAL_LIMIT: i64 = (1 << 53) - 1;
 
 /// An addition to a run's usage that would take a counter past
 /// [`USAGE_TOTAL_LIMIT`]: nothing was added.
@@ -404,6 +407,19 @@ mod tests {
         assert!(TokenUsage::from_dict(&map(json!({"input_tokens": "1__0"}))).is_err());
         assert!(TokenUsage::from_dict(&map(json!({"input_tokens": ""}))).is_err());
         assert!(TokenUsage::from_dict(&map(json!({"input_tokens": "1.5"}))).is_err());
+    }
+
+    #[test]
+    fn a_run_total_is_held_to_the_range_a_snapshot_resumes() {
+        assert_eq!(
+            USAGE_TOTAL_LIMIT,
+            crate::runtime::query_engine::resume::SNAPSHOT_NUMBER_LIMIT
+        );
+        let mut usage = TokenUsage::default();
+        usage.add(USAGE_COUNT_LIMIT, 0, 0, 0).unwrap();
+        let error = usage.add(1, 0, 0, 0).unwrap_err();
+        assert_eq!(error.current, USAGE_COUNT_LIMIT);
+        assert_eq!(usage.input_tokens, USAGE_COUNT_LIMIT);
     }
 
     #[test]

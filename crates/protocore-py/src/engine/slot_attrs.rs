@@ -41,10 +41,13 @@ use protocore::runtime::query_engine::QueryEngine;
 /// native engine counts in `i64`, and a counter within this range can be
 /// stepped `2**63 - 2**53` times before an `i64` would overflow. Past it
 /// the write is refused with `ValueError` naming the attribute, and nothing
-/// changed, instead of a panic at the counter's next step.
+/// changed, instead of a panic at the counter's next step: the engine's
+/// `__setattr__`, which holds a value a slot does not take, lets this
+/// refusal through ([`take_count_refusal`]).
 pub(crate) fn engine_count(name: &str, value: &Bound<'_, PyAny>) -> PyResult<i64> {
     let limit = protocore::runtime::query_engine::resume::SNAPSHOT_NUMBER_LIMIT;
     let refused = || {
+        COUNT_REFUSED.with(|r| r.set(true));
         pyo3::exceptions::PyValueError::new_err(format!(
             "engine.{name} = {value} is outside the range a native engine counts from \
              (-{limit}..{limit})"
@@ -59,6 +62,19 @@ pub(crate) fn engine_count(name: &str, value: &Bound<'_, PyAny>) -> PyResult<i64
         return Err(refused());
     }
     Ok(count)
+}
+
+std::thread_local! {
+    /// Set by [`engine_count`] when it refuses a count past the range.
+    static COUNT_REFUSED: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// Whether the last setter that failed on this thread refused a count past
+/// the range ([`engine_count`]); the mark is cleared. The engine's
+/// `__setattr__` clears it before a setter runs and raises the refusal
+/// instead of holding the value.
+pub(crate) fn take_count_refusal() -> bool {
+    COUNT_REFUSED.with(|r| r.replace(false))
 }
 
 /// Reads the attribute off the crate engine.

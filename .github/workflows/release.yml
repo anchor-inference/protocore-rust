@@ -75,7 +75,8 @@ jobs:
 
   collect:
     name: release artifacts
-    needs: wheels
+    # Not before the recipes of docs/migration.md passed on the wheel.
+    needs: [wheels, recipe]
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     steps:

@@ -7,8 +7,8 @@ The reference keeps every counter as a Python integer and counts on from
 any value. The native engine counts in ``i64``: a counter the host writes
 (``engine.turn_count = n``, ``engine._tool_call_ledger_seq = n``,
 ``engine.total_usage.input_tokens = n``, ...) is held to ``±(2**53 - 1)``,
-the range a resumed counter is held to, with a ``ValueError`` naming it and
-nothing changed; a usage count a host's provider reports past it ends the
+the range a resumed counter is held to: past it the write raises a
+``ValueError`` naming it and nothing changed; a usage count a host's provider reports past it ends the
 attempt with ``OverflowError``. Neither ever becomes a ``PanicException`` at
 the next step, which a host's ``except Exception`` would not catch.
 """
@@ -43,31 +43,57 @@ COUNTERS = [
     "_tool_precondition_index",
     "_tool_precondition_calls",
     "_tool_precondition_attempts",
+    "last_observed_prompt_tokens",
+    "compaction_backoff_left",
+    "compaction_backoff_prompt_tokens",
+    "_last_fitted_request_max_tokens",
 ]
 
 
 @pytest.mark.parametrize("name", COUNTERS)
-@pytest.mark.parametrize("value", [2**53, 2**63 - 1, -(2**63), 2**63, 10**30])
-def test_a_counter_past_the_range_is_held_and_the_engine_refuses_loudly(name: str, value: int) -> None:
-    # The attribute reads back what was written, as on the pin; the native
-    # state keeps what it had, and every use of the engine that would count
-    # on it refuses with UnbuiltError naming it - never a PanicException at
-    # the counter's next step.
+@pytest.mark.parametrize("value", [2**53, 2**63 - 1, -(2**63), 2**63, 10**30, -(2**53)])
+def test_a_counter_past_the_range_is_refused_at_the_write(name: str, value: int) -> None:
+    # Refused where it is written, with a ValueError naming the attribute,
+    # and nothing changed: the attribute reads what it read before, and the
+    # engine runs and snapshots as before - no UnbuiltError later, no
+    # PanicException at the counter's next step.
     engine = probe._engine()
-    setattr(engine, name, value)
-    assert getattr(engine, name) == value
-    for use in (lambda: engine.snapshot(), lambda: asyncio.run(_drain(engine.run(_go())))):
-        try:
-            use()
-        except BaseException as exc:  # noqa: BLE001 - a panic is a BaseException
-            assert type(exc).__name__ == "UnbuiltError", repr(exc)
-            assert f"{name} set to a value the native engine cannot hold" in str(exc), exc
-        else:
-            raise AssertionError(f"{name} = {value} was counted on")
-    # A value within the range takes it out again.
+    setattr(engine, name, 5)
+    with pytest.raises(ValueError, match=rf"engine\.{name} = {value} is outside the range"):
+        setattr(engine, name, value)
+    assert getattr(engine, name) == 5
+    engine.snapshot()
+    asyncio.run(_drain(engine.run(_go())))
+    # A value within the range is taken as before.
     setattr(engine, name, 3)
     assert getattr(engine, name) == 3
     engine.snapshot()
+
+
+#: Counters of the engine's ``compaction_state``.
+STATE_COUNTERS = ["retry_count", "reactive_retry_count"]
+
+
+@pytest.mark.parametrize("name", STATE_COUNTERS)
+@pytest.mark.parametrize("value", [2**53, -(2**63), 10**30])
+def test_a_compaction_state_counter_past_the_range_is_refused_at_the_write(name: str, value: int) -> None:
+    engine = probe._engine()
+    with pytest.raises(ValueError, match=rf"engine\.compaction_state\.{name} = {value} is outside"):
+        setattr(engine.compaction_state, name, value)
+    assert getattr(engine.compaction_state, name) == 0
+    engine.snapshot()
+
+
+@pytest.mark.parametrize("name", COUNTERS)
+def test_a_value_that_is_not_a_count_is_still_held_as_on_the_pin(name: str) -> None:
+    # The pin's attribute takes any object; a value that is not an integer is
+    # held and read back, and only a use that would count on it refuses.
+    engine = probe._engine()
+    marker = object()
+    setattr(engine, name, marker)
+    assert getattr(engine, name) is marker
+    setattr(engine, name, 4)
+    assert getattr(engine, name) == 4
 
 
 @pytest.mark.parametrize("name", COUNTERS)

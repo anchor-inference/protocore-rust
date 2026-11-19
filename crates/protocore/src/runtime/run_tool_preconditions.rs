@@ -325,13 +325,33 @@ pub fn observe_injected_result_message(
     engine: &QueryEngine,
     message: &Message,
 ) -> Result<(), IndexOutOfRange> {
+    let history = engine.history();
+    observe_injected(engine, message, &history)
+}
+
+/// [`observe_injected_result_message`] of a message about to be appended
+/// to the history: the names are looked up in the history as it will be
+/// once `message` is its last message, so the fold can run before the
+/// append and the append and the turn count share one hold of the state.
+pub fn observe_injected_result_before_append(
+    engine: &QueryEngine,
+    message: &Message,
+) -> Result<(), IndexOutOfRange> {
+    let history = engine.history().pushed(message.clone());
+    observe_injected(engine, message, &history)
+}
+
+fn observe_injected(
+    engine: &QueryEngine,
+    message: &Message,
+    history: &HistorySnapshot,
+) -> Result<(), IndexOutOfRange> {
     let results = injected_results(message);
     if results.is_empty() {
         return Ok(());
     }
-    let history = engine.history();
     for (tool_call_id, content, is_error) in results {
-        let name = tool_name_in_history(&history, tool_call_id);
+        let name = tool_name_in_history(history, tool_call_id);
         if name.is_empty() {
             continue;
         }

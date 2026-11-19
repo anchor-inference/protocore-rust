@@ -375,7 +375,17 @@ finalizer makes between the passes takes its address and its answer. A lock is
 read once per collection, the first time it is asked and only if it is free
 then, never waited for: what that read visited is kept, each object with a
 reference of the collection's own, and visited in every later pass, whoever
-holds the lock by then; a lock found busy is not read in that collection. A
+holds the lock by then; a lock found busy is not read in that collection.
+The kept reference is counted by every count the collector takes after the
+first traversal - CPython counts again after the finalizers
+(`handle_resurrected_objects`) on every collection - so a later pass visits
+each kept object for it, and again for the lock's own reference when a read
+without waiting finds the lock still holding the object; visited once, a
+cycle through the lock would look referenced from outside and go back to the
+old generation alive at every collection (`test_rt_gc_cycles_freed.py`
+counts the live instances with `gc.get_objects()`, which a weak reference,
+cleared before that count, cannot tell). A lock busy in that read leaves its
+own references out, which only keeps its objects for that collection. A
 host that takes the hook out of `gc.callbacks` gets the answers of each pass
 as they come, as before; `protocore.native.runtime_info()["gc_hook_installed"]`
 says whether it is in place.
@@ -386,7 +396,10 @@ A turn stream reports its event loop and its consumer's task, and a clear
 drops them, so a task whose result is a stream it ran to the end is collected.
 The drive, which the runtime's thread that polls the turn shares, keeps only a
 weak reference to the consumer's task, and that task's context
-(`task.get_context()`, in a copy of which the drive's later calls are made):
+(`task.get_context()`, in a copy of which the drive's later calls are made),
+which the stream reports to the collector with the copies its gather
+branches run in, so a context var whose value refers back to the task is no
+way round the collection:
 a stream left mid-turn in a cycle through its task is garbage the collector
 finds while the turn still waits for its consumer, and once the stream goes
 the turn is closed, as the pin's generator is left when it is collected

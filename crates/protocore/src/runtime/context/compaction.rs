@@ -498,27 +498,33 @@ pub fn kept_read_ids(
         return Ok(kept);
     }
     let matcher = keep_reads_matcher(pattern)?;
-    // A search the engine gave up on (`re` would have answered) is the
-    // pattern's error, not a call left unkept.
-    let search = |text: &str| {
-        matcher
-            .try_is_match(text)
-            .map_err(|e| CompactionError::Pattern {
-                pattern: pattern.to_string(),
-                message: e.to_string(),
-            })
+    // A search the engine gave up on (`re` would have answered) on one
+    // record is no answer about that record: its call is kept - its output
+    // left unmasked, the side a mask that cannot tell takes - and said with
+    // a WARNING. The tier and every other record go on as on the pin; a
+    // pattern the engine cannot read is the pattern's error, as `re.error`.
+    let search = |text: &str, call: &str| match matcher.try_is_match(text) {
+        Ok(found) => found,
+        Err(error) => {
+            tracing::warn!(
+                target: "protocore.runtime.context.compaction",
+                "DIAG compaction.keep_reads_gave_up call={call} {error} - the call is kept \
+                 (its output not masked)"
+            );
+            true
+        }
     };
     for message in history {
         for block in &message.content_blocks {
             match block {
                 ContentBlock::ToolUse(b) => {
-                    if search(&b.arguments_json)? {
+                    if search(&b.arguments_json, &b.tool_call_id) {
                         kept.insert(b.tool_call_id.clone());
                     }
                 }
                 ContentBlock::ToolResult(b) => {
                     if let Some(path) = b.path.as_deref().filter(|p| !p.is_empty())
-                        && search(path)?
+                        && search(path, &b.tool_call_id)
                     {
                         kept.insert(b.tool_call_id.clone());
                     }

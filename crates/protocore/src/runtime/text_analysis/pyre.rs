@@ -879,7 +879,7 @@ pub struct Regex {
     engine: fancy_regex::Regex,
     /// The engines of the larger budgets, compiled when first needed (from
     /// the pattern again: its translation is not kept, a few KiB a pattern).
-    larger: [OnceLock<fancy_regex::Regex>; BUDGET_TIERS - 1],
+    larger: [OnceLock<Option<fancy_regex::Regex>>; BUDGET_TIERS - 1],
     flags: Flags,
     source: String,
 }
@@ -915,22 +915,33 @@ impl Regex {
         &self.source
     }
 
-    /// The engine whose budget covers a search of `text`.
-    fn engine_for(&self, text: &str) -> &fancy_regex::Regex {
+    /// The engine whose budget covers a search of `text`. One that cannot
+    /// be built at that budget (the pattern compiled at the smallest) is a
+    /// [`MatchError`]: a search with a smaller budget than the text's would
+    /// give up sooner than the budget promises.
+    fn engine_for(&self, text: &str) -> Result<&fancy_regex::Regex, MatchError> {
         match tier_for(text.len()) {
-            0 => &self.engine,
-            tier => self.larger[tier - 1].get_or_init(|| {
-                translate(&self.source, self.flags)
-                    .ok()
-                    .and_then(|translated| {
-                        fancy_regex::RegexBuilder::new(&translated)
-                            .backtrack_limit(tier_limit(tier))
-                            .build()
-                            .ok()
-                    })
-                    // The same text compiled at the smallest budget.
-                    .unwrap_or_else(|| self.engine.clone())
-            }),
+            0 => Ok(&self.engine),
+            tier => self.larger[tier - 1]
+                .get_or_init(|| {
+                    translate(&self.source, self.flags)
+                        .ok()
+                        .and_then(|translated| {
+                            fancy_regex::RegexBuilder::new(&translated)
+                                .backtrack_limit(tier_limit(tier))
+                                .build()
+                                .ok()
+                        })
+                })
+                .as_ref()
+                .ok_or_else(|| MatchError {
+                    pattern: self.source.clone(),
+                    text_bytes: text.len(),
+                    cause: format!(
+                        "the engine with the budget of {} steps for this text could not be built",
+                        tier_limit(tier)
+                    ),
+                }),
         }
     }
 
@@ -957,28 +968,28 @@ impl Regex {
     /// `pattern.search(text) is not None`, or the [`MatchError`] of a
     /// search the engine gave up on.
     pub fn try_is_match(&self, text: &str) -> Result<bool, MatchError> {
-        self.engine_for(text)
+        self.engine_for(text)?
             .is_match(text)
             .map_err(|e| self.gave_up(text, &e))
     }
 
     /// `pattern.search(text)`, or the [`MatchError`].
     pub fn try_find<'t>(&self, text: &'t str) -> Result<Option<Match<'t>>, MatchError> {
-        self.engine_for(text)
+        self.engine_for(text)?
             .find(text)
             .map_err(|e| self.gave_up(text, &e))
     }
 
     /// `pattern.search(text)` with its groups, or the [`MatchError`].
     pub fn try_captures<'t>(&self, text: &'t str) -> Result<Option<Captures<'t>>, MatchError> {
-        self.engine_for(text)
+        self.engine_for(text)?
             .captures(text)
             .map_err(|e| self.gave_up(text, &e))
     }
 
     /// `pattern.finditer(text)`, spans and groups, or the [`MatchError`].
     pub fn try_captures_iter<'t>(&self, text: &'t str) -> Result<Vec<Captures<'t>>, MatchError> {
-        let engine = self.engine_for(text);
+        let engine = self.engine_for(text)?;
         let mut found = Vec::new();
         let mut at = 0;
         while at <= text.len() {
@@ -999,7 +1010,7 @@ impl Regex {
     /// where it ended, an empty one there included; after an empty match,
     /// one character on. Or the [`MatchError`].
     pub fn try_find_iter<'t>(&self, text: &'t str) -> Result<Vec<Match<'t>>, MatchError> {
-        let engine = self.engine_for(text);
+        let engine = self.engine_for(text)?;
         let mut found = Vec::new();
         let mut at = 0;
         while at <= text.len() {

@@ -338,8 +338,7 @@ fn fd_waker(event_loop: &Bound<'_, PyAny>, pump: &Bound<'_, PyAny>) -> Option<Wa
     #[cfg(target_os = "linux")]
     if let Some(fd) = eventfd::open() {
         let raw = std::os::fd::AsRawFd::as_raw_fd(&fd);
-        return event_loop
-            .call_method1("add_reader", (raw, pump))
+        return add_reader(event_loop, raw, pump)
             .is_ok()
             .then_some(Waker::EventFd(fd));
     }
@@ -348,10 +347,24 @@ fn fd_waker(event_loop: &Bound<'_, PyAny>, pump: &Bound<'_, PyAny>) -> Option<Wa
         return None;
     }
     let fd = std::os::fd::AsRawFd::as_raw_fd(&rx);
-    event_loop
-        .call_method1("add_reader", (fd, pump))
+    add_reader(event_loop, fd, pump)
         .is_ok()
         .then_some(Waker::Socket { tx, rx })
+}
+
+/// `loop.add_reader(fd, pump)` run in an empty context: the loop keeps the
+/// reader's handle, and a handle keeps the context it was made in, for the
+/// loop's life. Made in the caller's, it would keep the first consumer's
+/// context and what its context vars refer to (a request scope, the task)
+/// as long as the loop runs.
+fn add_reader<'py>(
+    event_loop: &Bound<'py, PyAny>,
+    fd: std::os::fd::RawFd,
+    pump: &Bound<'py, PyAny>,
+) -> PyResult<Bound<'py, PyAny>> {
+    let py = event_loop.py();
+    let empty = py.import("contextvars")?.getattr("Context")?.call0()?;
+    empty.call_method1("run", (event_loop.getattr("add_reader")?, fd, pump))
 }
 
 /// `eventfd(2)` through libc: the only unsafe calls of the wake-up.

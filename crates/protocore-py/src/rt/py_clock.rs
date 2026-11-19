@@ -57,6 +57,24 @@ impl Clock for PyClock {
     }
 }
 
+/// `loop.time()` as a [`Duration`]. A loop whose clock reads a time a
+/// `Duration` does not hold (infinite, NaN, negative or past `u64` seconds)
+/// is said as an ERROR on `protocore.native` naming the value, and read the
+/// way `asyncio` takes such a deadline (`exec::clock::seconds`: zero for a
+/// negative time or NaN, never for one past the range), not a panic.
+pub(crate) fn loop_time(secs: f64) -> Duration {
+    if let Ok(time) = Duration::try_from_secs_f64(secs) {
+        return time;
+    }
+    tracing::error!(
+        target: "protocore.native",
+        "DIAG rt.loop_time_out_of_range: loop.time() returned {secs}, which is not a time \
+         the native timer holds; read as {:?}",
+        protocore::exec::clock::seconds(secs)
+    );
+    protocore::exec::clock::seconds(secs)
+}
+
 /// The host loop's time and timers.
 pub(crate) struct PyLoopTimer {
     drive: Drive,
@@ -80,7 +98,7 @@ impl Timer for PyLoopTimer {
                     .ok()
             })
             .unwrap_or(0.0);
-        Duration::from_secs_f64(secs.max(0.0))
+        loop_time(secs)
     }
 
     fn sleep_until(&self, deadline: Duration) -> BoxFuture<'static, ()> {

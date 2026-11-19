@@ -143,7 +143,10 @@ fn set_fitted(engine: &QueryEngine, value: &Bound<'_, PyAny>) -> PyResult<()> {
     let value: Option<i64> = if value.is_none() {
         None
     } else {
-        Some(value.extract()?)
+        Some(slot_attrs::engine_count(
+            "_last_fitted_request_max_tokens",
+            value,
+        )?)
     };
     engine.with_state_host(|s| s.last_fitted_request_max_tokens = value);
     Ok(())
