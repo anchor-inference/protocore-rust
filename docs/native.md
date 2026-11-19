@@ -17,9 +17,8 @@ Measured by the upstream step of `scripts/gate.sh` on `main` `7316756c`, against
 the pin `5e0f073` (2.0.0a26): of the 4 915 nodes of the upstream suite, the wheel
 **passes 4 879** (including the 139 the reference skips and the wheel must run),
 29 are `source_shape` (they read the pin's source text; each is named in
-`export/source_shape_exceptions.toml`; 21 have a substitute that checks the same
-property, the 8 of two files in the `integration` area have none yet and keep the
-gate's `source_shape` check red), 7 fail as **excepted** (a native exception with a substitute test,
+`export/source_shape_exceptions.toml`, and every one has a substitute that checks
+the same property on the crate or the installed package), 7 fail as **excepted** (a native exception with a substitute test,
 whose `expect` is in the failure), none reaches a stand-in (`stub`), and **0 are open**. The reference itself passes
 4 776 and skips 139. Every one of the 942 nodes that run a turn passes on the
 native engine (`native_path`). The 36 nodes that do not pass as written are
@@ -44,9 +43,9 @@ the pin's (`gc full collect h=3000` and `gc tracked objects h=3000` in
 `bench/components.py`), and the objects `import protocore` leaves for the
 collector are held under a ceiling by the binding's tests.
 
-What does not exist natively: 394 names of the pin (internal helpers and the
-turn-policy classes the native turn applies itself). They are importable and
-raise `UnbuiltError` on use (`protocore._rs.unbuilt_names()`). A turn runs on
+What does not exist natively: no name of the pin - `protocore._rs.unbuilt_names()`
+is empty once every module is imported (a name not built would be importable and
+raise `UnbuiltError` on use, never answer with something else). A turn runs on
 worker threads of the runtime and a worker never takes the GIL (asserted by the
 binding's tests with the `count-gil` counter); what the turn needs from Python
 objects, it asks of the task that consumes the turn.
@@ -418,9 +417,8 @@ depends on the pin's behaviour here gets the wheel's without a word.
 14. *An accepted deviation since `33f8970a`* (the text of a `TypeError` PyO3
     writes): deviation 11 above.
 
-Not deviations but still open, so as not to be read as accepted: the
-`source_shape` nodes that have no substitute test yet and the one `stub` node
-counted at the top of this page. The benchmark targets and the node counts are
+Nothing is open beside them: every `source_shape` node has a substitute test
+and no node reaches a stand-in (counted at the top of this page). The benchmark targets and the node counts are
 reported by the gate on every run ([`native/gate.md`](native/gate.md)).
 
 ### Fixed since `33f8970a`

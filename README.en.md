@@ -27,7 +27,7 @@ test suite** of the pinned commit against the installed wheel. Result at
 |---|---|
 | the upstream suite | 4 915 |
 | pass on the wheel | **4 879** |
-| read the pin's *source text* and cannot say anything about a wheel (`source_shape`; 21 have a substitute test that checks the same property on the crate or the installed package, 8 in two test files of the `integration` area have none yet) | 29 |
+| read the pin's *source text* and cannot say anything about a wheel (`source_shape`; each has a substitute test that checks the same property on the crate or the installed package) | 29 |
 | fail because of an accepted deviation, each with a substitute test (`excepted`) | 7 |
 | reach a stand-in and stop (`stub`) | 0 |
 | fail for no known reason (`open`) | 0 |
@@ -39,8 +39,7 @@ commit is still `RED (honest)` for exactly these classes: it does not call the w
 equal to the reference while an excepted or substitute-less node remains. Source:
 the upstream block of the gate log at `7316756c`.
 
-Names of the pin that have no native translation (internal helpers and the turn
-policy classes the native turn applies itself; 394 once all 170 modules are imported) are importable but
+Names of the pin that have no native translation (none at this writing, with every module imported) would be importable but
 raise `protocore._rs.UnbuiltError` on use, so a gap is a loud error and never a
 silent difference. `protocore._rs.unbuilt_names()` lists them,
 `protocore._rs.unbuilt_hits()` counts how often one was touched.

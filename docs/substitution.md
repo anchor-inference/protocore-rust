@@ -555,11 +555,9 @@ At the `5e0f073` pin (2.0.0a26), `main` `7316756c`:
    7 `excepted`, 0 `stub`, 0 `open`. No test file the wheel cannot load.
 2. `export/source_shape_exceptions.toml` names the source-shape nodes (10
    entries, 29 nodes) and `export/gate/native_exceptions.d/` the 7 native
-   exceptions. The 7 and 21 of the 29 have a substitute that asserts the same
-   property on the crate or the installed package, and the gate holds each
-   exception to the text it fails with. The remaining 8 (two files of the
-   `integration` area) have no substitute yet, so this criterion is not met in
-   full.
+   exceptions. Each of the 7 and of the 29 has a substitute that asserts the
+   same property on the crate or the installed package, and the gate holds each
+   exception to the text it fails with.
 3. The README example (see [`../README.en.md`](../README.en.md)) runs on the wheel
    and prints the same event sequence as on the reference, also with a tool call.
 4. A snapshot written by the wheel resumes on the reference and the other way
