@@ -398,6 +398,7 @@ def check(texts: dict[Path, str], root: Path = REPO_ROOT) -> list[str]:
         if not re.fullmatch(r"[a-z0-9./_-]+@sha256:[0-9a-f]{64}", pins.get(key, "")):
             problems.append(f"scripts/gate_pins.sh: {key} is not an image by digest")
     for key in ("GATE_UV_SHA256_X86_64", "GATE_RUSTUP_SHA256_X86_64", "GATE_PYYAML_SHA256", "GATE_PYYAML_SHA256_CP312",
+                "GATE_PYYAML_SHA256_CP314",
                 "GATE_QEMU_SHA256"):
         if not re.fullmatch(r"[0-9a-f]{64}", pins.get(key, "")):
             problems.append(f"scripts/gate_pins.sh: {key} is not a sha256")
