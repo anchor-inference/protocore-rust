@@ -438,11 +438,22 @@ pub fn hook_matchers_could_match_tool(matchers: &Map<String, Value>, tool_name: 
                                 return false;
                             };
                             match hook_regex(pattern) {
-                                HookRegex::Read(re) => {
-                                    if !re.is_match(tool_name) {
-                                        return false;
+                                HookRegex::Read(re) => match re.try_is_match(tool_name) {
+                                    Ok(true) => {}
+                                    Ok(false) => return false,
+                                    // The engine gave up where `re` would
+                                    // have answered: taken as a match (the
+                                    // serial way), and said.
+                                    Err(error) => {
+                                        tracing::warn!(
+                                            target: LOGGER,
+                                            "DIAG query.hook_matcher.regex_gave_up {error} - the \
+                                             native turn treats the $regex matcher as one that \
+                                             could match (serial dispatch)"
+                                        );
+                                        return true;
                                     }
-                                }
+                                },
                                 // `except re.error: return False`.
                                 HookRegex::Refused => return false,
                                 HookRegex::Unread => return true,
