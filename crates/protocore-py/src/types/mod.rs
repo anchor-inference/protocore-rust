@@ -20,6 +20,7 @@ pub mod interpreter;
 pub mod model;
 #[allow(dead_code)]
 pub mod model_catalog;
+pub mod model_datetime;
 pub mod model_fields;
 pub mod model_input;
 pub mod model_json_object;
@@ -29,7 +30,6 @@ pub mod model_non_finite;
 pub mod model_probe;
 #[allow(dead_code)]
 pub mod pydantic;
-pub mod pydantic_datetime;
 pub mod runtime_constants;
 pub mod tool_roles;
 

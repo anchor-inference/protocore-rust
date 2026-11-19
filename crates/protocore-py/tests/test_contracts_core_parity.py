@@ -20,8 +20,6 @@ Where the wheel differs from the pin, the difference is listed here and in
   on ``RunScopedState``.
 * a JSON dump of a mirrored ``metadata`` holding an object JSON cannot write is a
   ``PydanticSerializationError`` worded with an extra prefix (the base; same on ``Message``).
-* a datetime parsed from text carries ``datetime.timezone.utc`` (the probe reads ``repr`` with ``TzInfo(0)`` as that),
-  where Pydantic gives ``pydantic_core.TzInfo`` (same offset; the class differs).
 * ``KNOWN_DIFFERENT`` (quiet): ``AttemptLedger`` reads a dict of models given for
   ``declared_deliverables`` back as new, equal models (``is`` is false).
 * ``del model.<field>`` on a mutable native model: the pin deletes the field.

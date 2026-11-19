@@ -102,13 +102,19 @@ struct State {
 }
 
 /// The Python objects a stream holds that a cycle can run through: the
-/// consumer's event loop and its task (which holds the stream back through
-/// the coroutine that iterates it). Apart from [`State`], which a shared
+/// consumer's event loop and its task. Apart from [`State`], which a shared
 /// reference cannot read, so the collector reads these.
 #[derive(Default)]
 struct Held {
     event_loop: Option<Py<PyAny>>,
-    task: Option<Py<PyAny>>,
+    /// The task that made the first step, by a weak reference: a task that
+    /// keeps the stream it stepped (its result, an attribute) is then no
+    /// cycle, and goes with its last reference, as the pin's task that keeps
+    /// the async generator it stepped does - not at the collector's next
+    /// pass, which on an interpreter with an incremental collector may be
+    /// thousands of turns later. A task that takes no weak reference (a
+    /// host's task factory may make such tasks) is held as it is.
+    task: Option<super::drive::ConsumerTask>,
     /// The drive this stream made: what it keeps of the consumer's contexts
     /// is the stream's to tell the collector of
     /// ([`DriveShared::trace_contexts`](super::drive::DriveShared::trace_contexts)).
@@ -125,7 +131,9 @@ pub(crate) struct TurnStream {
 impl crate::gc::Trace for Held {
     fn trace(&self, visit: &pyo3::PyVisit<'_>) -> Result<(), pyo3::PyTraverseError> {
         self.event_loop.trace(visit)?;
-        self.task.trace(visit)?;
+        if let Some(task) = &self.task {
+            task.trace_strong(visit)?;
+        }
         match &self.drive {
             Some(drive) => drive.trace_contexts(visit),
             None => Ok(()),
@@ -223,7 +231,12 @@ impl TurnStream {
     #[getter]
     fn task(slf: &Bound<'_, Self>) -> Option<Py<PyAny>> {
         let py = slf.py();
-        slf.borrow().held.task.as_ref().map(|t| t.clone_ref(py))
+        slf.borrow()
+            .held
+            .task
+            .as_ref()
+            .and_then(|t| t.task(py))
+            .map(Bound::unbind)
     }
 
     /// Whether the turn has ended and its end was delivered.
@@ -364,7 +377,7 @@ fn start(slf: &Bound<'_, TurnStream>) -> Result<(), PyErr> {
         this.held.task = if task.is_none() {
             None
         } else {
-            Some(task.unbind())
+            Some(super::drive::ConsumerTask::task_only(&task))
         };
     }
     if let Err(err) = admitted {

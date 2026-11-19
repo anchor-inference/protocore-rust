@@ -295,7 +295,7 @@ mod tests {
             let policy = DefaultShellSafetyPolicy::for_python(python).expect("a table");
             assert_eq!(compiled(policy.table).rules.len(), 39);
         }
-        assert_eq!(DefaultShellSafetyPolicy::new().python(), "3.12");
+        assert_eq!(DefaultShellSafetyPolicy::new().python(), "3.14");
         assert!(DefaultShellSafetyPolicy::for_python("2.7").is_none());
     }
 

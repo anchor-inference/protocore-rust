@@ -38,7 +38,7 @@ SCRIPT = textwrap.dedent(
             # dictionary and in its place in the wheel's (documented in docs/native/types.md)
             if isinstance(r, dict):
                 r = sorted(r.items())
-            shown = repr(r).replace("TzInfo(0)", "datetime.timezone.utc").replace("TzInfo(UTC)", "datetime.timezone.utc")
+            shown = repr(r)
             out[label] = ["ok", re.sub(r" at 0x[0-9a-f]+", "", shown)[:300]]
         except BaseException as e:
             out[label] = ["raised", type(e).__name__, short(str(e).splitlines()[0][:140]) if str(e) else ""]

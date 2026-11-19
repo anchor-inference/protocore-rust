@@ -36,7 +36,7 @@ fn every_decision_of_the_pin_is_the_crates_in_every_table() {
     assert!(denied > 5_000 && denied < cases.len() - 5_000);
 
     let pythons: Vec<&str> = DefaultShellSafetyPolicy::pythons().collect();
-    assert_eq!(pythons, ["3.12", "3.13", "3.14"]);
+    assert_eq!(pythons, ["3.14", "3.12", "3.13"]);
     for python in pythons {
         let policy = DefaultShellSafetyPolicy::for_python(python).expect("a table");
         let mut wrong = Vec::new();

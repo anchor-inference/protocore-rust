@@ -562,48 +562,6 @@ pub fn extract_i64(v: &Bound<'_, PyAny>) -> PyResult<i64> {
     Ok(v.extract::<f64>()? as i64)
 }
 
-pub use super::pydantic_datetime::{LaxUtc, parse_datetime};
-
-pub fn extract_datetime(py: Python<'_>, title: &str, v: &Bound<'_, PyAny>) -> PyResult<LaxUtc> {
-    if let Ok(s) = v.extract::<String>() {
-        return parse_datetime(&s).map_err(|e| pydantic_validation_error(py, title, &e));
-    }
-    if v.hasattr("isoformat")? {
-        let iso: String = v.call_method0("isoformat")?.extract()?;
-        if let Ok(dt) = parse_datetime(&iso) {
-            return Ok(dt);
-        }
-        if let Ok(dt) = parse_datetime(&iso.replace("+00:00", "Z")) {
-            return Ok(dt);
-        }
-    }
-    Err(pydantic_validation_error(
-        py,
-        title,
-        "Input should be a valid datetime",
-    ))
-}
-
-/// The aware UTC `datetime` of a value the lax reader made.
-pub fn datetime_to_py(py: Python<'_>, moment: LaxUtc) -> PyResult<Py<PyAny>> {
-    let datetime = py.import("datetime")?;
-    let cls = datetime.getattr("datetime")?;
-    let timezone = datetime.getattr("timezone")?;
-    let utc = timezone.getattr("utc")?;
-    Ok(cls
-        .call1((
-            moment.year,
-            moment.month,
-            moment.day,
-            moment.hour,
-            moment.minute,
-            moment.second,
-            moment.microsecond(),
-            utc,
-        ))?
-        .unbind())
-}
-
 pub fn intern_enum_iter<'py>(
     cls: &Bound<'py, pyo3::types::PyType>,
     names: &[&str],
@@ -902,13 +860,10 @@ fn py_to_value_at(obj: &Bound<'_, PyAny>, path: &Path<'_>, depth: usize) -> PyRe
     {
         return Ok(Value::String(s));
     }
-    // A stamp goes back the way it came out: a moment is data as the text that
-    // states it, and a dump in python mode hands back the moment itself.
-    if let Ok(stated) = obj.call_method0("isoformat")
-        && let Ok(iso) = stated.extract::<String>()
-        && let Ok(moment) = parse_datetime(&iso)
-    {
-        return dump_value(&moment);
+    // A `datetime`, `date` or `time` is data as the text pydantic-core writes
+    // for it: its own offset (rounded to the second), or none.
+    if let Some(text) = crate::types::model_datetime::json_text(obj)? {
+        return Ok(Value::String(text));
     }
     if obj.hasattr("model_dump")?
         && let Ok(dumped) = read_document(obj)
@@ -1898,6 +1853,21 @@ impl GivenFields {
     /// Whether a record of the supplied fields was kept.
     pub fn is_recorded(&self) -> bool {
         self.0.is_some()
+    }
+
+    /// Whether the record says a caller supplied `name` (no when no record
+    /// was kept).
+    pub fn names_field(&self, name: &str) -> bool {
+        match self.0.as_deref() {
+            None => false,
+            Some(Kept::Flat(names, _)) => names.iter().any(|known| known == name),
+            Some(Kept::Later(fields, written)) if written.get().is_none() => {
+                fields.iter().any(|(known, _)| known == name)
+            }
+            Some(_) => {
+                matches!(self.record(), Some(Value::Object(fields)) if fields.contains_key(name))
+            }
+        }
     }
 
     /// `model_fields_set`: the names the record says a caller supplied (none

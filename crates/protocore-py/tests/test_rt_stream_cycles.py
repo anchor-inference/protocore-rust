@@ -4,9 +4,10 @@
 """A cycle through a native turn stream is collected, as the pin collects the
 same cycle through its async generator.
 
-A turn stream keeps the task that first stepped it and that task's event loop;
-a task whose result is the stream it stepped is a cycle ``Task -> TurnStream ->
-Task``.
+A turn stream keeps the task that first stepped it (weakly, as the pin's
+generator, which does not refer to its task at all) and that task's event
+loop; a task whose result is the stream it stepped is then no cycle, and one
+whose context refers back to it is a cycle the collector frees.
 """
 from __future__ import annotations
 

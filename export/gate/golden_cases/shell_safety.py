@@ -11,8 +11,8 @@ Run with an interpreter of the gate's lock and the pinned checkout first on
 allow - which ``export/gate/golden/shell_safety.jsonl`` holds, ``crates/protocore/tests/hooks_shell_golden.rs`` replays on the crate
 and ``crates/protocore-py/tests/test_hooks_shell.py`` replays on the wheel.
 The policy's answer depends on the interpreter's Unicode database, so the
-corpus is answered by the reference interpreter and by the two of its matrix,
-which answer it alike:
+corpus is answered by the reference interpreter and by every one of its
+matrix (``export/gate/reference_env.toml``), which answer it alike:
 
     PYTHONHASHSEED=0 target/gate/venv-reference/bin/python -P \\
         export/gate/golden_cases/shell_safety.py <pinned tree> > export/gate/golden/shell_safety.jsonl
@@ -37,13 +37,15 @@ if __name__ == "__main__" and sys.argv[1:] == ["--check"]:
     sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "scripts"))
     from _gate_golden import check
 
-    # The three interpreters answer the corpus alike (measured), so one file
-    # holds the answers and each of them is asked for it.
+    import tomllib
+
+    # The interpreters of reference_env.toml answer the corpus alike
+    # (measured), so one file holds the answers and each of them is asked for it.
+    matrix = tomllib.loads((Path(__file__).resolve().parents[1] / "reference_env.toml").read_text())["matrix"]
     raise SystemExit(check("export/gate/golden_cases/shell_safety.py", "shell_safety.jsonl", ["{tree}"])
-                     or check("export/gate/golden_cases/shell_safety.py", "shell_safety.jsonl", ["{tree}"],
-                              version="3.13.12")
-                     or check("export/gate/golden_cases/shell_safety.py", "shell_safety.jsonl", ["{tree}"],
-                              version="3.14.3"))
+                     or next((rc for version in matrix
+                              if (rc := check("export/gate/golden_cases/shell_safety.py", "shell_safety.jsonl",
+                                              ["{tree}"], version=version))), 0))
 
 TREE = Path(sys.argv[1])
 sys.path.insert(0, str(TREE))
