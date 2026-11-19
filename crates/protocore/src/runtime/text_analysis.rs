@@ -468,9 +468,47 @@ pub fn analyze(text: &str) -> Vec<String> {
 
 pub mod pyre;
 
+/// The minor version (`sys.version_info.minor`; the major is 3) of the
+/// interpreter whose `str` and `re` the text analysis answers as, when no
+/// interpreter said otherwise: 14, the gate's reference interpreter
+/// (CPython 3.14). A Rust host without Python gets these answers.
+pub const DEFAULT_PYTHON_MINOR: u32 = 14;
+
+static PYTHON_MINOR: std::sync::atomic::AtomicU32 =
+    std::sync::atomic::AtomicU32::new(DEFAULT_PYTHON_MINOR);
+
+/// The interpreter the text analysis answers as: what [`set_python_minor`]
+/// set last, else [`DEFAULT_PYTHON_MINOR`].
+///
+/// What reads it - the tables of [`pystr`], the translation of a pattern by
+/// [`pyre`] - is the pin's behaviour on that interpreter, where the
+/// interpreters differ (their Unicode databases, `re`'s rules). The Python
+/// binding sets it once, from `sys.version_info`, when its extension is
+/// imported and before anything reads it.
+pub fn python_minor() -> u32 {
+    PYTHON_MINOR.load(std::sync::atomic::Ordering::Relaxed)
+}
+
+/// Answer as CPython `3.<minor>` from now on. A pattern already compiled
+/// keeps the answers of the interpreter it was compiled for, so a host sets
+/// this before it analyses any text.
+pub fn set_python_minor(minor: u32) {
+    PYTHON_MINOR.store(minor, std::sync::atomic::Ordering::Relaxed);
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_interpreter_is_the_reference_until_a_host_names_another() {
+        assert_eq!(DEFAULT_PYTHON_MINOR, 14);
+        let before = python_minor();
+        set_python_minor(12);
+        assert_eq!(python_minor(), 12);
+        set_python_minor(before);
+        assert_eq!(python_minor(), before);
+    }
 
     /// `bool(re.search(pattern, text, flags))` on the reference interpreter
     /// (3.12), for patterns with each translated construct.

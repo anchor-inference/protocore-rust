@@ -71,8 +71,53 @@ def abandoned(close_loop: bool) -> dict:
     return out
 
 
+def without_the_collector(count: int = 20) -> dict:
+    """``count`` turns left mid-way so on one running loop, the collector
+    switched off: which of the tasks, engines and providers their last
+    reference freed, and the state and lifecycle coordinates of the first
+    engine once the loop ran on."""
+    import test_query_b_throw_probe as probe
+    from protocore.runtime import query
+
+    loop = asyncio.new_event_loop()
+    refs: list[tuple[weakref.ref, weakref.ref, weakref.ref]] = []
+    first_engine = None
+
+    async def step(e):
+        gen = query._query_raw(e)
+        await gen.__anext__()
+        asyncio.current_task().kept = gen
+
+    gc.collect()
+    gc.disable()
+    try:
+        for index in range(count):
+            e = probe.text_engine()
+            if index == 0:
+                first_engine = e
+            task = loop.create_task(step(e))
+            loop.run_until_complete(task)
+            refs.append((weakref.ref(task), weakref.ref(e), weakref.ref(e.llm)))
+            del task, e
+        for _ in range(5):
+            loop.run_until_complete(asyncio.sleep(0))
+        fired = probe.FIRED[id(first_engine.lifecycle_hooks)]
+        out = {
+            "tasks_alive": sum(t() is not None for t, _, _ in refs),
+            "engines_alive": sum(e() is not None for _, e, _ in refs[1:]),
+            "providers_alive": sum(p() is not None for _, _, p in refs[1:]),
+            "state": first_engine.state.value,
+            "fired": [point for point, _ in fired],
+        }
+    finally:
+        gc.enable()
+        loop.close()
+    return out
+
+
 def main() -> None:
-    json.dump({"loop_closed": abandoned(True), "loop_running": abandoned(False)}, sys.stdout, sort_keys=True)
+    json.dump({"loop_closed": abandoned(True), "loop_running": abandoned(False),
+               "without_the_collector": without_the_collector()}, sys.stdout, sort_keys=True)
 
 
 if __name__ == "__main__":

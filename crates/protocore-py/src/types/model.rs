@@ -1166,6 +1166,26 @@ pub fn split_host<'py>(
     host: &[&str],
     input: Option<&Bound<'py, PyAny>>,
 ) -> PyResult<(Value, HostFields)> {
+    // A `datetime` field given an object rather than text (`model_datetime`):
+    // the document reads what Pydantic reads of it, and a `datetime` object
+    // is held as given.
+    if let Some(given) = input
+        && let Some((stood_in, held)) = crate::types::model_datetime::split(py, model, given)?
+    {
+        let (document, fields) =
+            split_host_dated(py, checks, model, host, Some(stood_in.as_any()))?;
+        return Ok((document, fields.with(py, held)));
+    }
+    split_host_dated(py, checks, model, host, input)
+}
+
+fn split_host_dated<'py>(
+    py: Python<'py>,
+    checks: Option<&crate::types::model_input::ClassChecks>,
+    model: &str,
+    host: &[&str],
+    input: Option<&Bound<'py, PyAny>>,
+) -> PyResult<(Value, HostFields)> {
     // A float field given `inf`, `-inf` or `nan` (see `model_non_finite`).
     if let Some(given) = input
         && let Some((stood_in, held)) = crate::types::model_non_finite::split(
@@ -1866,6 +1886,14 @@ pub fn replace_dict(obj: &Bound<'_, PyAny>, dict: &Bound<'_, PyDict>) -> PyResul
         return Err(PyErr::fetch(obj.py()));
     }
     Ok(())
+}
+
+/// Whether dump keywords ask for the JSON mode.
+pub fn dump_mode_is_json(kwargs: Option<&Bound<'_, PyDict>>) -> PyResult<bool> {
+    let Some(mode) = kwargs.map(|k| k.get_item("mode")).transpose()?.flatten() else {
+        return Ok(false);
+    };
+    Ok(mode.extract::<String>().is_ok_and(|mode| mode == "json"))
 }
 
 /// Write every entry of `values` into the instance dictionary of `obj`.
@@ -2619,10 +2647,15 @@ macro_rules! frozen_py_model {
                         host.push((name.to_string(), value));
                         continue;
                     }
+                    // A `datetime` object a `datetime` field holds is kept as
+                    // the object; the document carries its text.
+                    if Self::stamp_fields(py).contains(&name) && value.is_instance_of::<pyo3::types::PyDateTime>() {
+                        host.push((name.to_string(), value.clone()));
+                    }
                     // A float field holding `inf`, `-inf` or `nan`: the
                     // document carries the nearest finite number and the
                     // instance keeps the object (see `model_non_finite`).
-                    if let Some(stand_in) = $crate::types::model_non_finite::stand_in(&value)? {
+                    else if let Some(stand_in) = $crate::types::model_non_finite::stand_in(&value)? {
                         let before = held.as_ref().and_then(|all| all.iter().find(|(n, _)| n == name).map(|(_, v)| v));
                         if before != Some(&serde_json::Value::from(stand_in)) {
                             replaced.push((name, serde_json::Value::from(stand_in)));
@@ -2690,11 +2723,19 @@ macro_rules! frozen_py_model {
                 given: $crate::types::pydantic::GivenFields,
                 checked: bool,
             ) -> PyResult<Self> {
-                let inner: $ty = $crate::frozen_py_model!(@load $load, document)
-                    .map_err(|e| $crate::types::pydantic::pydantic_validation_error(py, $pyname, &e))?;
-                if checked && let Some(check) = $crate::frozen_py_model!(@checks $ty, $checks) {
-                    check(&inner).map_err(|e| $crate::types::pydantic::pydantic_validation_error(py, $pyname, &e))?;
-                }
+                // A `datetime` object a field holds is read as itself, not as
+                // the text the document states it as.
+                // The checks too: a check that reads the value's own document
+                // again meets the same text.
+                let exact = $crate::types::model_datetime::exact_values(py, Self::stamp_fields(py), &host)?;
+                let inner: $ty = protocore::contracts::types::timestamp::with_python_values(exact, || -> PyResult<$ty> {
+                    let inner: $ty = $crate::frozen_py_model!(@load $load, document)
+                        .map_err(|e| $crate::types::pydantic::pydantic_validation_error(py, $pyname, &e))?;
+                    if checked && let Some(check) = $crate::frozen_py_model!(@checks $ty, $checks) {
+                        check(&inner).map_err(|e| $crate::types::pydantic::pydantic_validation_error(py, $pyname, &e))?;
+                    }
+                    Ok(inner)
+                })?;
                 Ok(Self { inner: std::sync::Arc::new(inner), given, host, pristine: false, assigned: Default::default(), private: Default::default() })
             }
 
@@ -2832,6 +2873,9 @@ macro_rules! frozen_py_model {
                     // text it serialises to: a caller comparing with `is`
                     // against a member would otherwise never match.
                     let _ = (name, raw);
+                    if let Some(read) = $crate::types::model_datetime::field_read(py, Self::stamp_fields(py), name, raw, &self.given) {
+                        return Some(read);
+                    }
                     if freeze && Self::FROZEN_JSON.contains(&name) {
                         return Some($crate::types::model::freeze_json(py, raw.clone()).map(|frozen| frozen.unbind()));
                     }
@@ -2855,6 +2899,12 @@ macro_rules! frozen_py_model {
             fn own_layout(py: Python<'_>) -> &'static $crate::types::model_fields::Layout {
                 static LAYOUT: pyo3::sync::PyOnceLock<&'static $crate::types::model_fields::Layout> = pyo3::sync::PyOnceLock::new();
                 LAYOUT.get_or_init(py, || $crate::types::model_fields::layout(py, $pyname))
+            }
+
+            /// The fields declared `datetime` (or `datetime | None`), found once.
+            fn stamp_fields(py: Python<'_>) -> &'static [&'static str] {
+                static FOUND: pyo3::sync::PyOnceLock<&'static [&'static str]> = pyo3::sync::PyOnceLock::new();
+                FOUND.get_or_init(py, || $crate::types::model_datetime::stamp_fields(py, $pyname))
             }
 
             /// The mirrored fields declared as a `dict[str, Any]`, found once.
@@ -2995,7 +3045,13 @@ macro_rules! frozen_py_model {
                     _ => None,
                 };
                 let mut copy = match (&declared_update, quick) {
-                    (_, Some(mut quick)) => {
+                    (Some(updated), Some(mut quick)) => {
+                        quick.given = this.given.with(update)?;
+                        quick.assigned = this.assigned.clone();
+                        quick.host = $crate::types::model_datetime::host_after_update(py, Self::stamp_fields(py), &quick.host, updated)?;
+                        quick
+                    }
+                    (None, Some(mut quick)) => {
                         quick.given = this.given.with(update)?;
                         quick.assigned = this.assigned.clone();
                         quick
@@ -3006,13 +3062,14 @@ macro_rules! frozen_py_model {
                         let document = $crate::types::pydantic::dump_value(&*this.inner)?;
                         let (document, mut kept, rewritten) =
                             $crate::types::model::copy_update(py, document, Some(updated), Self::HOST)?;
-                        let copy = match Self::from_document(py, document, this.host.clone(), given.clone(), false) {
+                        let held = $crate::types::model_datetime::host_after_update(py, Self::stamp_fields(py), &this.host, updated)?;
+                        let copy = match Self::from_document(py, document, held.clone(), given.clone(), false) {
                             Ok(copy) => copy,
                             // A value of the wrong type for its field: the Rust value
                             // keeps the previous one, Python reads the value given.
                             Err(_) => {
                                 kept.extend(rewritten);
-                                Self { inner: this.inner.clone(), given, host: this.host.clone(), pristine: false, assigned: this.assigned.clone(), private: this.private.clone() }
+                                Self { inner: this.inner.clone(), given, host: held, pristine: false, assigned: this.assigned.clone(), private: this.private.clone() }
                             }
                         };
                         let host = copy.host.with(py, kept);
@@ -3262,7 +3319,14 @@ macro_rules! frozen_py_model {
                 )?;
                 let dumped = $crate::types::pydantic::respelled_dump(py, slf, dumped)?;
                 let dumped = $crate::types::model::host_dump(py, $pyname, dumped, &host, &given, kwargs)?;
-                $crate::types::model::dump_beyond_data(py, $pyname, Self::mapping_mirrors(py), bound.as_any(), &current.host, dumped, kwargs)
+                let dumped = $crate::types::model::dump_beyond_data(py, $pyname, Self::mapping_mirrors(py), bound.as_any(), &current.host, dumped, kwargs)?;
+                // A python-mode dump hands back the very `datetime` a field
+                // holds, as the reference's does.
+                let stamps = Self::stamp_fields(py);
+                if stamps.is_empty() || $crate::types::model::dump_mode_is_json(kwargs)? {
+                    return Ok(dumped);
+                }
+                $crate::types::model_datetime::held_in_dump(py, stamps, &Self::materialized(&bound)?, dumped)
             }
 
             #[pyo3(signature = (*args, **kwargs))]

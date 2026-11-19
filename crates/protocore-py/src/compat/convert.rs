@@ -256,15 +256,11 @@ impl FromHost for HostValue {
     }
 }
 
-/// A `datetime` of the contracts: `datetime.fromisoformat` of its ISO form,
-/// aware with its offset or naive as it is.
+/// A `datetime` of the contracts, aware with its offset (to the second) as a
+/// fixed `datetime.timezone`, or naive as it is.
 impl ToHost for protocore::contracts::types::Timestamp {
     fn to_host(self, py: Python<'_>) -> PyResult<Py<PyAny>> {
-        Ok(py
-            .import("datetime")?
-            .getattr("datetime")?
-            .call_method1("fromisoformat", (self.to_iso(),))?
-            .unbind())
+        crate::types::model_datetime::stamp_to_py_fixed(py, &self)
     }
 }
 

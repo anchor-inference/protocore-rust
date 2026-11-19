@@ -35,6 +35,8 @@ Probe = getattr(_native, "_GcRaceProbe", None)
 pytestmark = pytest.mark.skipif(Probe is None, reason="needs the rt-testing feature")
 
 COLLECTIONS = 300
+#: The collecting thread's pause between two collections, in seconds.
+COLLECTOR_PAUSE = 0.001
 
 
 class Record:
@@ -114,10 +116,16 @@ def test_turns_on_workers_and_a_collecting_thread_leave_the_host_objects_whole()
     if force is not None:
         force(0)
     stop = threading.Event()
+    collections = [0]
 
     def collect() -> None:
+        # A millisecond between collections: the loop's thread gets the GIL
+        # between two of them (without the pause a full collection on a large
+        # heap held it for most of each second on 3.14).
         while not stop.is_set():
             gc.collect()
+            collections[0] += 1
+            stop.wait(COLLECTOR_PAUSE)
 
     collector = threading.Thread(target=collect)
     collector.start()
@@ -154,6 +162,8 @@ def test_turns_on_workers_and_a_collecting_thread_leave_the_host_objects_whole()
         collector.join()
         if force is not None:
             force(None)
+    # The collections ran among the turns, not only before or after them.
+    assert collections[0] >= 40, f"{collections[0]} collections over 40 turns"
 
 
 reuse_answer = getattr(_native, "_gc_arc_reuse_answer", None)

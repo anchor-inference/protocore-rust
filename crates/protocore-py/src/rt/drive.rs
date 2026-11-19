@@ -349,6 +349,35 @@ impl ConsumerTask {
         }
     }
 
+    /// Keep `task` alone, without its context: weakly when it takes a weak
+    /// reference.
+    pub(crate) fn task_only(task: &Bound<'_, PyAny>) -> Self {
+        match pyo3::types::PyWeakrefReference::new(task) {
+            Ok(weak) => Self {
+                task: weak.into_any().unbind(),
+                weak: true,
+                context: None,
+            },
+            Err(_) => Self {
+                task: task.clone().unbind(),
+                weak: false,
+                context: None,
+            },
+        }
+    }
+
+    /// Report the task to the collector when it is held strongly (a task
+    /// that takes no weak reference): a cycle can run through it then.
+    pub(crate) fn trace_strong(
+        &self,
+        visit: &pyo3::PyVisit<'_>,
+    ) -> Result<(), pyo3::PyTraverseError> {
+        if self.weak {
+            return Ok(());
+        }
+        visit.call(&self.task)
+    }
+
     /// The task, while it is alive.
     pub(crate) fn task<'py>(&self, py: Python<'py>) -> Option<Bound<'py, PyAny>> {
         use pyo3::types::PyWeakrefMethods;

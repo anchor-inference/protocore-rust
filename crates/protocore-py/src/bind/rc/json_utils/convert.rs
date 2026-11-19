@@ -315,6 +315,9 @@ pub(super) fn record_python_minor(py: Python<'_>) -> PyResult<()> {
         .getattr("minor")?
         .extract()?;
     let _ = PYTHON_MINOR.set(minor);
+    // What native code parses with no host installed (a turn on a worker)
+    // answers as this interpreter too.
+    protocore::json_utils::host::set_default_python_minor(minor);
     Ok(())
 }
 

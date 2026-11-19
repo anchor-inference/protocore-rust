@@ -87,9 +87,7 @@ def plain(value: Any) -> Any:
         return ["exc", type(value).__name__, str(value)]
     if callable(value) and not isinstance(value, type) and hasattr(value, "__name__") and type(value).__name__ in ("function", "builtin_function_or_method"):
         return ["callable", value.__name__]
-    # Pydantic parses a timezone to its own ``TzInfo(0)``; the native reading gives ``datetime.timezone.utc``
-    # (the same offset, a different class: listed in ``test_contracts_core_parity.py``).
-    return ["repr", repr(value).replace("TzInfo(0)", "datetime.timezone.utc").replace("TzInfo(UTC)", "datetime.timezone.utc")]
+    return ["repr", repr(value)]
 
 
 def unqualified(text: str) -> str:

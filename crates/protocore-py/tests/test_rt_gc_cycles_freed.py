@@ -30,6 +30,9 @@ import pytest
 import test_engine_surface_gc_cycles as cycles
 from conftest import _native
 
+#: The collecting thread's pause between two collections, in seconds.
+COLLECTOR_PAUSE = 0.001
+
 ROUNDS = 100
 
 
@@ -140,9 +143,13 @@ def test_the_cycles_are_freed_while_turns_run_on_workers_and_another_thread_coll
     collections = [0]
 
     def collect() -> None:
+        # A millisecond between collections: the loop's thread gets the GIL
+        # between two of them, while a collection still lands in every step
+        # of a turn (a full one takes longer than the pause on any heap).
         while not stop.is_set():
             gc.collect()
             collections[0] += 1
+            stop.wait(COLLECTOR_PAUSE)
 
     gc.collect()
     before = _alive(cycles._Provider)
@@ -174,7 +181,8 @@ def test_the_cycles_are_freed_while_turns_run_on_workers_and_another_thread_coll
         collector.join()
         if force is not None:
             force(None)
-    assert collections[0] > 0
+    # The collections ran among the turns, not only before or after them.
+    assert collections[0] >= 60, f"{collections[0]} collections over 60 turns"
     gc.collect()
     left = _alive(cycles._Provider) - before
     assert left == 0, f"{left} of 60 engine cycles survived (resurrected, never freed)"

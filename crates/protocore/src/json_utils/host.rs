@@ -18,9 +18,26 @@
 
 use std::cell::Cell;
 
-/// The minor version of CPython 3 answered for when no host says: 3.12,
-/// the oldest the reference supports and the one its gate runs.
-pub const DEFAULT_PYTHON_MINOR: u32 = 12;
+/// The minor version of CPython 3 answered for when no host says and
+/// [`set_default_python_minor`] was not called: 3.14, the interpreter the
+/// gate runs the reference on. A Rust host without Python gets its answers.
+pub const DEFAULT_PYTHON_MINOR: u32 = 14;
+
+static DEFAULT_MINOR: std::sync::atomic::AtomicU32 =
+    std::sync::atomic::AtomicU32::new(DEFAULT_PYTHON_MINOR);
+
+/// The version answered for on a thread with no host installed (a native
+/// turn on a worker of the runtime): what [`set_default_python_minor`] set
+/// last, else [`DEFAULT_PYTHON_MINOR`].
+pub fn default_python_minor() -> u32 {
+    DEFAULT_MINOR.load(std::sync::atomic::Ordering::Relaxed)
+}
+
+/// Answer as CPython `3.<minor>` where no host is installed. The Python
+/// binding sets it once, from `sys.version_info`, when it is imported.
+pub fn set_default_python_minor(minor: u32) {
+    DEFAULT_MINOR.store(minor, std::sync::atomic::Ordering::Relaxed);
+}
 
 /// `sys.get_int_max_str_digits()` of an interpreter started without
 /// `-X int_max_str_digits` or `PYTHONINTMAXSTRDIGITS`.
@@ -34,7 +51,7 @@ pub const INT_MAX_STR_DIGITS_THRESHOLD: usize = 640;
 pub trait PythonHost {
     /// `sys.version_info.minor` (the major version is 3).
     fn python_minor(&self) -> u32 {
-        DEFAULT_PYTHON_MINOR
+        default_python_minor()
     }
 
     /// `sys.get_int_max_str_digits()`; 0 means no limit.
@@ -66,7 +83,11 @@ pub trait PythonHost {
 /// CPython's defaults: no names, no non-ASCII identifiers.
 struct DefaultHost;
 
-impl PythonHost for DefaultHost {}
+impl PythonHost for DefaultHost {
+    fn python_minor(&self) -> u32 {
+        default_python_minor()
+    }
+}
 
 static DEFAULT_HOST: DefaultHost = DefaultHost;
 

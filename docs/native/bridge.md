@@ -392,9 +392,16 @@ says whether it is in place.
 `test_rt_gc_traverse_stable.py` changes such state from a thread of its own
 while the host collects.
 
-A turn stream reports its event loop and its consumer's task, and a clear
-drops them, so a task whose result is a stream it ran to the end is collected.
-The drive, which the runtime's thread that polls the turn shares, keeps only a
+A turn stream keeps its consumer's task by a weak reference (the task
+itself only for a task that takes none, which it then reports to the
+collector) and reports its event loop; a clear drops them. A task that keeps
+the stream it stepped (its result, an attribute) is so no cycle and goes with
+its last reference, as the pin's task that keeps the async generator it
+stepped does: not at the collector's next pass, which with the incremental
+collector of 3.14 may come thousands of turns later, while each such turn
+holds its native state (`test_rt_stream_abandon_probe.py`,
+`without_the_collector`; `test_rt_stream_cycles.py`, the `RssAnon` of a
+thousand turns left mid-way). The drive, which the runtime's thread that polls the turn shares, keeps only a
 weak reference to the consumer's task, and that task's context
 (`task.get_context()`, in a copy of which the drive's later calls are made),
 which the stream reports to the collector with the copies its gather

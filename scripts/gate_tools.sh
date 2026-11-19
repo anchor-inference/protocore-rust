@@ -18,7 +18,7 @@
 #   maturin     maturin and auditwheel, by sha256 of every file (export/gate/build_tools.lock)
 #   python      python3 for the gate's own scripts: a venv of reference_env.toml's
 #               `python` (installed by uv) with PyYAML (by hash), first on PATH -
-#               the scripts need 3.12, check_workflow.py reads YAML
+#               the scripts need 3.12 or later, check_workflow.py reads YAML
 # GATE_TOOLS_PYTHONS: interpreters for uv to install; each must be in
 # export/gate/reference_env.toml. GATE_TOOLS_DOWNLOADS: where downloads are
 # kept between jobs (default $HOME/.cache/gate-tools); a kept file is checked
@@ -131,7 +131,7 @@ if want python; then
     uv python install -q "$reference"
     uv venv -q --allow-existing --python "$reference" "$HOME/.local/gate-python"
     requirement=$HOME/.local/gate-python/requirements.txt
-    echo "pyyaml==$GATE_PYYAML_VERSION --hash=sha256:$GATE_PYYAML_SHA256 --hash=sha256:$GATE_PYYAML_SHA256_CP312" \
+    echo "pyyaml==$GATE_PYYAML_VERSION --hash=sha256:$GATE_PYYAML_SHA256 --hash=sha256:$GATE_PYYAML_SHA256_CP312 --hash=sha256:$GATE_PYYAML_SHA256_CP314" \
         > "$requirement"
     uv pip install -q --python "$HOME/.local/gate-python/bin/python" --only-binary :all: --require-hashes -r "$requirement"
     echo "tool python3 $("$HOME/.local/gate-python/bin/python3" -c 'import sys, yaml; print(sys.version.split()[0], "PyYAML", yaml.__version__)')"

@@ -34,10 +34,12 @@ GATE_RUSTUP_VERSION=1.29.3
 GATE_RUSTUP_SHA256_X86_64=b1c8cb14e30889e7e2999e6b69e62d9e9b9ffc0f4df8180564d306d9680e6c55
 # The nightly Miri and cargo-fuzz run on (hosted jobs).
 GATE_NIGHTLY=nightly-2026-11-12
-# PyYAML for check_workflow.py (gate_tools.sh `python`): the manylinux x86_64 wheels for CPython 3.11 and 3.12.
+# PyYAML for check_workflow.py (gate_tools.sh `python`, on reference_env.toml's `python`): the manylinux x86_64
+# wheels for CPython 3.11, 3.12 and 3.14.
 GATE_PYYAML_VERSION=6.0.3
 GATE_PYYAML_SHA256=b8bb0864c5a28024fac8a632c443c87c5aa6f215c0b126c449ae1a150412f31d
 GATE_PYYAML_SHA256_CP312=ba1cc08a7ccde2d2ec775841541641e4548226580ab850948cbfda66a1befcdc
+GATE_PYYAML_SHA256_CP314=c458b6d084f9b935061bc36216e8a69a7e293a2f1e68bf956dcd9e6cbcd143f5
 # qemu-aarch64-static (multiarch/qemu-user-static v7.2.0-1) for the aarch64 smoke.
 GATE_QEMU_URL=https://github.com/multiarch/qemu-user-static/releases/download/v7.2.0-1/qemu-aarch64-static
 GATE_QEMU_SHA256=dce64b2dc6b005485c7aa735a7ea39cb0006bf7e5badc28b324b2cd0c73d883f
