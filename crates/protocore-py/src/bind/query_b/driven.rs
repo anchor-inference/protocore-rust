@@ -92,18 +92,31 @@ pub(super) fn events(py: Python<'_>, engine: QueryEngine, job: Job) -> PyResult<
 }
 
 /// The async generators of the area, each over the native stream its
-/// opener returns: an `async for` over it, `aclose()` on it.
+/// opener returns: an `async for` over it, `aclose()` on it. An exception
+/// `athrow()` raises at its `yield` is thrown in at the event the turn is
+/// handing on (`TurnStream.throw`) when the reference's generator yields that
+/// event from its own frame (`throws`), where the turn raises it as that
+/// generator does; otherwise it leaves the generator, which closes the turn,
+/// as it leaves a generator that yields what it iterates.
 const GENERATORS: &str = r#"
-def build(opener, name):
+def build(opener, name, throws):
     async def generator(*args, **kwargs):
         turn = opener(*args, **kwargs)
         try:
+            step = turn.next()
             while True:
                 try:
-                    event = await turn.next()
+                    event = await step
                 except StopAsyncIteration:
                     return
-                yield event
+                try:
+                    yield event
+                except Exception as exc:
+                    step = turn.throw(exc) if throws else None
+                    if step is None:
+                        raise
+                else:
+                    step = turn.next()
         finally:
             await turn.close()
 
@@ -113,12 +126,14 @@ def build(opener, name):
 "#;
 
 /// Publish the async generator `name` over the opener `opener` of the
-/// query namespace `ns`.
+/// query namespace `ns`; `throws`: an exception thrown in at its `yield`
+/// goes to the turn ([`GENERATORS`]).
 pub(super) fn publish_generator(
     m: &Bound<'_, PyModule>,
     ns: &Bound<'_, PyModule>,
     opener: &str,
     name: &str,
+    throws: bool,
 ) -> PyResult<()> {
     let py = m.py();
     let source = std::ffi::CString::new(GENERATORS)
@@ -132,6 +147,6 @@ pub(super) fn publish_generator(
     module.delattr("__file__")?;
     let generator = module
         .getattr("build")?
-        .call1((ns.getattr(opener)?, name))?;
+        .call1((ns.getattr(opener)?, name, throws))?;
     crate::surface::namespace::publish(m, MODULE, name, generator)
 }

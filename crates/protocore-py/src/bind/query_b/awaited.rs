@@ -457,7 +457,13 @@ pub(super) fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
             }
             _ => ns.add_function(wrap_pyfunction!(_open_projected_turn_events, &ns)?)?,
         }
-        publish_generator(m, &ns, opener, name)?;
+        // `_query_raw` catches what its own `yield` raises (`except
+        // Exception`, then `run_finalize`); `_stream_one_assistant_message`
+        // yields the turn's events from its own frame, inside the attempt's
+        // `try`. The others yield what they iterate, or nothing a host
+        // throws into.
+        let throws = matches!(name, "_query_raw" | "_stream_one_assistant_message");
+        publish_generator(m, &ns, opener, name, throws)?;
     }
     Ok(())
 }
