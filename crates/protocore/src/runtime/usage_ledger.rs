@@ -56,7 +56,10 @@ impl UsageRow {
 
     /// Its input and output tokens together.
     pub fn total_tokens(&self) -> i64 {
-        self.input_tokens + self.output_tokens
+        // A resumed row's counts are held to `±(2**53 - 1)` and a recorded
+        // one comes from counts held to the same range, so the sum is exact;
+        // a row built past it saturates rather than panics.
+        self.input_tokens.saturating_add(self.output_tokens)
     }
 }
 
