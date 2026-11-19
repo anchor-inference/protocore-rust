@@ -62,7 +62,8 @@ pub(crate) struct PyEventBus {
 impl PyEventBus {
     fn __traverse__(&self, visit: pyo3::PyVisit<'_>) -> Result<(), pyo3::PyTraverseError> {
         crate::gc::guarded(|| {
-            crate::gc::traverse_locked(|| {
+            let key = std::ptr::from_ref(&self.bus) as usize;
+            crate::gc::traverse_locked_at(key, || {
                 self.bus
                     .try_each(|handler| crate::gc::Trace::trace(handler, &visit))
             })
