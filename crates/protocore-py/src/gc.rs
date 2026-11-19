@@ -155,6 +155,12 @@ thread_local! {
     });
 }
 
+/// Whether a collection the hook opened is under way.
+#[cfg(feature = "rt-testing")]
+pub(crate) fn in_collection() -> bool {
+    collection().is_some()
+}
+
 /// The collection under way, if the hook opened one.
 fn collection() -> Option<u64> {
     let now = COLLECTION.load(Ordering::Acquire);

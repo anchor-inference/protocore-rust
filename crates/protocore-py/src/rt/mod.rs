@@ -152,7 +152,9 @@ pub(crate) fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
         ns.add_class::<testing::TestState>()?;
         ns.add_class::<testing::TraversePanics>()?;
         ns.add_class::<testing::GcRaceProbe>()?;
+        ns.add_class::<testing::GcLockHoldProbe>()?;
         ns.add_function(wrap_pyfunction!(testing::_traverse_panics, &ns)?)?;
+        ns.add_function(wrap_pyfunction!(testing::_gc_arc_reuse_answer, &ns)?)?;
         ns.add_function(wrap_pyfunction!(handoff::_hold_wake_relay, &ns)?)?;
         ns.add_function(wrap_pyfunction!(handoff::_arm_wake_relay, &ns)?)?;
         ns.add_function(wrap_pyfunction!(handoff::_armed_job_ran_in, &ns)?)?;
