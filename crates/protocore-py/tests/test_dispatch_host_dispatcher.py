@@ -481,3 +481,26 @@ async def test_a_dispatchers_dict_replaced_during_a_turn_is_read_again() -> None
     await _run(engine, "read a and b")
     assert sorted(dispatcher.calls) == ["c-1", "c-2"]
     assert engine.run_state.consecutive_error.signature == "Read:TRANSPORT_DOWN"
+
+
+@pytest.mark.asyncio
+async def test_a_dispatcher_class_changed_past_its_version_tags_is_read_at_every_change() -> None:
+    # The interpreter tells a type's watchers of a change only while the
+    # type holds a version tag, and from 3.13 a class is given at most 1000
+    # of them. Each round reads the dispatcher (the assignment), changes its
+    # class, and runs the turn, whose cap must answer from the class as it
+    # is now: past the thousandth change too, as the pin reads it.
+    class _Churned(_FailingDispatcher):
+        pass
+
+    dispatcher = _Churned()
+    stale = []
+    for change in range(1500):
+        down = change % 2 == 0
+        engine = _engine(_failing_batch(), _ReadTool())
+        engine._tool_dispatcher = dispatcher
+        _Churned._resilience_classifier = _TransportDown() if down else None
+        await _run(engine, "read a and b")
+        if (engine.run_state.consecutive_error.signature == "Read:TRANSPORT_DOWN") != down:
+            stale.append(change)
+    assert stale == []

@@ -19,3 +19,10 @@ run = ["python3", "export/gate/golden_cases/tool_retrieval.py", "--check"]
 [[check]]
 name = "golden_tool_deferral"
 run = ["python3", "export/gate/golden_cases/tool_deferral.py", "--check"]
+
+# What Python's re finds for every pattern of the pin over the corpus texts
+# (crates/protocore/tests/tools_pyre_corpus.rs): asked again of the reference
+# interpreter and the pinned checkout, it must come out the same.
+[[check]]
+name = "pyre_corpus"
+run = ["python3", "export/scripts/gen_pyre_corpus.py", "--check"]

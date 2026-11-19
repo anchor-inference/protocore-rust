@@ -466,161 +466,7 @@ pub fn analyze(text: &str) -> Vec<String> {
         .collect()
 }
 
-/// A pattern of the reference, written for Python's `re`, as the `regex`
-/// crate has to read it to match what `re` matches.
-///
-/// Both engines take their classes and their case folding from Unicode, but
-/// their tables part at two places: Python's `\s` (`str.isspace()`) also
-/// matches the information separators U+001C..U+001F, and Python's
-/// IGNORECASE folds `i` and `I` together with `İ` (U+0130, whose lowercase
-/// is `i`) and `ı` (U+0131, which `re` holds equivalent to `i`), where the
-/// crate's simple case folding has neither. Every other fold of `re` (the
-/// Kelvin sign, the long s, the micro sign, ...) is the crate's too.
-pub mod pyre {
-    /// `pattern` with `\s` and `\S` as Python's, and, where the pattern is
-    /// case-insensitive (`ignorecase`, or a leading inline flag group with
-    /// `i`), every `i` and `I` it matches - a literal, in a class, in a
-    /// range of a class - matching `İ` and `ı` too. Escapes, group names,
-    /// inline flags and `\p{...}` names are kept as written.
-    pub fn translate(pattern: &str, ignorecase: bool) -> String {
-        let chars: Vec<char> = pattern.chars().collect();
-        let ignorecase =
-            ignorecase || leading_flags(&chars).is_some_and(|flags| flags.contains('i'));
-        let mut out = String::with_capacity(pattern.len() + 16);
-        let mut at = 0;
-        // In a class: whether it covers `i` or `I` (so `İ` and `ı` join it).
-        let mut class: Option<bool> = None;
-        while at < chars.len() {
-            let c = chars[at];
-            if c == '\\' && at + 1 < chars.len() {
-                let next = chars[at + 1];
-                match next {
-                    's' => out.push_str(r"[\s\x1c-\x1f]"),
-                    'S' => out.push_str(r"[\S&&[^\x1c-\x1f]]"),
-                    'p' | 'P' | 'x' if chars.get(at + 2) == Some(&'{') => {
-                        let end = chars[at..]
-                            .iter()
-                            .position(|&c| c == '}')
-                            .map_or(chars.len(), |p| at + p + 1);
-                        out.extend(&chars[at..end]);
-                        at = end;
-                        continue;
-                    }
-                    _ => {
-                        out.push('\\');
-                        out.push(next);
-                    }
-                }
-                at += 2;
-                continue;
-            }
-            match class {
-                Some(covers) => {
-                    if c == ']' {
-                        if ignorecase && covers {
-                            out.push_str("\u{130}\u{131}");
-                        }
-                        out.push(']');
-                        class = None;
-                    } else if chars.get(at + 1) == Some(&'-')
-                        && chars.get(at + 2).is_some_and(|&hi| hi != ']' && hi != '\\')
-                    {
-                        let hi = chars[at + 2];
-                        let range = c..=hi;
-                        class = Some(covers || range.contains(&'i') || range.contains(&'I'));
-                        out.push(c);
-                        out.push('-');
-                        out.push(hi);
-                        at += 3;
-                        continue;
-                    } else {
-                        class = Some(covers || c == 'i' || c == 'I');
-                        out.push(c);
-                    }
-                    at += 1;
-                }
-                None => {
-                    if c == '[' {
-                        out.push('[');
-                        at += 1;
-                        if chars.get(at) == Some(&'^') {
-                            out.push('^');
-                            at += 1;
-                        }
-                        // A `]` first in a class is one of its members.
-                        if chars.get(at) == Some(&']') {
-                            out.push(']');
-                            at += 1;
-                        }
-                        class = Some(false);
-                        continue;
-                    }
-                    if c == '(' && chars.get(at + 1) == Some(&'?') {
-                        let end = group_header_end(&chars, at);
-                        out.extend(&chars[at..end]);
-                        at = end;
-                        continue;
-                    }
-                    if ignorecase && (c == 'i' || c == 'I') {
-                        out.push_str("[iI\u{130}\u{131}]");
-                    } else {
-                        out.push(c);
-                    }
-                    at += 1;
-                }
-            }
-        }
-        out
-    }
-
-    /// The flags of a leading `(?flags)` group of `chars`.
-    fn leading_flags(chars: &[char]) -> Option<String> {
-        if chars.first() != Some(&'(') || chars.get(1) != Some(&'?') {
-            return None;
-        }
-        let flags: String = chars[2..]
-            .iter()
-            .take_while(|c| c.is_ascii_alphabetic())
-            .collect();
-        (chars.get(2 + flags.len()) == Some(&')')).then_some(flags)
-    }
-
-    /// Where the header of the group opened at `start` (`(?`) ends: after
-    /// the flags of `(?flags)` / `(?flags:`, after the name of `(?P<name>`
-    /// / `(?<name>`, after `(?:`, `(?=`, `(?!`, `(?<=`, `(?<!`.
-    fn group_header_end(chars: &[char], start: usize) -> usize {
-        let mut at = start + 2;
-        let named = match chars.get(at) {
-            Some('P') if chars.get(at + 1) == Some(&'<') => Some(at + 2),
-            Some('<') if !matches!(chars.get(at + 1), Some('=') | Some('!')) => Some(at + 1),
-            _ => None,
-        };
-        if let Some(from) = named {
-            return chars[from..]
-                .iter()
-                .position(|&c| c == '>')
-                .map_or(chars.len(), |p| from + p + 1);
-        }
-        while at < chars.len() && (chars[at].is_ascii_alphabetic() || chars[at] == '-') {
-            at += 1;
-        }
-        if matches!(chars.get(at), Some(':' | ')' | '=' | '!')) {
-            at += 1;
-        } else if chars.get(at) == Some(&'<') && matches!(chars.get(at + 1), Some('=') | Some('!'))
-        {
-            at += 2;
-        }
-        at
-    }
-
-    /// `re.compile(pattern)` (case-insensitive with `ignorecase`) as the
-    /// `regex` crate compiles it.
-    pub fn compile(pattern: &str, ignorecase: bool) -> Result<regex::Regex, regex::Error> {
-        regex::RegexBuilder::new(&translate(pattern, ignorecase))
-            .case_insensitive(ignorecase)
-            .build()
-    }
-}
+pub mod pyre;
 
 #[cfg(test)]
 mod tests {
@@ -657,6 +503,18 @@ mod tests {
             (r"(?:in|on)", true, "\u{130}N", true),
             (r"\bkelvin\b", true, "\u{212a}elv\u{131}n", true),
             (r"x\x{2014}i", true, "x\u{2014}\u{131}", true),
+            // `\w` is `str.isalnum()` or `_`: a decomposed `ё` ends a word
+            // before its combining mark, and `²` is a word character.
+            (r"\bвс(?:е|ё)\b", false, "вс\u{435}\u{308} ясно", true),
+            (r"\b\d+\b", false, "code 12\u{b2}", false),
+            (r"^\w+$", false, "x\u{b2}", true),
+            (r"^\w+$", false, "e\u{301}", false),
+            // A scoped flag folds its group only.
+            (r"(?i:i)", false, "\u{130}", true),
+            (r"(?i)(?-i:i)", false, "\u{130}", false),
+            (r"(?i)(?-i:i)", false, "I", false),
+            (r"a$", false, "a\n", true),
+            (r"a\Z", false, "a\n", false),
         ];
         for &(pattern, ignorecase, text, expected) in cases {
             let compiled = pyre::compile(pattern, ignorecase).expect(pattern);

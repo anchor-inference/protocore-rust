@@ -306,10 +306,11 @@ pub struct SkillLoadedBundles(pub Vec<crate::contracts::skills::SkillBundle>);
 pub const COMMAND_NAME_PATTERN_SOURCE: &str = r"<command-name>([^<\s][^<]*?)</command-name>";
 
 /// `_COMMAND_NAME_PATTERN`.
-static COMMAND_NAME_PATTERN: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
-    crate::runtime::text_analysis::pyre::compile(COMMAND_NAME_PATTERN_SOURCE, true)
-        .expect("the command-name pattern compiles")
-});
+static COMMAND_NAME_PATTERN: std::sync::LazyLock<crate::runtime::text_analysis::pyre::Regex> =
+    std::sync::LazyLock::new(|| {
+        crate::runtime::text_analysis::pyre::compile(COMMAND_NAME_PATTERN_SOURCE, true)
+            .expect("the command-name pattern compiles")
+    });
 
 /// The opening tag every match of [`COMMAND_NAME_PATTERN`] starts with.
 const COMMAND_NAME_OPEN: &[u8] = b"<command-name>";

@@ -44,6 +44,7 @@ files = [
     "crates/protocore-py/src/bind/tools/**",
     "crates/protocore/src/runtime/text_analysis/**",
     "export/scripts/gen_text_tables.py",
+    "export/scripts/gen_pyre_corpus.py",
     "export/gate/golden_cases/tool_retrieval.py",
     "export/gate/golden/tool_retrieval.jsonl",
     "export/gate/golden_cases/tool_deferral.py",

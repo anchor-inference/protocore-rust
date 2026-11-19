@@ -137,7 +137,11 @@ in the three modules.
   reads them: `HostToolDispatcher::settle` reads the object again only when
   its type (or a base) or its instance `__dict__` changed since the last
   read, which the interpreter's type and dictionary watchers tell
-  (`host_dispatcher/watch.rs`, one atomic load when nothing changed). An
+  (`host_dispatcher/watch.rs`, one atomic load when nothing changed). The
+  interpreter calls a type's watchers only while the type holds a version
+  tag, and from 3.13 a class has at most 1000 of them: a type left without
+  one after a read (a class changed more than a thousand times) has its
+  object read at every application. An
   `_apply_consecutive_error_cap` or `_error_signature` defined on the
   object or a class of its MRO is refused at the assignment, or - defined
   later - at the next application. A generator that ends without a `DispatchOutcome` is
@@ -326,10 +330,12 @@ and two delegations of one message overlapping.
   crate's lenient `json.loads` (`NaN` becomes `null`, a value no path
   field holds).
 
-- A `$regex` matcher is read with Python's `\s` and case folding; one the
-  `regex` crate cannot compile (a look-around, a backreference) reads as one
-  that could match - the call goes the serial way - with a WARNING
-  `DIAG query.hook_matcher.regex_unread` naming the pattern.
+- A `$regex` matcher is read as `re` reads it (`runtime::text_analysis::pyre`:
+  look-arounds and backreferences included) and compiled once per pattern;
+  one `re` refuses is no match, as on the pin. One `re` reads and the crate
+  does not (`\N{...}`) reads as one that could match - the call goes the
+  serial way - with one WARNING `DIAG query.hook_matcher.regex_unread`
+  naming the pattern, not one per call (`test_dispatch_hook_regex_unread.py`).
 - A subclass of `ToolDispatcher` calls `super().__init__(registry=..., ...)`,
   bound by the pin's signature, and assigns `self._roles` and the other
   attributes itself, as on the pin (`test_dispatch_subclass_init.py`).
