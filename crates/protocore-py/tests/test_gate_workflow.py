@@ -41,7 +41,7 @@ SELF = "    runs-on: [self-hosted, linux, x64, protocore-rust]\n"
 
 @pytest.mark.parametrize(("path", "old", "new", "complaint"), [
     (GATE, 'scripts/gate_ci.sh --matrix "$PYTHON"', 'scripts/gate_cix.sh --matrix "$PYTHON"', "--matrix"),
-    (GATE, 'python: ["3.13.12", "3.14.3"]', 'python: ["3.13.12"]', "reference_env.toml's matrix"),
+    (GATE, 'python: ["3.12.13", "3.13.12"]', 'python: ["3.12.13"]', "reference_env.toml's matrix"),
     (GATE, "fail-fast: false", "fail-fast: true", "fail-fast"),
     (GATE, "scripts/gate_ci.sh lint,rust,checks,upstream,bench", "scripts/gate_ci.sh lint,rust,upstream,bench",
      "every group"),

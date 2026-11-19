@@ -50,9 +50,42 @@ class _Text:
         return self.text
 
 
+_FORM_NAMES = None
+
+
+def _form_names():
+    """The bare names ``inspect.formatannotation`` writes: what it strips
+    ``typing.`` from (``Optional``, ``Literal``, ``Annotated``, ``Any``...)
+    and the reprs of the constraint markers in ``Annotated`` metadata
+    (``MinLen``, ``Ge``, ``Strict``...)."""
+    global _FORM_NAMES
+    if _FORM_NAMES is None:
+        import typing
+
+        names = {name: getattr(typing, name) for name in typing.__all__ if hasattr(typing, name)}
+        for source in ("annotated_types", "pydantic.types"):
+            try:
+                found = importlib.import_module(source)
+            except Exception:
+                continue
+            for name in getattr(found, "__all__", ()):
+                value = getattr(found, name, None)
+                if isinstance(value, type):
+                    names.setdefault(name, value)
+        _FORM_NAMES = names
+    return _FORM_NAMES
+
+
 def _evaluated(text, module):
-    """The object the pin's annotation text names, or the text when it does not resolve."""
+    """The object the pin's annotation text names, or the text when it does not resolve.
+
+    The object, not the text, is what ``inspect`` renders, so the signature
+    reads as the pin's on the interpreter it is read on: the table is written
+    on one interpreter, and another renders the same annotation otherwise
+    (``Optional[X]`` is ``X | None`` on 3.14, where ``typing.Union`` is
+    ``types.UnionType``, and ``typing.`` goes from inside such a union)."""
     namespace = dict(vars(sys.modules[module])) if module in sys.modules else {}
+    namespace.update(_form_names())
     for dotted in _DOTTED.findall(text):
         parts = dotted.split(".")
         for end in range(len(parts) - 1, 0, -1):
@@ -61,8 +94,11 @@ def _evaluated(text, module):
             except Exception:
                 continue
             break
+        # A dotted name in the text is a module's path (``datetime.datetime``,
+        # ``collections.abc.Callable``), even where the module's namespace
+        # binds its head to something else (``from datetime import datetime``).
         head = parts[0]
-        if head not in namespace and head in sys.modules:
+        if head in sys.modules:
             namespace[head] = sys.modules[head]
     try:
         return eval(text, namespace)  # noqa: S307 - the pin's own annotation text

@@ -383,7 +383,7 @@ def test_the_binding_tests_run_on_workers_and_the_quiet_files_alone_with_one_sum
     workers, alone = seen
     assert workers[workers.index("-n") + 1] == "4" and any(a.startswith("--ignore=") and a.endswith("test_rt_gil.py")
                                                             for a in workers)
-    assert "-n" not in alone and alone[-1].endswith("test_rt_gil.py")
+    assert "-n" not in alone and any(a.endswith("test_rt_gil.py") for a in alone)
     # One worker is one process over the whole directory, as before.
     seen.clear()
     monkeypatch.setenv("GATE_BINDING_JOBS", "1")

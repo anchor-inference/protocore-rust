@@ -57,6 +57,13 @@ fn every_pattern_of_the_pin_finds_what_re_finds() {
         .iter()
         .map(|t| t.as_str().expect("a text"))
         .collect();
+    // The interpreter that answered: its `re` is the one read.
+    let python = corpus["python"].as_str().expect("the interpreter");
+    let minor: u32 = python
+        .split('.')
+        .nth(1)
+        .and_then(|minor| minor.parse().ok())
+        .expect("major.minor");
     let patterns = corpus["patterns"].as_array().expect("patterns");
     assert!(patterns.len() >= 120, "{} patterns", patterns.len());
     let mut cases = 0;
@@ -65,7 +72,7 @@ fn every_pattern_of_the_pin_finds_what_re_finds() {
         let source = row["pattern"].as_str().expect("pattern");
         let flags = pyre::Flags::from_bits(row["flags"].as_u64().expect("flags") as u32);
         let name = row["name"].as_str().expect("name");
-        let re = match pyre::compile_with(source, flags) {
+        let re = match pyre::compile_for(source, flags, minor) {
             Ok(re) => re,
             Err(error) => {
                 wrong.push(format!("{name} {source:?}: not compiled: {error}"));

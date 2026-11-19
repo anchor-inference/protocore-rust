@@ -6,7 +6,10 @@
 The tables of ``crates/protocore-py/src/surface/facade_signatures/`` are the
 pin's ``inspect.signature`` of every callable the extension cannot state
 itself (``export/scripts/gen_pin_signatures.py``). Each of them, imported
-from the facade, has exactly the pin's signature, and what the pin declares
+from the facade, has exactly the signature the pin's object has on the
+interpreter the test runs on (the table is written on one interpreter, and
+another renders the same annotations otherwise: ``Optional[X]`` reads
+``X | None`` on 3.14), and what the pin declares
 ``async`` is a coroutine function (or an async generator function) again:
 ``mock.create_autospec`` makes an ``AsyncMock`` of it.
 """
@@ -16,7 +19,10 @@ import asyncio
 import importlib
 import inspect
 import json
+import os
 import re
+import subprocess
+import sys
 from pathlib import Path
 from unittest import mock
 
@@ -29,6 +35,46 @@ INDEX = json.loads((TABLES / "index.json").read_text(encoding="utf-8"))
 ROWS = json.loads((TABLES / "rows.json").read_text(encoding="utf-8"))
 #: An object's address in a repr, which the table does not keep.
 ADDRESS = re.compile(r" at 0x[0-9a-f]+")
+
+#: Run on the pinned checkout: ``inspect.signature`` of each key, as text.
+_PIN_SIGNATURES = r"""
+import importlib, inspect, json, re, sys, warnings
+warnings.simplefilter("ignore")
+sys.path.insert(0, sys.argv[1])
+address = re.compile(r" at 0x[0-9a-f]+")
+out = {}
+for key in json.load(sys.stdin):
+    module, _, path = key.partition(":")
+    obj = importlib.import_module(module)
+    for part in path.split("."):
+        obj = getattr(obj, part)
+    out[key] = address.sub("", str(inspect.signature(obj)))
+json.dump(out, sys.stdout)
+"""
+
+
+def _pinned_tree() -> Path:
+    if os.environ.get("PROTOCORE_PINNED_TREE"):
+        return Path(os.environ["PROTOCORE_PINNED_TREE"])
+    root = Path(__file__).resolve().parents[3]
+    fields = dict(
+        line.split("=", 1) for line in (root / "export" / "UPSTREAM").read_text().splitlines()
+        if "=" in line and not line.startswith("#")
+    )
+    return root / "export" / "pinned" / fields["commit"].strip()
+
+
+@pytest.fixture(scope="module")
+def pin_signatures() -> dict[str, str]:
+    """The pin's signature of every row, read on this very interpreter."""
+    tree = _pinned_tree()
+    assert (tree / "protocore").is_dir(), f"no pinned checkout at {tree}; set PROTOCORE_PINNED_TREE"
+    env = {**os.environ, "PYTHONDONTWRITEBYTECODE": "1"}
+    env.pop("PYTHONPATH", None)
+    out = subprocess.run([sys.executable, "-P", "-c", _PIN_SIGNATURES, str(tree)], input=json.dumps(sorted(ROWS)),
+                         capture_output=True, text=True, env=env, cwd="/", timeout=300)
+    assert out.returncode == 0, out.stderr[-4000:]
+    return json.loads(out.stdout)
 
 
 def _resolve(key: str):
@@ -45,10 +91,10 @@ def test_every_row_was_applied() -> None:
 
 
 @pytest.mark.parametrize("key", sorted(ROWS))
-def test_the_facade_object_reads_as_the_pin(key: str) -> None:
+def test_the_facade_object_reads_as_the_pin(key: str, pin_signatures: dict[str, str]) -> None:
     row = ROWS[key]
     obj = _resolve(key)
-    assert ADDRESS.sub("", str(inspect.signature(obj))) == row["sig"]
+    assert ADDRESS.sub("", str(inspect.signature(obj))) == pin_signatures[key]
     assert inspect.iscoroutinefunction(obj) is (row["async"] == "co")
     assert inspect.isasyncgenfunction(obj) is (row["async"] == "ag")
 

@@ -391,7 +391,11 @@ at every history size; no callback holds the loop > 2 ms during a turn at
 3k; a repeated snapshot at 3k <= 5 ms; anonymous memory after 20 runs within
 +-10% of anonymous memory after the history) and the reference's numbers at the pin with the
 configuration they were taken in; `bench/record_baseline.py` records it
-again (pinned to cores 2-5).
+again (pinned to cores 2-5). The targets are absolute (milliseconds, a share
+of the process's own memory) and the collector's rows are judged against the
+pin measured in the same run on the same interpreter, so neither depends on
+the interpreter the gate runs; the reference's numbers in the file were
+taken on 3.12.13 and are shown beside the wheel's, not judged against.
 
 `bench/bench_gate.py` judges the wheel: the four targets from the turn
 scenarios, each `pass`, `miss` or `not yet native`, and the components, the wheel's median against the pin's,
@@ -465,8 +469,8 @@ self-hosted runner is down:
 | `fuzz` | hosted | every target of `fuzz/` (`cargo fuzz list`) for 60 s, `-rss_limit_mb=4096 -timeout=30`, cargo-fuzz 0.13.2 on the pinned nightly; a crash, leak, OOM or timeout fails the job, the input is kept as an artifact |
 | `pr-review`, `approve` | hosted | pull requests only: see "who runs what where" |
 | `wheels` | self-hosted | `wheels.yml`: the manylinux_2_28 wheels, the sdist, the gate's wheel, their manifest, the smoke |
-| `gate` | self-hosted | the whole of `scripts/gate.sh` on `python`, on the wheels of `wheels` |
-| `matrix` (3.13.12, 3.14.3) | self-hosted | `scripts/gate_matrix.sh <version>` (the binding's tests and the pin's suite), on the same wheels |
+| `gate` | self-hosted | the whole of `scripts/gate.sh` on `python` (3.14.3, the version the owner's hosts run), on the wheels of `wheels` |
+| `matrix` (3.12.13, 3.13.12) | self-hosted | `scripts/gate_matrix.sh <version>` (the binding's tests and the pin's suite), on the same wheels |
 | `debug` | self-hosted | `scripts/gate_debug.sh`: the areas `stream`, `dispatch` (with `test_deep_nesting_guard.py` and the cancellation tests) and `integration` and `tests/scenarios/test_stop.py` of the pin on debug wheels (`GATE_WHEEL_PROFILE=debug`: both wheels without `--release`, debug assertions on). A `debug_assert!` that a race trips (a panic) is an open failure of its node: the job is red until it is fixed, never hidden |
 
 Every gate job runs `scripts/gate_ci.sh <groups>` (or `--matrix <version>`,
