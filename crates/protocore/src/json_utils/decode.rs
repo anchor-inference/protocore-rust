@@ -513,6 +513,16 @@ mod tests {
 
     static PYTHON_314: Python314 = Python314;
 
+    struct Python312;
+
+    impl host::PythonHost for Python312 {
+        fn python_minor(&self) -> u32 {
+            12
+        }
+    }
+
+    static PYTHON_312: Python312 = Python312;
+
     fn message(text: &str) -> String {
         host::with_host(&PYTHON_314, || {
             loads(&PyStr::from(text))
@@ -521,9 +531,29 @@ mod tests {
         })
     }
 
+    /// With no host installed (a turn on a worker of the runtime) the
+    /// parsers answer as the interpreter the binding named, and before any
+    /// did, as the gate's reference: CPython 3.14.
+    #[test]
+    fn without_a_host_the_default_interpreter_answers() {
+        assert_eq!(host::default_python_minor(), host::DEFAULT_PYTHON_MINOR);
+        assert_eq!(host::DEFAULT_PYTHON_MINOR, 14);
+        let refusal = loads(&PyStr::from("[1,]"))
+            .expect_err("refused")
+            .to_string();
+        assert_eq!(
+            refusal,
+            "Illegal trailing comma before end of array: line 1 column 3 (char 2)"
+        );
+    }
+
     #[test]
     fn cpython_3_12_reports_what_it_expected_after_a_trailing_comma() {
-        let refusal = |text: &str| loads(&PyStr::from(text)).expect_err("refused").to_string();
+        let refusal = |text: &str| {
+            host::with_host(&PYTHON_312, || {
+                loads(&PyStr::from(text)).expect_err("refused").to_string()
+            })
+        };
         assert_eq!(
             refusal("{\"a\": 1,}"),
             "Expecting property name enclosed in double quotes: line 1 column 9 (char 8)"

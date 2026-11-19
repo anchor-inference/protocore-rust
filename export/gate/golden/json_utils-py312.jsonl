@@ -1,7 +1,7 @@
-{"case": "python", "input": null, "expect": [3, 14]}
+{"case": "python", "input": null, "expect": [3, 12]}
 {"case": "loads", "input": "{\"a\": 1}", "expect": {"value": {"dict": [["a", {"int": "1"}]]}}}
-{"case": "loads", "input": "{\"a\": 1,}", "expect": {"raise": "JSONDecodeError", "message": "Illegal trailing comma before end of object: line 1 column 8 (char 7)", "cause": null}}
-{"case": "loads", "input": "[1,]", "expect": {"raise": "JSONDecodeError", "message": "Illegal trailing comma before end of array: line 1 column 3 (char 2)", "cause": null}}
+{"case": "loads", "input": "{\"a\": 1,}", "expect": {"raise": "JSONDecodeError", "message": "Expecting property name enclosed in double quotes: line 1 column 9 (char 8)", "cause": null}}
+{"case": "loads", "input": "[1,]", "expect": {"raise": "JSONDecodeError", "message": "Expecting value: line 1 column 4 (char 3)", "cause": "suppressed"}}
 {"case": "loads", "input": "{\"a\" 1}", "expect": {"raise": "JSONDecodeError", "message": "Expecting ':' delimiter: line 1 column 6 (char 5)", "cause": null}}
 {"case": "loads", "input": "[1 2]", "expect": {"raise": "JSONDecodeError", "message": "Expecting ',' delimiter: line 1 column 4 (char 3)", "cause": null}}
 {"case": "loads", "input": "\"\\x\"", "expect": {"raise": "JSONDecodeError", "message": "Invalid \\escape: line 1 column 2 (char 1)", "cause": null}}
@@ -276,7 +276,7 @@
 {"case": "parse_any", "input": "{'a': 1e999}", "expect": {"value": {"dict": [["a", {"float": "inf"}]]}}}
 {"case": "parse_any", "input": "[1111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111 + 1j]", "expect": {"raise": "OverflowError", "message": "int too large to convert to float", "cause": null}}
 {"case": "parse_any", "input": "{'x': 1, 'x': 2}", "expect": {"value": {"dict": [["x", {"int": "2"}]]}}}
-{"case": "parse_any", "input": "{1 - 0j: 'a', -0.0 + 0j: 'b', 2 - 1j: 'c'}", "expect": {"value": {"dict": [[{"complex": ["1.0", "-0.0"]}, "a"], [{"complex": ["0.0", "0.0"]}, "b"], [{"complex": ["2.0", "-1.0"]}, "c"]]}}}
+{"case": "parse_any", "input": "{1 - 0j: 'a', -0.0 + 0j: 'b', 2 - 1j: 'c'}", "expect": {"value": {"dict": [[{"complex": ["1.0", "0.0"]}, "a"], [{"complex": ["0.0", "0.0"]}, "b"], [{"complex": ["2.0", "-1.0"]}, "c"]]}}}
 {"case": "parse_any", "input": "['a', 'b',\n 'c']", "expect": {"value": ["a", "b", "c"]}}
 {"case": "parse_any", "input": "[\n  1,\n  2\n]", "expect": {"value": [{"int": "1"}, {"int": "2"}]}}
 {"case": "parse_any", "input": "{'a':1}\n", "expect": {"value": {"dict": [["a", {"int": "1"}]]}}}
@@ -1828,8 +1828,8 @@
 {"case": "parse_complete_json_any", "input": "Thinking Process:\n\n\n\n{}", "expect": {"value": {"dict": []}}}
 {"case": "parse_complete_json_any", "input": "pre Thinking Process:\n\n{}", "expect": {"value": {"dict": []}}}
 {"case": "parse_complete_json", "input": "{\"a\": 1}", "expect": {"value": {"dict": [["a", {"int": "1"}]]}}}
-{"case": "parse_complete_json", "input": "{\"a\": 1,}", "expect": {"raise": "OutputParserException", "message": "failed to parse JSON: Illegal trailing comma before end of object: line 1 column 8 (char 7)", "cause": "JSONDecodeError"}}
-{"case": "parse_complete_json", "input": "[1,]", "expect": {"raise": "OutputParserException", "message": "failed to parse JSON: Illegal trailing comma before end of array: line 1 column 3 (char 2)", "cause": "JSONDecodeError"}}
+{"case": "parse_complete_json", "input": "{\"a\": 1,}", "expect": {"raise": "OutputParserException", "message": "failed to parse JSON: Expecting property name enclosed in double quotes: line 1 column 9 (char 8)", "cause": "JSONDecodeError"}}
+{"case": "parse_complete_json", "input": "[1,]", "expect": {"raise": "OutputParserException", "message": "failed to parse JSON: Expecting value: line 1 column 4 (char 3)", "cause": "JSONDecodeError"}}
 {"case": "parse_complete_json", "input": "{\"a\" 1}", "expect": {"raise": "OutputParserException", "message": "failed to parse JSON: Expecting ':' delimiter: line 1 column 6 (char 5)", "cause": "JSONDecodeError"}}
 {"case": "parse_complete_json", "input": "[1 2]", "expect": {"raise": "OutputParserException", "message": "failed to parse JSON: Expecting ',' delimiter: line 1 column 4 (char 3)", "cause": "JSONDecodeError"}}
 {"case": "parse_complete_json", "input": "\"\\x\"", "expect": {"raise": "OutputParserException", "message": "failed to parse JSON: Invalid \\escape: line 1 column 2 (char 1)", "cause": "JSONDecodeError"}}
@@ -1969,7 +1969,7 @@
 {"case": "parse_complete_json", "input": "{\"\": \"\"}", "expect": {"value": {"dict": [["", ""]]}}}
 {"case": "parse_complete_json", "input": "{\"a\": 1, \"b\": [1, 2]}", "expect": {"value": {"dict": [["a", {"int": "1"}], ["b", [{"int": "1"}, {"int": "2"}]]]}}}
 {"case": "parse_complete_json", "input": "{\"a\": 1, \"b\": \"incomp", "expect": {"raise": "OutputParserException", "message": "failed to parse JSON: Unterminated string starting at: line 1 column 15 (char 14)", "cause": "JSONDecodeError"}}
-{"case": "parse_complete_json", "input": "{\"a\": 1, \"b\": 2,}", "expect": {"raise": "OutputParserException", "message": "failed to parse JSON: Illegal trailing comma before end of object: line 1 column 16 (char 15)", "cause": "JSONDecodeError"}}
+{"case": "parse_complete_json", "input": "{\"a\": 1, \"b\": 2,}", "expect": {"raise": "OutputParserException", "message": "failed to parse JSON: Expecting property name enclosed in double quotes: line 1 column 17 (char 16)", "cause": "JSONDecodeError"}}
 {"case": "parse_complete_json", "input": "{\"a\": 1, \"c\":", "expect": {"raise": "OutputParserException", "message": "failed to parse JSON: Expecting value: line 1 column 14 (char 13)", "cause": "JSONDecodeError"}}
 {"case": "parse_complete_json", "input": "{\"a\": 1, \"c\": }", "expect": {"raise": "OutputParserException", "message": "failed to parse JSON: Expecting value: line 1 column 15 (char 14)", "cause": "JSONDecodeError"}}
 {"case": "parse_complete_json", "input": "totally not json", "expect": {"raise": "OutputParserException", "message": "failed to parse JSON: Expecting value: line 1 column 1 (char 0)", "cause": "JSONDecodeError"}}
@@ -3177,7 +3177,7 @@
 {"case": "partial", "input": "{'a': 1e999}", "expect": {"value": [{"dict": [["a", {"float": "inf"}]]}, false]}}
 {"case": "partial", "input": "[1111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111 + 1j]", "expect": {"raise": "OverflowError", "message": "int too large to convert to float", "cause": null}}
 {"case": "partial", "input": "{'x': 1, 'x': 2}", "expect": {"value": [{"dict": [["x", {"int": "2"}]]}, false]}}
-{"case": "partial", "input": "{1 - 0j: 'a', -0.0 + 0j: 'b', 2 - 1j: 'c'}", "expect": {"value": [{"dict": [[{"complex": ["1.0", "-0.0"]}, "a"], [{"complex": ["0.0", "0.0"]}, "b"], [{"complex": ["2.0", "-1.0"]}, "c"]]}, false]}}
+{"case": "partial", "input": "{1 - 0j: 'a', -0.0 + 0j: 'b', 2 - 1j: 'c'}", "expect": {"value": [{"dict": [[{"complex": ["1.0", "0.0"]}, "a"], [{"complex": ["0.0", "0.0"]}, "b"], [{"complex": ["2.0", "-1.0"]}, "c"]]}, false]}}
 {"case": "partial", "input": "['a', 'b',\n 'c']", "expect": {"value": [["a", "b", "c"], false]}}
 {"case": "partial", "input": "[\n  1,\n  2\n]", "expect": {"value": [[{"int": "1"}, {"int": "2"}], false]}}
 {"case": "partial", "input": "{'a':1}\n", "expect": {"value": [{"dict": [["a", {"int": "1"}]]}, false]}}
@@ -3537,22 +3537,22 @@
 {"case": "stream", "input": [["\"x\""], false], "expect": {"streaming": [{"value": null}], "buffer": "", "robust": [{"value": null}], "finalize": {"value": "x"}}}
 {"case": "stream", "input": [[" true "], true], "expect": {"streaming": [{"value": null}], "buffer": "", "robust": [{"value": null}], "finalize": {"value": true}}}
 {"case": "stream", "input": [[" true "], false], "expect": {"streaming": [{"value": null}], "buffer": "", "robust": [{"value": null}], "finalize": {"value": true}}}
-{"case": "warnings", "input": "['\\d', '\\q']", "expect": [["\"\\d\" is an invalid escape sequence. Such sequences will not work in the future. Did you mean \"\\\\d\"? A raw string is also an option.", 1], ["\"\\q\" is an invalid escape sequence. Such sequences will not work in the future. Did you mean \"\\\\q\"? A raw string is also an option.", 1]]}
-{"case": "warnings", "input": "['\\d\\q']", "expect": [["\"\\d\" is an invalid escape sequence. Such sequences will not work in the future. Did you mean \"\\\\d\"? A raw string is also an option.", 1]]}
-{"case": "warnings", "input": "[b'\\d']", "expect": [["\"\\d\" is an invalid escape sequence. Such sequences will not work in the future. Did you mean \"\\\\d\"? A raw string is also an option.", 1]]}
-{"case": "warnings", "input": "['\\777']", "expect": [["\"\\777\" is an invalid octal escape sequence. Such sequences will not work in the future. Did you mean \"\\\\777\"? A raw string is also an option.", 1]]}
-{"case": "warnings", "input": "[b'\\400\\d']", "expect": [["\"\\400\" is an invalid octal escape sequence. Such sequences will not work in the future. Did you mean \"\\\\400\"? A raw string is also an option.", 1]]}
-{"case": "warnings", "input": "['\\d\\777']", "expect": [["\"\\d\" is an invalid escape sequence. Such sequences will not work in the future. Did you mean \"\\\\d\"? A raw string is also an option.", 1]]}
-{"case": "warnings", "input": "['''\n\\d''']", "expect": [["\"\\d\" is an invalid escape sequence. Such sequences will not work in the future. Did you mean \"\\\\d\"? A raw string is also an option.", 2]]}
-{"case": "warnings", "input": "[\n'\\d']", "expect": [["\"\\d\" is an invalid escape sequence. Such sequences will not work in the future. Did you mean \"\\\\d\"? A raw string is also an option.", 2]]}
-{"case": "warnings", "input": "['a' '\\d']", "expect": [["\"\\d\" is an invalid escape sequence. Such sequences will not work in the future. Did you mean \"\\\\d\"? A raw string is also an option.", 1]]}
+{"case": "warnings", "input": "['\\d', '\\q']", "expect": [["invalid escape sequence '\\d'", 1], ["invalid escape sequence '\\q'", 1]]}
+{"case": "warnings", "input": "['\\d\\q']", "expect": [["invalid escape sequence '\\d'", 1]]}
+{"case": "warnings", "input": "[b'\\d']", "expect": [["invalid escape sequence '\\d'", 1]]}
+{"case": "warnings", "input": "['\\777']", "expect": [["invalid octal escape sequence '\\777'", 1]]}
+{"case": "warnings", "input": "[b'\\400\\d']", "expect": [["invalid octal escape sequence '\\400'", 1]]}
+{"case": "warnings", "input": "['\\d\\777']", "expect": [["invalid escape sequence '\\d'", 1]]}
+{"case": "warnings", "input": "['''\n\\d''']", "expect": [["invalid escape sequence '\\d'", 2]]}
+{"case": "warnings", "input": "[\n'\\d']", "expect": [["invalid escape sequence '\\d'", 2]]}
+{"case": "warnings", "input": "['a' '\\d']", "expect": [["invalid escape sequence '\\d'", 1]]}
 {"case": "warnings", "input": "[r'\\d']", "expect": []}
-{"case": "warnings", "input": "['\\8']", "expect": [["\"\\8\" is an invalid escape sequence. Such sequences will not work in the future. Did you mean \"\\\\8\"? A raw string is also an option.", 1]]}
-{"case": "warnings", "input": "[b'\\u1234']", "expect": [["\"\\u\" is an invalid escape sequence. Such sequences will not work in the future. Did you mean \"\\\\u\"? A raw string is also an option.", 1]]}
-{"case": "warnings", "input": "['\\400']", "expect": [["\"\\400\" is an invalid octal escape sequence. Such sequences will not work in the future. Did you mean \"\\\\400\"? A raw string is also an option.", 1]]}
+{"case": "warnings", "input": "['\\8']", "expect": [["invalid escape sequence '\\8'", 1]]}
+{"case": "warnings", "input": "[b'\\u1234']", "expect": [["invalid escape sequence '\\u'", 1]]}
+{"case": "warnings", "input": "['\\400']", "expect": [["invalid octal escape sequence '\\400'", 1]]}
 {"case": "warnings", "input": "['\\\u00e9']", "expect": []}
-{"case": "warnings", "input": "['''\n\\d''', \n'\\q']", "expect": [["\"\\d\" is an invalid escape sequence. Such sequences will not work in the future. Did you mean \"\\\\d\"? A raw string is also an option.", 2], ["\"\\q\" is an invalid escape sequence. Such sequences will not work in the future. Did you mean \"\\\\q\"? A raw string is also an option.", 3]]}
-{"case": "warnings", "input": "['a\\\nb\\d']", "expect": [["\"\\d\" is an invalid escape sequence. Such sequences will not work in the future. Did you mean \"\\\\d\"? A raw string is also an option.", 2]]}
+{"case": "warnings", "input": "['''\n\\d''', \n'\\q']", "expect": [["invalid escape sequence '\\d'", 2], ["invalid escape sequence '\\q'", 3]]}
+{"case": "warnings", "input": "['a\\\nb\\d']", "expect": [["invalid escape sequence '\\d'", 2]]}
 {"case": "diff", "input": [{"dict": [["a", {"int": "1"}]]}, [{"int": "1"}]], "expect": [["replace", "/", [{"int": "1"}]]]}
 {"case": "diff", "input": [{"dict": [["a", {"int": "1"}], ["b", {"int": "2"}]]}, {"dict": [["a", {"int": "1"}], ["c", {"int": "3"}]]}], "expect": [["add", "/c", {"int": "3"}], ["remove", "/b", null]]}
 {"case": "diff", "input": [[{"int": "1"}, {"int": "2"}], [{"int": "1"}, {"int": "2"}, {"int": "3"}]], "expect": [["replace", "/", [{"int": "1"}, {"int": "2"}, {"int": "3"}]]]}
