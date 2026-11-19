@@ -115,6 +115,8 @@ fn splitlines(text: &str) -> Vec<String> {
 #[derive(Debug, Default)]
 pub struct LineDecoder {
     buffer: Vec<String>,
+    /// The bytes of `buffer`, the unfinished line.
+    buffered: usize,
     trailing_cr: bool,
 }
 
@@ -141,7 +143,9 @@ impl LineDecoder {
             .is_some_and(|c| NEWLINE_CHARS.contains(&c));
         let mut lines = splitlines(&text);
         if lines.len() == 1 && !trailing_newline {
-            self.buffer.push(lines.swap_remove(0));
+            let piece = lines.swap_remove(0);
+            self.buffered += piece.len();
+            self.buffer.push(piece);
             return Vec::new();
         }
         if !self.buffer.is_empty() {
@@ -153,11 +157,18 @@ impl LineDecoder {
                 lines[0] = joined;
             }
             self.buffer.clear();
+            self.buffered = 0;
         }
         if !trailing_newline && let Some(last) = lines.pop() {
+            self.buffered = last.len();
             self.buffer = vec![last];
         }
         lines
+    }
+
+    /// The bytes of the unfinished line held so far.
+    pub fn buffered_len(&self) -> usize {
+        self.buffered
     }
 
     /// Returns the unfinished last line, if any, once the body is over.
@@ -167,6 +178,7 @@ impl LineDecoder {
         }
         let line = self.buffer.concat();
         self.buffer.clear();
+        self.buffered = 0;
         self.trailing_cr = false;
         vec![line]
     }
@@ -187,6 +199,12 @@ impl BodyLines {
             return Vec::new();
         }
         self.lines.decode(&text)
+    }
+
+    /// The bytes of the unfinished line held so far, a character cut by
+    /// the last chunk's end included.
+    pub fn buffered_len(&self) -> usize {
+        self.lines.buffered_len() + self.text.pending.len()
     }
 
     /// The end of the body: the line still buffered.
@@ -219,6 +237,8 @@ pub enum SseItem {
 #[derive(Debug, Default)]
 pub struct SseDecoder {
     buffer: Vec<String>,
+    /// The bytes the event joined so far will have.
+    buffered: usize,
 }
 
 impl SseDecoder {
@@ -228,16 +248,23 @@ impl SseDecoder {
             if self.buffer.is_empty() {
                 return None;
             }
+            self.buffered = 0;
             return Some(SseItem::Data(std::mem::take(&mut self.buffer).join("\n")));
         }
         if line.starts_with(':') {
             return Some(SseItem::Comment);
         }
         if let Some(data) = line.strip_prefix("data:") {
-            self.buffer
-                .push(data.strip_prefix(' ').unwrap_or(data).to_owned());
+            let data = data.strip_prefix(' ').unwrap_or(data);
+            self.buffered += data.len() + usize::from(!self.buffer.is_empty());
+            self.buffer.push(data.to_owned());
         }
         None
+    }
+
+    /// The bytes of the event the lines so far have opened and not closed.
+    pub fn buffered_len(&self) -> usize {
+        self.buffered
     }
 
     /// The event the body ended in the middle of is still delivered.
@@ -245,6 +272,7 @@ impl SseDecoder {
         if self.buffer.is_empty() {
             None
         } else {
+            self.buffered = 0;
             Some(SseItem::Data(std::mem::take(&mut self.buffer).join("\n")))
         }
     }
@@ -730,6 +758,26 @@ mod tests {
         lines.extend(body.push(b"\ndata: b\n\n:x"));
         lines.extend(body.finish());
         assert_eq!(lines, ["data: a", "data: b", "", ":x"]);
+    }
+
+    #[test]
+    fn the_unfinished_line_and_event_are_measured() {
+        let mut body = BodyLines::default();
+        assert!(body.push(b"data: ab").is_empty());
+        assert!(body.push(b"cd").is_empty());
+        assert_eq!(body.buffered_len(), 10);
+        assert_eq!(body.push(b"\n"), ["data: abcd"]);
+        assert_eq!(body.buffered_len(), 0);
+        // A cut character waits in the decoder and is counted there.
+        assert!(body.push(&"é".as_bytes()[..1]).is_empty());
+        assert_eq!(body.buffered_len(), 1);
+        let mut sse = SseDecoder::default();
+        assert_eq!(sse.push_line("data: abc"), None);
+        assert_eq!(sse.push_line("data:de"), None);
+        assert_eq!(sse.push_line("event: x"), None);
+        assert_eq!(sse.buffered_len(), "abc\nde".len());
+        assert_eq!(sse.push_line(""), Some(SseItem::Data("abc\nde".into())));
+        assert_eq!(sse.buffered_len(), 0);
     }
 
     #[test]

@@ -113,7 +113,9 @@ impl RunWorkLedger {
         if self.max_child_runs == UNLIMITED {
             return -1;
         }
-        (self.max_child_runs - self.child_runs_started).max(0)
+        self.max_child_runs
+            .saturating_sub(self.child_runs_started)
+            .max(0)
     }
 
     /// Whether `call_id` has already been charged against this ledger.
@@ -180,7 +182,7 @@ impl RunWorkLedger {
         if self.max_child_runs == UNLIMITED {
             return "";
         }
-        let remaining = self.max_child_runs - self.child_runs_started;
+        let remaining = self.max_child_runs.saturating_sub(self.child_runs_started);
         if remaining <= 0 {
             return SUBAGENT_RUN_BUDGET_EXHAUSTED;
         }
@@ -484,5 +486,14 @@ mod tests {
         assert_eq!(odd.tokens_charged(), 0);
         assert_eq!(odd.charged_call_ids().collect::<Vec<_>>(), ["x"]);
         assert!(mint_run_work_ledger(None, Some(9)).max_tokens() == 9);
+    }
+
+    #[test]
+    fn the_remaining_runs_of_a_cap_at_the_end_of_i64_do_not_overflow() {
+        // A cap of `i64::MAX` with a restored count below zero: the pin's
+        // difference is past `i64` and the tree may still start runs.
+        let ledger = RunWorkLedger::restore(i64::MAX, 0, -5, 0, None::<Vec<String>>);
+        assert_eq!(ledger.remaining_child_runs(), i64::MAX);
+        assert_eq!(ledger.delegation_refusal_reason(1), "");
     }
 }

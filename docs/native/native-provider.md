@@ -26,6 +26,7 @@ tests on it (below).
 | retries, backoff, the wait of a 429, the idle watchdog | the turn, by `LoopConstants`, from the `ProviderFailure` of the error (`retryable`, `retry_after_seconds`). The provider retries nothing itself. |
 | TLS roots | the system store (`rustls-platform-verifier`) plus `HttpOptions.ca_file`; with `trust_env` (the default) `SSL_CERT_FILE`, else `SSL_CERT_DIR`, replaces the system store, as it replaces `certifi`'s in `httpx` |
 | proxy | `HttpOptions.proxy` for every request; else, with `trust_env`, what `httpx.AsyncClient()` picks from the environment (below) |
+| body limits | `HttpOptions.max_response_bytes` (64 MiB: a whole completion or counting answer), `max_error_body_bytes` (1 MiB: the body of an HTTP 400+), `max_sse_event_bytes` (16 MiB: one event of a stream before its blank line, the unfinished line included), counted on the decoded bytes; `drain_after_done_ms` (5 s: how long the rest of a stream is read after `[DONE]` for the connection's reuse) |
 
 ## The callbacks
 
@@ -134,7 +135,7 @@ are `blocked` and keep the check RED.
   awaiting task closes the connection; `aclose()` of a stream does too.
 * A stream ends at `[DONE]` without waiting for the rest of the body, which
   is then read to its end on the runtime (up to 64 KiB, within the read
-  timeout), so the connection goes back to the pool even when the server
+  timeout and `drain_after_done_ms`), so the connection goes back to the pool even when the server
   ends the body in a write of its own; `httpx` closes a connection whose body
   it had not read to the end.
 * The message of a transport error follows `httpx` for the cases the parity
@@ -148,6 +149,15 @@ are `blocked` and keep the check RED.
   `asyncio` does with the `aclose()` of an abandoned generator. A loop that is
   gone is an error in the log, never a silent skip. The release happens once
   (`aclose()`, a settled stream and one never iterated release nothing more).
+* A response is held to the body limits of `HttpOptions` (above); `httpx`
+  reads a body of any size. Past a limit the call fails with an
+  `LLMProviderError` (reason `server_error`, not retryable: a server that
+  sent that much once sends it again) whose message names the limit, and
+  the rest of the body is not read; a `Content-Length` past
+  `max_response_bytes` or `max_error_body_bytes` is refused before a byte
+  is read. A host transport's body (`client=`) is checked once it is
+  handed over. `crates/protocore-py/tests/test_native_provider_limits.py`
+  floods each limit with a gibibyte the server never gets to send.
 * The provider has no `_client`; `aclose()` has nothing to close.
 
 ## Event loop
