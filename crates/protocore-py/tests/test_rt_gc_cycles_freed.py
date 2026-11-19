@@ -21,6 +21,7 @@ from __future__ import annotations
 import asyncio
 import gc
 import threading
+import time
 from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from typing import Any
@@ -32,8 +33,21 @@ from conftest import _native
 
 #: The collecting thread's pause between two collections, in seconds.
 COLLECTOR_PAUSE = 0.001
+#: How long a turn waits for the collecting thread's next collection, in seconds.
+COLLECTION_WAIT = 30.0
 
 ROUNDS = 100
+
+
+async def _a_collection_lands(collections: list[int]) -> None:
+    """Wait, inside a running turn, until the collecting thread has collected
+    once more: every turn then meets a collection while its state is live,
+    however fast the turns or slow the collections on this host."""
+    start = collections[0]
+    deadline = time.monotonic() + COLLECTION_WAIT
+    while collections[0] == start:
+        assert time.monotonic() < deadline, "no collection landed inside the turn"
+        await asyncio.sleep(COLLECTOR_PAUSE)
 
 
 def _alive(cls: type) -> int:
@@ -167,7 +181,11 @@ def test_the_cycles_are_freed_while_turns_run_on_workers_and_another_thread_coll
                 provider.engine = engine
                 tool.engine = engine
                 user = Message(role=MessageRole.user, content_blocks=[TextBlock(text="go")])
-                events = [e async for e in engine.run(user)]
+                events = []
+                async for event in engine.run(user):
+                    if not events:
+                        await _a_collection_lands(collections)
+                    events.append(event)
                 assert events
                 assert provider.seen == 2
                 assert provider.note == {"round": [round_]}
@@ -181,7 +199,7 @@ def test_the_cycles_are_freed_while_turns_run_on_workers_and_another_thread_coll
         collector.join()
         if force is not None:
             force(None)
-    # The collections ran among the turns, not only before or after them.
+    # Every turn met at least one collection while it ran.
     assert collections[0] >= 60, f"{collections[0]} collections over 60 turns"
     gc.collect()
     left = _alive(cycles._Provider) - before

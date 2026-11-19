@@ -24,6 +24,7 @@ from __future__ import annotations
 import asyncio
 import gc
 import threading
+import time
 import weakref
 
 import pytest
@@ -37,6 +38,19 @@ pytestmark = pytest.mark.skipif(Probe is None, reason="needs the rt-testing feat
 COLLECTIONS = 300
 #: The collecting thread's pause between two collections, in seconds.
 COLLECTOR_PAUSE = 0.001
+#: How long a turn waits for the collecting thread's next collection, in seconds.
+COLLECTION_WAIT = 30.0
+
+
+async def _a_collection_lands(collections: list[int]) -> None:
+    """Wait, inside a running turn, until the collecting thread has collected
+    once more: every turn then meets a collection while its state is live,
+    however fast the turns or slow the collections on this host."""
+    start = collections[0]
+    deadline = time.monotonic() + COLLECTION_WAIT
+    while collections[0] == start:
+        assert time.monotonic() < deadline, "no collection landed inside the turn"
+        await asyncio.sleep(COLLECTOR_PAUSE)
 
 
 class Record:
@@ -150,8 +164,11 @@ def test_turns_on_workers_and_a_collecting_thread_leave_the_host_objects_whole()
                 llm.queue_tool_call_response(tool_call_id="c1", tool_name="echo", tool_input={"text": "ping"})
                 llm.queue_response(text="done")
                 user = Message(role=MessageRole.user, content_blocks=[TextBlock(text="hi")])
+                landed = False
                 async for _ in engine.run(user):
-                    pass
+                    if not landed:
+                        await _a_collection_lands(collections)
+                        landed = True
                 assert tool_alive() is tool
                 assert tool.marks == {"calls": [1]}
                 assert llm.note == {"round": [round_]}
@@ -162,7 +179,7 @@ def test_turns_on_workers_and_a_collecting_thread_leave_the_host_objects_whole()
         collector.join()
         if force is not None:
             force(None)
-    # The collections ran among the turns, not only before or after them.
+    # Every turn met at least one collection while it ran.
     assert collections[0] >= 40, f"{collections[0]} collections over 40 turns"
 
 
