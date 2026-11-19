@@ -1025,7 +1025,7 @@ fn wait_delay(
     if !waited {
         return Some(budget);
     }
-    Some((began + budget).saturating_sub(timer.now()))
+    Some(began.saturating_add(budget).saturating_sub(timer.now()))
 }
 
 /// The state `_iter_with_idle_watchdog` (`query.py:6170`) keeps between two
