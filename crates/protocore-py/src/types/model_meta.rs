@@ -1067,9 +1067,15 @@ fn as_annotated(
         let Ok(iso) = value.extract::<String>() else {
             return Ok(None);
         };
-        let moment = crate::types::pydantic::parse_datetime(&iso)
-            .map_err(pyo3::exceptions::PyValueError::new_err)?;
-        return Ok(Some(crate::types::pydantic::datetime_to_py(py, moment)?));
+        // Text no reader of the pin reads (an offset of a whole day, which
+        // only a `datetime` object the instance holds itself can have) stays
+        // text here; the dump writes that object over it.
+        return match protocore::contracts::types::Timestamp::parse_str(&iso) {
+            Ok(stamp) => Ok(Some(crate::types::model_datetime::stamp_to_py(
+                py, &stamp, false,
+            )?)),
+            Err(_) => Ok(None),
+        };
     }
     if let Some(spec) = model_spec(py, text) {
         if value.cast::<PyDict>().is_err() {
