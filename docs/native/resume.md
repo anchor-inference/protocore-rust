@@ -26,6 +26,18 @@ Written by this area only (`export/owners.d/resume.toml`); the shared index is
 
 The reference's order (`query_engine.py:3622-4263`): delivery binding, run identity, deadline clock, tree ledger, every parse (history, state, turn count, usage, anchor, continuity, step settings, compaction, interrupts, run cause), then the provider chain (`_restore_provider_chain_position` before `self.history = …`, `:3773-3776`), then the mutations. A refusal (`ResumeError::Refused` → `ValueError`) leaves the engine as it was. A stored `AWAITING` with no pending interrupt is `ResumeError::UnwitnessedAwait` → `UnwitnessedAwaitError`, raised as the pin raises it: after the history (persisted marker forgotten), state, turn count and interrupts were assigned (`:3775-3791`).
 
+**What is read of the mapping** (`bind/resume/snapshot_input.rs`). Only the payload's own fields (`resume::is_snapshot_field`: the restored, identity, continuity, derived and unheld fields) are converted to JSON, when the coroutine is made; any other key is ignored unread, as the reference ignores it, whatever it holds (`object()`, a value nested past any stack). What is converted is walked first, without recursion, against an input budget read from the environment at each resume, and refused with `ValueError` naming the field and the variable before anything changed:
+
+| Variable | Default | Why this value |
+|---|---|---|
+| `PROTOCORE_SNAPSHOT_MAX_DEPTH` | 256 levels | a message's metadata and a tool call's arguments are held to `MAX_DATA_NESTING_DEPTH` (200) by their models, five levels below the payload, so an engine's own payload stays below 206; the conversion recurses once per level, and 256 levels convert on a thread of 256 KiB of stack (400 do, 600 overflow it) |
+| `PROTOCORE_SNAPSHOT_MAX_VALUES` | 2^24 (16 777 216) values, keys included | a history of 3 000 messages is about 10^5 values; two orders of magnitude above |
+| `PROTOCORE_SNAPSHOT_MAX_TEXT` | 2^28 characters of text and keys | at most 1 GiB as UTF-8, far above any context window; it bounds what one conversion copies |
+
+The reference has no such budget; a value of a known field nested past 256 levels that the pin would read (a ``history`` past 200 levels is refused by `Message`'s own validator on both, as `ValidationError` there and as this `ValueError` here) is a loud difference.
+
+**Counters.** The reference counts in Python integers, the engine in `i64`. Every number under `resume::COUNTER_FIELDS` (turn count, usage, compaction, the ledger, the longfile, precondition and nudge counters, the run's work ledger, the usage rows, the lanes, …) and every `int()` the resume reads, a decimal string included, is held to `resume::SNAPSHOT_NUMBER_LIMIT`, the I-JSON range `±(2**53 - 1)`: past it the resume is `ValueError("snapshot <field> is <value>, outside the range a native engine restores a counter from (...)")` before anything changed. Within it a counter can still grow by `2**63 - 2**53` steps and a sum of 1 024 of them stays an `i64`, so no step of a resumed run overflows (`overflow-checks` is on in release: an overflow would be a panic). The pin resumes every such value and counts on it; values past `2**53` are a loud difference. `crates/protocore-py/tests/test_resume_counter_range.py` resumes every counter at `-1`, `0`, `±(2**53-1)`, `2**53`, `2**63-1`, `2**63`, `2**64`, `-2**63-1`, `10**30` and `10**400` on both and counts on it (a ledger entry, a turn, a snapshot): within the range every answer is the pin's.
+
 **The clock.** The binding runs the resume with the host's clock (`PyClock`: `time.time()` / `time.monotonic()` read from Python, patched or not) and leaves it installed on the engine: the re-anchor of the run's start (`:3694-3699`), the snapshot's `run_deadline_elapsed_seconds`, the deadline and the stamp of the next run read what the reference reads. An engine that was never resumed reads `SystemClock` (the same `CLOCK_MONOTONIC` base, but not a patched `time`).
 
 The run state is read in from the host's object before the restore (`pull_from_host`) and written back after it (`push_to_host`): the restored ledger and tree budget are what `run_state.run_work_ledger` / `subagent_tree_budget` read, and a live tree budget the host holds is kept.
@@ -62,6 +74,8 @@ The chain (`_restore_provider_chain_position`, `:3543-3620`): no chain and a dem
 - `snapshot()` from Python outside a drive reads the chain's rung and the pool's unfinished commands off the host's objects (`HostReads`), as the reference does.
 - A resume does not update the context manager's copy of the rc (`self.context_manager.update_rc`, the context-manager area's).
 - `render_skills_catalog` reads `entry.name` / `entry.description` as strings; the reference would sort and format any objects.
+- A snapshot counter past `±(2**53 - 1)` and a converted field past the input budget are refused (`ValueError`), above; the pin reads both.
+- A negative `tool_precondition_index` (`-1`, …): the pin's next turn fails with `IndexError` reading the precondition list at that index; the wheel's turn runs. Silent; found by `test_resume_counter_range.py`, not yet removed.
 
 ## Measured
 
@@ -85,6 +99,8 @@ The crate alone (`tests/resume_turn_bench.rs`, `--release -- --ignored`): 0.95 /
 | resume round trip, refusals | `tests/resume_from_snapshot.rs` |
 | cold turn and snapshot timing | `tests/resume_turn_bench.rs`, `tests/resume_snapshot_bench.rs` (`--release -- --ignored`) |
 | modules on the wheel, method lookup before the fallback | `crates/protocore-py/tests/test_resume_engine_methods.py` |
+| every counter at the edges of `i64`, against the pin; no panic | `tests/resume_counter_range.rs`, `crates/protocore-py/tests/test_resume_counter_range.py` |
+| unknown fields unread, the input budget | `crates/protocore-py/tests/test_resume_snapshot_input.py` |
 
 ## Files
 
