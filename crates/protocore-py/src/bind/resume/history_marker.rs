@@ -191,7 +191,7 @@ fn get_epoch(engine: &QueryEngine, py: Python<'_>) -> PyResult<Py<PyAny>> {
 }
 
 fn set_epoch(engine: &QueryEngine, value: &Bound<'_, PyAny>) -> PyResult<()> {
-    let value: i64 = value.extract()?;
+    let value = crate::engine::slot_attrs::engine_count("_persisted_history_epoch", value)?;
     engine.with_state_host(|s| s.persisted_history_epoch = value);
     Ok(())
 }

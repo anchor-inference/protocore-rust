@@ -26,11 +26,16 @@ Written by this area only (`export/owners.d/resume.toml`); the shared index is
 
 The reference's order (`query_engine.py:3622-4263`): delivery binding, run identity, deadline clock, tree ledger, every parse (history, state, turn count, usage, anchor, continuity, step settings, compaction, interrupts, run cause), then the provider chain (`_restore_provider_chain_position` before `self.history = …`, `:3773-3776`), then the mutations. A refusal (`ResumeError::Refused` → `ValueError`) leaves the engine as it was. A stored `AWAITING` with no pending interrupt is `ResumeError::UnwitnessedAwait` → `UnwitnessedAwaitError`, raised as the pin raises it: after the history (persisted marker forgotten), state, turn count and interrupts were assigned (`:3775-3791`).
 
-**What is read of the mapping** (`bind/resume/snapshot_input.rs`). Only the payload's own fields (`resume::is_snapshot_field`: the restored, identity, continuity, derived and unheld fields) are converted to JSON, when the coroutine is made; any other key is ignored unread, as the reference ignores it, whatever it holds (`object()`, a value nested past any stack). What is converted is walked first, without recursion, against an input budget read from the environment at each resume, and refused with `ValueError` naming the field and the variable before anything changed:
+**What is read of the mapping** (`bind/resume/snapshot_input.rs`). Only the payload's own fields (`resume::is_snapshot_field`: the restored, identity, continuity, derived and unheld fields) are converted to JSON, when the coroutine is made; any other key is ignored unread, as the reference ignores it, whatever it holds (`object()`, a value nested past any stack). An input budget, read from the environment at each resume, is spent before anything is copied for it, and a snapshot past it is refused with `ValueError` naming the field and the variable before anything changed (the engine's config included):
 
-| Variable | Default | Why this value |
+- before the schema migration, on the mapping as the host handed it: every top-level key counts as a value (the migration copies the mapping, so an unknown key is not read but is not free), and a payload of an older version is counted wherever the upcasters read it (the payload's fields and `run_work_ledger`, `subagent_tree_budget`, `pending_approval_tool_call_id`, `context_manager_pinned_tools`), since they rebuild the history;
+- on the migrated payload, as it is converted.
+
+Both are one loop over an explicit stack of open containers, never a recursion, and a container's length is held to what is left of the budget before any item of it is read; a refused snapshot costs no more memory than the budget allows (`test_resume_snapshot_budget_first.py` measures the peak resident set across refusals of 3 million unknown keys, a version-4 history of 100 000 messages, and a field holding a dict, a list and a lazy `Sequence` of millions of items: under 16 MiB each, against 93 to 547 MiB before). For the JSON types the count is exact; another container (`Mapping`, `Sequence`, `set`, dataclass) is counted by its `len()` and read through its own protocol.
+
+| variable | default | why |
 |---|---|---|
-| `PROTOCORE_SNAPSHOT_MAX_DEPTH` | 256 levels | a message's metadata and a tool call's arguments are held to `MAX_DATA_NESTING_DEPTH` (200) by their models, five levels below the payload, so an engine's own payload stays below 206; the conversion recurses once per level, and 256 levels convert on a thread of 256 KiB of stack (400 do, 600 overflow it) |
+| `PROTOCORE_SNAPSHOT_MAX_DEPTH` | 256 levels, also the most it may be set to | a message's metadata and a tool call's arguments are held to `MAX_DATA_NESTING_DEPTH` (200) by their models, five levels below the payload, so an engine's own payload stays below 206; the conversion does not recurse, and the crate's own readers of the document (deserialisation, clone, drop) are held to 256 levels, measured on a host thread of 256 KiB of stack (`test_a_field_nested_to_the_limit_resumes_on_a_small_host_thread`) |
 | `PROTOCORE_SNAPSHOT_MAX_VALUES` | 2^24 (16 777 216) values, keys included | a history of 3 000 messages is about 10^5 values; two orders of magnitude above |
 | `PROTOCORE_SNAPSHOT_MAX_TEXT` | 2^28 characters of text and keys | at most 1 GiB as UTF-8, far above any context window; it bounds what one conversion copies |
 
@@ -101,7 +106,7 @@ The crate alone (`tests/resume_turn_bench.rs`, `--release -- --ignored`): 0.95 /
 | cold turn and snapshot timing | `tests/resume_turn_bench.rs`, `tests/resume_snapshot_bench.rs` (`--release -- --ignored`) |
 | modules on the wheel, method lookup before the fallback | `crates/protocore-py/tests/test_resume_engine_methods.py` |
 | every counter at the edges of `i64`, against the pin; no panic | `tests/resume_counter_range.rs`, `crates/protocore-py/tests/test_resume_counter_range.py` |
-| unknown fields unread, the input budget | `crates/protocore-py/tests/test_resume_snapshot_input.py` |
+| unknown fields unread, the input budget | `crates/protocore-py/tests/test_resume_snapshot_input.py`, `test_resume_snapshot_budget_first.py` |
 
 ## Files
 

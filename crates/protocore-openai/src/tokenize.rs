@@ -20,7 +20,7 @@ use crate::host::Host;
 use crate::http::{BodyError, BodyPart, read_limited, too_large, transport_error, with_headers};
 use crate::provider::ProviderError;
 use crate::spec::TokenizeDialect;
-use crate::transport::Transport;
+use crate::transport::{HostBody, ReadLimits, Transport};
 use crate::util::{as_int, head, json_loads, truthy};
 
 /// Statuses that mean the route is not there, as opposed to a request it
@@ -156,18 +156,22 @@ impl TokenizeCounter {
                 .collect();
             // `await self._client.post(...)`: what the client raises is not
             // wrapped, as the reference's counter does not.
+            let limit = self.max_response_bytes;
             let posted = host
-                .call(transport.post(host, &format!("{}{path}", self.root), body, &pairs))
+                .call(transport.post(
+                    host,
+                    &format!("{}{path}", self.root),
+                    body,
+                    &pairs,
+                    ReadLimits::new(limit, limit, limit),
+                ))
                 .await?;
-            if posted.body.len() > self.max_response_bytes {
-                return Err(too_large(
-                    &self.endpoint_name,
-                    BodyPart::Response,
-                    self.max_response_bytes,
-                )
-                .into());
+            match posted.body {
+                HostBody::Read(body) if body.len() <= limit => (posted.status, body),
+                _ => {
+                    return Err(too_large(&self.endpoint_name, BodyPart::Response, limit).into());
+                }
             }
-            (posted.status, posted.body)
         } else {
             let reply = host
                 .guarded(async {

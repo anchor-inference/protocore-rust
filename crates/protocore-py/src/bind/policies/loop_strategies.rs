@@ -225,14 +225,17 @@ impl StrategyEngine for PyEngine {
                 let engine = self.0.bind(py);
                 if let Ok(core) = engine.cast::<crate::engine::core::QueryEngineCore>() {
                     // The engine's own counters, which the turn reads.
-                    core.get().engine("total_usage")?.with_state_host(|s| {
-                        s.total_usage.add(
-                            usage.input_tokens,
-                            usage.output_tokens,
-                            usage.cache_read_tokens,
-                            usage.cache_creation_tokens,
-                        )
-                    });
+                    core.get()
+                        .engine("total_usage")?
+                        .with_state_host(|s| {
+                            s.total_usage.add(
+                                usage.input_tokens,
+                                usage.output_tokens,
+                                usage.cache_read_tokens,
+                                usage.cache_creation_tokens,
+                            )
+                        })
+                        .map_err(|e| pyo3::exceptions::PyOverflowError::new_err(e.to_string()))?;
                 } else {
                     let counts = PyDict::new(py);
                     counts.set_item("input_tokens", usage.input_tokens)?;

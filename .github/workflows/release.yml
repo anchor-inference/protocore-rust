@@ -5,8 +5,11 @@
 # gets one manifest.json (commit, per file its sha256, features and the
 # build's image, toolchain and tools) and SHA256SUMS of its own
 # (export/scripts/gate_manifest.py). The tag must name the version of
-# pyproject.toml. Nothing is uploaded anywhere else: putting the files on a
-# package index is a step a person takes, with these artifacts.
+# pyproject.toml. The host recipes of docs/migration.md (section 5: a uv
+# project, uv pip, pip) are run as written against the x86_64 release wheel,
+# each in a fresh environment (scripts/gate_migration_recipe.sh). Nothing is
+# uploaded anywhere else: putting the files on a package index is a step a
+# person takes, with these artifacts.
 
 name: release
 
@@ -43,6 +46,32 @@ jobs:
     uses: ./.github/workflows/wheels.yml
     with:
       gate-wheel: false
+
+  recipe:
+    name: migration recipes
+    needs: wheels
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          path: protocore-rust
+      - name: Tools
+        uses: ./protocore-rust/.github/actions/setup
+        with:
+          pythons: "3.12"
+          rust: "false"
+      - name: Download
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: wheels-x86_64
+          path: built/wheels-x86_64
+      - name: Verify the build against its manifest
+        run: python3 protocore-rust/export/scripts/gate_manifest.py verify built/wheels-x86_64 --commit "$GITHUB_SHA"
+      - name: The recipes of docs/migration.md on the release wheel
+        working-directory: protocore-rust
+        run: scripts/gate_migration_recipe.sh ../built/wheels-x86_64/release/*.whl
 
   collect:
     name: release artifacts

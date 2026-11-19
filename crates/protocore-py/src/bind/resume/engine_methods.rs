@@ -289,17 +289,22 @@ impl QueryEngineCore {
     ) -> PyResult<Py<PyAny>> {
         let py = slf.py();
         let engine = slf.get().engine("resume_from_snapshot")?;
-        engine.set_config(slf.get().native_config(&slf.as_any().getattr("config")?)?);
+        // The input budget is spent before anything is copied for the
+        // snapshot: the mapping the host handed over is counted before the
+        // migration copies it (and, for an older version, rebuilds it),
+        // and the migrated payload as it is converted. Only the payload's
+        // fields are converted; any other key is ignored unread, as the
+        // reference ignores it.
+        let budget = super::snapshot_input::SnapshotBudget::from_env()?;
+        super::snapshot_input::precheck(&snapshot, &budget)?;
         let migrated = crate::bind::leaves::facade_attr(
             py,
             "protocore.contracts.snapshot",
             "migrate_snapshot",
         )?
         .call1((snapshot,))?;
-        // Only the payload's fields, within the input budget; any other key
-        // is ignored unread, as the reference ignores it.
-        let budget = super::snapshot_input::SnapshotBudget::from_env()?;
         let snapshot = super::snapshot_input::snapshot_document(&migrated, &budget)?;
+        engine.set_config(slf.get().native_config(&slf.as_any().getattr("config")?)?);
         Ok(host_awaitable(
             py,
             Box::new(Resume {
@@ -430,7 +435,7 @@ fn get_chain_advances(engine: &QueryEngine, py: Python<'_>) -> PyResult<Py<PyAny
 }
 
 fn set_chain_advances(engine: &QueryEngine, value: &Bound<'_, PyAny>) -> PyResult<()> {
-    let value: i64 = value.extract()?;
+    let value = crate::engine::slot_attrs::engine_count("_provider_chain_advances", value)?;
     engine.with_state_host(|s| s.provider_chain_advances = value);
     Ok(())
 }

@@ -37,7 +37,7 @@ use protocore_openai::provider::{
     CallbackFuture, FailureObservation, Price, ProviderOptions, ReserveError, SpendAdmission,
     UsageObservation,
 };
-use protocore_openai::transport::{Opened, Posted, Transport};
+use protocore_openai::transport::{HostBody, HostLine, Opened, Posted, ReadLimits, Transport};
 use protocore_openai::{Bytes, Host};
 use pyo3::exceptions::PyTypeError;
 use pyo3::prelude::*;
@@ -638,6 +638,7 @@ impl Transport for HostTransport {
         url: &str,
         body: Bytes,
         headers: &[(String, String)],
+        limits: ReadLimits,
     ) -> PortFuture<'static, Posted> {
         let client = self.0.clone();
         let (url, headers) = (url.to_owned(), headers.to_vec());
@@ -648,6 +649,8 @@ impl Transport for HostTransport {
                 url,
                 PyBytes::new(py, &body),
                 pairs_of(py, &headers)?,
+                limits.response,
+                limits.refusal,
             ))
         })
         .map_ok(|reply| reply.0)
@@ -659,6 +662,7 @@ impl Transport for HostTransport {
         url: &str,
         body: Bytes,
         headers: &[(String, String)],
+        limits: ReadLimits,
     ) -> PortFuture<'static, Box<dyn Opened>> {
         let client = self.0.clone();
         let (url, headers) = (url.to_owned(), headers.to_vec());
@@ -669,6 +673,8 @@ impl Transport for HostTransport {
                 url,
                 PyBytes::new(py, &body),
                 pairs_of(py, &headers)?,
+                limits.line,
+                limits.refusal,
             ))
         })
         .map_ok(|reply| Box::new(reply.0) as Box<dyn Opened>)
@@ -679,11 +685,11 @@ struct PostedReply(Posted);
 
 impl FromHost for PostedReply {
     fn from_host(value: &Bound<'_, PyAny>) -> PyResult<Self> {
-        let (status, headers, body): (u16, Bound<'_, PyAny>, Vec<u8>) = value.extract()?;
+        let (status, headers, body): (u16, Bound<'_, PyAny>, Bound<'_, PyAny>) = value.extract()?;
         Ok(Self(Posted {
             status,
             headers: header_pairs(&headers)?,
-            body: Bytes::from(body),
+            body: Body::from_host(&body)?.0,
         }))
     }
 }
@@ -707,23 +713,33 @@ impl FromHost for OpenedReply {
     }
 }
 
-struct Line(Option<String>);
+/// A line of the helper's `Reply.line()`: the text, `None` at the end, or
+/// `False` when the line passed its limit and the rest was not read.
+struct Line(HostLine);
 
 impl FromHost for Line {
     fn from_host(value: &Bound<'_, PyAny>) -> PyResult<Self> {
         Ok(Self(if value.is_none() {
-            None
+            HostLine::End
+        } else if value.is_instance_of::<pyo3::types::PyBool>() {
+            HostLine::PastLimit
         } else {
-            Some(value.extract()?)
+            HostLine::Line(value.extract()?)
         }))
     }
 }
 
-struct Body(Bytes);
+/// A body of the helper: the bytes, or `False` when it passed its limit.
+struct Body(HostBody);
 
 impl FromHost for Body {
     fn from_host(value: &Bound<'_, PyAny>) -> PyResult<Self> {
-        Ok(Self(Bytes::from(value.extract::<Vec<u8>>()?)))
+        if value.is_instance_of::<pyo3::types::PyBool>() {
+            return Ok(Self(HostBody::PastLimit));
+        }
+        Ok(Self(HostBody::Read(Bytes::from(
+            value.cast::<PyBytes>()?.as_bytes().to_vec(),
+        ))))
     }
 }
 
@@ -736,7 +752,7 @@ impl Opened for PyOpened {
         self.headers.clone()
     }
 
-    fn line(&self, host: &Host) -> PortFuture<'static, Option<String>> {
+    fn line(&self, host: &Host) -> PortFuture<'static, HostLine> {
         let obj = self.obj.clone();
         awaited::<Line>(host, "response.aiter_lines", move |py| {
             obj.bind(py).call_method0("line")
@@ -744,7 +760,7 @@ impl Opened for PyOpened {
         .map_ok(|line| line.0)
     }
 
-    fn read(&self, host: &Host) -> PortFuture<'static, Bytes> {
+    fn read(&self, host: &Host) -> PortFuture<'static, HostBody> {
         let obj = self.obj.clone();
         awaited::<Body>(host, "response.aread", move |py| {
             obj.bind(py).call_method0("read")

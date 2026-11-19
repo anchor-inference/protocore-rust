@@ -433,6 +433,10 @@ pub fn error_for_response(
 
 /// The longest wait expressed as a `Duration`, for callers that sleep.
 pub fn as_duration(seconds: f64) -> Duration {
+    // `clamp` keeps a NaN, which `from_secs_f64` refuses with a panic.
+    if seconds.is_nan() {
+        return Duration::ZERO;
+    }
     Duration::from_secs_f64(seconds.clamp(0.0, MAX_STATED_WAIT_SECONDS))
 }
 

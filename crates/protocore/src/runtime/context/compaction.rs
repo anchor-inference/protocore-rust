@@ -498,16 +498,27 @@ pub fn kept_read_ids(
         return Ok(kept);
     }
     let matcher = keep_reads_matcher(pattern)?;
-    let search = |text: &str| matcher.is_match(text);
+    // A search the engine gave up on (`re` would have answered) is the
+    // pattern's error, not a call left unkept.
+    let search = |text: &str| {
+        matcher
+            .try_is_match(text)
+            .map_err(|e| CompactionError::Pattern {
+                pattern: pattern.to_string(),
+                message: e.to_string(),
+            })
+    };
     for message in history {
         for block in &message.content_blocks {
             match block {
-                ContentBlock::ToolUse(b) if search(&b.arguments_json) => {
-                    kept.insert(b.tool_call_id.clone());
+                ContentBlock::ToolUse(b) => {
+                    if search(&b.arguments_json)? {
+                        kept.insert(b.tool_call_id.clone());
+                    }
                 }
                 ContentBlock::ToolResult(b) => {
                     if let Some(path) = b.path.as_deref().filter(|p| !p.is_empty())
-                        && search(path)
+                        && search(path)?
                     {
                         kept.insert(b.tool_call_id.clone());
                     }

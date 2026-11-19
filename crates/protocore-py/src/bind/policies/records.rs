@@ -181,9 +181,13 @@ impl PyTokenUsage {
         let mut usage = protocore::runtime::usage::TokenUsage::default();
         for (slot, value) in self.values(py)?.iter().enumerate() {
             let value = value.bind(py);
-            *usage_field(&mut usage, slot) = value
-                .extract()
-                .map_err(|_| not_a_count(names[slot].name, value))?;
+            if !value.is_instance_of::<pyo3::types::PyInt>() {
+                return Err(not_a_count(names[slot].name, value));
+            }
+            *usage_field(&mut usage, slot) = crate::engine::slot_attrs::engine_count(
+                &format!("total_usage.{}", names[slot].name),
+                value,
+            )?;
         }
         engine.with_state_host(|s| s.total_usage = usage);
         self.store = UsageStore::Engine(engine);
@@ -218,9 +222,14 @@ impl PyTokenUsage {
                 Ok(())
             }
             UsageStore::Engine(engine) => {
-                let count: i64 = value
-                    .extract()
-                    .map_err(|_| not_a_count(Self::spec().fields[slot].name, &value))?;
+                let name = Self::spec().fields[slot].name;
+                if !value.is_instance_of::<pyo3::types::PyInt>() {
+                    return Err(not_a_count(name, &value));
+                }
+                let count = crate::engine::slot_attrs::engine_count(
+                    &format!("total_usage.{name}"),
+                    &value,
+                )?;
                 engine.with_state_host(|s| *usage_field(&mut s.total_usage, slot) = count);
                 Ok(())
             }

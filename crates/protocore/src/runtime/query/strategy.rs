@@ -203,14 +203,16 @@ impl StrategyEngine for PlanHost<'_> {
             Some(rc.max_subagent_runs_per_tree),
             Some(rc.max_total_tokens_per_tree),
         );
-        engine.with_state_host(|s| {
-            s.total_usage.add(
-                usage.input_tokens,
-                usage.output_tokens,
-                usage.cache_read_tokens,
-                usage.cache_creation_tokens,
-            );
-        });
+        engine
+            .with_state_host(|s| {
+                s.total_usage.add(
+                    usage.input_tokens,
+                    usage.output_tokens,
+                    usage.cache_read_tokens,
+                    usage.cache_creation_tokens,
+                )
+            })
+            .map_err(|e| super::stream::usage_overflow(e.to_string()))?;
         let ledger = engine
             .run_state()
             .with(|d| d.ensure_run_work_ledger(&allowances).clone());
