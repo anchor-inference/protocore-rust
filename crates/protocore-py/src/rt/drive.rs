@@ -601,6 +601,12 @@ impl DriveShared {
         })
     }
 
+    /// The consumer's task.
+    pub(crate) fn consumer_task<'py>(&self, py: Python<'py>) -> Option<Bound<'py, PyAny>> {
+        self.slot
+            .with(|s| s.task.as_ref().map(|t| t.bind(py).clone()))
+    }
+
     /// Whether the consumer is stepping a call of the host for this drive.
     pub(crate) fn steps_a_call(&self) -> bool {
         self.slot.with(|s| s.inline.is_some())
