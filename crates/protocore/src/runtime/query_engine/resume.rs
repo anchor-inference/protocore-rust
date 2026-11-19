@@ -85,6 +85,7 @@ pub const RESTORED_FIELDS: &[&str] = &[
     "token_estimate_calibration",
     "token_estimate_calibration_model",
     "compaction",
+    "last_heartbeat_ms",
     "terminal_only_active",
     "terminal_call_forced",
     "terminal_call_forced_attempts",
@@ -280,8 +281,7 @@ pub fn check_counter_numbers(snapshot: &Map<String, Value>) -> Result<(), Resume
 /// hold, with the value a fresh engine's snapshot writes for each
 /// (`snapshot.rs`). A snapshot whose field differs is refused loudly.
 pub fn unheld_fields() -> Vec<(&'static str, Value)> {
-    let z = || Value::from(0);
-    vec![("last_heartbeat_ms", z())]
+    Vec::new()
 }
 
 /// A value `<module>.<class>.model_validate` refused ([`ResumeError::Validation`]).
@@ -617,7 +617,7 @@ fn parse_continuity(snapshot: &Map<String, Value>) -> Result<Continuity, ResumeE
 struct ContinuityRecords {
     active_rule_paths: Vec<String>,
     discovered_rules: Vec<crate::runtime::rules_activation::RuleFile>,
-    session_grants: Vec<crate::runtime::permission_widen::CommandGrant>,
+    session_grants: Vec<crate::runtime::permission_widen::SessionGrant>,
     profile_audit: Vec<Map<String, Value>>,
     spans: Vec<crate::runtime::telemetry::Span>,
     usage_rows: Vec<crate::runtime::usage_ledger::UsageRow>,
@@ -708,21 +708,17 @@ fn parse_continuity_records(
             Value::Object(raw) => {
                 let kind = raw.get("kind").map(crate::runtime::live_control::py_str);
                 let value = raw.get("value").map(crate::runtime::live_control::py_str);
-                session_grants.push(crate::runtime::permission_widen::CommandGrant::from_parts(
-                    kind.as_deref(),
-                    value.as_deref(),
-                ));
+                session_grants.push(
+                    crate::runtime::permission_widen::CommandGrant::from_parts(
+                        kind.as_deref(),
+                        value.as_deref(),
+                    )
+                    .into(),
+                );
             }
-            // Anything that is not a row travels as itself on the
-            // reference; the native engine keeps grants only.
+            // Anything that is not a row travels as itself.
             other => {
-                return Err(ResumeError::Turn(TurnError::unbuilt(
-                    AREA,
-                    format!(
-                        "resume_from_snapshot of a session grant that is a {}",
-                        json_type(&other)
-                    ),
-                )));
+                session_grants.push(crate::runtime::permission_widen::SessionGrant::Value(other));
             }
         }
     }
@@ -1318,10 +1314,9 @@ async fn resume_pulled(
     // (`:4125-4167`).
     let restored_efforts = parse_efforts(snapshot);
     let restored_ledger = parse_tool_call_ledger(snapshot)?;
-    // `int(snapshot.get("last_heartbeat_ms", 0))`: a value `int()` refuses
-    // is refused as the reference refuses it, before the field is found
-    // unheld.
-    int_or(snapshot, "last_heartbeat_ms", 0)?;
+    // `int(snapshot.get("last_heartbeat_ms", 0))` (`:3819`): a value
+    // `int()` refuses is refused as the reference refuses it.
+    let restored_heartbeat = int_or(snapshot, "last_heartbeat_ms", 0)?;
     // A field the native engine does not hold: restored only as a fresh
     // engine has it.
     if let Some(field) = first_unheld(snapshot) {
@@ -1472,6 +1467,7 @@ async fn resume_pulled(
         s.turns_since_last_byte_adding_mutation = restored_turns_since;
         // `bool(snapshot.get("run_delegated", False))` (`:3867`).
         s.run_delegated = truthy(snapshot, "run_delegated");
+        s.last_heartbeat_ms = restored_heartbeat;
         s.open_intents = open_intents;
         s.live_queues.steer = queue("steer_queue");
         s.live_queues.follow_up = queue("follow_up_queue");

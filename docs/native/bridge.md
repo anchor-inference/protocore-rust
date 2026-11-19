@@ -79,8 +79,8 @@ Files (`crates/protocore-py/src/`):
 
 `python/protocore/native/`: `run_generator` (what `engine.run` returns: a real
 async generator, `finally: await turn.close()`), `run_coroutine`,
-`runtime_info`, `HostLoopClosed`, `DriveClosed`; `drive` and `thread_safe`
-are `_Unbuilt` stand-ins until `protocore._rs.native` publishes them.
+`runtime_info`, `HostLoopClosed`, `DriveClosed` and `thread_safe`, as
+`protocore._rs.native` publishes them.
 
 Everything is published in `protocore._rs.native`, except the counters
 (`protocore._rs.runtime_info()`).
@@ -426,8 +426,8 @@ that grew, was cut, rebuilt or changed in the middle
 
 - The binding crate has `test = false` (an extension module cannot link a
   test harness), so the bridge is tested from Python only.
-- `drive(engine, msg)` and the engine's wrappers are the engine-surface
-  area's; `thread_safe` and the port adapters are the compat area's.
+- The engine's wrappers are the engine-surface area's; `thread_safe` and the
+  port adapters are the compat area's.
 - Branches of `gather`: `exec::join` polls each branch as code of a branch of
   its own (`current_branch()`), and an inline call into the host starts at its
   first poll. Started by a branch, it is a task of the host made on the loop's

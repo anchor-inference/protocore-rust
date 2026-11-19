@@ -5,6 +5,10 @@
 from __future__ import annotations
 
 import dataclasses
+import json
+import os
+import subprocess
+import sys
 from typing import Union
 
 import pytest
@@ -150,13 +154,19 @@ def test_hits_count_refusals(stub: _Unbuilt) -> None:
     assert _rs.unbuilt_hits() == before + 1
 
 
-def test_facade_names_are_stand_ins() -> None:
-    # Any name of the turn driver's facade still left unbuilt: which ones are
-    # changes as the port goes on.
-    import protocore.runtime.query as query
-
-    prefix = "protocore.runtime.query."
-    left = sorted(n for n in _rs.unbuilt_names() if n.startswith(prefix) and "." not in n[len(prefix):])
-    if not left:
-        pytest.skip("every name of protocore.runtime.query is built")
-    assert isinstance(getattr(query, left[0][len(prefix):]), _Unbuilt)
+def test_no_name_is_a_stand_in_once_every_module_is_imported() -> None:
+    """Every module of the package imported in a process of its own (this
+    one records the stand-ins the tests above make): nothing is left
+    unbuilt, so a name that becomes a stand-in again fails here."""
+    script = (
+        "import importlib, json, pkgutil, protocore, protocore._rs as rs\n"
+        "names = [m.name for m in pkgutil.walk_packages(protocore.__path__, 'protocore.')]\n"
+        "for name in names: importlib.import_module(name)\n"
+        "print(json.dumps([len(names), rs.unbuilt_names()]))\n"
+    )
+    done = subprocess.run([sys.executable, "-c", script], capture_output=True, text=True, timeout=120,
+                          env={**os.environ, "PYTHONDONTWRITEBYTECODE": "1"})
+    assert done.returncode == 0, done.stderr[-4000:]
+    imported, left = json.loads(done.stdout.splitlines()[-1])
+    assert imported > 150
+    assert left == []

@@ -243,6 +243,9 @@ pub struct EngineState {
     /// `_run_delegated` (`:1632`): the run handed its work to a subagent,
     /// which decides how its answer is rendered (a re-arm starts it over).
     pub run_delegated: bool,
+    /// `last_heartbeat_ms` (`:1235`): the host's liveness stamp, carried
+    /// by a snapshot and kept by a re-arm.
+    pub last_heartbeat_ms: i64,
     /// `_live_reasoning_effort` (`:1551`): the user's standing choice of
     /// effort (`apply_live_controls`), kept by a re-arm.
     pub live_reasoning_effort: Option<String>,
@@ -321,7 +324,7 @@ pub struct EngineState {
     pub discovered_rules: Vec<crate::runtime::rules_activation::RuleFile>,
     /// `session_grants` (`:1612`): the permissions the session widened, as
     /// the engine's record (the gate reads the run state's).
-    pub session_grants: Vec<crate::runtime::permission_widen::CommandGrant>,
+    pub session_grants: Vec<crate::runtime::permission_widen::SessionGrant>,
     /// `profile_audit` (`:1613`): the execution-profile changes and who made
     /// them, the host's rows.
     pub profile_audit: Vec<serde_json::Map<String, serde_json::Value>>,
@@ -426,6 +429,7 @@ impl Default for EngineState {
             )),
             exact_count_model: None,
             run_delegated: false,
+            last_heartbeat_ms: 0,
             live_reasoning_effort: None,
             live_thinking_enabled: None,
             classified_reasoning_effort: None,

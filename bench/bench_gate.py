@@ -38,7 +38,9 @@ install it). Each part runs in a child with its own interpreter:
    turn one by one, the wheel's median against the pin's (``x`` = wheel /
    pin). A part the wheel has not built is ``not built``. These have no
    approved target: they are listed, a part slower than the pin is named,
-   and they do not change the verdict.
+   and they do not change the verdict - except the collector's two rows
+   (``gc full collect h=3000``, ``gc tracked objects h=3000``), judged as the
+   ``collector`` target: the wheel at most ``COLLECTOR_LIMITS`` times the pin.
 
 ``--quick`` (the gate's ``bench`` check) uses fewer repeats and drops the
 8k history; it stays under a minute while the turn is not native.
@@ -73,6 +75,21 @@ BASELINE = HERE / "baseline.json"
 #: by more than NOISE_MS is named (below it a microsecond part is all noise).
 SLOWER = 1.10
 NOISE_MS = 0.05
+
+#: The collector rows of ``bench/components.py`` the gate judges against the
+#: pin's, with how much worse than the pin each may be. The count of tracked
+#: objects is exact; the 5 % takes in what moves between two runs without a
+#: change of the code (the facade's lazy tables, caches filled by import
+#: order: about 1 % between merges, ``logs`` of the snapshot bench), and is
+#: far under what a leak of one object per message of the 3k history adds
+#: (3 000 of about 85 000 on the pin, 3.5 %, each a container of more). The
+#: time of a full collection follows the objects it walks; two children of
+#: the same machine differ by up to about 15 % on a loaded host (the pin's
+#: own 8.0-9.1 ms over three runs), so 25 % is noise and more is a cost.
+COLLECTOR_LIMITS = {
+    "gc full collect h=3000": 1.25,
+    "gc tracked objects h=3000": 1.05,
+}
 
 
 def _child(python: str, script: str, args: list[str], env_extra: dict[str, str], out: Path, log: list[str]) -> dict:
@@ -214,6 +231,29 @@ def compare_components(reference: dict, wheel: dict) -> list[dict]:
     return rows
 
 
+def judge_collector(reference: dict, wheel: dict) -> list[dict]:
+    """The ``collector`` verdict: each row of ``COLLECTOR_LIMITS`` on the wheel
+    at most its limit times the pin's. ``not yet native`` where either side
+    has no number for a row."""
+    pin = {r["name"]: r for r in reference["results"]}
+    ours = {r["name"]: r for r in wheel["results"]}
+    measured, goal, ref, state = [], [], [], "pass"
+    for name, limit in COLLECTOR_LIMITS.items():
+        theirs, mine = pin.get(name, {}).get("median"), ours.get(name, {}).get("median")
+        goal.append(f"{_short(name)} <= x{limit:.2f} pin")
+        if not theirs or mine is None:
+            measured.append(f"{_short(name)}=not measured")
+            state = "not yet native" if state == "pass" else state
+            continue
+        ratio = mine / theirs
+        measured.append(f"{_short(name)}={mine:.3f} (x{ratio:.2f})")
+        ref.append(f"{_short(name)}={theirs:.3f}")
+        if ratio > limit:
+            state = "miss"
+    return [{"target": "collector", "state": state, "measured": " ".join(measured), "goal": "; ".join(goal),
+             "reference": " ".join(ref) or "not measured"}]
+
+
 def _summary(verdicts: list[dict]) -> str:
     """``turn miss: text h=0=3.5 ...; loop pass`` - one short clause per target for the gate's line."""
     if not verdicts:
@@ -271,6 +311,8 @@ def main() -> int:
         print(line)
     verdicts = judge_targets(turn, baseline) if turn else []
     components = compare_components(reference_parts, wheel_parts) if reference_parts and wheel_parts else []
+    if reference_parts and wheel_parts:
+        verdicts += judge_collector(reference_parts, wheel_parts)
 
     print("\n== bench ==")
     print(f"mode        {'quick' if args.quick else 'full'}{', report' if args.report else ''}; targets from bench/baseline.json "

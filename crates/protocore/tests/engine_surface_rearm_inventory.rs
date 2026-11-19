@@ -193,6 +193,7 @@ fn spent() -> EngineState {
         resumed_background_task_ids: vec!["bg-1".into()],
         provider_chain_advances: 2,
         run_delegated: true,
+        last_heartbeat_ms: 1_700_000_000_000,
         exact_token_counts: {
             let mut cache = protocore::runtime::request_budget::ExactTokenCountCache::new();
             cache.put("k", 7, 4);
@@ -227,9 +228,9 @@ fn spent() -> EngineState {
             body: "be brief".into(),
             origin: "project_mount".into(),
         }],
-        session_grants: vec![protocore::runtime::permission_widen::CommandGrant::new(
-            "program", "git",
-        )],
+        session_grants: vec![
+            protocore::runtime::permission_widen::CommandGrant::new("program", "git").into(),
+        ],
         profile_audit: vec![
             serde_json::json!({"actor": "user", "profile": "careful"})
                 .as_object()
@@ -374,6 +375,7 @@ fn field(state: &EngineState, name: &str) -> String {
         "live_queues" => format!("{:?}", s.live_queues),
         "provider_chain_advances" => s.provider_chain_advances.to_string(),
         "run_delegated" => s.run_delegated.to_string(),
+        "last_heartbeat_ms" => s.last_heartbeat_ms.to_string(),
         "exact_token_counts" => s.exact_token_counts.with(|cache| {
             format!(
                 "{} {:?}",
@@ -518,6 +520,7 @@ fn classified() -> Inventory {
         usage_rows => Some("usage_rows"),
         lanes => Some("lanes"),
         spans => Some("spans"),
+        last_heartbeat_ms => Some("last_heartbeat_ms"),
     ],
     started_over: [
         state, turn_count, block_idx, wire_round_seq, run_started_monotonic,

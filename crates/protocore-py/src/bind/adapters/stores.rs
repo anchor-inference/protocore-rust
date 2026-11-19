@@ -354,7 +354,8 @@ fn events_of(instance: &Bound<'_, PyAny>) -> PyResult<InMemoryEventStream> {
 }
 
 fn event_to_py(py: Python<'_>, event: &Event) -> PyResult<Py<PyAny>> {
-    wrap_model(py, TYPES, "Event", event)
+    let event = crate::rt::snapshot_py::event_in_set_order(py, std::borrow::Cow::Borrowed(event))?;
+    wrap_model(py, TYPES, "Event", &*event)
 }
 
 #[pymethods]

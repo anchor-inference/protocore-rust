@@ -1467,7 +1467,7 @@ fn made<'py>(
 }
 
 use protocore::runtime::lanes::Lane;
-use protocore::runtime::permission_widen::CommandGrant;
+use protocore::runtime::permission_widen::{CommandGrant, SessionGrant};
 use protocore::runtime::rules_activation::RuleFile;
 use protocore::runtime::telemetry::Span;
 use protocore::runtime::usage_ledger::UsageRow;
@@ -1517,26 +1517,52 @@ state_list_spec!(
     remembered
 );
 
-state_field_spec!(SessionGrants, CommandGrant, session_grants);
+state_field_spec!(SessionGrants, SessionGrant, session_grants);
 state_list_spec!(
     SessionGrants,
-    CommandGrant,
-    |py: Python<'py>, grant: &CommandGrant| -> PyResult<Bound<'py, PyAny>> {
-        let kwargs = PyDict::new(py);
-        kwargs.set_item("kind", &grant.kind)?;
-        kwargs.set_item("value", &grant.value)?;
-        made(py, WIDEN_MODULE, "CommandGrant", &kwargs)
+    SessionGrant,
+    |py: Python<'py>, item: &SessionGrant| -> PyResult<Bound<'py, PyAny>> {
+        match item {
+            SessionGrant::Grant(grant) => {
+                let kwargs = PyDict::new(py);
+                kwargs.set_item("kind", &grant.kind)?;
+                kwargs.set_item("value", &grant.value)?;
+                made(py, WIDEN_MODULE, "CommandGrant", &kwargs)
+            }
+            // What a snapshot carried that is not a row (`:373-376`).
+            SessionGrant::Value(value) => Ok(pythonize::pythonize(py, value)?),
+            _ => unreachable!("the items of the engine's grants"),
+        }
     },
-    |item: &Bound<'_, PyAny>| -> PyResult<CommandGrant> {
+    |item: &Bound<'_, PyAny>| -> PyResult<SessionGrant> {
         const LIST: &str = "session_grants";
+        if plain_data(item) {
+            let value: serde_json::Value = pythonize::depythonize(item)
+                .map_err(|e| cannot_hold(LIST, item, &e.to_string()))?;
+            return Ok(SessionGrant::Value(value));
+        }
         instance_of(LIST, item, WIDEN_MODULE, "CommandGrant")?;
         Ok(CommandGrant::new(
             attr_str(LIST, item, "kind")?,
             attr_str(LIST, item, "value")?,
-        ))
+        )
+        .into())
     },
     remembered
 );
+
+/// A value of a builtin JSON type itself (`str`, `int`, `float`, `bool`,
+/// `None`, `list`, `dict`): held as data, read back as an equal value.
+fn plain_data(item: &Bound<'_, PyAny>) -> bool {
+    use pyo3::types::{PyBool, PyFloat, PyInt};
+    item.is_none()
+        || item.is_exact_instance_of::<PyString>()
+        || item.is_exact_instance_of::<PyInt>()
+        || item.is_exact_instance_of::<PyBool>()
+        || item.is_exact_instance_of::<PyFloat>()
+        || item.is_exact_instance_of::<PyList>()
+        || item.is_exact_instance_of::<PyDict>()
+}
 
 state_field_spec!(ProfileAudit, serde_json::Map<String, serde_json::Value>, profile_audit);
 state_list_spec!(
@@ -1970,7 +1996,7 @@ pub(crate) struct ListsBefore {
     open_intents: Vec<IntentRecord>,
     active_rule_paths: Vec<String>,
     discovered_rules: Vec<RuleFile>,
-    session_grants: Vec<CommandGrant>,
+    session_grants: Vec<SessionGrant>,
     profile_audit: Vec<serde_json::Map<String, serde_json::Value>>,
     usage_rows: Vec<UsageRow>,
     lanes: Vec<Lane>,
