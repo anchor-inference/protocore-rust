@@ -271,6 +271,61 @@ ask("info:validate-json-context",
     lambda: _watch(lambda: Watched.model_validate_json(json.dumps(GOOD), context={"k": 1})))
 
 
+class DataWatched(ToolUseBlock):
+    """Validators of later fields reading ``info.data`` after earlier
+    fields were given: one earlier field with validators of its own, one
+    without, the class's own field last."""
+
+    weight: int = 0
+
+    @field_validator("name", mode="before")
+    @classmethod
+    def _name_first(cls, value: Any, info: Any) -> Any:
+        _validation_info("name-before-1", info)
+        return value
+
+    @field_validator("tool_call_id", mode="after")
+    @classmethod
+    def _id_after(cls, value: Any, info: Any) -> Any:
+        _validation_info("id-after", info)
+        return value.upper()
+
+    @field_validator("name", mode="before")
+    @classmethod
+    def _name_second(cls, value: Any, info: Any) -> Any:
+        _validation_info("name-before-2", info)
+        return value
+
+    @field_validator("name", mode="wrap")
+    @classmethod
+    def _name_wrap(cls, value: Any, handler: Any, info: Any) -> Any:
+        _validation_info("name-wrap", info)
+        return handler(value)
+
+    @field_validator("weight", mode="before")
+    @classmethod
+    def _weight(cls, value: Any, info: Any) -> Any:
+        _validation_info("weight-before", info)
+        return value
+
+
+def _made(call: Any) -> Any:
+    SEEN.clear()
+    try:
+        made = call()
+        out = {"made": made.model_dump(mode="json")}
+    except ValidationError as error:
+        out = {"raised": [{k: line[k] for k in ("type", "loc")} for line in error.errors()]}
+    return [list(SEEN), plain(out)]
+
+
+ask("info:data-given", lambda: _made(lambda: DataWatched(**GOOD)))
+ask("info:data-validate-json", lambda: _made(lambda: DataWatched.model_validate_json(json.dumps(GOOD))))
+ask("info:data-earlier-wrong", lambda: _made(lambda: DataWatched(**{**GOOD, "arguments_json": 5})))
+ask("info:data-id-wrong", lambda: _made(lambda: DataWatched(**{**GOOD, "tool_call_id": 7})))
+ask("info:data-only-weight", lambda: _made(lambda: DataWatched(tool_call_id="c", name="n", weight="3")))
+
+
 class StrictWatched(ToolUseBlock):
     model_config = ConfigDict(str_strip_whitespace=True)
 
