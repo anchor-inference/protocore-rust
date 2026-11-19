@@ -1150,10 +1150,13 @@ fn unwrapped_load_error(err: &Error) -> Option<PromptTemplateError> {
 }
 
 fn today_iso() -> String {
-    chrono::Local::now()
-        .date_naive()
-        .format("%Y-%m-%d")
-        .to_string()
+    let today = jiff::Zoned::now().date();
+    format!(
+        "{:04}-{:02}-{:02}",
+        today.year(),
+        today.month(),
+        today.day()
+    )
 }
 
 thread_local! {

@@ -236,7 +236,7 @@ pub trait SessionStore: Send + Sync {
         cx: &CallCx,
         session_id: &str,
         tenant_id: &str,
-        since: Option<chrono::DateTime<chrono::FixedOffset>>,
+        since: Option<crate::contracts::types::Timestamp>,
         limit: i64,
     ) -> PortFuture<'a, Vec<Message>>;
 }

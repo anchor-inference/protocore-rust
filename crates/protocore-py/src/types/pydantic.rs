@@ -5,7 +5,6 @@
 use std::cell::Cell;
 use std::collections::HashMap;
 
-use chrono::{DateTime, Datelike, NaiveDateTime, TimeZone, Timelike, Utc};
 use pyo3::PyClass;
 use pyo3::exceptions::PyValueError;
 use pyo3::prelude::*;
@@ -563,29 +562,9 @@ pub fn extract_i64(v: &Bound<'_, PyAny>) -> PyResult<i64> {
     Ok(v.extract::<f64>()? as i64)
 }
 
-pub fn parse_datetime(s: &str) -> Result<DateTime<Utc>, String> {
-    if let Ok(dt) = DateTime::parse_from_rfc3339(s) {
-        return Ok(dt.with_timezone(&Utc));
-    }
-    let trimmed = s.trim_end_matches('Z');
-    for fmt in [
-        "%Y-%m-%dT%H:%M:%S%.f",
-        "%Y-%m-%dT%H:%M:%S",
-        "%Y-%m-%d %H:%M:%S%.f",
-        "%Y-%m-%d %H:%M:%S",
-    ] {
-        if let Ok(ndt) = NaiveDateTime::parse_from_str(trimmed, fmt) {
-            return Ok(Utc.from_utc_datetime(&ndt));
-        }
-    }
-    Err(format!("invalid datetime: {s}"))
-}
+pub use super::pydantic_datetime::{LaxUtc, parse_datetime};
 
-pub fn extract_datetime(
-    py: Python<'_>,
-    title: &str,
-    v: &Bound<'_, PyAny>,
-) -> PyResult<DateTime<Utc>> {
+pub fn extract_datetime(py: Python<'_>, title: &str, v: &Bound<'_, PyAny>) -> PyResult<LaxUtc> {
     if let Ok(s) = v.extract::<String>() {
         return parse_datetime(&s).map_err(|e| pydantic_validation_error(py, title, &e));
     }
@@ -605,21 +584,21 @@ pub fn extract_datetime(
     ))
 }
 
-pub fn datetime_to_py(py: Python<'_>, dt: DateTime<Utc>) -> PyResult<Py<PyAny>> {
+/// The aware UTC `datetime` of a value the lax reader made.
+pub fn datetime_to_py(py: Python<'_>, moment: LaxUtc) -> PyResult<Py<PyAny>> {
     let datetime = py.import("datetime")?;
     let cls = datetime.getattr("datetime")?;
     let timezone = datetime.getattr("timezone")?;
     let utc = timezone.getattr("utc")?;
-    let micros = dt.timestamp_subsec_micros() % 1_000_000;
     Ok(cls
         .call1((
-            dt.year(),
-            dt.month(),
-            dt.day(),
-            dt.hour(),
-            dt.minute(),
-            dt.second(),
-            micros,
+            moment.year,
+            moment.month,
+            moment.day,
+            moment.hour,
+            moment.minute,
+            moment.second,
+            moment.microsecond(),
             utc,
         ))?
         .unbind())

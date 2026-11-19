@@ -258,13 +258,14 @@ impl FromHost for HostValue {
     }
 }
 
-/// A timezone-aware instant: `datetime.fromisoformat` / `.isoformat()`.
-impl ToHost for chrono::DateTime<chrono::FixedOffset> {
+/// A `datetime` of the contracts: `datetime.fromisoformat` of its ISO form,
+/// aware with its offset or naive as it is.
+impl ToHost for protocore::contracts::types::Timestamp {
     fn to_host(self, py: Python<'_>) -> PyResult<Py<PyAny>> {
         Ok(py
             .import("datetime")?
             .getattr("datetime")?
-            .call_method1("fromisoformat", (self.to_rfc3339(),))?
+            .call_method1("fromisoformat", (self.to_iso(),))?
             .unbind())
     }
 }

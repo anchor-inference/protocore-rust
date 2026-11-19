@@ -34,8 +34,8 @@
 use std::cmp::Ordering;
 use std::fmt;
 use std::hash::{Hash, Hasher};
+use std::time::{SystemTime, UNIX_EPOCH};
 
-use chrono::{DateTime, Datelike, NaiveDate, NaiveDateTime, NaiveTime, Timelike, Utc};
 use serde::de::{self, Visitor};
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 use serde_json::Value;
@@ -50,6 +50,8 @@ const MICROS_PER_SECOND_F64: f64 = 1_000_000.0;
 const SECONDS_PER_MINUTE: i32 = 60;
 const SECONDS_PER_HOUR: i32 = 3_600;
 const SECONDS_PER_DAY: i32 = 86_400;
+const SECONDS_PER_DAY_I64: i64 = 86_400;
+const MICROS_PER_DAY: i64 = 86_400_000_000;
 
 /// Why a value is not a date-time; the text is Pydantic's.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -113,7 +115,7 @@ const E_NAN: &str = "NaN values not permitted";
 #[derive(Clone, Copy, Debug)]
 pub struct Timestamp {
     /// The wall-clock date and time, to the microsecond.
-    local: NaiveDateTime,
+    local: Civil,
     /// Seconds east of UTC, or `None` for a naive value.
     offset: Option<i32>,
 }
@@ -122,11 +124,14 @@ impl Timestamp {
     /// The current time, aware, in UTC, cut to the microsecond
     /// (`datetime.now(UTC)`).
     pub fn now_utc() -> Self {
-        let now = Utc::now().naive_utc();
-        let micros = now.nanosecond() / 1_000 % MICROS_PER_SECOND;
-        let local = now.with_nanosecond(micros * 1_000).unwrap_or(now);
+        let micros = match SystemTime::now().duration_since(UNIX_EPOCH) {
+            Ok(since) => i64::try_from(since.as_micros()).unwrap_or(i64::MAX),
+            Err(before) => {
+                i64::try_from(before.duration().as_micros()).map_or(i64::MIN, |micros| -micros)
+            }
+        };
         Self {
-            local,
+            local: Civil::from_unix_micros(micros),
             offset: Some(0),
         }
     }
@@ -151,29 +156,48 @@ impl Timestamp {
         if offset_seconds.is_some_and(|value| value.abs() >= SECONDS_PER_DAY) {
             return None;
         }
-        let date = NaiveDate::from_ymd_opt(year, month, day)?;
-        let time = NaiveTime::from_hms_micro_opt(hour, minute, second, microsecond)?;
+        // The calendar's range ends where Python's does; a year past it is
+        // refused by the date, as `datetime` refuses it.
+        if year > MAX_YEAR
+            || month == 0
+            || month > 12
+            || day == 0
+            || day > days_in_month(year, month)
+        {
+            return None;
+        }
+        if hour >= 24 || minute >= 60 || second >= 60 {
+            return None;
+        }
         Some(Self {
-            local: date.and_time(time),
+            local: Civil {
+                year,
+                month: month as u8,
+                day: day as u8,
+                hour: hour as u8,
+                minute: minute as u8,
+                second: second as u8,
+                micro: microsecond,
+            },
             offset: offset_seconds,
         })
     }
 
     /// The aware UTC value `micros` microseconds after the unix epoch.
     pub fn from_unix_micros(micros: i64) -> Option<Self> {
-        let at = DateTime::<Utc>::from_timestamp_micros(micros)?;
-        if at.year() < 1 {
+        let local = Civil::from_unix_micros(micros);
+        if local.year < 1 || local.year > MAX_YEAR {
             return None;
         }
         Some(Self {
-            local: at.naive_utc(),
+            local,
             offset: Some(0),
         })
     }
 
     /// The wall-clock date and time, without the offset.
-    pub fn naive_local(&self) -> NaiveDateTime {
-        self.local
+    pub fn naive_local(&self) -> jiff::civil::DateTime {
+        self.local.to_jiff()
     }
 
     /// Seconds east of UTC, `None` for a naive value.
@@ -186,16 +210,18 @@ impl Timestamp {
         self.offset.is_some()
     }
 
-    /// The instant in UTC, for an aware value.
-    pub fn utc(&self) -> Option<NaiveDateTime> {
-        let offset = self.offset?;
-        self.local
-            .checked_sub_signed(chrono::TimeDelta::seconds(i64::from(offset)))
+    /// The instant in UTC as a wall clock, for an aware value; `None` too
+    /// when that wall clock is past the year 9999 (a value of the last day of
+    /// that year west of UTC), which a civil date-time cannot hold.
+    pub fn utc(&self) -> Option<jiff::civil::DateTime> {
+        let civil = self.utc_civil()?;
+        (civil.year <= MAX_YEAR).then(|| civil.to_jiff())
     }
 
     /// Microseconds since the unix epoch, for an aware value.
     pub fn unix_micros(&self) -> Option<i64> {
-        Some(self.utc()?.and_utc().timestamp_micros())
+        let offset = self.offset?;
+        Some(self.local.local_micros() - i64::from(offset) * MICROS_PER_SECOND_I64)
     }
 
     /// Seconds since the unix epoch as a float, like `datetime.timestamp()` of
@@ -211,7 +237,7 @@ impl Timestamp {
 
     /// The same instant in UTC (`astimezone(UTC)`); a naive value stays as it is.
     pub fn to_utc(&self) -> Self {
-        match self.utc() {
+        match self.utc_civil() {
             Some(local) => Self {
                 local,
                 offset: Some(0),
@@ -220,12 +246,27 @@ impl Timestamp {
         }
     }
 
+    /// The UTC wall clock of an aware value, at any year the instant reaches.
+    fn utc_civil(&self) -> Option<Civil> {
+        Some(Civil::from_unix_micros(self.unix_micros()?))
+    }
+
     /// Pydantic's JSON form (see the module documentation).
     pub fn to_iso(&self) -> String {
-        let mut out = self.local.format("%Y-%m-%dT%H:%M:%S").to_string();
-        let micros = self.local.nanosecond() / 1_000;
-        if micros != 0 {
-            out.push_str(&format!(".{micros:06}"));
+        let local = &self.local;
+        // A UTC wall clock of [`Timestamp::to_utc`] can reach the year 10000,
+        // written with its sign as ISO 8601 asks of a year past four digits.
+        let mut out = if (0..=MAX_YEAR).contains(&local.year) {
+            format!("{:04}", local.year)
+        } else {
+            format!("{:+05}", local.year)
+        };
+        out.push_str(&format!(
+            "-{:02}-{:02}T{:02}:{:02}:{:02}",
+            local.month, local.day, local.hour, local.minute, local.second
+        ));
+        if local.micro != 0 {
+            out.push_str(&format!(".{:06}", local.micro));
         }
         match self.offset {
             None => {}
@@ -355,7 +396,7 @@ impl PartialEq for Timestamp {
     fn eq(&self, other: &Self) -> bool {
         match (self.offset, other.offset) {
             (None, None) => self.local == other.local,
-            (Some(_), Some(_)) => self.utc() == other.utc(),
+            (Some(_), Some(_)) => self.unix_micros() == other.unix_micros(),
             _ => false,
         }
     }
@@ -369,7 +410,7 @@ impl PartialOrd for Timestamp {
     fn partial_cmp(&self, other: &Self) -> Option<Ordering> {
         match (self.offset, other.offset) {
             (None, None) => Some(self.local.cmp(&other.local)),
-            (Some(_), Some(_)) => self.utc().partial_cmp(&other.utc()),
+            (Some(_), Some(_)) => self.unix_micros().partial_cmp(&other.unix_micros()),
             _ => None,
         }
     }
@@ -377,7 +418,7 @@ impl PartialOrd for Timestamp {
 
 impl Hash for Timestamp {
     fn hash<H: Hasher>(&self, state: &mut H) {
-        match self.utc() {
+        match self.utc_civil() {
             Some(instant) => instant.hash(state),
             None => self.local.hash(state),
         }
@@ -426,4 +467,141 @@ impl<'de> Deserialize<'de> for Timestamp {
 
         deserializer.deserialize_any(TimestampVisitor)
     }
+}
+
+/// The last year Python's `datetime` holds.
+const MAX_YEAR: i32 = 9_999;
+/// Days from 0000-03-01 to 1970-01-01 in the proleptic Gregorian calendar.
+const DAYS_TO_UNIX_EPOCH: i64 = 719_468;
+const DAYS_PER_ERA: i64 = 146_097;
+const YEARS_PER_ERA: i64 = 400;
+
+/// A wall-clock date and time to the microsecond in the proleptic Gregorian
+/// calendar. The order of the fields is the chronological order, so the
+/// derived `Ord` is the calendar's; the year is not bounded, so the UTC wall
+/// clock of any value Python holds is one (the year 0 or 10000 included).
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+struct Civil {
+    year: i32,
+    month: u8,
+    day: u8,
+    hour: u8,
+    minute: u8,
+    second: u8,
+    micro: u32,
+}
+
+impl Civil {
+    /// Microseconds from the unix epoch to this wall clock read as UTC.
+    fn local_micros(&self) -> i64 {
+        let days = days_from_civil(self.year, u32::from(self.month), u32::from(self.day));
+        let seconds = i64::from(self.hour) * i64::from(SECONDS_PER_HOUR)
+            + i64::from(self.minute) * i64::from(SECONDS_PER_MINUTE)
+            + i64::from(self.second);
+        (days * SECONDS_PER_DAY_I64 + seconds) * MICROS_PER_SECOND_I64 + i64::from(self.micro)
+    }
+
+    /// The UTC wall clock `micros` after the unix epoch (an `i64` of
+    /// microseconds spans under 300 000 years, so the year fits).
+    fn from_unix_micros(micros: i64) -> Self {
+        let days = micros.div_euclid(MICROS_PER_DAY);
+        let of_day = micros.rem_euclid(MICROS_PER_DAY);
+        let (year, month, day) = civil_from_days(days);
+        let seconds = of_day / MICROS_PER_SECOND_I64;
+        Self {
+            year,
+            month: month as u8,
+            day: day as u8,
+            hour: (seconds / i64::from(SECONDS_PER_HOUR)) as u8,
+            minute: (seconds % i64::from(SECONDS_PER_HOUR) / i64::from(SECONDS_PER_MINUTE)) as u8,
+            second: (seconds % i64::from(SECONDS_PER_MINUTE)) as u8,
+            micro: (of_day % MICROS_PER_SECOND_I64) as u32,
+        }
+    }
+
+    /// The same wall clock as a `jiff` civil date-time; the year is one
+    /// `jiff` holds (-9999..=9999) at every caller.
+    fn to_jiff(self) -> jiff::civil::DateTime {
+        jiff::civil::DateTime::new(
+            self.year as i16,
+            self.month as i8,
+            self.day as i8,
+            self.hour as i8,
+            self.minute as i8,
+            self.second as i8,
+            (self.micro * 1_000) as i32,
+        )
+        .unwrap_or_default()
+    }
+}
+
+impl fmt::Debug for Civil {
+    /// The form the wall clock had in this crate's `Debug` output before:
+    /// `YYYY-MM-DDTHH:MM:SS`, a fraction in milli-, micro- or nanoseconds
+    /// when there is one, a signed year outside 0..=9999.
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        if (0..=MAX_YEAR).contains(&self.year) {
+            write!(f, "{:04}", self.year)?;
+        } else {
+            write!(f, "{:+05}", self.year)?;
+        }
+        write!(
+            f,
+            "-{:02}-{:02}T{:02}:{:02}:{:02}",
+            self.month, self.day, self.hour, self.minute, self.second
+        )?;
+        let nano = self.micro * 1_000;
+        if nano == 0 {
+            Ok(())
+        } else if nano.is_multiple_of(1_000_000) {
+            write!(f, ".{:03}", nano / 1_000_000)
+        } else {
+            write!(f, ".{:06}", self.micro)
+        }
+    }
+}
+
+/// Whether `year` of the proleptic Gregorian calendar is a leap year.
+fn is_leap_year(year: i32) -> bool {
+    year % 4 == 0 && (year % 100 != 0 || year % 400 == 0)
+}
+
+/// The number of days of `month` (1..=12) in `year`.
+fn days_in_month(year: i32, month: u32) -> u32 {
+    match month {
+        2 if is_leap_year(year) => 29,
+        2 => 28,
+        4 | 6 | 9 | 11 => 30,
+        _ => 31,
+    }
+}
+
+/// Days from 1970-01-01 to the date (H. Hinnant's `days_from_civil`).
+fn days_from_civil(year: i32, month: u32, day: u32) -> i64 {
+    let year = i64::from(year) - i64::from(month <= 2);
+    let era = year.div_euclid(YEARS_PER_ERA);
+    let year_of_era = year.rem_euclid(YEARS_PER_ERA);
+    let month = i64::from(month);
+    let day_of_year = (153 * (month + if month > 2 { -3 } else { 9 }) + 2) / 5 + i64::from(day) - 1;
+    let day_of_era = year_of_era * 365 + year_of_era / 4 - year_of_era / 100 + day_of_year;
+    era * DAYS_PER_ERA + day_of_era - DAYS_TO_UNIX_EPOCH
+}
+
+/// The date `days` after 1970-01-01 (H. Hinnant's `civil_from_days`).
+fn civil_from_days(days: i64) -> (i32, u32, u32) {
+    let days = days + DAYS_TO_UNIX_EPOCH;
+    let era = days.div_euclid(DAYS_PER_ERA);
+    let day_of_era = days.rem_euclid(DAYS_PER_ERA);
+    let year_of_era =
+        (day_of_era - day_of_era / 1_460 + day_of_era / 36_524 - day_of_era / 146_096) / 365;
+    let day_of_year = day_of_era - (365 * year_of_era + year_of_era / 4 - year_of_era / 100);
+    let shifted_month = (5 * day_of_year + 2) / 153;
+    let day = (day_of_year - (153 * shifted_month + 2) / 5 + 1) as u32;
+    let month = if shifted_month < 10 {
+        shifted_month + 3
+    } else {
+        shifted_month - 9
+    } as u32;
+    let year = year_of_era + era * YEARS_PER_ERA + i64::from(month <= 2);
+    (year as i32, month, day)
 }
