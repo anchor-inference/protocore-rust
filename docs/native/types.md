@@ -261,7 +261,14 @@ What the base does now, beyond the description above (which it keeps):
   known only while no field before it was given, and reading it otherwise
   raises `UnbuiltError`. A serializer's `info` is a `SerializationInfo` with
   every attribute of Pydantic's (a model serializer's has no `field_name`).
-  The refusal of a subclass's constructor names the subclass.
+  The refusal of a subclass's constructor names the subclass. The keyword
+  options of `model_validate` and `model_validate_json` the native fields are
+  validated without (`strict`, `extra`, `from_attributes`, `by_alias`,
+  `by_name`) are refused with a `TypeError`, as the native parent refuses
+  them, unless the value asks for nothing (`None`; `False` for `strict` and
+  `from_attributes`); `model_dump` and `model_dump_json` take every option
+  of Pydantic's (`test_types_subclass_options.py`, 760 answers against the
+  pin).
 - **`model_config`** of every native model is the mapping the pin states
   (recorded from the pin by `gen_model_meta.py`); a subclass's is its
   parent's updated by its own, a mapping of its own, as Pydantic merges it.
