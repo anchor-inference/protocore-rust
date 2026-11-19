@@ -147,7 +147,11 @@ def test_a_wide_container_is_refused_by_its_length_before_its_items_are_read(sha
 
 #: The host thread stacks the snapshot's depth is read at: the 256 KiB the
 #: reference resumes on, and the 128 KiB and 64 KiB it also manages (the
-#: default stack of a musl thread is 128 KiB).
+#: default stack of a musl thread is 128 KiB). On 64 KiB the package is
+#: imported before the thread starts: importing it there takes 68 KiB in a
+#: debug build (the module's initialisation runs the Python sources it
+#: carries under debug frames), 56 KiB in a release one and 60 KiB for the
+#: reference.
 _SMALL_STACKS_KIB = [
     256,
     128,
@@ -183,6 +187,8 @@ def test_a_field_nested_to_the_limit_resumes_on_a_small_host_thread(stack_kib: i
                     outcome.append(f"{{levels}} resumed {{got == snapshot['terminal_candidate']}}")
                 except ValueError as exc:
                     outcome.append(f"{{levels}} refused {{exc}}")
+        if {stack_kib} < 128:
+            probe._engine()
         threading.stack_size({stack_kib} * 1024)
         thread = threading.Thread(target=body)
         thread.start()
@@ -214,6 +220,8 @@ def test_an_engine_is_built_runs_a_turn_and_snapshots_on_a_small_host_thread(
             names = asyncio.run(turn(engine))
             snapshot = engine.snapshot()
             outcome.append(f"{{len(names) > 0}} {{snapshot['state']}} {{len(snapshot['history'])}}")
+        if {stack_kib} < 128:
+            probe._engine()
         threading.stack_size({stack_kib} * 1024)
         thread = threading.Thread(target=body)
         thread.start()
