@@ -99,6 +99,17 @@ pub trait Timer: Send + Sync {
     fn sleep_until(&self, deadline: Duration) -> BoxFuture<'static, ()>;
 }
 
+/// A delay in seconds a host or a provider stated, as a [`Duration`], the
+/// way `asyncio` takes it: zero for a negative delay or NaN, and
+/// [`Duration::MAX`] (never, in effect) for one past what a `Duration`
+/// holds or infinity, where `Duration::from_secs_f64` would panic.
+pub fn seconds(value: f64) -> Duration {
+    if value.is_nan() || value <= 0.0 {
+        return Duration::ZERO;
+    }
+    Duration::try_from_secs_f64(value).unwrap_or(Duration::MAX)
+}
+
 /// `asyncio.sleep(delay)` on `timer`.
 pub fn sleep(timer: &dyn Timer, delay: Duration) -> impl Future<Output = ()> + Send + 'static {
     timer.sleep_until(timer.now().saturating_add(delay))
@@ -132,7 +143,11 @@ impl Timer for TokioTimer {
     }
 
     fn sleep_until(&self, deadline: Duration) -> BoxFuture<'static, ()> {
-        Box::pin(tokio::time::sleep_until(self.origin + deadline))
+        // A deadline past what an `Instant` holds is never reached.
+        match self.origin.checked_add(deadline) {
+            Some(at) => Box::pin(tokio::time::sleep_until(at)),
+            None => Box::pin(std::future::pending()),
+        }
     }
 }
 
