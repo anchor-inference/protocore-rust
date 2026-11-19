@@ -251,12 +251,13 @@ pub(crate) struct LoopSlot {
     /// The consumer's task (`asyncio.current_task()` at the first step).
     pub(crate) task: Option<ConsumerTask>,
     /// The context of each branch of a gather that called into the host:
-    /// branch number -> `contextvars.Context`.
-    pub(crate) branch_contexts: HashMap<u64, Py<PyAny>>,
+    /// branch number -> `contextvars.Context`, in its holder
+    /// ([`KeptContext`]).
+    pub(crate) branch_contexts: HashMap<u64, KeptContext>,
     /// A copy of the consumer's context for the sync calls made right on a
     /// worker (`thread_safe` objects) and for the calls made once nobody
     /// consumes the drive, taken once per drive.
-    pub(crate) consumer_context: Option<Arc<Py<PyAny>>>,
+    pub(crate) consumer_context: Option<Arc<KeptContext>>,
     /// The callable that wakes the consuming task, for `loop.call_soon`.
     pub(crate) waker_callback: Option<Py<PyAny>>,
 }
@@ -272,20 +273,68 @@ pub(crate) struct LoopSlot {
 /// A context var's value may refer back to the task or the stream (a
 /// request scope that keeps its task), so the stream that made the drive
 /// tells the collector of the contexts the drive keeps
-/// ([`DriveShared::trace_contexts`]).
+/// ([`DriveShared::trace_contexts`]), each in its holder ([`KeptContext`]).
 pub(crate) struct ConsumerTask {
     /// `weakref.ref(task)`; the task itself for one that takes no weak
     /// reference (a host's task factory may make such tasks).
     task: Py<PyAny>,
     weak: bool,
     /// `task.get_context()`; `None` for a task without one.
-    context: Option<Py<PyAny>>,
+    context: Option<KeptContext>,
+}
+
+/// A `contextvars.Context` a drive keeps, in a one-item list of its own.
+///
+/// The collector is told of the list (the stream's traversal,
+/// [`DriveShared::trace_contexts`]), not of the context: a cycle through a
+/// context var that refers back to the consumer is garbage it frees, and
+/// what it clears is the list, which reads as no context from then on. A
+/// context the collector cleared itself (its variables gone) is never left
+/// where the drive reads it after the collection.
+pub(crate) struct KeptContext(Py<pyo3::types::PyList>);
+
+impl KeptContext {
+    pub(crate) fn new(context: &Bound<'_, PyAny>) -> PyResult<Self> {
+        Ok(Self(
+            pyo3::types::PyList::new(context.py(), [context])?.unbind(),
+        ))
+    }
+
+    /// The context, unless the collector emptied the holder.
+    pub(crate) fn get<'py>(&self, py: Python<'py>) -> Option<Bound<'py, PyAny>> {
+        self.0.bind(py).get_item(0).ok()
+    }
+}
+
+/// A copy of a context a drive keeps, to run one call in.
+pub(crate) trait CopyContext {
+    fn copy<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyAny>>;
+}
+
+/// A copy of the context; of the current one when the collector emptied
+/// the holder.
+impl CopyContext for KeptContext {
+    fn copy<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyAny>> {
+        match self.get(py) {
+            Some(context) => context.call_method0("copy"),
+            None => py.import("contextvars")?.call_method0("copy_context"),
+        }
+    }
+}
+
+impl crate::gc::Trace for KeptContext {
+    fn trace(&self, visit: &pyo3::PyVisit<'_>) -> Result<(), pyo3::PyTraverseError> {
+        visit.call(&self.0)
+    }
 }
 
 impl ConsumerTask {
     /// Keep `task`, on the loop's thread at the first step.
     pub(crate) fn new(task: &Bound<'_, PyAny>) -> Self {
-        let context = task.call_method0("get_context").ok().map(Bound::unbind);
+        let context = task
+            .call_method0("get_context")
+            .ok()
+            .and_then(|c| KeptContext::new(&c).ok());
         match pyo3::types::PyWeakrefReference::new(task) {
             Ok(weak) => Self {
                 task: weak.into_any().unbind(),
@@ -314,27 +363,18 @@ impl ConsumerTask {
 
     /// The task's context, which outlives the task here.
     pub(crate) fn context(&self, py: Python<'_>) -> Option<Py<PyAny>> {
-        self.context.as_ref().map(|c| c.clone_ref(py))
+        self.context
+            .as_ref()
+            .and_then(|c| c.get(py))
+            .map(Bound::unbind)
     }
 }
 
-/// What a drive holds of the consumer's task, for the collector: the
-/// task's reference (weak or not) and its context.
+/// What a drive holds of the consumer's task, for the collector: the holder
+/// of its context.
 impl crate::gc::Trace for ConsumerTask {
     fn trace(&self, visit: &pyo3::PyVisit<'_>) -> Result<(), pyo3::PyTraverseError> {
-        visit.call(&self.task)?;
         self.context.trace(visit)
-    }
-}
-
-/// A copy of a context a drive keeps, to run one call in.
-pub(crate) trait CopyContext {
-    fn copy<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyAny>>;
-}
-
-impl CopyContext for Py<PyAny> {
-    fn copy<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyAny>> {
-        self.bind(py).call_method0("copy")
     }
 }
 
@@ -845,12 +885,12 @@ impl DriveShared {
                     Some(context) => context.into_bound(py),
                     None => py.import("contextvars")?.call_method0("copy_context")?,
                 };
-                let made = Arc::new(made.call_method0("copy")?.unbind());
+                let made = Arc::new(KeptContext::new(&made.call_method0("copy")?)?);
                 self.slot
                     .with(|s| s.consumer_context.get_or_insert(made).clone())
             }
         };
-        Ok(kept.bind(py).call_method0("copy")?.unbind())
+        Ok(CopyContext::copy(&*kept, py)?.unbind())
     }
 
     /// Run on the runtime, each as a task of its own, the work no turn's
@@ -1187,14 +1227,17 @@ impl DriveShared {
         branch: u64,
         task_context: &Bound<'_, PyAny>,
     ) -> PyResult<Py<PyAny>> {
-        if let Some(found) = self
-            .slot
-            .with(|s| s.branch_contexts.get(&branch).map(|c| c.clone_ref(py)))
-        {
+        if let Some(found) = self.slot.with(|s| {
+            s.branch_contexts
+                .get(&branch)
+                .and_then(|c| c.get(py))
+                .map(Bound::unbind)
+        }) {
             return Ok(found);
         }
-        let made = task_context.call_method0("copy")?.unbind();
-        let kept = made.clone_ref(py);
+        let made = task_context.call_method0("copy")?;
+        let kept = KeptContext::new(&made)?;
+        let made = made.unbind();
         // Released after the lock (see `turn_stream::set_inline`).
         let previous = self.slot.with(|s| s.branch_contexts.insert(branch, kept));
         drop(previous);
@@ -1308,7 +1351,7 @@ impl DriveShared {
     /// calls a worker makes itself: the consumer task's context, read on the
     /// loop's thread without waiting for the consumer; through the
     /// trampoline (`copy_context()` in the consumer) when there is no task.
-    pub(crate) fn consumer_context(&self) -> Result<Arc<Py<PyAny>>, PortError> {
+    pub(crate) fn consumer_context(&self) -> Result<Arc<KeptContext>, PortError> {
         if let Some(found) = self.slot.with(|s| s.consumer_context.clone()) {
             return Ok(found);
         }
@@ -1319,7 +1362,8 @@ impl DriveShared {
                 .bind(py)
                 .call_method0("copy")
                 .ok()
-                .map(|c| Arc::new(c.unbind()))
+                .and_then(|c| KeptContext::new(&c).ok())
+                .map(Arc::new)
         });
         let context = match read {
             Some(context) => context,
@@ -1330,7 +1374,7 @@ impl DriveShared {
                         .call_method0("copy_context")?
                         .unbind())
                 },
-                |_py, value| Ok(value.unbind()),
+                |py, value| KeptContext::new(&value).map_err(|err| port_error_from_py(py, err)),
             )?),
         };
         Ok(self

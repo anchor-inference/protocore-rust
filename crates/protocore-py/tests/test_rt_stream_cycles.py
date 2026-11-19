@@ -142,7 +142,12 @@ def test_a_context_var_that_refers_to_the_task_does_not_keep_the_cycle(finish: b
             loop.run_until_complete(task)
             refs.append(weakref.ref(task))
             del task
-        if not loop_open:
+        if loop_open:
+            # What the loop still holds of the last task (its callbacks) goes
+            # with its next iterations.
+            for _ in range(3):
+                loop.run_until_complete(asyncio.sleep(0))
+        else:
             loop.close()
         gc.collect()
         left = sum(1 for o in gc.get_objects() if type(o) is _Scope) - before

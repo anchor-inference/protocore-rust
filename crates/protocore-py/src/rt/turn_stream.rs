@@ -124,7 +124,6 @@ pub(crate) struct TurnStream {
 
 impl crate::gc::Trace for Held {
     fn trace(&self, visit: &pyo3::PyVisit<'_>) -> Result<(), pyo3::PyTraverseError> {
-        use crate::gc::Trace;
         self.event_loop.trace(visit)?;
         self.task.trace(visit)?;
         match &self.drive {
