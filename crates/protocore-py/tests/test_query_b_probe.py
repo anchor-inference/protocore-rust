@@ -741,6 +741,54 @@ CASES["_merge_pinned_skills.empty"] = lambda: (lambda e: awaited(lambda: q()._me
 CASES["_resolve_skill_bundle.missing"] = lambda: (
     lambda e: awaited(lambda: q()._resolve_skill_bundle(e, e.skills, "nope"))
 )(engine())
+
+class RecordingSkillStore:
+    """A host's own skill store, not the engine's and not an ``ISkillStore``
+    subclass: it records what the function asked of it."""
+
+    def __init__(self, *, load_error: type[BaseException] | None = None, subset_error: bool = False) -> None:
+        from protocore.tests_support.adapters import InMemorySkillStore
+
+        self.inner = InMemorySkillStore()
+        self.calls: list[list[Any]] = []
+        self.load_error = load_error
+        self.subset_error = subset_error
+
+    async def load(self, account_id, skill_id):
+        self.calls.append(["load", account_id, skill_id])
+        if self.load_error is not None:
+            raise self.load_error(skill_id)
+        return await self.inner.load(account_id, skill_id)
+
+    async def list_subset(self, account_id, names):
+        self.calls.append(["list_subset", account_id, list(names)])
+        if self.subset_error:
+            raise RuntimeError("subset down")
+        return await self.inner.list_subset(account_id, names)
+
+
+def foreign_store(skill: str, **store_options: Any):
+    def case():
+        import asyncio
+
+        from protocore.contracts.types import SkillManifest
+
+        e = engine(account_id="acct")
+        store = RecordingSkillStore(**store_options)
+        manifest = SkillManifest(id="sk-1", name="alpha", description="the first")
+        asyncio.run(store.inner.upsert("acct", manifest, "alpha body"))
+        bundle = awaited(lambda: q()._resolve_skill_bundle(e, store, skill))
+        own = awaited(lambda: e.skills.list("acct"))
+        return [bundle, store.calls, own]
+
+    return case
+
+
+CASES["_resolve_skill_bundle.foreign_by_id"] = foreign_store("sk-1")
+CASES["_resolve_skill_bundle.foreign_by_name"] = foreign_store("alpha")
+CASES["_resolve_skill_bundle.foreign_missing"] = foreign_store("nope")
+CASES["_resolve_skill_bundle.foreign_load_fails"] = foreign_store("alpha", load_error=RuntimeError)
+CASES["_resolve_skill_bundle.foreign_subset_fails"] = foreign_store("alpha", subset_error=True)
 for name in ("_persist_live_control", "_reload_live_control", "_populate_discovered_rules"):
     CASES[name] = lambda name=name: awaited(lambda: getattr(q(), name)(engine()))
 
