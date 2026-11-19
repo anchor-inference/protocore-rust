@@ -158,3 +158,50 @@ async def test_an_answer_within_the_limits_is_read_as_before() -> None:
     finally:
         await provider.aclose()
         server.server.close()
+
+
+async def test_the_body_after_done_is_read_for_a_bounded_time() -> None:
+    # After [DONE] the server trickles a byte every 50 ms and never ends the
+    # body: within the read timeout and far below 64 KiB, so only the drain's
+    # own time bound closes the connection.
+    closed: asyncio.Future[float] = asyncio.get_running_loop().create_future()
+    loop = asyncio.get_running_loop()
+
+    async def handle(reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> None:
+        head = await reader.readuntil(b"\r\n\r\n")
+        length = int([h.split(b":")[1] for h in head.split(b"\r\n") if h.lower().startswith(b"content-length")][0])
+        await reader.readexactly(length)
+        writer.write(b"HTTP/1.1 200 OK\r\ncontent-type: text/event-stream\r\ntransfer-encoding: chunked\r\n\r\n")
+        for event in ('{"choices": [{"delta": {"content": "hi"}}]}', "[DONE]"):
+            raw = f"data: {event}\n\n".encode()
+            writer.write(f"{len(raw):x}\r\n".encode() + raw + b"\r\n")
+        await writer.drain()
+        done_at = loop.time()
+        try:
+            for _ in range(400):  # 20 s at most
+                await asyncio.sleep(0.05)
+                writer.write(b"1\r\n:\r\n")
+                await writer.drain()
+                if reader.at_eof():
+                    break
+            data = await asyncio.wait_for(reader.read(1), 0.01)
+            if data == b"":
+                raise ConnectionError
+        except (ConnectionError, asyncio.TimeoutError):
+            pass
+        if not closed.done():
+            closed.set_result(loop.time() - done_at)
+        writer.close()
+
+    server = await asyncio.start_server(handle, "127.0.0.1", 0)
+    port = server.sockets[0].getsockname()[1]
+    spec = EndpointSpec(name="trickle", base_url=f"http://127.0.0.1:{port}/v1", timeout_seconds=10, connect_timeout_seconds=2)
+    provider = NativeOpenAICompatibleProvider(spec, http=HttpOptions(drain_after_done_ms=300))
+    try:
+        deltas = [d async for d in provider.stream_with_tools(REQUEST)]
+        assert deltas
+        held = await asyncio.wait_for(closed, 30)
+    finally:
+        await provider.aclose()
+        server.close()
+    assert 0.2 < held < 5, held
