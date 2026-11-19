@@ -41,7 +41,22 @@ from protocore.prompts import BUNDLED_TEMPLATE_DIR, BUNDLED_TEMPLATES, JinjaProm
 from protocore.prompts import bundled_prompt_provider
 from protocore.prompts import jinja_provider
 
-GOLDEN = Path(__file__).resolve().parents[3] / "export" / "gate" / "golden" / "prompts.jsonl"
+def _golden() -> Path:
+    """The golden file answered on this interpreter: ``prompts.jsonl`` on the
+    reference's (``reference_env.toml``), ``prompts-py3<minor>.jsonl`` (the
+    synthetic corpus) on a version of its matrix."""
+    import sys
+    import tomllib
+
+    root = Path(__file__).resolve().parents[3] / "export" / "gate"
+    reference = tomllib.loads((root / "reference_env.toml").read_text(encoding="utf-8"))["python"]
+    minor = sys.version_info.minor
+    if int(reference.split(".")[1]) == minor:
+        return root / "golden" / "prompts.jsonl"
+    return root / "golden" / f"prompts-py3{minor}.jsonl"
+
+
+GOLDEN = _golden()
 
 #: The cases the crate's golden test lists as known differences.
 KNOWN_DIFFERENCES = {
