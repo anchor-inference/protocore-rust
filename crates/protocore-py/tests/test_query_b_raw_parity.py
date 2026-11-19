@@ -70,7 +70,8 @@ def test_the_raw_stream_is_not_projected(answers: tuple[dict, dict]) -> None:
     """The stamp of the public boundary is not on the raw terminal stop, and
     gated delivery does not hold the raw reader envelope."""
     _, wheel = answers
-    for case in ("_query_raw.text", "_query_raw.gated", "_stream_one_assistant_message.gated"):
+    for case in ("_query_raw.text", "_query_raw.gated", "_stream_one_assistant_message.gated",
+                 "_query_raw.subagent_batch"):
         events = wheel[case][1]["events"]
         stop = events[-1]
         assert stop[0] == "message_stop"

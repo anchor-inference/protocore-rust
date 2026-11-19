@@ -37,7 +37,7 @@ use super::drive::{
     CallCtl, Drive, DriveResult, FinishCall, Request, TurnBody, TurnFailure, attach_task, launch,
     new_drive,
 };
-use super::host_error::{new_cancelled, port_error_into_py};
+use super::host_error::{new_cancelled, port_error_from_py, port_error_into_py};
 use super::loop_queue::queue_for;
 use super::profile::Span;
 use super::sync_cell::SyncCell;
@@ -90,8 +90,6 @@ struct State {
     phase: Phase,
     body: Option<Box<dyn TurnBody>>,
     drive: Option<Drive>,
-    event_loop: Option<Py<PyAny>>,
-    task: Option<Py<PyAny>>,
     pending_ack: Option<handoff::Sender<bool>>,
     stepping: Option<Stepping>,
     saved_cancel: Option<PyErr>,
@@ -103,10 +101,38 @@ struct State {
     made_in: Option<Drive>,
 }
 
+/// The Python objects a stream holds that a cycle can run through: the
+/// consumer's event loop and its task (which holds the stream back through
+/// the coroutine that iterates it). Apart from [`State`], which a shared
+/// reference cannot read, so the collector reads these.
+#[derive(Default)]
+struct Held {
+    event_loop: Option<Py<PyAny>>,
+    task: Option<Py<PyAny>>,
+}
+
 /// A native turn as the consumer sees it.
 #[pyclass(module = "protocore.native", name = "TurnStream")]
 pub(crate) struct TurnStream {
     state: SyncCell<State>,
+    held: Held,
+}
+
+crate::gc::trace_fields!(Held { event_loop, task });
+
+/// What the collector sees of a stream: its event loop and task
+/// ([`Held`]). A clear drops them: a stream the collector clears is garbage
+/// nobody awaits again, and what its drive still asks of the host is
+/// refused for want of a loop, as it is once the turn has ended.
+#[pymethods]
+impl TurnStream {
+    fn __traverse__(&self, visit: pyo3::PyVisit<'_>) -> Result<(), pyo3::PyTraverseError> {
+        crate::gc::guarded(|| crate::gc::Trace::trace(&self.held, &visit))
+    }
+
+    fn __clear__(&mut self) {
+        drop(std::mem::take(&mut self.held));
+    }
 }
 
 impl TurnStream {
@@ -116,14 +142,13 @@ impl TurnStream {
                 phase: Phase::NotStarted,
                 body: Some(body),
                 drive: None,
-                event_loop: None,
-                task: None,
                 pending_ack: None,
                 stepping: None,
                 saved_cancel: None,
                 running_since: None,
                 made_in: stepped_now(),
             }),
+            held: Held::default(),
         }
     }
 }
@@ -131,6 +156,15 @@ impl TurnStream {
 fn with<R>(slf: &Bound<'_, TurnStream>, f: impl FnOnce(&mut State) -> R) -> R {
     let mut this = slf.borrow_mut();
     f(this.state.get_mut())
+}
+
+fn event_loop(slf: &Bound<'_, TurnStream>) -> Option<Py<PyAny>> {
+    let py = slf.py();
+    slf.borrow()
+        .held
+        .event_loop
+        .as_ref()
+        .map(|l| l.clone_ref(py))
 }
 
 #[pymethods]
@@ -146,11 +180,37 @@ impl TurnStream {
         super::turn_next::TurnNext::make(slf, Mode::Close)
     }
 
+    /// Throw `exc` in at the event the turn is waiting to hand on (what
+    /// `athrow` of the reference's generator raises at its `yield`), and
+    /// give the awaitable of what comes next. `None` when no event is
+    /// waiting (the turn has not started, or ended): there is no `yield` to
+    /// raise it at.
+    fn throw(
+        slf: &Bound<'_, Self>,
+        exc: &Bound<'_, PyAny>,
+    ) -> PyResult<Option<Py<super::turn_next::TurnNext>>> {
+        let py = slf.py();
+        let taken = with(slf, |s| {
+            if s.phase != Phase::Running || s.pending_ack.is_none() {
+                return None;
+            }
+            Some((s.pending_ack.take(), s.drive.clone()))
+        });
+        let Some((Some(ack), Some(drive))) = taken else {
+            return Ok(None);
+        };
+        let thrown = port_error_from_py(py, PyErr::from_value(exc.clone()));
+        drive.thrown.with(|slot| *slot = Some(thrown));
+        drive.closed.store(true, Ordering::Release);
+        let _ = ack.send(false);
+        super::turn_next::TurnNext::make(slf, Mode::Next).map(Some)
+    }
+
     /// The task that made the first step (`asyncio.current_task()` there).
     #[getter]
     fn task(slf: &Bound<'_, Self>) -> Option<Py<PyAny>> {
         let py = slf.py();
-        with(slf, |s| s.task.as_ref().map(|t| t.clone_ref(py)))
+        slf.borrow().held.task.as_ref().map(|t| t.clone_ref(py))
     }
 
     /// Whether the turn has ended and its end was delivered.
@@ -284,14 +344,15 @@ fn start(slf: &Bound<'_, TurnStream>) -> Result<(), PyErr> {
         outer.lend(&drive);
     }
     let admitted = body.admit(py);
-    with(slf, |s| {
-        s.event_loop = Some(event_loop.unbind());
-        s.task = if task.is_none() {
+    {
+        let mut this = slf.borrow_mut();
+        this.held.event_loop = Some(event_loop.unbind());
+        this.held.task = if task.is_none() {
             None
         } else {
             Some(task.unbind())
         };
-    });
+    }
     if let Err(err) = admitted {
         with(slf, |s| s.phase = Phase::Done);
         return Err(err);
@@ -390,8 +451,18 @@ fn end(slf: &Bound<'_, TurnStream>, mode: Mode, result: DriveResult) -> Outcome 
     });
     // Nobody steps the drive from here: what the turn left running calls
     // the host through the loop.
+    let mut untaken = None;
     if let Some(drive) = drive {
         drive.release(py);
+        untaken = drive.thrown.with(Option::take);
+    }
+    // A throw the turn ended under without taking it (it was closed at
+    // that event instead) leaves the generator with the thrown exception,
+    // as a `yield` that raised it does.
+    if let Some(thrown) = untaken
+        && matches!(result, Ok(_) | Err(TurnFailure::Closed))
+    {
+        return Outcome::Raise(port_error_into_py(py, &thrown));
     }
     match result {
         Ok(value) => {
@@ -685,7 +756,7 @@ fn step_in(
                 }
             }
             Some(Request::Spawn { make, finish, ctl }) => {
-                let event_loop = with(slf, |s| s.event_loop.as_ref().map(|l| l.clone_ref(py)));
+                let event_loop = event_loop(slf);
                 match event_loop {
                     Some(event_loop) => spawn_task(py, event_loop.bind(py), make, finish, ctl),
                     None => finish(
@@ -714,7 +785,7 @@ fn step_in(
                         continue;
                     }
                 }
-                let event_loop = with(slf, |s| s.event_loop.as_ref().map(|l| l.clone_ref(py)));
+                let event_loop = event_loop(slf);
                 let Some(event_loop) = event_loop else {
                     return Outcome::Raise(PyRuntimeError::new_err("the drive has no event loop"));
                 };

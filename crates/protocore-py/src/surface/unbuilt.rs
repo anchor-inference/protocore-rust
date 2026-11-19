@@ -156,6 +156,23 @@ pub(crate) fn caught_by_except_exception(py: Python<'_>, error: &PyErr) -> bool 
         && !error.is_instance_of::<UnbuiltError>(py)
 }
 
+/// An `UnbuiltError` with `message` as the port error a native part of the
+/// turn answers with, made without the GIL (a worker of the runtime may make
+/// it): the class chain of `protocore._rs.UnbuiltError`, raised in Python as
+/// an instance of that class with the message.
+pub(crate) fn port_error(message: impl Into<std::sync::Arc<str>>) -> protocore::ports::PortError {
+    protocore::ports::PortError::Exception(protocore::ports::Raised::new(
+        [
+            "protocore._rs.UnbuiltError",
+            "builtins.NotImplementedError",
+            "builtins.RuntimeError",
+            "builtins.Exception",
+            "builtins.BaseException",
+        ],
+        message,
+    ))
+}
+
 fn unbuilt(qualname: &str) -> PyErr {
     HITS.fetch_add(1, Ordering::Relaxed);
     UnbuiltError::new_err(message(qualname))

@@ -216,6 +216,104 @@ crate::gc::gc_class!(TraversePanics {
     clear: [held]
 });
 
+/// What a [`GcRaceProbe`]'s thread does to the probe's state while the
+/// host collects.
+struct GcRaceShared {
+    /// Taken and held a moment, again and again (the `lock` mode).
+    lock: LevelLock<Vec<Py<PyAny>>>,
+    stop: std::sync::atomic::AtomicBool,
+}
+
+/// One host object held behind native state a thread of its own changes
+/// without the GIL, the way a worker of the runtime changes a store's lock or
+/// the count of a port's `Arc` while a turn runs: `_GcRaceProbe(obj, mode)`,
+/// `mode` `"lock"` (the thread takes the lock the object is under and holds
+/// it a moment, again and again) or `"arc"` (it clones the `Arc` the object
+/// is in and drops the clone, again and again). The object is reachable
+/// through the probe all along; a collection that clears it has seen the
+/// probe hold it in one pass and not in the other.
+#[pyclass(module = "protocore.native", name = "_GcRaceProbe")]
+pub(crate) struct GcRaceProbe {
+    shared: Arc<GcRaceShared>,
+    arc: Option<Arc<Vec<Py<PyAny>>>>,
+    worker: Option<std::thread::JoinHandle<()>>,
+}
+
+#[pymethods]
+impl GcRaceProbe {
+    #[new]
+    fn new(held: Py<PyAny>, mode: &str) -> PyResult<Self> {
+        use std::sync::atomic::Ordering;
+        let (lock, arc) = match mode {
+            "lock" => (vec![held], None),
+            "arc" => (Vec::new(), Some(Arc::new(vec![held]))),
+            other => return Err(PyValueError::new_err(format!("no probe mode {other:?}"))),
+        };
+        let shared = Arc::new(GcRaceShared {
+            lock: LevelLock::new(Level::Cell, lock),
+            stop: std::sync::atomic::AtomicBool::new(false),
+        });
+        let weak = arc.as_ref().map(Arc::downgrade);
+        let theirs = shared.clone();
+        let worker = std::thread::spawn(move || {
+            let pause = Duration::from_micros(40);
+            while !theirs.stop.load(Ordering::Relaxed) {
+                match &weak {
+                    None => theirs.lock.with(|_| std::thread::sleep(pause)),
+                    Some(weak) => {
+                        let clone = weak.upgrade();
+                        std::thread::sleep(pause);
+                        drop(clone);
+                    }
+                }
+                std::thread::sleep(pause);
+            }
+        });
+        Ok(Self {
+            shared,
+            arc,
+            worker: Some(worker),
+        })
+    }
+
+    /// The object, as the probe holds it.
+    fn get(&self, py: Python<'_>) -> Option<Py<PyAny>> {
+        match &self.arc {
+            Some(arc) => arc.first().map(|o| o.clone_ref(py)),
+            None => self
+                .shared
+                .lock
+                .with(|held| held.first().map(|o| o.clone_ref(py))),
+        }
+    }
+
+    /// Stop the probe's thread.
+    fn stop(&mut self, py: Python<'_>) {
+        self.shared
+            .stop
+            .store(true, std::sync::atomic::Ordering::Relaxed);
+        if let Some(worker) = self.worker.take() {
+            py.detach(|| drop(worker.join()));
+        }
+    }
+
+    fn __traverse__(&self, visit: pyo3::PyVisit<'_>) -> Result<(), pyo3::PyTraverseError> {
+        use crate::gc::Trace;
+        crate::gc::guarded(|| {
+            self.shared.lock.trace(&visit)?;
+            self.arc.trace(&visit)
+        })
+    }
+}
+
+impl Drop for GcRaceProbe {
+    fn drop(&mut self) {
+        self.shared
+            .stop
+            .store(true, std::sync::atomic::Ordering::Relaxed);
+    }
+}
+
 /// How many traversals panicked and were cut short since the module loaded.
 #[pyfunction]
 pub(crate) fn _traverse_panics() -> u64 {
@@ -1002,6 +1100,20 @@ pub(crate) fn _enter_from_a_worker(n: usize) -> pyo3::PyResult<()> {
         })?;
     }
     Ok(())
+}
+
+/// How many times the calling thread entered the interpreter through the
+/// bridge (`py_enter`); `None` in a build without the GIL counter.
+#[pyo3::pyfunction]
+pub(crate) fn _py_enters() -> Option<u64> {
+    #[cfg(feature = "count-gil")]
+    {
+        Some(super::gil::entries_here())
+    }
+    #[cfg(not(feature = "count-gil"))]
+    {
+        None
+    }
 }
 
 /// Put `limit` in place of the configured history length from which a turn

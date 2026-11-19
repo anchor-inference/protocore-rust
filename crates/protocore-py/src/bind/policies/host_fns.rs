@@ -122,6 +122,13 @@ impl HostCtx {
         Ok(made.event)
     }
 
+    /// An event the host's callable made, already read as the crate's (on
+    /// the loop's thread), its object kept: no Python is reached here.
+    pub(crate) fn adopt(&self, made: HostEvent) -> TurnEvent {
+        self.remember(&made.event, made.object);
+        made.event
+    }
+
     /// A call's value as an event, its object kept.
     pub(crate) fn event(&self) -> Convert<TurnEvent> {
         let me = self.clone();

@@ -1,0 +1,156 @@
+# This Source Code Form is subject to the terms of the Mozilla Public
+# License, v. 2.0. If a copy of the MPL was not distributed with this
+# file, You can obtain one at https://mozilla.org/MPL/2.0/.
+"""A collection sees a native object hold the same references in every pass.
+
+CPython traverses a container twice in one collection: once to subtract the
+references it holds from its children's counts, once to rescue the children of
+what is reachable. A native object whose traversal reads state a worker of the
+runtime changes without the GIL - a lock the worker takes, the count of an
+``Arc`` it clones - must answer both passes alike. When the first pass visits a
+child and the second does not, the child is left in the garbage although the
+object still holds it: the collector clears the weak references to it and runs
+its finalizer (``__del__``) while a store or a port still lends it out. (The
+check CPython makes after the finalizers finds the reference from outside and
+keeps the object - finalized, its weak references gone.)
+
+``_GcRaceProbe`` holds a host object behind such state and changes the state
+from a thread of its own all the time. The object stays reachable throughout
+and must come out of every collection with its weak references and without
+its finalizer having run.
+"""
+from __future__ import annotations
+
+import asyncio
+import gc
+import threading
+import weakref
+
+import pytest
+
+from conftest import _native
+
+Probe = getattr(_native, "_GcRaceProbe", None)
+
+pytestmark = pytest.mark.skipif(Probe is None, reason="needs the rt-testing feature")
+
+COLLECTIONS = 300
+
+
+class Record:
+    """A host object with a finalizer, counted when it runs."""
+
+    finalized: list = []
+
+    def __init__(self) -> None:
+        self.payload = [1, 2, 3]
+
+    def __del__(self) -> None:
+        Record.finalized.append(id(self))
+
+
+def _ballast() -> list:
+    # Enough tracked objects that the two passes over the probe are apart.
+    return [[i] for i in range(50_000)]
+
+
+@pytest.mark.parametrize("mode", ["lock", "arc"])
+def test_a_host_object_behind_state_a_thread_changes_survives_collections(mode: str) -> None:
+    ballast = _ballast()
+    Record.finalized.clear()
+    record = Record()
+    alive = weakref.ref(record)
+    probe = Probe(record, mode)
+    del record
+    try:
+        for i in range(COLLECTIONS):
+            gc.collect()
+            assert alive() is not None, f"collection {i} cleared the weak reference while the probe held it"
+            assert Record.finalized == [], f"collection {i} finalized it while the probe held it"
+            held = probe.get()
+            assert held is alive()
+            assert held.payload == [1, 2, 3]
+            del held
+    finally:
+        probe.stop()
+    del ballast
+
+
+def test_turns_on_workers_and_a_collecting_thread_leave_the_host_objects_whole() -> None:
+    """Native turns run on the runtime's workers (every turn is the runtime's)
+    while another thread collects all the time: the host's provider, tool and
+    the records it handed the outcome store stay whole."""
+    from protocore.contracts.tools import Tool
+    from protocore.contracts.types import Message, MessageRole, TextBlock, ToolDefinition, ToolParameterSchema
+    from protocore.contracts.types import ToolResult
+    from protocore.runtime.query_engine import QueryEngine, QueryEngineConfig
+    from protocore.tests_support.adapters import (
+        InMemoryBlobStore,
+        InMemoryEventStream,
+        InMemoryHookManager,
+        InMemoryLLMProvider,
+        InMemorySkillStore,
+        InMemoryToolRegistry,
+    )
+
+    class Echo(Tool):
+        def __init__(self) -> None:
+            self.marks = {"calls": [0]}
+
+        @property
+        def name(self) -> str:
+            return "echo"
+
+        @property
+        def definition(self) -> ToolDefinition:
+            return ToolDefinition(name="echo", description="Echo.",
+                                  parameters=ToolParameterSchema(properties={"text": {"type": "string"}}))
+
+        async def invoke(self, context, arguments):  # noqa: ANN001 - the port's signature
+            self.marks["calls"][0] += 1
+            return ToolResult(tool_call_id="", content=str(arguments.get("text", "")), is_error=False)
+
+    force = getattr(_native, "_inline_max_history", None)
+    if force is not None:
+        force(0)
+    stop = threading.Event()
+
+    def collect() -> None:
+        while not stop.is_set():
+            gc.collect()
+
+    collector = threading.Thread(target=collect)
+    collector.start()
+    try:
+        async def go() -> None:
+            for round_ in range(40):
+                tool = Echo()
+                tool_alive = weakref.ref(tool)
+                llm = InMemoryLLMProvider()
+                llm.note = {"round": [round_]}
+                registry = InMemoryToolRegistry()
+                registry.register(tool)
+                engine = QueryEngine(
+                    config=QueryEngineConfig(run_id=f"r{round_}", tenant_id="t", session_id="s", model_name="m"),
+                    llm_provider=llm,
+                    tool_registry=registry,
+                    event_stream=InMemoryEventStream(),
+                    hook_manager=InMemoryHookManager(),
+                    skill_store=InMemorySkillStore(),
+                    blob_store=InMemoryBlobStore(),
+                )
+                llm.queue_tool_call_response(tool_call_id="c1", tool_name="echo", tool_input={"text": "ping"})
+                llm.queue_response(text="done")
+                user = Message(role=MessageRole.user, content_blocks=[TextBlock(text="hi")])
+                async for _ in engine.run(user):
+                    pass
+                assert tool_alive() is tool
+                assert tool.marks == {"calls": [1]}
+                assert llm.note == {"round": [round_]}
+
+        asyncio.run(go())
+    finally:
+        stop.set()
+        collector.join()
+        if force is not None:
+            force(None)

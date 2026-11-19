@@ -47,15 +47,10 @@ use crate::rt::turn_stream::TurnStream;
 const MODULE: &str = "protocore.runtime.turn_policies.compaction";
 
 fn unread(what: &str) -> PortError {
-    crate::rt::gil::py_enter(|py| {
-        port_error_from_py(
-            py,
-            crate::surface::unbuilt::UnbuiltError::new_err(format!(
-                "{MODULE}.PerIterationCompactionPolicy reading engine.{what} of a host's engine is \
-                 not built yet: the policy reads only the members it needs"
-            )),
-        )
-    })
+    crate::surface::unbuilt::port_error(format!(
+        "{MODULE}.PerIterationCompactionPolicy reading engine.{what} of a host's engine is not \
+         built yet: the policy reads only the members it needs"
+    ))
 }
 
 fn no_drive() -> PortError {

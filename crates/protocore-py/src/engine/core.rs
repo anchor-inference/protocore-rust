@@ -1078,13 +1078,14 @@ impl QueryEngineCore {
         use crate::gc::Trace;
         crate::gc::guarded(|| {
             self.objects.trace(&visit)?;
-            if Arc::strong_count(&self.held) == 1 {
+            if crate::gc::follows(&self.held) {
                 self.held.values().trace(&visit)?;
             }
             if let Some(built) = self.built.get() {
                 built.stop_event.trace(&visit)?;
                 built.weak.trace(&visit)?;
-                if !built.engine.drive_active() {
+                let key = std::ptr::from_ref(self) as usize;
+                if crate::gc::engine_ports_visited(key, || !built.engine.drive_active()) {
                     self.host_refs.trace(&visit)?;
                 }
             }

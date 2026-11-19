@@ -12,7 +12,7 @@
 use std::any::Any;
 use std::marker::PhantomData;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 
 use arc_swap::{ArcSwap, Guard};
 use futures::future::BoxFuture;
@@ -38,6 +38,15 @@ pub trait DriveScope: Send + Sync + 'static {
     /// The host's side of the drive — for the binding, the trampoline that
     /// runs a host call in the consumer's task. `None` for a Rust host.
     fn host(&self) -> Option<&(dyn Any + Send + Sync)>;
+
+    /// The exception the consumer threw in at the event it was handed
+    /// (`athrow` of the reference's generator), taken: the event's
+    /// [`emit`](Self::emit) answered [`Closed`] for it, and the drive accepts
+    /// events again from here on. `None` when nothing was thrown (a close,
+    /// a cancellation), and always for a scope whose consumer cannot throw.
+    fn take_thrown(&self) -> Option<PortError> {
+        None
+    }
 
     /// Keep `work` running to its end beside the turn and after it: the
     /// task `asyncio.shield` leaves behind, the branches a fail-fast
@@ -121,6 +130,7 @@ pub struct CallCx {
     ids: Arc<CallIds>,
     branch: u32,
     delivery: Delivery,
+    throw_abandons: bool,
 }
 
 /// How the events a turn yields reach the drive's consumer, chosen once when
@@ -143,6 +153,9 @@ struct CallIds {
     run_id: String,
     tenant_id: String,
     branches: AtomicU32,
+    /// An exception the consumer threw in was raised at an event's `yield`
+    /// and has not been asked about since ([`CallCx::took_thrown`]).
+    threw: AtomicBool,
 }
 
 impl CallCx {
@@ -162,9 +175,11 @@ impl CallCx {
                 run_id: run_id.into(),
                 tenant_id: tenant_id.into(),
                 branches: AtomicU32::new(0),
+                threw: AtomicBool::new(false),
             }),
             branch: 0,
             delivery: Delivery::Projected,
+            throw_abandons: false,
         }
     }
 
@@ -180,6 +195,35 @@ impl CallCx {
         self.delivery
     }
 
+    /// Whether an exception the consumer throws in at an event is left for
+    /// the code that opened the drive ([`set_throw_abandons`](Self::set_throw_abandons)).
+    pub fn throw_abandons(&self) -> bool {
+        self.throw_abandons
+    }
+
+    /// Note that the error raised at an event's `yield` is an exception the
+    /// consumer threw in ([`took_thrown`](Self::took_thrown)).
+    pub fn note_thrown(&self) {
+        self.ids.threw.store(true, Ordering::Relaxed);
+    }
+
+    /// Whether the error the turn is unwinding with was thrown in by the
+    /// consumer at an event's `yield` since the last time this was asked.
+    pub fn took_thrown(&self) -> bool {
+        self.ids.threw.swap(false, Ordering::Relaxed)
+    }
+
+    /// Leave an exception the consumer throws in at an event to the code
+    /// that opened the drive (`true`): the turn under way ends as a close
+    /// does, and that code takes the exception itself
+    /// ([`DriveScope::take_thrown`]) - `_query_raw` catches what its own
+    /// `yield` raises and abandons the turn it was iterating. Otherwise the
+    /// exception is raised at the event's `yield`. Kept by every
+    /// [`fork`](Self::fork) made after it.
+    pub fn set_throw_abandons(&mut self, abandons: bool) {
+        self.throw_abandons = abandons;
+    }
+
     /// The witness of one more branch of the same drive (a branch of a
     /// parallel batch, of a subagent fan-out).
     pub fn fork(&self) -> CallCx {
@@ -190,6 +234,7 @@ impl CallCx {
             ids: self.ids.clone(),
             branch,
             delivery: self.delivery,
+            throw_abandons: self.throw_abandons,
         }
     }
 

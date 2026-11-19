@@ -105,7 +105,7 @@ def hanging_provider():
     return Hanging()
 
 
-def engine(*, provider=None, tools=(), **config: Any):
+def engine(*, provider=None, tools=(), lifecycle_hooks=None, **config: Any):
     from protocore.contracts.runtime_constants import LoopConstants
     from protocore.runtime.query_engine import QueryEngine, QueryEngineConfig
     from protocore.tests_support.adapters import (
@@ -126,7 +126,7 @@ def engine(*, provider=None, tools=(), **config: Any):
             tenant_id="t",
             session_id="s",
             model_name="m",
-            rc=LoopConstants(model_context_window=8192),
+            rc=LoopConstants(model_context_window=8192, typed_hooks_enabled=lifecycle_hooks is not None),
             **config,
         ),
         llm_provider=provider if provider is not None else InMemoryLLMProvider(),
@@ -135,8 +135,58 @@ def engine(*, provider=None, tools=(), **config: Any):
         hook_manager=InMemoryHookManager(),
         skill_store=InMemorySkillStore(),
         blob_store=InMemoryBlobStore(),
+        **({} if lifecycle_hooks is None else {"lifecycle_hooks": lifecycle_hooks}),
     )
     e.history.append(message("user", "hi"))
+    return e
+
+
+def agent_tool():
+    """A delegation tool (declared in the delegating role): each call is a
+    branch of a subagent fan-out and runs a child engine of its own through
+    ``run()``, whose events come out of the child's public delivery boundary
+    whatever the parent's stream is; the result names them, and whether the
+    child's terminal ``message_stop`` carries the run's outcome."""
+    from protocore.contracts.tools import Tool
+    from protocore.contracts.types import ToolDefinition, ToolParameterSchema, ToolResult
+
+    class Agent(Tool):
+        @property
+        def name(self) -> str:
+            return "Agent"
+
+        @property
+        def definition(self) -> ToolDefinition:
+            return ToolDefinition(
+                name="Agent",
+                description="Hand a task to a subagent.",
+                parameters=ToolParameterSchema(properties={"task": {"type": "string"}}),
+            )
+
+        async def invoke(self, context, arguments):  # noqa: ANN001 - the port's signature
+            child = engine()
+            child.history.clear()
+            child.llm.queue_response(text=f"child {arguments.get('task', '')}")
+            seen = []
+            async for evt in child.run(message("user", "sub")):
+                kind = plain(evt.type)
+                seen.append([kind, "outcome" in evt.payload] if kind == "message_stop" else kind)
+            return ToolResult(tool_call_id="", content=json.dumps(seen), is_error=False)
+
+    return Agent()
+
+
+def delegation_engine(**config):
+    """Two delegation calls in one assistant message (a parallel subagent
+    batch), then the answer."""
+    from protocore.contracts.tool_roles import ToolRole, ToolRoleMap
+
+    e = engine(tools=[agent_tool()], tool_roles=ToolRoleMap.declare({"Agent": [ToolRole.delegates_work]}),
+               **config)
+    e.llm.queue_multi_tool_call_response(
+        tool_calls=[("a1", "Agent", {"task": "one"}), ("a2", "Agent", {"task": "two"})]
+    )
+    e.llm.queue_response(text="both done")
     return e
 
 
@@ -173,22 +223,35 @@ def after(e) -> dict:
     }
 
 
-async def drive(stream, *, stop_after=None, close_after=None, cancel_after=None, engine_=None) -> dict:
+async def drive(stream, *, stop_after=None, close_after=None, cancel_after=None, throw_after=None,
+                engine_=None) -> dict:
     """Iterate ``stream`` in a task of its own; ``engine.stop()`` once the
     event of type ``stop_after`` came, ``aclose()`` the stream once
-    ``close_after`` came, or cancel the iterating task from outside once
-    ``cancel_after`` came and the stream is parked in the provider or the tool
-    (both hang there). A task that ends cancelled says so."""
+    ``close_after`` came, ``athrow()`` a ``ValueError`` into it once
+    ``throw_after`` came (what ``athrow`` gave back, then the rest of the
+    stream), or cancel the iterating task from outside once ``cancel_after``
+    came and the stream is parked in the provider or the tool (both hang
+    there). A task that ends cancelled says so; an end by the thrown error
+    says whether it is that very object."""
     seen: list = []
     ended: list = ["end"]
     reached = asyncio.Event()
 
+    thrown = ValueError("injected into yield")
+
     async def iterate() -> None:
-        nonlocal stop_after, cancel_after, ended
+        nonlocal stop_after, cancel_after, throw_after, ended
         try:
             async for evt in stream:
                 seen.append(event(evt))
                 kind = plain(evt.type)
+                if throw_after is not None and kind == throw_after:
+                    throw_after = None
+                    try:
+                        seen.append(["athrow gave", event(await stream.athrow(thrown))])
+                    except StopAsyncIteration:
+                        seen.append(["athrow ended the stream"])
+                        break
                 if stop_after is not None and kind == stop_after:
                     stop_after = None
                     engine_.stop()
@@ -201,6 +264,8 @@ async def drive(stream, *, stop_after=None, close_after=None, cancel_after=None,
                     break
         except BaseException as error:  # noqa: BLE001 - the answer is the error
             ended = ["raised", type(error).__name__, str(error)]
+            if error is thrown:
+                ended.append("the thrown object")
             if isinstance(error, asyncio.CancelledError):
                 raise
 
@@ -242,10 +307,30 @@ def run(make) -> dict:
     return asyncio.run(go())
 
 
+#: The payloads of the ``run_finalize`` coordinates the registry of the
+#: case being asked saw (``finalize_audit``), by the registry's ``id``.
+FINALIZED: dict[int, list] = {}
+
+
+def finalize_audit():
+    """A lifecycle registry that keeps the payload of every ``run_finalize``."""
+    from protocore.contracts.middleware import RegistrationKind
+    from protocore.contracts.types import HookEvent
+    from protocore.hooks import HookManager
+
+    registry = HookManager()
+    seen = FINALIZED.setdefault(id(registry), [])
+    registry.register(HookEvent.run_finalize, RegistrationKind.observe,
+                      lambda ctx: seen.append(dict(ctx.payload)), owner="audit")
+    return registry
+
+
 def raw(e, **how):
     async def go():
         out = await drive(q()._query_raw(e), engine_=e, **how)
         out["engine"] = after(e)
+        if id(e.lifecycle_hooks) in FINALIZED:
+            out["run_finalize"] = plain(FINALIZED[id(e.lifecycle_hooks)])
         return out
 
     return run(go)
@@ -281,8 +366,8 @@ def text_engine(**config):
     return e
 
 
-def tool_engine(*, hang: bool = False):
-    e = engine(tools=[echo_tool(hang=hang)])
+def tool_engine(*, hang: bool = False, **config):
+    e = engine(tools=[echo_tool(hang=hang)], **config)
     e.llm.queue_tool_call_response(tool_call_id="c1", tool_name="echo", tool_input={"text": "ping"})
     e.llm.queue_response(text="done")
     return e
@@ -299,6 +384,16 @@ CASES["_query_raw.cancel_mid_stream"] = lambda: raw(
     engine(provider=hanging_provider()), cancel_after="content_block_delta"
 )
 CASES["_query_raw.cancel_mid_tool_round"] = lambda: raw(tool_engine(hang=True), cancel_after="tool_use_stop")
+CASES["_query_raw.athrow_mid_stream"] = lambda: raw(
+    text_engine(lifecycle_hooks=finalize_audit()), throw_after="content_block_delta"
+)
+CASES["_query_raw.athrow_at_message_start"] = lambda: raw(
+    text_engine(lifecycle_hooks=finalize_audit()), throw_after="message_start"
+)
+CASES["_query_raw.athrow_mid_tool_round"] = lambda: raw(
+    tool_engine(lifecycle_hooks=finalize_audit()), throw_after="tool_use_stop"
+)
+CASES["_query_raw.subagent_batch"] = lambda: raw(delegation_engine())
 CASES["_query_raw.provider_error"] = lambda: raw(engine(provider=failing_provider("LLMProviderError", retryable=False)))
 CASES["_query_raw.context_window"] = lambda: raw(engine(provider=failing_provider("LLMContextWindowExceeded")))
 CASES["_query_raw.provider_crash"] = lambda: raw(engine(provider=failing_provider("RuntimeError")))
@@ -317,6 +412,13 @@ CASES["_stream_one_assistant_message.cancel_mid_stream"] = lambda: messages(
 CASES["_stream_one_assistant_message.cancel_mid_tool_round"] = lambda: messages(
     tool_engine(hang=True), cancel_after="tool_use_stop"
 )
+CASES["_stream_one_assistant_message.athrow_mid_stream"] = lambda: messages(
+    text_engine(), throw_after="content_block_delta"
+)
+CASES["_stream_one_assistant_message.athrow_at_message_start"] = lambda: messages(
+    text_engine(), throw_after="message_start"
+)
+CASES["_stream_one_assistant_message.subagent_batch"] = lambda: messages(delegation_engine())
 CASES["_stream_one_assistant_message.provider_error"] = lambda: messages(
     engine(provider=failing_provider("LLMProviderError", retryable=False))
 )

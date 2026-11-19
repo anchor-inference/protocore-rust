@@ -286,6 +286,10 @@ pub(crate) struct DriveShared {
     pub(crate) orphaned: AtomicBool,
     /// A cancellation reached the native turn: events are refused from now.
     pub(crate) refuse_events: AtomicBool,
+    /// The exception the consumer threw in at the event it was handed
+    /// (`TurnStream.throw`), until the turn takes it
+    /// ([`DriveScope::take_thrown`]); the stream is closed meanwhile.
+    pub(crate) thrown: LevelLock<Option<PortError>>,
     pub(crate) slot: LevelLock<LoopSlot>,
     /// Calls of gather branches not yet handed to the loop.
     branch_starts: LevelLock<Vec<BranchStart>>,
@@ -345,6 +349,7 @@ pub(crate) fn new_drive(queue: Arc<QueueCore>, events: EventToPy) -> Drive {
         closed: AtomicBool::new(false),
         orphaned: AtomicBool::new(false),
         refuse_events: AtomicBool::new(false),
+        thrown: LevelLock::new(Level::Cell, None),
         slot: LevelLock::new(Level::Cell, LoopSlot::default()),
         branch_starts: LevelLock::new(Level::Cell, Vec::new()),
         origins: LevelLock::new(Level::Cell, Vec::new()),
@@ -382,6 +387,12 @@ impl DriveScope for DriveShared {
 
     fn host(&self) -> Option<&(dyn Any + Send + Sync)> {
         Some(self)
+    }
+
+    fn take_thrown(&self) -> Option<PortError> {
+        let thrown = self.thrown.with(Option::take)?;
+        self.closed.store(false, Ordering::Release);
+        Some(thrown)
     }
 
     /// The work joins the turn's future ([`Whole`]): polled by whoever

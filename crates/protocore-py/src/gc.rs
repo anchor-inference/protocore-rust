@@ -22,13 +22,31 @@
 //!   of the runtime or another object is something else's too, and is left
 //!   out, which keeps what it holds alive as a reference from outside does;
 //! * a [`LevelLock`] is read only when the thread holds no native lock and
-//!   the lock is free at once (a traversal never waits: the collector may run
-//!   on any allocation, under a lock of the same thread too);
+//!   the lock is free (the collector may run on any allocation, under a lock
+//!   of the same thread too);
 //! * the host objects behind an engine's ports are visited through the
 //!   engine's [`HostRefs`], and only while no drive runs on the engine.
 //!
-//! Leaving a reference out is always safe (the collector keeps the cycle);
-//! visiting one too many is not. When in doubt a field is left out.
+//! Leaving a reference out is safe only when it is left out in every pass of
+//! the collection; visiting one too many never is. When in doubt a field is
+//! left out.
+//!
+//! **One answer per collection.** CPython traverses a container more than
+//! once in one collection: `subtract_refs` takes the references it visits
+//! off its children's counts, and `move_unreachable` rescues the children
+//! it visits when it is reachable. A child visited in the first pass and
+//! not in the second stays in the garbage although the container holds it,
+//! and the collector clears it - a host object in a store loses its
+//! `__dict__` while the store still lends it out. The rules above read
+//! state the runtime's workers change without the GIL (they take native
+//! locks and clone `Arc`s while the collector runs), so each answer is
+//! taken once per collection and kept ([`decided`]): the module's hook in
+//! `gc.callbacks` ([`install`]) opens a collection at `start` and closes it
+//! at `stop`. A lock that was free in the first pass is waited for in the
+//! next ones (its holder is a worker, which never waits for the GIL while
+//! it holds a native lock), so what it guards is read in every pass. Outside
+//! a collection the hook opened (a host that took the hook out of
+//! `gc.callbacks`) each traversal answers for itself, as it did before.
 //!
 //! **Not traversed on purpose.** The objects a class body makes once and
 //! keeps for the class's life - a field's descriptor and `FieldInfo`, a
@@ -65,6 +83,7 @@ use std::sync::{Arc, OnceLock, Weak};
 
 use protocore::exec::lock::{Level, LevelLock, locks_held};
 use pyo3::prelude::*;
+use pyo3::types::PyModule;
 use pyo3::{PyTraverseError, PyVisit};
 
 /// Panics caught in a traversal since the module was loaded.
@@ -93,6 +112,111 @@ pub(crate) fn guarded(
 #[cfg(feature = "rt-testing")]
 pub(crate) fn traverse_panics() -> u64 {
     TRAVERSE_PANICS.load(Ordering::Relaxed)
+}
+
+/// The collection under way, as the hook in `gc.callbacks` counts them: odd
+/// while one runs (between its `start` and its `stop`), even otherwise.
+static COLLECTION: AtomicU64 = AtomicU64::new(0);
+
+/// How long a traversal waits for a lock it read in an earlier pass of the
+/// same collection. Its holder is a worker that does not wait for the GIL,
+/// so the wait ends in the time the worker keeps the lock; the bound is only
+/// for a holder that waits for the GIL all the same (a thread of the host
+/// that dropped a Python object under a native lock and ran a finalizer):
+/// past it the lock is left unread, as it was before collections kept their
+/// answers.
+const LOCK_WAIT: std::time::Duration = std::time::Duration::from_secs(1);
+
+/// What a traversal asks of the decisions of the collection under way.
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+enum Question {
+    /// Whether an `Arc` is followed.
+    Arc(usize),
+    /// Whether a lock is read.
+    Lock(usize),
+    /// Whether a host object of an engine's ports is visited.
+    Host(usize),
+    /// Whether the host objects of an engine are visited.
+    Engine(usize),
+}
+
+struct Decisions {
+    collection: u64,
+    answers: HashMap<Question, bool>,
+}
+
+thread_local! {
+    /// The answers of the collection this thread runs. Only the thread that
+    /// holds the GIL collects; the answers are dropped when its collection
+    /// ends, and are never read in another one.
+    static DECISIONS: RefCell<Decisions> = RefCell::new(Decisions {
+        collection: 0,
+        answers: HashMap::new(),
+    });
+}
+
+/// The collection under way, if the hook opened one.
+fn collection() -> Option<u64> {
+    let now = COLLECTION.load(Ordering::Acquire);
+    (now % 2 == 1).then_some(now)
+}
+
+/// The answer to `question` in the collection under way: `now()` the first
+/// time it is asked in it, the same answer every later time. Outside a
+/// collection the hook opened, `now()` each time. The second value says
+/// whether this is the first time.
+fn decided(question: Question, now: impl FnOnce() -> bool) -> (bool, bool) {
+    let Some(current) = collection() else {
+        return (now(), true);
+    };
+    let known = DECISIONS.with(|d| {
+        let mut d = d.borrow_mut();
+        if d.collection != current {
+            d.collection = current;
+            d.answers.clear();
+        }
+        d.answers.get(&question).copied()
+    });
+    if let Some(answer) = known {
+        return (answer, false);
+    }
+    let answer = now();
+    DECISIONS.with(|d| {
+        d.borrow_mut().answers.insert(question, answer);
+    });
+    (answer, true)
+}
+
+/// `gc.callbacks` hook: open a collection at `start`, close it at `stop`.
+#[pyfunction]
+#[pyo3(name = "_gc_phase")]
+fn gc_phase(phase: &str, _info: &Bound<'_, PyAny>) {
+    match phase {
+        "start" => {
+            let _ = COLLECTION.fetch_update(Ordering::AcqRel, Ordering::Acquire, |n| {
+                Some(if n % 2 == 0 { n + 1 } else { n + 2 })
+            });
+        }
+        "stop" => {
+            let _ = COLLECTION.fetch_update(Ordering::AcqRel, Ordering::Acquire, |n| {
+                Some(if n % 2 == 1 { n + 1 } else { n })
+            });
+            let answers = DECISIONS.with(|d| std::mem::take(&mut d.borrow_mut().answers));
+            drop(answers);
+        }
+        _ => {}
+    }
+}
+
+/// Put the hook that tells traversals one collection from the next into
+/// `gc.callbacks`.
+pub(crate) fn install(m: &Bound<'_, PyModule>) -> PyResult<()> {
+    let hook = wrap_pyfunction!(gc_phase, m)?;
+    m.py()
+        .import("gc")?
+        .getattr("callbacks")?
+        .call_method1("append", (hook,))?;
+    Ok(())
 }
 
 /// What a native value holds of Python, for the collector.
@@ -220,10 +344,24 @@ impl<T: Trace> Trace for TracedCell<T> {
     }
 }
 
+/// Whether an `Arc` is followed in this collection: while the object holds
+/// the one strong count when first asked ([`decided`]).
+pub(crate) fn follows<T: ?Sized>(arc: &Arc<T>) -> bool {
+    let key = Arc::as_ptr(arc).cast::<()>() as usize;
+    decided(Question::Arc(key), || Arc::strong_count(arc) == 1).0
+}
+
+/// Whether the host objects behind the ports of the engine at `key` are
+/// visited in this collection: while no drive ran on it when first asked
+/// (`idle`, [`decided`]).
+pub(crate) fn engine_ports_visited(key: usize, idle: impl FnOnce() -> bool) -> bool {
+    decided(Question::Engine(key), idle).0
+}
+
 /// Followed only while the object holds the one strong count.
 impl<T: Trace + ?Sized> Trace for Arc<T> {
     fn trace(&self, visit: &PyVisit<'_>) -> Result<(), PyTraverseError> {
-        if Arc::strong_count(self) == 1 {
+        if follows(self) {
             (**self).trace(visit)
         } else {
             Ok(())
@@ -231,28 +369,53 @@ impl<T: Trace + ?Sized> Trace for Arc<T> {
     }
 }
 
-/// Read only when it can be read at once by a thread that holds no lock.
+/// Read only by a thread that holds no lock, and only when it was free the
+/// first time this collection asked.
 impl<T: Trace> Trace for LevelLock<T> {
     fn trace(&self, visit: &PyVisit<'_>) -> Result<(), PyTraverseError> {
-        if locks_held() > 0 {
-            return Ok(());
-        }
-        protocore::exec::lock::without_unlock_hook(|| {
-            self.try_with(|value| value.trace(visit)).unwrap_or(Ok(()))
-        })
+        let key = std::ptr::from_ref(self) as usize;
+        traverse_locked_at(key, || self.try_with(|value| value.trace(visit)))
     }
 }
 
-/// Run `f`, which reads a native lock with `try_with`, the way a traversal
-/// may: not at all while the thread holds a native lock, and with the
-/// release hook of the lock held back (`exec::lock::without_unlock_hook`).
-pub(crate) fn traverse_locked(
-    f: impl FnOnce() -> Option<Result<(), PyTraverseError>>,
+/// Run `f`, which reads the native lock at `key` with `try_with`, the way a
+/// traversal may: not at all while the thread holds a native lock, with the
+/// release hook of the lock held back (`exec::lock::without_unlock_hook`),
+/// and the same way in every pass of a collection: a lock `f` found free the
+/// first time is waited for in the next passes, one it found busy is not
+/// read again.
+pub(crate) fn traverse_locked_at(
+    key: usize,
+    mut f: impl FnMut() -> Option<Result<(), PyTraverseError>>,
 ) -> Result<(), PyTraverseError> {
+    // Stable for a whole collection: the collector runs on one thread, and
+    // the locks that thread holds stay held while it collects.
     if locks_held() > 0 {
         return Ok(());
     }
-    protocore::exec::lock::without_unlock_hook(f).unwrap_or(Ok(()))
+    protocore::exec::lock::without_unlock_hook(|| {
+        let mut first = None;
+        let (read, first_time) = decided(Question::Lock(key), || {
+            first = f();
+            first.is_some()
+        });
+        if first_time {
+            return first.unwrap_or(Ok(()));
+        }
+        if !read {
+            return Ok(());
+        }
+        let start = std::time::Instant::now();
+        loop {
+            if let Some(out) = f() {
+                return out;
+            }
+            if start.elapsed() > LOCK_WAIT {
+                return Ok(());
+            }
+            std::thread::yield_now();
+        }
+    })
 }
 
 /// What a clear does to a value: drop what it holds of Python, when it can
@@ -340,27 +503,28 @@ impl HostRefs {
         });
     }
 
-    /// Visit the host objects only a port of the engine holds.
+    /// Visit the host objects only a port of the engine holds (each asked
+    /// once per collection, [`decided`]).
     pub(crate) fn trace(&self, visit: &PyVisit<'_>) -> Result<(), PyTraverseError> {
-        if locks_held() > 0 {
-            return Ok(());
-        }
-        protocore::exec::lock::without_unlock_hook(|| {
-            self.refs
-                .try_with(|refs| {
-                    for weak in refs.iter() {
-                        if weak.strong_count() != 1 {
-                            continue;
-                        }
-                        // The upgrade adds a count for the visit and gives it
-                        // back; it never drops the last one (the port has it).
-                        if let Some(obj) = weak.upgrade() {
-                            visit.call(&*obj)?;
-                        }
+        let key = std::ptr::from_ref(&self.refs) as usize;
+        traverse_locked_at(key, || {
+            self.refs.try_with(|refs| {
+                for weak in refs.iter() {
+                    let host = Question::Host(weak.as_ptr() as usize);
+                    if !decided(host, || weak.strong_count() == 1).0 {
+                        continue;
                     }
-                    Ok(())
-                })
-                .unwrap_or(Ok(()))
+                    // The upgrade adds a count for the visit and gives it
+                    // back; it never drops the last one (the port has it).
+                    // A port that let go of the object since the first pass
+                    // left its drop to the next holder of the GIL: nothing
+                    // reads the object but that drop.
+                    if let Some(obj) = weak.upgrade() {
+                        visit.call(&*obj)?;
+                    }
+                }
+                Ok(())
+            })
         })
     }
 }

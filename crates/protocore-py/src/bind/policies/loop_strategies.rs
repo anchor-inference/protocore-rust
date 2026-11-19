@@ -116,11 +116,9 @@ const MESSAGE: &str = "protocore.contracts.types.Message";
 struct PyEngine(Py<PyAny>);
 
 fn unbuilt(what: &str) -> PortError {
-    py_enter(|py| {
-        let message =
-            format!("{what} is not built yet: its native translation has not landed in this wheel");
-        port_error_from_py(py, crate::surface::unbuilt::UnbuiltError::new_err(message))
-    })
+    crate::surface::unbuilt::port_error(format!(
+        "{what} is not built yet: its native translation has not landed in this wheel"
+    ))
 }
 
 fn through_host<T>(result: PyResult<T>) -> Result<T, PortError> {

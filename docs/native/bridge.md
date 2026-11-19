@@ -358,6 +358,30 @@ process ends), and the hook waits, with the GIL released, up to 1 s for the
 threads already on their way. `Python::try_attach` covers a finalization
 that did not run `atexit`.
 
+## The collector and the runtime's threads
+
+CPython traverses a container more than once in one collection
+(`subtract_refs`, then `move_unreachable`), and a native object's traversal
+reads state the runtime's workers change without the GIL: whether a native
+lock is free, how many hold an `Arc`, whether a drive runs on an engine. A
+child visited in the first pass and not in the second is left in the garbage
+while the object still holds it: its weak references are cleared and its
+`__del__` runs, although the check after the finalizers then keeps it. So the
+binding puts a hook into `gc.callbacks` at import, and each traversal answer is
+taken once per collection, between the hook's `start` and `stop`, and kept
+(`crates/protocore-py/src/gc.rs`, `decided`): a lock found free in the first
+pass is waited for in the next ones (its holder is a worker, which never waits
+for the GIL under a native lock; the wait is bounded at 1 s for a holder that
+does), one found busy is not read again. A host that takes the hook out of
+`gc.callbacks` gets the answers of each pass as they come, as before.
+`test_rt_gc_traverse_stable.py` changes such state from a thread of its own
+while the host collects.
+
+A turn stream reports its event loop and its consumer's task, and a clear
+drops them, so a task whose result is a stream it ran to the end is collected.
+A stream left mid-turn is held by the runtime, which polls the turn and keeps
+the consumer's task until the turn ends.
+
 ## exc_info
 
 A `tracing` field `exc_info` holding `&dyn Error` becomes `record.exc_info`
