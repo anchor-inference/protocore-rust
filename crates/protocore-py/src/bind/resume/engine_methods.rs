@@ -98,12 +98,10 @@ fn resume_failure(error: ResumeError) -> TurnFailure {
             } = *refusal;
             // `Model.model_validate(value)` of the reference: the model's own
             // `ValidationError`, made by validating the value again.
-            let raised = pythonize::pythonize(py, &value)
-                .map_err(|e| PyValueError::new_err(e.to_string()))
-                .and_then(|value| {
-                    crate::bind::leaves::facade_attr(py, module, class)?
-                        .call_method1("model_validate", (value,))
-                });
+            let raised = crate::rt::snapshot_py::json_to_host(py, &value).and_then(|value| {
+                crate::bind::leaves::facade_attr(py, module, class)?
+                    .call_method1("model_validate", (value,))
+            });
             match raised {
                 Err(error) => error,
                 Ok(_) => PyValueError::new_err(message),
@@ -348,7 +346,12 @@ impl QueryEngineCore {
         if let (Some(state), Some(handle)) = (run_state, handle.as_ref()) {
             crate::bind::contracts_core::run_state::adopt_allowances(state, handle)?;
         }
-        Ok(crate::rt::snapshot_py::snapshot_to_py(py, engine, &payload)?.into_any())
+        let made = crate::rt::snapshot_py::snapshot_to_py(py, engine, &payload);
+        // The payload's drop walks its values as deep as they nest: on the
+        // stack the crate's walks are measured against, not on what is left
+        // of a small host thread's.
+        protocore::exec::stack::deep(move || drop(payload));
+        Ok(made?.into_any())
     }
 
     /// `queued()`.

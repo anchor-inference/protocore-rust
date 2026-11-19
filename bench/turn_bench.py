@@ -30,7 +30,10 @@ Scenarios (the in-memory adapters of the pin; the provider takes no time):
    longest time one callback held the loop, without the time the kernel kept
    the loop's thread off the CPU (``LoopHold``; Linux);
 5. ``snapshot``: the first and a repeated ``engine.snapshot()`` on 3 000
-   messages, and the size of its JSON;
+   messages, and the size of its JSON; for the repeated call also how many
+   collections the interpreter started inside it, and, in a series of its
+   own with the collector held off around the measured call only, the call's
+   own cost without a collection;
 6. ``memory``: the anonymous resident memory (``RssAnon`` of
    ``/proc/self/status``: heap, stacks, what the process allocated) after the
    3 000-message history is built and after 20 more turns, one run each
@@ -432,6 +435,19 @@ def scenario_lag(api: dict, repeat: int) -> list[Result]:
     return [worst, p99, held]
 
 
+#: Collections the interpreter started since the counter was set up.
+_COLLECTIONS: list[int] = []
+
+
+def _count_collection(phase: str, _info: dict) -> None:
+    if phase == "start":
+        _COLLECTIONS.append(1)
+
+
+def _collections_started() -> int:
+    return len(_COLLECTIONS)
+
+
 def scenario_snapshot(api: dict, repeat: int) -> list[Result]:
     holder: dict[str, Any] = {}
 
@@ -444,17 +460,51 @@ def scenario_snapshot(api: dict, repeat: int) -> list[Result]:
         holder["native"] = _native_code(engine, "snapshot")
         return seconds * 1e3
 
+    collections: list[int] = []
+
     def again() -> float:
         engine = holder["engine"]
+        started_collections = _collections_started()
         started = time.perf_counter()
         engine.snapshot()
-        return (time.perf_counter() - started) * 1e3
+        seconds = time.perf_counter() - started
+        collections.append(_collections_started() - started_collections)
+        return seconds * 1e3
+
+    def without_collection() -> float:
+        # A series of its own: the collector is held off around the measured
+        # call only, so the row is the call's own cost. The main series
+        # (``again``) leaves the collector alone.
+        engine = holder["engine"]
+        gc.disable()
+        try:
+            started = time.perf_counter()
+            engine.snapshot()
+            return (time.perf_counter() - started) * 1e3
+        finally:
+            gc.enable()
 
     # No turn runs here: the rows are native when the snapshot called is
     # the extension's and nothing was driven meanwhile.
     out = [_measure("snapshot first h=3000", "ms", repeat, first, turns_per_call=0)]
-    out.append(_measure("snapshot repeated h=3000", "ms", repeat, again, turns_per_call=0) if "engine" in holder
-               else Result("snapshot repeated h=3000", "ms", unavailable=out[0].unavailable))
+    if "engine" in holder:
+        _COLLECTIONS.clear()
+        gc.callbacks.append(_count_collection)
+        try:
+            out.append(_measure("snapshot repeated h=3000", "ms", repeat, again, turns_per_call=0))
+        finally:
+            gc.callbacks.remove(_count_collection)
+        # The warm-up's count is the first; the samples are the measured calls.
+        count = Result("snapshot collections per call h=3000", "count")
+        count.samples = [float(c) for c in collections[1:]] or [float(c) for c in collections]
+        out.append(count)
+        out.append(_measure("snapshot repeated without collection h=3000", "ms", repeat, without_collection,
+                            turns_per_call=0))
+    else:
+        out += [Result(name, unit, unavailable=out[0].unavailable)
+                for name, unit in (("snapshot repeated h=3000", "ms"),
+                                   ("snapshot collections per call h=3000", "count"),
+                                   ("snapshot repeated without collection h=3000", "ms"))]
     for row in out:
         row.native_code = holder.get("native", False)
     size = Result("snapshot json h=3000", "bytes")

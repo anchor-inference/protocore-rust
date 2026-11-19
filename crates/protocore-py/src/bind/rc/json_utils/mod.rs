@@ -38,7 +38,7 @@ use protocore::json_utils::{
 };
 
 use classes::{PyAtom, depth_arg};
-use convert::{Recursion, py_error, py_text, py_value, text_arg, with_interpreter};
+use convert::{py_error, py_text, py_value, text_arg, with_interpreter};
 
 const MODULE: &str = "protocore.json_utils";
 
@@ -246,21 +246,23 @@ fn coerce_generation_text_py<'py>(generation: &Bound<'py, PyAny>) -> PyResult<Bo
 fn normalise_literal<'py>(value: &Bound<'py, PyAny>) -> PyResult<Bound<'py, PyAny>> {
     let py = value.py();
     if value.is_instance_of::<PyDict>() {
-        let _level = Recursion::enter(py, c" in _normalise_literal")?;
-        let out = PyDict::new(py);
-        for item in value.call_method0("items")?.try_iter()? {
-            let (key, item): (Bound<'py, PyAny>, Bound<'py, PyAny>) = item?.extract()?;
-            out.set_item(key, normalise_literal(&item)?)?;
-        }
-        return Ok(out.into_any());
+        return crate::rt::depth::level(py, c" in _normalise_literal", || {
+            let out = PyDict::new(py);
+            for item in value.call_method0("items")?.try_iter()? {
+                let (key, item): (Bound<'py, PyAny>, Bound<'py, PyAny>) = item?.extract()?;
+                out.set_item(key, normalise_literal(&item)?)?;
+            }
+            Ok(out.into_any())
+        });
     }
     if value.is_instance_of::<PyList>() || value.is_instance_of::<PyTuple>() {
-        let _level = Recursion::enter(py, c" in _normalise_literal")?;
-        let out = PyList::empty(py);
-        for item in value.try_iter()? {
-            out.append(normalise_literal(&item?)?)?;
-        }
-        return Ok(out.into_any());
+        return crate::rt::depth::level(py, c" in _normalise_literal", || {
+            let out = PyList::empty(py);
+            for item in value.try_iter()? {
+                out.append(normalise_literal(&item?)?)?;
+            }
+            Ok(out.into_any())
+        });
     }
     if value.is_instance_of::<PyString>()
         || value.is_instance_of::<pyo3::types::PyInt>()
@@ -318,42 +320,45 @@ pub(super) fn json_diff_objects<'py>(
     path: &Bound<'py, PyAny>,
 ) -> PyResult<Bound<'py, PyList>> {
     let py = old.py();
-    let _level = Recursion::enter(py, c" in _json_diff")?;
-    let patches = PyList::empty(py);
-    if !old.get_type().is(new.get_type()) {
-        patches.append(patch(py, "replace", &root_or(path)?, Some(new))?)?;
-        return Ok(patches);
-    }
-    if old.is_instance_of::<PyDict>() {
-        let set = py.get_type::<PySet>();
-        let old_keys = set.call1((old.call_method0("keys")?,))?;
-        let new_keys = set.call1((new.call_method0("keys")?,))?;
-        let joined = PyString::new(py, "{}/{}");
-        for key in old_keys.call_method1("__sub__", (&new_keys,))?.try_iter()? {
-            let escaped = escape_json_pointer_token(&key?)?;
-            let at = joined.call_method1("format", (path, escaped))?;
-            patches.append(patch(py, "remove", &at, None)?)?;
+    crate::rt::depth::level(py, c" in _json_diff", || {
+        let patches = PyList::empty(py);
+        if !old.get_type().is(new.get_type()) {
+            patches.append(patch(py, "replace", &root_or(path)?, Some(new))?)?;
+            return Ok(patches);
         }
-        for key in new_keys.call_method1("__sub__", (&old_keys,))?.try_iter()? {
-            let key = key?;
-            let escaped = escape_json_pointer_token(&key)?;
-            let at = joined.call_method1("format", (path, escaped))?;
-            patches.append(patch(py, "add", &at, Some(&new.get_item(&key)?))?)?;
-        }
-        for key in old_keys.call_method1("__and__", (&new_keys,))?.try_iter()? {
-            let key = key?;
-            let escaped = escape_json_pointer_token(&key)?;
-            let at = joined.call_method1("format", (path, escaped))?;
-            for item in json_diff_objects(&old.get_item(&key)?, &new.get_item(&key)?, &at)?.iter() {
-                patches.append(item)?;
+        if old.is_instance_of::<PyDict>() {
+            let set = py.get_type::<PySet>();
+            let old_keys = set.call1((old.call_method0("keys")?,))?;
+            let new_keys = set.call1((new.call_method0("keys")?,))?;
+            let joined = PyString::new(py, "{}/{}");
+            for key in old_keys.call_method1("__sub__", (&new_keys,))?.try_iter()? {
+                let escaped = escape_json_pointer_token(&key?)?;
+                let at = joined.call_method1("format", (path, escaped))?;
+                patches.append(patch(py, "remove", &at, None)?)?;
             }
+            for key in new_keys.call_method1("__sub__", (&old_keys,))?.try_iter()? {
+                let key = key?;
+                let escaped = escape_json_pointer_token(&key)?;
+                let at = joined.call_method1("format", (path, escaped))?;
+                patches.append(patch(py, "add", &at, Some(&new.get_item(&key)?))?)?;
+            }
+            for key in old_keys.call_method1("__and__", (&new_keys,))?.try_iter()? {
+                let key = key?;
+                let escaped = escape_json_pointer_token(&key)?;
+                let at = joined.call_method1("format", (path, escaped))?;
+                for item in
+                    json_diff_objects(&old.get_item(&key)?, &new.get_item(&key)?, &at)?.iter()
+                {
+                    patches.append(item)?;
+                }
+            }
+            return Ok(patches);
         }
-        return Ok(patches);
-    }
-    if old.ne(new)? {
-        patches.append(patch(py, "replace", &root_or(path)?, Some(new))?)?;
-    }
-    Ok(patches)
+        if old.ne(new)? {
+            patches.append(patch(py, "replace", &root_or(path)?, Some(new))?)?;
+        }
+        Ok(patches)
+    })
 }
 
 /// Compute a lightweight RFC 6902-style diff between JSON values.

@@ -147,25 +147,55 @@ impl MessageViews {
         made
     }
 
+    /// The program of `value`, made in one loop over an explicit stack of
+    /// the containers still open: the depth of the document costs heap, not
+    /// the stack of the thread that asked for the snapshot (a host thread
+    /// may have been started with a small `threading.stack_size()`).
     fn compile_value(&mut self, keys: &mut Keys<'_>, value: &Value) -> PyResult<()> {
-        let _level = crate::rt::depth::Level::enter(keys.py, c" while converting a snapshot")?;
-        match value {
-            Value::Array(items) => {
-                self.ops.push(Op::List(items.len()));
-                for item in items {
-                    self.compile_value(keys, item)?;
+        let mut open: Vec<Children<'_>> = Vec::new();
+        let mut next = Some(value);
+        loop {
+            match next.take() {
+                Some(Value::Array(items)) => {
+                    self.ops.push(Op::List(items.len()));
+                    open.push(Children::List(items.iter()));
+                }
+                Some(Value::Object(map)) => {
+                    let shape = self.shape(keys, map)?;
+                    self.ops.push(Op::Dict(shape));
+                    open.push(Children::Dict(map.values()));
+                }
+                Some(leaf) => self.ops.push(Op::Leaf(leaf_to_py(keys.py, leaf)?.unbind())),
+                None => {}
+            }
+            let Some(children) = open.last_mut() else {
+                return Ok(());
+            };
+            match children.next() {
+                Some(child) => next = Some(child),
+                None => {
+                    open.pop();
                 }
             }
-            Value::Object(map) => {
-                let shape = self.shape(keys, map)?;
-                self.ops.push(Op::Dict(shape));
-                for item in map.values() {
-                    self.compile_value(keys, item)?;
-                }
-            }
-            leaf => self.ops.push(Op::Leaf(to_py(keys, leaf)?.unbind())),
         }
-        Ok(())
+    }
+}
+
+/// The values of a container [`MessageViews::compile_value`] has still to
+/// write the programs of.
+enum Children<'a> {
+    List(std::slice::Iter<'a, Value>),
+    Dict(serde_json::map::Values<'a>),
+}
+
+impl<'a> Iterator for Children<'a> {
+    type Item = &'a Value;
+
+    fn next(&mut self) -> Option<&'a Value> {
+        match self {
+            Self::List(items) => items.next(),
+            Self::Dict(values) => values.next(),
+        }
     }
 }
 
@@ -182,38 +212,73 @@ fn shape_key<'a>(scratch: &'a mut String, map: &Map<String, Value>) -> &'a str {
 }
 
 /// Run the program at the front of `ops`: new dicts and lists all the way
-/// down, the strings and numbers the kept objects. The depth is the one
-/// [`MessageViews::compile`] admitted.
+/// down, the strings and numbers the kept objects. One loop over an
+/// explicit stack of the containers still being filled, so the depth of
+/// the program costs heap and not the stack of the thread that runs it.
 fn run<'py>(py: Python<'py>, ops: &mut std::slice::Iter<'_, Op>) -> PyResult<Bound<'py, PyAny>> {
-    // The interpreter's limit was taken when the program was made; the
-    // stack of this thread is checked again, as it may be another's.
-    crate::rt::depth::room(c" while converting a snapshot")?;
-    let Some(op) = ops.next() else {
-        return Err(pyo3::exceptions::PyRuntimeError::new_err(
-            "a kept snapshot program ended early",
-        ));
-    };
-    Ok(match op {
-        Op::Leaf(made) => made.bind(py).clone(),
-        Op::List(len) => {
-            let list = PyList::empty(py);
-            for _ in 0..*len {
-                list.append(run(py, ops)?)?;
+    /// A container being filled: a list with the number of values it still
+    /// takes, a dict with the keys its next values go under.
+    enum Filling<'py, 'a> {
+        List(Bound<'py, PyList>, usize),
+        Dict(Bound<'py, PyDict>, std::slice::Iter<'a, Py<PyString>>),
+    }
+    let mut open: Vec<Filling<'py, '_>> = Vec::new();
+    loop {
+        let Some(op) = ops.next() else {
+            return Err(pyo3::exceptions::PyRuntimeError::new_err(
+                "a kept snapshot program ended early",
+            ));
+        };
+        let mut made = match op {
+            Op::Leaf(made) => Some(made.bind(py).clone()),
+            Op::List(0) => Some(PyList::empty(py).into_any()),
+            Op::List(len) => {
+                open.push(Filling::List(PyList::empty(py), *len));
+                None
             }
-            list.into_any()
-        }
-        Op::Dict(shape) => {
-            let fresh = shape.template.bind(py).copy()?;
-            for key in &shape.keys {
-                let value = run(py, ops)?;
-                // The template's value is `None` already.
-                if !value.is_none() {
-                    fresh.set_item(key.bind(py), value)?;
+            Op::Dict(shape) => {
+                let fresh = shape.template.bind(py).copy()?;
+                if shape.keys.is_empty() {
+                    Some(fresh.into_any())
+                } else {
+                    open.push(Filling::Dict(fresh, shape.keys.iter()));
+                    None
                 }
             }
-            fresh.into_any()
+        };
+        // Put what was made into the container it belongs to; a container
+        // that is full with it is made in turn.
+        while let Some(value) = made.take() {
+            let Some(filling) = open.last_mut() else {
+                return Ok(value);
+            };
+            let full = match filling {
+                Filling::List(list, left) => {
+                    list.append(value)?;
+                    *left -= 1;
+                    *left == 0
+                }
+                Filling::Dict(dict, keys) => {
+                    let Some(key) = keys.next() else {
+                        return Err(pyo3::exceptions::PyRuntimeError::new_err(
+                            "a kept snapshot program has more values than keys",
+                        ));
+                    };
+                    // The template's value is `None` already.
+                    if !value.is_none() {
+                        dict.set_item(key.bind(py), value)?;
+                    }
+                    keys.len() == 0
+                }
+            };
+            if full {
+                made = open.pop().map(|done| match done {
+                    Filling::List(list, _) => list.into_any(),
+                    Filling::Dict(dict, _) => dict.into_any(),
+                });
+            }
         }
-    })
+    }
 }
 
 /// The keys of the dicts being made: one Python string for each distinct
@@ -223,6 +288,9 @@ struct Keys<'py> {
     made: HashMap<String, Bound<'py, PyString>>,
     /// Room for a [`shape_key`].
     scratch: String,
+    /// Keys are interned and shared within the call ([`Keys::new`]), or
+    /// made afresh for each dict ([`Keys::plain`]).
+    interned: bool,
 }
 
 impl<'py> Keys<'py> {
@@ -231,10 +299,24 @@ impl<'py> Keys<'py> {
             py,
             made: HashMap::new(),
             scratch: String::new(),
+            interned: true,
+        }
+    }
+
+    /// Keys made as `pythonize` makes them: a new string for every key.
+    /// The keys of a value a model or a caller wrote are its own, and an
+    /// interned string is never let go of.
+    fn plain(py: Python<'py>) -> Self {
+        Self {
+            interned: false,
+            ..Self::new(py)
         }
     }
 
     fn get(&mut self, key: &str) -> Bound<'py, PyString> {
+        if !self.interned {
+            return PyString::new(self.py, key);
+        }
         if let Some(found) = self.made.get(key) {
             return found.clone();
         }
@@ -244,12 +326,11 @@ impl<'py> Keys<'py> {
     }
 }
 
-/// `value` as Python objects: new dicts and lists all the way down.
-fn to_py<'py>(keys: &mut Keys<'py>, value: &Value) -> PyResult<Bound<'py, PyAny>> {
-    let _level = crate::rt::depth::Level::enter(keys.py, c" while converting a snapshot")?;
-    let py = keys.py;
+/// A string, a number, `None`, `True` or `False` as the Python object; a
+/// container is made by [`to_py`].
+fn leaf_to_py<'py>(py: Python<'py>, value: &Value) -> PyResult<Bound<'py, PyAny>> {
     Ok(match value {
-        Value::Null => py.None().into_bound(py),
+        Value::Null | Value::Array(_) | Value::Object(_) => py.None().into_bound(py),
         Value::Bool(b) => PyBool::new(py, *b).to_owned().into_any(),
         Value::Number(n) => {
             if let Some(i) = n.as_i64() {
@@ -261,23 +342,113 @@ fn to_py<'py>(keys: &mut Keys<'py>, value: &Value) -> PyResult<Bound<'py, PyAny>
             }
         }
         Value::String(s) => PyString::new(py, s).into_any(),
-        Value::Array(items) => {
-            let list = PyList::empty(py);
-            for item in items {
-                list.append(to_py(keys, item)?)?;
-            }
-            list.into_any()
-        }
-        Value::Object(map) => map_to_py(keys, map)?.into_any(),
     })
+}
+
+/// A dict or a list [`to_py`] is filling, with the values it has still to
+/// take (and, for a dict, the key the value being made goes under).
+enum Making<'py, 'a> {
+    List(Bound<'py, PyList>, std::slice::Iter<'a, Value>),
+    Dict(
+        Bound<'py, PyDict>,
+        serde_json::map::Iter<'a>,
+        Option<Bound<'py, PyString>>,
+    ),
+}
+
+/// A JSON value as new Python objects - `dict`, `list`, `str`, `int`,
+/// `float`, `bool`, `None` - as `pythonize` makes them, in one loop over an
+/// explicit stack: the depth of the value costs heap, not the stack of the
+/// thread converting it.
+pub(crate) fn json_to_host<'py>(py: Python<'py>, value: &Value) -> PyResult<Bound<'py, PyAny>> {
+    make(&mut Keys::plain(py), Vec::new(), Some(value))
+}
+
+/// [`json_to_host`] of a JSON object, read where it is.
+pub(crate) fn json_object_to_host<'py>(
+    py: Python<'py>,
+    map: &Map<String, Value>,
+) -> PyResult<Bound<'py, PyDict>> {
+    map_to_py(&mut Keys::plain(py), map)
+}
+
+/// `value` as Python objects: new dicts and lists all the way down.
+fn to_py<'py>(keys: &mut Keys<'py>, value: &Value) -> PyResult<Bound<'py, PyAny>> {
+    make(keys, Vec::new(), Some(value))
 }
 
 fn map_to_py<'py>(keys: &mut Keys<'py>, map: &Map<String, Value>) -> PyResult<Bound<'py, PyDict>> {
     let dict = PyDict::new(keys.py);
-    for (key, value) in map {
-        dict.set_item(keys.get(key), to_py(keys, value)?)?;
-    }
+    make(
+        keys,
+        vec![Making::Dict(dict.clone(), map.iter(), None)],
+        None,
+    )?;
     Ok(dict)
+}
+
+/// The conversion of [`to_py`]: one loop over an explicit stack of the
+/// containers being filled, so the depth of the document costs heap and
+/// not the stack of the thread that asked for the snapshot (a host thread
+/// may have been started with a small `threading.stack_size()`). Starts
+/// with `next` made, or with the containers of `open` filled.
+fn make<'py, 'a>(
+    keys: &mut Keys<'py>,
+    mut open: Vec<Making<'py, 'a>>,
+    mut next: Option<&'a Value>,
+) -> PyResult<Bound<'py, PyAny>> {
+    let py = keys.py;
+    loop {
+        let mut made = match next.take() {
+            Some(Value::Array(items)) => {
+                open.push(Making::List(PyList::empty(py), items.iter()));
+                None
+            }
+            Some(Value::Object(map)) => {
+                open.push(Making::Dict(PyDict::new(py), map.iter(), None));
+                None
+            }
+            Some(leaf) => Some(leaf_to_py(py, leaf)?),
+            None => None,
+        };
+        // Put what was made into the container it belongs to, then take
+        // that container's next value; a container with none left is made
+        // in turn.
+        loop {
+            let Some(making) = open.last_mut() else {
+                // Only the outermost container is left over: `next` is
+                // `None` at the start only when `open` holds it.
+                return made.ok_or_else(|| {
+                    pyo3::exceptions::PyRuntimeError::new_err("a snapshot conversion made nothing")
+                });
+            };
+            match making {
+                Making::List(list, items) => {
+                    if let Some(value) = made.take() {
+                        list.append(value)?;
+                    }
+                    if let Some(item) = items.next() {
+                        next = Some(item);
+                        break;
+                    }
+                }
+                Making::Dict(dict, entries, key) => {
+                    if let (Some(value), Some(key)) = (made.take(), key.take()) {
+                        dict.set_item(key, value)?;
+                    }
+                    if let Some((name, item)) = entries.next() {
+                        *key = Some(keys.get(name));
+                        next = Some(item);
+                        break;
+                    }
+                }
+            }
+            made = open.pop().map(|done| match done {
+                Making::List(list, _) => list.into_any(),
+                Making::Dict(dict, _, _) => dict.into_any(),
+            });
+        }
+    }
 }
 
 /// The snapshot `shared` of `engine` as `engine.snapshot()` returns it.

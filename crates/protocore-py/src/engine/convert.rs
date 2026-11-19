@@ -64,92 +64,96 @@ pub(crate) fn engine_config(
 
 /// The crate's config of the Python config `cfg`.
 pub(crate) fn config_to_native(cfg: &Bound<'_, PyAny>) -> PyResult<QueryEngineConfig> {
-    let mut out = QueryEngineConfig::new(
-        string(cfg, "run_id")?,
-        string(cfg, "tenant_id")?,
-        string(cfg, "session_id")?,
-        string(cfg, "model_name")?,
-    );
-    out.account_id = string(cfg, "account_id")?;
-    out.subagent_id = opt_string(cfg, "subagent_id")?;
-    out.parent_run_id = opt_string(cfg, "parent_run_id")?;
-    out.root_run_id = string(cfg, "root_run_id")?;
-    out.run_depth = cfg.getattr("run_depth")?.extract()?;
-    out.verification_delivery = match present(cfg, "verification_delivery")? {
-        Some(v) => Some(
-            serde_json::from_value::<VerificationDelivery>(Value::String(enum_value(&v)?))
-                .map_err(|e| PyValueError::new_err(e.to_string()))?,
-        ),
-        None => None,
-    };
-    out.system_prompt_sections = strings(cfg, "system_prompt_sections")?;
-    out.tool_visibility_policy =
-        c::ToolVisibilityPolicy::from_host(&cfg.getattr("tool_visibility_policy")?)?;
-    out.pinned_skill_names = strings::<BTreeSet<String>>(cfg, "pinned_skill_names")?;
-    out.rc = c::SharedLoopConstants::from_host(&cfg.getattr("rc")?)?;
-    out.execution_profile = string(cfg, "execution_profile")?;
-    out.run_mode = string(cfg, "run_mode")?;
-    out.thinking_enabled = cfg.getattr("thinking_enabled")?.is_truthy()?;
-    out.reasoning_effort = string(cfg, "reasoning_effort")?;
-    out.expected_terminal_tool = opt_string(cfg, "expected_terminal_tool")?;
-    out.cache_observer = present(cfg, "cache_observer")?.map(|o| detect::cache_observer(&o));
-    out.request_manifest_sink =
-        present(cfg, "request_manifest_sink")?.map(|o| detect::request_manifest_sink(&o));
-    out.reasoning_effort_classifier = present(cfg, "reasoning_effort_classifier")?
-        .map(|o| detect::reasoning_effort_classifier(&o));
-    out.turn_context_provider =
-        present(cfg, "turn_context_provider")?.map(|o| detect::turn_context_provider(&o));
-    out.pre_terminal_self_verify_trigger = present(cfg, "pre_terminal_self_verify_trigger")?
-        .map(|o| HostValue::from_host(&o))
-        .transpose()?;
-    out.pre_dispatch_terminal_verify_trigger =
-        present(cfg, "pre_dispatch_terminal_verify_trigger")?
+    // The configuration is read at once, its constants and all: run with\nthe stack a walk keeps in hand, on a segment when a small host thread\nhas less.
+    protocore::exec::stack::grow(move || {
+        let mut out = QueryEngineConfig::new(
+            string(cfg, "run_id")?,
+            string(cfg, "tenant_id")?,
+            string(cfg, "session_id")?,
+            string(cfg, "model_name")?,
+        );
+        out.account_id = string(cfg, "account_id")?;
+        out.subagent_id = opt_string(cfg, "subagent_id")?;
+        out.parent_run_id = opt_string(cfg, "parent_run_id")?;
+        out.root_run_id = string(cfg, "root_run_id")?;
+        out.run_depth = cfg.getattr("run_depth")?.extract()?;
+        out.verification_delivery = match present(cfg, "verification_delivery")? {
+            Some(v) => Some(
+                serde_json::from_value::<VerificationDelivery>(Value::String(enum_value(&v)?))
+                    .map_err(|e| PyValueError::new_err(e.to_string()))?,
+            ),
+            None => None,
+        };
+        out.system_prompt_sections = strings(cfg, "system_prompt_sections")?;
+        out.tool_visibility_policy =
+            c::ToolVisibilityPolicy::from_host(&cfg.getattr("tool_visibility_policy")?)?;
+        out.pinned_skill_names = strings::<BTreeSet<String>>(cfg, "pinned_skill_names")?;
+        out.rc = c::SharedLoopConstants::from_host(&cfg.getattr("rc")?)?;
+        out.execution_profile = string(cfg, "execution_profile")?;
+        out.run_mode = string(cfg, "run_mode")?;
+        out.thinking_enabled = cfg.getattr("thinking_enabled")?.is_truthy()?;
+        out.reasoning_effort = string(cfg, "reasoning_effort")?;
+        out.expected_terminal_tool = opt_string(cfg, "expected_terminal_tool")?;
+        out.cache_observer = present(cfg, "cache_observer")?.map(|o| detect::cache_observer(&o));
+        out.request_manifest_sink =
+            present(cfg, "request_manifest_sink")?.map(|o| detect::request_manifest_sink(&o));
+        out.reasoning_effort_classifier = present(cfg, "reasoning_effort_classifier")?
+            .map(|o| detect::reasoning_effort_classifier(&o));
+        out.turn_context_provider =
+            present(cfg, "turn_context_provider")?.map(|o| detect::turn_context_provider(&o));
+        out.pre_terminal_self_verify_trigger = present(cfg, "pre_terminal_self_verify_trigger")?
             .map(|o| HostValue::from_host(&o))
             .transpose()?;
-    out.resilience_classifier =
-        present(cfg, "resilience_classifier")?.map(|o| detect::resilience_classifier(&o));
-    let roles = cfg.getattr("tool_roles")?;
-    out.tool_roles = roles.cast::<PyToolRoleMap>()?.get().inner.clone();
-    out.work_session_id = string(cfg, "work_session_id")?;
-    out.subagent_tool_allowlist = strings::<BTreeSet<String>>(cfg, "subagent_tool_allowlist")?;
-    out.discovered_tools = cfg
-        .getattr("discovered_tools")?
-        .try_iter()?
-        .map(|item| {
-            let item = item?;
-            if let Ok(name) = item.cast::<PyString>() {
-                Ok(DiscoveredTool::Name(name.to_str()?.to_string()))
-            } else {
-                Ok(DiscoveredTool::Entry(Map::<String, Value>::from_host(
-                    &item,
-                )?))
-            }
-        })
-        .collect::<PyResult<_>>()?;
-    out.loaded_tool_groups = strings(cfg, "loaded_tool_groups")?;
-    out.tool_rules_mark_key = string(cfg, "tool_rules_mark_key")?;
-    out.tool_rules_session_id = opt_string(cfg, "tool_rules_session_id")?;
-    out.cache_key = opt_string(cfg, "cache_key")?;
-    out.trimmed_tool_result_ids = strings(cfg, "trimmed_tool_result_ids")?;
-    out.tool_group_loads = cfg
-        .getattr("tool_group_loads")?
-        .call_method0("items")?
-        .try_iter()?
-        .map(|item| item?.extract::<(String, String)>())
-        .collect::<PyResult<_>>()?;
-    out.tool_preconditions = cfg
-        .getattr("tool_preconditions")?
-        .try_iter()?
-        .map(|item| {
-            model_from_host::<ToolPrecondition>(
-                &item?,
-                "protocore.contracts.types.ToolPrecondition",
-            )
-        })
-        .collect::<PyResult<_>>()?;
-    out.prompt_provider = present(cfg, "prompt_provider")?.map(|o| detect::prompt_provider(&o).0);
-    out.host = Some(HostValue::from_host(cfg)?);
-    out.validate()
-        .map_err(|e| PyValueError::new_err(e.to_string()))?;
-    Ok(out)
+        out.pre_dispatch_terminal_verify_trigger =
+            present(cfg, "pre_dispatch_terminal_verify_trigger")?
+                .map(|o| HostValue::from_host(&o))
+                .transpose()?;
+        out.resilience_classifier =
+            present(cfg, "resilience_classifier")?.map(|o| detect::resilience_classifier(&o));
+        let roles = cfg.getattr("tool_roles")?;
+        out.tool_roles = roles.cast::<PyToolRoleMap>()?.get().inner.clone();
+        out.work_session_id = string(cfg, "work_session_id")?;
+        out.subagent_tool_allowlist = strings::<BTreeSet<String>>(cfg, "subagent_tool_allowlist")?;
+        out.discovered_tools = cfg
+            .getattr("discovered_tools")?
+            .try_iter()?
+            .map(|item| {
+                let item = item?;
+                if let Ok(name) = item.cast::<PyString>() {
+                    Ok(DiscoveredTool::Name(name.to_str()?.to_string()))
+                } else {
+                    Ok(DiscoveredTool::Entry(Map::<String, Value>::from_host(
+                        &item,
+                    )?))
+                }
+            })
+            .collect::<PyResult<_>>()?;
+        out.loaded_tool_groups = strings(cfg, "loaded_tool_groups")?;
+        out.tool_rules_mark_key = string(cfg, "tool_rules_mark_key")?;
+        out.tool_rules_session_id = opt_string(cfg, "tool_rules_session_id")?;
+        out.cache_key = opt_string(cfg, "cache_key")?;
+        out.trimmed_tool_result_ids = strings(cfg, "trimmed_tool_result_ids")?;
+        out.tool_group_loads = cfg
+            .getattr("tool_group_loads")?
+            .call_method0("items")?
+            .try_iter()?
+            .map(|item| item?.extract::<(String, String)>())
+            .collect::<PyResult<_>>()?;
+        out.tool_preconditions = cfg
+            .getattr("tool_preconditions")?
+            .try_iter()?
+            .map(|item| {
+                model_from_host::<ToolPrecondition>(
+                    &item?,
+                    "protocore.contracts.types.ToolPrecondition",
+                )
+            })
+            .collect::<PyResult<_>>()?;
+        out.prompt_provider =
+            present(cfg, "prompt_provider")?.map(|o| detect::prompt_provider(&o).0);
+        out.host = Some(HostValue::from_host(cfg)?);
+        out.validate()
+            .map_err(|e| PyValueError::new_err(e.to_string()))?;
+        Ok(out)
+    })
 }

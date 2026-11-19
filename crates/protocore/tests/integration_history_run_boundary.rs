@@ -801,7 +801,7 @@ const REGISTRY: &[Declaration] = &[
         &[],
     ),
     entry(
-        "runtime/query_engine/snapshot.rs::build",
+        "runtime/query_engine/snapshot.rs::assemble",
         Claim::Whole,
         "the snapshot carries the whole session transcript",
         &[],

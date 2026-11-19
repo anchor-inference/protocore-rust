@@ -1269,148 +1269,151 @@ impl QueryEngineCore {
         compaction_providers: Option<Bound<'_, PyAny>>,
         tool_outcome_store: Option<Bound<'_, PyAny>>,
     ) -> PyResult<()> {
-        let py = slf.py();
-        let engine = slf.get();
-        let _adopt = crate::gc::Adopt::enter(&engine.host_refs);
-        if engine.built.get().is_some() {
-            return Err(PyRuntimeError::new_err(
-                "QueryEngine.__init__ on an engine already built: the native engine is built \
+        // Building the engine reads the whole configuration at once: run with\nthe stack a walk keeps in hand, on a segment when a small host thread\nhas less.
+        protocore::exec::stack::grow(move || {
+            let py = slf.py();
+            let engine = slf.get();
+            let _adopt = crate::gc::Adopt::enter(&engine.host_refs);
+            if engine.built.get().is_some() {
+                return Err(PyRuntimeError::new_err(
+                    "QueryEngine.__init__ on an engine already built: the native engine is built \
                  once, and rebuilding it under live references is not supported",
-            ));
-        }
-        let compaction_providers = match compaction_providers {
-            Some(p) if p.is_truthy()? => Some(p),
-            _ => None,
-        };
-        let compaction_provider = compaction_provider.filter(|p| !p.is_none());
-        if compaction_providers.is_some() && compaction_provider.is_some() {
-            return Err(PyValueError::new_err(
-                "pass compaction_provider or compaction_providers, not both",
-            ));
-        }
-        // `SummariserLadder(compaction_providers, fallback=_weak_fallback(self),
-        // per_call_timeout_seconds=rc.compaction_summary_timeout_seconds)`
-        // (`:1163-1170`): the session-compaction module's own ladder, made
-        // as the pin makes it, before anything else of the engine is built.
-        let ladder = match &compaction_providers {
-            Some(rungs) => Some(summariser_ladder(slf, &config, rungs)?),
-            None => None,
-        };
-        let mut ports = Ports::new(
-            llm_port(&llm_provider),
-            detect::tool_registry(&tool_registry),
-            events_port(&event_stream),
-            hooks_port(&hook_manager),
-            detect::skill_store(&skill_store),
-            blob_port(&blob_store),
-        );
-        // The summariser is known before the crate engine is made, as the
-        // pin's `compaction_llm` is before its `ContextManager`
-        // (`query_engine.py:1163-1170`, `:1838`): the crate builds its
-        // manager from these ports.
-        match &ladder {
-            Some(ladder) => {
-                ports.compaction_provider = Some(llm_port(ladder));
-                ports.compaction_providers = summariser_rungs(&ladder.getattr("rungs")?)?;
-            }
-            None => {
-                ports.compaction_provider = Some(llm_port(
-                    compaction_provider.as_ref().unwrap_or(&llm_provider),
                 ));
             }
-        }
-        let native = QueryEngine::new(config_to_native(&config)?, ports)
-            .map_err(|e| PyValueError::new_err(e.to_string()))?;
-        native.set_seams(EngineSeams {
-            snapshot: Some(EngineSnapshot::shared()),
-            ..EngineSeams::default()
-        });
-        let weak = py
-            .import("weakref")?
-            .getattr("ref")?
-            .call1((slf,))?
-            .unbind();
-        // Before the crate reads its history, the messages Python may have
-        // changed in place are looked at (`history::look`).
-        let watch = super::history::Watch::new();
-        native.look_before_history({
-            let watch = watch.clone();
-            let weak = Arc::new(weak.clone_ref(py));
-            Arc::new(move || super::history::look(&watch, &weak))
-        });
-        let built = Built {
-            stop_event: Py::new(py, StopEvent::new(py, native.clone()))?,
-            engine: native,
-            watch,
-            weak,
-        };
-        if engine.built.set(built).is_err() {
-            return Err(PyRuntimeError::new_err(
-                "QueryEngine.__init__ raced another __init__",
-            ));
-        }
-        // The host seam from the start, not only from the first run: a
-        // snapshot or a hook outside a turn asks it too.
-        {
-            let built = engine.built.get().ok_or_else(|| not_built("__init__"))?;
-            built.engine.set_host(Box::new(BindingHost::new(
-                engine.cell.clone(),
-                built.weak.clone_ref(py),
-            )));
-        }
-        // The config again, now with what needs the object (the trigger).
-        engine
-            .engine("config")?
-            .set_config(engine.native_config(&config)?);
-        let objects = engine.objects.bind(py);
-        for (slot, obj) in [
-            (CONFIG, &config),
-            (LLM, &llm_provider),
-            (TOOLS, &tool_registry),
-            (EVENTS, &event_stream),
-            (HOOKS, &hook_manager),
-            (SKILLS, &skill_store),
-            (BLOBS, &blob_store),
-        ] {
-            objects.set_item(slot, obj)?;
-        }
-        let none = py.None().into_bound(py);
-        engine.put(PROVIDER_CHAIN, provider_chain.as_ref().unwrap_or(&none))?;
-        engine.put(BACKGROUND_POOL, background_pool.as_ref().unwrap_or(&none))?;
-        engine.put(LIFECYCLE_HOOKS, lifecycle_hooks.as_ref().unwrap_or(&none))?;
-        engine.put(
-            TOOL_OUTCOME_STORE,
-            tool_outcome_store.as_ref().unwrap_or(&none),
-        )?;
-        let policies = match tool_safety_policies {
-            Some(p) if !p.is_none() => {
-                PyTuple::new(py, p.try_iter()?.collect::<PyResult<Vec<_>>>()?)?.into_any()
+            let compaction_providers = match compaction_providers {
+                Some(p) if p.is_truthy()? => Some(p),
+                _ => None,
+            };
+            let compaction_provider = compaction_provider.filter(|p| !p.is_none());
+            if compaction_providers.is_some() && compaction_provider.is_some() {
+                return Err(PyValueError::new_err(
+                    "pass compaction_provider or compaction_providers, not both",
+                ));
             }
-            _ => none.clone(),
-        };
-        engine.put(TOOL_SAFETY_POLICIES, &policies)?;
-        match &ladder {
-            Some(ladder) => {
-                engine.put(COMPACTION_LLM, ladder)?;
-                // The ladder's `rungs` (a tuple): the providers given once.
-                let rungs = summariser_rungs(&ladder.getattr("rungs")?)?;
-                engine.rcu(COMPACTION_LLM, |n| n.compaction_providers = rungs.clone())?;
+            // `SummariserLadder(compaction_providers, fallback=_weak_fallback(self),
+            // per_call_timeout_seconds=rc.compaction_summary_timeout_seconds)`
+            // (`:1163-1170`): the session-compaction module's own ladder, made
+            // as the pin makes it, before anything else of the engine is built.
+            let ladder = match &compaction_providers {
+                Some(rungs) => Some(summariser_ladder(slf, &config, rungs)?),
+                None => None,
+            };
+            let mut ports = Ports::new(
+                llm_port(&llm_provider),
+                detect::tool_registry(&tool_registry),
+                events_port(&event_stream),
+                hooks_port(&hook_manager),
+                detect::skill_store(&skill_store),
+                blob_port(&blob_store),
+            );
+            // The summariser is known before the crate engine is made, as the
+            // pin's `compaction_llm` is before its `ContextManager`
+            // (`query_engine.py:1163-1170`, `:1838`): the crate builds its
+            // manager from these ports.
+            match &ladder {
+                Some(ladder) => {
+                    ports.compaction_provider = Some(llm_port(ladder));
+                    ports.compaction_providers = summariser_rungs(&ladder.getattr("rungs")?)?;
+                }
+                None => {
+                    ports.compaction_provider = Some(llm_port(
+                        compaction_provider.as_ref().unwrap_or(&llm_provider),
+                    ));
+                }
             }
-            None => engine.put(
-                COMPACTION_LLM,
-                compaction_provider.as_ref().unwrap_or(&llm_provider),
-            )?,
-        }
-        objects.set_item(TURN_POLICIES, &none)?;
-        // `self._tool_shared_state_lock = asyncio.Lock()` (`:1797`), then
-        // `self.run_state = RunScopedState(rc=config.rc)` carrying it
-        // (`:1806-1807`): set on the state before the crate takes its handle.
-        let lock = py.import("asyncio")?.getattr("Lock")?.call0()?;
-        objects.set_item(TOOL_SHARED_STATE_LOCK, &lock)?;
-        let run_state = engine.make_run_state(py)?;
-        run_state.setattr("tool_shared_state_lock", &lock)?;
-        engine.put(RUN_STATE, &run_state)?;
-        Ok(())
+            let native = QueryEngine::new(config_to_native(&config)?, ports)
+                .map_err(|e| PyValueError::new_err(e.to_string()))?;
+            native.set_seams(EngineSeams {
+                snapshot: Some(EngineSnapshot::shared()),
+                ..EngineSeams::default()
+            });
+            let weak = py
+                .import("weakref")?
+                .getattr("ref")?
+                .call1((slf,))?
+                .unbind();
+            // Before the crate reads its history, the messages Python may have
+            // changed in place are looked at (`history::look`).
+            let watch = super::history::Watch::new();
+            native.look_before_history({
+                let watch = watch.clone();
+                let weak = Arc::new(weak.clone_ref(py));
+                Arc::new(move || super::history::look(&watch, &weak))
+            });
+            let built = Built {
+                stop_event: Py::new(py, StopEvent::new(py, native.clone()))?,
+                engine: native,
+                watch,
+                weak,
+            };
+            if engine.built.set(built).is_err() {
+                return Err(PyRuntimeError::new_err(
+                    "QueryEngine.__init__ raced another __init__",
+                ));
+            }
+            // The host seam from the start, not only from the first run: a
+            // snapshot or a hook outside a turn asks it too.
+            {
+                let built = engine.built.get().ok_or_else(|| not_built("__init__"))?;
+                built.engine.set_host(Box::new(BindingHost::new(
+                    engine.cell.clone(),
+                    built.weak.clone_ref(py),
+                )));
+            }
+            // The config again, now with what needs the object (the trigger).
+            engine
+                .engine("config")?
+                .set_config(engine.native_config(&config)?);
+            let objects = engine.objects.bind(py);
+            for (slot, obj) in [
+                (CONFIG, &config),
+                (LLM, &llm_provider),
+                (TOOLS, &tool_registry),
+                (EVENTS, &event_stream),
+                (HOOKS, &hook_manager),
+                (SKILLS, &skill_store),
+                (BLOBS, &blob_store),
+            ] {
+                objects.set_item(slot, obj)?;
+            }
+            let none = py.None().into_bound(py);
+            engine.put(PROVIDER_CHAIN, provider_chain.as_ref().unwrap_or(&none))?;
+            engine.put(BACKGROUND_POOL, background_pool.as_ref().unwrap_or(&none))?;
+            engine.put(LIFECYCLE_HOOKS, lifecycle_hooks.as_ref().unwrap_or(&none))?;
+            engine.put(
+                TOOL_OUTCOME_STORE,
+                tool_outcome_store.as_ref().unwrap_or(&none),
+            )?;
+            let policies = match tool_safety_policies {
+                Some(p) if !p.is_none() => {
+                    PyTuple::new(py, p.try_iter()?.collect::<PyResult<Vec<_>>>()?)?.into_any()
+                }
+                _ => none.clone(),
+            };
+            engine.put(TOOL_SAFETY_POLICIES, &policies)?;
+            match &ladder {
+                Some(ladder) => {
+                    engine.put(COMPACTION_LLM, ladder)?;
+                    // The ladder's `rungs` (a tuple): the providers given once.
+                    let rungs = summariser_rungs(&ladder.getattr("rungs")?)?;
+                    engine.rcu(COMPACTION_LLM, |n| n.compaction_providers = rungs.clone())?;
+                }
+                None => engine.put(
+                    COMPACTION_LLM,
+                    compaction_provider.as_ref().unwrap_or(&llm_provider),
+                )?,
+            }
+            objects.set_item(TURN_POLICIES, &none)?;
+            // `self._tool_shared_state_lock = asyncio.Lock()` (`:1797`), then
+            // `self.run_state = RunScopedState(rc=config.rc)` carrying it
+            // (`:1806-1807`): set on the state before the crate takes its handle.
+            let lock = py.import("asyncio")?.getattr("Lock")?.call0()?;
+            objects.set_item(TOOL_SHARED_STATE_LOCK, &lock)?;
+            let run_state = engine.make_run_state(py)?;
+            run_state.setattr("tool_shared_state_lock", &lock)?;
+            engine.put(RUN_STATE, &run_state)?;
+            Ok(())
+        })
     }
 
     /// `engine.context_manager`: the crate engine's own manager (the one

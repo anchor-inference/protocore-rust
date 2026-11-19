@@ -407,9 +407,64 @@ fn build(
         run_state.push_to_host(cx)?;
     }
     let now_monotonic = engine.clock().monotonic();
+    // What may reach the host comes first, on the caller's own stack: the
+    // look at the messages the host may have changed in place (before the
+    // lock) and the run state's recovery budget, which may live on a host
+    // object.
+    let fresh = engine.fresh();
+    let run_scoped = run_scoped_snapshot(&run_state, cx)?;
+    // The rest copies the engine's state into the payload: clones, dumps and
+    // drops of values whose depth a model or a snapshot chose, run with the
+    // stack the crate's walks are measured against - on a heap segment when
+    // the caller's thread (a host thread started with a small
+    // `threading.stack_size()`) has less.
+    crate::exec::stack::deep(|| {
+        assemble(
+            engine,
+            Gathered {
+                config,
+                rc,
+                mode,
+                now_monotonic,
+                fresh,
+                run_scoped,
+                background_task_ids,
+                chain_model,
+            },
+        )
+    })
+}
+
+/// What [`build`] read before the payload is assembled.
+struct Gathered<'a> {
+    config: Arc<super::QueryEngineConfig>,
+    rc: crate::contracts::runtime_constants::SharedLoopConstants,
+    mode: History<'a>,
+    now_monotonic: f64,
+    fresh: super::state::HistoryFresh,
+    run_scoped: Map<String, Value>,
+    background_task_ids: Vec<String>,
+    chain_model: Option<String>,
+}
+
+/// The payload of [`build`] out of what it read; calls nothing of the host.
+fn assemble(
+    engine: &QueryEngine,
+    gathered: Gathered<'_>,
+) -> Result<(Map<String, Value>, HistorySnapshot), TurnError> {
+    let Gathered {
+        config,
+        rc,
+        mode,
+        now_monotonic,
+        fresh,
+        run_scoped,
+        background_task_ids,
+        chain_model,
+    } = gathered;
     // What the wind-down, the declared-file read-back and the long-file
     // convergence keep in their engine slots, as their snapshot keys.
-    let slot_fields: std::collections::HashMap<&'static str, Value> = {
+    let mut slot_fields: std::collections::HashMap<&'static str, Value> = {
         let slots = engine.slots();
         let mut fields =
             slots.with_unwitnessed(|s: &mut crate::runtime::soft_stop::SoftStopState| {
@@ -457,10 +512,9 @@ fn build(
         ));
         fields.into_iter().collect()
     };
-    let slot_field = |key: &str| slot_fields.get(key).cloned().unwrap_or(Value::Null);
-    // The messages the host may have changed in place are looked at before
-    // the lock; the fields and the history are then one read.
-    let fresh = engine.fresh();
+    // Each field is put once: taken out, not copied.
+    let mut slot_field = |key: &str| slot_fields.remove(key).unwrap_or(Value::Null);
+    // The fields and the history are one read.
     let (state_fields, history) = engine.with_state_host(|s| {
         (
             StateFields {
@@ -841,11 +895,11 @@ fn build(
     let queue_error = |refusal: QueueRefusal| TurnError::Internal(refusal.0.to_string());
     put(
         "steer_queue",
-        Value::Array(state_fields.steer_queue.clone().map_err(queue_error)?),
+        Value::Array(state_fields.steer_queue.map_err(queue_error)?),
     );
     put(
         "follow_up_queue",
-        Value::Array(state_fields.follow_up_queue.clone().map_err(queue_error)?),
+        Value::Array(state_fields.follow_up_queue.map_err(queue_error)?),
     );
     put("live_model_name", opt_str(&state_fields.live_model_name));
     put(
@@ -920,10 +974,7 @@ fn build(
         "provider_chain_model_name",
         chain_model.map_or(Value::Null, Value::String),
     );
-    put(
-        RUN_SCOPED_STATE_SNAPSHOT_KEY,
-        Value::Object(run_scoped_snapshot(&run_state, cx)?),
-    );
+    put(RUN_SCOPED_STATE_SNAPSHOT_KEY, Value::Object(run_scoped));
     put(
         "compact_checkpoint",
         state_fields

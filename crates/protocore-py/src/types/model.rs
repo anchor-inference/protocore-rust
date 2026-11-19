@@ -155,45 +155,44 @@ pub fn existing_instance_dict<'py, T: pyo3::PyTypeInfo>(
 /// anything: `false` for anything else (a tuple, bytes, a set, an object),
 /// which the caller then reads the full way.
 pub fn holds_exactly(obj: &Bound<'_, PyAny>, value: &Value) -> bool {
-    if !protocore::exec::stack::room() {
-        return false;
-    }
-    use pyo3::types::{PyBool, PyFloat, PyInt, PyList, PyString};
-    match value {
-        Value::Null => obj.is_none(),
-        Value::Bool(flag) => {
-            obj.is_exact_instance_of::<PyBool>() && obj.is_truthy().is_ok_and(|b| b == *flag)
-        }
-        Value::String(text) => obj
-            .cast_exact::<PyString>()
-            .is_ok_and(|held| held.to_str().is_ok_and(|held| held == text)),
-        Value::Number(number) => {
-            if obj.is_exact_instance_of::<PyInt>() {
-                match (number.as_i64(), number.as_u64()) {
-                    (Some(n), _) => obj.extract::<i64>().is_ok_and(|held| held == n),
-                    (None, Some(n)) => obj.extract::<u64>().is_ok_and(|held| held == n),
-                    _ => false,
-                }
-            } else if obj.is_exact_instance_of::<PyFloat>() {
-                number.is_f64()
-                    && obj
-                        .extract::<f64>()
-                        .is_ok_and(|held| Some(held) == number.as_f64())
-            } else {
-                false
+    protocore::exec::stack::grow(|| {
+        use pyo3::types::{PyBool, PyFloat, PyInt, PyList, PyString};
+        match value {
+            Value::Null => obj.is_none(),
+            Value::Bool(flag) => {
+                obj.is_exact_instance_of::<PyBool>() && obj.is_truthy().is_ok_and(|b| b == *flag)
             }
+            Value::String(text) => obj
+                .cast_exact::<PyString>()
+                .is_ok_and(|held| held.to_str().is_ok_and(|held| held == text)),
+            Value::Number(number) => {
+                if obj.is_exact_instance_of::<PyInt>() {
+                    match (number.as_i64(), number.as_u64()) {
+                        (Some(n), _) => obj.extract::<i64>().is_ok_and(|held| held == n),
+                        (None, Some(n)) => obj.extract::<u64>().is_ok_and(|held| held == n),
+                        _ => false,
+                    }
+                } else if obj.is_exact_instance_of::<PyFloat>() {
+                    number.is_f64()
+                        && obj
+                            .extract::<f64>()
+                            .is_ok_and(|held| Some(held) == number.as_f64())
+                } else {
+                    false
+                }
+            }
+            Value::Array(items) => obj.cast_exact::<PyList>().is_ok_and(|list| {
+                list.len() == items.len()
+                    && list
+                        .iter()
+                        .zip(items)
+                        .all(|(held, item)| holds_exactly(&held, item))
+            }),
+            Value::Object(map) => obj
+                .cast_exact::<PyDict>()
+                .is_ok_and(|dict| holds_map_exactly(dict, map)),
         }
-        Value::Array(items) => obj.cast_exact::<PyList>().is_ok_and(|list| {
-            list.len() == items.len()
-                && list
-                    .iter()
-                    .zip(items)
-                    .all(|(held, item)| holds_exactly(&held, item))
-        }),
-        Value::Object(map) => obj
-            .cast_exact::<PyDict>()
-            .is_ok_and(|dict| holds_map_exactly(dict, map)),
-    }
+    })
 }
 
 /// [`holds_exactly`] for a mapping.
@@ -210,48 +209,49 @@ pub fn holds_map_exactly(dict: &Bound<'_, PyDict>, map: &serde_json::Map<String,
 }
 
 pub fn may_have_changed(value: &Bound<'_, PyAny>, depth: usize) -> PyResult<bool> {
-    let _level = crate::rt::depth::Level::enter(value.py(), c" while reading a field")?;
-    use pyo3::types::{PyBool, PyByteArray, PyFloat, PyInt, PyList, PySet, PyString, PyTuple};
-    if value.is_none()
-        || value.is_exact_instance_of::<PyString>()
-        || value.is_exact_instance_of::<PyInt>()
-        || value.is_exact_instance_of::<PyBool>()
-        || value.is_exact_instance_of::<PyFloat>()
-    {
-        return Ok(false);
-    }
-    if depth > crate::types::model::CHANGE_SCAN_DEPTH {
-        return Ok(true);
-    }
-    if value.is_instance_of::<PyDict>()
-        || value.is_instance_of::<PyList>()
-        || value.is_instance_of::<PySet>()
-        || value.is_instance_of::<PyByteArray>()
-    {
-        return Ok(true);
-    }
-    if let Ok(items) = value.cast::<PyTuple>() {
-        for item in items.iter() {
+    crate::rt::depth::level(value.py(), c" while reading a field", || {
+        use pyo3::types::{PyBool, PyByteArray, PyFloat, PyInt, PyList, PySet, PyString, PyTuple};
+        if value.is_none()
+            || value.is_exact_instance_of::<PyString>()
+            || value.is_exact_instance_of::<PyInt>()
+            || value.is_exact_instance_of::<PyBool>()
+            || value.is_exact_instance_of::<PyFloat>()
+        {
+            return Ok(false);
+        }
+        if depth > crate::types::model::CHANGE_SCAN_DEPTH {
+            return Ok(true);
+        }
+        if value.is_instance_of::<PyDict>()
+            || value.is_instance_of::<PyList>()
+            || value.is_instance_of::<PySet>()
+            || value.is_instance_of::<PyByteArray>()
+        {
+            return Ok(true);
+        }
+        if let Ok(items) = value.cast::<PyTuple>() {
+            for item in items.iter() {
+                if may_have_changed(&item, depth + 1)? {
+                    return Ok(true);
+                }
+            }
+            return Ok(false);
+        }
+        // A nested model: what its own fields have handed out. Anything else
+        // (a member of an enumeration, a moment) holds nothing that changes.
+        if !is_model_type(&value.get_type())? {
+            return Ok(false);
+        }
+        let Ok(fields) = instance_dict(value) else {
+            return Ok(false);
+        };
+        for item in fields.values().iter() {
             if may_have_changed(&item, depth + 1)? {
                 return Ok(true);
             }
         }
-        return Ok(false);
-    }
-    // A nested model: what its own fields have handed out. Anything else
-    // (a member of an enumeration, a moment) holds nothing that changes.
-    if !is_model_type(&value.get_type())? {
-        return Ok(false);
-    }
-    let Ok(fields) = instance_dict(value) else {
-        return Ok(false);
-    };
-    for item in fields.values().iter() {
-        if may_have_changed(&item, depth + 1)? {
-            return Ok(true);
-        }
-    }
-    Ok(false)
+        Ok(false)
+    })
 }
 
 /// Whether instances of `kind` are models (they have `model_dump`), asked
@@ -471,26 +471,27 @@ impl Private {
 /// `tuple` of frozen values; anything else (a tuple included) is returned as it
 /// is.
 pub fn freeze_json<'py>(py: Python<'py>, value: Bound<'py, PyAny>) -> PyResult<Bound<'py, PyAny>> {
-    let _level = crate::rt::depth::Level::enter(py, c" while freezing a value")?;
-    static PROXY: pyo3::sync::PyOnceLock<Py<PyAny>> = pyo3::sync::PyOnceLock::new();
-    if let Ok(dict) = value.cast::<PyDict>() {
-        let frozen = PyDict::new(py);
-        for (key, item) in dict.iter() {
-            frozen.set_item(key, freeze_json(py, item)?)?;
+    crate::rt::depth::level(py, c" while freezing a value", || {
+        static PROXY: pyo3::sync::PyOnceLock<Py<PyAny>> = pyo3::sync::PyOnceLock::new();
+        if let Ok(dict) = value.cast::<PyDict>() {
+            let frozen = PyDict::new(py);
+            for (key, item) in dict.iter() {
+                frozen.set_item(key, freeze_json(py, item)?)?;
+            }
+            let proxy = PROXY.get_or_try_init(py, || -> PyResult<_> {
+                Ok(py.import("types")?.getattr("MappingProxyType")?.unbind())
+            })?;
+            return proxy.bind(py).call1((frozen,));
         }
-        let proxy = PROXY.get_or_try_init(py, || -> PyResult<_> {
-            Ok(py.import("types")?.getattr("MappingProxyType")?.unbind())
-        })?;
-        return proxy.bind(py).call1((frozen,));
-    }
-    if let Ok(items) = value.cast::<pyo3::types::PyList>() {
-        let frozen = items
-            .iter()
-            .map(|item| freeze_json(py, item))
-            .collect::<PyResult<Vec<_>>>()?;
-        return Ok(pyo3::types::PyTuple::new(py, frozen)?.into_any());
-    }
-    Ok(value)
+        if let Ok(items) = value.cast::<pyo3::types::PyList>() {
+            let frozen = items
+                .iter()
+                .map(|item| freeze_json(py, item))
+                .collect::<PyResult<Vec<_>>>()?;
+            return Ok(pyo3::types::PyTuple::new(py, frozen)?.into_any());
+        }
+        Ok(value)
+    })
 }
 
 /// Whether two instance dictionaries hold equal fields, the attributes with a
@@ -873,40 +874,43 @@ fn held_as_declared<'py>(
 /// `dict` with text keys, `list`, `str`, `int`, a finite `float`, `bool`, `None`): a
 /// tuple, bytes, a set, a member of an enumeration, any other object.
 fn holds_more_than_data(value: &Bound<'_, PyAny>, depth: usize) -> PyResult<bool> {
-    let _level = crate::rt::depth::Level::enter(value.py(), c" while reading a field")?;
-    use pyo3::types::{PyBool, PyFloat, PyInt, PyList, PyString};
-    // A float that is not finite is more than the document holds: JSON has
-    // `null` for it, the reference keeps it.
-    if value.is_exact_instance_of::<PyFloat>() {
-        return Ok(!value.extract::<f64>()?.is_finite());
-    }
-    if value.is_none()
-        || value.is_exact_instance_of::<PyString>()
-        || value.is_exact_instance_of::<PyBool>()
-        || value.is_exact_instance_of::<PyInt>()
-    {
-        return Ok(false);
-    }
-    if depth > crate::types::model::CHANGE_SCAN_DEPTH {
-        return Ok(true);
-    }
-    if let Ok(dict) = value.cast_exact::<PyDict>() {
-        for (key, item) in dict.iter() {
-            if !key.is_exact_instance_of::<PyString>() || holds_more_than_data(&item, depth + 1)? {
-                return Ok(true);
-            }
+    crate::rt::depth::level(value.py(), c" while reading a field", || {
+        use pyo3::types::{PyBool, PyFloat, PyInt, PyList, PyString};
+        // A float that is not finite is more than the document holds: JSON has
+        // `null` for it, the reference keeps it.
+        if value.is_exact_instance_of::<PyFloat>() {
+            return Ok(!value.extract::<f64>()?.is_finite());
         }
-        return Ok(false);
-    }
-    if let Ok(list) = value.cast_exact::<PyList>() {
-        for item in list.iter() {
-            if holds_more_than_data(&item, depth + 1)? {
-                return Ok(true);
-            }
+        if value.is_none()
+            || value.is_exact_instance_of::<PyString>()
+            || value.is_exact_instance_of::<PyBool>()
+            || value.is_exact_instance_of::<PyInt>()
+        {
+            return Ok(false);
         }
-        return Ok(false);
-    }
-    Ok(true)
+        if depth > crate::types::model::CHANGE_SCAN_DEPTH {
+            return Ok(true);
+        }
+        if let Ok(dict) = value.cast_exact::<PyDict>() {
+            for (key, item) in dict.iter() {
+                if !key.is_exact_instance_of::<PyString>()
+                    || holds_more_than_data(&item, depth + 1)?
+                {
+                    return Ok(true);
+                }
+            }
+            return Ok(false);
+        }
+        if let Ok(list) = value.cast_exact::<PyList>() {
+            for item in list.iter() {
+                if holds_more_than_data(&item, depth + 1)? {
+                    return Ok(true);
+                }
+            }
+            return Ok(false);
+        }
+        Ok(true)
+    })
 }
 
 /// Pydantic's dump of a `dict[str, Any]` value, in `mode`, made by
@@ -1764,55 +1768,58 @@ pub fn plain_dump(
 }
 
 fn plain_copy<'py>(value: &Bound<'py, PyAny>, depth: usize) -> PyResult<Option<Bound<'py, PyAny>>> {
-    let _level = crate::rt::depth::Level::enter(value.py(), c" while copying a field")?;
-    use pyo3::types::{PyBool, PyBytes, PyDate, PyDelta, PyFloat, PyInt, PyList, PyTime, PyTuple};
-    if value.is_none()
-        || value.is_instance_of::<PyString>()
-        || value.is_instance_of::<PyBool>()
-        || value.is_instance_of::<PyInt>()
-        || value.is_instance_of::<PyFloat>()
-        || value.is_instance_of::<PyDate>()
-        || value.is_instance_of::<PyTime>()
-        || value.is_instance_of::<PyDelta>()
-        || value.is_instance_of::<PyBytes>()
-    {
-        return Ok(Some(value.clone()));
-    }
-    if depth >= CHANGE_SCAN_DEPTH {
-        return Ok(None);
-    }
-    let py = value.py();
-    if let Ok(list) = value.cast::<PyList>() {
-        let mut items = Vec::with_capacity(list.len());
-        for item in list.iter() {
-            let Some(copy) = plain_copy(&item, depth + 1)? else {
-                return Ok(None);
-            };
-            items.push(copy);
+    crate::rt::depth::level(value.py(), c" while copying a field", || {
+        use pyo3::types::{
+            PyBool, PyBytes, PyDate, PyDelta, PyFloat, PyInt, PyList, PyTime, PyTuple,
+        };
+        if value.is_none()
+            || value.is_instance_of::<PyString>()
+            || value.is_instance_of::<PyBool>()
+            || value.is_instance_of::<PyInt>()
+            || value.is_instance_of::<PyFloat>()
+            || value.is_instance_of::<PyDate>()
+            || value.is_instance_of::<PyTime>()
+            || value.is_instance_of::<PyDelta>()
+            || value.is_instance_of::<PyBytes>()
+        {
+            return Ok(Some(value.clone()));
         }
-        return Ok(Some(PyList::new(py, items)?.into_any()));
-    }
-    if let Ok(tuple) = value.cast::<PyTuple>() {
-        let mut items = Vec::with_capacity(tuple.len());
-        for item in tuple.iter() {
-            let Some(copy) = plain_copy(&item, depth + 1)? else {
-                return Ok(None);
-            };
-            items.push(copy);
+        if depth >= CHANGE_SCAN_DEPTH {
+            return Ok(None);
         }
-        return Ok(Some(PyTuple::new(py, items)?.into_any()));
-    }
-    if let Ok(mapping) = value.cast::<PyDict>() {
-        let out = PyDict::new(py);
-        for (key, item) in mapping.iter() {
-            let Some(copy) = plain_copy(&item, depth + 1)? else {
-                return Ok(None);
-            };
-            out.set_item(key, copy)?;
+        let py = value.py();
+        if let Ok(list) = value.cast::<PyList>() {
+            let mut items = Vec::with_capacity(list.len());
+            for item in list.iter() {
+                let Some(copy) = plain_copy(&item, depth + 1)? else {
+                    return Ok(None);
+                };
+                items.push(copy);
+            }
+            return Ok(Some(PyList::new(py, items)?.into_any()));
         }
-        return Ok(Some(out.into_any()));
-    }
-    Ok(None)
+        if let Ok(tuple) = value.cast::<PyTuple>() {
+            let mut items = Vec::with_capacity(tuple.len());
+            for item in tuple.iter() {
+                let Some(copy) = plain_copy(&item, depth + 1)? else {
+                    return Ok(None);
+                };
+                items.push(copy);
+            }
+            return Ok(Some(PyTuple::new(py, items)?.into_any()));
+        }
+        if let Ok(mapping) = value.cast::<PyDict>() {
+            let out = PyDict::new(py);
+            for (key, item) in mapping.iter() {
+                let Some(copy) = plain_copy(&item, depth + 1)? else {
+                    return Ok(None);
+                };
+                out.set_item(key, copy)?;
+            }
+            return Ok(Some(out.into_any()));
+        }
+        Ok(None)
+    })
 }
 
 /// How the document of an instance of one native class is read straight off

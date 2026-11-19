@@ -309,36 +309,37 @@ fn is_builtin_scalar(obj: &Bound<'_, PyAny>) -> bool {
 /// Whether `obj` is plain data: builtin scalars, faithful subclasses that are
 /// not enumeration members, and exact lists, tuples and dicts of them.
 fn is_plain(obj: &Bound<'_, PyAny>, stack: &mut Vec<usize>) -> PyResult<bool> {
-    let _level = crate::rt::depth::Level::enter(obj.py(), c" while reading a template value")?;
-    if is_builtin_scalar(obj) {
-        return Ok(true);
-    }
-    let items: Vec<Bound<'_, PyAny>> = if let Ok(list) = obj.cast_exact::<PyList>() {
-        list.iter().collect()
-    } else if let Ok(tuple) = obj.cast_exact::<PyTuple>() {
-        tuple.iter().collect()
-    } else if let Ok(dict) = obj.cast_exact::<PyDict>() {
-        dict.iter().flat_map(|(k, v)| [k, v]).collect()
-    } else {
-        return Ok(match scalar_of_subclass(obj) {
-            Ok(Some(_)) => !obj.is_instance(enum_type(obj.py())?)?,
-            _ => false,
-        });
-    };
-    let id = obj.as_ptr() as usize;
-    if stack.contains(&id) {
-        return Ok(true);
-    }
-    stack.push(id);
-    let mut plain = true;
-    for item in items {
-        if !is_plain(&item, stack)? {
-            plain = false;
-            break;
+    crate::rt::depth::level(obj.py(), c" while reading a template value", || {
+        if is_builtin_scalar(obj) {
+            return Ok(true);
         }
-    }
-    stack.pop();
-    Ok(plain)
+        let items: Vec<Bound<'_, PyAny>> = if let Ok(list) = obj.cast_exact::<PyList>() {
+            list.iter().collect()
+        } else if let Ok(tuple) = obj.cast_exact::<PyTuple>() {
+            tuple.iter().collect()
+        } else if let Ok(dict) = obj.cast_exact::<PyDict>() {
+            dict.iter().flat_map(|(k, v)| [k, v]).collect()
+        } else {
+            return Ok(match scalar_of_subclass(obj) {
+                Ok(Some(_)) => !obj.is_instance(enum_type(obj.py())?)?,
+                _ => false,
+            });
+        };
+        let id = obj.as_ptr() as usize;
+        if stack.contains(&id) {
+            return Ok(true);
+        }
+        stack.push(id);
+        let mut plain = true;
+        for item in items {
+            if !is_plain(&item, stack)? {
+                plain = false;
+                break;
+            }
+        }
+        stack.pop();
+        Ok(plain)
+    })
 }
 
 /// How a template uses what comes from one origin (a context name, an
@@ -643,27 +644,28 @@ fn convert(obj: &Bound<'_, PyAny>, stack: &mut Vec<usize>) -> Result<Value, Stop
 }
 
 fn convert_container(obj: &Bound<'_, PyAny>, stack: &mut Vec<usize>) -> Result<Value, Stop> {
-    let _level = crate::rt::depth::Level::enter(obj.py(), c" while converting a template value")?;
-    if let Ok(list) = obj.cast_exact::<PyList>() {
-        let mut items = Vec::with_capacity(list.len());
-        for item in list.iter() {
-            items.push(convert(&item, stack)?);
+    crate::rt::depth::level_with(obj.py(), c" while converting a template value", || {
+        if let Ok(list) = obj.cast_exact::<PyList>() {
+            let mut items = Vec::with_capacity(list.len());
+            for item in list.iter() {
+                items.push(convert(&item, stack)?);
+            }
+            return Ok(Value::from(items));
         }
-        return Ok(Value::from(items));
-    }
-    if let Ok(tuple) = obj.cast_exact::<PyTuple>() {
-        let mut items = Vec::with_capacity(tuple.len());
-        for item in tuple.iter() {
-            items.push(convert(&item, stack)?);
+        if let Ok(tuple) = obj.cast_exact::<PyTuple>() {
+            let mut items = Vec::with_capacity(tuple.len());
+            for item in tuple.iter() {
+                items.push(convert(&item, stack)?);
+            }
+            return Ok(Value::from_object(Tuple::new(items)));
         }
-        return Ok(Value::from_object(Tuple::new(items)));
-    }
-    let dict = obj.cast_exact::<PyDict>().map_err(PyErr::from)?;
-    let mut map = OrderedMap::new();
-    for (key, item) in dict.iter() {
-        map.insert(convert(&key, stack)?, convert(&item, stack)?);
-    }
-    Ok(map.into_value())
+        let dict = obj.cast_exact::<PyDict>().map_err(PyErr::from)?;
+        let mut map = OrderedMap::new();
+        for (key, item) in dict.iter() {
+            map.insert(convert(&key, stack)?, convert(&item, stack)?);
+        }
+        Ok(map.into_value())
+    })
 }
 
 fn host(obj: &Bound<'_, PyAny>) -> PyResult<Value> {
@@ -681,60 +683,61 @@ fn host(obj: &Bound<'_, PyAny>) -> PyResult<Value> {
 /// The Python object of a template value handed back to Python (an argument
 /// of a call).
 pub(crate) fn to_py<'py>(py: Python<'py>, value: &Value) -> PyResult<Bound<'py, PyAny>> {
-    let _level = crate::rt::depth::Level::enter(py, c" while converting a template value")?;
-    if let Some(host) = value.downcast_object_ref::<HostValue>()
-        && let Some(own) = host.0.as_any().downcast_ref::<PyHost>()
-    {
-        return Ok(own.obj.bind(py).clone());
-    }
-    Ok(match value.kind() {
-        ValueKind::Undefined | ValueKind::None => py.None().into_bound(py),
-        ValueKind::Bool => PyBool::new(py, value.is_true()).to_owned().into_any(),
-        ValueKind::Number => {
-            if value.is_integer() {
-                match i64::try_from(value.clone()) {
-                    Ok(i) => i.into_pyobject(py)?.into_any(),
-                    Err(_) => i128::try_from(value.clone())
-                        .map_err(|e| PyTypeError::new_err(e.to_string()))?
-                        .into_pyobject(py)?
-                        .into_any(),
+    crate::rt::depth::level(py, c" while converting a template value", || {
+        if let Some(host) = value.downcast_object_ref::<HostValue>()
+            && let Some(own) = host.0.as_any().downcast_ref::<PyHost>()
+        {
+            return Ok(own.obj.bind(py).clone());
+        }
+        Ok(match value.kind() {
+            ValueKind::Undefined | ValueKind::None => py.None().into_bound(py),
+            ValueKind::Bool => PyBool::new(py, value.is_true()).to_owned().into_any(),
+            ValueKind::Number => {
+                if value.is_integer() {
+                    match i64::try_from(value.clone()) {
+                        Ok(i) => i.into_pyobject(py)?.into_any(),
+                        Err(_) => i128::try_from(value.clone())
+                            .map_err(|e| PyTypeError::new_err(e.to_string()))?
+                            .into_pyobject(py)?
+                            .into_any(),
+                    }
+                } else {
+                    let f = f64::try_from(value.clone())
+                        .map_err(|e| PyTypeError::new_err(e.to_string()))?;
+                    PyFloat::new(py, f).into_any()
                 }
-            } else {
-                let f = f64::try_from(value.clone())
-                    .map_err(|e| PyTypeError::new_err(e.to_string()))?;
-                PyFloat::new(py, f).into_any()
             }
-        }
-        ValueKind::String => PyString::new(py, value.as_str().unwrap_or_default()).into_any(),
-        ValueKind::Bytes => {
-            pyo3::types::PyBytes::new(py, value.as_bytes().unwrap_or_default()).into_any()
-        }
-        ValueKind::Map => {
-            let dict = PyDict::new(py);
-            for key in value
-                .try_iter()
-                .map_err(|e| PyTypeError::new_err(e.to_string()))?
-            {
-                let item = value
-                    .get_item(&key)
-                    .map_err(|e| PyTypeError::new_err(e.to_string()))?;
-                dict.set_item(to_py(py, &key)?, to_py(py, &item)?)?;
+            ValueKind::String => PyString::new(py, value.as_str().unwrap_or_default()).into_any(),
+            ValueKind::Bytes => {
+                pyo3::types::PyBytes::new(py, value.as_bytes().unwrap_or_default()).into_any()
             }
-            dict.into_any()
-        }
-        ValueKind::Seq | ValueKind::Iterable => {
-            let items = value
-                .try_iter()
-                .map_err(|e| PyTypeError::new_err(e.to_string()))?
-                .map(|item| to_py(py, &item))
-                .collect::<PyResult<Vec<_>>>()?;
-            if value.is_tuple() {
-                PyTuple::new(py, items)?.into_any()
-            } else {
-                PyList::new(py, items)?.into_any()
+            ValueKind::Map => {
+                let dict = PyDict::new(py);
+                for key in value
+                    .try_iter()
+                    .map_err(|e| PyTypeError::new_err(e.to_string()))?
+                {
+                    let item = value
+                        .get_item(&key)
+                        .map_err(|e| PyTypeError::new_err(e.to_string()))?;
+                    dict.set_item(to_py(py, &key)?, to_py(py, &item)?)?;
+                }
+                dict.into_any()
             }
-        }
-        _ => PyString::new(py, &value.to_string()).into_any(),
+            ValueKind::Seq | ValueKind::Iterable => {
+                let items = value
+                    .try_iter()
+                    .map_err(|e| PyTypeError::new_err(e.to_string()))?
+                    .map(|item| to_py(py, &item))
+                    .collect::<PyResult<Vec<_>>>()?;
+                if value.is_tuple() {
+                    PyTuple::new(py, items)?.into_any()
+                } else {
+                    PyList::new(py, items)?.into_any()
+                }
+            }
+            _ => PyString::new(py, &value.to_string()).into_any(),
+        })
     })
 }
 

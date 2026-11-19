@@ -223,29 +223,30 @@ fn holds_floats(annotation: &str) -> Option<bool> {
 }
 
 fn contains_non_finite(value: &Bound<'_, PyAny>, depth: usize) -> PyResult<bool> {
-    let _level = crate::rt::depth::Level::enter(value.py(), c" while reading a value")?;
-    if depth >= protocore::constants::MAX_DATA_NESTING_DEPTH {
-        return Ok(false);
-    }
-    if value.is_instance_of::<PyFloat>() {
-        return Ok(!value.extract::<f64>()?.is_finite());
-    }
-    if let Ok(dict) = value.cast::<PyDict>() {
-        for (_, item) in dict.iter() {
-            if contains_non_finite(&item, depth + 1)? {
-                return Ok(true);
+    crate::rt::depth::level(value.py(), c" while reading a value", || {
+        if depth >= protocore::constants::MAX_DATA_NESTING_DEPTH {
+            return Ok(false);
+        }
+        if value.is_instance_of::<PyFloat>() {
+            return Ok(!value.extract::<f64>()?.is_finite());
+        }
+        if let Ok(dict) = value.cast::<PyDict>() {
+            for (_, item) in dict.iter() {
+                if contains_non_finite(&item, depth + 1)? {
+                    return Ok(true);
+                }
+            }
+            return Ok(false);
+        }
+        if value.is_instance_of::<PyList>() || value.is_instance_of::<PyTuple>() {
+            for item in value.try_iter()? {
+                if contains_non_finite(&item?, depth + 1)? {
+                    return Ok(true);
+                }
             }
         }
-        return Ok(false);
-    }
-    if value.is_instance_of::<PyList>() || value.is_instance_of::<PyTuple>() {
-        for item in value.try_iter()? {
-            if contains_non_finite(&item?, depth + 1)? {
-                return Ok(true);
-            }
-        }
-    }
-    Ok(false)
+        Ok(false)
+    })
 }
 
 /// The data of `value` with each non-finite float replaced: by `null` where
@@ -257,41 +258,42 @@ fn finite_copy<'py>(
     numbers: bool,
     depth: usize,
 ) -> PyResult<Bound<'py, PyAny>> {
-    let _level = crate::rt::depth::Level::enter(py, c" while copying a value")?;
-    if depth >= protocore::constants::MAX_DATA_NESTING_DEPTH {
-        return Ok(value.clone());
-    }
-    if value.is_instance_of::<PyFloat>() {
-        let read = value.extract::<f64>()?;
-        if read.is_finite() {
+    crate::rt::depth::level(py, c" while copying a value", || {
+        if depth >= protocore::constants::MAX_DATA_NESTING_DEPTH {
             return Ok(value.clone());
         }
-        if !numbers {
-            return Ok(py.None().into_bound(py));
+        if value.is_instance_of::<PyFloat>() {
+            let read = value.extract::<f64>()?;
+            if read.is_finite() {
+                return Ok(value.clone());
+            }
+            if !numbers {
+                return Ok(py.None().into_bound(py));
+            }
+            // Within `f32` as well: a list of floats may be held as `f32`.
+            let stand_in = match read {
+                read if read.is_nan() => 0.0,
+                read if read > 0.0 => f64::from(f32::MAX),
+                _ => -f64::from(f32::MAX),
+            };
+            return Ok(PyFloat::new(py, stand_in).into_any());
         }
-        // Within `f32` as well: a list of floats may be held as `f32`.
-        let stand_in = match read {
-            read if read.is_nan() => 0.0,
-            read if read > 0.0 => f64::from(f32::MAX),
-            _ => -f64::from(f32::MAX),
-        };
-        return Ok(PyFloat::new(py, stand_in).into_any());
-    }
-    if let Ok(dict) = value.cast::<PyDict>() {
-        let copy = PyDict::new(py);
-        for (key, item) in dict.iter() {
-            copy.set_item(key, finite_copy(py, &item, numbers, depth + 1)?)?;
+        if let Ok(dict) = value.cast::<PyDict>() {
+            let copy = PyDict::new(py);
+            for (key, item) in dict.iter() {
+                copy.set_item(key, finite_copy(py, &item, numbers, depth + 1)?)?;
+            }
+            return Ok(copy.into_any());
         }
-        return Ok(copy.into_any());
-    }
-    if value.is_instance_of::<PyList>() || value.is_instance_of::<PyTuple>() {
-        let copy = PyList::empty(py);
-        for item in value.try_iter()? {
-            copy.append(finite_copy(py, &item?, numbers, depth + 1)?)?;
+        if value.is_instance_of::<PyList>() || value.is_instance_of::<PyTuple>() {
+            let copy = PyList::empty(py);
+            for item in value.try_iter()? {
+                copy.append(finite_copy(py, &item?, numbers, depth + 1)?)?;
+            }
+            return Ok(copy.into_any());
         }
-        return Ok(copy.into_any());
-    }
-    Ok(value.clone())
+        Ok(value.clone())
+    })
 }
 
 /// The input of a model whose container fields carry a non-finite float,

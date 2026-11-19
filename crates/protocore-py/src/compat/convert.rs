@@ -199,9 +199,7 @@ impl ToHost for BTreeMap<String, Vec<u8>> {
 /// JSON values: `dict`/`list`/`str`/`int`/`float`/`bool`/`None`.
 impl ToHost for Value {
     fn to_host(self, py: Python<'_>) -> PyResult<Py<PyAny>> {
-        Ok(pythonize::pythonize(py, &self)
-            .map_err(|e| PyValueError::new_err(e.to_string()))?
-            .unbind())
+        Ok(crate::rt::snapshot_py::json_to_host(py, &self)?.unbind())
     }
 }
 
@@ -609,7 +607,7 @@ impl ToHost for c::Event {
         let kwargs = PyDict::new(py);
         kwargs.set_item(
             "payload",
-            json_to_py(py, &Value::Object(this.payload.clone()))?,
+            crate::rt::snapshot_py::json_object_to_host(py, &this.payload)?,
         )?;
         // What a dump of every field read back records as supplied.
         let given = crate::types::pydantic::GivenFields::flat(

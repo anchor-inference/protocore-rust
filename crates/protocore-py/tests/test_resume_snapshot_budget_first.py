@@ -11,7 +11,9 @@ items is read. A refused snapshot therefore costs no more memory than the
 budget allows, measured here as the growth of the process's peak resident
 set (``VmHWM``, reset through ``/proc/self/clear_refs``) across the refused
 call. The conversion itself is a loop, not a recursion: a field nested to
-the limit resumes on a host thread of 256 KiB of stack.
+the limit resumes, and is read back by ``snapshot()``, on a host thread of
+256, 128 or 64 KiB of stack, in a debug build as in a release one; so do
+the engine's construction and a turn.
 """
 from __future__ import annotations
 
@@ -143,15 +145,36 @@ def test_a_wide_container_is_refused_by_its_length_before_its_items_are_read(sha
     assert _growth(lines) < _PEAK_GROWTH_LIMIT_KIB, lines
 
 
-def test_a_field_nested_to_the_limit_resumes_on_a_small_host_thread() -> None:
+#: The host thread stacks the snapshot's depth is read at: the 256 KiB the
+#: reference resumes on, and the 128 KiB and 64 KiB it also manages (the
+#: default stack of a musl thread is 128 KiB). On 64 KiB the package is
+#: imported before the thread starts: importing it there takes 68 KiB in a
+#: debug build (the module's initialisation runs the Python sources it
+#: carries under debug frames), 56 KiB in a release one and 60 KiB for the
+#: reference.
+_SMALL_STACKS_KIB = [
+    256,
+    128,
+    pytest.param(
+        64,
+        marks=pytest.mark.skipif(
+            sys.version_info >= (3, 14),
+            reason="CPython 3.14's own parser overflows a 64 KiB thread, the reference's too",
+        ),
+    ),
+]
+
+
+@pytest.mark.parametrize("stack_kib", _SMALL_STACKS_KIB)
+def test_a_field_nested_to_the_limit_resumes_on_a_small_host_thread(stack_kib: int) -> None:
     lines = _child(
-        """
+        f"""
         import threading
         def nested(levels):
             value = 1
             for _ in range(levels - 2):
                 value = [value]
-            return {"x": value}
+            return {{"x": value}}
         outcome = []
         def body():
             for levels in (256, 257):
@@ -161,10 +184,12 @@ def test_a_field_nested_to_the_limit_resumes_on_a_small_host_thread() -> None:
                 try:
                     asyncio.run(engine.resume_from_snapshot(snapshot))
                     got = engine.snapshot()["terminal_candidate"]
-                    outcome.append(f"{levels} resumed {got == snapshot['terminal_candidate']}")
+                    outcome.append(f"{{levels}} resumed {{got == snapshot['terminal_candidate']}}")
                 except ValueError as exc:
-                    outcome.append(f"{levels} refused {exc}")
-        threading.stack_size(256 * 1024)
+                    outcome.append(f"{{levels}} refused {{exc}}")
+        if {stack_kib} < 128:
+            probe._engine()
+        threading.stack_size({stack_kib} * 1024)
         thread = threading.Thread(target=body)
         thread.start()
         thread.join()
@@ -176,6 +201,35 @@ def test_a_field_nested_to_the_limit_resumes_on_a_small_host_thread() -> None:
         "257 refused the snapshot is refused: field 'terminal_candidate' nests deeper than 256 "
         "levels (the limit is set by PROTOCORE_SNAPSHOT_MAX_DEPTH)"
     ), lines
+
+
+@pytest.mark.parametrize("stack_kib", _SMALL_STACKS_KIB)
+def test_an_engine_is_built_runs_a_turn_and_snapshots_on_a_small_host_thread(
+    stack_kib: int,
+) -> None:
+    lines = _child(
+        f"""
+        import threading
+        from protocore.contracts.types import Message, MessageRole, TextBlock
+        outcome = []
+        async def turn(engine):
+            message = Message(role=MessageRole.user, content_blocks=[TextBlock(text="hello")])
+            return [type(event).__name__ async for event in engine.run(message)]
+        def body():
+            engine = probe._engine()
+            names = asyncio.run(turn(engine))
+            snapshot = engine.snapshot()
+            outcome.append(f"{{len(names) > 0}} {{snapshot['state']}} {{len(snapshot['history'])}}")
+        if {stack_kib} < 128:
+            probe._engine()
+        threading.stack_size({stack_kib} * 1024)
+        thread = threading.Thread(target=body)
+        thread.start()
+        thread.join()
+        print("\\n".join(outcome))
+        """
+    )
+    assert lines == ["True completed 2"], lines
 
 
 def test_the_depth_limit_may_be_lowered_and_not_raised(monkeypatch: pytest.MonkeyPatch) -> None:

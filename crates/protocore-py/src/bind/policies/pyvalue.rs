@@ -74,38 +74,39 @@ fn key_of(key: &Bound<'_, PyAny>) -> PyResult<Key> {
 
 /// The value of `object`, as `json.dumps` reads it.
 pub(super) fn value_of(object: &Bound<'_, PyAny>) -> PyResult<Value> {
-    let _level = crate::rt::depth::Level::enter(object.py(), c" while encoding a JSON object")?;
-    if let Ok(text) = object.cast::<PyString>() {
-        return Ok(Value::Str(text_of(text)?));
-    }
-    if object.is_none() {
-        return Ok(Value::None);
-    }
-    if let Ok(flag) = object.cast::<PyBool>() {
-        return Ok(Value::Bool(flag.is_true()));
-    }
-    if object.is_instance_of::<PyInt>() {
-        return int_of(object).map(Value::Int);
-    }
-    if let Ok(float) = object.cast::<PyFloat>() {
-        return Ok(Value::Float(float.value()));
-    }
-    if object.is_instance_of::<PyList>() || object.is_instance_of::<PyTuple>() {
-        return object
-            .try_iter()?
-            .map(|item| value_of(&item?))
-            .collect::<PyResult<Vec<_>>>()
-            .map(Value::List);
-    }
-    if let Ok(dict) = object.cast::<PyDict>() {
-        let mut out = Dict::new();
-        for (key, item) in dict.iter() {
-            out.insert(key_of(&key)?, value_of(&item)?);
+    crate::rt::depth::level(object.py(), c" while encoding a JSON object", || {
+        if let Ok(text) = object.cast::<PyString>() {
+            return Ok(Value::Str(text_of(text)?));
         }
-        return Ok(Value::Dict(out));
-    }
-    Err(PyTypeError::new_err(format!(
-        "Object of type {} is not JSON serializable",
-        object.get_type().name()?
-    )))
+        if object.is_none() {
+            return Ok(Value::None);
+        }
+        if let Ok(flag) = object.cast::<PyBool>() {
+            return Ok(Value::Bool(flag.is_true()));
+        }
+        if object.is_instance_of::<PyInt>() {
+            return int_of(object).map(Value::Int);
+        }
+        if let Ok(float) = object.cast::<PyFloat>() {
+            return Ok(Value::Float(float.value()));
+        }
+        if object.is_instance_of::<PyList>() || object.is_instance_of::<PyTuple>() {
+            return object
+                .try_iter()?
+                .map(|item| value_of(&item?))
+                .collect::<PyResult<Vec<_>>>()
+                .map(Value::List);
+        }
+        if let Ok(dict) = object.cast::<PyDict>() {
+            let mut out = Dict::new();
+            for (key, item) in dict.iter() {
+                out.insert(key_of(&key)?, value_of(&item)?);
+            }
+            return Ok(Value::Dict(out));
+        }
+        Err(PyTypeError::new_err(format!(
+            "Object of type {} is not JSON serializable",
+            object.get_type().name()?
+        )))
+    })
 }
