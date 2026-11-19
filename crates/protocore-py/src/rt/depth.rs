@@ -49,20 +49,13 @@ fn counts_by_stack(py: Python<'_>) -> bool {
 }
 
 /// A level of a walk; leaving it is dropping it.
-pub(crate) struct Level(std::marker::PhantomData<*const ()>);
+struct Level(std::marker::PhantomData<*const ()>);
 
 impl Level {
     /// Enter one level of a walk, or the `RecursionError` the reference
     /// raises there; `where_` completes its message, as the interpreter's
     /// own (`" while encoding a JSON object"`).
-    pub(crate) fn enter(py: Python<'_>, where_: &'static CStr) -> PyResult<Self> {
-        room(where_)?;
-        Self::count(py, where_)
-    }
-
-    /// [`Level::enter`] without the stack's check: the level of a walk
-    /// [`level`] runs where the stack has room.
-    fn count(py: Python<'_>, where_: &'static CStr) -> PyResult<Self> {
+    fn enter(py: Python<'_>, where_: &'static CStr) -> PyResult<Self> {
         let open = LEVELS.with(Cell::get);
         if counts_by_stack(py) {
             // SAFETY: `py` proves this thread is attached to the
@@ -85,20 +78,6 @@ impl Level {
         LEVELS.with(|levels| levels.set(open + 1));
         Ok(Self(std::marker::PhantomData))
     }
-}
-
-/// The stack half of [`Level::enter`], for a walk over native data that may
-/// still call the host: the `RecursionError` when the thread's stack is
-/// nearly gone.
-pub(crate) fn room(where_: &'static CStr) -> PyResult<()> {
-    if protocore::exec::stack::room() {
-        return Ok(());
-    }
-    Err(PyRecursionError::new_err(format!(
-        "{}{}",
-        protocore::exec::stack::TOO_DEEP,
-        where_.to_string_lossy()
-    )))
 }
 
 impl Drop for Level {
@@ -131,6 +110,6 @@ pub(crate) fn level_with<R, E: From<PyErr>>(
     where_: &'static CStr,
     body: impl FnOnce() -> Result<R, E>,
 ) -> Result<R, E> {
-    let _level = Level::count(py, where_)?;
+    let _level = Level::enter(py, where_)?;
     protocore::exec::stack::grow(body)
 }
