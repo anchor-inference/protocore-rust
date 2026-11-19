@@ -9,9 +9,10 @@ place the recipe asks for ``protocore-rust`` asks for it with the extras, the
 wheel has the pin's extras with the pin's requirements, and the check after
 the recipe imports the adapters those extras serve, not only the base.
 
-The recipes themselves were run in clean environments with uv, uv pip and
-pip (the report of the change keeps the logs); this test holds the text and
-the metadata to what was run, offline.
+The recipes themselves run as written, in clean environments with uv, uv pip
+and pip, on every release's wheel (``scripts/gate_migration_recipe.sh``, the
+``recipe`` job of ``release.yml``, which ``check_workflow.py`` holds there);
+this test holds the text and the metadata to what is run, offline.
 """
 from __future__ import annotations
 

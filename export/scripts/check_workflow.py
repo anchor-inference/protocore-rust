@@ -55,7 +55,9 @@ the composite action ``.github/actions/setup``. Static checks:
   containers limits of their own, and smoke-tests every release wheel on
   cp312, cp313 and cp314 with ``scripts/gate_wheel_smoke.sh``, which verifies
   the manifest first;
-* the release verifies each build's manifest, builds and keeps artifacts and
+* the release verifies each build's manifest, runs the host recipes of
+  ``docs/migration.md`` on the x86_64 release wheel
+  (``scripts/gate_migration_recipe.sh``), builds and keeps artifacts and
   publishes nothing (no package index upload, no ``maturin publish``, no
   write permission).
 
@@ -490,6 +492,12 @@ def check(texts: dict[Path, str], root: Path = REPO_ROOT) -> list[str]:
         problems.append("release.yml: the release does not build with wheels.yml")
     if 'v$version' not in _commands(rjobs.get("version") or {}):
         problems.append("release.yml: the tag is not checked against pyproject.toml's version")
+    recipe = rjobs.get("recipe") or {}
+    if recipe.get("needs") != "wheels" or "scripts/gate_migration_recipe.sh" not in _commands(recipe) \
+            or "gate_manifest.py verify built/wheels-x86_64" not in _commands(recipe) \
+            or "docs/migration.md" not in read("scripts/gate_migration_recipe.sh"):
+        problems.append("release.yml: the recipes of docs/migration.md are not run on the release wheel "
+                        "(scripts/gate_migration_recipe.sh, after the manifest is verified)")
     return problems
 
 
