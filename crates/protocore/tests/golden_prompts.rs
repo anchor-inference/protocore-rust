@@ -7,10 +7,13 @@
 //! `export/gate/golden/prompts.jsonl` is written by
 //! `export/gate/golden_cases/prompts.py` in the reference environment: every
 //! render call of the pin's test suite and a synthetic corpus, each with what
-//! the pin's Jinja2 provider returned or raised. Every case must give the same
-//! bytes, or the same exception class with the same message; the cases that
-//! cannot are named in `KNOWN_DIFFERENCES` with the reason, and a listed case
-//! that starts to agree fails the test too, so the list stays exact.
+//! the pin's Jinja2 provider returned or raised. The synthetic corpus is also
+//! answered on every other interpreter of the gate's matrix
+//! (`prompts-py3<minor>.jsonl`), and the provider replays each file as that
+//! interpreter (`text_analysis::set_python_minor`). Every case must give the
+//! same bytes, or the same exception class with the same message; the cases
+//! that cannot are named in `KNOWN_DIFFERENCES` with the reason, and a listed
+//! case that starts to agree fails the test too, so the list stays exact.
 
 use std::collections::BTreeMap;
 use std::path::PathBuf;
@@ -19,10 +22,12 @@ use protocore::prompts::{
     JinjaPromptTemplateProvider, OrderedMap, PromptTemplateError, ProviderOptions, TemplateRoot,
     Value, tuple,
 };
+use protocore::runtime::text_analysis;
 
-const GOLDEN: &str = concat!(
+const GOLDEN_DIR: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../../export/gate/golden");
+const REFERENCE_ENV: &str = concat!(
     env!("CARGO_MANIFEST_DIR"),
-    "/../../export/gate/golden/prompts.jsonl"
+    "/../../export/gate/reference_env.toml"
 );
 
 const NOT_FOUND: &str = "protocore.contracts.prompts.PromptTemplateNotFoundError";
@@ -143,10 +148,49 @@ fn tmp_root() -> PathBuf {
     dir
 }
 
+/// The golden files and the interpreter (`sys.version_info.minor`) each was
+/// answered on: `prompts.jsonl` the reference's (`reference_env.toml`'s
+/// `python`), `prompts-py3<minor>.jsonl` a version of its matrix.
+fn golden_files() -> Vec<(PathBuf, u32)> {
+    let env = std::fs::read_to_string(REFERENCE_ENV).expect("reference_env.toml");
+    let reference = env
+        .lines()
+        .find_map(|line| line.strip_prefix("python = \""))
+        .and_then(|rest| rest.split('.').nth(1))
+        .and_then(|minor| minor.parse().ok())
+        .expect("reference_env.toml names the reference's python");
+    let mut files = vec![(PathBuf::from(GOLDEN_DIR).join("prompts.jsonl"), reference)];
+    for entry in std::fs::read_dir(GOLDEN_DIR).expect("golden dir") {
+        let path = entry.expect("entry").path();
+        let name = path.file_name().unwrap().to_string_lossy().to_string();
+        if let Some(minor) = name
+            .strip_prefix("prompts-py3")
+            .and_then(|rest| rest.strip_suffix(".jsonl"))
+        {
+            files.push((path, minor.parse().expect("prompts-py3<minor>.jsonl")));
+        }
+    }
+    files.sort_by_key(|&(_, minor)| minor);
+    files
+}
+
+/// One test: the interpreter the provider answers as is a setting of the process.
 #[test]
 fn every_golden_case_renders_as_the_pin() {
-    let text = std::fs::read_to_string(GOLDEN).expect("golden file");
+    let before = text_analysis::python_minor();
+    let files = golden_files();
+    assert!(files.len() >= 2, "{files:?}");
     let root = tmp_root();
+    for (path, minor) in &files {
+        text_analysis::set_python_minor(*minor);
+        replay(path, *minor, &root);
+    }
+    text_analysis::set_python_minor(before);
+}
+
+fn replay(path: &std::path::Path, minor: u32, root: &std::path::Path) {
+    let text = std::fs::read_to_string(path).expect("golden file");
+    let root = root.join(format!("py3{minor}"));
     let known: BTreeMap<&str, &str> = KNOWN_DIFFERENCES.iter().copied().collect();
     let mut checked = 0usize;
     let mut by_corpus: BTreeMap<String, usize> = BTreeMap::new();
@@ -209,17 +253,18 @@ fn every_golden_case_renders_as_the_pin() {
         }
     }
     println!(
-        "golden prompts: {checked} cases {by_corpus:?}, {} known differences",
+        "golden prompts {} (3.{minor}): {checked} cases {by_corpus:?}, {} known differences",
+        path.display(),
         known.len()
     );
     assert!(checked > 0);
     assert!(
         stale.is_empty(),
-        "listed as different but now agree: {stale:?}"
+        "3.{minor}: listed as different but now agree: {stale:?}"
     );
     assert!(
         unexpected.is_empty(),
-        "{} of {checked} cases differ from the pin:\n{}",
+        "3.{minor}: {} of {checked} cases differ from the pin:\n{}",
         unexpected.len(),
         unexpected.join("\n")
     );

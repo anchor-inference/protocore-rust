@@ -696,22 +696,53 @@ fn innermost(err: &Error) -> &Error {
 }
 
 /// Python's `ZeroDivisionError` message for the engine's
-/// "unable to calculate <a> <op> <b>".
+/// "unable to calculate <a> <op> <b>", as the interpreter the crate answers
+/// as ([`python_minor`](crate::runtime::text_analysis::python_minor)) words it.
 fn zero_division(detail: &str) -> Option<String> {
+    zero_division_on(detail, crate::runtime::text_analysis::python_minor())
+}
+
+/// [`zero_division`] on CPython `3.<minor>`: 3.14 says "division by zero" of
+/// every operator, 3.13 adds "by zero" to the float modulo of 3.12.
+fn zero_division_on(detail: &str, minor: u32) -> Option<String> {
     let expr = detail.strip_prefix("unable to calculate ")?;
     let mut parts = expr.split_whitespace();
     let (a, op, b) = (parts.next()?, parts.next()?, parts.next()?);
-    let b_float = b.contains(['.', 'e', 'n', 'i']);
-    if !b
-        .trim_start_matches('-')
-        .trim_start_matches('0')
-        .trim_start_matches('.')
-        .trim_start_matches('0')
-        .is_empty()
-    {
+    if op == "**" {
+        // Zero to a negative power.
+        let zero = a.parse::<f64>().is_ok_and(|a| a == 0.0);
+        let negative = b.parse::<f64>().is_ok_and(|b| b < 0.0);
+        return (zero && negative).then(|| {
+            if minor >= 14 {
+                "zero to a negative power"
+            } else {
+                "0.0 cannot be raised to a negative power"
+            }
+            .to_string()
+        });
+    }
+    // The engine writes a bool as `true` / `false` and an int as its digits;
+    // anything else is a float (`1.5`, `1e16`, `NaN`, `inf`).
+    let is_bool = |x: &str| matches!(x, "true" | "false" | "True" | "False");
+    let is_float = |x: &str| {
+        !(is_bool(x)
+            || x.trim_start_matches('-')
+                .bytes()
+                .all(|c| c.is_ascii_digit()))
+    };
+    let b_zero = matches!(b, "false" | "False")
+        || b.trim_start_matches('-')
+            .trim_start_matches('0')
+            .trim_start_matches('.')
+            .trim_start_matches('0')
+            .is_empty();
+    if !b_zero {
         return None;
     }
-    let float = b_float || a.contains(['.', 'e', 'n', 'i']);
+    let float = is_float(b) || is_float(a);
+    if minor >= 14 {
+        return matches!(op, "/" | "//" | "%").then(|| "division by zero".to_string());
+    }
     Some(
         match (op, float) {
             ("/", false) => "division by zero",
@@ -719,6 +750,7 @@ fn zero_division(detail: &str) -> Option<String> {
             ("//", false) => "integer division or modulo by zero",
             ("//", true) => "float floor division by zero",
             ("%", false) => "integer modulo by zero",
+            ("%", true) if minor >= 13 => "float modulo by zero",
             ("%", true) => "float modulo",
             _ => return None,
         }
@@ -1320,6 +1352,90 @@ fn uses_do_tag(source: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn zero_division_is_worded_as_each_interpreter_words_it() {
+        let cases = [
+            ("unable to calculate 1 / 0", ["division by zero"; 3]),
+            (
+                "unable to calculate 1 / 0.0",
+                [
+                    "float division by zero",
+                    "float division by zero",
+                    "division by zero",
+                ],
+            ),
+            (
+                "unable to calculate 1 // 0",
+                [
+                    "integer division or modulo by zero",
+                    "integer division or modulo by zero",
+                    "division by zero",
+                ],
+            ),
+            (
+                "unable to calculate 1.5 // 0",
+                [
+                    "float floor division by zero",
+                    "float floor division by zero",
+                    "division by zero",
+                ],
+            ),
+            (
+                "unable to calculate 1 % 0",
+                [
+                    "integer modulo by zero",
+                    "integer modulo by zero",
+                    "division by zero",
+                ],
+            ),
+            (
+                "unable to calculate 1 % -0.0",
+                ["float modulo", "float modulo by zero", "division by zero"],
+            ),
+        ];
+        for (detail, want) in cases {
+            for (minor, want) in [12, 13, 14].into_iter().zip(want) {
+                assert_eq!(
+                    zero_division_on(detail, minor).as_deref(),
+                    Some(want),
+                    "{detail} on 3.{minor}"
+                );
+            }
+        }
+        assert_eq!(zero_division_on("unable to calculate 1 / 2", 14), None);
+        // A bool divides as an int, NaN and a big int as what they are.
+        assert_eq!(
+            zero_division_on("unable to calculate True // 0", 12).as_deref(),
+            Some("integer division or modulo by zero")
+        );
+        assert_eq!(
+            zero_division_on("unable to calculate NaN % 0", 13).as_deref(),
+            Some("float modulo by zero")
+        );
+        assert_eq!(
+            zero_division_on(
+                "unable to calculate 1000000000000000000000000000000 % false",
+                12
+            )
+            .as_deref(),
+            Some("integer modulo by zero")
+        );
+        assert_eq!(zero_division_on("unable to calculate 1 ** 0", 14), None);
+        assert_eq!(zero_division_on("unable to calculate 2 ** -1", 14), None);
+        for (minor, want) in [
+            (12, "0.0 cannot be raised to a negative power"),
+            (13, "0.0 cannot be raised to a negative power"),
+            (14, "zero to a negative power"),
+        ] {
+            for detail in [
+                "unable to calculate 0 ** -1",
+                "unable to calculate -0.0 ** -1.5",
+            ] {
+                assert_eq!(zero_division_on(detail, minor).as_deref(), Some(want));
+            }
+        }
+    }
 
     #[test]
     fn trailing_newline_and_line_ends_follow_jinja2() {
