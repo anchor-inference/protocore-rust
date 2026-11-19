@@ -499,7 +499,7 @@ impl EngineHost for BindingHost {
             let task = scope
                 .host()
                 .and_then(|h| h.downcast_ref::<DriveShared>())
-                .and_then(|d| d.slot.with(|s| s.task.as_ref().map(|t| t.clone_ref(py))));
+                .and_then(|d| d.consumer_task(py).map(Bound::unbind));
             cell.set_current_task(task);
         });
         Ok(())
