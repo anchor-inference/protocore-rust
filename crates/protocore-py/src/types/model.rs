@@ -83,7 +83,7 @@ impl crate::gc::Trace for HostFields {
     fn trace(&self, visit: &pyo3::PyVisit<'_>) -> Result<(), pyo3::PyTraverseError> {
         let held = self.0.load();
         match held.as_ref() {
-            Some(pairs) if std::sync::Arc::strong_count(pairs) == 1 => {
+            Some(pairs) if crate::gc::follows(pairs) => {
                 pairs.iter().try_for_each(|(_, value)| visit.call(value))
             }
             _ => Ok(()),
