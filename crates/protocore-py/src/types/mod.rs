@@ -29,6 +29,7 @@ pub mod model_non_finite;
 pub mod model_probe;
 #[allow(dead_code)]
 pub mod pydantic;
+pub mod pydantic_datetime;
 pub mod runtime_constants;
 pub mod tool_roles;
 
