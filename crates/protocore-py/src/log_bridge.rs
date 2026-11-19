@@ -8,18 +8,23 @@
 //! of the reference module (`protocore.runtime.query`, ...), so `caplog`
 //! filters by the same names. This layer is the bridge to `logging`:
 //!
-//! * **Filter without the GIL.** A table `target -> threshold` decides
-//!   in `enabled()` whether a record is built at all; a record below its
-//!   logger's level costs one hash lookup and no allocation. A target the
-//!   table does not know yet is let through once and learnt when its record
-//!   is delivered; a target that wrote to a logger other than the one of its
-//!   name (`py_logger`, the fallback) is never filtered here, since the level
-//!   of one of its loggers says nothing of the others. The table is refreshed from
-//!   `protocore.logging_utils.get_logger(name).getEffectiveLevel()` - which
-//!   keeps the reference's WARNING default - on every step of a turn's
-//!   consumer, so `caplog.set_level` between two events is seen by the next
-//!   one; `_log_levels_changed()` refreshes it for a host that changes
-//!   levels from another thread.
+//! * **Filter without the GIL.** A table `target -> route` decides in
+//!   `enabled()` whether a record is built at all: a target that writes to
+//!   the logger of its name is filtered by the copy of that logger's
+//!   `isEnabledFor` cache ([`levels_watch`]), so a record is dropped here
+//!   exactly when the reference's `logger.warning(...)` would find `False`
+//!   cached for its level - a level changed by `setLevel`, by
+//!   `logging.disable` or by an assignment (`logger.level = ...`) is seen by
+//!   the next record as the reference sees it. A record dropped costs one
+//!   hash lookup and two atomic loads. A target the table does not know yet
+//!   is let through and learnt when its record is delivered; a target that
+//!   wrote to a logger other than the one of its name (`py_logger`, the
+//!   fallback) is never filtered here, since one of its loggers says nothing
+//!   of the others. The logger of a name is
+//!   `protocore.logging_utils.get_logger(name)` the first time - which keeps
+//!   the reference's WARNING default, as a module of the reference gets its
+//!   logger once at import - and that same object afterwards.
+//!   `_log_levels_changed()` makes every next record ask `logging` again.
 //! * **Delivery in order.** A record written by a turn goes to the queue of
 //!   the turn's loop ([`scoped`] tells the layer which one, around every
 //!   poll of the turn) and reaches `logger.handle()` on the loop's thread
@@ -133,19 +138,26 @@ fn py_level(level: &Level) -> u8 {
     }
 }
 
-/// `target -> threshold`: the effective level of the logger of the target's
-/// name, or `0` once the target wrote to another logger (`route_level`).
-/// Empty until the first record is delivered.
-static LEVELS: ArcSwapOption<HashMap<String, u8>> = ArcSwapOption::const_empty();
-/// `target -> logger -> effective level`, what [`LEVELS`] is made from.
-static ROUTES: ArcSwapOption<HashMap<String, HashMap<String, u8>>> = ArcSwapOption::const_empty();
-
-fn thresholds(routes: &HashMap<String, HashMap<String, u8>>) -> HashMap<String, u8> {
-    routes
-        .iter()
-        .filter_map(|(target, loggers)| loggers.values().min().map(|low| (target.clone(), *low)))
-        .collect()
+/// How the records of a target are filtered before they are built.
+#[derive(Clone)]
+enum Route {
+    /// By the copy of the cache of the logger of the target's name.
+    Logger(Arc<levels_watch::Mirror>),
+    /// Not at all: the target wrote to another logger too, or its logger's
+    /// cache cannot be watched.
+    Any,
 }
+
+/// `target -> route`. Empty until the first record is delivered.
+static LEVELS: ArcSwapOption<HashMap<String, Route>> = ArcSwapOption::const_empty();
+
+/// The logger of each name records went to, with the copy of its cache:
+/// `get_logger(name)` the first time, the same object afterwards.
+static LOGGERS: LevelLock<Option<HashMap<String, KnownLogger>>> =
+    LevelLock::new(LockLevel::Cell, None);
+
+/// A logger records went to, and the copy of its cache.
+type KnownLogger = (Py<PyAny>, Option<Arc<levels_watch::Mirror>>);
 
 /// One record on its way to `logging`.
 pub(crate) struct LogRecordBuf {
@@ -308,50 +320,65 @@ fn get_logger<'py>(py: Python<'py>, name: &str) -> PyResult<Bound<'py, PyAny>> {
     factory.bind(py).call1((name,))
 }
 
-/// The level a delivered record teaches the threshold of its target: its
-/// logger's, when the logger is the target; none (`0`, build every record)
-/// when the target writes to other loggers too - a logger named by
-/// `py_logger` or the fallback - since a logger the target has not written
-/// to yet may take what this one would not.
-fn route_level(target: &str, logger: &str, effective: u8) -> u8 {
-    if logger == target { effective } else { 0 }
+/// The logger of `name` and the copy of its cache, made the first time.
+fn logger_of<'py>(
+    py: Python<'py>,
+    name: &str,
+) -> PyResult<(Bound<'py, PyAny>, Option<Arc<levels_watch::Mirror>>)> {
+    let known = LOGGERS.with(|loggers| {
+        loggers
+            .as_ref()
+            .and_then(|l| l.get(name))
+            .map(|(logger, mirror)| (logger.clone_ref(py), mirror.clone()))
+    });
+    if let Some((logger, mirror)) = known {
+        return Ok((logger.into_bound(py), mirror));
+    }
+    let logger = get_logger(py, name)?;
+    let mirror = levels_watch::mirror(&logger);
+    let kept = (logger.clone().unbind(), mirror.clone());
+    let displaced = LOGGERS.with(|loggers| {
+        loggers
+            .get_or_insert_with(HashMap::new)
+            .insert(name.to_string(), kept)
+    });
+    // Released after the lock.
+    drop(displaced);
+    Ok((logger, mirror))
 }
 
-fn learn(target: &str, logger: &str, effective: u8) {
+/// Learn how the records of `target` are filtered from one delivered to
+/// `logger`: by `logger`'s cache while every record of the target went to
+/// the logger of its name, not at all once one went elsewhere.
+fn learn(target: &str, logger: &str, mirror: Option<&Arc<levels_watch::Mirror>>) {
     if target.is_empty() {
         return;
     }
-    let level = route_level(target, logger, effective);
-    let known = ROUTES
-        .load()
-        .as_ref()
-        .and_then(|m| m.get(target))
-        .and_then(|m| m.get(logger))
-        .copied();
-    if known == Some(level) {
-        return;
-    }
-    let routes = ROUTES.rcu(|map| {
+    let route = match mirror {
+        Some(mirror) if logger == target => Route::Logger(mirror.clone()),
+        _ => Route::Any,
+    };
+    let known = LEVELS.load().as_ref().and_then(|m| m.get(target)).cloned();
+    let next = match (known, route) {
+        (Some(Route::Any), _) => return,
+        (Some(Route::Logger(have)), Route::Logger(new)) if Arc::ptr_eq(&have, &new) => return,
+        (Some(Route::Logger(_)), _) => Route::Any,
+        (None, route) => route,
+    };
+    let levels = LEVELS.rcu(|map| {
         let mut map = map.as_deref().cloned().unwrap_or_default();
-        map.entry(target.to_string())
-            .or_default()
-            .insert(logger.to_string(), level);
+        map.insert(target.to_string(), next.clone());
         Some(Arc::new(map))
     });
-    drop(routes);
-    if let Some(routes) = ROUTES.load_full() {
-        LEVELS.store(Some(Arc::new(thresholds(&routes))));
-    }
+    drop(levels);
 }
 
 impl LogRecordBuf {
     /// `logger.handle(logger.makeRecord(...))`, on a thread with the GIL.
     pub(crate) fn deliver(self, py: Python<'_>) {
         let result = (|| -> PyResult<()> {
-            let logger = get_logger(py, &self.logger)?;
-            let effective: u8 = logger.call_method0("getEffectiveLevel")?.extract()?;
-            learn(&self.target, &self.logger, effective);
-            levels_watch::watch(&logger, effective);
+            let (logger, mirror) = logger_of(py, &self.logger)?;
+            learn(&self.target, &self.logger, mirror.as_ref());
             if !logger
                 .call_method1("isEnabledFor", (self.level,))?
                 .is_truthy()?
@@ -398,56 +425,22 @@ fn exc_info_tuple(py: Python<'_>, err: &PortError) -> PyResult<Py<PyAny>> {
     .unbind())
 }
 
-/// Re-read the level of every logger records have gone to, when one may
-/// have changed since the last read ([`levels_watch`]). Cheap when none has
-/// been written to: the table holds only loggers that were.
+/// Deliver what waits before a step of a turn: the records a thread
+/// buffered under a lock and those native threads wrote outside a turn.
 pub(crate) fn refresh_levels(py: Python<'_>) {
     flush_pending();
     drain_off_loop(py);
-    if !levels_watch::begin_read() {
-        return;
-    }
-    read_levels(py);
 }
 
-fn read_levels(py: Python<'_>) {
-    let Some(known) = ROUTES.load_full() else {
-        return;
-    };
-    let mut fresh = HashMap::with_capacity(known.len());
-    for (target, loggers) in known.iter() {
-        let mut levels = HashMap::with_capacity(loggers.len());
-        for name in loggers.keys() {
-            let effective = get_logger(py, name)
-                .and_then(|l| {
-                    let effective = l.call_method0("getEffectiveLevel")?.extract::<u8>()?;
-                    levels_watch::watch(&l, effective);
-                    Ok(effective)
-                })
-                .unwrap_or_else(|_| {
-                    // Not read: read at the next step again.
-                    levels_watch::watch_failed();
-                    PY_WARNING
-                });
-            levels.insert(name.clone(), route_level(target, name, effective));
-        }
-        fresh.insert(target.clone(), levels);
-    }
-    if *known != fresh {
-        LEVELS.store(Some(Arc::new(thresholds(&fresh))));
-        ROUTES.store(Some(Arc::new(fresh)));
-    }
-}
-
-/// `_log_levels_changed()`: re-read the levels of the loggers native code
-/// writes to, after a change made where no turn step sees it.
+/// `_log_levels_changed()`: every next record of native code is built and
+/// asks `logging` whether it is enabled, after a change of levels made
+/// where the copies of the loggers' caches do not see it.
 #[pyfunction]
 #[pyo3(name = "_log_levels_changed")]
 pub(crate) fn log_levels_changed(py: Python<'_>) {
     flush_pending();
     drain_off_loop(py);
-    levels_watch::begin_read();
-    read_levels(py);
+    levels_watch::forget_all();
 }
 
 thread_local! {
@@ -589,8 +582,8 @@ impl<S: tracing::Subscriber> Layer<S> for LogBridge {
             .as_ref()
             .and_then(|m| m.get(metadata.target()))
         {
-            Some(threshold) => py_level(metadata.level()) >= *threshold,
-            None => true,
+            Some(Route::Logger(mirror)) => mirror.may_be_enabled(py_level(metadata.level())),
+            Some(Route::Any) | None => true,
         }
     }
 
