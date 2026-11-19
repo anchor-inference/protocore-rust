@@ -35,7 +35,10 @@
 //! for as long as the longest stretch of native work between two requests
 //! of the turn. A turn whose history is long enough for such a stretch to
 //! matter ([`inline_max_history`]) is never polled by the consumer: it runs
-//! on the runtime from its first poll to its last.
+//! on the runtime from its first poll to its last. So is a turn launched on
+//! a thread with less stack left than a turn's native work is measured
+//! against ([`stack_for_inline`]): a host thread started with a small
+//! `threading.stack_size()` has it run on a worker of the runtime.
 
 use std::cell::Cell;
 use std::future::{Future, poll_fn};
@@ -63,6 +66,17 @@ pub(crate) const INLINE_MAX_HISTORY_ENV: &str = "PROTOCORE_RT_INLINE_MAX_HISTORY
 /// messages it stays inside the two milliseconds the loop may be held for
 /// with a quarter to spare.
 pub(crate) const DEFAULT_INLINE_MAX_HISTORY: u64 = 3072;
+
+/// Whether the calling thread has the stack a consumer polls a turn with:
+/// at least [`protocore::exec::stack::RED_ZONE`] left (a thread whose stack
+/// cannot be measured has it). A turn's native work copies, compares, dumps
+/// and drops documents whose depth a model or a snapshot chose, and the
+/// crate measures that work against the room a worker of the runtime has;
+/// a host thread with less (`threading.stack_size(256 * 1024)`) leaves the
+/// turn to a worker instead of polling it.
+pub(crate) fn stack_for_inline() -> bool {
+    protocore::exec::stack::remaining().is_none_or(|left| left >= protocore::exec::stack::RED_ZONE)
+}
 
 /// Somebody is polling the turn.
 const POLLING: u8 = 1;

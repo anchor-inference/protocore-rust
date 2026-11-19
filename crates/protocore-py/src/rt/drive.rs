@@ -1587,8 +1587,11 @@ pub(crate) fn launch(py: Python<'_>, body: Box<dyn TurnBody>, drive: Drive) -> P
     if let Some(hook) = body.after_host(py) {
         let _ = drive.after_host.set(hook);
     }
-    let remote_only =
-        u64::try_from(body.history_len()).unwrap_or(u64::MAX) >= turn_task::inline_max_history();
+    // The consumer polls the turn on this thread, the loop's: not a turn
+    // whose history is long, nor one launched where the stack is short.
+    let remote_only = u64::try_from(body.history_len()).unwrap_or(u64::MAX)
+        >= turn_task::inline_max_history()
+        || !turn_task::stack_for_inline();
     let runtime = runtime::handle()?;
     let fut = body.run(drive.clone());
     let queue = drive.queue.clone();
