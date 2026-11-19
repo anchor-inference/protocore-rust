@@ -269,6 +269,10 @@ pub(crate) struct LoopSlot {
 /// itself is its context (`task.get_context()`, the same object for the
 /// task's whole life), kept strongly from the first step: the calls a
 /// drive makes after its consumer is gone are still made in a copy of it.
+/// A context var's value may refer back to the task or the stream (a
+/// request scope that keeps its task), so the stream that made the drive
+/// tells the collector of the contexts the drive keeps
+/// ([`DriveShared::trace_contexts`]).
 pub(crate) struct ConsumerTask {
     /// `weakref.ref(task)`; the task itself for one that takes no weak
     /// reference (a host's task factory may make such tasks).
@@ -311,6 +315,15 @@ impl ConsumerTask {
     /// The task's context, which outlives the task here.
     pub(crate) fn context(&self, py: Python<'_>) -> Option<Py<PyAny>> {
         self.context.as_ref().map(|c| c.clone_ref(py))
+    }
+}
+
+/// What a drive holds of the consumer's task, for the collector: the
+/// task's reference (weak or not) and its context.
+impl crate::gc::Trace for ConsumerTask {
+    fn trace(&self, visit: &pyo3::PyVisit<'_>) -> Result<(), pyo3::PyTraverseError> {
+        visit.call(&self.task)?;
+        self.context.trace(visit)
     }
 }
 
@@ -651,6 +664,28 @@ impl DriveShared {
         let own = self.slot.with(|s| s.task.as_ref().and_then(|t| t.task(py)));
         // Released after the lock (see `turn_stream::set_inline`).
         own.is_some_and(|own| own.as_ptr() == task.as_ptr())
+    }
+
+    /// Visit the contexts the drive keeps of its consumer (the task's, the
+    /// copies its gather branches and its calls after the consumer run in)
+    /// and its reference to the task: the traversal of the stream that made
+    /// the drive, the one Python object that holds the drive for its
+    /// consumer. The slot is read as a traversal reads a lock
+    /// ([`crate::gc::traverse_locked`]); a copy shared with a worker's call
+    /// is left out (`Arc`).
+    pub(crate) fn trace_contexts(
+        &self,
+        visit: &pyo3::PyVisit<'_>,
+    ) -> Result<(), pyo3::PyTraverseError> {
+        use crate::gc::Trace;
+        let key = std::ptr::from_ref(&self.slot) as usize;
+        crate::gc::traverse_locked(key, visit, |visit| {
+            self.slot.try_with(|s| {
+                s.task.trace(visit)?;
+                s.branch_contexts.trace(visit)?;
+                s.consumer_context.trace(visit)
+            })
+        })
     }
 
     /// The consumer's task, while it is alive.

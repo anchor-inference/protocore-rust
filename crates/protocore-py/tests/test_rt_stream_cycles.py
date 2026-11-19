@@ -11,6 +11,7 @@ Task``.
 from __future__ import annotations
 
 import asyncio
+import contextvars
 import gc
 import json
 import os
@@ -18,6 +19,8 @@ import subprocess
 import sys
 import weakref
 from pathlib import Path
+
+import pytest
 
 PROBE = Path(__file__).with_name("test_rt_stream_abandon_probe.py")
 
@@ -96,6 +99,58 @@ def test_a_task_holding_the_stream_it_left_mid_turn_is_collected() -> None:
     gone = _cycle(finish=False)
     gc.collect()
     assert gone() is None
+
+
+class _Scope:
+    """A request scope a context var holds, which keeps its task (as
+    structlog, anyio scopes and request-local frameworks do)."""
+
+    def __init__(self, task: asyncio.Task) -> None:
+        self.task = task
+
+
+_SCOPE: contextvars.ContextVar = contextvars.ContextVar("scope")
+
+
+@pytest.mark.parametrize("finish", [False, True], ids=["left-mid-turn", "run-to-end"])
+@pytest.mark.parametrize("loop_open", [False, True], ids=["loop-closed", "loop-running"])
+def test_a_context_var_that_refers_to_the_task_does_not_keep_the_cycle(finish: bool, loop_open: bool) -> None:
+    """The consumer's task sets a context var to a value that refers back to
+    the task before it steps the stream: the drive keeps the task's context,
+    and through it the task, yet the cycle is freed by one collection."""
+    from protocore.runtime import query
+
+    gc.collect()
+    before = sum(1 for o in gc.get_objects() if type(o) is _Scope)
+    loop = asyncio.new_event_loop()
+    try:
+        async def step():
+            _SCOPE.set(_Scope(asyncio.current_task()))
+            stream = _opener(query._query_raw)(_engine())
+            await stream.next()
+            if finish:
+                while True:
+                    try:
+                        await stream.next()
+                    except StopAsyncIteration:
+                        break
+            asyncio.current_task().kept = stream
+
+        refs = []
+        for _ in range(20):
+            task = loop.create_task(step())
+            loop.run_until_complete(task)
+            refs.append(weakref.ref(task))
+            del task
+        if not loop_open:
+            loop.close()
+        gc.collect()
+        left = sum(1 for o in gc.get_objects() if type(o) is _Scope) - before
+        alive = sum(ref() is not None for ref in refs)
+    finally:
+        if not loop.is_closed():
+            loop.close()
+    assert (left, alive) == (0, 0), f"{left} scopes and {alive} tasks of 20 survived the collection"
 
 
 def _pinned_tree() -> Path:

@@ -109,6 +109,10 @@ struct State {
 struct Held {
     event_loop: Option<Py<PyAny>>,
     task: Option<Py<PyAny>>,
+    /// The drive this stream made: what it keeps of the consumer's contexts
+    /// is the stream's to tell the collector of
+    /// ([`DriveShared::trace_contexts`](super::drive::DriveShared::trace_contexts)).
+    drive: Option<Drive>,
 }
 
 /// A native turn as the consumer sees it.
@@ -118,10 +122,20 @@ pub(crate) struct TurnStream {
     held: Held,
 }
 
-crate::gc::trace_fields!(Held { event_loop, task });
+impl crate::gc::Trace for Held {
+    fn trace(&self, visit: &pyo3::PyVisit<'_>) -> Result<(), pyo3::PyTraverseError> {
+        use crate::gc::Trace;
+        self.event_loop.trace(visit)?;
+        self.task.trace(visit)?;
+        match &self.drive {
+            Some(drive) => drive.trace_contexts(visit),
+            None => Ok(()),
+        }
+    }
+}
 
-/// What the collector sees of a stream: its event loop and task
-/// ([`Held`]). A clear drops them: a stream the collector clears is garbage
+/// What the collector sees of a stream: its event loop and task, and the
+/// consumer's contexts its drive keeps ([`Held`]). A clear drops them: a stream the collector clears is garbage
 /// nobody awaits again, and what its drive still asks of the host is
 /// refused for want of a loop, as it is once the turn has ended.
 #[pymethods]
@@ -347,6 +361,7 @@ fn start(slf: &Bound<'_, TurnStream>) -> Result<(), PyErr> {
     {
         let mut this = slf.borrow_mut();
         this.held.event_loop = Some(event_loop.unbind());
+        this.held.drive = Some(drive.clone());
         this.held.task = if task.is_none() {
             None
         } else {
