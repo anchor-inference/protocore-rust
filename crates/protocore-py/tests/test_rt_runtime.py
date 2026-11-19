@@ -11,7 +11,7 @@ import sys
 import pytest
 
 import protocore.native as native
-from protocore._rs import UnbuiltError, _Unbuilt
+from protocore._rs import _Unbuilt
 
 from conftest import collect
 
@@ -110,8 +110,8 @@ def test_a_child_forked_while_the_wake_relay_is_armed_still_runs_turns():
     assert out.stdout.split() == ["0", "True"]
 
 
-def test_the_package_imports_with_its_stand_ins():
-    assert isinstance(native.drive, _Unbuilt)
+def test_the_package_imports_with_no_stand_in():
+    assert not any(isinstance(getattr(native, name), _Unbuilt) for name in native.__all__)
     # thread_safe is built: the extension's own function, marking and
     # returning the object it is given.
     assert not isinstance(native.thread_safe, _Unbuilt)
@@ -119,8 +119,6 @@ def test_the_package_imports_with_its_stand_ins():
     assert type(native.thread_safe).__name__ == "builtin_function_or_method"
     marked = type("Marked", (), {})()
     assert native.thread_safe(marked) is marked
-    with pytest.raises(UnbuiltError):
-        native.drive(None, None)
     assert set(native.__all__) <= set(dir(native))
 
 
