@@ -1096,7 +1096,12 @@ impl Inner {
             _ => Map::new(),
         };
         let normalized = self
-            .priced(host, request, normalize_usage(&raw_usage))
+            .priced(
+                host,
+                request,
+                normalize_usage(&raw_usage)
+                    .map_err(|e| usage_out_of_range(&self.endpoint.name, &e))?,
+            )
             .await?;
         self.observe_usage(host, request, purpose, &raw_usage, &normalized, started)
             .await?;
@@ -1208,6 +1213,26 @@ impl Drop for ReleaseGuard {
 }
 
 /// `_reported_counts`: whether the server reported any token count.
+/// A usage count past what the engine counts: the provider's error a reply
+/// it cannot read is (`ProviderFailure(server_error)`, as a reply that is not
+/// JSON), never a panic of the sum after it.
+fn usage_out_of_range(
+    endpoint_name: &str,
+    error: &crate::stream::UsageOutOfRange,
+) -> ProviderError {
+    LlmError::new(
+        LlmErrorKind::Provider,
+        format!("{endpoint_name}: {error}"),
+        None,
+        Some(ProviderFailure::new(
+            R::ServerError,
+            true,
+            error.to_string(),
+        )),
+    )
+    .into()
+}
+
 fn reported_counts(normalized: &Map<String, Value>) -> bool {
     ["input_tokens", "output_tokens"]
         .iter()
@@ -1690,7 +1715,12 @@ impl OpenAiStream {
                 let raw = self.assembler.usage.clone().unwrap_or_default();
                 let normalized = self
                     .inner
-                    .priced(host, &self.request, normalize_usage(&raw))
+                    .priced(
+                        host,
+                        &self.request,
+                        normalize_usage(&raw)
+                            .map_err(|e| usage_out_of_range(&self.inner.endpoint.name, &e))?,
+                    )
                     .await?;
                 self.inner
                     .observe_usage(
@@ -1753,10 +1783,13 @@ impl OpenAiStream {
         let outcome: Option<Result<Reading, ProviderError>> = if let Some(transport) =
             inner.options.transport.clone()
         {
-            let deadline = (timeout > 0.0).then(|| {
-                tokio::time::Instant::now()
-                    + Duration::try_from_secs_f64(timeout).unwrap_or(Duration::MAX)
-            });
+            // A timeout past what an `Instant` holds is no deadline.
+            let deadline = (timeout > 0.0)
+                .then(|| {
+                    tokio::time::Instant::now()
+                        .checked_add(Duration::try_from_secs_f64(timeout).unwrap_or(Duration::MAX))
+                })
+                .flatten();
             let pairs = request_headers(&inner.endpoint, Some(&self.request));
             let url = inner.endpoint.url("/chat/completions");
             match host

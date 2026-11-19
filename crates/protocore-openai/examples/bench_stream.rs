@@ -97,7 +97,7 @@ fn parse(raw: &[u8]) -> usize {
     }
     count += assembler.close().len();
     let usage: Map<String, Value> = assembler.usage.clone().unwrap_or_default();
-    std::hint::black_box(normalize_usage(&usage));
+    let _ = std::hint::black_box(normalize_usage(&usage));
     count
 }
 

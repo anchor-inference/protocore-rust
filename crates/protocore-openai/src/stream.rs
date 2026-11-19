@@ -280,28 +280,81 @@ impl SseDecoder {
 
 // Usage ----------------------------------------------------------------------
 
+/// The largest count a usage report may state: the I-JSON range
+/// (`2**53 - 1`, RFC 7493), as for a resumed counter
+/// (`resume::SNAPSHOT_NUMBER_LIMIT`). The reference counts in Python
+/// integers; the engine counts in `i64`, and from counts within this range
+/// every sum it makes (a total, a run's accumulated usage over 1 024 calls)
+/// stays an `i64`.
+pub const USAGE_COUNT_LIMIT: i64 = protocore::runtime::usage::USAGE_COUNT_LIMIT;
+
+/// A usage count the server reported past [`USAGE_COUNT_LIMIT`]: the key and
+/// the value as the server wrote it.
+#[derive(Clone, Debug, PartialEq, Eq, thiserror::Error)]
+#[error(
+    "the reply's usage {key} is {value}, past {USAGE_COUNT_LIMIT}, the largest count a native engine reads"
+)]
+#[non_exhaustive]
+pub struct UsageOutOfRange {
+    /// The usage key.
+    pub key: String,
+    /// The value, as written.
+    pub value: String,
+}
+
+/// The most digits `int()` reads from a string (`sys.get_int_max_str_digits()`
+/// by default): past it the reference's `int()` raises `ValueError` and `_int`
+/// reads 0.
+const INT_MAX_STR_DIGITS: usize = 4300;
+
 /// `_int` over a JSON value: a non-negative count, 0 for anything that does
-/// not read as one.
-fn count(value: Option<&Value>) -> i64 {
+/// not read as one, and [`UsageOutOfRange`] for a count the reference would
+/// read and the engine cannot hold.
+fn count(key: &str, value: Option<&Value>) -> Result<i64, UsageOutOfRange> {
+    let past = |shown: String| UsageOutOfRange {
+        key: key.to_owned(),
+        value: shown,
+    };
     let n = match value {
         Some(Value::Bool(_) | Value::Null) | None => 0,
         Some(Value::Number(number)) => match number.as_i64() {
             Some(i) => i,
             None => match number.as_u64() {
-                Some(u) => i64::try_from(u).unwrap_or(i64::MAX),
-                None => number.as_f64().map_or(0, |f| {
-                    if f.is_finite() {
-                        f.trunc().clamp(i64::MIN as f64, i64::MAX as f64) as i64
-                    } else {
-                        0
+                Some(u) => return Err(past(u.to_string())),
+                None => match number.as_f64() {
+                    Some(f) if f.is_finite() => {
+                        let whole = f.trunc();
+                        if whole > USAGE_COUNT_LIMIT as f64 {
+                            return Err(past(number.to_string()));
+                        }
+                        whole.max(0.0) as i64
                     }
-                }),
+                    _ => 0,
+                },
             },
         },
-        Some(Value::String(text)) => py_strip(text).replace('_', "").parse::<i64>().unwrap_or(0),
+        Some(Value::String(text)) => {
+            let literal = py_strip(text).replace('_', "");
+            match literal.parse::<i64>() {
+                Ok(n) => n,
+                Err(_) => {
+                    let digits = literal.strip_prefix('+').unwrap_or(&literal);
+                    if !digits.is_empty()
+                        && digits.len() <= INT_MAX_STR_DIGITS
+                        && digits.bytes().all(|b| b.is_ascii_digit())
+                    {
+                        return Err(past(text.clone()));
+                    }
+                    0
+                }
+            }
+        }
         Some(_) => 0,
     };
-    n.max(0)
+    if n > USAGE_COUNT_LIMIT {
+        return Err(past(n.to_string()));
+    }
+    Ok(n.max(0))
 }
 
 /// `a or b or c`: the first truthy value, else the last.
@@ -320,30 +373,34 @@ fn number(n: i64) -> Value {
 
 /// `normalize_usage`: the usage shapes chat-completions servers send, onto
 /// the keys the core reads.
-pub fn normalize_usage(raw: &Map<String, Value>) -> Map<String, Value> {
-    let prompt = count(first_truthy(&[
-        raw.get("prompt_tokens"),
-        raw.get("input_tokens"),
-    ]));
-    let completion = count(first_truthy(&[
-        raw.get("completion_tokens"),
-        raw.get("output_tokens"),
-    ]));
+pub fn normalize_usage(raw: &Map<String, Value>) -> Result<Map<String, Value>, UsageOutOfRange> {
+    let prompt = count(
+        "prompt_tokens",
+        first_truthy(&[raw.get("prompt_tokens"), raw.get("input_tokens")]),
+    )?;
+    let completion = count(
+        "completion_tokens",
+        first_truthy(&[raw.get("completion_tokens"), raw.get("output_tokens")]),
+    )?;
     let details = first_truthy(&[raw.get("prompt_tokens_details")]);
     let cached_in_details = match details {
         Some(Value::Object(map)) => map.get("cached_tokens"),
         _ => None,
     };
-    let cache_hit = count(first_truthy(&[
-        raw.get("prompt_cache_hit_tokens"),
-        cached_in_details,
-        raw.get("cache_read_input_tokens"),
-    ]));
+    let cache_hit = count(
+        "cached_tokens",
+        first_truthy(&[
+            raw.get("prompt_cache_hit_tokens"),
+            cached_in_details,
+            raw.get("cache_read_input_tokens"),
+        ]),
+    )?;
     let reasoning = match first_truthy(&[raw.get("completion_tokens_details")]) {
-        Some(Value::Object(map)) => count(map.get("reasoning_tokens")),
+        Some(Value::Object(map)) => count("reasoning_tokens", map.get("reasoning_tokens"))?,
         _ => 0,
     };
-    let total = match count(raw.get("total_tokens")) {
+    // Both within the limit: their sum is an `i64` (the reference's sum).
+    let total = match count("total_tokens", raw.get("total_tokens"))? {
         0 => prompt + completion,
         stated => stated,
     };
@@ -354,7 +411,10 @@ pub fn normalize_usage(raw: &Map<String, Value>) -> Map<String, Value> {
     normalized.insert("cache_read_input_tokens".into(), number(cache_hit));
     normalized.insert(
         "cache_creation_input_tokens".into(),
-        number(count(raw.get("cache_creation_input_tokens"))),
+        number(count(
+            "cache_creation_input_tokens",
+            raw.get("cache_creation_input_tokens"),
+        )?),
     );
     normalized.insert("reasoning_tokens".into(), number(reasoning));
     normalized.insert("total_tokens".into(), number(total));
@@ -363,7 +423,7 @@ pub fn normalize_usage(raw: &Map<String, Value>) -> Map<String, Value> {
     {
         normalized.insert("cost_usd".into(), Value::Number(cost));
     }
-    normalized
+    Ok(normalized)
 }
 
 // Assembler ------------------------------------------------------------------
@@ -859,12 +919,101 @@ mod tests {
         let usage = chunk(json!({"prompt_tokens": 10, "completion_tokens": 5,
             "prompt_tokens_details": {"cached_tokens": 4},
             "completion_tokens_details": {"reasoning_tokens": 2}, "cost": 0.5}));
-        let normalized = normalize_usage(&usage);
+        let normalized = normalize_usage(&usage).unwrap();
         assert_eq!(normalized["input_tokens"], 10);
         assert_eq!(normalized["cache_read_tokens"], 4);
         assert_eq!(normalized["reasoning_tokens"], 2);
         assert_eq!(normalized["total_tokens"], 15);
         assert_eq!(normalized["cost_usd"], 0.5);
+    }
+
+    #[test]
+    fn usage_counts_at_the_edges_are_read_or_refused_never_overflow() {
+        let limit = USAGE_COUNT_LIMIT;
+        // Every field the normalisation reads, at each edge, alone and beside
+        // a neighbour at the limit: the sums after it never overflow.
+        let values: Vec<(Value, Option<i64>)> = vec![
+            (json!(-1), Some(0)),
+            (json!(0), Some(0)),
+            (json!(limit), Some(limit)),
+            (json!(limit + 1), None),
+            (json!(i64::MAX), None),
+            (json!(u64::MAX), None),
+            (json!(1e300), None),
+            (json!(-1e300), Some(0)),
+            (json!(1.5), Some(1)),
+            (json!("12"), Some(12)),
+            (json!("9".repeat(40)), None),
+            (json!("9".repeat(5000)), Some(0)),
+            (json!("-99999999999999999999999"), Some(0)),
+            (json!(true), Some(0)),
+            (json!("x"), Some(0)),
+        ];
+        type Shape = (&'static str, fn(Value) -> Value);
+        let shapes: [Shape; 8] = [
+            (
+                "input_tokens",
+                |v| json!({"prompt_tokens": v, "completion_tokens": USAGE_COUNT_LIMIT}),
+            ),
+            (
+                "output_tokens",
+                |v| json!({"prompt_tokens": USAGE_COUNT_LIMIT, "completion_tokens": v}),
+            ),
+            (
+                "total_tokens",
+                |v| json!({"prompt_tokens": 1, "total_tokens": v}),
+            ),
+            (
+                "cache_read_tokens",
+                |v| json!({"prompt_tokens_details": {"cached_tokens": v}}),
+            ),
+            (
+                "cache_read_tokens",
+                |v| json!({"prompt_cache_hit_tokens": v}),
+            ),
+            (
+                "reasoning_tokens",
+                |v| json!({"completion_tokens_details": {"reasoning_tokens": v}}),
+            ),
+            (
+                "cache_creation_input_tokens",
+                |v| json!({"cache_creation_input_tokens": v}),
+            ),
+            (
+                "input_tokens",
+                |v| json!({"input_tokens": v, "output_tokens": v}),
+            ),
+        ];
+        for (key, shape) in shapes {
+            for (value, expected) in &values {
+                let usage = chunk(shape(value.clone()));
+                let got = normalize_usage(&usage);
+                match expected {
+                    Some(n) => {
+                        let normalized = got.unwrap_or_else(|e| panic!("{key} {value}: {e}"));
+                        if key == "total_tokens" {
+                            let total = if *n == 0 { 1 } else { *n };
+                            assert_eq!(normalized[key], total, "{value}");
+                        } else {
+                            assert_eq!(normalized[key], *n, "{key} {value}");
+                        }
+                    }
+                    None => {
+                        let error = got.expect_err(&format!("{key} {value}"));
+                        assert!(
+                            error.to_string().contains("past 9007199254740991"),
+                            "{error}"
+                        );
+                    }
+                }
+            }
+        }
+        // Both at the limit: the stated total is their exact sum.
+        let both = normalize_usage(&chunk(
+            json!({"prompt_tokens": limit, "completion_tokens": limit}),
+        ))
+        .unwrap();
+        assert_eq!(both["total_tokens"], 2 * limit);
     }
 
     #[test]
