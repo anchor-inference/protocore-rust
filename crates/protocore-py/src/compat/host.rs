@@ -360,7 +360,7 @@ impl HostObj {
             // Each call in its own copy: two branches of a batch calling at
             // once would otherwise enter one context from two threads.
             let run = || -> PyResult<Py<PyAny>> {
-                let copy = context.bind(py).call_method0("copy")?;
+                let copy = crate::rt::drive::CopyContext::copy(&*context, py)?;
                 let thunk = pyo3::types::PyCFunction::new_closure(py, None, None, {
                     let cell = LevelLock::new(Level::Cell, Some(make));
                     move |args: &Bound<'_, pyo3::types::PyTuple>, _kw| {
