@@ -30,6 +30,9 @@ def _python(code: str, **env: str) -> subprocess.CompletedProcess[str]:
         env=dict(os.environ, **env),
         capture_output=True,
         text=True,
+        # A child that hangs (a turn, a forked child the parent waits for)
+        # fails the test with TimeoutExpired instead of holding the run.
+        timeout=120,
     )
 
 
@@ -68,6 +71,8 @@ def test_a_forked_child_builds_its_own_runtime_and_runs_a_turn():
         + "parent = runtime_info()\n"
         + "pid = os.fork()\n"
         + "if pid == 0:\n"
+        + "    import signal\n"
+        + "    signal.alarm(20)\n"
         + "    ok = asyncio.run(turn()) == list(range(50))\n"
         + "    info = runtime_info()\n"
         + "    os._exit(0 if ok and info['runtime_pid'] == os.getpid() and info['runtimes_built'] == parent['runtimes_built'] + 1 else 3)\n"
