@@ -35,6 +35,7 @@
 //! | `("policy", i)` | snapshot the state's length, call `hosts[i](state, length)` inline, push its result |
 //! | `("loop_sleep", secs)` | sleep on the host loop's timer, cancellable |
 //! | `("monotonic",)` | emit `time.monotonic()` read through the trampoline |
+//! | `("loop_now",)` | emit the host loop's timer's `now()`, in seconds |
 //! | `("loop_job", i)` | call `hosts[i]()` as a job of the loop's queue (`on_loop`) |
 //! | `("log_exc", logger, msg, exc)` | a WARNING record for `logger` with the exception `exc` as its `exc_info` |
 //! | `("return", value)` | end the body with `value` (the value of an awaited coroutine) |
@@ -498,6 +499,7 @@ enum Step {
         host: Shared,
     },
     LoopSleep(Duration),
+    LoopNow,
     LoopJob {
         host: Shared,
     },
@@ -611,6 +613,7 @@ fn parse(py: Python<'_>, steps: &Bound<'_, PyAny>, hosts: &[Shared]) -> PyResult
             },
             "loop_sleep" => Step::LoopSleep(secs(&arg(1)?)?),
             "monotonic" => Step::Monotonic,
+            "loop_now" => Step::LoopNow,
             "loop_job" => Step::LoopJob {
                 host: host(&arg(1)?)?,
             },
@@ -950,6 +953,10 @@ async fn run_step(
             cancellable(sig, timer.sleep_until(deadline))
                 .await
                 .map_err(cancelled)?;
+        }
+        Step::LoopNow => {
+            let now = PyLoopTimer::new(drive.clone()).now().as_secs_f64();
+            emit(drive, Box::new(Float(now))).await?;
         }
         Step::Monotonic => {
             let now = PyClock::new(drive.clone()).monotonic();
