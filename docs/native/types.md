@@ -430,11 +430,6 @@ first); `model_computed_fields` is not published.
 
 Where the base answers otherwise, quietly, and the matrix does not ask:
 
-- A stamp read from text (`created_at="2026-01-02T03:04:05Z"`) carries
-  `datetime.timezone.utc`, where Pydantic's reader gives `TzInfo(0)`: the
-  same zone and instant, equal, the same `isoformat()`; only `repr` of the
-  `datetime` names another class. The matrix gives stamps as `datetime`
-  objects where it compares `repr`.
 - A message nested in another model (`LLMRequest.messages`) is dumped from
   the outer model's Rust value, so a nested `metadata` holding more than
   JSON data dumps as its data (bytes as base64, a set as a list, an unknown

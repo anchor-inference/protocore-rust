@@ -108,7 +108,6 @@ no longer differs fails the test.
 |---|---|---|
 | `<model>.construct`, `.construct_set` (nine models) | loud | `TypeError` naming `model_construct` where the pin stores an unconverted value |
 | `workspace.unit.copy.{bytearray,prefixed,text}.*` | loud | `ValueError` / `TypeError` where the pin keeps the value and fails on its JSON dump |
-| `<model>.repr`, `.str` | quiet, harmless | the zone of a parsed stamp prints as `datetime.timezone.utc`, the pin's as `TzInfo(0)`; equal, same `isoformat()` |
 
 `workspace.unit.copy.unvalidated.*` (a value the crate's bounds refuse, given to
 `model_copy(update=)`) differed quietly in the JSON dump; it no longer does and is
@@ -126,8 +125,6 @@ not a limit.
   convert (a stamp as text, a nested model as a mapping): `hit`, `outcome`,
   `provenance`, `record`, `skill_bundle`, `unit`, `write_request`,
   `write_result`, `ws_hit`. Loud.
-- **Base: the zone of a parsed stamp** is `datetime.timezone.utc` here and
-  Pydantic's `TzInfo(0)` there: equal and hashing alike, shown apart in `repr`.
 - **`model_copy(update=)` stores what it is given, and a Rust value cannot hold
   all of it.** `WorkspaceUnit.model_copy(update={"content": b"..."})` keeps the
   bytes (the in-memory workspace of the test support writes bodies this way).
