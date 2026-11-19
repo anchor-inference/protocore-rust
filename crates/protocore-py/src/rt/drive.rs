@@ -249,7 +249,7 @@ pub(crate) struct LoopSlot {
     /// The call being stepped inline and the future it waits on.
     pub(crate) inline: Option<(u64, Option<Py<PyAny>>)>,
     /// The consumer's task (`asyncio.current_task()` at the first step).
-    pub(crate) task: Option<Py<PyAny>>,
+    pub(crate) task: Option<ConsumerTask>,
     /// The context of each branch of a gather that called into the host:
     /// branch number -> `contextvars.Context`.
     pub(crate) branch_contexts: HashMap<u64, Py<PyAny>>,
@@ -259,6 +259,59 @@ pub(crate) struct LoopSlot {
     pub(crate) consumer_context: Option<Arc<Py<PyAny>>>,
     /// The callable that wakes the consuming task, for `loop.call_soon`.
     pub(crate) waker_callback: Option<Py<PyAny>>,
+}
+
+/// The consumer's task as a drive keeps it: a weak reference, so a stream
+/// left mid-turn in a cycle through that task (`Task -> TurnStream -> Task`)
+/// is garbage the collector finds while the turn still waits on its
+/// consumer - the drive is shared with the runtime's thread that polls the
+/// turn, which the collector cannot see. What the drive asks of the task
+/// itself is its context (`task.get_context()`, the same object for the
+/// task's whole life), kept strongly from the first step: the calls a
+/// drive makes after its consumer is gone are still made in a copy of it.
+pub(crate) struct ConsumerTask {
+    /// `weakref.ref(task)`; the task itself for one that takes no weak
+    /// reference (a host's task factory may make such tasks).
+    task: Py<PyAny>,
+    weak: bool,
+    /// `task.get_context()`; `None` for a task without one.
+    context: Option<Py<PyAny>>,
+}
+
+impl ConsumerTask {
+    /// Keep `task`, on the loop's thread at the first step.
+    pub(crate) fn new(task: &Bound<'_, PyAny>) -> Self {
+        let context = task.call_method0("get_context").ok().map(Bound::unbind);
+        match pyo3::types::PyWeakrefReference::new(task) {
+            Ok(weak) => Self {
+                task: weak.into_any().unbind(),
+                weak: true,
+                context,
+            },
+            Err(_) => Self {
+                task: task.clone().unbind(),
+                weak: false,
+                context,
+            },
+        }
+    }
+
+    /// The task, while it is alive.
+    pub(crate) fn task<'py>(&self, py: Python<'py>) -> Option<Bound<'py, PyAny>> {
+        use pyo3::types::PyWeakrefMethods;
+        let held = self.task.bind(py);
+        if !self.weak {
+            return Some(held.clone());
+        }
+        held.cast::<pyo3::types::PyWeakrefReference>()
+            .ok()
+            .and_then(|weak| weak.upgrade())
+    }
+
+    /// The task's context, which outlives the task here.
+    pub(crate) fn context(&self, py: Python<'_>) -> Option<Py<PyAny>> {
+        self.context.as_ref().map(|c| c.clone_ref(py))
+    }
 }
 
 tokio::task_local! {
@@ -594,17 +647,22 @@ impl DriveShared {
     /// Remember the consumer's task, on the loop's thread at the first step.
     /// Whether `task` is the task that consumes this drive.
     pub(crate) fn consumed_by(&self, task: &Bound<'_, PyAny>) -> bool {
-        self.slot.with(|s| {
-            s.task
-                .as_ref()
-                .is_some_and(|own| own.as_ptr() == task.as_ptr())
-        })
+        let py = task.py();
+        let own = self.slot.with(|s| s.task.as_ref().and_then(|t| t.task(py)));
+        // Released after the lock (see `turn_stream::set_inline`).
+        own.is_some_and(|own| own.as_ptr() == task.as_ptr())
     }
 
-    /// The consumer's task.
+    /// The consumer's task, while it is alive.
     pub(crate) fn consumer_task<'py>(&self, py: Python<'py>) -> Option<Bound<'py, PyAny>> {
+        self.slot.with(|s| s.task.as_ref().and_then(|t| t.task(py)))
+    }
+
+    /// The consumer task's context (`task.get_context()`), the task alive
+    /// or not; `None` for a drive stepped outside a task.
+    fn consumer_task_context(&self, py: Python<'_>) -> Option<Py<PyAny>> {
         self.slot
-            .with(|s| s.task.as_ref().map(|t| t.bind(py).clone()))
+            .with(|s| s.task.as_ref().and_then(|t| t.context(py)))
     }
 
     /// Whether the consumer is stepping a call of the host for this drive.
@@ -612,7 +670,7 @@ impl DriveShared {
         self.slot.with(|s| s.inline.is_some())
     }
 
-    pub(crate) fn set_consumer_task(&self, task: Option<Py<PyAny>>) {
+    pub(crate) fn set_consumer_task(&self, task: Option<ConsumerTask>) {
         let previous = self.slot.with(|s| std::mem::replace(&mut s.task, task));
         drop(previous);
     }
@@ -717,9 +775,11 @@ impl DriveShared {
         if ctl.cancel_requested.load(Ordering::Acquire) {
             return finish(py, Err(new_cancelled(py)));
         }
-        let task = self.slot.with(|s| s.task.as_ref().map(|t| t.clone_ref(py)));
-        let context = match (branch, task) {
-            (Some(branch), Some(task)) => self.branch_context(py, branch, task.bind(py)),
+        let task_context = self.consumer_task_context(py);
+        let context = match (branch, task_context) {
+            (Some(branch), Some(task_context)) => {
+                self.branch_context(py, branch, task_context.bind(py))
+            }
             _ => self.context_after_consumer(py),
         };
         match context {
@@ -735,9 +795,8 @@ impl DriveShared {
         let kept = match kept {
             Some(kept) => kept,
             None => {
-                let task = self.slot.with(|s| s.task.as_ref().map(|t| t.clone_ref(py)));
-                let made = match task {
-                    Some(task) => task.bind(py).call_method0("get_context")?,
+                let made = match self.consumer_task_context(py) {
+                    Some(context) => context.into_bound(py),
                     None => py.import("contextvars")?.call_method0("copy_context")?,
                 };
                 let made = Arc::new(made.call_method0("copy")?.unbind());
@@ -1074,12 +1133,13 @@ impl DriveShared {
     }
 
     /// The context of branch `branch`: a copy of the consumer task's context
-    /// at the branch's first call, kept for the branch's later calls.
+    /// (`task_context`) at the branch's first call, kept for the branch's
+    /// later calls.
     fn branch_context(
         &self,
         py: Python<'_>,
         branch: u64,
-        task: &Bound<'_, PyAny>,
+        task_context: &Bound<'_, PyAny>,
     ) -> PyResult<Py<PyAny>> {
         if let Some(found) = self
             .slot
@@ -1087,10 +1147,7 @@ impl DriveShared {
         {
             return Ok(found);
         }
-        let made = task
-            .call_method0("get_context")?
-            .call_method0("copy")?
-            .unbind();
+        let made = task_context.call_method0("copy")?.unbind();
         let kept = made.clone_ref(py);
         // Released after the lock (see `turn_stream::set_inline`).
         let previous = self.slot.with(|s| s.branch_contexts.insert(branch, kept));
@@ -1109,14 +1166,13 @@ impl DriveShared {
         if ctl.cancel_requested.load(Ordering::Acquire) || self.orphaned.load(Ordering::Acquire) {
             return finish(py, Err(new_cancelled(py)));
         }
-        let task = self.slot.with(|s| s.task.as_ref().map(|t| t.clone_ref(py)));
-        let Some(task) = task else {
+        let Some(task_context) = self.consumer_task_context(py) else {
             // No task whose context a branch copies (a drive stepped outside
             // a task): the consumer makes the task, in its own context.
             self.push(Request::Spawn { make, finish, ctl });
             return;
         };
-        let context = match self.branch_context(py, branch, task.bind(py)) {
+        let context = match self.branch_context(py, branch, task_context.bind(py)) {
             Ok(c) => c,
             Err(err) => return finish(py, Err(err)),
         };
@@ -1212,10 +1268,10 @@ impl DriveShared {
         }
         let me = self.me();
         let read = self.on_loop_blocking(move |py| {
-            let task = me.slot.with(|s| s.task.as_ref().map(|t| t.clone_ref(py)))?;
-            task.bind(py)
-                .call_method0("get_context")
-                .and_then(|c| c.call_method0("copy"))
+            let task_context = me.consumer_task_context(py)?;
+            task_context
+                .bind(py)
+                .call_method0("copy")
                 .ok()
                 .map(|c| Arc::new(c.unbind()))
         });

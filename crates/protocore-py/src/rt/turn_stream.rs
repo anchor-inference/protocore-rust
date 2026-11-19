@@ -337,7 +337,7 @@ fn start(slf: &Bound<'_, TurnStream>) -> Result<(), PyErr> {
     }
     let drive = new_drive(queue, body.events());
     drive.step_clock.restart();
-    drive.set_consumer_task((!task.is_none()).then(|| task.clone().unbind()));
+    drive.set_consumer_task((!task.is_none()).then(|| super::drive::ConsumerTask::new(&task)));
     // Begun inside a call of the host another drive's consumer - this very
     // task - is stepping: that drive's calls are made here meanwhile.
     if let Some(outer) = stepped_now() {

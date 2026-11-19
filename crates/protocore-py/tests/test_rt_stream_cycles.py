@@ -12,8 +12,14 @@ from __future__ import annotations
 
 import asyncio
 import gc
+import json
+import os
+import subprocess
+import sys
 import weakref
+from pathlib import Path
 
+PROBE = Path(__file__).with_name("test_rt_stream_abandon_probe.py")
 
 
 def _engine():
@@ -82,3 +88,84 @@ def test_a_task_holding_the_stream_it_stepped_is_collected_once_the_turn_ended()
     gone = _cycle(finish=True)
     gc.collect()
     assert gone() is None
+
+
+def test_a_task_holding_the_stream_it_left_mid_turn_is_collected() -> None:
+    """The turn still waits for its consumer to take the first event: the
+    runtime polls it, but keeps no strong hold of the consumer's task."""
+    gone = _cycle(finish=False)
+    gc.collect()
+    assert gone() is None
+
+
+def _pinned_tree() -> Path:
+    if os.environ.get("PROTOCORE_PINNED_TREE"):
+        return Path(os.environ["PROTOCORE_PINNED_TREE"])
+    root = Path(__file__).resolve().parents[3]
+    fields = dict(
+        line.split("=", 1) for line in (root / "export" / "UPSTREAM").read_text().splitlines()
+        if "=" in line and not line.startswith("#")
+    )
+    return root / "export" / "pinned" / fields["commit"].strip()
+
+
+def _abandoned(*args: str) -> dict:
+    env = {**os.environ, "PYTHONDONTWRITEBYTECODE": "1"}
+    out = subprocess.run([sys.executable, "-P", str(PROBE), *args], capture_output=True, text=True, env=env,
+                         timeout=300)
+    assert out.returncode == 0, out.stderr[-4000:]
+    return json.loads(out.stdout)
+
+
+def test_a_turn_left_mid_way_in_a_cycle_ends_as_the_pins_once_collected() -> None:
+    """The task, the engine and its provider are freed, the engine is left in
+    the pin's state and no lifecycle coordinate fires that the pin does not
+    fire - with the loop closed and with it still running."""
+    tree = _pinned_tree()
+    assert (tree / "protocore").is_dir(), f"no pinned checkout at {tree}; set PROTOCORE_PINNED_TREE"
+    pin, wheel = _abandoned(str(tree)), _abandoned()
+    assert pin["loop_closed"]["task_freed"] and pin["loop_running"]["engine_freed"], pin
+    assert wheel == pin
+
+
+def _rss_anon_kib() -> int:
+    for line in Path("/proc/self/status").read_text().splitlines():
+        if line.startswith("RssAnon:"):
+            return int(line.split()[1])
+    raise AssertionError("no RssAnon in /proc/self/status")
+
+
+def test_a_thousand_turns_left_mid_way_leave_nothing_behind() -> None:
+    """Turns left after their first event, each in a cycle through its task,
+    on one running loop: once collected, none is held (every task is freed)
+    and the anonymous memory of the process does not grow with their number."""
+    from protocore.runtime import query
+
+    loop = asyncio.new_event_loop()
+
+    async def step():
+        stream = _opener(query._query_raw)(_engine())
+        await stream.next()
+        asyncio.current_task().kept = stream
+
+    def leave(count: int) -> list:
+        refs = []
+        for _ in range(count):
+            task = loop.create_task(step())
+            loop.run_until_complete(task)
+            refs.append(weakref.ref(task))
+            del task
+        for _ in range(3):
+            loop.run_until_complete(asyncio.sleep(0))
+            gc.collect()
+        return refs
+
+    try:
+        leave(200)
+        before = _rss_anon_kib()
+        refs = leave(1000)
+        after = _rss_anon_kib()
+    finally:
+        loop.close()
+    assert sum(ref() is not None for ref in refs) == 0
+    assert after - before < 4096, f"RssAnon grew by {after - before} KiB over 1000 turns left mid-way"

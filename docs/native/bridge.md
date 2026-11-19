@@ -379,8 +379,14 @@ while the host collects.
 
 A turn stream reports its event loop and its consumer's task, and a clear
 drops them, so a task whose result is a stream it ran to the end is collected.
-A stream left mid-turn is held by the runtime, which polls the turn and keeps
-the consumer's task until the turn ends.
+The drive, which the runtime's thread that polls the turn shares, keeps only a
+weak reference to the consumer's task, and that task's context
+(`task.get_context()`, in a copy of which the drive's later calls are made):
+a stream left mid-turn in a cycle through its task is garbage the collector
+finds while the turn still waits for its consumer, and once the stream goes
+the turn is closed, as the pin's generator is left when it is collected
+(`test_rt_stream_cycles.py`, with the pin's answer from
+`test_rt_stream_abandon_probe.py`).
 
 ## exc_info
 
