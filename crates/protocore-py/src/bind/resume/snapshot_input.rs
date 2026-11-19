@@ -11,35 +11,54 @@
 //! (`resume::is_snapshot_field`) are converted here; any other key is left
 //! as it is, never read.
 //!
-//! What is converted is held to an input budget first, walked without
-//! recursion, so that a snapshot from an untrusted store cannot exhaust the
-//! stack or the memory of the conversion: the nesting depth, the number of
-//! values, and the characters of all text (keys included). Past any of the
-//! three the resume is refused with `ValueError` naming the field and the
-//! limit, before anything changed. The limits are read at each resume from
-//! the environment:
+//! What is read is held to an input budget, counted as it is read, before
+//! anything is copied for it: the nesting depth, the number of values, and
+//! the characters of all text (keys included). Past any of the three the
+//! resume is refused with `ValueError` naming the field and the limit,
+//! before anything changed. The limits are read at each resume from the
+//! environment:
 //!
 //! | variable | default | what |
 //! |---|---|---|
-//! | `PROTOCORE_SNAPSHOT_MAX_DEPTH` | 256 | levels of nesting below the payload |
+//! | `PROTOCORE_SNAPSHOT_MAX_DEPTH` | 256 (also the most it may be) | levels of nesting below the payload |
 //! | `PROTOCORE_SNAPSHOT_MAX_VALUES` | 16 777 216 | values (containers, scalars and keys) |
 //! | `PROTOCORE_SNAPSHOT_MAX_TEXT` | 268 435 456 | characters of text and keys |
+//!
+//! The budget is spent in two places, both before the work they guard:
+//!
+//! - [`precheck`], on the mapping as the host handed it, before the schema
+//!   migration: the top-level keys (the migration copies the mapping, so an
+//!   unknown key is not read but is counted), and, for a payload of an older
+//!   version, every field the upcasters read (they rebuild the history).
+//! - [`snapshot_document`], on the migrated payload: the conversion itself.
+//!
+//! Both are one loop over an explicit stack of open containers, never a
+//! recursion, so the depth of the input costs heap and not the caller's
+//! stack (a host thread started with a small `threading.stack_size()`); a
+//! container's length is checked against what is left of the budget before
+//! any of its items is read, so a refused input costs no more than the
+//! budget allows. For the JSON types (`dict`, `list`, `tuple`, `str`, `int`,
+//! `float`, `bool`, `None`) the count is exact; any other container (a
+//! `Mapping`, a `Sequence`, a `set`, a dataclass) is counted by its `len()`
+//! and read through its own protocol, as the conversion has always read it.
 
-use pyo3::exceptions::PyValueError;
+use pyo3::exceptions::{PyRuntimeError, PyValueError};
+use pyo3::ffi;
 use pyo3::prelude::*;
 use pyo3::types::{
-    PyBool, PyByteArray, PyBytes, PyDict, PyFloat, PyInt, PyList, PyMapping, PySequence, PyString,
-    PyTuple,
+    PyBool, PyByteArray, PyBytes, PyDict, PyFloat, PyFrozenSet, PyInt, PyList, PyMapping,
+    PySequence, PySet, PyString, PyTuple,
 };
-use serde_json::{Map, Value};
+use serde_json::{Map, Number, Value};
 
-/// The deepest nesting a snapshot may have. A message's metadata and a tool
-/// call's arguments are held to `MAX_DATA_NESTING_DEPTH` (200) by their own
-/// models, five levels below the payload
+/// The deepest nesting a snapshot may have, and the most
+/// `PROTOCORE_SNAPSHOT_MAX_DEPTH` may ask for. A message's metadata and a
+/// tool call's arguments are held to `MAX_DATA_NESTING_DEPTH` (200) by their
+/// own models, five levels below the payload
 /// (`history[i].content_blocks[j].input`), so a payload an engine wrote
-/// stays below 206. The conversion recurses once per level; 256 levels
-/// convert on a thread of 256 KiB of stack (400 do, 600 overflow it), the
-/// smallest the walks of the crate are held to.
+/// stays below 206. The conversion here does not recurse; the bound is the
+/// one the crate's own readers of the document (deserialisation, clone,
+/// drop) are measured against on a worker and on a host thread of 256 KiB.
 pub const DEFAULT_MAX_DEPTH: usize = 256;
 /// The most values a snapshot may hold: a history of 3 000 messages is about
 /// 10^5; 2^24 leaves two orders of magnitude for long runs.
@@ -48,6 +67,15 @@ pub const DEFAULT_MAX_VALUES: usize = 1 << 24;
 /// UTF-8): far more than any context window, and the bound on what one
 /// conversion copies.
 pub const DEFAULT_MAX_TEXT: usize = 1 << 28;
+
+/// The keys an upcaster of an older payload reads besides the payload's own
+/// fields (`_v3_to_v4`, `_v5_to_v6`, `_v6_to_v7`).
+const UPCASTER_INPUT_FIELDS: &[&str] = &[
+    "run_work_ledger",
+    "subagent_tree_budget",
+    "pending_approval_tool_call_id",
+    "context_manager_pinned_tools",
+];
 
 /// The input budget of one resume.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -82,17 +110,26 @@ fn env_limit(name: &str, default: usize) -> PyResult<usize> {
 }
 
 impl SnapshotBudget {
-    /// The budget the environment sets, the defaults otherwise.
+    /// The budget the environment sets, the defaults otherwise. The depth
+    /// may be lowered, never raised past [`DEFAULT_MAX_DEPTH`].
     pub fn from_env() -> PyResult<Self> {
+        let max_depth = env_limit("PROTOCORE_SNAPSHOT_MAX_DEPTH", DEFAULT_MAX_DEPTH)?;
+        if max_depth > DEFAULT_MAX_DEPTH {
+            return Err(PyValueError::new_err(format!(
+                "PROTOCORE_SNAPSHOT_MAX_DEPTH={max_depth} is past {DEFAULT_MAX_DEPTH}, the deepest \
+                 nesting a native engine reads a snapshot at"
+            )));
+        }
         Ok(Self {
-            max_depth: env_limit("PROTOCORE_SNAPSHOT_MAX_DEPTH", DEFAULT_MAX_DEPTH)?,
+            max_depth,
             max_values: env_limit("PROTOCORE_SNAPSHOT_MAX_VALUES", DEFAULT_MAX_VALUES)?,
             max_text: env_limit("PROTOCORE_SNAPSHOT_MAX_TEXT", DEFAULT_MAX_TEXT)?,
         })
     }
 }
 
-/// What the walk has counted so far, over the whole snapshot.
+/// What has been counted so far, over the whole snapshot.
+#[derive(Default)]
 struct Spent {
     values: usize,
     text: usize,
@@ -104,92 +141,510 @@ fn over(field: &str, what: String, variable: &str) -> PyErr {
     ))
 }
 
-/// Count `value` against the budget, without recursion.
-fn walk<'py>(
-    value: &Bound<'py, PyAny>,
-    field: &str,
-    budget: &SnapshotBudget,
-    spent: &mut Spent,
-) -> PyResult<()> {
-    let mut stack: Vec<(Bound<'py, PyAny>, usize)> = vec![(value.clone(), 1)];
-    while let Some((value, depth)) = stack.pop() {
-        spent.values += 1;
-        if spent.values > budget.max_values {
+fn not_json(field: &str, detail: impl std::fmt::Display) -> PyErr {
+    PyValueError::new_err(format!(
+        "the snapshot is not JSON: field '{field}': {detail}"
+    ))
+}
+
+impl Spent {
+    fn values(&mut self, n: usize, budget: &SnapshotBudget, field: &str) -> PyResult<()> {
+        self.values = self.values.saturating_add(n);
+        if self.values > budget.max_values {
             return Err(over(
                 field,
                 format!("brings the snapshot past {} values", budget.max_values),
                 "PROTOCORE_SNAPSHOT_MAX_VALUES",
             ));
         }
-        let mut text = |chars: usize| -> PyResult<()> {
-            spent.text = spent.text.saturating_add(chars);
-            if spent.text > budget.max_text {
-                return Err(over(
-                    field,
-                    format!(
-                        "brings the snapshot past {} characters of text",
-                        budget.max_text
-                    ),
-                    "PROTOCORE_SNAPSHOT_MAX_TEXT",
-                ));
-            }
-            Ok(())
-        };
-        let mut children = |items: Vec<Bound<'py, PyAny>>| -> PyResult<()> {
-            if items.is_empty() {
-                return Ok(());
-            }
-            if depth >= budget.max_depth {
-                return Err(over(
-                    field,
-                    format!("nests deeper than {} levels", budget.max_depth),
-                    "PROTOCORE_SNAPSHOT_MAX_DEPTH",
-                ));
-            }
-            stack.extend(items.into_iter().map(|item| (item, depth + 1)));
-            Ok(())
-        };
-        if value.is_none()
-            || value.is_instance_of::<PyInt>()
-            || value.is_instance_of::<PyFloat>()
-            || value.is_instance_of::<PyBool>()
-        {
-            continue;
+        Ok(())
+    }
+
+    /// Whether `n` more values still fit, without spending them: the check
+    /// a container's length takes before any item is read.
+    fn room_for(&self, n: usize, budget: &SnapshotBudget, field: &str) -> PyResult<()> {
+        if self.values.saturating_add(n) > budget.max_values {
+            return Err(over(
+                field,
+                format!("brings the snapshot past {} values", budget.max_values),
+                "PROTOCORE_SNAPSHOT_MAX_VALUES",
+            ));
         }
-        if let Ok(string) = value.cast::<PyString>() {
-            text(string.len()?)?;
-        } else if let Ok(bytes) = value.cast::<PyBytes>() {
-            text(bytes.as_bytes().len())?;
-        } else if let Ok(bytes) = value.cast::<PyByteArray>() {
-            text(bytes.len())?;
-        } else if let Ok(dict) = value.cast::<PyDict>() {
-            let mut items = Vec::with_capacity(dict.len() * 2);
-            for (key, item) in dict.iter() {
-                items.push(key);
-                items.push(item);
+        Ok(())
+    }
+
+    fn text(&mut self, chars: usize, budget: &SnapshotBudget, field: &str) -> PyResult<()> {
+        self.text = self.text.saturating_add(chars);
+        if self.text > budget.max_text {
+            return Err(over(
+                field,
+                format!(
+                    "brings the snapshot past {} characters of text",
+                    budget.max_text
+                ),
+                "PROTOCORE_SNAPSHOT_MAX_TEXT",
+            ));
+        }
+        Ok(())
+    }
+}
+
+/// The next entry of a dict, read in place (`PyDict_Next`); a dict whose
+/// size changed under the walk is the interpreter's `RuntimeError`.
+fn dict_next<'py>(
+    dict: &Bound<'py, PyDict>,
+    position: &mut ffi::Py_ssize_t,
+    len: usize,
+) -> PyResult<Option<(Bound<'py, PyAny>, Bound<'py, PyAny>)>> {
+    if dict.len() != len {
+        return Err(PyRuntimeError::new_err(
+            "dictionary changed size during iteration",
+        ));
+    }
+    let (mut key, mut value) = (std::ptr::null_mut(), std::ptr::null_mut());
+    // SAFETY: `dict` is a live dict and the GIL is held (`Bound`); the call
+    // only reads the entry at `position` and moves it on. It is bounds-checked
+    // against the dict's current table on every call, so a dict changed by
+    // Python code between two calls is read safely (and caught above).
+    let found = unsafe { ffi::PyDict_Next(dict.as_ptr(), position, &mut key, &mut value) };
+    if found == 0 {
+        return Ok(None);
+    }
+    let py = dict.py();
+    // SAFETY: both pointers are borrowed references the dict holds, valid
+    // until Python code runs; a strong reference is taken of each at once,
+    // before anything else can run.
+    let pair = unsafe {
+        (
+            Bound::from_borrowed_ptr(py, key),
+            Bound::from_borrowed_ptr(py, value),
+        )
+    };
+    Ok(Some(pair))
+}
+
+/// Where the items of an open container come from.
+enum Source<'py> {
+    /// A dict, read in place.
+    Dict {
+        dict: Bound<'py, PyDict>,
+        position: ffi::Py_ssize_t,
+        len: usize,
+    },
+    /// A list, read by index.
+    List(Bound<'py, PyList>, usize),
+    /// A tuple, read by index.
+    Tuple(Bound<'py, PyTuple>, usize),
+    /// Any other sequence, read by index up to the length it stated.
+    Sequence(Bound<'py, PySequence>, usize, usize),
+    /// Keys and values read out of a mapping or a dataclass.
+    Pairs(Bound<'py, PyList>, Bound<'py, PyList>, usize),
+}
+
+/// What an open container has built so far.
+enum Built {
+    Array(Vec<Value>),
+    Object(Map<String, Value>, Option<String>),
+}
+
+struct Open<'py> {
+    source: Source<'py>,
+    depth: usize,
+    built: Built,
+}
+
+/// One step of a container: its next item (with the key it goes under, for
+/// a mapping), or the end.
+enum Step<'py> {
+    Item(Option<Bound<'py, PyAny>>, Bound<'py, PyAny>),
+    End,
+}
+
+impl<'py> Open<'py> {
+    fn next(&mut self) -> PyResult<Step<'py>> {
+        let step = match &mut self.source {
+            Source::Dict {
+                dict,
+                position,
+                len,
+            } => match dict_next(dict, position, *len)? {
+                Some((key, value)) => Step::Item(Some(key), value),
+                None => Step::End,
+            },
+            Source::List(list, index) => {
+                // A list changed by Python code under the walk ends where it
+                // ends now.
+                if *index < list.len() {
+                    *index += 1;
+                    Step::Item(None, list.get_item(*index - 1)?)
+                } else {
+                    Step::End
+                }
             }
-            children(items)?;
-        } else if let Ok(list) = value.cast::<PyList>() {
-            children(list.iter().collect())?;
-        } else if let Ok(tuple) = value.cast::<PyTuple>() {
-            children(tuple.iter().collect())?;
-        } else if let Ok(mapping) = value.cast::<PyMapping>() {
-            let mut items = Vec::new();
-            for pair in mapping.items()?.iter() {
-                let (key, item): (Bound<'py, PyAny>, Bound<'py, PyAny>) = pair.extract()?;
-                items.push(key);
-                items.push(item);
+            Source::Tuple(tuple, index) => {
+                if *index < tuple.len() {
+                    *index += 1;
+                    Step::Item(None, tuple.get_item(*index - 1)?)
+                } else {
+                    Step::End
+                }
             }
-            children(items)?;
-        } else if let Ok(sequence) = value.cast::<PySequence>() {
-            let mut items = Vec::new();
-            for item in sequence.try_iter()? {
-                items.push(item?);
+            Source::Sequence(sequence, index, len) => {
+                if *index < *len {
+                    *index += 1;
+                    Step::Item(None, sequence.get_item(*index - 1)?)
+                } else {
+                    Step::End
+                }
             }
-            children(items)?;
+            Source::Pairs(keys, values, index) => {
+                if *index < keys.len() {
+                    *index += 1;
+                    Step::Item(
+                        Some(keys.get_item(*index - 1)?),
+                        values.get_item(*index - 1)?,
+                    )
+                } else {
+                    Step::End
+                }
+            }
+        };
+        Ok(step)
+    }
+
+    fn finish(self) -> Value {
+        match self.built {
+            Built::Array(items) => Value::Array(items),
+            Built::Object(map, _) => Value::Object(map),
+        }
+    }
+}
+
+/// What one value is: a scalar converted, or a container to open with the
+/// number of items it holds.
+enum Read<'py> {
+    Scalar(Value),
+    Container(Source<'py>, usize, bool),
+}
+
+fn type_name(value: &Bound<'_, PyAny>) -> String {
+    value
+        .get_type()
+        .qualname()
+        .map_or_else(|_| "unknown".to_owned(), |name| name.to_string())
+}
+
+/// Read one value, in the order (and with the outcomes) of the conversion
+/// the bindings used before (`pythonize::depythonize` into a JSON value):
+/// `None`, `bool`, `int`, `list`/`tuple`, `dict`, `str`, `bytes`, `float`,
+/// `set`, any `Sequence`, any `Mapping`, a dataclass. A string's characters
+/// are spent before it is copied.
+fn read<'py>(
+    value: &Bound<'py, PyAny>,
+    field: &str,
+    budget: &SnapshotBudget,
+    spent: &mut Spent,
+    build: bool,
+) -> PyResult<Read<'py>> {
+    let py = value.py();
+    if value.is_none() {
+        return Ok(Read::Scalar(Value::Null));
+    }
+    if value.is_instance_of::<PyBool>() {
+        return Ok(Read::Scalar(Value::Bool(value.is_truthy()?)));
+    }
+    if let Ok(int) = value.cast::<PyInt>() {
+        let number = if let Ok(n) = int.extract::<i64>() {
+            Number::from(n)
+        } else if let Ok(n) = int.extract::<u64>() {
+            Number::from(n)
+        } else {
+            return Err(not_json(field, "JSON number out of range"));
+        };
+        return Ok(Read::Scalar(Value::Number(number)));
+    }
+    if let Ok(list) = value.cast::<PyList>() {
+        let len = list.len();
+        return Ok(Read::Container(Source::List(list.clone(), 0), len, false));
+    }
+    if let Ok(tuple) = value.cast::<PyTuple>() {
+        let len = tuple.len();
+        return Ok(Read::Container(Source::Tuple(tuple.clone(), 0), len, false));
+    }
+    if let Ok(dict) = value.cast::<PyDict>() {
+        let len = dict.len();
+        return Ok(Read::Container(
+            Source::Dict {
+                dict: dict.clone(),
+                position: 0,
+                len,
+            },
+            len,
+            true,
+        ));
+    }
+    if let Ok(string) = value.cast::<PyString>() {
+        spent.text(string.len()?, budget, field)?;
+        if !build {
+            return Ok(Read::Scalar(Value::Null));
+        }
+        let text = string.to_cow().map_err(|e| not_json(field, e))?;
+        return Ok(Read::Scalar(Value::String(text.into_owned())));
+    }
+    if let Ok(bytes) = value.cast::<PyBytes>() {
+        spent.text(bytes.as_bytes().len(), budget, field)?;
+        return Err(not_json(
+            field,
+            "invalid type: byte array, expected any valid JSON value",
+        ));
+    }
+    if let Ok(bytes) = value.cast::<PyByteArray>() {
+        spent.text(bytes.len(), budget, field)?;
+        return Err(not_json(
+            field,
+            "unexpected type: 'bytearray' object is not an instance of 'bytes'",
+        ));
+    }
+    if value.is_instance_of::<PyFloat>() {
+        let float: f64 = value.extract()?;
+        return Ok(Read::Scalar(
+            Number::from_f64(float).map_or(Value::Null, Value::Number),
+        ));
+    }
+    let as_list = |len: usize, iterable: &Bound<'py, PyAny>| -> PyResult<Read<'py>> {
+        spent.room_for(len, budget, field)?;
+        let list = PyList::empty(py);
+        for item in iterable.try_iter()? {
+            list.append(item?)?;
+        }
+        let len = list.len();
+        Ok(Read::Container(Source::List(list, 0), len, false))
+    };
+    if let Ok(set) = value.cast::<PySet>() {
+        return as_list(set.len(), value);
+    }
+    if let Ok(set) = value.cast::<PyFrozenSet>() {
+        return as_list(set.len(), value);
+    }
+    if let Ok(sequence) = value.cast::<PySequence>() {
+        let len = sequence.len()?;
+        return Ok(Read::Container(
+            Source::Sequence(sequence.clone(), 0, len),
+            len,
+            false,
+        ));
+    }
+    if let Ok(mapping) = value.cast::<PyMapping>() {
+        let len = mapping.len()?;
+        spent.room_for(len.saturating_mul(2), budget, field)?;
+        let keys = mapping.keys()?;
+        let values = mapping.values()?;
+        return Ok(Read::Container(Source::Pairs(keys, values, 0), len, true));
+    }
+    if let Some(fields) = value.getattr_opt(pyo3::intern!(py, "__dataclass_fields__"))? {
+        let fields = fields
+            .cast::<PyDict>()
+            .map_err(|e| not_json(field, PyErr::from(e)))?;
+        let len = fields.len();
+        spent.room_for(len.saturating_mul(2), budget, field)?;
+        let attributes = value.getattr(pyo3::intern!(py, "__dict__"))?;
+        let attributes = attributes
+            .cast::<PyDict>()
+            .map_err(|e| not_json(field, PyErr::from(e)))?;
+        let keys = fields.keys();
+        let values = PyList::empty(py);
+        for key in keys.iter() {
+            let item = attributes
+                .get_item(&key)?
+                .ok_or_else(|| pyo3::exceptions::PyKeyError::new_err(key.clone().unbind()))?;
+            values.append(item)?;
+        }
+        return Ok(Read::Container(Source::Pairs(keys, values, 0), len, true));
+    }
+    Err(not_json(
+        field,
+        format!("unsupported type {}", type_name(value)),
+    ))
+}
+
+/// Convert `value` within the budget (`build`), or only count it against
+/// the budget (`!build`, the result is then a placeholder). One loop over
+/// an explicit stack of open containers: the depth of the value is never
+/// the depth of a Rust or a C stack.
+fn convert(
+    value: &Bound<'_, PyAny>,
+    field: &str,
+    budget: &SnapshotBudget,
+    spent: &mut Spent,
+    build: bool,
+) -> PyResult<Value> {
+    let mut stack: Vec<Open<'_>> = Vec::new();
+    let mut next: Option<Bound<'_, PyAny>> = Some(value.clone());
+    loop {
+        // A value to read: the root, or the item a container just gave.
+        let done = if let Some(value) = next.take() {
+            spent.values(1, budget, field)?;
+            let depth = stack.last().map_or(1, |open| open.depth + 1);
+            match read(&value, field, budget, spent, build)? {
+                Read::Scalar(scalar) => Some(scalar),
+                Read::Container(source, len, mapping) => {
+                    if len > 0 && depth >= budget.max_depth {
+                        return Err(over(
+                            field,
+                            format!("nests deeper than {} levels", budget.max_depth),
+                            "PROTOCORE_SNAPSHOT_MAX_DEPTH",
+                        ));
+                    }
+                    // Every item (and every key) is a value: the length is
+                    // held to what is left before any of them is read.
+                    let items = if mapping { len.saturating_mul(2) } else { len };
+                    spent.room_for(items, budget, field)?;
+                    let capacity = if build { len } else { 0 };
+                    let built = if mapping {
+                        Built::Object(Map::with_capacity(capacity), None)
+                    } else {
+                        Built::Array(Vec::with_capacity(capacity))
+                    };
+                    stack.push(Open {
+                        source,
+                        depth,
+                        built,
+                    });
+                    None
+                }
+            }
+        } else {
+            None
+        };
+        if let Some(done) = done {
+            match stack.last_mut() {
+                None => return Ok(done),
+                Some(open) => match &mut open.built {
+                    Built::Array(items) => {
+                        if build {
+                            items.push(done);
+                        }
+                    }
+                    Built::Object(map, key) => {
+                        if let Some(key) = key.take() {
+                            map.insert(key, done);
+                        }
+                    }
+                },
+            }
+        }
+        // The next item of the innermost open container, or close it.
+        let Some(open) = stack.last_mut() else {
+            continue;
+        };
+        match open.next()? {
+            Step::Item(key, item) => {
+                if let Some(key) = key {
+                    spent.values(1, budget, field)?;
+                    let Ok(key) = key.cast::<PyString>() else {
+                        return Err(not_json(
+                            field,
+                            format!(
+                                "unexpected type: '{}' object is not an instance of 'str'",
+                                type_name(&key)
+                            ),
+                        ));
+                    };
+                    spent.text(key.len()?, budget, field)?;
+                    let key = key.to_cow().map_err(|e| not_json(field, e))?;
+                    if let Built::Object(_, pending) = &mut open.built {
+                        *pending = build.then(|| key.into_owned());
+                    }
+                }
+                next = Some(item);
+            }
+            Step::End => {
+                let Some(closed) = stack.pop() else {
+                    continue;
+                };
+                let closed = closed.finish();
+                match stack.last_mut() {
+                    None => return Ok(closed),
+                    Some(parent) => match &mut parent.built {
+                        Built::Array(items) => {
+                            if build {
+                                items.push(closed);
+                            }
+                        }
+                        Built::Object(map, key) => {
+                            if let Some(key) = key.take() {
+                                map.insert(key, closed);
+                            }
+                        }
+                    },
+                }
+            }
+        }
+    }
+}
+
+/// Whether `key` is read by the resume of a payload at `current`, or (for an
+/// older payload) by an upcaster on the way.
+fn is_read(key: &str, current: bool) -> bool {
+    protocore::runtime::query_engine::resume::is_snapshot_field(key)
+        || (!current && UPCASTER_INPUT_FIELDS.contains(&key))
+}
+
+/// The top-level fields of `payload` that `is_read`, one at a time, read
+/// in place; the walk stops at the first refusal.
+fn each_read_field<'py>(
+    payload: &Bound<'py, PyDict>,
+    current: bool,
+    mut body: impl FnMut(&str, &Bound<'py, PyAny>) -> PyResult<()>,
+) -> PyResult<()> {
+    let len = payload.len();
+    let mut position = 0;
+    while let Some((key, value)) = dict_next(payload, &mut position, len)? {
+        let Ok(key) = key.cast::<PyString>() else {
+            continue;
+        };
+        let key = key.to_str()?;
+        if is_read(key, current) {
+            body(key, &value)?;
         }
     }
     Ok(())
+}
+
+/// The budget of the mapping the host handed over, spent before the schema
+/// migration copies it: every top-level key is counted (the copy is of all
+/// of them), and a payload of an older version, which the upcasters rebuild,
+/// is counted wherever they read it. A value that is not a dict is left to
+/// the migration, which refuses it before it copies anything.
+pub fn precheck(snapshot: &Bound<'_, PyAny>, budget: &SnapshotBudget) -> PyResult<()> {
+    let Ok(payload) = snapshot.cast::<PyDict>() else {
+        return Ok(());
+    };
+    let mut spent = Spent::default();
+    if payload.len() > budget.max_values {
+        return Err(PyValueError::new_err(format!(
+            "the snapshot is refused: its top level ({} keys) brings the snapshot past {} values \
+             (the limit is set by PROTOCORE_SNAPSHOT_MAX_VALUES)",
+            payload.len(),
+            budget.max_values
+        )));
+    }
+    spent.values = payload.len();
+    let current = payload
+        .get_item(protocore::contracts::snapshot::SNAPSHOT_SCHEMA_KEY)?
+        .is_some_and(|version| {
+            !version.is_instance_of::<PyBool>()
+                && version.extract::<i64>().ok()
+                    == Some(protocore::contracts::snapshot::SNAPSHOT_SCHEMA_VERSION)
+        });
+    if current {
+        // The migration of a payload at the current version copies the
+        // mapping and nothing under it; the conversion counts the rest.
+        return Ok(());
+    }
+    each_read_field(payload, false, |key, value| {
+        convert(value, key, budget, &mut spent, false).map(drop)
+    })
 }
 
 /// The fields of `migrated` the resume reads, converted to JSON within the
@@ -198,26 +653,34 @@ pub fn snapshot_document(
     migrated: &Bound<'_, PyAny>,
     budget: &SnapshotBudget,
 ) -> PyResult<Map<String, Value>> {
+    let mut spent = Spent::default();
     let Ok(payload) = migrated.cast::<PyDict>() else {
         // Not a dict: the conversion says what it is not.
-        return pythonize::depythonize(migrated)
-            .map_err(|e| PyValueError::new_err(format!("the snapshot is not JSON: {e}")));
-    };
-    let mut spent = Spent { values: 0, text: 0 };
-    let mut out = Map::new();
-    for (key, value) in payload.iter() {
-        let Ok(key) = key.cast::<PyString>() else {
-            continue;
+        let value = convert(migrated, "<snapshot>", budget, &mut spent, true)?;
+        return match value {
+            Value::Object(map) => Ok(map),
+            other => Err(PyValueError::new_err(format!(
+                "the snapshot is not JSON: invalid type: {}, expected a map",
+                json_kind(&other)
+            ))),
         };
-        let key = key.to_str()?;
-        if !protocore::runtime::query_engine::resume::is_snapshot_field(key) {
-            continue;
-        }
-        walk(&value, key, budget, &mut spent)?;
-        let document: Value = pythonize::depythonize(&value).map_err(|e| {
-            PyValueError::new_err(format!("the snapshot is not JSON: field '{key}': {e}"))
-        })?;
+    };
+    let mut out = Map::new();
+    each_read_field(payload, true, |key, value| {
+        let document = convert(value, key, budget, &mut spent, true)?;
         out.insert(key.to_owned(), document);
-    }
+        Ok(())
+    })?;
     Ok(out)
+}
+
+fn json_kind(value: &Value) -> &'static str {
+    match value {
+        Value::Null => "unit value",
+        Value::Bool(_) => "boolean",
+        Value::Number(_) => "number",
+        Value::String(_) => "string",
+        Value::Array(_) => "sequence",
+        Value::Object(_) => "map",
+    }
 }
