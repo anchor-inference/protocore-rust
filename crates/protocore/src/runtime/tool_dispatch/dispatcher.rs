@@ -17,8 +17,8 @@ use std::collections::{BTreeSet, HashSet};
 use std::sync::{Arc, LazyLock};
 use std::time::Duration;
 
+use crate::runtime::text_analysis::pyre::Regex;
 use futures::future::BoxFuture;
-use regex::Regex;
 use serde_json::{Map, Value, json};
 
 use super::near_names::get_close_matches;

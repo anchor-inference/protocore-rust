@@ -186,6 +186,114 @@ class _EngineSummarisedIds(_abc.MutableSet):
     def __repr__(self):
         return repr(set(self))
 
+    # The pin's field is a `set`: so is this one to `isinstance` (which
+    # reads `__class__`), every method of a `set` answers as one, and a copy
+    # or a pickle is a plain `set`. `type(x)` stays this class, whose writes
+    # reach the engine's state.
+    @property
+    def __class__(self):
+        return set
+
+    @classmethod
+    def _from_iterable(cls, items):
+        return set(items)
+
+    # A `set`'s operators take sets only (`s | [x]` is a `TypeError`).
+    def __or__(self, other):
+        return set(self) | other if isinstance(other, (set, frozenset)) else NotImplemented
+
+    def __ror__(self, other):
+        return set(other) | set(self) if isinstance(other, (set, frozenset)) else NotImplemented
+
+    def __and__(self, other):
+        return set(self) & other if isinstance(other, (set, frozenset)) else NotImplemented
+
+    def __rand__(self, other):
+        return set(other) & set(self) if isinstance(other, (set, frozenset)) else NotImplemented
+
+    def __sub__(self, other):
+        return set(self) - other if isinstance(other, (set, frozenset)) else NotImplemented
+
+    def __rsub__(self, other):
+        return set(other) - set(self) if isinstance(other, (set, frozenset)) else NotImplemented
+
+    def __xor__(self, other):
+        return set(self) ^ other if isinstance(other, (set, frozenset)) else NotImplemented
+
+    def __rxor__(self, other):
+        return set(other) ^ set(self) if isinstance(other, (set, frozenset)) else NotImplemented
+
+    def __ior__(self, other):
+        if not isinstance(other, (set, frozenset)):
+            return NotImplemented
+        self.update(other)
+        return self
+
+    def __iand__(self, other):
+        if not isinstance(other, (set, frozenset)):
+            return NotImplemented
+        self.intersection_update(other)
+        return self
+
+    def __isub__(self, other):
+        if not isinstance(other, (set, frozenset)):
+            return NotImplemented
+        self.difference_update(other)
+        return self
+
+    def __ixor__(self, other):
+        if not isinstance(other, (set, frozenset)):
+            return NotImplemented
+        self.symmetric_difference_update(other)
+        return self
+
+    def __reduce__(self):
+        return (set, (list(self),))
+
+    def copy(self):
+        return set(self)
+
+    def union(self, *others):
+        return set(self).union(*others)
+
+    def intersection(self, *others):
+        return set(self).intersection(*others)
+
+    def difference(self, *others):
+        return set(self).difference(*others)
+
+    def symmetric_difference(self, other):
+        return set(self).symmetric_difference(other)
+
+    def issubset(self, other):
+        return set(self).issubset(other)
+
+    def issuperset(self, other):
+        return set(self).issuperset(other)
+
+    def update(self, *others):
+        for other in others:
+            for item in other:
+                self.add(item)
+
+    def intersection_update(self, *others):
+        kept = set(self).intersection(*others)
+        for item in set(self) - kept:
+            self.discard(item)
+
+    def difference_update(self, *others):
+        kept = set(self).difference(*others)
+        for item in set(self) - kept:
+            self.discard(item)
+
+    def symmetric_difference_update(self, other):
+        other = set(other)
+        for item in other:
+            if item in self:
+                self.discard(item)
+            else:
+                self.add(item)
+
 
 class _EngineBlobRefs(_abc.MutableSequence):
     """``blob_refs_created`` of an engine's compaction state, in place."""
@@ -216,12 +324,60 @@ class _EngineBlobRefs(_abc.MutableSequence):
         self._state._view_op("refs", "insert", index, value)
 
     def __eq__(self, other):
-        if isinstance(other, (list, _EngineBlobRefs)):
+        if isinstance(other, list):
             return list(self) == list(other)
         return NotImplemented
 
     def __repr__(self):
         return repr(list(self))
+
+    # The pin's field is a `list`: so is this one to `isinstance`, every
+    # method and operator of a `list` answers as one, and a copy or a pickle
+    # is a plain `list`. `type(x)` stays this class.
+    @property
+    def __class__(self):
+        return list
+
+    def __reduce__(self):
+        return (list, (list(self),))
+
+    def copy(self):
+        return list(self)
+
+    def sort(self, *, key=None, reverse=False):
+        items = sorted(self, key=key, reverse=reverse)
+        self._state._view_op("refs", "replace", items)
+
+    def __add__(self, other):
+        if not isinstance(other, list):
+            return NotImplemented
+        return list(self) + list(other)
+
+    def __radd__(self, other):
+        if not isinstance(other, list):
+            return NotImplemented
+        return list(other) + list(self)
+
+    def __mul__(self, count):
+        return list(self) * count
+
+    __rmul__ = __mul__
+
+    def __imul__(self, count):
+        self._state._view_op("refs", "replace", list(self) * count)
+        return self
+
+    def __lt__(self, other):
+        return list(self) < (list(other) if isinstance(other, list) else other)
+
+    def __le__(self, other):
+        return list(self) <= (list(other) if isinstance(other, list) else other)
+
+    def __gt__(self, other):
+        return list(self) > (list(other) if isinstance(other, list) else other)
+
+    def __ge__(self, other):
+        return list(self) >= (list(other) if isinstance(other, list) else other)
 
 
 class _EngineFailedAnchors(_abc.MutableMapping):
@@ -250,6 +406,46 @@ class _EngineFailedAnchors(_abc.MutableMapping):
 
     def __repr__(self):
         return repr(dict(self))
+
+    # The pin's field is a `dict`: so is this one to `isinstance`, every
+    # method and operator of a `dict` answers as one, and a copy or a pickle
+    # is a plain `dict`. `type(x)` stays this class.
+    @property
+    def __class__(self):
+        return dict
+
+    def __reduce__(self):
+        return (dict, (dict(self),))
+
+    def copy(self):
+        return dict(self)
+
+    def __reversed__(self):
+        return reversed(list(self))
+
+    def popitem(self):
+        # A `dict` takes its last pair, not its first.
+        keys = list(self)
+        if not keys:
+            raise KeyError("popitem(): dictionary is empty")
+        key = keys[-1]
+        value = self[key]
+        del self[key]
+        return key, value
+
+    def __or__(self, other):
+        if not isinstance(other, dict):
+            return NotImplemented
+        return dict(self) | dict(other)
+
+    def __ror__(self, other):
+        if not isinstance(other, dict):
+            return NotImplemented
+        return dict(other) | dict(self)
+
+    def __ior__(self, other):
+        self.update(other)
+        return self
 "#;
 
 impl PyCompactionState {

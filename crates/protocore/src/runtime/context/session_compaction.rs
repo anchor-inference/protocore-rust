@@ -697,7 +697,7 @@ pub fn validate_sections(summary: &str, sections: &[String]) -> String {
             false,
         )
         .expect("an escaped name is a valid pattern");
-        let found: Vec<_> = pattern.find_iter(summary).collect();
+        let found: Vec<_> = pattern.find_iter(summary);
         if found.len() != 1 {
             return format!(
                 "section '## {name}' appears {} times (expected once)",

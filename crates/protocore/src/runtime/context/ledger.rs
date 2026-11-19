@@ -14,7 +14,7 @@
 use std::collections::BTreeSet;
 use std::sync::OnceLock;
 
-use fancy_regex::Regex;
+use crate::runtime::text_analysis::pyre::Regex;
 use indexmap::IndexMap;
 use serde_json::{Map, Value};
 
@@ -161,10 +161,8 @@ fn shapes() -> &'static [(&'static str, Regex, bool)] {
             .map(|(kind, source, in_output)| {
                 (
                     *kind,
-                    Regex::new(&crate::runtime::text_analysis::pyre::translate(
-                        source, false,
-                    ))
-                    .expect("a shape compiles"),
+                    crate::runtime::text_analysis::pyre::compile(source, false)
+                        .expect("a shape compiles"),
                     *in_output,
                 )
             })
@@ -176,9 +174,11 @@ fn shapes() -> &'static [(&'static str, Regex, bool)] {
 /// dialect).
 pub const SIGNATURE_PATTERN: &str = r"\b[0-9a-fA-F]{6,}\b|[0-9]+";
 
-fn signature_re() -> &'static regex::Regex {
-    static RE: OnceLock<regex::Regex> = OnceLock::new();
-    RE.get_or_init(|| regex::Regex::new(SIGNATURE_PATTERN).expect("compiles"))
+fn signature_re() -> &'static Regex {
+    static RE: OnceLock<Regex> = OnceLock::new();
+    RE.get_or_init(|| {
+        crate::runtime::text_analysis::pyre::compile(SIGNATURE_PATTERN, false).expect("compiles")
+    })
 }
 
 fn chars(text: &str) -> Vec<char> {
@@ -253,9 +253,6 @@ pub fn extract_identifiers(text: &str, from_tool_output: bool) -> Vec<(&'static 
             continue;
         }
         for matched in pattern.find_iter(text) {
-            let Ok(matched) = matched else {
-                break;
-            };
             let (start, end) = (matched.start(), matched.end());
             if taken
                 .iter()

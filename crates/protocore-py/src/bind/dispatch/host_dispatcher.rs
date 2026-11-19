@@ -160,9 +160,12 @@ fn read_cap_inputs(value: &Bound<'_, PyAny>) -> PyResult<(CapInputs, Option<watc
             }
         }
     }
-    let watched = watched.filter(|_| !computed);
     let roles = super::dispatcher::roles_of(&value.getattr("_roles")?)?;
     let classifier = value.getattr("_resilience_classifier")?;
+    // Last, after the lookups through the type: a type that holds no version
+    // tag now (from 3.13, a class changed more than a thousand times) calls
+    // no watcher at its next change, so its read is not kept.
+    let watched = watched.filter(|_| !computed && watch::has_version_tag(value));
     let classifier = (!classifier.is_none()).then(|| detect::resilience_classifier(&classifier));
     Ok(((roles, classifier), watched))
 }

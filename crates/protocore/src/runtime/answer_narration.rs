@@ -14,17 +14,13 @@
 //! reference's `str` indices are, so a caller slicing the Python string gets
 //! the same cut.
 //!
-//! Regular expressions are the reference's patterns under the `regex` crate
-//! with `(?i)`; the one look-behind (`_SENTENCE_END`) is a hand-written split.
-//! Known differences of the character classes (`\s`, `\w`, `\W` and
-//! case folding are Unicode in both engines, but the tables differ at the
-//! edges: Python's `\s` also matches U+001C..U+001F, and Python's
-//! IGNORECASE folds `i` with U+0130/U+0131) are listed in
-//! `docs/native/terminal.md`.
+//! Regular expressions are the reference's patterns, read as Python's `re`
+//! reads them (`text_analysis::pyre`: its `\w`, `\b`, `\s` and case
+//! folding); the one look-behind (`_SENTENCE_END`) is a hand-written split.
 
 use std::sync::LazyLock;
 
-use regex::Regex;
+use crate::runtime::text_analysis::pyre::Regex;
 
 /// `re.compile(pattern)`, with Python's tables (`pyre`).
 fn compile(pattern: &str) -> Regex {

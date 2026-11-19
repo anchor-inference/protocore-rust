@@ -341,6 +341,28 @@ page of the area that has them under "Known differences".
     ([`native/native-provider.md`](native/native-provider.md)). Why not
     removed: a body without end would otherwise grow the process's memory
     until the transfer ends.
+15. **`type()` of an engine's `compaction_state` collections is the view's
+    class.** `engine.compaction_state.summarised_turn_ids`,
+    `.blob_refs_created` and `.failed_anchor_keys` (the pin's `set`, `list`
+    and `dict`) are live views over the engine's state: `isinstance(x, set)`,
+    `isinstance(x, list)`, `isinstance(x, dict)` are true (`x.__class__` is
+    the builtin), every method and operator of the builtin answers as one
+    (a new plain object for `|`, `+`, `copy()`; the engine's state written
+    for `add`, `|=`, `append`, `+=`, `sort`, `x[k] = v`, `popitem`, ...), and
+    a copy or a pickle is the plain builtin. `type(x)` is the view's class
+    (`_EngineSummarisedIds`, `_EngineBlobRefs`, `_EngineFailedAnchors`), so
+    `type(x) is list` is `False` and the C encoder of `json`, which checks
+    the type itself, refuses `json.dumps(engine.compaction_state.blob_refs_created)`
+    with a `TypeError` where the pin writes the list - loud, never another
+    value (`crates/protocore-py/tests/test_ctx_compaction_state_views.py`:
+    189 answers against the pin, these two the only difference). Recipe for
+    a host: `list(x)`, `dict(x)`, `set(x)` where a function wants the builtin
+    by its type (`json.dumps`, a `functools.singledispatch` on `type(x)`, a C
+    function checking `PyList_Check`). Why not removed: as for 12 - a
+    builtin `list` or `dict` (or a subclass of one, whose storage C code
+    reads past the methods) changes through the interpreter's C slots, which
+    the engine cannot follow, so it would be a copy (a change in place lost)
+    or the state itself, read back from Python at every compaction pass.
 
 No longer a deviation, so as not to be looked for here: a `ToolDispatcher`
 the host puts at `engine._tool_dispatcher` is the one the turn dispatches
@@ -470,19 +492,20 @@ reference interpreter.
   carried as its text with a WARNING `DIAG query.classified_reason_not_data`
   naming its type - `test_stream_classified_reason.py`,
   `test_bridge_classified_reason_object.py`; a hook's `$regex` the `regex`
-  crate cannot read (a look-around, a backreference) is taken as one that
-  could match with a WARNING `DIAG query.hook_matcher.regex_unread` naming
-  the pattern - `test_dispatch_hook_regex_unread.py`. The advertised and
+  crate cannot read is taken as one that could match with a WARNING
+  `DIAG query.hook_matcher.regex_unread` naming the pattern (since
+  `52854a72`: look-arounds and backreferences are read, and the WARNING is
+  once per pattern; see below) - `test_dispatch_hook_regex_unread.py`. The advertised and
   loaded tool names reach a tool's metadata as the pin's `frozenset`s.
 - **Python's tables** (silent 6). Every pattern of the reference is read
-  through `runtime::text_analysis::pyre`: `\s` and `\S` with U+001C..U+001F,
-  and under IGNORECASE every `i`/`I` a pattern matches (a literal, a class, a
-  range) matching `İ` and `ı` as `re` folds them - the narration, carrier,
+  through `runtime::text_analysis::pyre` - the narration, carrier,
   compaction, ledger and session-heading patterns, the stated-window and
   provider-refusal phrasings, the dispatcher's module patterns, the
-  command-name tag and a hook's `$regex`. Tests: `text_analysis.rs`
+  command-name tag and a hook's `$regex`. At `33f8970a` this covered `\s`
+  and the folding of `i` only; `\w`, `\b` and scoped flags were the
+  crate's until `52854a72` (see below). Tests: `text_analysis.rs`
   (`translated_patterns_match_what_python_matches`),
-  `test_tools_python_regex_tables.py`.
+  `test_tools_python_regex_tables.py`, `tools_pyre_corpus.rs`.
 - **The registry's order** (silent 9). The registry keeps its tools in the
   order they were registered (a tool registered again keeps its place, an
   unregistered one leaves the others in theirs), so `_snapshot()` and a
@@ -536,6 +559,58 @@ the pin's reference interpreter.
   [`native/engine-surface.md`](native/engine-surface.md), "`engine.history`").
   `engine.run(msg)` puts `msg` itself into the history and the provider's
   request. Test: `test_engine_surface_user_message.py`.
+
+### Fixed since `52854a72`
+
+Each was a silent difference; each now behaves as the pin, or refuses
+loudly, with a test that fails on `52854a72`.
+
+- **A host's `ToolDispatcher` on 3.13 and 3.14** (silent 10;
+  [`native/dispatch.md`](native/dispatch.md)). From 3.13 a class gets at
+  most 1000 version tags and, past them, its changes call no type watcher,
+  so after about 1000 changes of the dispatcher's class the cap kept
+  answering from the `_roles` and classifier it had read. A read is now
+  kept only while the type holds a tag after it; otherwise the object is
+  read at every application, as the pin reads it. Unchanged: one atomic
+  load per application while nothing changed. Test:
+  `test_dispatch_host_dispatcher.py` (1500 changes of the class, each seen
+  by the next turn; run on 3.12, 3.13 and 3.14).
+- **Validation options of a native model's subclass**
+  ([`native/types.md`](native/types.md)). `strict`, `extra`,
+  `from_attributes`, `by_alias` and `by_name` were taken and dropped; they
+  are refused with a `TypeError`, as the native parent refuses them, unless
+  the value asks for nothing. Test: `test_types_subclass_options.py`.
+- **`re`'s grammar and tables in `pyre`** (silent 6). `\w`, `\W`, `\b` and
+  `\B` are `re`'s (`str.isalnum()` or `_`: `²` is a word character, the
+  combining mark of a decomposed `ё` is not), `\d` and `\s` are the
+  reference interpreter's tables (Unicode 15.0, not the crate's 16.0),
+  IGNORECASE folds as `re` folds (`İ`, `ı` with `i`, `I`; the Kelvin sign
+  and the long s; nothing that Unicode after 15.0 added) and only inside a
+  scoped `(?i:...)` / outside `(?-i:...)`, `$` matches before a final
+  newline, `\Z`, `(?a)`, `(?x)`, `{` without a repetition, `[` in a class,
+  octal and `\u` escapes, look-arounds and backreferences are read, and
+  `re.finditer` and `re.sub` take an empty match right after a match. The
+  patterns run with `fancy-regex`, which hands every part without a
+  look-around or a backreference to the `regex` crate. A construct `re`
+  reads and `pyre` does not (`\N{...}`) is an error, never another reading.
+  Test: `tools_pyre_corpus.rs` - every pattern a module of the pin compiles
+  (80) and 51 more, each over 44 texts (ASCII, Cyrillic NFC and NFD, `²`,
+  `İ`, `ı`, emoji with a joiner, U+001C..U+001F, other digits): 5 764 sets
+  of matches and groups, as `re` finds them on the reference interpreter
+  (`export/scripts/gen_pyre_corpus.py`); `52854a72` differs on 453. Left
+  as it is: after an empty match, a match that `re` would find at the same
+  place by a later alternative is looked for one character on.
+- **`engine.compaction_state`'s collections**
+  ([`native/context.md`](native/context.md)). `isinstance(x, set/list/dict)`
+  was false for `summarised_turn_ids`, `blob_refs_created`,
+  `failed_anchor_keys`, and the set operators, `copy()`, `sort`, `+`, `|` of a
+  dict, `popitem`'s order, a copy and a pickle differed or failed. They now
+  answer as the pin's builtins; what remains is deviation 15. Test:
+  `test_ctx_compaction_state_views.py` (189 answers; 74 of the first 185 differed before).
+- **A hook's `$regex`** (silent 5, m3). Read through `pyre` (look-arounds,
+  backreferences), compiled once per pattern; a pattern `re` refuses is no
+  match, as on the pin; one still unread warns once per pattern, not on
+  every call. Test: `test_dispatch_hook_regex_unread.py`.
 
 ## Where each area stands
 

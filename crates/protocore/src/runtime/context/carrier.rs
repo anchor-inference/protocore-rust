@@ -144,8 +144,8 @@ pub fn request_max_tokens(budget_tokens: i64) -> i64 {
     MIN_REQUEST_MAX_TOKENS.max(budget_tokens * 2)
 }
 
-fn heading_re() -> &'static Regex {
-    static RE: OnceLock<Regex> = OnceLock::new();
+fn heading_re() -> &'static crate::runtime::text_analysis::pyre::Regex {
+    static RE: OnceLock<crate::runtime::text_analysis::pyre::Regex> = OnceLock::new();
     RE.get_or_init(|| {
         let names: Vec<String> = SECTIONS
             .iter()
@@ -171,8 +171,8 @@ fn heading_re() -> &'static Regex {
     })
 }
 
-fn think_re() -> &'static Regex {
-    static RE: OnceLock<Regex> = OnceLock::new();
+fn think_re() -> &'static crate::runtime::text_analysis::pyre::Regex {
+    static RE: OnceLock<crate::runtime::text_analysis::pyre::Regex> = OnceLock::new();
     RE.get_or_init(|| {
         crate::runtime::text_analysis::pyre::compile(r"(?si)<think>.*?</think>", false)
             .expect("compiles")
