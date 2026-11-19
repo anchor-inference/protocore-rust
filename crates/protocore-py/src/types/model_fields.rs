@@ -252,32 +252,33 @@ pub(crate) fn only_field<T>(name: &str, read: impl FnOnce() -> PyResult<T>) -> P
 /// or a tuple holding one. Until it is handed out, nobody can have changed
 /// it, and the model's dumps read the Rust value alone.
 pub(crate) fn held_back(value: &Bound<'_, PyAny>) -> PyResult<bool> {
-    let _level = crate::rt::depth::Level::enter(value.py(), c" while reading a field")?;
-    use pyo3::types::{PyBool, PyByteArray, PyInt, PySet, PyTuple};
-    if value.is_none()
-        || value.is_exact_instance_of::<PyString>()
-        || value.is_exact_instance_of::<PyInt>()
-        || value.is_exact_instance_of::<PyBool>()
-        || value.is_exact_instance_of::<PyFloat>()
-    {
-        return Ok(false);
-    }
-    if value.is_instance_of::<PyDict>()
-        || value.is_instance_of::<PyList>()
-        || value.is_instance_of::<PySet>()
-        || value.is_instance_of::<PyByteArray>()
-    {
-        return Ok(true);
-    }
-    if let Ok(items) = value.cast::<PyTuple>() {
-        for item in items.iter() {
-            if held_back(&item)? {
-                return Ok(true);
-            }
+    crate::rt::depth::level(value.py(), c" while reading a field", || {
+        use pyo3::types::{PyBool, PyByteArray, PyInt, PySet, PyTuple};
+        if value.is_none()
+            || value.is_exact_instance_of::<PyString>()
+            || value.is_exact_instance_of::<PyInt>()
+            || value.is_exact_instance_of::<PyBool>()
+            || value.is_exact_instance_of::<PyFloat>()
+        {
+            return Ok(false);
         }
-        return Ok(false);
-    }
-    crate::types::model::is_model_type(&value.get_type())
+        if value.is_instance_of::<PyDict>()
+            || value.is_instance_of::<PyList>()
+            || value.is_instance_of::<PySet>()
+            || value.is_instance_of::<PyByteArray>()
+        {
+            return Ok(true);
+        }
+        if let Ok(items) = value.cast::<PyTuple>() {
+            for item in items.iter() {
+                if held_back(&item)? {
+                    return Ok(true);
+                }
+            }
+            return Ok(false);
+        }
+        crate::types::model::is_model_type(&value.get_type())
+    })
 }
 
 /// Write the values of `values` that are not held back into an instance
@@ -333,46 +334,47 @@ pub(crate) fn as_json_reads<'py>(
     py: Python<'py>,
     value: Bound<'py, PyAny>,
 ) -> PyResult<Bound<'py, PyAny>> {
-    let _level = crate::rt::depth::Level::enter(py, c" while reading a field")?;
-    if let Ok(number) = value.cast::<PyFloat>() {
-        return Ok(match number.value().is_finite() {
-            true => value,
-            false => py.None().into_bound(py),
-        });
-    }
-    if let Ok(items) = value.cast::<PyList>() {
-        for index in 0..items.len() {
-            let item = items.get_item(index)?;
-            if item.is_instance_of::<PyFloat>()
-                || item.is_instance_of::<PyList>()
-                || item.is_instance_of::<PyDict>()
-            {
-                let read = as_json_reads(py, item.clone())?;
-                if !read.is(&item) {
-                    items.set_item(index, read)?;
+    crate::rt::depth::level(py, c" while reading a field", || {
+        if let Ok(number) = value.cast::<PyFloat>() {
+            return Ok(match number.value().is_finite() {
+                true => value,
+                false => py.None().into_bound(py),
+            });
+        }
+        if let Ok(items) = value.cast::<PyList>() {
+            for index in 0..items.len() {
+                let item = items.get_item(index)?;
+                if item.is_instance_of::<PyFloat>()
+                    || item.is_instance_of::<PyList>()
+                    || item.is_instance_of::<PyDict>()
+                {
+                    let read = as_json_reads(py, item.clone())?;
+                    if !read.is(&item) {
+                        items.set_item(index, read)?;
+                    }
                 }
             }
+            return Ok(value);
         }
-        return Ok(value);
-    }
-    if let Ok(entries) = value.cast::<PyDict>() {
-        let mut changed = Vec::new();
-        for (key, item) in entries.iter() {
-            if item.is_instance_of::<PyFloat>()
-                || item.is_instance_of::<PyList>()
-                || item.is_instance_of::<PyDict>()
-            {
-                let read = as_json_reads(py, item.clone())?;
-                if !read.is(&item) {
-                    changed.push((key, read));
+        if let Ok(entries) = value.cast::<PyDict>() {
+            let mut changed = Vec::new();
+            for (key, item) in entries.iter() {
+                if item.is_instance_of::<PyFloat>()
+                    || item.is_instance_of::<PyList>()
+                    || item.is_instance_of::<PyDict>()
+                {
+                    let read = as_json_reads(py, item.clone())?;
+                    if !read.is(&item) {
+                        changed.push((key, read));
+                    }
                 }
             }
+            for (key, read) in changed {
+                entries.set_item(key, read)?;
+            }
         }
-        for (key, read) in changed {
-            entries.set_item(key, read)?;
-        }
-    }
-    Ok(value)
+        Ok(value)
+    })
 }
 
 /// The fields of an instance of `model` built from no input: every one its
@@ -439,35 +441,36 @@ pub(crate) fn pristine_values(
 
 /// Whether nobody can change `value` in place.
 fn immutable(value: &Bound<'_, PyAny>) -> PyResult<bool> {
-    let _level = crate::rt::depth::Level::enter(value.py(), c" while reading a field")?;
-    use pyo3::types::{PyBool, PyFrozenSet, PyInt, PyTuple};
-    if value.is_none()
-        || value.is_exact_instance_of::<PyBool>()
-        || value.is_exact_instance_of::<PyInt>()
-        || value.is_exact_instance_of::<PyFloat>()
-        || value.is_exact_instance_of::<PyString>()
-    {
-        return Ok(true);
-    }
-    if let Ok(items) = value.cast_exact::<PyTuple>() {
-        for item in items.iter() {
-            if !immutable(&item)? {
-                return Ok(false);
-            }
+    crate::rt::depth::level(value.py(), c" while reading a field", || {
+        use pyo3::types::{PyBool, PyFrozenSet, PyInt, PyTuple};
+        if value.is_none()
+            || value.is_exact_instance_of::<PyBool>()
+            || value.is_exact_instance_of::<PyInt>()
+            || value.is_exact_instance_of::<PyFloat>()
+            || value.is_exact_instance_of::<PyString>()
+        {
+            return Ok(true);
         }
-        return Ok(true);
-    }
-    if let Ok(items) = value.cast_exact::<PyFrozenSet>() {
-        for item in items.iter() {
-            if !immutable(&item)? {
-                return Ok(false);
+        if let Ok(items) = value.cast_exact::<PyTuple>() {
+            for item in items.iter() {
+                if !immutable(&item)? {
+                    return Ok(false);
+                }
             }
+            return Ok(true);
         }
-        return Ok(true);
-    }
-    // An enumeration member is a singleton of its class.
-    let enum_type = value.py().import("enum")?.getattr("Enum")?;
-    value.is_instance(&enum_type)
+        if let Ok(items) = value.cast_exact::<PyFrozenSet>() {
+            for item in items.iter() {
+                if !immutable(&item)? {
+                    return Ok(false);
+                }
+            }
+            return Ok(true);
+        }
+        // An enumeration member is a singleton of its class.
+        let enum_type = value.py().import("enum")?.getattr("Enum")?;
+        value.is_instance(&enum_type)
+    })
 }
 
 // ---- the serializer ---------------------------------------------------------

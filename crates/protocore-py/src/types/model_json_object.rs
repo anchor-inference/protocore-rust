@@ -37,31 +37,32 @@ pub(crate) fn too_deep() -> PyErr {
 
 /// Ordinary JSON-compatible containers from frozen data.
 pub(crate) fn thaw<'py>(value: &Bound<'py, PyAny>, budget: i64) -> PyResult<Bound<'py, PyAny>> {
-    let _level = crate::rt::depth::Level::enter(value.py(), c" while copying a value")?;
-    let py = value.py();
-    let mapping = py.import("collections.abc")?.getattr("Mapping")?;
-    if value.is_instance(&mapping)? {
-        if budget < 1 {
-            return Err(too_deep());
+    crate::rt::depth::level(value.py(), c" while copying a value", || {
+        let py = value.py();
+        let mapping = py.import("collections.abc")?.getattr("Mapping")?;
+        if value.is_instance(&mapping)? {
+            if budget < 1 {
+                return Err(too_deep());
+            }
+            let thawed = PyDict::new(py);
+            for pair in value.call_method0("items")?.try_iter()? {
+                let (key, item): (Bound<'py, PyAny>, Bound<'py, PyAny>) = pair?.extract()?;
+                thawed.set_item(key, thaw(&item, budget - 1)?)?;
+            }
+            return Ok(thawed.into_any());
         }
-        let thawed = PyDict::new(py);
-        for pair in value.call_method0("items")?.try_iter()? {
-            let (key, item): (Bound<'py, PyAny>, Bound<'py, PyAny>) = pair?.extract()?;
-            thawed.set_item(key, thaw(&item, budget - 1)?)?;
+        if value.is_instance_of::<PyTuple>() {
+            if budget < 1 {
+                return Err(too_deep());
+            }
+            let items = PyList::empty(py);
+            for item in value.try_iter()? {
+                items.append(thaw(&item?, budget - 1)?)?;
+            }
+            return Ok(items.into_any());
         }
-        return Ok(thawed.into_any());
-    }
-    if value.is_instance_of::<PyTuple>() {
-        if budget < 1 {
-            return Err(too_deep());
-        }
-        let items = PyList::empty(py);
-        for item in value.try_iter()? {
-            items.append(thaw(&item?, budget - 1)?)?;
-        }
-        return Ok(items.into_any());
-    }
-    Ok(value.clone())
+        Ok(value.clone())
+    })
 }
 
 /// The object `value` reads back as after `json.dumps` with sorted keys and

@@ -348,22 +348,23 @@ pub fn copied_containers<'py>(
     py: Python<'py>,
     obj: &Bound<'py, PyAny>,
 ) -> PyResult<Bound<'py, PyAny>> {
-    let _level = crate::rt::depth::Level::enter(py, c" while copying a value")?;
-    if let Ok(dict) = obj.cast::<PyDict>() {
-        let out = PyDict::new(py);
-        for (key, value) in dict.iter() {
-            out.set_item(key, copied_containers(py, &value)?)?;
+    crate::rt::depth::level(py, c" while copying a value", || {
+        if let Ok(dict) = obj.cast::<PyDict>() {
+            let out = PyDict::new(py);
+            for (key, value) in dict.iter() {
+                out.set_item(key, copied_containers(py, &value)?)?;
+            }
+            return Ok(out.into_any());
         }
-        return Ok(out.into_any());
-    }
-    if let Ok(list) = obj.cast::<PyList>() {
-        let mut items: Vec<Bound<'py, PyAny>> = Vec::with_capacity(list.len());
-        for item in list.iter() {
-            items.push(copied_containers(py, &item)?);
+        if let Ok(list) = obj.cast::<PyList>() {
+            let mut items: Vec<Bound<'py, PyAny>> = Vec::with_capacity(list.len());
+            for item in list.iter() {
+                items.push(copied_containers(py, &item)?);
+            }
+            return Ok(PyList::new(py, items)?.into_any());
         }
-        return Ok(PyList::new(py, items)?.into_any());
-    }
-    Ok(obj.clone())
+        Ok(obj.clone())
+    })
 }
 
 /// Convert a Python object to JSON.
@@ -782,169 +783,170 @@ impl std::fmt::Display for Path<'_> {
 }
 
 fn py_to_value_at(obj: &Bound<'_, PyAny>, path: &Path<'_>, depth: usize) -> PyResult<Value> {
-    let _level = crate::rt::depth::Level::enter(obj.py(), c" while encoding a JSON object")?;
-    if obj.is_none() {
-        return Ok(Value::Null);
-    }
-    if depth >= MAX_DATA_NESTING_DEPTH {
-        return Err(pydantic_validation_error(
-            obj.py(),
-            "Value",
-            &format!("nested deeper than {MAX_DATA_NESTING_DEPTH} levels — gave up at {path}"),
-        ));
-    }
-    // The commonest values, answered before anything is looked up on them.
-    if obj.is_exact_instance_of::<pyo3::types::PyBool>() {
-        return Ok(Value::Bool(obj.is_truthy()?));
-    }
-    if obj.is_exact_instance_of::<pyo3::types::PyInt>() {
-        if let Ok(value) = obj.extract::<i64>() {
-            return Ok(Value::from(value));
-        }
-        if let Ok(value) = obj.extract::<u64>() {
-            return Ok(Value::from(value));
-        }
-    }
-    if obj.is_exact_instance_of::<PyFloat>() {
-        let value: f64 = obj.extract()?;
-        return Ok(serde_json::Number::from_f64(value).map_or_else(
-            || {
-                LOSSY.with(|lossy| lossy.set(true));
-                Value::Null
-            },
-            Value::Number,
-        ));
-    }
-    if let Ok(text) = obj.cast_exact::<pyo3::types::PyString>() {
-        return Ok(Value::String(text.to_str()?.to_string()));
-    }
-    // Bytes travel as the standard base64 a JSON dump writes them as.
-    if obj.is_instance_of::<pyo3::types::PyBytes>() {
-        let text = obj
-            .py()
-            .import("base64")?
-            .call_method1("b64encode", (obj,))?
-            .call_method1("decode", ("ascii",))?
-            .extract::<String>()?;
-        return Ok(Value::String(text));
-    }
-    if let Ok(dict) = obj.cast::<PyDict>() {
-        let mut map = serde_json::Map::new();
-        for (k, v) in dict.iter() {
-            let key: String = k.extract()?;
-            let child = py_to_value_at(&v, &Path::Key(path, &key), depth + 1)?;
-            map.insert(key, child);
-        }
-        return Ok(Value::Object(map));
-    }
-    if let Ok(list) = obj.cast::<PyList>() {
-        let mut arr = Vec::with_capacity(list.len());
-        for (i, item) in list.iter().enumerate() {
-            arr.push(py_to_value_at(&item, &Path::Index(path, i), depth + 1)?);
-        }
-        return Ok(Value::Array(arr));
-    }
-    // A read-only view of a mapping (what a frozen field holds) is the
-    // mapping it views.
-    if obj
-        .get_type()
-        .name()
-        .is_ok_and(|name| name == "mappingproxy")
-        && let Ok(viewed) = obj.call_method0("copy")
-        && viewed.is_instance_of::<PyDict>()
-    {
-        return py_to_value_at(&viewed, path, depth);
-    }
-    if let Ok(tuple) = obj.cast::<PyTuple>() {
-        let mut arr = Vec::with_capacity(tuple.len());
-        for (i, item) in tuple.iter().enumerate() {
-            arr.push(py_to_value_at(&item, &Path::Index(path, i), depth + 1)?);
-        }
-        return Ok(Value::Array(arr));
-    }
-    // A field declared as a set holds one, and a dump of it hands one back, so
-    // the same value goes round again through a validator.
-    if obj.is_instance_of::<pyo3::types::PySet>()
-        || obj.is_instance_of::<pyo3::types::PyFrozenSet>()
-    {
-        let mut arr = Vec::new();
-        for (i, item) in obj.try_iter()?.enumerate() {
-            arr.push(py_to_value_at(&item?, &Path::Index(path, i), depth + 1)?);
-        }
-        return Ok(Value::Array(arr));
-    }
-    // Past plain data: what a caller handed over may carry a record of its
-    // own (a model's fields set), which the document does not.
-    PLAIN_ONLY.with(|plain| plain.set(false));
-    // A model of this package's own classes: its document is its Rust value's.
-    if let Some(read) =
-        crate::types::model::native_read(obj, crate::types::model::NativePart::Document)
-    {
-        return read;
-    }
-    if let Ok(b) = obj.extract::<bool>()
-        && obj.is_instance_of::<pyo3::types::PyBool>()
-    {
-        return Ok(Value::Bool(b));
-    }
-    // JSON has one thing to say about a non-finite float and says it as
-    // `null`, which is what the reference writes out too. Carrying it that far
-    // is what lets a field that takes arbitrary data take one at all.
-    if obj.is_instance_of::<PyFloat>() {
-        let value: f64 = obj.extract()?;
-        if !value.is_finite() {
-            LOSSY.with(|lossy| lossy.set(true));
+    crate::rt::depth::level(obj.py(), c" while encoding a JSON object", || {
+        if obj.is_none() {
             return Ok(Value::Null);
         }
-    }
-    if let Ok(s) = obj.extract::<String>()
-        && obj.is_instance_of::<pyo3::types::PyString>()
-    {
-        return Ok(Value::String(s));
-    }
-    // A stamp goes back the way it came out: a moment is data as the text that
-    // states it, and a dump in python mode hands back the moment itself.
-    if let Ok(stated) = obj.call_method0("isoformat")
-        && let Ok(iso) = stated.extract::<String>()
-        && let Ok(moment) = parse_datetime(&iso)
-    {
-        return dump_value(&moment);
-    }
-    if obj.hasattr("model_dump")?
-        && let Ok(dumped) = read_document(obj)
-    {
-        return py_to_value_at(&dumped, path, depth + 1);
-    }
-    if let Ok(val) = obj.getattr("value")
-        && val.is_instance_of::<pyo3::types::PyString>()
-        && let Ok(s) = val.extract::<String>()
-    {
-        return Ok(Value::String(s));
-    }
-    if let Ok(s) = obj.extract::<String>() {
-        return Ok(Value::String(s));
-    }
-    // A frozen dataclass carries no dump method, so its declared fields are
-    // what a value of one is: read them by name rather than refusing the
-    // object outright.
-    if let Ok(fields) = obj.getattr("__dataclass_fields__")
-        && let Ok(names) = fields.try_iter()
-    {
-        let mut map = serde_json::Map::new();
-        for name in names {
-            let name: String = name?.extract()?;
-            let child = py_to_value_at(
-                &obj.getattr(name.as_str())?,
-                &Path::Key(path, &name),
-                depth + 1,
-            )?;
-            map.insert(name.clone(), child);
+        if depth >= MAX_DATA_NESTING_DEPTH {
+            return Err(pydantic_validation_error(
+                obj.py(),
+                "Value",
+                &format!("nested deeper than {MAX_DATA_NESTING_DEPTH} levels — gave up at {path}"),
+            ));
         }
-        if !map.is_empty() {
+        // The commonest values, answered before anything is looked up on them.
+        if obj.is_exact_instance_of::<pyo3::types::PyBool>() {
+            return Ok(Value::Bool(obj.is_truthy()?));
+        }
+        if obj.is_exact_instance_of::<pyo3::types::PyInt>() {
+            if let Ok(value) = obj.extract::<i64>() {
+                return Ok(Value::from(value));
+            }
+            if let Ok(value) = obj.extract::<u64>() {
+                return Ok(Value::from(value));
+            }
+        }
+        if obj.is_exact_instance_of::<PyFloat>() {
+            let value: f64 = obj.extract()?;
+            return Ok(serde_json::Number::from_f64(value).map_or_else(
+                || {
+                    LOSSY.with(|lossy| lossy.set(true));
+                    Value::Null
+                },
+                Value::Number,
+            ));
+        }
+        if let Ok(text) = obj.cast_exact::<pyo3::types::PyString>() {
+            return Ok(Value::String(text.to_str()?.to_string()));
+        }
+        // Bytes travel as the standard base64 a JSON dump writes them as.
+        if obj.is_instance_of::<pyo3::types::PyBytes>() {
+            let text = obj
+                .py()
+                .import("base64")?
+                .call_method1("b64encode", (obj,))?
+                .call_method1("decode", ("ascii",))?
+                .extract::<String>()?;
+            return Ok(Value::String(text));
+        }
+        if let Ok(dict) = obj.cast::<PyDict>() {
+            let mut map = serde_json::Map::new();
+            for (k, v) in dict.iter() {
+                let key: String = k.extract()?;
+                let child = py_to_value_at(&v, &Path::Key(path, &key), depth + 1)?;
+                map.insert(key, child);
+            }
             return Ok(Value::Object(map));
         }
-    }
-    plain_json(obj)
+        if let Ok(list) = obj.cast::<PyList>() {
+            let mut arr = Vec::with_capacity(list.len());
+            for (i, item) in list.iter().enumerate() {
+                arr.push(py_to_value_at(&item, &Path::Index(path, i), depth + 1)?);
+            }
+            return Ok(Value::Array(arr));
+        }
+        // A read-only view of a mapping (what a frozen field holds) is the
+        // mapping it views.
+        if obj
+            .get_type()
+            .name()
+            .is_ok_and(|name| name == "mappingproxy")
+            && let Ok(viewed) = obj.call_method0("copy")
+            && viewed.is_instance_of::<PyDict>()
+        {
+            return py_to_value_at(&viewed, path, depth);
+        }
+        if let Ok(tuple) = obj.cast::<PyTuple>() {
+            let mut arr = Vec::with_capacity(tuple.len());
+            for (i, item) in tuple.iter().enumerate() {
+                arr.push(py_to_value_at(&item, &Path::Index(path, i), depth + 1)?);
+            }
+            return Ok(Value::Array(arr));
+        }
+        // A field declared as a set holds one, and a dump of it hands one back, so
+        // the same value goes round again through a validator.
+        if obj.is_instance_of::<pyo3::types::PySet>()
+            || obj.is_instance_of::<pyo3::types::PyFrozenSet>()
+        {
+            let mut arr = Vec::new();
+            for (i, item) in obj.try_iter()?.enumerate() {
+                arr.push(py_to_value_at(&item?, &Path::Index(path, i), depth + 1)?);
+            }
+            return Ok(Value::Array(arr));
+        }
+        // Past plain data: what a caller handed over may carry a record of its
+        // own (a model's fields set), which the document does not.
+        PLAIN_ONLY.with(|plain| plain.set(false));
+        // A model of this package's own classes: its document is its Rust value's.
+        if let Some(read) =
+            crate::types::model::native_read(obj, crate::types::model::NativePart::Document)
+        {
+            return read;
+        }
+        if let Ok(b) = obj.extract::<bool>()
+            && obj.is_instance_of::<pyo3::types::PyBool>()
+        {
+            return Ok(Value::Bool(b));
+        }
+        // JSON has one thing to say about a non-finite float and says it as
+        // `null`, which is what the reference writes out too. Carrying it that far
+        // is what lets a field that takes arbitrary data take one at all.
+        if obj.is_instance_of::<PyFloat>() {
+            let value: f64 = obj.extract()?;
+            if !value.is_finite() {
+                LOSSY.with(|lossy| lossy.set(true));
+                return Ok(Value::Null);
+            }
+        }
+        if let Ok(s) = obj.extract::<String>()
+            && obj.is_instance_of::<pyo3::types::PyString>()
+        {
+            return Ok(Value::String(s));
+        }
+        // A stamp goes back the way it came out: a moment is data as the text that
+        // states it, and a dump in python mode hands back the moment itself.
+        if let Ok(stated) = obj.call_method0("isoformat")
+            && let Ok(iso) = stated.extract::<String>()
+            && let Ok(moment) = parse_datetime(&iso)
+        {
+            return dump_value(&moment);
+        }
+        if obj.hasattr("model_dump")?
+            && let Ok(dumped) = read_document(obj)
+        {
+            return py_to_value_at(&dumped, path, depth + 1);
+        }
+        if let Ok(val) = obj.getattr("value")
+            && val.is_instance_of::<pyo3::types::PyString>()
+            && let Ok(s) = val.extract::<String>()
+        {
+            return Ok(Value::String(s));
+        }
+        if let Ok(s) = obj.extract::<String>() {
+            return Ok(Value::String(s));
+        }
+        // A frozen dataclass carries no dump method, so its declared fields are
+        // what a value of one is: read them by name rather than refusing the
+        // object outright.
+        if let Ok(fields) = obj.getattr("__dataclass_fields__")
+            && let Ok(names) = fields.try_iter()
+        {
+            let mut map = serde_json::Map::new();
+            for name in names {
+                let name: String = name?.extract()?;
+                let child = py_to_value_at(
+                    &obj.getattr(name.as_str())?,
+                    &Path::Key(path, &name),
+                    depth + 1,
+                )?;
+                map.insert(name.clone(), child);
+            }
+            if !map.is_empty() {
+                return Ok(Value::Object(map));
+            }
+        }
+        plain_json(obj)
+    })
 }
 
 /// A mapping as data, with anything that will not go through JSON standing in
@@ -1489,32 +1491,33 @@ fn parse_selector(label: &str, obj: &Bound<'_, PyAny>) -> PyResult<Option<Sel>> 
 }
 
 fn parse_selection(label: &str, obj: &Bound<'_, PyAny>) -> PyResult<Sel> {
-    let _level = crate::rt::depth::Level::enter(obj.py(), c" while reading a selection")?;
-    let py = obj.py();
-    if let Ok(dict) = obj.cast::<PyDict>() {
+    crate::rt::depth::level(obj.py(), c" while reading a selection", || {
+        let py = obj.py();
+        if let Ok(dict) = obj.cast::<PyDict>() {
+            let mut entries = Vec::new();
+            for (key, value) in dict.iter() {
+                let Some(key) = selection_key(&key)? else {
+                    continue;
+                };
+                entries.push((key, parse_nested_selection(label, &value)?));
+            }
+            return Ok(Sel::Keys(entries));
+        }
+        let is_collection = obj.is_instance_of::<PyList>()
+            || obj.is_instance_of::<PyTuple>()
+            || obj.is_instance(&py.get_type::<pyo3::types::PySet>())?
+            || obj.is_instance(&py.get_type::<pyo3::types::PyFrozenSet>())?;
+        if !is_collection {
+            return Err(selector_type_error(label));
+        }
         let mut entries = Vec::new();
-        for (key, value) in dict.iter() {
-            let Some(key) = selection_key(&key)? else {
-                continue;
-            };
-            entries.push((key, parse_nested_selection(label, &value)?));
+        for item in obj.try_iter()? {
+            if let Some(key) = selection_key(&item?)? {
+                entries.push((key, Sel::All));
+            }
         }
-        return Ok(Sel::Keys(entries));
-    }
-    let is_collection = obj.is_instance_of::<PyList>()
-        || obj.is_instance_of::<PyTuple>()
-        || obj.is_instance(&py.get_type::<pyo3::types::PySet>())?
-        || obj.is_instance(&py.get_type::<pyo3::types::PyFrozenSet>())?;
-    if !is_collection {
-        return Err(selector_type_error(label));
-    }
-    let mut entries = Vec::new();
-    for item in obj.try_iter()? {
-        if let Some(key) = selection_key(&item?)? {
-            entries.push((key, Sel::All));
-        }
-    }
-    Ok(Sel::Keys(entries))
+        Ok(Sel::Keys(entries))
+    })
 }
 
 /// A selection written against one entry: a container reaches further in,
@@ -1963,39 +1966,40 @@ fn shape_of_py_at(obj: &Bound<'_, PyAny>, depth: usize) -> PyResult<Value> {
     if depth >= MAX_DATA_NESTING_DEPTH {
         return Ok(Value::Bool(true));
     }
-    let _level = crate::rt::depth::Level::enter(obj.py(), c" while reading what was supplied")?;
-    if let Ok(dict) = obj.cast::<PyDict>() {
-        let mut map = serde_json::Map::new();
-        for (key, value) in dict.iter() {
-            map.insert(
-                key.str()?.to_string_lossy().into_owned(),
-                shape_of_py_at(&value, depth + 1)?,
-            );
+    crate::rt::depth::level(obj.py(), c" while reading what was supplied", || {
+        if let Ok(dict) = obj.cast::<PyDict>() {
+            let mut map = serde_json::Map::new();
+            for (key, value) in dict.iter() {
+                map.insert(
+                    key.str()?.to_string_lossy().into_owned(),
+                    shape_of_py_at(&value, depth + 1)?,
+                );
+            }
+            return Ok(Value::Object(map));
         }
-        return Ok(Value::Object(map));
-    }
-    if obj.is_instance_of::<PyList>() || obj.is_instance_of::<PyTuple>() {
-        let mut items = Vec::new();
-        for item in obj.try_iter()? {
-            items.push(shape_of_py_at(&item?, depth + 1)?);
+        if obj.is_instance_of::<PyList>() || obj.is_instance_of::<PyTuple>() {
+            let mut items = Vec::new();
+            for item in obj.try_iter()? {
+                items.push(shape_of_py_at(&item?, depth + 1)?);
+            }
+            return Ok(Value::Array(items));
         }
-        return Ok(Value::Array(items));
-    }
-    // A model keeps its own record; read it by asking the model what a caller
-    // left unset, which is the record itself.
-    if let Some(read) =
-        crate::types::model::native_read(obj, crate::types::model::NativePart::Record)
-    {
-        return read;
-    }
-    if obj.hasattr("model_dump")? {
-        let kwargs = unset_only(obj.py())?;
-        return while_reading_back(|| match obj.call_method("model_dump", (), Some(kwargs)) {
-            Ok(dumped) => shape_of_py_at(&dumped, depth + 1),
-            Err(_) => Ok(Value::Null),
-        });
-    }
-    Ok(Value::Bool(true))
+        // A model keeps its own record; read it by asking the model what a caller
+        // left unset, which is the record itself.
+        if let Some(read) =
+            crate::types::model::native_read(obj, crate::types::model::NativePart::Record)
+        {
+            return read;
+        }
+        if obj.hasattr("model_dump")? {
+            let kwargs = unset_only(obj.py())?;
+            return while_reading_back(|| match obj.call_method("model_dump", (), Some(kwargs)) {
+                Ok(dumped) => shape_of_py_at(&dumped, depth + 1),
+                Err(_) => Ok(Value::Null),
+            });
+        }
+        Ok(Value::Bool(true))
+    })
 }
 
 /// Whether one constructor argument was supplied, and in what shape.
@@ -2384,191 +2388,195 @@ fn build_plan<T: Serialize + DeserializeOwned>(
     exclude: Option<&Sel>,
     given: Option<&Value>,
 ) -> PyResult<DumpPlan> {
-    crate::rt::depth::room(c" while planning a dump")?;
-    let mut plan = DumpPlan::default();
-    match node {
-        Node::Leaf(_) => Ok(plan),
-        Node::Seq(items) => {
-            let len = items.len();
-            for (index, child) in items.iter().enumerate() {
-                let inc = match include {
-                    None => Some(Sel::All),
-                    Some(sel) => sel.for_index(index, len),
-                };
-                let Some(inc) = inc else {
-                    plan.drop_indices.push(index);
-                    continue;
-                };
-                let exc = exclude.and_then(|sel| sel.for_index(index, len));
-                if exc.as_ref() == Some(&Sel::All) {
-                    plan.drop_indices.push(index);
-                    continue;
+    protocore::exec::stack::grow(|| {
+        let mut plan = DumpPlan::default();
+        match node {
+            Node::Leaf(_) => Ok(plan),
+            Node::Seq(items) => {
+                let len = items.len();
+                for (index, child) in items.iter().enumerate() {
+                    let inc = match include {
+                        None => Some(Sel::All),
+                        Some(sel) => sel.for_index(index, len),
+                    };
+                    let Some(inc) = inc else {
+                        plan.drop_indices.push(index);
+                        continue;
+                    };
+                    let exc = exclude.and_then(|sel| sel.for_index(index, len));
+                    if exc.as_ref() == Some(&Sel::All) {
+                        plan.drop_indices.push(index);
+                        continue;
+                    }
+                    let seg = Seg::Index(index);
+                    let child_given = given_child(given, &seg)?;
+                    path.push(seg);
+                    let sub = build_plan(
+                        ctx,
+                        child,
+                        path,
+                        narrow(&inc),
+                        exc.as_ref().and_then(narrow),
+                        child_given,
+                    );
+                    path.pop();
+                    let sub = sub?;
+                    if !sub.is_empty() {
+                        plan.indices.push((index, sub));
+                    }
                 }
-                let seg = Seg::Index(index);
-                let child_given = given_child(given, &seg)?;
-                path.push(seg);
-                let sub = build_plan(
-                    ctx,
-                    child,
-                    path,
-                    narrow(&inc),
-                    exc.as_ref().and_then(narrow),
-                    child_given,
-                );
-                path.pop();
-                let sub = sub?;
-                if !sub.is_empty() {
-                    plan.indices.push((index, sub));
-                }
+                Ok(plan)
             }
-            Ok(plan)
-        }
-        _ => {
-            let Some((entries, model)) = node.entries() else {
-                return Ok(plan);
-            };
-            let is_model = model.is_some();
-            if is_model && ctx.opts.exclude_unset && matches!(given, Some(Value::Null)) {
-                return Err(unrecorded_error());
-            }
-            // A computed field is in the dump without being a field: nobody
-            // sets it and it has no default, so only the selections and
-            // `exclude_none` reach it.
-            let declared = model
-                .map(crate::types::model_meta::declared)
-                .unwrap_or_default();
-            let computed =
-                |name: &str| !declared.is_empty() && !declared.iter().any(|(f, _, _)| *f == name);
-            let names: Vec<String> = entries
-                .iter()
-                .map(|(key, _)| key.clone())
-                .filter(|key| !computed(key))
-                .collect();
-            let defaults = match (is_model, ctx.opts.exclude_defaults, &ctx.probe) {
-                (true, true, Some(probe)) => Some(probe.defaults_at(path, &names)),
-                _ => None,
-            };
-            for (name, child) in entries {
-                if is_model && ctx.opts.omit_computed && computed(name) {
-                    plan.drop_keys.push(name.clone());
-                    continue;
+            _ => {
+                let Some((entries, model)) = node.entries() else {
+                    return Ok(plan);
+                };
+                let is_model = model.is_some();
+                if is_model && ctx.opts.exclude_unset && matches!(given, Some(Value::Null)) {
+                    return Err(unrecorded_error());
                 }
-                if is_model
-                    && matches!(child, Node::Seq(_))
-                    && declared
-                        .iter()
-                        .any(|(f, annotation, _)| *f == name && is_abstract_sequence(annotation))
-                    && [include, exclude].iter().any(|sel| {
-                        sel.and_then(|sel| sel.for_name(name))
-                            .is_some_and(|sel| sel.has_negative_index())
-                    })
-                {
-                    return Err(serialization_error(
-                        "Error calling function `serialize_sequence_via_list`: ValueError: \
+                // A computed field is in the dump without being a field: nobody
+                // sets it and it has no default, so only the selections and
+                // `exclude_none` reach it.
+                let declared = model
+                    .map(crate::types::model_meta::declared)
+                    .unwrap_or_default();
+                let computed = |name: &str| {
+                    !declared.is_empty() && !declared.iter().any(|(f, _, _)| *f == name)
+                };
+                let names: Vec<String> = entries
+                    .iter()
+                    .map(|(key, _)| key.clone())
+                    .filter(|key| !computed(key))
+                    .collect();
+                let defaults = match (is_model, ctx.opts.exclude_defaults, &ctx.probe) {
+                    (true, true, Some(probe)) => Some(probe.defaults_at(path, &names)),
+                    _ => None,
+                };
+                for (name, child) in entries {
+                    if is_model && ctx.opts.omit_computed && computed(name) {
+                        plan.drop_keys.push(name.clone());
+                        continue;
+                    }
+                    if is_model
+                        && matches!(child, Node::Seq(_))
+                        && declared.iter().any(|(f, annotation, _)| {
+                            *f == name && is_abstract_sequence(annotation)
+                        })
+                        && [include, exclude].iter().any(|sel| {
+                            sel.and_then(|sel| sel.for_name(name))
+                                .is_some_and(|sel| sel.has_negative_index())
+                        })
+                    {
+                        return Err(serialization_error(
+                            "Error calling function `serialize_sequence_via_list`: ValueError: \
                          Negative indices cannot be used to exclude items on unsized iterables",
-                        ctx.opts.document,
-                    ));
+                            ctx.opts.document,
+                        ));
+                    }
+                    let inc = match include {
+                        None => Some(Sel::All),
+                        Some(sel) => sel.for_name(name),
+                    };
+                    let Some(inc) = inc else {
+                        plan.drop_keys.push(name.clone());
+                        continue;
+                    };
+                    let exc = exclude.and_then(|sel| sel.for_name(name));
+                    if exc.as_ref() == Some(&Sel::All) {
+                        plan.drop_keys.push(name.clone());
+                        continue;
+                    }
+                    if is_model && ctx.opts.exclude_none && matches!(child, Node::Leaf(Value::Null))
+                    {
+                        plan.drop_keys.push(name.clone());
+                        continue;
+                    }
+                    if is_model
+                        && ctx.opts.exclude_unset
+                        && !computed(name)
+                        && matches!(given, Some(Value::Object(map)) if !map.contains_key(name))
+                    {
+                        plan.drop_keys.push(name.clone());
+                        continue;
+                    }
+                    if ctx.opts.exclude_defaults && is_variant_tag(model, name) {
+                        plan.drop_keys.push(name.clone());
+                        continue;
+                    }
+                    // A field a serialiser respells is written out whatever it
+                    // holds: what a default is measured against is the model's own
+                    // value, and the serialiser is what decides the answer.
+                    if let Some(defaults) = &defaults
+                        && !computed(name)
+                        && !is_validated_default(model, name)
+                        && !is_serialized(model, name)
+                        && !(path.is_empty() && ctx.respelled.iter().any(|field| field == name))
+                        && matches!(defaults.get(name), Some(Some(value)) if *value == node_value(child))
+                    {
+                        plan.drop_keys.push(name.clone());
+                        continue;
+                    }
+                    let seg = Seg::Key(name.clone());
+                    let child_given = given_child(given, &seg)?;
+                    path.push(seg);
+                    let sub = build_plan(
+                        ctx,
+                        child,
+                        path,
+                        narrow(&inc),
+                        exc.as_ref().and_then(narrow),
+                        child_given,
+                    );
+                    path.pop();
+                    let sub = sub?;
+                    if !sub.is_empty() {
+                        plan.keys.push((name.clone(), sub));
+                    }
                 }
-                let inc = match include {
-                    None => Some(Sel::All),
-                    Some(sel) => sel.for_name(name),
-                };
-                let Some(inc) = inc else {
-                    plan.drop_keys.push(name.clone());
-                    continue;
-                };
-                let exc = exclude.and_then(|sel| sel.for_name(name));
-                if exc.as_ref() == Some(&Sel::All) {
-                    plan.drop_keys.push(name.clone());
-                    continue;
-                }
-                if is_model && ctx.opts.exclude_none && matches!(child, Node::Leaf(Value::Null)) {
-                    plan.drop_keys.push(name.clone());
-                    continue;
-                }
-                if is_model
-                    && ctx.opts.exclude_unset
-                    && !computed(name)
-                    && matches!(given, Some(Value::Object(map)) if !map.contains_key(name))
-                {
-                    plan.drop_keys.push(name.clone());
-                    continue;
-                }
-                if ctx.opts.exclude_defaults && is_variant_tag(model, name) {
-                    plan.drop_keys.push(name.clone());
-                    continue;
-                }
-                // A field a serialiser respells is written out whatever it
-                // holds: what a default is measured against is the model's own
-                // value, and the serialiser is what decides the answer.
-                if let Some(defaults) = &defaults
-                    && !computed(name)
-                    && !is_validated_default(model, name)
-                    && !is_serialized(model, name)
-                    && !(path.is_empty() && ctx.respelled.iter().any(|field| field == name))
-                    && matches!(defaults.get(name), Some(Some(value)) if *value == node_value(child))
-                {
-                    plan.drop_keys.push(name.clone());
-                    continue;
-                }
-                let seg = Seg::Key(name.clone());
-                let child_given = given_child(given, &seg)?;
-                path.push(seg);
-                let sub = build_plan(
-                    ctx,
-                    child,
-                    path,
-                    narrow(&inc),
-                    exc.as_ref().and_then(narrow),
-                    child_given,
-                );
-                path.pop();
-                let sub = sub?;
-                if !sub.is_empty() {
-                    plan.keys.push((name.clone(), sub));
-                }
+                Ok(plan)
             }
-            Ok(plan)
         }
-    }
+    })
 }
 
 // ---- carrying the deletions out -----------------------------------------
 
 fn apply_plan_py(py: Python<'_>, obj: Py<PyAny>, plan: &DumpPlan) -> PyResult<Py<PyAny>> {
-    let _level = crate::rt::depth::Level::enter(py, c" while writing a dump")?;
-    if plan.is_empty() {
-        return Ok(obj);
-    }
-    let bound = obj.bind(py);
-    if let Ok(dict) = bound.cast::<PyDict>() {
-        for key in &plan.drop_keys {
-            if dict.contains(key.as_str())? {
-                dict.del_item(key.as_str())?;
-            }
+    crate::rt::depth::level(py, c" while writing a dump", || {
+        if plan.is_empty() {
+            return Ok(obj);
         }
-        for (key, sub) in &plan.keys {
-            if let Some(child) = dict.get_item(key.as_str())? {
-                dict.set_item(key.as_str(), apply_plan_py(py, child.unbind(), sub)?)?;
+        let bound = obj.bind(py);
+        if let Ok(dict) = bound.cast::<PyDict>() {
+            for key in &plan.drop_keys {
+                if dict.contains(key.as_str())? {
+                    dict.del_item(key.as_str())?;
+                }
             }
-        }
-        return Ok(obj);
-    }
-    if let Ok(list) = bound.cast::<PyList>() {
-        let mut kept: Vec<Py<PyAny>> = Vec::with_capacity(list.len());
-        for (index, item) in list.iter().enumerate() {
-            if plan.drop_indices.contains(&index) {
-                continue;
+            for (key, sub) in &plan.keys {
+                if let Some(child) = dict.get_item(key.as_str())? {
+                    dict.set_item(key.as_str(), apply_plan_py(py, child.unbind(), sub)?)?;
+                }
             }
-            let item = match plan.indices.iter().find(|(i, _)| *i == index) {
-                Some((_, sub)) => apply_plan_py(py, item.unbind(), sub)?,
-                None => item.unbind(),
-            };
-            kept.push(item);
+            return Ok(obj);
         }
-        return Ok(PyList::new(py, kept)?.unbind().into_any());
-    }
-    Ok(obj)
+        if let Ok(list) = bound.cast::<PyList>() {
+            let mut kept: Vec<Py<PyAny>> = Vec::with_capacity(list.len());
+            for (index, item) in list.iter().enumerate() {
+                if plan.drop_indices.contains(&index) {
+                    continue;
+                }
+                let item = match plan.indices.iter().find(|(i, _)| *i == index) {
+                    Some((_, sub)) => apply_plan_py(py, item.unbind(), sub)?,
+                    None => item.unbind(),
+                };
+                kept.push(item);
+            }
+            return Ok(PyList::new(py, kept)?.unbind().into_any());
+        }
+        Ok(obj)
+    })
 }
 
 fn apply_plan_value(value: Value, plan: &DumpPlan) -> Value {
