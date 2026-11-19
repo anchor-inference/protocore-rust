@@ -437,32 +437,15 @@ pub fn hook_matchers_could_match_tool(matchers: &Map<String, Value>, tool_name: 
                             let Some(pattern) = expected.as_str() else {
                                 return false;
                             };
-                            // Read with Python's tables (`pyre`). A pattern
-                            // the `regex` crate cannot read (a look-around, a
-                            // backreference) reads as one that could match -
-                            // the call goes the serial way - and says so: the
-                            // reference would have matched it, or refused it
-                            // as no match.
-                            match crate::runtime::text_analysis::pyre::compile(
-                                &format!("^(?:{pattern})$"),
-                                false,
-                            ) {
-                                Ok(re) => {
+                            match hook_regex(pattern) {
+                                HookRegex::Read(re) => {
                                     if !re.is_match(tool_name) {
                                         return false;
                                     }
                                 }
-                                Err(error) => {
-                                    tracing::warn!(
-                                        target: LOGGER,
-                                        "DIAG query.hook_matcher.regex_unread pattern={pattern:?} tool={tool_name} \
-                                         error={} - the native turn cannot read this $regex matcher and \
-                                         treats it as one that could match (serial dispatch); the \
-                                         reference reads it with Python's re",
-                                        error.to_string().replace('\n', " ")
-                                    );
-                                    return true;
-                                }
+                                // `except re.error: return False`.
+                                HookRegex::Refused => return false,
+                                HookRegex::Unread => return true,
                             }
                         }
                         _ => return true,
@@ -477,6 +460,62 @@ pub fn hook_matchers_could_match_tool(matchers: &Map<String, Value>, tool_name: 
         }
     }
     true
+}
+
+/// A hook's `$regex`, as `re.compile(f"^(?:{expected})$")` reads it.
+#[derive(Clone)]
+enum HookRegex {
+    Read(Arc<crate::runtime::text_analysis::pyre::Regex>),
+    /// `re.compile` refuses it too (`re.error`).
+    Refused,
+    /// `re` reads it and the native reader does not: it is taken as one that
+    /// could match.
+    Unread,
+}
+
+/// How many `$regex` patterns [`hook_regex`] keeps compiled.
+const HOOK_REGEX_CACHE: usize = 256;
+
+/// The compiled `$regex` of a hook, from a cache by pattern: the matchers
+/// are asked for every tool call of every round. A pattern the native
+/// reader does not read (`pyre`: `\N{...}`) is taken as one that could
+/// match - the call goes the serial way - and said so once, with a WARNING,
+/// while it is cached: the reference would have matched it.
+fn hook_regex(pattern: &str) -> HookRegex {
+    use std::collections::HashMap;
+    use std::sync::OnceLock;
+
+    use crate::exec::lock::{Level, LevelLock};
+
+    static CACHE: OnceLock<LevelLock<HashMap<String, HookRegex>>> = OnceLock::new();
+    let cache = CACHE.get_or_init(|| LevelLock::with_default(Level::Cell));
+    if let Some(found) = cache.with(|c| c.get(pattern).cloned()) {
+        return found;
+    }
+    let compiled = match crate::runtime::text_analysis::pyre::compile(
+        &format!("^(?:{pattern})$"),
+        false,
+    ) {
+        Ok(re) => HookRegex::Read(Arc::new(re)),
+        Err(error) if error.refused_by_re() => HookRegex::Refused,
+        Err(error) => {
+            tracing::warn!(
+                target: LOGGER,
+                "DIAG query.hook_matcher.regex_unread pattern={pattern:?} error={} - the native \
+                 turn cannot read this $regex matcher and treats it as one that could match \
+                 (serial dispatch); the reference reads it with Python's re",
+                error.to_string().replace('\n', " ")
+            );
+            HookRegex::Unread
+        }
+    };
+    cache.with(|c| {
+        if c.len() >= HOOK_REGEX_CACHE {
+            c.clear();
+        }
+        c.insert(pattern.to_string(), compiled.clone());
+    });
+    compiled
 }
 
 fn serial_truthy(value: &Value) -> bool {
