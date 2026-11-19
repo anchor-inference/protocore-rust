@@ -29,7 +29,15 @@
 //!
 //! Writing ([`Timestamp::to_iso`], serde `Serialize`) is Pydantic's JSON form:
 //! `YYYY-MM-DDTHH:MM:SS`, `.ffffff` only when the microsecond is not zero, then
-//! `Z` for a zero offset, `±HH:MM` for another and nothing for a naive value.
+//! `Z` for a zero offset, `±HH:MM` for another (the seconds of an offset cut,
+//! its sign kept: an offset of -59 s is `-00:00`) and nothing for a naive
+//! value.
+//!
+//! A Python `datetime` is not text: its offset may hold seconds (and
+//! microseconds, which pydantic-core rounds away), and its offset may reach
+//! a whole day once rounded. No text Pydantic reads states such a value, so a
+//! reader that holds one ([`Timestamp::from_python_parts`]) hands it to serde
+//! beside the text it writes as ([`with_python_values`]).
 
 use std::cmp::Ordering;
 use std::fmt;
@@ -183,6 +191,30 @@ impl Timestamp {
         })
     }
 
+    /// A value of a Python `datetime`: its fields and its offset in whole
+    /// seconds as pydantic-core reads it (`utcoffset().total_seconds()`
+    /// rounded), which may reach a whole day. `None` when a part is out of
+    /// range, as for [`Timestamp::from_parts`].
+    #[allow(clippy::too_many_arguments)]
+    pub fn from_python_parts(
+        year: i32,
+        month: u32,
+        day: u32,
+        hour: u32,
+        minute: u32,
+        second: u32,
+        microsecond: u32,
+        offset_seconds: Option<i32>,
+    ) -> Option<Self> {
+        if offset_seconds.is_some_and(|value| value.abs() > SECONDS_PER_DAY) {
+            return None;
+        }
+        let mut value =
+            Self::from_parts(year, month, day, hour, minute, second, microsecond, Some(0))?;
+        value.offset = offset_seconds;
+        Some(value)
+    }
+
     /// The aware UTC value `micros` microseconds after the unix epoch.
     pub fn from_unix_micros(micros: i64) -> Option<Self> {
         let local = Civil::from_unix_micros(micros);
@@ -272,24 +304,27 @@ impl Timestamp {
             None => {}
             Some(0) => out.push('Z'),
             Some(offset) => {
+                // speedate's form: the sign of the offset, then its whole
+                // hours and minutes; seconds are cut.
                 let sign = if offset < 0 { '-' } else { '+' };
                 let magnitude = offset.abs();
                 let hours = magnitude / SECONDS_PER_HOUR;
                 let minutes = magnitude % SECONDS_PER_HOUR / SECONDS_PER_MINUTE;
-                let seconds = magnitude % SECONDS_PER_MINUTE;
                 out.push_str(&format!("{sign}{hours:02}:{minutes:02}"));
-                if seconds != 0 {
-                    out.push_str(&format!(":{seconds:02}"));
-                }
             }
         }
         out
     }
 
-    /// Read a JSON value as Pydantic reads a `datetime` field in lax mode.
+    /// Read a JSON value as Pydantic reads a `datetime` field in lax mode
+    /// (text a Python value is written as reads as that value under
+    /// [`with_python_values`]).
     pub fn from_json(value: &Value) -> Result<Self, TimestampError> {
         match value {
-            Value::String(text) => Self::parse_str(text),
+            Value::String(text) => match python_value(text) {
+                Some(held) => Ok(held),
+                None => Self::parse_str(text),
+            },
             Value::Number(number) => {
                 if let Some(int) = number.as_i64() {
                     if int.unsigned_abs() >= JSON_BIG_INT_MAGNITUDE {
@@ -449,6 +484,9 @@ impl<'de> Deserialize<'de> for Timestamp {
             }
 
             fn visit_str<E: de::Error>(self, value: &str) -> Result<Timestamp, E> {
+                if let Some(held) = python_value(value) {
+                    return Ok(held);
+                }
                 Timestamp::parse_str(value).map_err(E::custom)
             }
 
@@ -467,6 +505,53 @@ impl<'de> Deserialize<'de> for Timestamp {
 
         deserializer.deserialize_any(TimestampVisitor)
     }
+}
+
+thread_local! {
+    /// The Python values a document being read was written from, by the
+    /// text it states each as ([`with_python_values`]).
+    static PYTHON_VALUES: std::cell::RefCell<Vec<(String, Timestamp)>> =
+        const { std::cell::RefCell::new(Vec::new()) };
+}
+
+/// Run `read` with `values` standing for the texts they are written as.
+///
+/// A reader turning Python objects into a document writes a `datetime` as the
+/// text Pydantic writes for it, and that text may say less than the object
+/// does (the seconds of its offset, an offset of a whole day). While `read`
+/// runs on this thread, serde reads such a text as the value it stands for
+/// rather than as what the text alone says. Text no entry names is read as
+/// always; the entries end with `read`, and a reader nested inside `read`
+/// sees the outer entries too.
+pub fn with_python_values<R>(values: Vec<(String, Timestamp)>, read: impl FnOnce() -> R) -> R {
+    if values.is_empty() {
+        return read();
+    }
+    let added = values.len();
+    PYTHON_VALUES.with(|held| held.borrow_mut().extend(values));
+    struct Pop(usize);
+    impl Drop for Pop {
+        fn drop(&mut self) {
+            PYTHON_VALUES.with(|held| {
+                let mut held = held.borrow_mut();
+                let keep = held.len().saturating_sub(self.0);
+                held.truncate(keep);
+            });
+        }
+    }
+    let _pop = Pop(added);
+    read()
+}
+
+/// The value a text stands for under [`with_python_values`], if any.
+fn python_value(text: &str) -> Option<Timestamp> {
+    PYTHON_VALUES.with(|held| {
+        let held = held.borrow();
+        held.iter()
+            .rev()
+            .find(|(written, _)| written == text)
+            .map(|(_, value)| *value)
+    })
 }
 
 /// The last year Python's `datetime` holds.

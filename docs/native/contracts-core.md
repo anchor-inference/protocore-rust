@@ -42,7 +42,13 @@ interpreter (`<pinned python> export/gate/golden_cases/contracts_core.py`):
   numeric string. The bare-date fallback reports the date's error, and a JSON
   integer of nineteen or more digits is a type error. `to_iso` and serde
   `Serialize` write Pydantic's form: `.ffffff` only when not zero, `Z` for a
-  zero offset, `±HH:MM` otherwise, nothing for a naive value. Equality,
+  zero offset, `±HH:MM` otherwise (the seconds of an offset cut, its sign
+  kept), nothing for a naive value. `from_python_parts` holds a Python
+  `datetime` whose offset has seconds or reaches a whole day, and
+  `with_python_values` lets serde read the text such a value is written as
+  back as the value itself; the binding uses both so that every `datetime`
+  field answers as the pin's (`test_contracts_core_datetime_parity.py`, no
+  difference allowed). Equality,
   order and hashing are Python's: a naive value never equals an aware one, and
   the two have no order between them. `TimestampError { kind, detail }`
   carries Pydantic's error type and `ctx["error"]`; its `Display` is
@@ -148,7 +154,6 @@ test (`test_every_listed_difference_is_still_one`).
 | `*.construct_unvalidated` (25 questions) | loud | `TypeError` naming `model_construct` where the pin stores a value its field would convert (a list for a set field); `docs/native/types.md` |
 | `dc.*.delattr` of a native dataclass (7 questions), `rs.delattr_field` | loud | `AttributeError: property has no deleter` where the pin's dataclass deletes the field, or puts it back to its class default (`RunScopedState`). A native dataclass holds its fields in a Rust struct; a deleted field has no representation in it, and an object without a field is not a state any consumer reads |
 | `al.share_models` | quiet, justified | a dict of models given as `AttemptLedger.declared_deliverables` is read back as new, equal models (`is` is false); a list given for `attempts` / `verifications` keeps the caller's own. A mapping of models is not a mirrored field of the base, whose dump writes the values as data |
-| a parsed stamp | quiet, harmless | `datetime.timezone.utc` where the pin gives `TzInfo(0)`; equal, same `isoformat()`; the probe reads both as one |
 | error wording | loud both ways | an exception the interpreter words with the class name says `protocore.contracts.x.Class`; PyO3 words an argument error without "keyword-only" |
 
 No longer different: `del` of a declared field on a mutable model (`RunState`, `RetryBudgetState`, `AttemptLedger`), the assignment of a read-only property, an undeclared private name

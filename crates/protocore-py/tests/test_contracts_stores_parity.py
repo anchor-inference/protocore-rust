@@ -30,9 +30,6 @@ MODELS = ["scope_ref", "provenance", "record", "write_result", "hit", "write_req
           "unit", "outcome", "ws_hit", "index_doc", "search_hit", "skill_entry", "skill_bundle", "skill_upsert",
           "skill_file"]
 
-#: The tz of a parsed stamp is Pydantic's ``TzInfo(0)`` in the pin and
-#: ``datetime.timezone.utc`` in the wheel: equal, hashing alike, shown apart.
-TZ = re.compile(r"tzinfo=(?:TzInfo\((?:0|UTC)\)|datetime\.timezone\.utc)")
 
 
 def _pinned_tree() -> Path:
@@ -113,10 +110,10 @@ def test_copies_equality_hash_and_pickle_answer_as_the_pin(answers, model: str) 
 
 
 @pytest.mark.parametrize("model", MODELS)
-def test_repr_differs_only_by_the_zone_of_a_stamp(answers, model: str) -> None:
+def test_repr_is_the_pins(answers, model: str) -> None:
     pin, wheel = answers
     for name in (f"{model}.repr", f"{model}.str"):
-        assert TZ.sub("tzinfo=UTC", pin[name]) == TZ.sub("tzinfo=UTC", wheel[name]), name
+        assert pin[name] == wheel[name], name
 
 
 @pytest.mark.parametrize("model", MODELS)
