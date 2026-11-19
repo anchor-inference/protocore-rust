@@ -8,6 +8,15 @@ Run in the reference environment (the pinned package and its Jinja2):
 
     python export/gate/golden_cases/prompts.py --pinned <checkout of the pin>
 
+A few answers depend on the interpreter (``textwrap`` of 3.13 breaks a long
+word differently; 3.13 and 3.14 word ``ZeroDivisionError`` otherwise), so
+the synthetic corpus is also answered by every version of the gate's
+``matrix`` (``reference_env.toml``), each into its own file,
+``export/gate/golden/prompts-py3<minor>.jsonl``:
+
+    python3.14 export/gate/golden_cases/prompts.py --pinned <checkout> --synthetic \
+        --out export/gate/golden/prompts-py314.jsonl
+
 Two corpora, one file (``export/gate/golden/prompts.jsonl``, one case per
 line):
 
@@ -49,12 +58,19 @@ import tempfile
 from pathlib import Path
 
 if __name__ == "__main__" and sys.argv[1:] == ["--check"]:
-    # Ask the pin again and compare with the file in the tree (the gate runs this).
-    sys.path.insert(0, str(__import__("pathlib").Path(__file__).resolve().parents[2] / "scripts"))
-    from _gate_golden import check
+    # Ask the pin again and compare with the files in the tree (the gate runs this).
+    import tomllib
 
-    raise SystemExit(check("export/gate/golden_cases/prompts.py", "prompts.jsonl", ["--pinned", "{tree}", "--out", "{out}"],
-                           to_file=True))
+    sys.path.insert(0, str(__import__("pathlib").Path(__file__).resolve().parents[2] / "scripts"))
+    from _gate_golden import REFERENCE_ENV, check
+
+    _matrix = tomllib.loads(REFERENCE_ENV.read_text(encoding="utf-8")).get("matrix", [])
+    raise SystemExit(
+        check("export/gate/golden_cases/prompts.py", "prompts.jsonl", ["--pinned", "{tree}", "--out", "{out}"],
+              to_file=True)
+        or any(check("export/gate/golden_cases/prompts.py", f"prompts-py3{version.split('.')[1]}.jsonl",
+                     ["--pinned", "{tree}", "--synthetic", "--out", "{out}"], version=version, to_file=True)
+               for version in _matrix))
 
 HERE = Path(__file__).resolve().parent
 REPO = HERE.parents[2]
@@ -515,6 +531,28 @@ SYNTHETIC = [
     ("e_div_zero", "{{ 1 / 0 }}"),
     ("e_join_missing", "{{ missing|join(',') }}"),
     ("e_print_missing_in_macro_arg", "{% macro m(x) %}{{ x }}{% endmacro %}{{ m(missing) }}"),
+    # Answers that differ between the interpreters (the golden files of the
+    # matrix carry their own): ZeroDivisionError, str methods' argument
+    # errors, list.index, and the Unicode database of str.
+    ("v_mod_float_zero", "{{ 5 % 0.0 }}"),
+    ("v_floordiv_float_zero", "{{ 1.5 // 0 }}"),
+    ("v_bool_floordiv_zero", "{{ true // 0 }}"),
+    ("v_zero_negative_power", "{{ 0 ** -1 }}"),
+    ("v_count_no_arg", "{{ s.count() }}"),
+    ("v_find_none", "{{ s.find(none) }}"),
+    ("v_index_int", "{{ s.index(1) }}"),
+    ("v_count_bad_bound", "{{ s.count(1, 'x') }}"),
+    ("v_replace_one_arg", "{{ s.replace('x') }}"),
+    ("v_replace_int", "{{ s.replace(1, 'x') }}"),
+    ("v_startswith_no_arg", "{{ s.startswith() }}"),
+    ("v_list_index_missing", "{{ nums.index(9) }}"),
+    ("v_tuple_index_missing", "{{ tup.index(9) }}"),
+    ("v_unicode_case", "{% set x = 'Ᲊᲊ 𐵐𐵰 𐵁 𮯰 ꟋꟜ 𞗐 ǅx ß ΑΣ ΑΣ. ἈΣ̓ Σ ﬁ İ' %}{{ x|upper }}|{{ x|lower }}|{{ x.upper() }}|{{ x.lower() }}|"
+                       "{{ x.casefold() }}|{{ x.title() }}|{{ x|title }}|{{ x|capitalize }}|{{ x.capitalize() }}"),
+    ("v_unicode_classes", "{% set x = 'Ᲊᲊ 𐵐𐵰 𐵁 𮯰 ꟋꟜ 𞗐 ǅx ß ΑΣ ΑΣ. ἈΣ̓ Σ ﬁ İ' %}{% for w in x.split() %}{{ w.isalpha() }}{{ w.isalnum() }}"
+                          "{{ w.isnumeric() }}{{ w.isdigit() }}{{ w.isdecimal() }}{{ w.isupper() }}"
+                          "{{ w.islower() }}{{ w.isspace() }},{% endfor %}|{{ x|wordcount }}|{{ [x] }}|"
+                          "{{ x.split() }}|{{ x|wordwrap(3) }}"),
 ]
 
 INCLUDES = [
@@ -586,6 +624,8 @@ def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
     parser.add_argument("--pinned", type=Path, required=True, help="checkout of the pin (its tests/ are recorded)")
     parser.add_argument("--out", type=Path, default=OUT)
+    parser.add_argument("--synthetic", action="store_true",
+                        help="the synthetic corpus only (the pin's suite is not recorded)")
     args = parser.parse_args()
     import jinja2
 
@@ -595,7 +635,7 @@ def main() -> int:
     rows = []
     with tempfile.TemporaryDirectory() as tmp:
         work = Path(tmp)
-        recorded, stats = record(args.pinned.resolve(), work)
+        recorded, stats = ([], {}) if args.synthetic else record(args.pinned.resolve(), work)
         seen = set()
         for row in recorded:
             key = hashlib.sha256(json.dumps([row["files"], row["registry"], row["include_allowlist"], row["name"],
@@ -630,7 +670,7 @@ def main() -> int:
     errors = sum(1 for r in rows if "error" in r["expect"])
     print(f"recorded calls={stats.get('calls')} unique={n_recorded} unencodable={stats.get('unencodable')} "
           f"replay_differs={replay_diff} suite={stats.get('suite')!r}")
-    print(f"cases={len(rows)} synthetic={len(rows) - n_recorded} errors={errors} -> {args.out.relative_to(REPO)}")
+    print(f"cases={len(rows)} synthetic={len(rows) - n_recorded} errors={errors} -> {args.out}")
     return 1 if replay_diff else 0
 
 

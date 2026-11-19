@@ -19,6 +19,7 @@ use minijinja::value::{Rest, Tuple, ValueKind, ValueOrKwargs};
 use minijinja::{AutoEscape, Environment, Error, ErrorKind, State, UndefinedBehavior, Value};
 
 use super::value::{Invalid, OrderedMap, dict_method, float_repr, py_repr, py_str, type_error};
+use crate::runtime::text_analysis::{pystr, python_minor};
 
 /// Detail prefix of an error that carries the message Jinja2's undefined
 /// gives (an unknown method of a value: `'None' has no attribute 'get'`).
@@ -98,10 +99,10 @@ pub(crate) fn environment() -> Environment<'static> {
     env.add_filter("xmlattr", filter_xmlattr);
     env.add_filter("string", filter_string);
     env.add_filter("upper", |v: Value| -> Result<Value, Error> {
-        Ok(Value::from(py_str(&v)?.to_uppercase()))
+        Ok(Value::from(pystr::upper(&py_str(&v)?)))
     });
     env.add_filter("lower", |v: Value| -> Result<Value, Error> {
-        Ok(Value::from(py_str(&v)?.to_lowercase()))
+        Ok(Value::from(pystr::lower(&py_str(&v)?)))
     });
     env.add_filter("title", filter_title);
     env.add_filter("capitalize", |v: Value| -> Result<Value, Error> {
@@ -508,8 +509,8 @@ fn filter_title(value: Value) -> Result<Value, Error> {
     let flush = |word: &mut String, out: &mut String| {
         let mut chars = word.chars();
         if let Some(first) = chars.next() {
-            out.extend(first.to_uppercase());
-            out.push_str(&chars.as_str().to_lowercase());
+            out.push_str(&pystr::upper(first.encode_utf8(&mut [0; 4])));
+            out.push_str(&pystr::lower(chars.as_str()));
         }
         word.clear();
     };
@@ -527,19 +528,11 @@ fn filter_title(value: Value) -> Result<Value, Error> {
 
 /// Python's `str.isspace()` of one character.
 pub(crate) fn py_isspace(c: char) -> bool {
-    c.is_whitespace() || ('\u{1c}'..='\u{1f}').contains(&c)
+    pystr::is_space(c)
 }
 
 fn py_capitalize(text: &str) -> String {
-    let mut chars = text.chars();
-    match chars.next() {
-        Some(first) => {
-            let mut out: String = first.to_uppercase().collect();
-            out.push_str(&chars.as_str().to_lowercase());
-            out
-        }
-        None => String::new(),
-    }
+    pystr::capitalize(text)
 }
 
 fn py_strip<'a>(text: &'a str, chars: Option<&str>, left: bool, right: bool) -> &'a str {
@@ -598,7 +591,7 @@ fn filter_wordcount(value: Value) -> Result<Value, Error> {
     let mut count = 0usize;
     let mut in_word = false;
     for c in text.chars() {
-        let word_char = c.is_alphanumeric() || c == '_';
+        let word_char = pystr::is_word(c);
         if word_char && !in_word {
             count += 1;
         }
@@ -1282,6 +1275,7 @@ fn known_method(
         ValueKind::String => str_method(value.as_str().unwrap_or_default(), method, args),
         ValueKind::Seq => {
             let items: Vec<Value> = value.try_iter()?.collect();
+            let tuple = value.is_tuple();
             match (method, args) {
                 ("count", [needle]) => {
                     Ok(Value::from(items.iter().filter(|v| *v == needle).count()))
@@ -1294,8 +1288,8 @@ fn known_method(
                         Error::new(
                             ErrorKind::InvalidOperation,
                             format!(
-                                "\u{1}ValueError:{} is not in list",
-                                py_repr(needle).unwrap_or_default()
+                                "\u{1}ValueError:{}",
+                                not_in_sequence(needle, tuple, python_minor())
                             ),
                         )
                     }),
@@ -1303,6 +1297,18 @@ fn known_method(
             }
         }
         _ => Err(Error::from(ErrorKind::UnknownMethod)),
+    }
+}
+
+/// The `ValueError` of `seq.index(needle)` when `needle` is not there, as
+/// CPython `3.<minor>` words it (3.14 words a list as a tuple was).
+fn not_in_sequence(needle: &Value, tuple: bool, minor: u32) -> String {
+    if tuple {
+        "tuple.index(x): x not in tuple".to_string()
+    } else if minor >= 14 {
+        "list.index(x): x not in list".to_string()
+    } else {
+        format!("{} is not in list", py_repr(needle).unwrap_or_default())
     }
 }
 
@@ -1360,9 +1366,62 @@ fn py_split(text: &str, sep: Option<&str>, maxsplit: i64) -> Vec<String> {
     }
 }
 
+/// `TypeError` of a `str` method called with fewer than `least` arguments,
+/// as CPython `3.<minor>` words it: 3.13 moved `count`, `find`, `index`,
+/// `startswith` and `endswith` to Argument Clinic and `replace` off it.
+fn too_few_str_args(method: &str, least: usize, given: usize, minor: u32) -> Error {
+    let plural = if least == 1 { "argument" } else { "arguments" };
+    type_error(match (method, minor >= 13) {
+        ("replace", false) => format!("replace expected at least {least} {plural}, got {given}"),
+        ("replace", true) => {
+            format!("replace() takes at least {least} positional {plural} ({given} given)")
+        }
+        (_, false) => format!("{method}() takes at least {least} {plural} ({given} given)"),
+        (_, true) => format!("{method} expected at least {least} {plural}, got {given}"),
+    })
+}
+
+/// The substring argument of `str.count` / `find` / `index`, as CPython
+/// `3.<minor>` checks it: 3.12 reads the slice bounds first and words a
+/// non-str substring "must be str, not <type>"; 3.13 names the method and
+/// the argument and spells the type of `None` as `None`.
+fn needle_arg(method: &str, args: &[Value], minor: u32) -> Result<String, Error> {
+    let Some(needle) = args.first() else {
+        return Err(too_few_str_args(method, 1, 0, minor));
+    };
+    let bad_bound = args[1..]
+        .iter()
+        .take(2)
+        .any(|b| !(b.is_none() || b.is_integer() || b.kind() == ValueKind::Bool));
+    if minor < 13 && bad_bound {
+        return Err(type_error(
+            "slice indices must be integers or None or have an __index__ method".to_string(),
+        ));
+    }
+    if needle.kind() == ValueKind::String {
+        if bad_bound {
+            return Err(type_error(
+                "slice indices must be integers or None or have an __index__ method".to_string(),
+            ));
+        }
+        return Ok(needle.as_str().unwrap_or_default().to_string());
+    }
+    Err(type_error(if minor >= 13 {
+        let name = if needle.is_none() {
+            "None".to_string()
+        } else {
+            super::value::py_class_name(needle)
+        };
+        format!("{method}() argument 1 must be str, not {name}")
+    } else {
+        format!("must be str, not {}", super::value::py_class_name(needle))
+    }))
+}
+
 fn str_method(text: &str, method: &str, args: &[Value]) -> Result<Value, Error> {
     let strings =
         |items: Vec<String>| Value::from(items.into_iter().map(Value::from).collect::<Vec<_>>());
+    let minor = python_minor();
     let affix = |idx: usize| -> Result<Vec<String>, Error> {
         match args.get(idx) {
             Some(v) if v.is_tuple() => v.try_iter()?.map(|p| py_str(&p)).collect(),
@@ -1371,28 +1430,36 @@ fn str_method(text: &str, method: &str, args: &[Value]) -> Result<Value, Error> 
                 "{method} first arg must be str or a tuple of str, not {}",
                 super::value::py_class_name(v)
             ))),
-            None => Err(type_error(format!(
-                "{method}() takes at least 1 argument (0 given)"
-            ))),
+            None => Err(too_few_str_args(method, 1, 0, minor)),
         }
     };
     let rv = match method {
         "format" => Value::from(format_str(text, args)?),
         "format_map" => Value::from(format_map_str(text, args)?),
-        "upper" => Value::from(text.to_uppercase()),
-        "lower" => Value::from(text.to_lowercase()),
-        "casefold" => Value::from(text.to_lowercase()),
+        "upper" => Value::from(pystr::upper(text)),
+        "lower" => Value::from(pystr::lower(text)),
+        "casefold" => Value::from(pystr::casefold(text)),
         "strip" => Value::from(py_strip(text, str_arg(args, 0)?.as_deref(), true, true)),
         "lstrip" => Value::from(py_strip(text, str_arg(args, 0)?.as_deref(), true, false)),
         "rstrip" => Value::from(py_strip(text, str_arg(args, 0)?.as_deref(), false, true)),
         "startswith" => Value::from(affix(0)?.iter().any(|p| text.starts_with(p.as_str()))),
         "endswith" => Value::from(affix(0)?.iter().any(|p| text.ends_with(p.as_str()))),
         "replace" => {
-            let (Some(old), Some(new)) = (str_arg(args, 0)?, str_arg(args, 1)?) else {
-                return Err(type_error(
-                    "replace expected at least 2 arguments".to_string(),
-                ));
-            };
+            if args.len() < 2 {
+                return Err(too_few_str_args("replace", 2, args.len(), minor));
+            }
+            let mut pair = [String::new(), String::new()];
+            for (index, arg) in args[..2].iter().enumerate() {
+                let Some(text) = arg.as_str().filter(|_| arg.kind() == ValueKind::String) else {
+                    return Err(type_error(format!(
+                        "replace() argument {} must be str, not {}",
+                        index + 1,
+                        super::value::py_class_name(arg)
+                    )));
+                };
+                pair[index] = text.to_string();
+            }
+            let [old, new] = pair;
             let count = match args.get(2) {
                 Some(c) => Some(int_of(c)?),
                 None => None,
@@ -1432,26 +1499,10 @@ fn str_method(text: &str, method: &str, args: &[Value]) -> Result<Value, Error> 
             }
             Value::from(parts.join(text))
         }
-        "title" => {
-            let mut out = String::with_capacity(text.len());
-            let mut prev_cased = false;
-            for c in text.chars() {
-                if prev_cased {
-                    out.extend(c.to_lowercase());
-                } else {
-                    out.extend(c.to_uppercase());
-                }
-                prev_cased = c.is_lowercase() || c.is_uppercase();
-            }
-            Value::from(out)
-        }
+        "title" => Value::from(pystr::title(text)),
         "capitalize" => Value::from(py_capitalize(text)),
         "count" => {
-            let Some(needle) = str_arg(args, 0)? else {
-                return Err(type_error(
-                    "count() takes at least 1 argument (0 given)".to_string(),
-                ));
-            };
+            let needle = needle_arg(method, args, minor)?;
             Value::from(if needle.is_empty() {
                 text.chars().count() + 1
             } else {
@@ -1459,11 +1510,7 @@ fn str_method(text: &str, method: &str, args: &[Value]) -> Result<Value, Error> 
             })
         }
         "find" | "index" => {
-            let Some(needle) = str_arg(args, 0)? else {
-                return Err(type_error(format!(
-                    "{method}() takes at least 1 argument (0 given)"
-                )));
-            };
+            let needle = needle_arg(method, args, minor)?;
             match text.find(needle.as_str()) {
                 Some(idx) => Value::from(text[..idx].chars().count()),
                 None if method == "find" => Value::from(-1),
@@ -1475,18 +1522,14 @@ fn str_method(text: &str, method: &str, args: &[Value]) -> Result<Value, Error> 
                 }
             }
         }
-        "isdigit" | "isnumeric" | "isdecimal" => {
-            Value::from(!text.is_empty() && text.chars().all(|c| c.is_numeric()))
-        }
-        "isalpha" => Value::from(!text.is_empty() && text.chars().all(char::is_alphabetic)),
-        "isalnum" => Value::from(!text.is_empty() && text.chars().all(char::is_alphanumeric)),
-        "isspace" => Value::from(!text.is_empty() && text.chars().all(py_isspace)),
-        "islower" => Value::from(
-            text.chars().any(char::is_lowercase) && !text.chars().any(char::is_uppercase),
-        ),
-        "isupper" => Value::from(
-            text.chars().any(char::is_uppercase) && !text.chars().any(char::is_lowercase),
-        ),
+        "isdigit" => Value::from(pystr::str_all(text, pystr::is_str_digit)),
+        "isnumeric" => Value::from(pystr::str_all(text, pystr::is_numeric)),
+        "isdecimal" => Value::from(pystr::str_all(text, pystr::is_decimal)),
+        "isalpha" => Value::from(pystr::str_is_alpha(text)),
+        "isalnum" => Value::from(pystr::str_all(text, pystr::is_alnum)),
+        "isspace" => Value::from(pystr::str_all(text, pystr::is_space)),
+        "islower" => Value::from(pystr::str_is_lower(text)),
+        "isupper" => Value::from(pystr::str_is_upper(text)),
         "center" | "ljust" | "rjust" => {
             let width = match args.first() {
                 Some(w) => int_of(w)?,
@@ -1916,6 +1959,69 @@ mod tests {
 
     fn render(source: &str, ctx: Value) -> Result<String, Error> {
         environment().render_str(source, ctx)
+    }
+
+    fn message(err: Error) -> String {
+        let detail = err.detail().unwrap_or_default();
+        detail
+            .strip_prefix("\u{1}TypeError:")
+            .unwrap_or(detail)
+            .to_string()
+    }
+
+    #[test]
+    fn str_method_argument_errors_are_worded_as_each_interpreter_words_them() {
+        let text = |v: &str| Value::from(v);
+        assert_eq!(
+            message(too_few_str_args("count", 1, 0, 12)),
+            "count() takes at least 1 argument (0 given)"
+        );
+        assert_eq!(
+            message(too_few_str_args("count", 1, 0, 13)),
+            "count expected at least 1 argument, got 0"
+        );
+        assert_eq!(
+            message(too_few_str_args("replace", 2, 1, 12)),
+            "replace expected at least 2 arguments, got 1"
+        );
+        assert_eq!(
+            message(too_few_str_args("replace", 2, 1, 14)),
+            "replace() takes at least 2 positional arguments (1 given)"
+        );
+        let none = [Value::from(())];
+        assert_eq!(
+            message(needle_arg("find", &none, 12).unwrap_err()),
+            "must be str, not NoneType"
+        );
+        assert_eq!(
+            message(needle_arg("find", &none, 13).unwrap_err()),
+            "find() argument 1 must be str, not None"
+        );
+        let int_and_bad_bound = [Value::from(1), text("x")];
+        assert_eq!(
+            message(needle_arg("count", &int_and_bad_bound, 12).unwrap_err()),
+            "slice indices must be integers or None or have an __index__ method"
+        );
+        assert_eq!(
+            message(needle_arg("count", &int_and_bad_bound, 14).unwrap_err()),
+            "count() argument 1 must be str, not int"
+        );
+        assert_eq!(
+            needle_arg("index", &[text("a"), Value::from(1)], 14).unwrap(),
+            "a"
+        );
+        assert_eq!(
+            not_in_sequence(&Value::from(9), false, 13),
+            "9 is not in list"
+        );
+        assert_eq!(
+            not_in_sequence(&Value::from(9), false, 14),
+            "list.index(x): x not in list"
+        );
+        assert_eq!(
+            not_in_sequence(&Value::from(9), true, 12),
+            "tuple.index(x): x not in tuple"
+        );
     }
 
     #[test]
