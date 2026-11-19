@@ -522,6 +522,7 @@ fn build(
                     .map(|cause| serde_json::to_value(cause).map_err(|e| e.to_string())),
                 provider_chain_advances: s.provider_chain_advances,
                 run_delegated: s.run_delegated,
+                last_heartbeat_ms: s.last_heartbeat_ms,
                 open_intents: s.open_intents.clone(),
                 active_rule_paths: s.active_rule_paths.clone(),
                 discovered_rules: s
@@ -538,12 +539,7 @@ fn build(
                 session_grants: s
                     .session_grants
                     .iter()
-                    .map(|grant| {
-                        let mut row = Map::new();
-                        row.insert("kind".into(), Value::from(grant.kind.clone()));
-                        row.insert("value".into(), Value::from(grant.value.clone()));
-                        Value::Object(row)
-                    })
+                    .map(crate::runtime::permission_widen::SessionGrant::to_row)
                     .collect(),
                 profile_audit: s.profile_audit.iter().cloned().map(Value::Object).collect(),
                 spans: s
@@ -648,7 +644,10 @@ fn build(
         Value::from(state_fields.calibration_model),
     );
     put("compaction", state_fields.compaction);
-    put("last_heartbeat_ms", Value::from(0));
+    put(
+        "last_heartbeat_ms",
+        Value::from(state_fields.last_heartbeat_ms),
+    );
     put(
         "terminal_only_active",
         Value::Bool(state_fields.terminal_only_active),
@@ -1068,6 +1067,7 @@ struct StateFields {
     run_cause: Option<Result<Value, String>>,
     provider_chain_advances: i64,
     run_delegated: bool,
+    last_heartbeat_ms: i64,
     steer_queue: Result<Vec<Value>, QueueRefusal>,
     follow_up_queue: Result<Vec<Value>, QueueRefusal>,
     live_reasoning_effort: Option<String>,

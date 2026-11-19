@@ -185,6 +185,8 @@ pub fn rearm_state(state: &mut EngineState) {
         usage_rows,
         lanes,
         spans,
+        // The host's liveness stamp (`_REARM_PRESERVED_ATTRS`).
+        last_heartbeat_ms,
         exact_token_counts,
         live_reasoning_effort,
         live_thinking_enabled,
@@ -278,6 +280,7 @@ pub fn rearm_state(state: &mut EngineState) {
         usage_rows,
         lanes,
         spans,
+        last_heartbeat_ms,
         exact_token_counts,
         live_reasoning_effort,
         live_thinking_enabled,

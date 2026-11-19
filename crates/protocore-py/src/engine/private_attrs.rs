@@ -320,7 +320,6 @@ fn fresh(engine: &QueryEngine, py: Python<'_>, name: &str) -> PyResult<Py<PyAny>
         )?
         .call0()?
         .unbind(),
-        "last_heartbeat_ms" => 0i64.into_py_any(py)?,
         _ => unreachable!("a fixed attribute of this module"),
     })
 }
@@ -399,7 +398,20 @@ fixed!(
 );
 fixed!(get_gate, set_gate, "_candidate_delivery_gate");
 fixed!(get_exact_counts, set_exact_counts, "_exact_token_counts");
-fixed!(get_heartbeat, set_heartbeat, "last_heartbeat_ms");
+
+/// `last_heartbeat_ms` (`:1235`): the host's liveness stamp, held by the
+/// state so a snapshot carries it.
+fn get_heartbeat(engine: &QueryEngine, py: Python<'_>) -> PyResult<Py<PyAny>> {
+    engine
+        .with_state_host(|s| s.last_heartbeat_ms)
+        .into_py_any(py)
+}
+
+fn set_heartbeat(engine: &QueryEngine, value: &Bound<'_, PyAny>) -> PyResult<()> {
+    let stamp = int(value)?;
+    engine.with_state_host(|s| s.last_heartbeat_ms = stamp);
+    Ok(())
+}
 
 // --- preserved state of the engine ---------------------------------------------
 
