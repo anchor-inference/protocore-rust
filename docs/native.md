@@ -329,8 +329,11 @@ page of the area that has them under "Known differences".
     Python integer, and a converted field nested deeper than 256 levels or
     a snapshot of more than 2^24 values or 2^28 characters of text
     (`PROTOCORE_SNAPSHOT_MAX_DEPTH`, `_MAX_VALUES`, `_MAX_TEXT`); nothing
-    changed. Fields that are not the payload's are ignored unread, as on the
-    pin ([`native/resume.md`](native/resume.md)). Why not removed: the engine
+    changed. The budget is spent before anything is copied for it: the
+    top-level keys (unknown ones too) before the migration copies them, an
+    older payload before the upcasters rebuild it, a container's length
+    before its items are read. Fields that are not the payload's are
+    ignored unread, as on the pin ([`native/resume.md`](native/resume.md)). Why not removed: the engine
     counts in `i64`, and the range is the one in which no step of a resumed
     run can overflow; the budget is what keeps a snapshot from an untrusted
     store from exhausting the stack or the memory of the conversion.
@@ -363,6 +366,44 @@ page of the area that has them under "Known differences".
     reads past the methods) changes through the interpreter's C slots, which
     the engine cannot follow, so it would be a copy (a change in place lost)
     or the state itself, read back from Python at every compaction pass.
+
+16. **Counts past `±(2**53 - 1)` from a provider or a host.** The engine
+    counts in `i64` where the pin counts in Python integers. A usage count a
+    reply states past `2**53 - 1` (I-JSON) is an `LLMProviderError` of the
+    native provider (`server_error`, as a reply that is not JSON), in the
+    JSON and the stream path alike; a usage count a host's provider yields
+    past it ends the attempt with `OverflowError`; a counter the host writes
+    (`engine.turn_count`, `engine._tool_call_ledger_seq`,
+    `engine.total_usage.input_tokens`, the precondition, retry, chain and
+    epoch counters, ...) past it is a `ValueError` naming the attribute, and
+    nothing changed. A run's usage counter is held to `i64::MAX / 2`
+    (`OverflowError` past it), so any sum of two counters is exact. Within
+    the range every answer is the pin's
+    (`test_native_provider_usage_range.py`, `test_engine_surface_counter_range.py`,
+    `stream::tests::usage_counts_at_the_edges_are_read_or_refused_never_overflow`).
+    Why not removed: an `i64` that a later sum overflows is a panic
+    (`overflow-checks` is on in release), and counting in big integers would
+    put every counter of the turn's state behind an allocation.
+17. **A regular-expression search the engine gives up on.** A pattern with
+    a look-around or a backreference (`\b`, `\B` and `$` among them) runs in
+    `fancy-regex`'s backtracking machine with a budget of
+    `pyre::STEPS_PER_BYTE` (16) steps for each byte of the text and never
+    fewer than `pyre::BACKTRACK_LIMIT` (2^21): a search linear in the text
+    is always read to its end, and one that backtracks without end gives up.
+    Python's `re` has no budget and keeps going. A search given up is never
+    an answer: for `compaction_mask_keep_reads_pattern` it is the `re.error`
+    the compaction raises for a pattern it cannot read (the class a host
+    already handles for that setting); for a hook's `$regex` it is taken as
+    a match - the conservative, serial way - with a WARNING
+    `DIAG query.hook_matcher.regex_gave_up`; for the crate's own patterns
+    (narration, carrier, ledger, provider failures, ...), each linear in the
+    text, it cannot happen on a text the engine holds and would be an ERROR
+    naming the pattern. A translation that spells out past
+    `pyre::MAX_TRANSLATED_BYTES` (16 MiB of classes and case foldings) is
+    refused before it compiles, as a pattern `pyre` does not read
+    (`tools_pyre_limits.rs`). Why not removed: without a budget a host's
+    pattern could hold a worker of the runtime for as long as `re` would
+    hold the interpreter, with no way to stop it.
 
 No longer a deviation, so as not to be looked for here: a `ToolDispatcher`
 the host puts at `engine._tool_dispatcher` is the one the turn dispatches
@@ -599,7 +640,11 @@ loudly, with a test that fails on `52854a72`.
   of matches and groups, as `re` finds them on the reference interpreter
   (`export/scripts/gen_pyre_corpus.py`); `52854a72` differs on 453. Left
   as it is: after an empty match, a match that `re` would find at the same
-  place by a later alternative is looked for one character on.
+  place by a later alternative is looked for one character on. A search the
+  engine gives up on is deviation 17, never no match; a `{` is read as
+  `re`'s parser reads it (digits and one comma), so the translation is
+  linear in the pattern (a pattern of 200 000 unclosed braces translated in
+  54.6 s at `27237913`).
 - **`engine.compaction_state`'s collections**
   ([`native/context.md`](native/context.md)). `isinstance(x, set/list/dict)`
   was false for `summarised_turn_ids`, `blob_refs_created`,
