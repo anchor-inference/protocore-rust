@@ -308,6 +308,7 @@ pub fn too_large(endpoint_name: &str, part: BodyPart, limit: usize) -> LlmError 
 
 /// Why a body was not read whole.
 #[derive(Debug)]
+#[non_exhaustive]
 pub enum BodyError {
     /// The transfer failed.
     Http(reqwest::Error),
