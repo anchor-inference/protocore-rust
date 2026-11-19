@@ -25,6 +25,15 @@
 //! dictionary of a live dispatcher's object is freed only when the object
 //! was given another one (`obj.__dict__ = ...`): its entry is marked.
 //!
+//! The interpreter calls a type's watchers only while the type holds a
+//! version tag: a change takes the tag away, and the next lookup of an
+//! attribute through the type gives it a new one. From 3.13 a class is
+//! given at most 1000 tags (`MAX_VERSIONS_PER_CLASS`); past that it keeps
+//! none, its changes call no watcher, and a read kept for it would never
+//! be marked. So a read is kept only while the type holds a tag after it
+//! ([`has_version_tag`]); a type without one is read at every application,
+//! as the reference reads it.
+//!
 //! The watchers are outside the stable ABI, so they are looked up in the
 //! running interpreter (3.12 and later have them). Where they cannot be
 //! found or registered, or the table is full, [`watch`] answers `None` and
@@ -166,7 +175,67 @@ fn symbol(_name: &std::ffi::CStr) -> Option<*mut c_void> {
     None
 }
 
+/// Where `tp_version_tag` sits in a `PyTypeObject` of CPython 3.12 to 3.14:
+/// after the object header (reference count, type, size) and the 45
+/// pointer-sized slots from `tp_name` to `tp_del`. The struct is not part
+/// of the stable ABI, so [`layout_is_known`] checks the offsets this
+/// relies on against the interpreter before any is read.
+const VERSION_TAG_OFFSET: usize = (3 + 45) * std::mem::size_of::<usize>();
+/// Where `tp_flags` sits, by the same count (18 slots after `tp_name`).
+const FLAGS_OFFSET: usize = (3 + 18) * std::mem::size_of::<usize>();
+/// Where `tp_base` sits (29 slots after `tp_name`).
+const BASE_OFFSET: usize = (3 + 29) * std::mem::size_of::<usize>();
+
+/// Whether the running interpreter's `PyTypeObject` has `tp_flags` and
+/// `tp_base` where [`FLAGS_OFFSET`] and [`BASE_OFFSET`] say, as the
+/// layout [`VERSION_TAG_OFFSET`] is counted in has them: `type`'s flags as
+/// `PyType_GetFlags` reads them, and its base, `object`.
+fn layout_is_known() -> bool {
+    // SAFETY: the GIL is held (the caller's); `PyType_Type` is a static
+    // type object of the interpreter, larger than either offset read, and
+    // the reads are of plain integers and a pointer.
+    unsafe {
+        let kind = std::ptr::addr_of_mut!(ffi::PyType_Type);
+        let base = kind.cast::<u8>();
+        let flags = base.add(FLAGS_OFFSET).cast::<std::ffi::c_ulong>().read();
+        let parent = base
+            .add(BASE_OFFSET)
+            .cast::<*mut ffi::PyTypeObject>()
+            .read();
+        flags == ffi::PyType_GetFlags(kind)
+            && std::ptr::eq(parent, std::ptr::addr_of_mut!(ffi::PyBaseObject_Type))
+    }
+}
+
+/// Whether the type of `object` holds a version tag now, so that its next
+/// change (or one of a base's: a base without a tag leaves its subclasses
+/// none) calls its watchers. Read after the attributes are looked up
+/// through the type, which gives it a tag when it can have one. `false`
+/// where the watchers are not registered.
+pub(super) fn has_version_tag(object: &Bound<'_, PyAny>) -> bool {
+    if WATCHERS.get(object.py()).is_none_or(Option::is_none) {
+        return false;
+    }
+    // SAFETY: the GIL is held; the type object is live (the `Bound` holds
+    // its instance), and the layout was checked when the watchers were
+    // registered: the read is the type's `tp_version_tag`.
+    unsafe {
+        ffi::Py_TYPE(object.as_ptr())
+            .cast::<u8>()
+            .add(VERSION_TAG_OFFSET)
+            .cast::<u32>()
+            .read()
+            != 0
+    }
+}
+
+/// The watchers, once registered.
+static WATCHERS: PyOnceLock<Option<Watchers>> = PyOnceLock::new();
+
 fn register() -> Option<Watchers> {
+    if !layout_is_known() {
+        return None;
+    }
     let add_type = symbol(c"PyType_AddWatcher")?;
     let watch_type = symbol(c"PyType_Watch")?;
     let add_dict = symbol(c"PyDict_AddWatcher")?;
@@ -216,7 +285,6 @@ pub(super) fn watch(
     object: &Bound<'_, PyAny>,
     own: Option<&Bound<'_, PyAny>>,
 ) -> Option<Registration> {
-    static WATCHERS: PyOnceLock<Option<Watchers>> = PyOnceLock::new();
     let watchers = WATCHERS.get_or_init(object.py(), register).as_ref()?;
     let own = own?;
     // SAFETY: the GIL is held; the type object and the dictionary are live
