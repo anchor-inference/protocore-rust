@@ -199,7 +199,10 @@ impl PyToolRegistry {
     fn __traverse__(&self, visit: pyo3::PyVisit<'_>) -> Result<(), pyo3::PyTraverseError> {
         use crate::gc::Trace;
         crate::gc::guarded(|| {
-            crate::gc::traverse_locked(|| self.core.try_each_tool(|tool| tool.trace(&visit)))?;
+            let key = std::ptr::from_ref(&self.core) as usize;
+            crate::gc::traverse_locked_at(key, || {
+                self.core.try_each_tool(|tool| tool.trace(&visit))
+            })?;
             self.groups.trace(&visit)?;
             self.retriever.trace(&visit)?;
             self.lexicon.trace(&visit)
