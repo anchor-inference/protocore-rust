@@ -343,8 +343,13 @@ page of the area that has them under "Known differences".
     with an `LLMProviderError` naming the limit, where `httpx` reads any size
     ([`native/native-provider.md`](native/native-provider.md)); a host's
     client (`client=`) is held to them as it reads, a compressed body
-    inflated a bounded piece at a time; a refusal is read to its head and
-    classified by its status. Why not
+    inflated a bounded piece at a time - every encoding `httpx` decodes and
+    every chain of them (`gzip, br`), each stage bounded; an encoding `httpx`
+    decodes that no bounded decoder can (`br` without `brotli`'s bounded
+    output, `zstd` before Python 3.14) is refused with `httpx.DecodingError`
+    naming it, where `httpx` inflates each piece whole; one `httpx` does not
+    decode reaches the caller as it came, as with `httpx`. A refusal is read
+    to its head and classified by its status. Why not
     removed: a body without end would otherwise grow the process's memory
     until the transfer ends.
 15. **`type()` of an engine's `compaction_state` collections is the view's
@@ -377,10 +382,14 @@ page of the area that has them under "Known differences".
     JSON and the stream path alike; a usage count a host's provider yields
     past it ends the attempt with `OverflowError`; a counter the host writes
     (`engine.turn_count`, `engine._tool_call_ledger_seq`,
-    `engine.total_usage.input_tokens`, the precondition, retry, chain and
-    epoch counters, ...) past it is a `ValueError` naming the attribute, and
-    nothing changed. A run's usage counter is held to `i64::MAX / 2`
-    (`OverflowError` past it), so any sum of two counters is exact. Within
+    `engine.total_usage.input_tokens`, `engine.compaction_state.retry_count`,
+    the precondition, retry, backoff, chain and epoch counters, ...) past it
+    is a `ValueError` at the write, naming the attribute, and nothing
+    changed (the attribute reads what it read before; a value that is not an
+    integer is still held, as the pin's attribute takes any object). A run's
+    usage counter is held to the same `2**53 - 1` (`OverflowError` past it),
+    so every counter a run reaches is one a snapshot carries and a resume
+    takes back (deviation 13), and any sum of two counters is exact. Within
     the range every answer is the pin's
     (`test_native_provider_usage_range.py`, `test_engine_surface_counter_range.py`,
     `stream::tests::usage_counts_at_the_edges_are_read_or_refused_never_overflow`).
@@ -394,60 +403,30 @@ page of the area that has them under "Known differences".
     fewer than `pyre::BACKTRACK_LIMIT` (2^21): a search linear in the text
     is always read to its end, and one that backtracks without end gives up.
     Python's `re` has no budget and keeps going. A search given up is never
-    an answer: for `compaction_mask_keep_reads_pattern` it is the `re.error`
-    the compaction raises for a pattern it cannot read (the class a host
-    already handles for that setting); for a hook's `$regex` it is taken as
-    a match - the conservative, serial way - with a WARNING
+    a made-up "no match": for `compaction_mask_keep_reads_pattern` the
+    record searched is kept - its call's output is not masked, the side a
+    mask that cannot tell takes - with a WARNING
+    `DIAG compaction.keep_reads_gave_up` naming the call, and every other
+    record is read as on the pin (the tier goes on; a give-up depends on
+    the record, not the pattern; a pattern the engine cannot read is the
+    `re.error` the compaction raises, as on the pin); for a hook's `$regex`
+    it is taken as a match - the conservative, serial way - with a WARNING
     `DIAG query.hook_matcher.regex_gave_up`; for the crate's own patterns
     (narration, carrier, ledger, provider failures, ...), each linear in the
     text, it cannot happen on a text the engine holds and would be an ERROR
     naming the pattern. A translation that spells out past
     `pyre::MAX_TRANSLATED_BYTES` (16 MiB of classes and case foldings) is
-    refused before it compiles, as a pattern `pyre` does not read
-    (`tools_pyre_limits.rs`). Why not removed: without a budget a host's
+    refused before it compiles, as a pattern `pyre` does not read, and a
+    search whose budget's engine cannot be built is a give-up, never a
+    search at a smaller budget (`tools_pyre_limits.rs`,
+    `ctx_keep_reads_give_up.rs`, `test_ctx_keep_reads_give_up.py`). Why not removed: without a budget a host's
     pattern could hold a worker of the runtime for as long as `re` would
     hold the interpreter, with no way to stop it.
 
-18. **A hook of the wheel in `gc.callbacks`.** `import protocore` appends
-    one callable to `gc.callbacks` (`_gc_phase`), so `len(gc.callbacks)` is
-    one more than on the pin and every collection calls it at `start` and
-    `stop`. It tells the traversals of native objects one collection from
-    the next, so that each answers every pass of a collection alike
-    ([`native/bridge.md`](native/bridge.md), "The collector"). A host that
-    takes it out (`gc.callbacks.clear()`) gets each pass's own answer again,
-    and a reference a worker of the runtime changes between two passes can
-    then be seen in one and not the other: `protocore.native.runtime_info()["gc_hook_installed"]`
-    says whether it is in place. Recipe for a host or a test suite that
-    resets the list: put back the callables it found there (`saved =
-    list(gc.callbacks)`, then `gc.callbacks[:] = saved`). Why not removed:
-    CPython says when a collection starts and stops through this list only.
-
-19. **A provider's stream is let go when the attempt is done with it.** The
-    native turn holds the async iterator the provider's `stream_with_tools`
-    returned only while the attempt reads it: read to its `message_stop`,
-    failed, or left by a turn that is closed or has an exception thrown in,
-    the attempt drops its reference at once. Neither the turn nor the pin
-    calls `aclose()` itself; Python's finalization of async generators
-    closes the generator (the loop's finalizer hook schedules `aclose()`)
-    once the last reference goes. On the pin that reference lives in the
-    frames of `_drive_one_stream` and its callers until they are released,
-    so the provider's `finally` runs after the turn and, in a short turn,
-    after the code of the consumer that follows it; on the wheel it goes at
-    the attempt's end, and the `finally` runs on one of the loop's next
-    iterations - before or after `turn_end`, `run_finalize` and the
-    consumer's next line, as the loop schedules it. The events, values and
-    state of the turn are the same; only the moment of the provider's own
-    cleanup differs (`test_stream_provider_close_moment.py`: read to its end
-    first, closed once, by the end of the loop). Why it is better: what the
-    stream holds (an HTTP response, a connection of the pool, a file) is
-    released as soon as the turn no longer needs it, not when frames that
-    happen to hold it are. Closing it at a fixed point would be one more
-    call into the host on every attempt. Recipe for a host whose provider
-    relies on the pin's moment (work in its `finally` that expects the turn
-    to be over): do that work after the turn instead - in an observer of
-    `run_finalize`, or scheduled from the `finally` with
-    `asyncio.get_running_loop().call_soon(...)` - rather than in the
-    generator's `finally`.
+18. *Moved to the silent differences* (the wheel's hook in `gc.callbacks`):
+    silent difference 16 below. Nothing refuses at the call for it.
+19. *Moved to the silent differences* (the moment a provider's stream is
+    closed): silent difference 15 below. Nothing refuses at the call for it.
 
 No longer a deviation, so as not to be looked for here: a `ToolDispatcher`
 the host puts at `engine._tool_dispatcher` is the one the turn dispatches
@@ -556,7 +535,78 @@ depends on the pin's behaviour here gets the wheel's without a word.
 13. *Fixed since `14acf136`* (the user message a turn admits): see "Fixed since `14acf136`" below.
 14. *An accepted deviation since `33f8970a`* (the text of a `TypeError` PyO3
     writes): deviation 11 above.
-15. *An accepted deviation* (when a provider's stream is closed): deviation 19 above.
+15. **A provider's stream is let go when the attempt is done with it**
+    (accepted deviation 19 before; the closing is the pin's own mechanism,
+    Python's finalizer of async generators, and only its moment differs). The native turn holds
+    the async iterator the provider's `stream_with_tools` returned only
+    while the attempt reads it: read to its `message_stop`, failed, or left
+    by a turn that is closed or has an exception thrown in, the attempt
+    drops its reference at once. Neither the turn nor the pin calls
+    `aclose()` itself; Python's finalization of async generators closes the
+    generator (the loop's finalizer hook schedules `aclose()`) once the last
+    reference goes. On the pin that reference lives in the frames of
+    `_drive_one_stream` and its callers until they are released, so the
+    provider's `finally` runs after the turn and, in a short turn, after the
+    code of the consumer that follows it; on the wheel it goes at the
+    attempt's end, and the `finally` runs on one of the loop's next
+    iterations - before or after `turn_end`, `run_finalize` and the
+    consumer's next line, as the loop schedules it. Nothing tells the host:
+    the events, values and state of the turn are the same, and only the
+    moment of the provider's own cleanup differs
+    (`test_stream_provider_close_moment.py`: read to its end first, closed
+    once, by the end of the loop). Why not removed: closing the stream at a
+    fixed point of the turn would be one more call into the host on every
+    attempt (`inline_host_calls` 15 for a text turn instead of 14), and what
+    the stream holds (an HTTP response, a connection of the pool, a file) is
+    released as soon as the turn no longer needs it. Recipe for a host whose
+    provider relies on the pin's moment (work in its `finally` that expects
+    the turn to be over): do that work after the turn instead - in an
+    observer of `run_finalize`, or scheduled from the `finally` with
+    `asyncio.get_running_loop().call_soon(...)` - rather than in the
+    generator's `finally`.
+16. **A hook of the wheel in `gc.callbacks`** (accepted deviation 18
+    before). `import
+    protocore` appends one callable to `gc.callbacks` (`_gc_phase`), so
+    `len(gc.callbacks)` is one more than on the pin and every collection
+    calls it at `start` and `stop`; nothing tells the host. It opens and
+    closes a collection for the traversals of native objects, so that each
+    answers every pass of a collection alike
+    ([`native/bridge.md`](native/bridge.md), "The collector"): the first
+    read of a native lock in a collection keeps each object it visited with
+    a reference of the hook's own until `stop`, visited in every later pass
+    once more for that reference, so a cycle through the lock is still freed
+    by the collection. Taken out (`gc.callbacks.clear()`, a test suite that
+    resets the list), each pass answers for itself again, and a reference a
+    worker of the runtime changes between two passes - a lock it takes, an
+    `Arc` it clones - can be visited in the first pass and not in the
+    second: the collector then clears an object a native store or port
+    still holds and lends out (a host object loses its `__dict__`, its
+    finalizer runs and its weak references are cleared while it is in
+    use). Nothing refuses then either; `protocore.native.runtime_info()
+    ["gc_hook_installed"]` says whether the hook is in place. Recipe for a
+    host or a test suite that resets the list: put back the callables it
+    found there (`saved = list(gc.callbacks)`, then `gc.callbacks[:] =
+    saved`). Why not removed: CPython says when a collection starts and
+    stops through this list only, and without the hook the answers cannot
+    be held for a whole collection.
+17. **The moment an outside cancellation reaches a turn that handles a
+    thrown exception.** A host that throws into one of the turn's own
+    generators (`_query_raw`, `_stream_one_assistant_message`) and has the
+    iterating task cancelled while the turn handles the exception (from an
+    observer of the request error or of the run's finalization) gets the
+    `CancelledError` where the turn next waits on its native side; the pin
+    handles the exception without an `await` there and delivers the
+    cancellation at the consumer's next await. So the events after the
+    throw and the task's ending exception can differ; the coordinates the
+    turn fired and the engine afterwards are the pin's wherever the
+    cancellation reaches both at the same point, and neither the thrown
+    error nor the cancellation is lost. `QueryEngine.run` is not concerned:
+    a throw ends the run before it fires a coordinate
+    (`test_query_b_throw_cancel_parity.py`, 486 cases). Why not removed: the
+    native turn's work between two of the pin's awaits is a step the
+    consumer waits for (silent difference 1); answering the cancellation
+    only at the pin's await would need the consumer to hold it back across
+    a wait the host's task really makes.
 
 Nothing is open beside them: every `source_shape` node has a substitute test
 and no node reaches a stand-in (counted at the top of this page). The benchmark targets and the node counts are
@@ -732,6 +782,49 @@ with the test hook of the commit that adds one).
   is read once per collection without waiting and what that read saw is
   visited in every pass, so a lock held past any wait no longer drops a
   child from a later pass. Tests: `test_rt_gc_traverse_stable.py`.
+- **A cycle through a native lock or an engine's ports freed, not only
+  finalized.** The reference the collection keeps of what it read under a
+  lock was visited once where CPython's count after the finalizers
+  (`handle_resurrected_objects`) has it twice - the lock's and the
+  collection's - so every such cycle was put back alive into the old
+  generation by each collection, its weak references cleared; a weak
+  reference could not tell. Each later pass visits the kept reference too
+  now. Test: `test_rt_gc_cycles_freed.py` (live instances counted with
+  `gc.get_objects()`: 100 of 100 cycles left on `640ef3fe` for an engine
+  and its provider, tool or dispatcher, a registry and its tool, a bus and
+  its handler; none now, with the hook and without it).
+- **A context var that refers back to the consumer's task.** The drive kept
+  the task's context strongly where the collector could not see it, so a
+  value of a context var that refers to the task (a request scope) kept
+  the `Task -> TurnStream` cycle alive. The stream visits the contexts its
+  drive keeps now. Test: `test_rt_stream_cycles.py`.
+- **A count past the range written into an engine counter** was held and
+  refused later by `run()`/`snapshot()` with `UnbuiltError`; it is the
+  `ValueError` of deviation 16 at the write now, nothing changed. Test:
+  `test_engine_surface_counter_range.py`.
+- **A logger's `_cache` assigned another dictionary** while the old one
+  lived: the copy answered from the old one. Test:
+  `test_bridge_log_levels_assigned.py` (`cache_replaced*`).
+- **A host loop whose `loop.time()` is not a time** (infinite, NaN,
+  negative) panicked the native timer; it is read as `asyncio` reads such a
+  deadline and said as an ERROR. Test: `test_rt_loop_time_range.py`.
+- **A host client's `br`, `zstd` or chained encodings** were inflated a
+  socket piece at a time without a limit, and the helper imported a private
+  module of `httpx`. Deviation 14 now holds for every encoding. Test:
+  `test_native_provider_encodings.py` (`gzip, gzip` inflating to 1 GiB: 2 GiB
+  peak growth before, under 96 MiB now).
+- **A keep-reads search given up on one record** failed the masking tier on
+  every compaction pass while the record stayed; the record is kept and the
+  tier goes on (deviation 17). Test: `test_ctx_keep_reads_give_up.py`.
+- **A run's usage total** could pass the `2**53 - 1` a resume takes back;
+  it is held to that range (deviation 16). Test:
+  `test_policies_usage_total_range.py`.
+- **A snapshot's `set` subclass or `Mapping` that yields past its length**
+  was iterated without end past the budget counted for it; it is read up to
+  its length. Test: `test_resume_snapshot_stated_length.py`.
+- **A tool message admitted into a run** was appended under one hold of the
+  state and its turn counted under another; both are one hold now. Test:
+  `integration_admit_one_hold.rs`.
 - **A level assigned without `setLevel`** (`logger.level = ...`,
   `root.level = ...`, `logger.disabled = ...`). The bridge filtered records
   by the level it read at the last emptying of a cache and, delivering, made
