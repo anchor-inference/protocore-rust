@@ -55,12 +55,8 @@ def _value(label: str) -> int:
     return eval(label, {})  # noqa: S307 - the probe's own literals
 
 
-# Differences that are not the counters' range: a heartbeat the native engine does not
-# hold is refused loudly unless it is a fresh engine's 0, and a negative precondition
-# index, which the pin's next turn fails on with IndexError and the wheel's does not.
-KNOWN = {
-    ("last_heartbeat_ms", "UnbuiltError"),
-}
+# A difference that is not the counters' range: a negative precondition index, which the
+# pin's next turn fails on with IndexError and the wheel's does not (docs/native/resume.md).
 NEGATIVE_INDEX = "tool_precondition_index"
 
 
@@ -82,8 +78,6 @@ def test_within_the_range_every_case_answers_as_the_pin(answers) -> None:
     pin, wheel, _ = answers
     for p, w in zip(pin, wheel):
         if abs(_value(p["value"])) > LIMIT:
-            continue
-        if (w["field"], w.get("resume")) in KNOWN and p["value"] != "0":
             continue
         if p["field"] == NEGATIVE_INDEX and _value(p["value"]) < 0:
             continue
