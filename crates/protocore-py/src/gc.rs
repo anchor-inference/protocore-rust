@@ -47,9 +47,15 @@
 //! collector's passes and may drop the object and make another in its
 //! place, and the pinned allocation is never given to the new one, so an
 //! answer keyed by an address is only ever read for the allocation it was
-//! taken from. A lock that was free in the first pass is waited for in the
-//! next ones (its holder is a worker, which never waits for the GIL while
-//! it holds a native lock), so what it guards is read in every pass. Outside
+//! taken from. A lock is read once per collection, without waiting: the
+//! first time the collection asks, and only if it is free then; what that
+//! read visited is kept, each object with a reference of the collection's
+//! own, and visited in every later pass, whoever holds the lock by then
+//! ([`traverse_locked`]). A lock found busy is not read in the whole
+//! collection. Either way the answer cannot change between passes, a holder
+//! that waits for the GIL included, and a lock made at a freed one's address
+//! is answered with what was kept of the freed one - visits its own kept
+//! references account for - and its own contents left out. Outside
 //! a collection the hook opened (a host that took the hook out of
 //! `gc.callbacks`) each traversal answers for itself, as it did before.
 //!
@@ -153,6 +159,14 @@ struct Decisions {
     /// meanwhile, so no other `Arc` takes its address and inherits its
     /// answer ([`decided_pinned`]).
     pins: Vec<Box<dyn std::any::Any>>,
+    /// What the first read of each lock in the collection visited, by the
+    /// lock's address, each object with a reference of its own
+    /// ([`traverse_locked`]). Dropped by the hook only, with the GIL and
+    /// outside any traversal: a drop may free an object.
+    snapshots: HashMap<usize, Vec<Py<PyAny>>>,
+    /// Snapshots of a collection the hook did not see end, for the hook to
+    /// drop.
+    retired: Vec<HashMap<usize, Vec<Py<PyAny>>>>,
 }
 
 thread_local! {
@@ -163,6 +177,8 @@ thread_local! {
         collection: 0,
         answers: HashMap::new(),
         pins: Vec::new(),
+        snapshots: HashMap::new(),
+        retired: Vec::new(),
     });
 }
 
@@ -208,6 +224,10 @@ fn decided_pinned(
             d.collection = current;
             d.answers.clear();
             stale = std::mem::take(&mut d.pins);
+            let snapshots = std::mem::take(&mut d.snapshots);
+            if !snapshots.is_empty() {
+                d.retired.push(snapshots);
+            }
         }
         (d.answers.get(&question).copied(), stale)
     });
@@ -233,6 +253,19 @@ fn decided_pinned(
 #[pyfunction]
 #[pyo3(name = "_gc_phase")]
 fn gc_phase(phase: &str, _info: &Bound<'_, PyAny>) {
+    // What a collection kept goes at its end, and anything a collection the
+    // hook did not see end left goes at the next start: with the GIL, and
+    // outside any traversal.
+    if matches!(phase, "start" | "stop") {
+        let kept = DECISIONS.with(|d| {
+            let mut d = d.borrow_mut();
+            (
+                std::mem::take(&mut d.snapshots),
+                std::mem::take(&mut d.retired),
+            )
+        });
+        drop(kept);
+    }
     match phase {
         "start" => {
             let _ = COLLECTION.fetch_update(Ordering::AcqRel, Ordering::Acquire, |n| {
@@ -257,6 +290,7 @@ fn gc_phase(phase: &str, _info: &Bound<'_, PyAny>) {
 /// Put the hook that tells traversals one collection from the next into
 /// `gc.callbacks`.
 pub(crate) fn install(m: &Bound<'_, PyModule>) -> PyResult<()> {
+    install_reader(m.py())?;
     let hook = wrap_pyfunction!(gc_phase, m)?;
     m.py()
         .import("gc")?
@@ -429,15 +463,212 @@ impl<T: Trace + ?Sized + 'static> Trace for Arc<T> {
 }
 
 /// Read only by a thread that holds no lock, and only when it was free the
-/// first time this collection asked.
+/// first time this collection asked; then what that read visited is visited
+/// in every pass ([`traverse_locked`]).
 impl<T: Trace> Trace for LevelLock<T> {
     fn trace(&self, visit: &PyVisit<'_>) -> Result<(), PyTraverseError> {
         let key = std::ptr::from_ref(self) as usize;
-        traverse_locked_at(key, || self.try_with(|value| value.trace(visit)))
+        traverse_locked(key, visit, |visit| {
+            self.try_with(|value| value.trace(visit))
+        })
     }
 }
 
-/// Run `f`, which reads the native lock at `key` with `try_with`, the way a
+/// Run `f`, which reads the native lock at `key` with `try_with` and visits
+/// what it holds through the visitor it is given, the way a traversal may:
+/// not at all while the thread holds a native lock, with the release hook
+/// of the lock held back (`exec::lock::without_unlock_hook`), and the same
+/// way in every pass of a collection without waiting for the lock: the
+/// first time the collection asks, `f` runs (on a visitor that records what
+/// it visits, [`read_recorded`]); a lock it found busy is not read in this
+/// collection, and what it visited in a lock it found free is kept, each
+/// object with a reference of its own, and visited again in every later
+/// pass - whoever holds the lock by then, and whatever it holds.
+///
+/// Visiting the kept objects is visiting what the lock held when the
+/// collection first read it: within one pass of the collector nothing frees
+/// an object (a thread without the GIL that drops one under the lock only
+/// defers the decrement), and in a later pass, after finalizers ran Python,
+/// the kept reference is counted among the object's references and the
+/// visit takes off exactly that one. The answer, read or not, holds for the
+/// whole collection, a holder of the lock that waits for the GIL included.
+pub(crate) fn traverse_locked(
+    key: usize,
+    visit: &PyVisit<'_>,
+    mut f: impl FnMut(&PyVisit<'_>) -> Option<Result<(), PyTraverseError>>,
+) -> Result<(), PyTraverseError> {
+    // Stable for a whole collection: the collector runs on one thread, and
+    // the locks that thread holds stay held while it collects.
+    if locks_held() > 0 {
+        return Ok(());
+    }
+    protocore::exec::lock::without_unlock_hook(|| {
+        if collection().is_none() {
+            return f(visit).unwrap_or(Ok(()));
+        }
+        let mut read = None;
+        let (_, first_time) = decided(Question::Lock(key), || {
+            read = read_recorded(&mut f);
+            read.is_some()
+        });
+        if first_time && let Some((objects, _)) = &read {
+            let kept = keep(objects);
+            DECISIONS.with(|d| {
+                d.borrow_mut().snapshots.insert(key, kept);
+            });
+        }
+        let outcome = read.map_or(Ok(()), |(_, outcome)| outcome);
+        visit_kept(key, visit)?;
+        outcome
+    })
+}
+
+/// Visit what the first read of the lock at `key` kept, if it read it.
+fn visit_kept(key: usize, visit: &PyVisit<'_>) -> Result<(), PyTraverseError> {
+    DECISIONS.with(|d| {
+        let d = d.borrow();
+        match d.snapshots.get(&key) {
+            Some(kept) => kept.iter().try_for_each(|obj| visit.call(obj)),
+            None => Ok(()),
+        }
+    })
+}
+
+/// A reference of the collection's own to each of `objects`.
+#[allow(clippy::disallowed_methods)]
+fn keep(objects: &[std::ptr::NonNull<pyo3::ffi::PyObject>]) -> Vec<Py<PyAny>> {
+    // SAFETY: a traversal runs on the thread that collects, which holds the
+    // GIL; the token only makes the new references (an increment each).
+    let py = unsafe { Python::assume_attached() };
+    objects
+        .iter()
+        // SAFETY: each pointer was handed to the visitor by a traversal of
+        // this pass, so the object is alive; the increment is the new
+        // reference's.
+        .map(|obj| unsafe {
+            pyo3::ffi::Py_IncRef(obj.as_ptr());
+            Bound::from_owned_ptr(py, obj.as_ptr()).unbind()
+        })
+        .collect()
+}
+
+/// The object whose traversal runs a lock's first read on a visitor that
+/// records what is visited ([`read_recorded`]), and its `tp_traverse`.
+struct Reader {
+    object: usize,
+    traverse: pyo3::ffi::traverseproc,
+}
+
+static READER: OnceLock<Reader> = OnceLock::new();
+
+/// The body a [`LockReader`]'s traversal runs, while a read is under way.
+type ReadBody = dyn FnMut(&PyVisit<'_>) + 'static;
+
+thread_local! {
+    /// The body of the read under way on this thread, innermost first.
+    static READING: std::cell::Cell<Option<*mut ReadBody>> = const { std::cell::Cell::new(None) };
+    /// Whether the visits reaching [`record`] now are the body's.
+    static RECORDING: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// A native object of no content whose traversal is the read under way.
+#[pyclass(frozen, module = "protocore._rs", name = "_LockReader")]
+struct LockReader;
+
+#[pymethods]
+impl LockReader {
+    fn __traverse__(&self, visit: PyVisit<'_>) -> Result<(), PyTraverseError> {
+        crate::gc::guarded(|| {
+            if let Some(body) = READING.with(std::cell::Cell::get) {
+                let was = RECORDING.with(|r| r.replace(true));
+                // SAFETY: `read_recorded` set the body for the length of the
+                // traversal it runs, which this is.
+                unsafe { (*body)(&visit) };
+                RECORDING.with(|r| r.set(was));
+            }
+            Ok(())
+        })
+    }
+}
+
+fn install_reader(py: Python<'_>) -> PyResult<()> {
+    let reader = Py::new(py, LockReader)?.into_any();
+    // SAFETY: `reader` is a live object of a class with a traversal.
+    let slot = unsafe {
+        pyo3::ffi::PyType_GetSlot(
+            pyo3::ffi::Py_TYPE(reader.as_ptr()),
+            pyo3::ffi::Py_tp_traverse,
+        )
+    };
+    if slot.is_null() {
+        return Err(pyo3::exceptions::PyRuntimeError::new_err(
+            "the lock reader has no traversal",
+        ));
+    }
+    // SAFETY: the slot `Py_tp_traverse` holds a `traverseproc`.
+    let traverse =
+        unsafe { std::mem::transmute::<*mut std::ffi::c_void, pyo3::ffi::traverseproc>(slot) };
+    // Kept for the life of the process.
+    let object = reader.into_ptr() as usize;
+    let _ = READER.set(Reader { object, traverse });
+    Ok(())
+}
+
+/// The visitor of a read: note each object the body visits.
+unsafe extern "C" fn record(
+    object: *mut pyo3::ffi::PyObject,
+    arg: *mut std::ffi::c_void,
+) -> std::os::raw::c_int {
+    if RECORDING.with(std::cell::Cell::get)
+        && let Some(object) = std::ptr::NonNull::new(object)
+    {
+        // SAFETY: `arg` is the list `read_recorded` passed, alive for the
+        // traversal that calls this.
+        unsafe { (*arg.cast::<Vec<std::ptr::NonNull<pyo3::ffi::PyObject>>>()).push(object) };
+    }
+    0
+}
+
+/// The objects a read visited, in order.
+type Recorded = Vec<std::ptr::NonNull<pyo3::ffi::PyObject>>;
+
+/// Run `f` on a visitor that records what it visits: the objects and `f`'s
+/// outcome, or `None` when `f` did not read (the lock was busy, or there is
+/// no reader).
+fn read_recorded(
+    f: &mut dyn FnMut(&PyVisit<'_>) -> Option<Result<(), PyTraverseError>>,
+) -> Option<(Recorded, Result<(), PyTraverseError>)> {
+    let reader = READER.get()?;
+    let mut outcome = None;
+    let mut objects: Vec<std::ptr::NonNull<pyo3::ffi::PyObject>> = Vec::new();
+    {
+        let mut body = |visit: &PyVisit<'_>| outcome = Some(f(visit));
+        let body: *mut (dyn FnMut(&PyVisit<'_>) + '_) = &mut body;
+        // SAFETY: the body is reached through `READING` only while the
+        // traversal below runs, within this block, where it lives.
+        let body = unsafe {
+            std::mem::transmute::<*mut (dyn FnMut(&PyVisit<'_>) + '_), *mut ReadBody>(body)
+        };
+        let previous = READING.with(|r| r.replace(Some(body)));
+        // SAFETY: the reader is a live object of the class this traversal
+        // is of; `record` takes `objects` as its argument.
+        unsafe {
+            (reader.traverse)(
+                reader.object as *mut pyo3::ffi::PyObject,
+                record,
+                std::ptr::from_mut(&mut objects).cast(),
+            )
+        };
+        READING.with(|r| r.set(previous));
+    }
+    match outcome {
+        Some(Some(result)) => Some((objects, result)),
+        _ => None,
+    }
+}
+
+/// The read of [`traverse_locked`] for a caller not moved to it yet: run
+/// `f`, which reads the native lock at `key` with `try_with`, the way a
 /// traversal may: not at all while the thread holds a native lock, with the
 /// release hook of the lock held back (`exec::lock::without_unlock_hook`),
 /// and the same way in every pass of a collection: a lock `f` found free the
@@ -566,7 +797,7 @@ impl HostRefs {
     /// once per collection, [`decided`]).
     pub(crate) fn trace(&self, visit: &PyVisit<'_>) -> Result<(), PyTraverseError> {
         let key = std::ptr::from_ref(&self.refs) as usize;
-        traverse_locked_at(key, || {
+        traverse_locked(key, visit, |visit| {
             self.refs.try_with(|refs| {
                 for weak in refs.iter() {
                     let host = Question::Host(weak.as_ptr() as usize);

@@ -407,8 +407,10 @@ impl GcLockHoldProbe {
                 }
             }
             let key = std::ptr::from_ref(&shared.lock) as usize;
-            let out = crate::gc::traverse_locked_at(key, || {
-                shared.lock.try_with(|held| crate::gc::Trace::trace(held, &visit))
+            let out = crate::gc::traverse_locked(key, &visit, |visit| {
+                shared
+                    .lock
+                    .try_with(|held| crate::gc::Trace::trace(held, visit))
             });
             if crate::gc::in_collection() && shared.armed.load(Ordering::Acquire) {
                 shared.read.store(true, Ordering::Release);

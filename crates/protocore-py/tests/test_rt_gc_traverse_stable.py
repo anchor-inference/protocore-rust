@@ -180,3 +180,29 @@ def test_an_arc_made_where_a_finalizer_freed_one_is_answered_for_itself() -> Non
     assert answers[0] is not None, "the finalizer ran outside a collection the hook opened"
     reused, followed = answers[0]
     assert followed is False, f"a shared Arc was followed (its address reused: {reused})"
+
+
+HoldProbe = getattr(_native, "_GcLockHoldProbe", None)
+
+
+@pytest.mark.skipif(HoldProbe is None, reason="needs the rt-testing feature")
+def test_a_lock_taken_after_the_first_pass_and_held_past_any_wait_keeps_its_object() -> None:
+    """The lock is free when the collection first reads it, then a thread
+    takes it and keeps it for longer than a traversal would wait: the later
+    passes still see the object the first one saw."""
+    ballast = _ballast()
+    Record.finalized.clear()
+    record = Record()
+    alive = weakref.ref(record)
+    probe = HoldProbe(record, 1500)
+    del record
+    probe.arm()
+    gc.collect()
+    assert alive() is not None, "the collection cleared the weak reference while the probe held it"
+    assert Record.finalized == [], "the collection finalized it while the probe held it"
+    held = probe.get()
+    assert held is alive()
+    assert held.payload == [1, 2, 3]
+    del held, ballast
+
+
