@@ -55,6 +55,14 @@ fn each_interpreter_reads_its_own_unicode() {
             "3.{minor}"
         );
     }
+    // A pattern compiled for an interpreter keeps its classes, whatever the
+    // process answers as later.
+    text_analysis::set_python_minor(12);
+    let for14 = pyre::compile_for(r"\w+", pyre::Flags::NONE, 14).expect("compiles");
+    assert_eq!(for14.try_find_iter(tje).expect("no give-up").len(), 1);
+    let for12 = pyre::compile_for("(?i)\u{1C8A}", pyre::Flags::NONE, 12).expect("compiles");
+    text_analysis::set_python_minor(14);
+    assert_eq!(for12.try_find_iter(tje).expect("no give-up").len(), 1);
     // `str`'s case mappings by the same database, a final sigma as CPython places it.
     for minor in [12, 14] {
         text_analysis::set_python_minor(minor);
