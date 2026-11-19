@@ -154,3 +154,29 @@ def test_turns_on_workers_and_a_collecting_thread_leave_the_host_objects_whole()
         collector.join()
         if force is not None:
             force(None)
+
+
+reuse_answer = getattr(_native, "_gc_arc_reuse_answer", None)
+
+
+@pytest.mark.skipif(reuse_answer is None, reason="needs the rt-testing feature")
+def test_an_arc_made_where_a_finalizer_freed_one_is_answered_for_itself() -> None:
+    """A finalizer the collector runs drops an ``Arc`` the collection already
+    answered (followed: its holder alone held it) and makes others until one
+    takes the freed address; that one is shared. It must not inherit the
+    freed one's answer: a shared ``Arc`` is not followed."""
+    answers: list = []
+
+    class Finalizes:
+        def __init__(self) -> None:
+            self.cycle = self
+
+        def __del__(self) -> None:
+            answers.append(reuse_answer())
+
+    Finalizes()
+    gc.collect()
+    assert answers, "the finalizer did not run in the collection"
+    assert answers[0] is not None, "the finalizer ran outside a collection the hook opened"
+    reused, followed = answers[0]
+    assert followed is False, f"a shared Arc was followed (its address reused: {reused})"

@@ -42,7 +42,12 @@
 //! locks and clone `Arc`s while the collector runs), so each answer is
 //! taken once per collection and kept ([`decided`]): the module's hook in
 //! `gc.callbacks` ([`install`]) opens a collection at `start` and closes it
-//! at `stop`. A lock that was free in the first pass is waited for in the
+//! at `stop`. An answer about an `Arc` is kept with a weak count of its
+//! allocation ([`decided_pinned`]): finalizers run Python between the
+//! collector's passes and may drop the object and make another in its
+//! place, and the pinned allocation is never given to the new one, so an
+//! answer keyed by an address is only ever read for the allocation it was
+//! taken from. A lock that was free in the first pass is waited for in the
 //! next ones (its holder is a worker, which never waits for the GIL while
 //! it holds a native lock), so what it guards is read in every pass. Outside
 //! a collection the hook opened (a host that took the hook out of
@@ -143,6 +148,11 @@ enum Question {
 struct Decisions {
     collection: u64,
     answers: HashMap<Question, bool>,
+    /// A weak count of each allocation a question about an `Arc` names,
+    /// held until the collection ends: the allocation cannot be freed
+    /// meanwhile, so no other `Arc` takes its address and inherits its
+    /// answer ([`decided_pinned`]).
+    pins: Vec<Box<dyn std::any::Any>>,
 }
 
 thread_local! {
@@ -152,6 +162,7 @@ thread_local! {
     static DECISIONS: RefCell<Decisions> = RefCell::new(Decisions {
         collection: 0,
         answers: HashMap::new(),
+        pins: Vec::new(),
     });
 }
 
@@ -172,23 +183,48 @@ fn collection() -> Option<u64> {
 /// collection the hook opened, `now()` each time. The second value says
 /// whether this is the first time.
 fn decided(question: Question, now: impl FnOnce() -> bool) -> (bool, bool) {
+    decided_pinned(question, || None, now)
+}
+
+/// [`decided`] for a question keyed by the address of an allocation that
+/// can be freed while the collection runs (a finalizer the collector calls
+/// between its passes runs Python, which may drop the object and make a new
+/// one in its place): `pin` gives what keeps the allocation from being
+/// freed - a `Weak` of the `Arc` - and it is held, with the answer, until
+/// the collection ends. A key is then the same allocation in every pass, so
+/// an answer is never read for an object it was not taken from.
+fn decided_pinned(
+    question: Question,
+    pin: impl FnOnce() -> Option<Box<dyn std::any::Any>>,
+    now: impl FnOnce() -> bool,
+) -> (bool, bool) {
     let Some(current) = collection() else {
         return (now(), true);
     };
-    let known = DECISIONS.with(|d| {
+    let (known, stale) = DECISIONS.with(|d| {
         let mut d = d.borrow_mut();
+        let mut stale = Vec::new();
         if d.collection != current {
             d.collection = current;
             d.answers.clear();
+            stale = std::mem::take(&mut d.pins);
         }
-        d.answers.get(&question).copied()
+        (d.answers.get(&question).copied(), stale)
     });
+    // Released outside the borrow: a pin's drop frees an allocation, never
+    // runs Python.
+    drop(stale);
     if let Some(answer) = known {
         return (answer, false);
     }
     let answer = now();
+    let pinned = pin();
     DECISIONS.with(|d| {
-        d.borrow_mut().answers.insert(question, answer);
+        let mut d = d.borrow_mut();
+        d.answers.insert(question, answer);
+        if let Some(pinned) = pinned {
+            d.pins.push(pinned);
+        }
     });
     (answer, true)
 }
@@ -207,8 +243,12 @@ fn gc_phase(phase: &str, _info: &Bound<'_, PyAny>) {
             let _ = COLLECTION.fetch_update(Ordering::AcqRel, Ordering::Acquire, |n| {
                 Some(if n % 2 == 1 { n + 1 } else { n })
             });
-            let answers = DECISIONS.with(|d| std::mem::take(&mut d.borrow_mut().answers));
+            let (answers, pins) = DECISIONS.with(|d| {
+                let mut d = d.borrow_mut();
+                (std::mem::take(&mut d.answers), std::mem::take(&mut d.pins))
+            });
             drop(answers);
+            drop(pins);
         }
         _ => {}
     }
@@ -352,9 +392,14 @@ impl<T: Trace> Trace for TracedCell<T> {
 
 /// Whether an `Arc` is followed in this collection: while the object holds
 /// the one strong count when first asked ([`decided`]).
-pub(crate) fn follows<T: ?Sized>(arc: &Arc<T>) -> bool {
+pub(crate) fn follows<T: ?Sized + 'static>(arc: &Arc<T>) -> bool {
     let key = Arc::as_ptr(arc).cast::<()>() as usize;
-    decided(Question::Arc(key), || Arc::strong_count(arc) == 1).0
+    decided_pinned(
+        Question::Arc(key),
+        || Some(Box::new(Arc::downgrade(arc))),
+        || Arc::strong_count(arc) == 1,
+    )
+    .0
 }
 
 /// Whether the host objects behind the ports of the engine at `key` are
@@ -364,8 +409,23 @@ pub(crate) fn engine_ports_visited(key: usize, idle: impl FnOnce() -> bool) -> b
     decided(Question::Engine(key), idle).0
 }
 
+/// Whether the host objects behind the ports of an engine are visited in
+/// this collection: while no drive ran on it when first asked (`idle`,
+/// [`decided`]). The engine is named by its [`HostRefs`], whose allocation
+/// is pinned for the collection: an engine made in the place of one a
+/// finalizer dropped has other `HostRefs`, and its own answer.
+pub(crate) fn engine_ports_visited_of(refs: &Arc<HostRefs>, idle: impl FnOnce() -> bool) -> bool {
+    let key = Arc::as_ptr(refs) as usize;
+    decided_pinned(
+        Question::Engine(key),
+        || Some(Box::new(Arc::downgrade(refs))),
+        idle,
+    )
+    .0
+}
+
 /// Followed only while the object holds the one strong count.
-impl<T: Trace + ?Sized> Trace for Arc<T> {
+impl<T: Trace + ?Sized + 'static> Trace for Arc<T> {
     fn trace(&self, visit: &PyVisit<'_>) -> Result<(), PyTraverseError> {
         if follows(self) {
             (**self).trace(visit)
@@ -517,7 +577,8 @@ impl HostRefs {
             self.refs.try_with(|refs| {
                 for weak in refs.iter() {
                     let host = Question::Host(weak.as_ptr() as usize);
-                    if !decided(host, || weak.strong_count() == 1).0 {
+                    let pin = || Some(Box::new(weak.clone()) as Box<dyn std::any::Any>);
+                    if !decided_pinned(host, pin, || weak.strong_count() == 1).0 {
                         continue;
                     }
                     // The upgrade adds a count for the visit and gives it
