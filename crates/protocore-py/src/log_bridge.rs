@@ -331,10 +331,25 @@ fn logger_of<'py>(
             .and_then(|l| l.get(name))
             .map(|(logger, mirror)| (logger.clone_ref(py), mirror.clone()))
     });
-    if let Some((logger, mirror)) = known {
-        return Ok((logger.into_bound(py), mirror));
-    }
-    let logger = get_logger(py, name)?;
+    let logger = match known {
+        Some((logger, mirror)) => {
+            let logger = logger.into_bound(py);
+            // The cache is the dictionary the mirror copies, or the logger
+            // has no mirror: the same answers as before. Another dictionary
+            // assigned as `_cache` is mirrored afresh.
+            let same = match &mirror {
+                None => true,
+                Some(mirror) => logger
+                    .getattr("_cache")
+                    .is_ok_and(|cache| mirror.mirrors(&cache)),
+            };
+            if same {
+                return Ok((logger, mirror));
+            }
+            logger
+        }
+        None => get_logger(py, name)?,
+    };
     let mirror = levels_watch::mirror(&logger);
     let kept = (logger.clone().unbind(), mirror.clone());
     let displaced = LOGGERS.with(|loggers| {
@@ -362,7 +377,10 @@ fn learn(target: &str, logger: &str, mirror: Option<&Arc<levels_watch::Mirror>>)
     let next = match (known, route) {
         (Some(Route::Any), _) => return,
         (Some(Route::Logger(have)), Route::Logger(new)) if Arc::ptr_eq(&have, &new) => return,
-        (Some(Route::Logger(_)), _) => Route::Any,
+        // The logger of the target's name with a mirror made afresh (its
+        // `_cache` was another dictionary): filtered by the new one.
+        (Some(Route::Logger(_)), Route::Logger(new)) => Route::Logger(new),
+        (Some(Route::Logger(_)), Route::Any) => Route::Any,
         (None, route) => route,
     };
     let levels = LEVELS.rcu(|map| {

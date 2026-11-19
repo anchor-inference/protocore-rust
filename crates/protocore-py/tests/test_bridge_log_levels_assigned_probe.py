@@ -122,6 +122,7 @@ def case(steps) -> list:
         return out
     finally:
         root.removeHandler(keep)
+        query.__dict__.pop("_old_cache", None)
         query.setLevel(saved[0])
         query.disabled = saved[1]
         root.setLevel(saved[2])
@@ -137,6 +138,13 @@ CASES = {
                                "query.disabled = False", "turn"],
     "root_level_assigned": ["query.setLevel(logging.NOTSET)", "root.setLevel(logging.ERROR)", "turn",
                             "root.level = logging.WARNING", "turn", "root.setLevel(logging.WARNING)", "turn"],
+    # A cache replaced by another dictionary answers from the new one, the
+    # old one freed or still alive elsewhere.
+    "cache_replaced": ["query.setLevel(logging.ERROR)", "turn",
+                       "query._cache = {}; query.level = logging.WARNING", "turn"],
+    "cache_replaced_old_alive": ["query.setLevel(logging.ERROR)", "turn",
+                                 "query._old_cache = query._cache; query._cache = {}; query.level = logging.WARNING",
+                                 "turn", "query.level = logging.ERROR", "turn"],
 }
 
 

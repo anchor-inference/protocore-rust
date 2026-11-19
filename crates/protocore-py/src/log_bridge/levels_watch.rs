@@ -17,7 +17,10 @@
 //! A dictionary watcher (`PyDict_AddWatcher`) on the `_cache` of each logger
 //! the bridge writes to keeps a [`Mirror`] of it: an answer added (`True` or
 //! `False` for a level) is copied, any other event (emptied, changed,
-//! freed) forgets them all. A record native code writes is built only when
+//! freed) forgets them all, and so does an assignment of `_cache` in the
+//! logger's `__dict__` (watched too): the new dictionary is mirrored at the
+//! next delivery, which finds `_cache` is not the dictionary it copies
+//! ([`Mirror::mirrors`]). A record native code writes is built only when
 //! the mirror has no answer for its level or the answer is `True`; its
 //! delivery asks `isEnabledFor` itself, as the reference's `logger.warning`
 //! does, which fills the cache - and the mirror - for that level. So a record
@@ -47,14 +50,22 @@ const DICT_EVENT_ADDED: c_int = 0;
 pub(super) struct Mirror {
     known: [AtomicU64; 2],
     enabled: [AtomicU64; 2],
+    /// The address of the dictionary mirrored.
+    cache: usize,
 }
 
 impl Mirror {
-    fn new() -> Self {
+    fn new(cache: usize) -> Self {
         Self {
             known: [AtomicU64::new(0), AtomicU64::new(0)],
             enabled: [AtomicU64::new(0), AtomicU64::new(0)],
+            cache,
         }
+    }
+
+    /// Whether this mirrors `cache` (the logger's `_cache` now).
+    pub(super) fn mirrors(&self, cache: &Bound<'_, PyAny>) -> bool {
+        self.cache == cache.as_ptr() as usize
     }
 
     fn slot(level: i64) -> Option<(usize, u64)> {
@@ -93,8 +104,47 @@ impl Mirror {
     }
 }
 
-/// The mirror of each watched cache, by the dictionary's address.
-static MIRRORS: ArcSwapOption<HashMap<usize, Arc<Mirror>>> = ArcSwapOption::const_empty();
+/// What a watched dictionary is to a mirror.
+#[derive(Clone)]
+enum Watched {
+    /// The logger's `_cache` it copies.
+    Cache(Arc<Mirror>),
+    /// The `__dict__` of the logger: a `_cache` assigned there is another
+    /// dictionary, which the mirror does not copy.
+    Owner(Arc<Mirror>),
+}
+
+/// The mirror of each watched cache, and of each watched logger's
+/// `__dict__`, by the dictionary's address.
+static MIRRORS: ArcSwapOption<HashMap<usize, Watched>> = ArcSwapOption::const_empty();
+
+/// `PyDict_EVENT_DEALLOCATED` (the sixth event, 3.12 to 3.14).
+const DICT_EVENT_DEALLOCATED: c_int = 5;
+
+/// Whether `key` is the string `_cache`.
+///
+/// # Safety
+///
+/// With the GIL held; `key` null or a live object.
+unsafe fn is_cache_key(key: *mut ffi::PyObject) -> bool {
+    // SAFETY: the caller's contract; the comparison only reads the string.
+    unsafe {
+        !key.is_null()
+            && ffi::PyUnicode_Check(key) != 0
+            && ffi::PyUnicode_CompareWithASCIIString(key, c"_cache".as_ptr()) == 0
+    }
+}
+
+/// Stop answering for the dictionary at `address`, freed: a dictionary made
+/// at its address later is not watched, and has no mirror.
+fn unwatch(address: usize) {
+    let mirrors = MIRRORS.rcu(|map| {
+        let mut map = map.as_deref().cloned().unwrap_or_default();
+        map.remove(&address);
+        Some(Arc::new(map))
+    });
+    drop(mirrors);
+}
 
 extern "C" fn cache_changed(
     event: c_int,
@@ -103,9 +153,30 @@ extern "C" fn cache_changed(
     new_value: *mut ffi::PyObject,
 ) -> c_int {
     let mirrors = MIRRORS.load();
-    let Some(mirror) = mirrors.as_ref().and_then(|m| m.get(&(dict as usize))) else {
+    let Some(watched) = mirrors.as_ref().and_then(|m| m.get(&(dict as usize))) else {
         return 0;
     };
+    let mirror = match watched {
+        Watched::Cache(mirror) => mirror,
+        Watched::Owner(mirror) => {
+            // SAFETY: a dictionary watcher runs with the GIL held, and the
+            // key of an event is null or live.
+            if event == DICT_EVENT_DEALLOCATED || key.is_null() || unsafe { is_cache_key(key) } {
+                mirror.forget();
+            }
+            if event == DICT_EVENT_DEALLOCATED {
+                drop(mirrors);
+                unwatch(dict as usize);
+            }
+            return 0;
+        }
+    };
+    if event == DICT_EVENT_DEALLOCATED {
+        mirror.forget();
+        drop(mirrors);
+        unwatch(dict as usize);
+        return 0;
+    }
     if event != DICT_EVENT_ADDED || key.is_null() || new_value.is_null() {
         mirror.forget();
         return 0;
@@ -186,19 +257,31 @@ pub(super) fn mirror(logger: &Bound<'_, PyAny>) -> Option<Arc<Mirror>> {
     let cache = logger.getattr("_cache").ok()?;
     let cache = cache.cast_exact::<pyo3::types::PyDict>().ok()?;
     let address = cache.as_ptr() as usize;
-    if let Some(found) = MIRRORS.load().as_ref().and_then(|m| m.get(&address)) {
+    if let Some(Watched::Cache(found)) = MIRRORS.load().as_ref().and_then(|m| m.get(&address)) {
         return Some(found.clone());
     }
-    let made = Arc::new(Mirror::new());
+    // The logger's own `__dict__`, where an assignment of `_cache` puts
+    // another dictionary in its place.
+    let owner = logger
+        .getattr("__dict__")
+        .ok()
+        .and_then(|d| d.cast_into_exact::<pyo3::types::PyDict>().ok())?;
+    let made = Arc::new(Mirror::new(address));
+    let owner_address = owner.as_ptr() as usize;
     let mirrors = MIRRORS.rcu(|map| {
         let mut map = map.as_deref().cloned().unwrap_or_default();
-        map.insert(address, made.clone());
+        map.insert(address, Watched::Cache(made.clone()));
+        map.insert(owner_address, Watched::Owner(made.clone()));
         Some(Arc::new(map))
     });
     drop(mirrors);
-    // SAFETY: the GIL is held and the dictionary is live (the `Bound` holds
-    // it); the function only sets a bit on it.
-    if unsafe { (watcher.watch_dict)(watcher.id, cache.as_ptr()) } < 0 {
+    // SAFETY: the GIL is held and both dictionaries are live (the `Bound`s
+    // hold them); the function only sets a bit on each.
+    let watched = unsafe {
+        (watcher.watch_dict)(watcher.id, cache.as_ptr()) >= 0
+            && (watcher.watch_dict)(watcher.id, owner.as_ptr()) >= 0
+    };
+    if !watched {
         // SAFETY: as above; the failed call set an error.
         unsafe { ffi::PyErr_Clear() };
         return None;
@@ -221,8 +304,10 @@ pub(super) fn mirror(logger: &Bound<'_, PyAny>) -> Option<Arc<Mirror>> {
 /// and its delivery asks `logging` again.
 pub(super) fn forget_all() {
     if let Some(mirrors) = MIRRORS.load().as_ref() {
-        for mirror in mirrors.values() {
-            mirror.forget();
+        for watched in mirrors.values() {
+            if let Watched::Cache(mirror) = watched {
+                mirror.forget();
+            }
         }
     }
 }
