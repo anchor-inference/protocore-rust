@@ -378,18 +378,6 @@ impl<T: Trace> Trace for LevelLock<T> {
     }
 }
 
-/// Run `f`, which reads a native lock with `try_with`, the way a traversal
-/// may: not at all while the thread holds a native lock, and with the
-/// release hook of the lock held back (`exec::lock::without_unlock_hook`).
-pub(crate) fn traverse_locked(
-    f: impl FnOnce() -> Option<Result<(), PyTraverseError>>,
-) -> Result<(), PyTraverseError> {
-    if locks_held() > 0 {
-        return Ok(());
-    }
-    protocore::exec::lock::without_unlock_hook(f).unwrap_or(Ok(()))
-}
-
 /// Run `f`, which reads the native lock at `key` with `try_with`, the way a
 /// traversal may: not at all while the thread holds a native lock, with the
 /// release hook of the lock held back (`exec::lock::without_unlock_hook`),
