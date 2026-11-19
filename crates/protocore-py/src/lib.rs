@@ -23,11 +23,29 @@ mod rt;
 mod surface;
 mod types;
 
+/// The interpreter the crate's text analysis answers as (a test aid).
+#[cfg(feature = "rt-testing")]
+#[pyfunction]
+fn _text_analysis_python_minor() -> u32 {
+    protocore::runtime::text_analysis::python_minor()
+}
+
 #[pymodule]
 fn _rs(m: &Bound<'_, PyModule>) -> PyResult<()> {
     // First: a panic of anything registered after this is a RuntimeError
     // that says where it happened.
     rt::panic::register(m)?;
+    // Before anything analyses text: the text analysis answers as the
+    // running interpreter (its Unicode database, its `re`).
+    let minor: u32 = m
+        .py()
+        .import("sys")?
+        .getattr("version_info")?
+        .getattr("minor")?
+        .extract()?;
+    protocore::runtime::text_analysis::set_python_minor(minor);
+    #[cfg(feature = "rt-testing")]
+    m.add_function(wrap_pyfunction!(_text_analysis_python_minor, m)?)?;
     surface::namespace::publish(m, "protocore", "__version__", protocore::VERSION)?;
     m.add("UPSTREAM_COMMIT", protocore::UPSTREAM_COMMIT)?;
     surface::register(m)?;
