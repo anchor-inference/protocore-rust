@@ -140,6 +140,8 @@ fn _loop_wakeup(py: Python<'_>, event_loop: &Bound<'_, PyAny>) -> PyResult<&'sta
 pub(crate) fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
     let py = m.py();
     counters::register(m)?;
+    // The collector's passes over native objects agree within a collection.
+    crate::gc::install(m)?;
     let ns = module(m, NAMESPACE)?;
     ns.add_class::<turn_stream::TurnStream>()?;
     ns.add_class::<turn_next::TurnNext>()?;
