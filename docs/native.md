@@ -324,6 +324,28 @@ page of the area that has them under "Known differences".
     write method would keep a real `set` only for reading and break the pin's
     own code, which changes these sets in place (`engine._circuit_broken_tools
     .add(name)`).
+13. **`type()` of an engine's `compaction_state` collections is the view's
+    class.** `engine.compaction_state.summarised_turn_ids`,
+    `.blob_refs_created` and `.failed_anchor_keys` (the pin's `set`, `list`
+    and `dict`) are live views over the engine's state: `isinstance(x, set)`,
+    `isinstance(x, list)`, `isinstance(x, dict)` are true (`x.__class__` is
+    the builtin), every method and operator of the builtin answers as one
+    (a new plain object for `|`, `+`, `copy()`; the engine's state written
+    for `add`, `|=`, `append`, `+=`, `sort`, `x[k] = v`, `popitem`, ...), and
+    a copy or a pickle is the plain builtin. `type(x)` is the view's class
+    (`_EngineSummarisedIds`, `_EngineBlobRefs`, `_EngineFailedAnchors`), so
+    `type(x) is list` is `False` and the C encoder of `json`, which checks
+    the type itself, refuses `json.dumps(engine.compaction_state.blob_refs_created)`
+    with a `TypeError` where the pin writes the list - loud, never another
+    value (`crates/protocore-py/tests/test_ctx_compaction_state_views.py`:
+    185 answers against the pin, these two the only difference). Recipe for
+    a host: `list(x)`, `dict(x)`, `set(x)` where a function wants the builtin
+    by its type (`json.dumps`, a `functools.singledispatch` on `type(x)`, a C
+    function checking `PyList_Check`). Why not removed: as for 12 - a
+    builtin `list` or `dict` (or a subclass of one, whose storage C code
+    reads past the methods) changes through the interpreter's C slots, which
+    the engine cannot follow, so it would be a copy (a change in place lost)
+    or the state itself, read back from Python at every compaction pass.
 
 No longer a deviation, so as not to be looked for here: a `ToolDispatcher`
 the host puts at `engine._tool_dispatcher` is the one the turn dispatches
@@ -561,6 +583,13 @@ loudly, with a test that fails on `52854a72`.
   (`export/scripts/gen_pyre_corpus.py`); `52854a72` differs on 453. Left
   as it is: after an empty match, a match that `re` would find at the same
   place by a later alternative is looked for one character on.
+- **`engine.compaction_state`'s collections**
+  ([`native/context.md`](native/context.md)). `isinstance(x, set/list/dict)`
+  was false for `summarised_turn_ids`, `blob_refs_created`,
+  `failed_anchor_keys`, and the set operators, `copy()`, `sort`, `+`, `|` of a
+  dict, `popitem`'s order, a copy and a pickle differed or failed. They now
+  answer as the pin's builtins; what remains is deviation 13. Test:
+  `test_ctx_compaction_state_views.py` (74 of 185 answers differed before).
 - **A hook's `$regex`** (silent 5, m3). Read through `pyre` (look-arounds,
   backreferences), compiled once per pattern; a pattern `re` refuses is no
   match, as on the pin; one still unread warns once per pattern, not on

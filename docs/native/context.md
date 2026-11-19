@@ -71,6 +71,13 @@ written back when the tier returns. The result classes are the pin's
 dataclasses (`dataclass_python`). A tier that raises leaves the ledger as it
 was; the reference keeps what earlier batches absorbed.
 
+`engine.compaction_state` is the engine's own state: its
+`summarised_turn_ids`, `blob_refs_created` and `failed_anchor_keys` are live
+views that answer as the pin's `set`, `list` and `dict` (`isinstance`, every
+method and operator, copies and pickles as the builtin); `type(x)` is the
+view's class, so `json.dumps` of one is refused (deviation 13 in
+[`../native.md`](../native.md); `test_ctx_compaction_state_views.py`).
+
 What still waits: `LLMRequest`, `LLMResponse` and `BlobMetadata` have no
 Python class yet (types area), so a summariser call of the host fails with
 `UnbuiltError` and the tier counts it as a transport failure; and a native
