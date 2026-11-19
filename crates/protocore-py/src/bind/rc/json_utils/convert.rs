@@ -86,10 +86,6 @@ pub(super) fn py_text<'py>(py: Python<'py>, text: &PyStr) -> PyResult<Bound<'py,
 
 // --- values ------------------------------------------------------------------------
 
-/// Enter one level of a recursive walk the way a C extension does, so a
-/// deep value is Python's `RecursionError`, not a native stack overflow.
-pub(super) use crate::rt::depth::Level as Recursion;
-
 fn py_int<'py>(py: Python<'py>, int: &Int) -> PyResult<Bound<'py, PyAny>> {
     if let Some(small) = int.as_i64() {
         return Ok(small.into_pyobject(py)?.into_any());
@@ -106,23 +102,24 @@ fn py_int<'py>(py: Python<'py>, int: &Int) -> PyResult<Bound<'py, PyAny>> {
 }
 
 pub(super) fn py_key<'py>(py: Python<'py>, key: &Key) -> PyResult<Bound<'py, PyAny>> {
-    let _level = Recursion::enter(py, c" while converting a JSON key")?;
-    Ok(match key {
-        Key::None => py.None().into_bound(py),
-        Key::Bool(flag) => PyBool::new(py, *flag).to_owned().into_any(),
-        Key::Int(int) => py_int(py, int)?,
-        Key::Float(value) => PyFloat::new(py, *value).into_any(),
-        Key::Complex(real, imag) => PyComplex::from_doubles(py, *real, *imag).into_any(),
-        Key::Str(text) => py_text(py, text)?,
-        Key::Bytes(bytes) => PyBytes::new(py, bytes).into_any(),
-        Key::Ellipsis => py.Ellipsis().into_bound(py),
-        Key::Tuple(items) => {
-            let items = items
-                .iter()
-                .map(|item| py_key(py, item))
-                .collect::<PyResult<Vec<_>>>()?;
-            PyTuple::new(py, items)?.into_any()
-        }
+    crate::rt::depth::level(py, c" while converting a JSON key", || {
+        Ok(match key {
+            Key::None => py.None().into_bound(py),
+            Key::Bool(flag) => PyBool::new(py, *flag).to_owned().into_any(),
+            Key::Int(int) => py_int(py, int)?,
+            Key::Float(value) => PyFloat::new(py, *value).into_any(),
+            Key::Complex(real, imag) => PyComplex::from_doubles(py, *real, *imag).into_any(),
+            Key::Str(text) => py_text(py, text)?,
+            Key::Bytes(bytes) => PyBytes::new(py, bytes).into_any(),
+            Key::Ellipsis => py.Ellipsis().into_bound(py),
+            Key::Tuple(items) => {
+                let items = items
+                    .iter()
+                    .map(|item| py_key(py, item))
+                    .collect::<PyResult<Vec<_>>>()?;
+                PyTuple::new(py, items)?.into_any()
+            }
+        })
     })
 }
 
@@ -144,20 +141,22 @@ pub(crate) fn py_value<'py>(py: Python<'py>, value: &Value) -> PyResult<Bound<'p
         Value::Float(value) => py_float(py, *value)?,
         Value::Str(text) => py_text(py, text)?,
         Value::List(items) => {
-            let _level = Recursion::enter(py, c" while converting a JSON array")?;
-            let list = PyList::empty(py);
-            for item in items {
-                list.append(py_value(py, item)?)?;
-            }
-            list.into_any()
+            crate::rt::depth::level(py, c" while converting a JSON array", || {
+                let list = PyList::empty(py);
+                for item in items {
+                    list.append(py_value(py, item)?)?;
+                }
+                Ok(list.into_any())
+            })?
         }
         Value::Dict(dict) => {
-            let _level = Recursion::enter(py, c" while converting a JSON object")?;
-            let out = PyDict::new(py);
-            for (key, item) in dict {
-                out.set_item(py_key(py, key)?, py_value(py, item)?)?;
-            }
-            out.into_any()
+            crate::rt::depth::level(py, c" while converting a JSON object", || {
+                let out = PyDict::new(py);
+                for (key, item) in dict {
+                    out.set_item(py_key(py, key)?, py_value(py, item)?)?;
+                }
+                Ok(out.into_any())
+            })?
         }
     })
 }
@@ -183,20 +182,22 @@ pub(super) fn value_of(object: &Bound<'_, PyAny>) -> PyResult<Value> {
         return Ok(Value::Float(float.value()));
     }
     if object.is_instance_of::<PyList>() || object.is_instance_of::<PyTuple>() {
-        let _level = Recursion::enter(py, c" while encoding a JSON object")?;
-        return object
-            .try_iter()?
-            .map(|item| value_of(&item?))
-            .collect::<PyResult<Vec<_>>>()
-            .map(Value::List);
+        return crate::rt::depth::level(py, c" while encoding a JSON object", || {
+            object
+                .try_iter()?
+                .map(|item| value_of(&item?))
+                .collect::<PyResult<Vec<_>>>()
+                .map(Value::List)
+        });
     }
     if let Ok(dict) = object.cast::<PyDict>() {
-        let _level = Recursion::enter(py, c" while encoding a JSON object")?;
-        let mut out = protocore::json_utils::Dict::new();
-        for (key, item) in dict.iter() {
-            out.insert(key_of(&key)?, value_of(&item)?);
-        }
-        return Ok(Value::Dict(out));
+        return crate::rt::depth::level(py, c" while encoding a JSON object", || {
+            let mut out = protocore::json_utils::Dict::new();
+            for (key, item) in dict.iter() {
+                out.insert(key_of(&key)?, value_of(&item)?);
+            }
+            Ok(Value::Dict(out))
+        });
     }
     Err(PyTypeError::new_err(format!(
         "Object of type {} is not JSON serializable",
