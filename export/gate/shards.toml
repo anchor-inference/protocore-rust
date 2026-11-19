@@ -22,7 +22,11 @@ quiet = [
 # process); a file that turns out to need one goes here.
 together = []
 
-# Test files of crates/protocore-py/tests (names) that measure how long a thread
-# was on a CPU (test_rt_gil.py reads /proc/thread-self/schedstat): the binding's
-# tests run on workers, these run after them, alone, in one process.
-binding_quiet = ["test_rt_gil.py"]
+# Test files of crates/protocore-py/tests (names) that run after the binding's
+# tests on workers, alone, in one process: test_rt_gil.py measures how long a
+# thread was on a CPU (/proc/thread-self/schedstat); test_rt_gc_cycles_freed.py
+# and test_rt_gc_traverse_stable.py run turns while another thread collects,
+# and a full collection's time follows the heap of the process it runs in - in
+# a worker that ran a share of the suite it held the GIL for most of each
+# second on 3.14, and one of them ran for over fifteen minutes.
+binding_quiet = ["test_rt_gil.py", "test_rt_gc_cycles_freed.py", "test_rt_gc_traverse_stable.py"]
