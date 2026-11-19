@@ -10,8 +10,8 @@
 //! where Python's `re` finds it. The budget now grows with the text
 //! (`STEPS_PER_BYTE`, from `BACKTRACK_LIMIT`), and a search the engine still
 //! gives up on is a `MatchError` - for the
-//! keep-reads pattern of the compaction, the pattern's error - never a
-//! made-up answer. The translation reads a `{` as `re`'s parser does (digits
+//! keep-reads pattern of the compaction, a record kept and said - never a
+//! made-up "no match". The translation reads a `{` as `re`'s parser does (digits
 //! and one comma), so a pattern of unclosed braces translates in linear
 //! time, and a translation that spells out past `MAX_TRANSLATED_BYTES` is
 //! refused before the engine compiles it.
@@ -21,7 +21,7 @@ use std::time::{Duration, Instant};
 
 use protocore::contracts::runtime_constants::LoopConstants;
 use protocore::contracts::types::{ContentBlock, Message, MessageRole, ToolUseBlock};
-use protocore::runtime::context::compaction::{CompactionError, kept_read_ids};
+use protocore::runtime::context::compaction::kept_read_ids;
 use protocore::runtime::context::ledger::SIGNATURE_PATTERN;
 use protocore::runtime::text_analysis::pyre;
 
@@ -90,7 +90,7 @@ fn a_search_the_engine_gives_up_on_is_an_error_not_an_answer() {
 }
 
 #[test]
-fn the_keep_reads_pattern_an_engine_gives_up_on_is_the_patterns_error() {
+fn the_keep_reads_search_an_engine_gives_up_on_keeps_that_record() {
     let rc = LoopConstants {
         compaction_mask_keep_reads_pattern: EXPONENTIAL.to_string(),
         ..LoopConstants::default()
@@ -103,12 +103,10 @@ fn the_keep_reads_pattern_an_engine_gives_up_on_is_the_patterns_error() {
             arguments_json: "a".repeat(64),
         })],
     ))];
-    match kept_read_ids(&history, &rc) {
-        Err(CompactionError::Pattern { message, .. }) => {
-            assert!(message.contains("gave up"), "{message}");
-        }
-        other => panic!("{other:?}"),
-    }
+    // No answer about the record: its call is kept (said with a WARNING),
+    // and the tier is not failed for it.
+    let kept = kept_read_ids(&history, &rc).expect("a give-up is no error of the tier");
+    assert!(kept.contains("c1"), "{kept:?}");
 }
 
 #[test]
