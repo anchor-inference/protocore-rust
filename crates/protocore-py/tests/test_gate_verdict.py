@@ -76,9 +76,29 @@ def test_only_the_accepted_states_are_red() -> None:
     assert set(runner.ACCEPTED_RED) == {"source_shape", "failed_excepted", "facade_stand_ins"}
 
 
-def test_a_stand_in_no_node_ran_into_is_red_one_a_node_ran_into_fails() -> None:
+#: The ceiling the stand-in tests run the verdict with: above 0, so a
+#: stand-in under it is a state the verdict can be seen to accept.
+FIXTURE_CEILING = 3
+
+
+@pytest.fixture
+def ceiling(monkeypatch: pytest.MonkeyPatch) -> int:
+    """``FACADE_STAND_IN_CEILING`` of a facade that still holds stand-ins."""
+    monkeypatch.setattr(runner, "FACADE_STAND_IN_CEILING", FIXTURE_CEILING)
+    return FIXTURE_CEILING
+
+
+def test_the_facade_holds_no_stand_in() -> None:
+    """The real ceiling: no stand-in is accepted, so any one fails the run."""
+    assert runner.FACADE_STAND_IN_CEILING == 0
+    status, failing, accepted = runner.upstream_verdict(**_scenario("facade_stub"))
+    assert status == 1 and accepted == []
+    assert any("1 stand-ins in the facade, more than FACADE_STAND_IN_CEILING 0" in line for line in failing)
+
+
+def test_a_stand_in_no_node_ran_into_is_red_one_a_node_ran_into_fails(ceiling: int) -> None:
     assert runner.upstream_verdict(**_scenario("facade_stub")) == (
-        3, [], [f"1 facade_stand_ins (ceiling {runner.FACADE_STAND_IN_CEILING})"])
+        3, [], [f"1 facade_stand_ins (ceiling {ceiling})"])
     scenario = _scenario("facade_stub")
     scenario["result"][NEW] = "stub"
     status, failing, _ = runner.upstream_verdict(**scenario)
@@ -165,14 +185,13 @@ def test_a_pass_is_a_green_job(gate_tree: Path) -> None:
     assert "gate PASS" in done.stdout
 
 
-def test_more_stand_ins_than_the_ceiling_fail() -> None:
+def test_more_stand_ins_than_the_ceiling_fail(ceiling: int) -> None:
     scenario = _scenario("pass")
-    scenario["facade_stubs"] = [f"protocore.m.name{i}" for i in range(runner.FACADE_STAND_IN_CEILING)]
+    scenario["facade_stubs"] = [f"protocore.m.name{i}" for i in range(ceiling)]
     status, failing, accepted = runner.upstream_verdict(**scenario)
     assert (status, failing) == (3, [])
-    ceiling = runner.FACADE_STAND_IN_CEILING
     assert accepted == [f"{ceiling} facade_stand_ins (ceiling {ceiling})"]
     scenario["facade_stubs"].append("protocore.m.a_new_stand_in")
     status, failing, _ = runner.upstream_verdict(**scenario)
     assert status == 1
-    assert any(f"more than FACADE_STAND_IN_CEILING {runner.FACADE_STAND_IN_CEILING}" in line for line in failing)
+    assert any(f"more than FACADE_STAND_IN_CEILING {ceiling}" in line for line in failing)

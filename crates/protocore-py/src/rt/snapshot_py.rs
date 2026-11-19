@@ -313,6 +313,57 @@ fn in_set_order(snapshot: &Bound<'_, PyDict>) -> PyResult<()> {
     )
 }
 
+/// A `state_snapshot` event as the pin's host is handed it:
+/// `payload["snapshot"]["compaction"]["summarised_turn_ids"]` in the order
+/// the interpreter lists a `set` of the ids (the pin's snapshot lists its
+/// set, `query_engine.py:3222`). The turn emits the ids in the order they
+/// were summarised, where no Python object is made; they are put in the
+/// pin's order here, where the event becomes the host's. Any other event
+/// is left as it is, and a borrowed one is not copied.
+pub(crate) fn event_in_set_order<'e>(
+    py: Python<'_>,
+    event: std::borrow::Cow<'e, protocore::contracts::types::Event>,
+) -> PyResult<std::borrow::Cow<'e, protocore::contracts::types::Event>> {
+    fn ids_of(event: &protocore::contracts::types::Event) -> Option<&Vec<Value>> {
+        if event.name != "state_snapshot" {
+            return None;
+        }
+        match event
+            .payload
+            .get(protocore::ports::snapshot::EVENT_SNAPSHOT_KEY)?
+            .get("compaction")?
+            .get("summarised_turn_ids")?
+        {
+            Value::Array(ids) if ids.len() > 1 => Some(ids),
+            _ => None,
+        }
+    }
+    let Some(ids) = ids_of(&event) else {
+        return Ok(event);
+    };
+    let items = ids
+        .iter()
+        .map(|id| Ok(pythonize::pythonize(py, id)?))
+        .collect::<PyResult<Vec<_>>>()?;
+    let ordered = pyo3::types::PySet::new(py, items)?
+        .iter()
+        .map(|id| Ok(pythonize::depythonize::<Value>(&id)?))
+        .collect::<PyResult<Vec<Value>>>()?;
+    if ordered == *ids {
+        return Ok(event);
+    }
+    let mut event = event.into_owned();
+    if let Some(Value::Array(ids)) = event
+        .payload
+        .get_mut(protocore::ports::snapshot::EVENT_SNAPSHOT_KEY)
+        .and_then(|snapshot| snapshot.get_mut("compaction"))
+        .and_then(|compaction| compaction.get_mut("summarised_turn_ids"))
+    {
+        *ids = ordered;
+    }
+    Ok(std::borrow::Cow::Owned(event))
+}
+
 fn snapshot_dict<'py>(
     py: Python<'py>,
     engine: &QueryEngine,

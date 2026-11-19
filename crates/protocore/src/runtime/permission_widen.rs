@@ -59,6 +59,35 @@ impl CommandGrant {
     }
 }
 
+/// An item of the engine's `session_grants` (`query_engine.py:1612`): a
+/// grant, or what a snapshot carried that is not a row and travels as
+/// itself (`_parse_run_continuity`, `:373-376`).
+#[derive(Clone, Debug, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum SessionGrant {
+    /// A grant.
+    Grant(CommandGrant),
+    /// Anything else, held and written back as it came.
+    Value(serde_json::Value),
+}
+
+impl From<CommandGrant> for SessionGrant {
+    fn from(grant: CommandGrant) -> Self {
+        Self::Grant(grant)
+    }
+}
+
+impl SessionGrant {
+    /// The item as a snapshot writes it: a grant's `to_dict()`, anything
+    /// else as itself (`:3457-3460`).
+    pub fn to_row(&self) -> serde_json::Value {
+        match self {
+            Self::Grant(grant) => serde_json::json!({"kind": grant.kind, "value": grant.value}),
+            Self::Value(value) => value.clone(),
+        }
+    }
+}
+
 /// Why a widening was refused (`apply_widen`'s `ValueError`).
 pub const WIDENING_DISABLED: &str = "permission_widening_disabled";
 

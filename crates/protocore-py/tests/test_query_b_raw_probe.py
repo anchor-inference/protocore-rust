@@ -21,6 +21,7 @@ from __future__ import annotations
 import asyncio
 import enum
 import json
+import os
 import sys
 import warnings
 from typing import Any
@@ -206,15 +207,32 @@ async def drive(stream, *, stop_after=None, close_after=None, cancel_after=None,
     task = asyncio.ensure_future(iterate())
     if cancel_after is not None:
         waiter = asyncio.ensure_future(reached.wait())
-        await asyncio.wait([task, waiter], return_when=asyncio.FIRST_COMPLETED)
+        await _within(asyncio.wait([task, waiter], return_when=asyncio.FIRST_COMPLETED),
+                      f"the stream before {cancel_after!r}")
         waiter.cancel()
         if not task.done():
             await asyncio.sleep(0.05)
             task.cancel()
-    await asyncio.wait([task])
+    await _within(asyncio.wait([task]), "the stream")
     if task.cancelled():
         ended = [*ended, "task cancelled"]
     return {"events": seen, "ended": ended}
+
+
+#: How long one stream of a case may take to end, in seconds. A case parks
+#: its provider or tool on purpose; a stream still running past this is a
+#: hang, and the probe stops at once with an exit status the parity test
+#: reports, rather than wait for ever.
+DEADLINE_S = 60.0
+
+
+async def _within(awaitable, what: str):
+    try:
+        return await asyncio.wait_for(asyncio.shield(awaitable), DEADLINE_S)
+    except asyncio.TimeoutError:
+        sys.stderr.write(f"probe hang: {what} did not end within {DEADLINE_S:.0f} s\n")
+        sys.stderr.flush()
+        os._exit(97)
 
 
 def run(make) -> dict:
