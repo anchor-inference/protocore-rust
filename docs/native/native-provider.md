@@ -154,10 +154,24 @@ are `blocked` and keep the check RED.
   `LLMProviderError` (reason `server_error`, not retryable: a server that
   sent that much once sends it again) whose message names the limit, and
   the rest of the body is not read; a `Content-Length` past
-  `max_response_bytes` or `max_error_body_bytes` is refused before a byte
-  is read. A host transport's body (`client=`) is checked once it is
-  handed over. `crates/protocore-py/tests/test_native_provider_limits.py`
-  floods each limit with a gibibyte the server never gets to send.
+  `max_response_bytes` is refused before a byte is read. A refusal (HTTP
+  400+) is read to `max_error_body_bytes` and classified by its status and
+  that head, so a long error page of a proxy (a 429 or a 503 in HTML) keeps
+  the verdict - and the retry - its status gives it.
+  `crates/protocore-py/tests/test_native_provider_limits.py` floods each
+  limit with a gibibyte the server never gets to send.
+* A host transport (`client=`) reads within the same limits as it reads:
+  `post` is `send(stream=True)` and the body is read piece by piece, the
+  line of a stream is held to `max_sse_event_bytes` while `httpx` still
+  collects it, a refusal is read to its head
+  (`protocore/native/openai_transport.py`, the `ReadLimits` of the
+  `Transport` trait); a `gzip` or `deflate` body is inflated there from the
+  raw bytes, at most 1 MiB at a time, as `httpx` inflates it (the same
+  `zlib` modes; any other encoding is left to `httpx`). Before, the whole
+  body was in memory before its size was looked at: a gzip body of 1 MiB
+  inflating to 1 GiB grew the client's peak resident set by 2.0 GiB and
+  took 4 s of CPU; now 26-29 MiB and 0.1 s, as the native client
+  (`test_native_provider_gzip_bomb.py`, 10 GiB measured in the report).
 * The provider has no `_client`; `aclose()` has nothing to close.
 
 ## Event loop

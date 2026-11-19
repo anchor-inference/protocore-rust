@@ -27,6 +27,54 @@ use protocore::ports::{PortError, PortFuture};
 use crate::host::Host;
 use crate::provider::ProviderError;
 
+/// What a host's client may read of a body before it stops: the limits of
+/// the provider's `HttpOptions`, which the client applies as it reads (a
+/// body is read piece by piece, decoded, and the reading stops at the limit),
+/// not after the whole body is in memory.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct ReadLimits {
+    /// The most bytes of a successful answer (`max_response_bytes`).
+    pub response: usize,
+    /// The most bytes of a refusal's body (`max_error_body_bytes`).
+    pub refusal: usize,
+    /// The most bytes of one line of a stream (`max_sse_event_bytes`).
+    pub line: usize,
+}
+
+impl ReadLimits {
+    /// The limits a client reads with.
+    pub fn new(response: usize, refusal: usize, line: usize) -> Self {
+        Self {
+            response,
+            refusal,
+            line,
+        }
+    }
+}
+
+/// A body a host's client read, or the limit it stopped at.
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum HostBody {
+    /// The whole body, within its limit.
+    Read(Bytes),
+    /// The body passed its limit; the rest was not read.
+    PastLimit,
+}
+
+/// A line of a stream a host's client read.
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum HostLine {
+    /// The next line.
+    Line(String),
+    /// The body is over.
+    End,
+    /// The line passed [`ReadLimits::line`]; the rest was not read.
+    PastLimit,
+}
+
 /// A whole answer: `client.post(...)`.
 #[derive(Debug, Clone)]
 pub struct Posted {
@@ -34,8 +82,9 @@ pub struct Posted {
     pub status: u16,
     /// Names and values in the order they came, a repeated name repeated.
     pub headers: Vec<(String, String)>,
-    /// The body.
-    pub body: Bytes,
+    /// The body, or the limit it passed (`ReadLimits::response` for a
+    /// status below 400, `ReadLimits::refusal` from 400).
+    pub body: HostBody,
 }
 
 /// A response opened for streaming: `client.send(request, stream=True)`.
@@ -44,31 +93,35 @@ pub trait Opened: Send + Sync {
     fn status(&self) -> u16;
     /// Names and values in the order they came, a repeated name repeated.
     fn headers(&self) -> Vec<(String, String)>;
-    /// The next line of the body (`aiter_lines`), `None` when it is over.
-    fn line(&self, host: &Host) -> PortFuture<'static, Option<String>>;
-    /// The rest of the body (`aread`).
-    fn read(&self, host: &Host) -> PortFuture<'static, Bytes>;
+    /// The next line of the body (`aiter_lines`), held to
+    /// [`ReadLimits::line`].
+    fn line(&self, host: &Host) -> PortFuture<'static, HostLine>;
+    /// The rest of the body (`aread`), held to [`ReadLimits::refusal`].
+    fn read(&self, host: &Host) -> PortFuture<'static, HostBody>;
     /// `aclose`.
     fn close(&self, host: &Host) -> PortFuture<'static, ()>;
 }
 
 /// The host's client.
 pub trait Transport: Send + Sync {
-    /// `client.post(url, content=body, headers=headers)`.
+    /// `client.post(url, content=body, headers=headers)`, the body read
+    /// within `limits`.
     fn post(
         &self,
         host: &Host,
         url: &str,
         body: Bytes,
         headers: &[(String, String)],
+        limits: ReadLimits,
     ) -> PortFuture<'static, Posted>;
-    /// `client.send(request, stream=True)`.
+    /// `client.send(request, stream=True)`, the body read within `limits`.
     fn open(
         &self,
         host: &Host,
         url: &str,
         body: Bytes,
         headers: &[(String, String)],
+        limits: ReadLimits,
     ) -> PortFuture<'static, Box<dyn Opened>>;
 }
 

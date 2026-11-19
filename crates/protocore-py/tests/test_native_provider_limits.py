@@ -117,9 +117,15 @@ async def test_a_body_without_end_stops_at_its_limit(kind: str, stream: bool, op
     cap = 1 << 30  # a gibibyte the client must not read
     error, sent = await asyncio.wait_for(_call(kind, stream=stream, http=HttpOptions(**SMALL), cap=cap), 60)
     assert isinstance(error, LLMProviderError), repr(error)
-    assert f"passed {limit} bytes (HttpOptions.{option}); the rest was not read" in str(error)
     failure = error.classified
-    assert failure is not None and failure.retryable is False
+    if kind == "refusal":
+        # A refusal is read to its head and classified by its status (a 503
+        # of a proxy keeps its retry), not refused for its size.
+        assert "HTTP 500" in str(error), str(error)[:300]
+        assert failure is not None and failure.retryable is True, failure
+    else:
+        assert f"passed {limit} bytes (HttpOptions.{option}); the rest was not read" in str(error)
+        assert failure is not None and failure.retryable is False
     # The client stopped reading: the server could not push much past the limit.
     assert sent < limit + SOCKET_SLACK, sent
     print(f"{kind} stream={stream}: the server sent {sent} bytes before the client stopped")
