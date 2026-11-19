@@ -11,51 +11,131 @@
 //! dictionary or one of its classes changes, and the interpreter tells
 //! both: a type watcher (`PyType_AddWatcher`, called when a watched type or
 //! a base of it is modified) and a dictionary watcher (`PyDict_AddWatcher`,
-//! called on every change of a watched dictionary). Each moves one counter
-//! of the process, [`generation`], so a dispatcher that kept the counter
-//! of its last read knows by one atomic load that nothing it reads from
-//! has changed since.
+//! called on every event of a watched dictionary).
+//!
+//! Each dispatcher that reads its object lists the object's type and
+//! dictionary ([`Registration`], an entry of a lock-free table), and an
+//! event of that type or dictionary marks that entry: the dispatcher knows
+//! by one atomic load that nothing it reads from changed since its last
+//! read. An event marks nothing else. Above all, the events of the types
+//! and dictionaries no live dispatcher reads are passed over: a dictionary
+//! is cleared and freed with its object, and a class defined in a function
+//! is cleared when the collector takes it, in the middle of any other
+//! engine's turn, and that changes nothing a live dispatcher answers. The
+//! dictionary of a live dispatcher's object is freed only when the object
+//! was given another one (`obj.__dict__ = ...`): its entry is marked.
 //!
 //! The watchers are outside the stable ABI, so they are looked up in the
 //! running interpreter (3.12 and later have them). Where they cannot be
-//! found or registered, [`watch`] answers `false` and the object is read
-//! again at every application.
+//! found or registered, or the table is full, [`watch`] answers `None` and
+//! the object is read again at every application.
 
 use std::ffi::{c_int, c_void};
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
 use pyo3::ffi;
 use pyo3::prelude::*;
 use pyo3::sync::PyOnceLock;
 
-/// Moved by every change of a watched type or dictionary.
-static GENERATION: AtomicU64 = AtomicU64::new(0);
-
-/// The counter of watched changes.
-pub(super) fn generation() -> u64 {
-    GENERATION.load(Ordering::Acquire)
+/// Mark the entries that list `address` in `field`.
+fn mark(address: usize, field: fn(&Entry) -> &AtomicUsize) {
+    for entry in &READ_NOW {
+        if field(entry).load(Ordering::Acquire) == address {
+            entry.changed.store(true, Ordering::Release);
+        }
+    }
 }
 
-/// Tell every dispatcher that keeps a read that the object may answer
+/// Tell every dispatcher that keeps a read that its object may answer
 /// differently now: an input of the cap was assigned through a slot of the
-/// native class, which no watcher sees.
+/// native class, which no watcher sees. Every entry is marked: such an
+/// assignment is rare, and a dispatcher that did not need it reads once
+/// more.
 pub(crate) fn changed() {
-    GENERATION.fetch_add(1, Ordering::AcqRel);
+    for entry in &READ_NOW {
+        entry.changed.store(true, Ordering::Release);
+    }
 }
 
-extern "C" fn type_changed(_type: *mut ffi::PyTypeObject) -> c_int {
-    GENERATION.fetch_add(1, Ordering::AcqRel);
+extern "C" fn type_changed(kind: *mut ffi::PyTypeObject) -> c_int {
+    mark(kind as usize, |entry| &entry.kind);
     0
 }
 
 extern "C" fn dict_changed(
     _event: c_int,
-    _dict: *mut ffi::PyObject,
+    dict: *mut ffi::PyObject,
     _key: *mut ffi::PyObject,
     _new_value: *mut ffi::PyObject,
 ) -> c_int {
-    GENERATION.fetch_add(1, Ordering::AcqRel);
+    mark(dict as usize, |entry| &entry.dict);
     0
+}
+
+/// How many objects can be read at once with the fast path; a dispatcher
+/// beyond that is read at every application.
+const READ_NOW_SLOTS: usize = 512;
+
+/// The type and dictionary of an object a live dispatcher reads (`0` for a
+/// free entry), and whether either had an event since it was read.
+struct Entry {
+    kind: AtomicUsize,
+    dict: AtomicUsize,
+    changed: AtomicBool,
+}
+
+/// The objects live dispatchers read. Taken and given back without a lock,
+/// from any thread; looked through at an event of a watched type or
+/// dictionary (with the GIL, as the interpreter tells it).
+static READ_NOW: [Entry; READ_NOW_SLOTS] = [const {
+    Entry {
+        kind: AtomicUsize::new(0),
+        dict: AtomicUsize::new(0),
+        changed: AtomicBool::new(false),
+    }
+}; READ_NOW_SLOTS];
+
+/// An object a dispatcher reads, an entry of [`READ_NOW`] until this is
+/// dropped.
+pub(super) struct Registration(usize);
+
+impl Registration {
+    /// Taken with the GIL held, as the interpreter tells its events: the
+    /// entry is complete and clean before any event can mark it.
+    fn take(kind: usize, dict: usize) -> Option<Self> {
+        let index = READ_NOW.iter().position(|entry| {
+            entry
+                .dict
+                .compare_exchange(0, dict, Ordering::AcqRel, Ordering::Acquire)
+                .is_ok()
+        })?;
+        READ_NOW[index].kind.store(kind, Ordering::Release);
+        READ_NOW[index].changed.store(false, Ordering::Release);
+        Some(Self(index))
+    }
+
+    /// The entry's place, for [`is_changed`].
+    pub(super) fn index(&self) -> usize {
+        self.0
+    }
+}
+
+impl Drop for Registration {
+    fn drop(&mut self) {
+        let entry = &READ_NOW[self.0];
+        entry.kind.store(0, Ordering::Release);
+        // Last: a free entry is one whose dictionary is `0`.
+        entry.dict.store(0, Ordering::Release);
+    }
+}
+
+/// Whether the object of the entry at `index` (a [`Registration`] the
+/// caller keeps) may answer differently since it was read; `true` for no
+/// entry.
+pub(super) fn is_changed(index: usize) -> bool {
+    READ_NOW
+        .get(index)
+        .is_none_or(|entry| entry.changed.load(Ordering::Acquire))
 }
 
 type TypeCallback = extern "C" fn(*mut ffi::PyTypeObject) -> c_int;
@@ -127,32 +207,36 @@ fn register() -> Option<Watchers> {
 }
 
 /// Watch the type of `object` and its instance dictionary `own`, so that a
-/// change of either moves [`generation`]. Watching again after a change is
-/// what keeps a type watched: the interpreter tells a watcher of a type's
-/// first change after its attribute cache was last valid, and watching
-/// makes the cache valid again. Whether both are watched now.
-pub(super) fn watch(object: &Bound<'_, PyAny>, own: Option<&Bound<'_, PyAny>>) -> bool {
+/// change of either marks the entry this returns ([`Registration`]), which
+/// the caller keeps for as long as it reads them; `None` when they cannot be
+/// watched. Watching again after a change is what keeps a type watched: the
+/// interpreter tells a watcher of a type's first change after its attribute
+/// cache was last valid, and watching makes the cache valid again.
+pub(super) fn watch(
+    object: &Bound<'_, PyAny>,
+    own: Option<&Bound<'_, PyAny>>,
+) -> Option<Registration> {
     static WATCHERS: PyOnceLock<Option<Watchers>> = PyOnceLock::new();
-    let Some(watchers) = WATCHERS.get_or_init(object.py(), register) else {
-        return false;
-    };
-    let Some(own) = own else {
-        return false;
-    };
+    let watchers = WATCHERS.get_or_init(object.py(), register).as_ref()?;
+    let own = own?;
     // SAFETY: the GIL is held; the type object and the dictionary are live
     // (the `Bound`s hold them), and both functions only set a bit on the
     // object (raising for an object of another kind, which is cleared).
     unsafe {
         let kind = ffi::Py_TYPE(object.as_ptr()).cast::<ffi::PyObject>();
         if ffi::PyDict_Check(own.as_ptr()) == 0 {
-            return false;
+            return None;
         }
         if (watchers.watch_type)(watchers.type_id, kind) < 0
             || (watchers.watch_dict)(watchers.dict_id, own.as_ptr()) < 0
         {
             ffi::PyErr_Clear();
-            return false;
+            return None;
         }
     }
-    true
+    Registration::take(
+        // SAFETY: as above; only the address is kept.
+        unsafe { ffi::Py_TYPE(object.as_ptr()) } as usize,
+        own.as_ptr() as usize,
+    )
 }

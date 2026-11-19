@@ -406,3 +406,78 @@ async def test_a_dispatcher_nothing_changed_on_is_not_read_again() -> None:
     unchanged = await calls_into_the_host(change=False)
     changed = await calls_into_the_host(change=True)
     assert changed == unchanged + 1
+
+
+class _LettingGoDispatcher(_FailingDispatcher):
+    """At its first call, lets go of what ``doomed`` holds and collects it."""
+
+    def __init__(self, doomed: list[Any]) -> None:
+        super().__init__()
+        self.doomed = doomed
+
+    async def dispatch(self, **kwargs):  # type: ignore[no-untyped-def]
+        if self.doomed:
+            self.doomed.clear()
+            import gc
+
+            gc.collect()
+        async for item in super().dispatch(**kwargs):
+            yield item
+
+
+@pytest.mark.asyncio
+async def test_another_dispatcher_let_go_during_a_turn_does_not_make_this_one_read_again() -> None:
+    # Another engine's dispatcher, read (and so watched) by its own turn,
+    # is freed while this turn runs, by the collector, as a cycle with its
+    # engine, and its class, defined here, with it: nothing this turn reads
+    # has changed, so the turn asks the host no more than when nothing is
+    # freed.
+    import protocore._rs as rs
+
+    async def calls_into_the_host(let_go: bool) -> int:
+        class _Local(_FailingDispatcher):
+            pass
+
+        other_engine = _engine(_failing_batch(), _ReadTool())
+        other = _Local()
+        other._resilience_classifier = _TransportDown()
+        other.engine = other_engine  # type: ignore[attr-defined]
+        other_engine._tool_dispatcher = other
+        await _run(other_engine, "read a and b")
+        doomed: list[Any] = [other_engine, other, _Local]
+        del other_engine, other, _Local
+        engine = _engine(_failing_batch(), _ReadTool())
+        dispatcher = _LettingGoDispatcher(doomed if let_go else [])
+        dispatcher._resilience_classifier = _TransportDown()
+        engine._tool_dispatcher = dispatcher
+        before = rs.runtime_info()["inline_host_calls"]
+        await _run(engine, "read a and b")
+        assert engine.run_state.consecutive_error.signature == "Read:TRANSPORT_DOWN"
+        assert not doomed or not let_go
+        calls = rs.runtime_info()["inline_host_calls"] - before
+        doomed.clear()
+        return calls
+
+    kept = await calls_into_the_host(let_go=False)
+    let_go = await calls_into_the_host(let_go=True)
+    assert let_go == kept
+
+
+@pytest.mark.asyncio
+async def test_a_dispatchers_dict_replaced_during_a_turn_is_read_again() -> None:
+    # `vars(dispatcher)` swapped for another dict (the old one freed) is a
+    # change of what the cap reads: the next application reads the object
+    # again and sees the classifier of the new dict.
+    class _Swapping(_FailingDispatcher):
+        async def dispatch(self, **kwargs):  # type: ignore[no-untyped-def]
+            if "_resilience_classifier" not in vars(self):
+                self.__dict__ = {"calls": self.calls, "_resilience_classifier": _TransportDown()}
+            async for item in super().dispatch(**kwargs):
+                yield item
+
+    engine = _engine(_failing_batch(), _ReadTool())
+    dispatcher = _Swapping()
+    engine._tool_dispatcher = dispatcher
+    await _run(engine, "read a and b")
+    assert sorted(dispatcher.calls) == ["c-1", "c-2"]
+    assert engine.run_state.consecutive_error.signature == "Read:TRANSPORT_DOWN"

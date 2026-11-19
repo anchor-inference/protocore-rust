@@ -100,6 +100,8 @@ use crate::rt::gil::py_enter;
 use crate::rt::host_error::port_error_into_py;
 use crate::rt::loop_queue::{LoopJob, QueueCore};
 
+mod levels_watch;
+
 /// Python's numeric levels.
 const PY_CRITICAL: u8 = 50;
 const PY_ERROR: u8 = 40;
@@ -349,6 +351,7 @@ impl LogRecordBuf {
             let logger = get_logger(py, &self.logger)?;
             let effective: u8 = logger.call_method0("getEffectiveLevel")?.extract()?;
             learn(&self.target, &self.logger, effective);
+            levels_watch::watch(&logger, effective);
             if !logger
                 .call_method1("isEnabledFor", (self.level,))?
                 .is_truthy()?
@@ -395,11 +398,19 @@ fn exc_info_tuple(py: Python<'_>, err: &PortError) -> PyResult<Py<PyAny>> {
     .unbind())
 }
 
-/// Re-read the level of every logger records have gone to. Cheap when
-/// none has: the table holds only loggers that were written to.
+/// Re-read the level of every logger records have gone to, when one may
+/// have changed since the last read ([`levels_watch`]). Cheap when none has
+/// been written to: the table holds only loggers that were.
 pub(crate) fn refresh_levels(py: Python<'_>) {
     flush_pending();
     drain_off_loop(py);
+    if !levels_watch::begin_read() {
+        return;
+    }
+    read_levels(py);
+}
+
+fn read_levels(py: Python<'_>) {
     let Some(known) = ROUTES.load_full() else {
         return;
     };
@@ -408,9 +419,16 @@ pub(crate) fn refresh_levels(py: Python<'_>) {
         let mut levels = HashMap::with_capacity(loggers.len());
         for name in loggers.keys() {
             let effective = get_logger(py, name)
-                .and_then(|l| l.call_method0("getEffectiveLevel"))
-                .and_then(|v| v.extract::<u8>())
-                .unwrap_or(PY_WARNING);
+                .and_then(|l| {
+                    let effective = l.call_method0("getEffectiveLevel")?.extract::<u8>()?;
+                    levels_watch::watch(&l, effective);
+                    Ok(effective)
+                })
+                .unwrap_or_else(|_| {
+                    // Not read: read at the next step again.
+                    levels_watch::watch_failed();
+                    PY_WARNING
+                });
             levels.insert(name.clone(), route_level(target, name, effective));
         }
         fresh.insert(target.clone(), levels);
@@ -426,7 +444,10 @@ pub(crate) fn refresh_levels(py: Python<'_>) {
 #[pyfunction]
 #[pyo3(name = "_log_levels_changed")]
 pub(crate) fn log_levels_changed(py: Python<'_>) {
-    refresh_levels(py);
+    flush_pending();
+    drain_off_loop(py);
+    levels_watch::begin_read();
+    read_levels(py);
 }
 
 thread_local! {

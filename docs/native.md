@@ -43,6 +43,19 @@ the pin's (`gc full collect h=3000` and `gc tracked objects h=3000` in
 `bench/components.py`), and the objects `import protocore` leaves for the
 collector are held under a ceiling by the binding's tests.
 
+Short turns of a Python provider run 50 at a time (500 turns, 200 characters,
+no tool) take the same time on the wheel as on the pin: both are bound by
+the one thread of the event loop, which runs the host's provider and the
+native turn in turn. On a loaded 16-core host, measured interleaved with the
+pin after the same serial turns with tools, the wheel's median over three
+runs was x0.88 to x1.02 of the pin's in one series and x0.92 to x1.11 in
+another; the spread of the pin against itself between series is as wide
+(0.73 to 0.86 s). No part of the wheel's turn is slower than the pin's
+there: the Python calls of a turn are the same whatever ran before it
+(1.56 million calls in 1500 turns, with or without earlier turns that
+logged), and the collector does a quarter of the pin's work. "Strictly not
+slower" cannot be shown on this host beyond that spread.
+
 What does not exist natively: no name of the pin - `protocore._rs.unbuilt_names()`
 is empty once every module is imported (a name not built would be importable and
 raise `UnbuiltError` on use, never answer with something else). A turn runs on

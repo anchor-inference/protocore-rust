@@ -6,9 +6,11 @@
 //!
 //! The payload is JSON: dicts, lists, strings, numbers. Nearly all of it is
 //! the history, and from one snapshot to the next nearly all of the history
-//! is the same messages. So each message's dump is made Python objects
-//! once and kept with the engine, beside the message it is the dump of
-//! ([`MessageViews`]); a snapshot hands out a copy of it.
+//! is the same messages. So each message's dump is kept with the engine,
+//! beside the message it is the dump of ([`MessageViews`]), as a short
+//! program that makes it: the strings and numbers of the dump as Python
+//! objects, and for each dict and list only what it is made of. A snapshot
+//! runs the program of every message.
 //!
 //! What the caller gets is its own every time, as in the reference, where
 //! `[m.model_dump(mode="json") for m in self.history]` builds new dicts and
@@ -17,13 +19,23 @@
 //! what is kept. Only what cannot be changed is shared between them: the
 //! strings, the numbers, `None`, `True` and `False`.
 //!
+//! A dict is made as a copy of a template with its keys, in its order, and
+//! every value `None` ([`Shape`]): one template for all the dicts of the
+//! history with the same keys, so making a dict reads one small object
+//! that stays in the cache, and not a dict kept for each message, which a
+//! host's full collection between two snapshots has pushed out of it. The
+//! programs of all the messages lie in one vector, in history order, read
+//! front to back.
+//!
 //! A message is the same message while it is the same `Arc`: the kept list
 //! holds that `Arc`, so its allocation is not reused for another message,
-//! and a shared message is not changed in place. The longest prefix of the
-//! history that is the kept messages is copied; the rest is dumped and
-//! kept. `rearm` forgets the kept list with the engine's other slots.
+//! and a shared message is not changed in place. The programs of the
+//! longest prefix of the history that is the kept messages are run; the
+//! rest is dumped and kept. `rearm` forgets what is kept with the engine's
+//! other slots.
 
 use std::collections::HashMap;
+use std::fmt::Write as _;
 use std::sync::Arc;
 
 use protocore::contracts::types::ContractModel;
@@ -34,124 +46,173 @@ use pyo3::prelude::*;
 use pyo3::types::{PyBool, PyDict, PyFloat, PyList, PyString};
 use serde_json::{Map, Value};
 
-/// The dumps of an engine's messages as Python objects, in history order,
-/// each beside its message: the engine's slot.
+/// The dumps of an engine's messages as programs, in history order, each
+/// beside its message: the engine's slot.
 #[derive(Default)]
 pub(crate) struct MessageViews {
-    kept: Vec<(Arc<Message>, View)>,
+    /// Each message dumped, with the end of its program in `ops`; a
+    /// program starts where the one before ends.
+    kept: Vec<(Arc<Message>, usize)>,
+    /// The programs, one after the other.
+    ops: Vec<Op>,
+    /// The dict shapes met, by [`shape_key`]. A shape no program uses any
+    /// more is let go when the table has grown to twice its size after the
+    /// last such sweep ([`MessageViews::sweep_shapes`]).
+    shapes: HashMap<String, Arc<Shape>>,
+    shapes_swept_at: usize,
 }
 
-/// A JSON value as Python objects, kept: what a copy is made from. A dict
-/// or a list knows which of its values are dicts or lists themselves, so a
-/// copy is the container copied whole and those values put in anew.
-enum View {
+/// One step of a program, in prefix order: a dict or a list is followed
+/// by the programs of its values.
+enum Op {
     /// A string, a number, `None`, `True`, `False`: the same object in
-    /// every copy.
+    /// every snapshot.
     Leaf(Py<PyAny>),
-    Dict {
-        made: Py<PyDict>,
-        nested: Vec<(Py<PyString>, View)>,
-    },
-    List {
-        made: Py<PyList>,
-        nested: Vec<(usize, View)>,
-    },
+    /// A list of this many values.
+    List(usize),
+    /// A dict of this shape, its values in the shape's order.
+    Dict(Arc<Shape>),
 }
 
-impl View {
-    /// The kept object itself: what a container that holds this value
-    /// holds, never handed out.
-    fn kept<'py>(&self, py: Python<'py>) -> Bound<'py, PyAny> {
-        match self {
-            View::Leaf(made) => made.bind(py).clone(),
-            View::Dict { made, .. } => made.bind(py).clone().into_any(),
-            View::List { made, .. } => made.bind(py).clone().into_any(),
-        }
+/// The keys of a dict, in order, and a dict of them with every value
+/// `None`, which a dict of this shape is a copy of. The template is never
+/// handed out and holds only strings and `None`: the interpreter leaves
+/// such a dict out of the collector's lists, and so does a copy of it
+/// until a container is put in.
+struct Shape {
+    template: Py<PyDict>,
+    keys: Vec<Py<PyString>>,
+}
+
+impl MessageViews {
+    /// The shape of the dict `map`, made the first time it is met.
+    fn shape(&mut self, keys: &mut Keys<'_>, map: &Map<String, Value>) -> PyResult<Arc<Shape>> {
+        let mut scratch = std::mem::take(&mut keys.scratch);
+        let made = self.shape_of(keys, shape_key(&mut scratch, map), map);
+        keys.scratch = scratch;
+        made
     }
 
-    /// A copy: new dicts and lists all the way down, the strings and
-    /// numbers the same objects.
-    fn copy<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyAny>> {
-        Ok(match self {
-            View::Leaf(made) => made.bind(py).clone(),
-            View::Dict { made, nested } => {
-                let fresh = made.bind(py).copy()?;
-                for (key, value) in nested {
-                    fresh.set_item(key.bind(py), value.copy(py)?)?;
+    fn shape_of(
+        &mut self,
+        keys: &mut Keys<'_>,
+        key: &str,
+        map: &Map<String, Value>,
+    ) -> PyResult<Arc<Shape>> {
+        if let Some(found) = self.shapes.get(key) {
+            return Ok(found.clone());
+        }
+        let template = PyDict::new(keys.py);
+        let mut names = Vec::with_capacity(map.len());
+        for name in map.keys() {
+            let name = keys.get(name);
+            template.set_item(&name, keys.py.None())?;
+            names.push(name.unbind());
+        }
+        let made = Arc::new(Shape {
+            template: template.unbind(),
+            keys: names,
+        });
+        self.shapes.insert(key.to_owned(), made.clone());
+        Ok(made)
+    }
+
+    /// Let go of the shapes no program uses, once the table has doubled.
+    fn sweep_shapes(&mut self) {
+        if self.shapes.len() <= 2 * self.shapes_swept_at + 64 {
+            return;
+        }
+        self.shapes.retain(|_, shape| Arc::strong_count(shape) > 1);
+        self.shapes_swept_at = self.shapes.len();
+    }
+
+    /// Keep only the first `count` messages and their programs.
+    fn truncate(&mut self, count: usize) {
+        if count >= self.kept.len() {
+            return;
+        }
+        let end = count.checked_sub(1).map_or(0, |last| self.kept[last].1);
+        self.kept.truncate(count);
+        self.ops.truncate(end);
+        self.sweep_shapes();
+    }
+
+    /// The program of `value` appended to `ops`; on an error nothing is.
+    fn compile(&mut self, keys: &mut Keys<'_>, value: &Value) -> PyResult<()> {
+        let start = self.ops.len();
+        let made = self.compile_value(keys, value);
+        if made.is_err() {
+            self.ops.truncate(start);
+        }
+        made
+    }
+
+    fn compile_value(&mut self, keys: &mut Keys<'_>, value: &Value) -> PyResult<()> {
+        let _level = crate::rt::depth::Level::enter(keys.py, c" while converting a snapshot")?;
+        match value {
+            Value::Array(items) => {
+                self.ops.push(Op::List(items.len()));
+                for item in items {
+                    self.compile_value(keys, item)?;
                 }
-                fresh.into_any()
             }
-            View::List { made, nested } => {
-                let made = made.bind(py);
-                let fresh = made.get_slice(0, made.len());
-                for (index, value) in nested {
-                    fresh.set_item(*index, value.copy(py)?)?;
+            Value::Object(map) => {
+                let shape = self.shape(keys, map)?;
+                self.ops.push(Op::Dict(shape));
+                for item in map.values() {
+                    self.compile_value(keys, item)?;
                 }
-                fresh.into_any()
             }
-        })
+            leaf => self.ops.push(Op::Leaf(to_py(keys, leaf)?.unbind())),
+        }
+        Ok(())
     }
 }
 
-/// Take a kept container out of the cyclic collector's lists.
-///
-/// What is kept is never handed out, and it holds nothing but the strings,
-/// numbers, `None`, `True`, `False` of the dump and the kept containers below
-/// it, which nothing else refers to: no cycle can pass through it, so the
-/// collector has nothing to find there, and tracked it would only lengthen
-/// every full collection by the size of each engine's history (five
-/// containers a message). Reference counting still frees it. A copy
-/// handed out is tracked by the interpreter as any dict or list is: `copy()`
-/// of an untracked dict is untracked until a container is put in it, which
-/// `View::copy` does for every nested value, and a list slice is always
-/// tracked.
-fn untrack(container: &Bound<'_, PyAny>) {
-    // SAFETY: a live dict or list held by the caller, with the GIL; the call
-    // is a no-op for an object that is not tracked.
-    unsafe { pyo3::ffi::PyObject_GC_UnTrack(container.as_ptr().cast()) }
+/// What tells two dicts' keys apart, in order: each key with its length
+/// before it, so no two key lists read the same.
+fn shape_key<'a>(scratch: &'a mut String, map: &Map<String, Value>) -> &'a str {
+    scratch.clear();
+    for name in map.keys() {
+        // Writing to a `String` cannot fail.
+        let _ = write!(scratch, "{}:", name.len());
+        scratch.push_str(name);
+    }
+    scratch
 }
 
-/// `value` as a [`View`].
-fn to_view(keys: &mut Keys<'_>, value: &Value) -> PyResult<View> {
-    let _level = crate::rt::depth::Level::enter(keys.py, c" while converting a snapshot")?;
-    let py = keys.py;
-    Ok(match value {
-        Value::Array(items) => {
-            let made = PyList::empty(py);
-            let mut nested = Vec::new();
-            for (index, item) in items.iter().enumerate() {
-                let view = to_view(keys, item)?;
-                made.append(view.kept(py))?;
-                if !matches!(view, View::Leaf(_)) {
-                    nested.push((index, view));
+/// Run the program at the front of `ops`: new dicts and lists all the way
+/// down, the strings and numbers the kept objects. The depth is the one
+/// [`MessageViews::compile`] admitted.
+fn run<'py>(py: Python<'py>, ops: &mut std::slice::Iter<'_, Op>) -> PyResult<Bound<'py, PyAny>> {
+    // The interpreter's limit was taken when the program was made; the
+    // stack of this thread is checked again, as it may be another's.
+    crate::rt::depth::room(c" while converting a snapshot")?;
+    let Some(op) = ops.next() else {
+        return Err(pyo3::exceptions::PyRuntimeError::new_err(
+            "a kept snapshot program ended early",
+        ));
+    };
+    Ok(match op {
+        Op::Leaf(made) => made.bind(py).clone(),
+        Op::List(len) => {
+            let list = PyList::empty(py);
+            for _ in 0..*len {
+                list.append(run(py, ops)?)?;
+            }
+            list.into_any()
+        }
+        Op::Dict(shape) => {
+            let fresh = shape.template.bind(py).copy()?;
+            for key in &shape.keys {
+                let value = run(py, ops)?;
+                // The template's value is `None` already.
+                if !value.is_none() {
+                    fresh.set_item(key.bind(py), value)?;
                 }
             }
-            untrack(made.as_any());
-            View::List {
-                made: made.unbind(),
-                nested,
-            }
+            fresh.into_any()
         }
-        Value::Object(map) => {
-            let made = PyDict::new(py);
-            let mut nested = Vec::new();
-            for (key, item) in map {
-                let key = keys.get(key);
-                let view = to_view(keys, item)?;
-                made.set_item(&key, view.kept(py))?;
-                if !matches!(view, View::Leaf(_)) {
-                    nested.push((key.unbind(), view));
-                }
-            }
-            // After the last insertion: a dict that took a container is
-            // tracked again by the interpreter on that insertion.
-            untrack(made.as_any());
-            View::Dict {
-                made: made.unbind(),
-                nested,
-            }
-        }
-        leaf => View::Leaf(to_py(keys, leaf)?.unbind()),
     })
 }
 
@@ -160,6 +221,8 @@ fn to_view(keys: &mut Keys<'_>, value: &Value) -> PyResult<View> {
 struct Keys<'py> {
     py: Python<'py>,
     made: HashMap<String, Bound<'py, PyString>>,
+    /// Room for a [`shape_key`].
+    scratch: String,
 }
 
 impl<'py> Keys<'py> {
@@ -167,6 +230,7 @@ impl<'py> Keys<'py> {
         Self {
             py,
             made: HashMap::new(),
+            scratch: String::new(),
         }
     }
 
@@ -314,13 +378,13 @@ fn snapshot_dict<'py>(
     // made: nothing of Python runs under the engine's lock.
     let mut kept = engine
         .slots()
-        .with_unwitnessed(|views: &mut MessageViews| std::mem::take(&mut views.kept));
+        .with_unwitnessed(|views: &mut MessageViews| std::mem::take(views));
     let dumped = dump_history(&mut keys, history, &mut kept);
     // A snapshot taken meanwhile (a finaliser run by the collector) kept
     // its own: the longer list stays.
     let displaced = engine.slots().with_unwitnessed(|views: &mut MessageViews| {
-        if views.kept.len() <= kept.len() {
-            std::mem::replace(&mut views.kept, kept)
+        if views.kept.len() <= kept.kept.len() {
+            std::mem::replace(views, kept)
         } else {
             kept
         }
@@ -339,38 +403,40 @@ fn snapshot_dict<'py>(
     Ok(out)
 }
 
-/// `[m.model_dump(mode="json") for m in history]`, each dump a copy of the
-/// one kept for its message; `kept` is brought to this history.
+/// `[m.model_dump(mode="json") for m in history]`, each dump made by the
+/// program kept for its message; `views` is brought to this history.
 fn dump_history<'py>(
     keys: &mut Keys<'py>,
     history: &protocore::ports::history::HistorySnapshot,
-    kept: &mut Vec<(Arc<Message>, View)>,
+    views: &mut MessageViews,
 ) -> PyResult<Bound<'py, PyList>> {
     let py = keys.py;
     let out = PyList::empty(py);
     let mut same = true;
     for (index, message) in history.iter_shared().enumerate() {
         if same
-            && kept
+            && views
+                .kept
                 .get(index)
                 .is_some_and(|(m, _)| Arc::ptr_eq(m, message))
         {
-            out.append(kept[index].1.copy(py)?)?;
+            let start = index.checked_sub(1).map_or(0, |last| views.kept[last].1);
+            let end = views.kept[index].1;
+            out.append(run(py, &mut views.ops[start..end].iter())?)?;
             continue;
         }
         if same {
             // From here on the history is not the kept messages.
             same = false;
-            let stale = kept.split_off(index);
-            drop(stale);
+            views.truncate(index);
         }
-        let made = to_view(keys, &message.to_json())?;
-        out.append(made.copy(py)?)?;
-        kept.push((message.clone(), made));
+        let start = views.ops.len();
+        views.compile(keys, &message.to_json())?;
+        views.kept.push((message.clone(), views.ops.len()));
+        out.append(run(py, &mut views.ops[start..].iter())?)?;
     }
-    if same && kept.len() > history.len() {
-        let stale = kept.split_off(history.len());
-        drop(stale);
+    if same {
+        views.truncate(history.len());
     }
     Ok(out)
 }

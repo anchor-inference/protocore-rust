@@ -20,6 +20,7 @@
 use pyo3::exceptions::PyValueError;
 use pyo3::prelude::*;
 use pyo3::pyclass::CompareOp;
+use pyo3::sync::PyOnceLock;
 use pyo3::types::{PyBool, PyDict, PyString, PyTuple};
 
 use protocore::exec::lock::{Level, LevelLock};
@@ -379,7 +380,19 @@ impl QueryEngineConfig {
                 fields.set_item(field.name, value)?;
             }
         }
-        let rebuild = wrap_pyfunction!(_rebuild_query_engine_config, py)?.into_any();
+        // The function `register` put on `protocore._rs`, which pickle
+        // finds again by its module and name; a function made here would
+        // carry no module, and pickle would refuse it before it reached the
+        // fields, with a message the pin never gives.
+        static REBUILD: PyOnceLock<Py<PyAny>> = PyOnceLock::new();
+        let rebuild = REBUILD
+            .get_or_try_init(py, || {
+                py.import("protocore._rs")?
+                    .getattr("_rebuild_query_engine_config")
+                    .map(Bound::unbind)
+            })?
+            .bind(py)
+            .clone();
         Ok((
             rebuild,
             PyTuple::new(py, [slf.get_type().into_any(), fields.into_any()])?,
