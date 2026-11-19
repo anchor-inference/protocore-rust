@@ -21,7 +21,10 @@ pub const DEFAULT_SCHEMA_VERSION: i64 = 1;
 
 /// Milliseconds since the epoch, now, as the reference's `_utcnow_ms`.
 pub fn utcnow_ms() -> i64 {
-    chrono::Utc::now().timestamp_millis()
+    match std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH) {
+        Ok(since) => i64::try_from(since.as_millis()).unwrap_or(i64::MAX),
+        Err(before) => i64::try_from(before.duration().as_millis()).map_or(i64::MIN, |ms| -ms),
+    }
 }
 
 /// A fresh random id, as the reference's `str(uuid.uuid4())`.
