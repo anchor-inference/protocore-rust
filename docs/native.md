@@ -285,6 +285,34 @@ page of the area that has them under "Known differences".
     signature check to every successful call, and a patched PyO3 was
     declined for the cost of keeping the dependency up to date.
 
+12. **`type()` of an engine's live set is the extension's class.** The set
+    attributes of the engine (`_pending_reads_satisfied`,
+    `_pending_reads_abandoned`, `_longfile_truncated_paths`,
+    `_mid_chunked_write_paths`, `_circuit_broken_tools`,
+    `_circuit_breaker_notified_tools`) are live sets over the turn's state:
+    `isinstance(x, set)` is true (`x.__class__` is `set`), every operation
+    and method of a `set` answers as one, a change in place (`add`, `|=`,
+    `discard`, the `*_update` methods) is the engine's, and a copy, a pickle
+    or `set(x)` is a plain `set`. `type(x)` is `protocore._rs._EngineStateSet`,
+    so `type(x) is set` is `False` - loud to the code that asks, never a
+    wrong member
+    (`crates/protocore-py/tests/test_terminal_live_sets.py::test_type_of_a_live_set_is_the_extension_s_class`).
+    Recipe for a host: test `isinstance(x, set)` or
+    `isinstance(x, collections.abc.Set)` instead of `type(x) is set`, and pass
+    `set(x)` where a function wants a builtin `set` by its type (a C
+    function checking `PySet_CheckExact`, a `functools.singledispatch` on
+    `type(x)`). Why not removed: a builtin `set` cannot be watched - its
+    methods and operators change it through the interpreter's C slots, which
+    call no Python code the engine could hook - so a real `set` handed out
+    would be either a copy (a change in place lost: a silent difference worse
+    than this one) or the state itself, which the turn would then have to read
+    back from Python at every round it consults it (the pending reads, the
+    breaker, the long-file guard are read on every tool round), against the
+    rule that a round makes no call into the host. A setter or an explicit
+    write method would keep a real `set` only for reading and break the pin's
+    own code, which changes these sets in place (`engine._circuit_broken_tools
+    .add(name)`).
+
 No longer a deviation, so as not to be looked for here: a `ToolDispatcher`
 the host puts at `engine._tool_dispatcher` is the one the turn dispatches
 through ([`native/dispatch.md`](native/dispatch.md)); a replaced reactive
@@ -405,7 +433,7 @@ reference interpreter.
   (`_pending_reads_satisfied`, `_longfile_truncated_paths`,
   `_circuit_broken_tools`, ...) are live sets that `isinstance(x, set)`
   takes for sets, with every operation and method of a `set` (a copy is a
-  plain `set`; `type(x)` is the extension's class) -
+  plain `set`; `type(x)` is the extension's class, accepted deviation 12) -
   `test_terminal_live_sets.py`; `snapshot()["compaction"]["summarised_turn_ids"]`
   is the interpreter's order of the pin's set (the engine keeps the order the
   anchors were summarised in and lists a `set` made of them) -
