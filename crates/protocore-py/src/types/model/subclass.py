@@ -542,6 +542,43 @@ def _decorated(infos: Any, cls: type, native: type, shadow: type) -> tuple[Any, 
     return (before, after, wrapped), dump
 
 
+#: The keyword options of Pydantic's ``model_validate`` and ``model_validate_json``
+#: besides ``context``.
+_VALIDATE_OPTIONS = ("strict", "extra", "from_attributes", "by_alias", "by_name")
+_VALIDATE_JSON_OPTIONS = ("strict", "extra", "by_alias", "by_name")
+
+#: The keyword options of Pydantic's ``model_dump_json`` besides ``indent`` and
+#: ``ensure_ascii`` (``mode`` is not one: the dump is JSON).
+_DUMP_JSON_OPTIONS = frozenset({
+    "include", "exclude", "context", "by_alias", "exclude_unset", "exclude_defaults", "exclude_none",
+    "exclude_computed_fields", "round_trip", "warnings", "fallback", "serialize_as_any",
+    "polymorphic_serialization",
+})
+
+
+def _validation_options(kind: type, native: type, method: str, known: tuple[str, ...], options: dict) -> None:
+    """Refuse, as a ``TypeError``, every option the validation would not honour.
+
+    The native fields are validated by the native class, which takes none of
+    these options (``Message.model_validate(..., strict=True)`` is a
+    ``TypeError``), so the subclass refuses them the same way rather than
+    validating as if they were not given. A value that asks for nothing
+    (``None``, the default of each; ``False`` for ``strict`` and
+    ``from_attributes``, which no native model's configuration turns on) is
+    what Pydantic does without it, and is taken. A name Pydantic does not know
+    is refused as Pydantic refuses it.
+    """
+    for name, value in options.items():
+        if name not in known:
+            raise TypeError(f"BaseModel.{method}() got an unexpected keyword argument '{name}'")
+        if value is None or (value is False and name in ("strict", "from_attributes")):
+            continue
+        raise TypeError(
+            f"{kind.__name__}.{method}() got an unexpected keyword argument '{name}': the fields of "
+            f"{native.__name__}, a native model, are validated without {name}={value!r}"
+        )
+
+
 def _wire(cls: type, native: type, shadow: type, infos: Any = None) -> None:
     import json as _json
 
@@ -605,14 +642,16 @@ def _wire(cls: type, native: type, shadow: type, infos: Any = None) -> None:
             input_type=input_type,
         )
 
-    def model_validate(kind, obj, *, context=None, **_kwargs):
+    def model_validate(kind, obj, *, context=None, **options):
+        _validation_options(kind, native, "model_validate", _VALIDATE_OPTIONS, options)
         if isinstance(obj, kind):
             return obj
         if not isinstance(obj, collections.abc.Mapping):
             refuse(kind, obj, "python")
         return make(kind, obj, "python", context)
 
-    def model_validate_json(kind, json_data, *, context=None, **_kwargs):
+    def model_validate_json(kind, json_data, *, context=None, **options):
+        _validation_options(kind, native, "model_validate_json", _VALIDATE_JSON_OPTIONS, options)
         data = _json.loads(json_data)
         if not isinstance(data, collections.abc.Mapping):
             refuse(kind, data, "json")
@@ -648,9 +687,12 @@ def _wire(cls: type, native: type, shadow: type, infos: Any = None) -> None:
             return fields()
         return decorated_dump(self, fields, {"include": include, "exclude": exclude, **kwargs})
 
-    def model_dump_json(self, *, indent=None, **kwargs):
+    def model_dump_json(self, *, indent=None, ensure_ascii=False, **kwargs):
+        for name in kwargs:
+            if name not in _DUMP_JSON_OPTIONS:
+                raise TypeError(f"BaseModel.model_dump_json() got an unexpected keyword argument '{name}'")
         dumped = model_dump(self, mode="json", **kwargs)
-        return pydantic_core.to_json(dumped, indent=indent).decode()
+        return pydantic_core.to_json(dumped, indent=indent, ensure_ascii=ensure_ascii).decode()
 
     def model_json_schema(kind, *args, **kwargs):
         schema = dict(native.model_json_schema(*args, **kwargs))
