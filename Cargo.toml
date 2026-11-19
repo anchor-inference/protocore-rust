@@ -25,6 +25,9 @@ indexmap = { version = "2.14.0", features = ["serde"] }
 regex = "1.13.1"
 fancy-regex = "0.20.0"
 chrono = { version = "0.4.45", default-features = false, features = ["clock", "std", "serde"] }
+# The local date a prompt renders (`datetime.now()`): the system time zone
+# from `TZ` or /etc/localtime, a zone name read from the system's zoneinfo.
+jiff = { version = "0.2", default-features = false, features = ["std", "tz-system", "tzdb-zoneinfo"] }
 uuid = { version = "1.25.0", features = ["v4", "serde"] }
 base64 = "0.22"
 speedate = "=0.17.0"
