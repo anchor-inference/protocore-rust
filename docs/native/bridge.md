@@ -377,6 +377,11 @@ does), one found busy is not read again. A host that takes the hook out of
 `test_rt_gc_traverse_stable.py` changes such state from a thread of its own
 while the host collects.
 
+A turn stream reports its event loop and its consumer's task, and a clear
+drops them, so a task whose result is a stream it ran to the end is collected.
+A stream left mid-turn is held by the runtime, which polls the turn and keeps
+the consumer's task until the turn ends.
+
 ## exc_info
 
 A `tracing` field `exc_info` holding `&dyn Error` becomes `record.exc_info`
