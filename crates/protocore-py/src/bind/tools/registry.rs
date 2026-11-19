@@ -200,8 +200,8 @@ impl PyToolRegistry {
         use crate::gc::Trace;
         crate::gc::guarded(|| {
             let key = std::ptr::from_ref(&self.core) as usize;
-            crate::gc::traverse_locked_at(key, || {
-                self.core.try_each_tool(|tool| tool.trace(&visit))
+            crate::gc::traverse_locked(key, &visit, |visit| {
+                self.core.try_each_tool(|tool| tool.trace(visit))
             })?;
             self.groups.trace(&visit)?;
             self.retriever.trace(&visit)?;
