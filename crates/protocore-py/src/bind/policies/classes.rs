@@ -249,24 +249,22 @@ policy_class! {
 
 /// An item of the long-file driver: an event, or whether a tool was forced.
 enum DriveItem {
-    Event(hf_event::Made),
+    Event(crate::rt::callable::HostEvent),
     Forced(bool),
 }
 
-mod hf_event {
-    use pyo3::prelude::*;
-
-    /// An event of the host with its object.
-    pub(super) struct Made(pub(super) Py<PyAny>);
-}
-
+/// An item as the driver yielded it, read on the loop's thread where the
+/// call into the host is finished: the event is the crate's by the time the
+/// turn sees it, so nothing of the turn's own work reaches into Python.
 fn read_drive_item(value: &Bound<'_, PyAny>, _first: bool) -> PyResult<Item<DriveItem>> {
+    use crate::compat::convert::FromHost;
+
     if value.is_instance_of::<pyo3::types::PyBool>() {
         return Ok(Item::Value(DriveItem::Forced(value.is_truthy()?)));
     }
-    Ok(Item::Value(DriveItem::Event(hf_event::Made(
-        value.clone().unbind(),
-    ))))
+    Ok(Item::Value(DriveItem::Event(
+        crate::rt::callable::HostEvent::from_host(value)?,
+    )))
 }
 
 /// `LongFileDrive`: `async for produced in f(run)`, an event or a `bool`.
@@ -299,11 +297,7 @@ fn long_file_drive(ctx: &HostCtx, f: HostFn) -> tp::longfile::LongFileDrive {
                     match item {
                         DriveItem::Forced(flag) => forced = flag,
                         DriveItem::Event(made) => {
-                            let event =
-                                crate::rt::gil::py_enter(|py| ctx.event_of(made.0.bind(py)))
-                                    .map_err(|err| {
-                                        crate::rt::gil::py_enter(|py| port_error_from_py(py, err))
-                                    })?;
+                            let event = ctx.adopt(made);
                             if out.emit(event).await.is_err() {
                                 tp::await_port(
                                     cx,

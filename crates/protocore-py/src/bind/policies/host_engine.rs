@@ -27,7 +27,6 @@ use serde_json::{Map, Value};
 
 use crate::compat::convert::{FromHost, ToHost};
 use crate::compat::host::drive_of;
-use crate::rt::host_error::port_error_from_py;
 
 fn no_drive() -> PortError {
     PortError::exception(
@@ -184,15 +183,10 @@ impl TurnState for HostEngine {
         _: Option<Map<String, Value>>,
     ) -> Result<PendingInterrupt, PortError> {
         // No policy of the reference marks an approval through `turn.engine`.
-        Err(crate::rt::gil::py_enter(|py| {
-            port_error_from_py(
-                py,
-                crate::surface::unbuilt::UnbuiltError::new_err(
-                    "turn.engine.mark_pending_approval of a host's consultation is not built \
-                     yet: no turn policy reads it",
-                ),
-            )
-        }))
+        Err(crate::surface::unbuilt::port_error(
+            "turn.engine.mark_pending_approval of a host's consultation is not built yet: no \
+             turn policy reads it",
+        ))
     }
     fn needs_compaction(&self, cx: &CallCx) -> Result<bool, PortError> {
         on_host(cx, &self.0, |e| {

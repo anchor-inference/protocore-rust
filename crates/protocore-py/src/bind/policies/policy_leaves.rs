@@ -141,7 +141,7 @@ fn dispatch_parking_holds(
     let parked = Arc::new(parked.clone().unbind());
     host_turn::run_events(
         engine,
-        Box::new(move |ctx: HostCtx| {
+        Box::new(move |_py: Python<'_>, ctx: HostCtx| {
             let dispatch = hf::dispatcher(&ctx, dispatch);
             let park = parker_into(&ctx, park, parked);
             Box::new(move |cx, engine, out| {
@@ -176,18 +176,18 @@ fn park_deferred_hold(
     let parked = Arc::new(parked.clone().unbind());
     host_turn::run_events(
         engine,
-        Box::new(move |ctx: HostCtx| {
-            let read: PyResult<Vec<TurnEvent>> = crate::rt::gil::py_enter(|py| {
-                events.iter().map(|e| ctx.event_of(e.bind(py))).collect()
-            });
+        Box::new(move |py: Python<'_>, ctx: HostCtx| {
+            // Read now, with the GIL `run_events` holds; the work runs on
+            // whichever thread polls the drive and reaches no Python.
+            let read: Result<Vec<TurnEvent>, protocore::ports::PortError> = events
+                .iter()
+                .map(|e| ctx.event_of(e.bind(py)))
+                .collect::<PyResult<Vec<_>>>()
+                .map_err(|err| crate::rt::host_error::port_error_from_py(py, err));
             let park = parker_into(&ctx, park, parked);
             Box::new(move |cx, engine, out| {
                 Box::pin(async move {
-                    let events = read.map_err(|err| {
-                        crate::rt::gil::py_enter(|py| {
-                            crate::rt::host_error::port_error_from_py(py, err)
-                        })
-                    })?;
+                    let events = read?;
                     let mut held = Vec::new();
                     tp::sibling_walk::park_deferred_hold(
                         cx, engine, &call_id, events, &park, &mut held, out,

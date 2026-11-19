@@ -357,6 +357,9 @@ fn read_turn(
 /// One application, as a drive of its own.
 struct Apply {
     native_engine: Option<protocore::runtime::query_engine::QueryEngine>,
+    /// The ports of the drive when the turn's engine is not a native one,
+    /// made with the GIL when the stream is opened.
+    no_engine_ports: Option<Arc<arc_swap::ArcSwap<protocore::ports::Ports>>>,
     policy: Py<PyAny>,
     turn: Arc<Py<PyAny>>,
     build: Option<Build>,
@@ -382,6 +385,7 @@ impl TurnBody for Apply {
     fn run(self: Box<Self>, drive: Drive) -> BoxFuture<'static, DriveResult> {
         let Apply {
             native_engine,
+            no_engine_ports,
             policy,
             turn,
             build,
@@ -389,12 +393,15 @@ impl TurnBody for Apply {
         } = *self;
         Box::pin(async move {
             let scope: Arc<dyn protocore::ports::DriveScope> = drive.clone();
-            let cx = match &native_engine {
-                Some(engine) => engine.call_cx(scope, drive.id()),
-                None => {
-                    let ports = crate::rt::gil::py_enter(crate::rt::callable::no_ports);
-                    CallCx::new(scope, ports, drive.id(), String::new(), String::new())
-                }
+            let cx = match (&native_engine, no_engine_ports) {
+                (Some(engine), _) => engine.call_cx(scope, drive.id()),
+                (None, ports) => CallCx::new(
+                    scope,
+                    ports.expect("the ports of a drive over no native engine"),
+                    drive.id(),
+                    String::new(),
+                    String::new(),
+                ),
             };
             let build = build.expect("an application runs once");
             let turn_obj = turn.clone();
@@ -445,10 +452,15 @@ pub(crate) fn apply(
     stored: Stored,
 ) -> PyResult<Py<PyAny>> {
     let py = turn.py();
+    let native_engine = crate::engine::view::native_engine(&turn.getattr("engine")?).ok();
+    let no_engine_ports = native_engine
+        .is_none()
+        .then(|| crate::rt::callable::no_ports(py));
     let stream = Py::new(
         py,
         TurnStream::new(Box::new(Apply {
-            native_engine: crate::engine::view::native_engine(&turn.getattr("engine")?).ok(),
+            native_engine,
+            no_engine_ports,
             policy: policy.clone().unbind(),
             turn: Arc::new(turn.clone().unbind()),
             build: Some(build),
@@ -478,6 +490,9 @@ pub(crate) type Work = Box<
 struct Events {
     ctx: HostCtx,
     engine: HostEngine,
+    /// The ports of a drive over no engine, made with the GIL when the
+    /// stream is opened: the drive is polled where the runtime says.
+    ports: Arc<arc_swap::ArcSwap<protocore::ports::Ports>>,
     work: Option<Work>,
 }
 
@@ -491,9 +506,13 @@ impl TurnBody for Events {
     }
 
     fn run(self: Box<Self>, drive: Drive) -> BoxFuture<'static, DriveResult> {
-        let Events { ctx, engine, work } = *self;
+        let Events {
+            ctx,
+            engine,
+            ports,
+            work,
+        } = *self;
         Box::pin(async move {
-            let ports = crate::rt::gil::py_enter(crate::rt::callable::no_ports);
             let scope: Arc<dyn protocore::ports::DriveScope> = drive.clone();
             let cx = CallCx::new(scope, ports, drive.id(), String::new(), String::new());
             let work = work.expect("the work runs once");
@@ -511,16 +530,17 @@ impl TurnBody for Events {
 /// host's `engine`; `make` runs now, with the GIL held.
 pub(crate) fn run_events(
     engine: &Bound<'_, PyAny>,
-    make: Box<dyn FnOnce(HostCtx) -> Work + '_>,
+    make: Box<dyn FnOnce(Python<'_>, HostCtx) -> Work + '_>,
 ) -> PyResult<Py<PyAny>> {
     let py = engine.py();
     let ctx = HostCtx::new(engine.clone().unbind());
-    let work = make(ctx.clone());
+    let work = make(py, ctx.clone());
     let stream = Py::new(
         py,
         TurnStream::new(Box::new(Events {
             engine: HostEngine(Arc::new(engine.clone().unbind())),
             ctx,
+            ports: crate::rt::callable::no_ports(py),
             work: Some(work),
         })),
     )?;
