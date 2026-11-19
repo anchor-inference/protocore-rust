@@ -73,10 +73,8 @@ def _rc(**overrides: object) -> LoopConstants:
     )
 
 
-@pytest.mark.asyncio
-@pytest.mark.parametrize("parallelism", [1, 3])
-async def test_the_calls_of_a_batch_wait_side_by_side_up_to_the_bound(parallelism: int) -> None:
-    llm = _Summariser(0.2)
+async def _timed_pass(delay: float, parallelism: int) -> tuple[_Summariser, object, float]:
+    llm = _Summariser(delay)
     manager = ContextManager(
         rc=_rc(compaction_summariser_parallelism=parallelism),
         blob_store=InMemoryBlobStore(),
@@ -87,7 +85,16 @@ async def test_the_calls_of_a_batch_wait_side_by_side_up_to_the_bound(parallelis
     attempt = await manager.force_compaction(
         history=history, compaction_state=CompactionState(), tenant_id="t", model_name="m"
     )
-    elapsed = time.monotonic() - started
+    return llm, attempt, time.monotonic() - started
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("parallelism", [1, 3])
+async def test_the_calls_of_a_batch_wait_side_by_side_up_to_the_bound(parallelism: int) -> None:
+    # The same pass with a summariser that answers at once is what the pass
+    # costs besides the waiting; a debug build spends most of a second there.
+    _, _, own = await _timed_pass(0.0, parallelism)
+    llm, attempt, elapsed = await _timed_pass(0.2, parallelism)
     attempted = attempt.tier2.units_attempted
     assert attempted >= 3
     assert llm.most == min(parallelism, attempted)
@@ -95,7 +102,7 @@ async def test_the_calls_of_a_batch_wait_side_by_side_up_to_the_bound(parallelis
     assert len(llm.tasks) == attempted
     assert asyncio.current_task() not in llm.tasks
     batches = -(-attempted // parallelism)
-    assert elapsed < batches * 0.2 + 0.5
+    assert elapsed < own + batches * 0.2 + 0.5
 
 
 @pytest.mark.asyncio
