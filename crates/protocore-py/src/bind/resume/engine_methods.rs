@@ -296,8 +296,10 @@ impl QueryEngineCore {
             "migrate_snapshot",
         )?
         .call1((snapshot,))?;
-        let snapshot: Map<String, Value> = pythonize::depythonize(&migrated)
-            .map_err(|e| PyValueError::new_err(format!("the snapshot is not JSON: {e}")))?;
+        // Only the payload's fields, within the input budget; any other key
+        // is ignored unread, as the reference ignores it.
+        let budget = super::snapshot_input::SnapshotBudget::from_env()?;
+        let snapshot = super::snapshot_input::snapshot_document(&migrated, &budget)?;
         Ok(host_awaitable(
             py,
             Box::new(Resume {

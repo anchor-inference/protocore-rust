@@ -47,6 +47,7 @@ pub(crate) use interrupts::from_host as interrupt_from_host;
 pub(crate) use live_control::{entry_of as queue_entry_of, entry_to_py as queue_entry_to_py};
 mod rules_activation;
 mod skill_index;
+pub mod snapshot_input;
 
 pub(crate) fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
     skill_index::register(m)?;
