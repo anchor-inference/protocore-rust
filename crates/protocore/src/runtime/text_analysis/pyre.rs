@@ -218,11 +218,19 @@ struct Translator {
     stack: Vec<Scope>,
     /// Whether anything but leading global flag groups was read.
     begun: bool,
+    /// The minor version of the interpreter whose `re` is read.
+    minor: u32,
 }
 
 /// `pattern`, a pattern of Python's `re` compiled with `flags`, as
-/// `fancy-regex` reads it to match what `re` matches.
+/// `fancy-regex` reads it to match what the `re` of the interpreter the text
+/// analysis answers as ([`super::python_minor`]) matches.
 pub fn translate(pattern: &str, flags: Flags) -> Result<String, Error> {
+    translate_for(pattern, flags, super::python_minor())
+}
+
+/// [`translate`] as the `re` of CPython `3.<minor>` reads the pattern.
+pub fn translate_for(pattern: &str, flags: Flags, minor: u32) -> Result<String, Error> {
     let mut t = Translator {
         chars: pattern.chars().collect(),
         at: 0,
@@ -236,6 +244,7 @@ pub fn translate(pattern: &str, flags: Flags) -> Result<String, Error> {
         },
         stack: Vec::new(),
         begun: false,
+        minor,
     };
     t.run()?;
     if !t.stack.is_empty() {
@@ -537,8 +546,12 @@ impl Translator {
                 if next == 'b' {
                     self.out
                         .push_str(&format!("(?:(?<={w})(?!{w})|(?<!{w})(?={w}))"));
+                } else if self.minor >= 14 {
+                    // `\B` (3.14 and later): an empty text too.
+                    self.out
+                        .push_str(&format!(r"(?:(?<={w})(?={w})|(?<!{w})(?!{w}))"));
                 } else {
-                    // `\B` (3.12): never in an empty text.
+                    // `\B` (3.13 and earlier): never in an empty text.
                     self.out
                         .push_str(&format!(r"(?:(?<={w})(?={w})|(?<!{w})(?!{w})(?!\A\z))"));
                 }
@@ -881,6 +894,8 @@ pub struct Regex {
     /// the pattern again: its translation is not kept, a few KiB a pattern).
     larger: [OnceLock<Option<fancy_regex::Regex>>; BUDGET_TIERS - 1],
     flags: Flags,
+    /// The interpreter whose `re` it was compiled as.
+    minor: u32,
     source: String,
 }
 
@@ -894,9 +909,15 @@ pub fn compile(pattern: &str, ignorecase: bool) -> Result<Regex, Error> {
     compile_with(pattern, Flags::ignorecase(ignorecase))
 }
 
-/// `re.compile(pattern, flags)`.
+/// `re.compile(pattern, flags)`, as the `re` of the interpreter the text
+/// analysis answers as ([`super::python_minor`]) when it is called.
 pub fn compile_with(pattern: &str, flags: Flags) -> Result<Regex, Error> {
-    let translated = translate(pattern, flags)?;
+    compile_for(pattern, flags, super::python_minor())
+}
+
+/// `re.compile(pattern, flags)` on CPython `3.<minor>`.
+pub fn compile_for(pattern: &str, flags: Flags, minor: u32) -> Result<Regex, Error> {
+    let translated = translate_for(pattern, flags, minor)?;
     let engine = fancy_regex::RegexBuilder::new(&translated)
         .backtrack_limit(tier_limit(0))
         .build()
@@ -905,6 +926,7 @@ pub fn compile_with(pattern: &str, flags: Flags) -> Result<Regex, Error> {
         engine,
         larger: Default::default(),
         flags,
+        minor,
         source: pattern.to_string(),
     })
 }
@@ -924,7 +946,7 @@ impl Regex {
             0 => Ok(&self.engine),
             tier => self.larger[tier - 1]
                 .get_or_init(|| {
-                    translate(&self.source, self.flags)
+                    translate_for(&self.source, self.flags, self.minor)
                         .ok()
                         .and_then(|translated| {
                             fancy_regex::RegexBuilder::new(&translated)
