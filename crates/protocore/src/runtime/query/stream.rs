@@ -1329,6 +1329,23 @@ fn add_usage(
     let i = n("input_tokens")?;
     let o = n("output_tokens")?;
     let r = cache_read;
+    // The reference adds Python integers; the engine's counters are `i64`.
+    // A count past what a report may state is refused here, loudly, before
+    // anything was added, instead of a sum below that overflows.
+    for (key, count) in [
+        ("cache_read_input_tokens", r),
+        ("cache_creation_input_tokens", c),
+        ("input_tokens", i),
+        ("output_tokens", o),
+    ] {
+        if count.unsigned_abs() > crate::runtime::usage::USAGE_COUNT_LIMIT.unsigned_abs() {
+            return Err(usage_overflow(format!(
+                "the provider's usage {key} is {count}, past {}, the largest count a native \
+                 engine reads",
+                crate::runtime::usage::USAGE_COUNT_LIMIT
+            )));
+        }
+    }
     // `_charge_run_work_tokens` (`query.py:7124`): the tree's shared ledger,
     // minted if the run state has none, charged outside the state's lock.
     let rc = engine.rc();
@@ -1339,20 +1356,23 @@ fn add_usage(
     let ledger = engine
         .run_state()
         .with(|d| d.ensure_run_work_ledger(&allowances).clone());
-    engine.with_state(cx, |s| {
-        s.total_usage.add(i, o, r, c);
-        if i > 0 {
-            s.last_observed_prompt_tokens = i;
-            // `note_observed_prompt` (`query_engine.py:4480`).
-            if let Some(prefix) = s.dispatched_history.clone() {
-                s.prompt_anchor = Some(crate::runtime::query_engine::state::PromptAnchor {
-                    model: request.model.clone(),
-                    prompt_tokens: i,
-                    prefix,
-                });
+    engine
+        .with_state(cx, |s| {
+            s.total_usage.add(i, o, r, c)?;
+            if i > 0 {
+                s.last_observed_prompt_tokens = i;
+                // `note_observed_prompt` (`query_engine.py:4480`).
+                if let Some(prefix) = s.dispatched_history.clone() {
+                    s.prompt_anchor = Some(crate::runtime::query_engine::state::PromptAnchor {
+                        model: request.model.clone(),
+                        prompt_tokens: i,
+                        prefix,
+                    });
+                }
             }
-        }
-    });
+            Ok::<_, crate::runtime::usage::UsageOverflow>(())
+        })
+        .map_err(|e| usage_overflow(e.to_string()))?;
     ledger.charge_tokens(i, o);
     if i > 0 {
         calibrate_token_estimate(engine, request, i, false);
@@ -1382,6 +1402,20 @@ fn add_usage(
 /// toward zero, a bool as 0 or 1, a string parsed as a base-10 literal
 /// (surrounding whitespace, a sign and single underscores between digits
 /// allowed); anything else raises as `int()` does.
+/// The `OverflowError` of a usage count the engine cannot add: where the
+/// reference's Python integers would grow, the native engine says so.
+pub(crate) fn usage_overflow(message: String) -> crate::ports::PortError {
+    crate::ports::PortError::exception(
+        [
+            "builtins.OverflowError".to_owned(),
+            "builtins.ArithmeticError".to_owned(),
+            "builtins.Exception".to_owned(),
+            "builtins.BaseException".to_owned(),
+        ],
+        message,
+    )
+}
+
 fn py_int(value: &Value) -> Result<i64, crate::ports::PortError> {
     let raise = |class: &str, message: String| {
         crate::ports::PortError::exception(

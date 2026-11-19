@@ -12,6 +12,34 @@
 
 use serde_json::{Map, Number, Value};
 
+/// The largest count one usage report may state, from a provider or from a
+/// host: the I-JSON range `2**53 - 1` (RFC 7493), as for a resumed counter.
+/// The reference reads any Python integer; a count past it is refused
+/// loudly (the provider's error, or `OverflowError` for a host's delta)
+/// rather than counted in an `i64` that a later sum would overflow.
+pub const USAGE_COUNT_LIMIT: i64 = (1 << 53) - 1;
+
+/// The largest magnitude a run's usage counter may reach: half of `i64`, so
+/// that any sum of two counters is exact.
+pub const USAGE_TOTAL_LIMIT: i64 = i64::MAX / 2;
+
+/// An addition to a run's usage that would take a counter past
+/// [`USAGE_TOTAL_LIMIT`]: nothing was added.
+#[derive(Clone, Debug, PartialEq, Eq, thiserror::Error)]
+#[error(
+    "the run's usage {field} is {current}; adding {added} passes {limit}, the most a native engine counts",
+    limit = USAGE_TOTAL_LIMIT
+)]
+#[non_exhaustive]
+pub struct UsageOverflow {
+    /// The counter.
+    pub field: &'static str,
+    /// Its value before the addition.
+    pub current: i64,
+    /// What was to be added.
+    pub added: i64,
+}
+
 /// Cumulative + this-turn usage breakdown (`TokenUsage`).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct TokenUsage {
@@ -48,21 +76,59 @@ pub enum UsageDictError {
 impl TokenUsage {
     /// `add(*, input_tokens=0, output_tokens=0, cache_read_tokens=0,
     /// cache_creation_tokens=0)`: the four counts, in that order.
+    ///
+    /// The reference adds Python integers and never overflows; a counter
+    /// here is an `i64`, held to [`USAGE_TOTAL_LIMIT`] so that any sum of two
+    /// of them (a turn's total, the cache hit rate's denominator) stays an
+    /// `i64`. An addition that would take a counter past it, or below
+    /// `-USAGE_TOTAL_LIMIT`, changes nothing and is [`UsageOverflow`]; the
+    /// counts a provider reports are held to [`USAGE_COUNT_LIMIT`], so a run
+    /// reaches it only after billions of calls of the largest such report.
     pub fn add(
         &mut self,
         input_tokens: i64,
         output_tokens: i64,
         cache_read_tokens: i64,
         cache_creation_tokens: i64,
-    ) {
-        self.input_tokens += input_tokens;
-        self.output_tokens += output_tokens;
-        self.cache_read_tokens += cache_read_tokens;
-        self.cache_creation_tokens += cache_creation_tokens;
-        self.this_turn_input += input_tokens;
-        self.this_turn_output += output_tokens;
-        self.this_turn_cache_read += cache_read_tokens;
-        self.this_turn_cache_creation += cache_creation_tokens;
+    ) -> Result<(), UsageOverflow> {
+        let sum = |field: &'static str, current: i64, added: i64| -> Result<i64, UsageOverflow> {
+            current
+                .checked_add(added)
+                .filter(|total| total.unsigned_abs() <= USAGE_TOTAL_LIMIT.unsigned_abs())
+                .ok_or(UsageOverflow {
+                    field,
+                    current,
+                    added,
+                })
+        };
+        let next = Self {
+            input_tokens: sum("input_tokens", self.input_tokens, input_tokens)?,
+            output_tokens: sum("output_tokens", self.output_tokens, output_tokens)?,
+            cache_read_tokens: sum(
+                "cache_read_tokens",
+                self.cache_read_tokens,
+                cache_read_tokens,
+            )?,
+            cache_creation_tokens: sum(
+                "cache_creation_tokens",
+                self.cache_creation_tokens,
+                cache_creation_tokens,
+            )?,
+            this_turn_input: sum("this_turn_input", self.this_turn_input, input_tokens)?,
+            this_turn_output: sum("this_turn_output", self.this_turn_output, output_tokens)?,
+            this_turn_cache_read: sum(
+                "this_turn_cache_read",
+                self.this_turn_cache_read,
+                cache_read_tokens,
+            )?,
+            this_turn_cache_creation: sum(
+                "this_turn_cache_creation",
+                self.this_turn_cache_creation,
+                cache_creation_tokens,
+            )?,
+        };
+        *self = next;
+        Ok(())
     }
 
     /// Zero the four this-turn counters; the cumulative ones stay.
@@ -75,7 +141,9 @@ impl TokenUsage {
 
     /// This turn's input and output tokens together.
     pub fn this_turn_total(&self) -> i64 {
-        self.this_turn_input + self.this_turn_output
+        // Within `USAGE_TOTAL_LIMIT` each (`add`), so the sum is exact; a
+        // counter a host wrote past it saturates rather than panics.
+        self.this_turn_input.saturating_add(self.this_turn_output)
     }
 
     /// Cache hit rate in [0, 1] for this turn.
@@ -83,7 +151,7 @@ impl TokenUsage {
     /// Computed as `cache_read / (cache_read + new_input_tokens)`. 0 when no
     /// input tokens were observed (avoids ZeroDivisionError).
     pub fn this_turn_cache_hit_rate(&self) -> f64 {
-        let total_input = self.this_turn_input + self.this_turn_cache_read;
+        let total_input = i128::from(self.this_turn_input) + i128::from(self.this_turn_cache_read);
         if total_input <= 0 {
             return 0.0;
         }
@@ -202,8 +270,8 @@ mod tests {
     #[test]
     fn add_grows_the_totals_and_this_turn_alike() {
         let mut usage = TokenUsage::default();
-        usage.add(10, 4, 3, 2);
-        usage.add(1, 1, 1, 1);
+        usage.add(10, 4, 3, 2).unwrap();
+        usage.add(1, 1, 1, 1).unwrap();
         assert_eq!(
             usage,
             TokenUsage {
@@ -222,7 +290,7 @@ mod tests {
     #[test]
     fn reset_turn_zeroes_this_turn_only() {
         let mut usage = TokenUsage::default();
-        usage.add(10, 4, 3, 2);
+        usage.add(10, 4, 3, 2).unwrap();
         usage.reset_turn();
         assert_eq!(usage.input_tokens, 10);
         assert_eq!(usage.cache_creation_tokens, 2);
@@ -235,7 +303,7 @@ mod tests {
     #[test]
     fn this_turn_total_leaves_the_cache_out() {
         let mut usage = TokenUsage::default();
-        usage.add(10, 4, 3, 2);
+        usage.add(10, 4, 3, 2).unwrap();
         assert_eq!(usage.this_turn_total(), 14);
     }
 
@@ -247,24 +315,24 @@ mod tests {
     #[test]
     fn the_hit_rate_is_read_over_read_plus_new_input() {
         let mut usage = TokenUsage::default();
-        usage.add(25, 0, 75, 0);
+        usage.add(25, 0, 75, 0).unwrap();
         assert_eq!(usage.this_turn_cache_hit_rate(), 0.75);
         let mut all_hit = TokenUsage::default();
-        all_hit.add(0, 0, 5, 0);
+        all_hit.add(0, 0, 5, 0).unwrap();
         assert_eq!(all_hit.this_turn_cache_hit_rate(), 1.0);
     }
 
     #[test]
     fn a_negative_total_input_reads_as_zero() {
         let mut usage = TokenUsage::default();
-        usage.add(-3, 0, 0, 0);
+        usage.add(-3, 0, 0, 0).unwrap();
         assert_eq!(usage.this_turn_cache_hit_rate(), 0.0);
     }
 
     #[test]
     fn to_dict_keeps_the_field_order() {
         let mut usage = TokenUsage::default();
-        usage.add(1, 2, 3, 4);
+        usage.add(1, 2, 3, 4).unwrap();
         let dict = usage.to_dict();
         assert_eq!(
             dict.keys().map(String::as_str).collect::<Vec<_>>(),
@@ -296,7 +364,7 @@ mod tests {
     #[test]
     fn from_dict_round_trips_to_dict() {
         let mut usage = TokenUsage::default();
-        usage.add(1, 2, 3, 4);
+        usage.add(1, 2, 3, 4).unwrap();
         assert_eq!(TokenUsage::from_dict(&usage.to_dict()).unwrap(), usage);
     }
 
@@ -336,5 +404,41 @@ mod tests {
         assert!(TokenUsage::from_dict(&map(json!({"input_tokens": "1__0"}))).is_err());
         assert!(TokenUsage::from_dict(&map(json!({"input_tokens": ""}))).is_err());
         assert!(TokenUsage::from_dict(&map(json!({"input_tokens": "1.5"}))).is_err());
+    }
+
+    #[test]
+    fn an_addition_past_the_range_changes_nothing() {
+        let mut usage = TokenUsage::default();
+        usage.add(USAGE_TOTAL_LIMIT, 1, 0, 0).unwrap();
+        let before = usage;
+        for (i, o, r, c) in [
+            (1, 0, 0, 0),
+            (0, i64::MAX, 0, 0),
+            (0, 0, i64::MIN, 0),
+            (0, 0, 0, USAGE_TOTAL_LIMIT + 1),
+        ] {
+            let error = usage.add(i, o, r, c).unwrap_err();
+            assert!(
+                error
+                    .to_string()
+                    .contains("the most a native engine counts"),
+                "{error}"
+            );
+            assert_eq!(usage, before);
+        }
+        // Any two counters still add up exactly.
+        usage.this_turn_output = USAGE_TOTAL_LIMIT;
+        usage.this_turn_cache_read = USAGE_TOTAL_LIMIT;
+        assert_eq!(usage.this_turn_total(), USAGE_TOTAL_LIMIT * 2);
+        assert!(usage.this_turn_cache_hit_rate() > 0.0);
+        let mut written = TokenUsage {
+            this_turn_input: i64::MAX,
+            this_turn_output: i64::MAX,
+            this_turn_cache_read: i64::MAX,
+            ..TokenUsage::default()
+        };
+        assert_eq!(written.this_turn_total(), i64::MAX);
+        assert_eq!(written.this_turn_cache_hit_rate(), 0.5);
+        written.reset_turn();
     }
 }

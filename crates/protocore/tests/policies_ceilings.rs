@@ -171,7 +171,9 @@ fn a_tool_budget_with_the_wind_down_unavailable_says_nothing_and_carries_on() {
 #[test]
 fn a_zero_output_budget_disables_the_guard() {
     let c = ceilings(budget_rc(0));
-    c.rig.run.with(|run| run.usage.add(0, 10_000, 0, 0));
+    c.rig
+        .run
+        .with(|run| run.usage.add(0, 10_000, 0, 0).unwrap());
     let turn = c.rig.turn(TurnCoordinate::TurnStart);
     c.rig.apply(&c.policy, &turn);
     assert_eq!(directive(&turn), TurnDirective::Proceed);
@@ -180,7 +182,7 @@ fn a_zero_output_budget_disables_the_guard() {
 #[test]
 fn an_output_spend_at_the_budget_is_not_over_it() {
     let c = ceilings(budget_rc(100));
-    c.rig.run.with(|run| run.usage.add(0, 100, 0, 0));
+    c.rig.run.with(|run| run.usage.add(0, 100, 0, 0).unwrap());
     let turn = c.rig.turn(TurnCoordinate::TurnStart);
     c.rig.apply(&c.policy, &turn);
     assert_eq!(directive(&turn), TurnDirective::Proceed);
@@ -189,7 +191,7 @@ fn an_output_spend_at_the_budget_is_not_over_it() {
 #[test]
 fn an_output_overspend_starts_the_wind_down_first() {
     let c = ceilings(budget_rc(100));
-    c.rig.run.with(|run| run.usage.add(0, 101, 0, 0));
+    c.rig.run.with(|run| run.usage.add(0, 101, 0, 0).unwrap());
     c.wind.with(|w| *w = vec!["notice".to_owned()]);
     let turn = c.rig.turn(TurnCoordinate::TurnStart);
     let events = c.rig.apply(&c.policy, &turn);
@@ -205,7 +207,7 @@ fn an_output_overspend_starts_the_wind_down_first() {
 #[test]
 fn an_overspend_with_no_wind_down_ends_the_run_with_the_exhausted_terminal() {
     let c = ceilings(budget_rc(100));
-    c.rig.run.with(|run| run.usage.add(0, 150, 0, 0));
+    c.rig.run.with(|run| run.usage.add(0, 150, 0, 0).unwrap());
     let turn = c.rig.turn(TurnCoordinate::TurnStart);
     let events = c.rig.apply(&c.policy, &turn);
     assert_eq!(
@@ -226,7 +228,7 @@ fn an_overspend_with_no_wind_down_ends_the_run_with_the_exhausted_terminal() {
 fn an_overspend_on_a_run_already_terminal_is_left_alone() {
     let c = ceilings(budget_rc(100));
     c.rig.run.with(|run| {
-        run.usage.add(0, 150, 0, 0);
+        run.usage.add(0, 150, 0, 0).unwrap();
         run.terminal = true;
     });
     let turn = c.rig.turn(TurnCoordinate::TurnStart);
