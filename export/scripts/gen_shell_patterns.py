@@ -195,7 +195,7 @@ def render(tables: list[dict]) -> str:
     ]
     for rule in first["rules"]:
         lines.append(f"    ({_rust_str(rule['pattern'])}, {_rust_str(rule['reason'])}),")
-    lines += ["];", "", "/// One interpreter's translation of the list.", "pub struct Table {",
+    lines += ["];", "", "/// One interpreter's translation of the list.", "#[non_exhaustive]", "pub struct Table {",
               "    /// `major.minor` of the interpreter.", "    pub python: &'static str,",
               "    /// Its `unicodedata.unidata_version`.", "    pub unicode: &'static str,",
               "    /// The class of `\\w` (word boundaries) and of `str.isspace`.",

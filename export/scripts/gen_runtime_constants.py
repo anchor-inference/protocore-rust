@@ -205,6 +205,25 @@ def escape_tags(line: str) -> str:
     return "`".join(parts)
 
 
+# What each value of a literal field means, as the variant's documentation
+# says it (the reference declares the values without a description).
+VARIANT_DOCS: dict[tuple[str, str], str] = {
+    ("ToolDeferralMode", "off"): "Every tool is advertised from the start.",
+    ("ToolDeferralMode", "auto"): "Tools are deferred when the surface is large, and found by search.",
+    ("MemoryScope", "global"): "Shared by the whole installation.",
+    ("MemoryScope", "user"): "One user's.",
+    ("MemoryScope", "project"): "One project's.",
+    ("MemoryScope", "session"): "One session's.",
+    ("MemoryScope", "agent"): "One agent's.",
+    ("MemoryScope", "custom"): "A scope the host names.",
+    ("QueueDrainMode", "one-at-a-time"): "One queued message is placed per turn.",
+    ("QueueDrainMode", "all"): "Every queued message is placed at once.",
+    ("WorkspaceTrust", "never"): "The workspace's rules are never read.",
+    ("WorkspaceTrust", "allowlist"): "Only the rules of allowlisted workspaces are read.",
+    ("WorkspaceTrust", "always"): "The workspace's rules are always read.",
+}
+
+
 def render(catalog: dict) -> str:
     enums: dict[tuple[str, ...], str] = {}
     fields = [Field(raw, enums) for raw in catalog["fields"]]
@@ -220,8 +239,10 @@ def render(catalog: dict) -> str:
         holders = ", ".join(f"`{f.name}`" for f in fields if f.enum == name)
         out.append(f"/// The values {holders} may take.")
         out.append("#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize)]")
+        out.append("#[non_exhaustive]")
         out.append(f"pub enum {name} {{")
         for value in values:
+            out.append(f"    /// {VARIANT_DOCS[(name, value)]}")
             out.append(f"    #[serde(rename = {rust_str(value)})]")
             out.append(f"    {camel(value)},")
         out.append("}")
