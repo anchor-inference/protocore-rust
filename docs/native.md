@@ -341,7 +341,10 @@ page of the area that has them under "Known differences".
     stops reading a response past `HttpOptions.max_response_bytes`,
     `max_error_body_bytes` or `max_sse_event_bytes` (64 MiB, 1 MiB, 16 MiB)
     with an `LLMProviderError` naming the limit, where `httpx` reads any size
-    ([`native/native-provider.md`](native/native-provider.md)). Why not
+    ([`native/native-provider.md`](native/native-provider.md)); a host's
+    client (`client=`) is held to them as it reads, a compressed body
+    inflated a bounded piece at a time; a refusal is read to its head and
+    classified by its status. Why not
     removed: a body without end would otherwise grow the process's memory
     until the transfer ends.
 15. **`type()` of an engine's `compaction_state` collections is the view's
