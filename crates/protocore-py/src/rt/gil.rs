@@ -102,6 +102,22 @@ where
     out
 }
 
+/// The token of a GIL this thread already holds, for code that runs inside
+/// a call the interpreter made on this thread but has no token handed to it:
+/// a default expression of a signature, a traversal of the collector, a view
+/// that asserts it is used on the thread of the call that made it. It takes
+/// nothing: no entry is counted and no native lock is checked, since the
+/// thread is attached already.
+///
+/// # Safety
+///
+/// The calling thread must hold the GIL for as long as the token is used.
+#[allow(clippy::disallowed_methods)]
+pub(crate) unsafe fn held<'py>() -> Python<'py> {
+    // SAFETY: the caller guarantees the GIL is held by this thread.
+    unsafe { Python::assume_attached() }
+}
+
 /// `_shutdown()`: the binding's `atexit` hook. From now on no thread of the
 /// runtime takes the GIL; the ones already waiting for it get it while this
 /// waits (at most [`SHUTDOWN_WAIT`]) with the GIL released.

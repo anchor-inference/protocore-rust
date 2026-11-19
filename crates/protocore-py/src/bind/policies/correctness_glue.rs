@@ -44,12 +44,11 @@ fn turn_event<'py>(
 /// no native lock (the parsing takes none). So it takes the interpreter
 /// token the thread already has instead of entering again through
 /// `rt::gil::py_enter`, which a default expression cannot be handed.
-#[allow(clippy::disallowed_methods)]
 fn zero() -> Py<PyAny> {
     // SAFETY: only the signature of `commit_usage` below calls this, while
     // its wrapper parses the arguments of a call from Python - with the GIL
     // held by this thread for the length of the call.
-    let py = unsafe { Python::assume_attached() };
+    let py = unsafe { crate::rt::gil::held() };
     0i64.into_pyobject(py).expect("an int").into_any().unbind()
 }
 

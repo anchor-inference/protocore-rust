@@ -627,11 +627,10 @@ fn visit_still_held(
 }
 
 /// A reference of the collection's own to each of `objects`.
-#[allow(clippy::disallowed_methods)]
 fn keep(objects: &[std::ptr::NonNull<pyo3::ffi::PyObject>]) -> Vec<Py<PyAny>> {
     // SAFETY: a traversal runs on the thread that collects, which holds the
     // GIL; the token only makes the new references (an increment each).
-    let py = unsafe { Python::assume_attached() };
+    let py = unsafe { crate::rt::gil::held() };
     objects
         .iter()
         // SAFETY: each pointer was handed to the visitor by a traversal of

@@ -135,7 +135,6 @@ fn unbuilt(what: &str) -> PortError {
 /// interpreter, on a worker of the runtime or anywhere else. Asked on
 /// another thread - which nothing does - it refuses rather than take the
 /// GIL.
-#[allow(clippy::disallowed_methods)]
 fn held<R>(thread: std::thread::ThreadId, f: impl for<'p> FnOnce(Python<'p>) -> R) -> R {
     assert!(
         std::thread::current().id() == thread,
@@ -143,7 +142,7 @@ fn held<R>(thread: std::thread::ThreadId, f: impl for<'p> FnOnce(Python<'p>) -> 
     );
     // SAFETY: the view was made from a `Bound<'py>` on this thread and
     // lives within `'py` (`PyEngine::_call`), so this thread holds the GIL.
-    let py = unsafe { Python::assume_attached() };
+    let py = unsafe { crate::rt::gil::held() };
     f(py)
 }
 
