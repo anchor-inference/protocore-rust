@@ -599,7 +599,7 @@ impl SessionStore for PySessionStore {
         cx: &CallCx,
         session_id: &str,
         tenant_id: &str,
-        since: Option<chrono::DateTime<chrono::FixedOffset>>,
+        since: Option<protocore::contracts::types::Timestamp>,
         limit: i64,
     ) -> PortFuture<'a, Vec<Message>> {
         self.0.call_async(
