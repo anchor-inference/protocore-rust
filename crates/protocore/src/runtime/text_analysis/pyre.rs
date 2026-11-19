@@ -158,20 +158,33 @@ fn push_char(out: &mut String, c: char) {
     push_code(out, c as u32);
 }
 
-/// `re`'s `\w`, `\d`, `\s` on `str`, as class bodies.
+/// How many interpreters the tables answer for.
+const VERSIONS: usize = tables::VERSIONS.len();
+
+/// `table` on CPython `3.<minor>` as a class body, built once per interpreter.
+fn class_for(
+    table: &super::RangeTable,
+    bodies: &'static [OnceLock<String>; VERSIONS],
+    minor: u32,
+) -> &'static str {
+    bodies[super::version_index(minor)].get_or_init(|| class_body(&table.ranges(minor)))
+}
+
+/// `re`'s `\w`, `\d`, `\s` on `str`, as class bodies, on the interpreter the
+/// text analysis answers as.
 fn word() -> &'static str {
-    static BODY: OnceLock<String> = OnceLock::new();
-    BODY.get_or_init(|| class_body(tables::WORD))
+    static BODIES: [OnceLock<String>; VERSIONS] = [const { OnceLock::new() }; VERSIONS];
+    class_for(&tables::WORD, &BODIES, super::python_minor())
 }
 
 fn digit() -> &'static str {
-    static BODY: OnceLock<String> = OnceLock::new();
-    BODY.get_or_init(|| class_body(tables::DIGIT))
+    static BODIES: [OnceLock<String>; VERSIONS] = [const { OnceLock::new() }; VERSIONS];
+    class_for(&tables::DIGIT, &BODIES, super::python_minor())
 }
 
 fn space() -> &'static str {
-    static BODY: OnceLock<String> = OnceLock::new();
-    BODY.get_or_init(|| class_body(tables::SPACE))
+    static BODIES: [OnceLock<String>; VERSIONS] = [const { OnceLock::new() }; VERSIONS];
+    class_for(&tables::SPACE, &BODIES, super::python_minor())
 }
 
 /// `re.ASCII`'s `\w`, `\d` and `\s` (`Py_ISALNUM`, `Py_ISDIGIT`, `Py_ISSPACE`).
@@ -182,10 +195,16 @@ const ASCII_SPACE: &str = r"\x{9}-\x{D}\x{20}";
 /// What the literal `c` of an IGNORECASE pattern matches (itself among
 /// them), where that is more than itself.
 fn case_set(c: char) -> Option<&'static str> {
-    tables::CASE
-        .binary_search_by_key(&(c as u32), |&(code, _)| code)
-        .ok()
-        .map(|index| tables::CASE[index].1)
+    tables::CASE.get(super::python_minor(), c)
+}
+
+/// Every entry of `tables::CASE` on the interpreter the text analysis
+/// answers as, by code point, built once per interpreter.
+fn case_entries() -> &'static [(u32, &'static str)] {
+    static ENTRIES: [OnceLock<Vec<(u32, &'static str)>>; VERSIONS] =
+        [const { OnceLock::new() }; VERSIONS];
+    let minor = super::python_minor();
+    ENTRIES[super::version_index(minor)].get_or_init(|| tables::CASE.entries(minor))
 }
 
 /// The class escapes, as a class (`[...]` or `[^...]`) in `scope`.
@@ -784,8 +803,9 @@ impl Translator {
             }
             return;
         }
-        let start = tables::CASE.partition_point(|&(code, _)| code < low as u32);
-        for &(code, members) in &tables::CASE[start..] {
+        let entries = case_entries();
+        let start = entries.partition_point(|&(code, _)| code < low as u32);
+        for &(code, members) in &entries[start..] {
             if code > high as u32 {
                 break;
             }

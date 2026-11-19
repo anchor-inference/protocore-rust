@@ -22,29 +22,144 @@ use std::sync::OnceLock;
 
 use crate::runtime::stemmers::stem;
 
+// Generated (`export/scripts/gen_text_tables.py`), checked byte for byte: not formatted.
+#[rustfmt::skip]
 mod tables;
 
-/// Python's `str` predicates and `re` classes, by the reference's Unicode.
-pub mod pystr {
-    use super::tables;
+/// A class of characters on every interpreter of [`tables::VERSIONS`]: the
+/// ranges all of them share, and per interpreter the ranges only it adds.
+struct RangeTable {
+    common: &'static [(u32, u32)],
+    only: &'static [&'static [(u32, u32)]],
+}
 
-    fn within(table: &[(u32, u32)], c: char) -> bool {
+/// A map from characters on every interpreter of [`tables::VERSIONS`]: the
+/// entries all of them share, and per interpreter the entries only it has.
+struct MapTable {
+    common: &'static [(u32, &'static str)],
+    only: &'static [&'static [(u32, &'static str)]],
+}
+
+fn within(table: &[(u32, u32)], code: u32) -> bool {
+    table
+        .binary_search_by(|&(low, high)| {
+            if high < code {
+                std::cmp::Ordering::Less
+            } else if low > code {
+                std::cmp::Ordering::Greater
+            } else {
+                std::cmp::Ordering::Equal
+            }
+        })
+        .is_ok()
+}
+
+/// The place of CPython `3.<minor>` in [`tables::VERSIONS`]: its own, else
+/// the newest older one, else the oldest.
+fn version_index(minor: u32) -> usize {
+    tables::VERSIONS
+        .iter()
+        .rposition(|&(version, _)| version <= minor)
+        .unwrap_or(0)
+}
+
+/// Ranges merged in order, adjacent ones joined.
+fn merge_ranges(mut ranges: Vec<(u32, u32)>) -> Vec<(u32, u32)> {
+    ranges.sort_unstable();
+    let mut out: Vec<(u32, u32)> = Vec::with_capacity(ranges.len());
+    for (low, high) in ranges {
+        match out.last_mut() {
+            Some(last) if low <= last.1.saturating_add(1) => last.1 = last.1.max(high),
+            _ => out.push((low, high)),
+        }
+    }
+    out
+}
+
+impl RangeTable {
+    fn contains(&self, minor: u32, c: char) -> bool {
         let code = c as u32;
-        table
-            .binary_search_by(|&(low, high)| {
-                if high < code {
-                    std::cmp::Ordering::Less
-                } else if low > code {
-                    std::cmp::Ordering::Greater
-                } else {
-                    std::cmp::Ordering::Equal
-                }
-            })
-            .is_ok()
+        within(self.common, code)
+            || self
+                .only
+                .get(version_index(minor))
+                .is_some_and(|only| within(only, code))
     }
 
-    /// The Unicode version the classes were read from.
-    pub const UNICODE_VERSION: &str = tables::UNICODE_VERSION;
+    /// Every range of the class on CPython `3.<minor>`, in order.
+    fn ranges(&self, minor: u32) -> Vec<(u32, u32)> {
+        let only = self.only.get(version_index(minor)).copied().unwrap_or(&[]);
+        merge_ranges(self.common.iter().chain(only).copied().collect())
+    }
+}
+
+impl RangeTable {
+    /// The range of the class that holds `c` on CPython `3.<minor>`.
+    fn range_of(&self, minor: u32, c: char) -> Option<(u32, u32)> {
+        let code = c as u32;
+        let find = |table: &[(u32, u32)]| {
+            table
+                .binary_search_by(|&(low, high)| {
+                    if high < code {
+                        std::cmp::Ordering::Less
+                    } else if low > code {
+                        std::cmp::Ordering::Greater
+                    } else {
+                        std::cmp::Ordering::Equal
+                    }
+                })
+                .ok()
+                .map(|index| table[index])
+        };
+        find(self.common).or_else(|| {
+            self.only
+                .get(version_index(minor))
+                .and_then(|only| find(only))
+        })
+    }
+}
+
+impl MapTable {
+    fn get(&self, minor: u32, c: char) -> Option<&'static str> {
+        let code = c as u32;
+        let find = |entries: &'static [(u32, &'static str)]| {
+            entries
+                .binary_search_by_key(&code, |&(key, _)| key)
+                .ok()
+                .map(|index| entries[index].1)
+        };
+        self.only
+            .get(version_index(minor))
+            .and_then(|only| find(only))
+            .or_else(|| find(self.common))
+    }
+
+    /// Every entry on CPython `3.<minor>`, by code point.
+    fn entries(&self, minor: u32) -> Vec<(u32, &'static str)> {
+        let only = self.only.get(version_index(minor)).copied().unwrap_or(&[]);
+        let mut out: Vec<(u32, &'static str)> = self.common.iter().chain(only).copied().collect();
+        out.sort_unstable_by_key(|&(code, _)| code);
+        out
+    }
+}
+
+/// The Unicode version of CPython `3.<minor>`'s database, as the tables
+/// carry it (`unicodedata.unidata_version`).
+pub fn unicode_version(minor: u32) -> &'static str {
+    tables::VERSIONS
+        .get(version_index(minor))
+        .map_or("", |&(_, version)| version)
+}
+
+/// Python's `str` predicates and `re` classes, by the Unicode database of the
+/// interpreter the text analysis answers as ([`python_minor`]).
+pub mod pystr {
+    use super::{python_minor, tables};
+
+    /// The Unicode version the classes are read from now.
+    pub fn unicode_version() -> &'static str {
+        super::unicode_version(python_minor())
+    }
 
     /// `re`'s `\w`.
     #[inline]
@@ -52,7 +167,7 @@ pub mod pystr {
         if c.is_ascii() {
             return c.is_ascii_alphanumeric() || c == '_';
         }
-        within(tables::WORD, c)
+        tables::WORD.contains(python_minor(), c)
     }
 
     /// `re`'s `\d`.
@@ -61,7 +176,7 @@ pub mod pystr {
         if c.is_ascii() {
             return c.is_ascii_digit();
         }
-        within(tables::DIGIT, c)
+        tables::DIGIT.contains(python_minor(), c)
     }
 
     /// `re`'s `\s`, and what `str.split()` / `str.strip()` cut at.
@@ -73,7 +188,7 @@ pub mod pystr {
                 ' ' | '\t' | '\n' | '\r' | '\x0b' | '\x0c' | '\x1c'..='\x1f'
             );
         }
-        within(tables::SPACE, c)
+        tables::SPACE.contains(python_minor(), c)
     }
 
     /// `c.isalpha()`.
@@ -82,7 +197,7 @@ pub mod pystr {
         if c.is_ascii() {
             return c.is_ascii_alphabetic();
         }
-        within(tables::ALPHA, c)
+        tables::ALPHA.contains(python_minor(), c)
     }
 
     /// `c.islower()` of one character.
@@ -91,7 +206,7 @@ pub mod pystr {
         if c.is_ascii() {
             return c.is_ascii_lowercase();
         }
-        within(tables::LOWER, c)
+        tables::LOWER.contains(python_minor(), c)
     }
 
     /// `c.isupper()` of one character.
@@ -100,13 +215,13 @@ pub mod pystr {
         if c.is_ascii() {
             return c.is_ascii_uppercase();
         }
-        within(tables::UPPER, c)
+        tables::UPPER.contains(python_minor(), c)
     }
 
     /// A titlecase character that is not upper case.
     #[inline]
     fn is_title_only(c: char) -> bool {
-        !c.is_ascii() && within(tables::TITLE, c)
+        !c.is_ascii() && tables::TITLE.contains(python_minor(), c)
     }
 
     /// `text.isalpha()`.
@@ -173,9 +288,9 @@ pub mod pystr {
             out.push(c.to_ascii_lowercase());
             return;
         }
-        match tables::FOLD.binary_search_by_key(&(c as u32), |&(code, _)| code) {
-            Ok(index) => out.push_str(tables::FOLD[index].1),
-            Err(_) => out.push(c),
+        match tables::FOLD.get(python_minor(), c) {
+            Some(folded) => out.push_str(folded),
+            None => out.push(c),
         }
     }
 
@@ -202,6 +317,185 @@ pub mod pystr {
     pub fn words(text: &str) -> impl Iterator<Item = &str> {
         text.split(|c: char| !is_word(c))
             .filter(|piece| !piece.is_empty())
+    }
+
+    /// `c.isdecimal()`: the same class as `re`'s `\d`.
+    #[inline]
+    pub fn is_decimal(c: char) -> bool {
+        is_digit(c)
+    }
+
+    /// `unicodedata.decimal(c)`: the value of a decimal digit of any script.
+    /// Unicode keeps every run of decimal digits whole, zero to nine, so a
+    /// range of the class starts at a zero.
+    pub fn decimal_value(c: char) -> Option<u32> {
+        if c.is_ascii() {
+            return c.to_digit(10);
+        }
+        tables::DIGIT
+            .range_of(python_minor(), c)
+            .map(|(low, _)| (c as u32 - low) % 10)
+    }
+
+    /// `c.isdigit()` of one character.
+    #[inline]
+    pub fn is_str_digit(c: char) -> bool {
+        if c.is_ascii() {
+            return c.is_ascii_digit();
+        }
+        tables::STR_DIGIT.contains(python_minor(), c)
+    }
+
+    /// `c.isnumeric()` of one character.
+    #[inline]
+    pub fn is_numeric(c: char) -> bool {
+        if c.is_ascii() {
+            return c.is_ascii_digit();
+        }
+        tables::NUMERIC.contains(python_minor(), c)
+    }
+
+    /// `c.isalnum()` of one character: alphabetic or numeric (`isdecimal`
+    /// and `isdigit` are within `isnumeric`).
+    #[inline]
+    pub fn is_alnum(c: char) -> bool {
+        is_alpha(c) || is_numeric(c)
+    }
+
+    /// `c.isprintable()` of one character.
+    #[inline]
+    pub fn is_printable(c: char) -> bool {
+        if c.is_ascii() {
+            return !c.is_ascii_control();
+        }
+        tables::PRINTABLE.contains(python_minor(), c)
+    }
+
+    /// Unicode's `Cased`: lower case, upper case or title case.
+    #[inline]
+    pub fn is_cased(c: char) -> bool {
+        is_lower(c) || is_upper(c) || is_title_only(c)
+    }
+
+    /// `text.isnumeric()`, `text.isdigit()`, `text.isdecimal()`,
+    /// `text.isalnum()`, `text.isspace()`: every character, and one at least.
+    pub fn str_all(text: &str, test: fn(char) -> bool) -> bool {
+        !text.is_empty() && text.chars().all(test)
+    }
+
+    const CAPITAL_SIGMA: char = '\u{3A3}';
+
+    /// `text[at]` as `str.lower` writes it: a capital sigma ends a word
+    /// (`ς`) after a cased character and before none, case-ignorable ones
+    /// skipped (`handle_capital_sigma` of CPython).
+    fn push_lower_at(out: &mut String, text: &[char], at: usize) {
+        let c = text[at];
+        if c == CAPITAL_SIGMA {
+            let minor = python_minor();
+            let ignorable = |c: char| tables::SIGMA_IGNORABLE.contains(minor, c);
+            let cased = |c: char| tables::SIGMA_CASED.contains(minor, c);
+            let before = text[..at].iter().rev().find(|&&c| !ignorable(c));
+            let mut final_sigma = before.is_some_and(|&c| cased(c));
+            if final_sigma {
+                let after = text[at + 1..].iter().find(|&&c| !ignorable(c));
+                final_sigma = after.is_none_or(|&c| !cased(c));
+            }
+            out.push(if final_sigma { '\u{3C2}' } else { '\u{3C3}' });
+            return;
+        }
+        push_mapped(out, &tables::LOWER_MAP, c);
+    }
+
+    fn push_mapped(out: &mut String, table: &super::MapTable, c: char) {
+        match table.get(python_minor(), c) {
+            Some(mapped) => out.push_str(mapped),
+            None => out.push(c),
+        }
+    }
+
+    fn push_upper(out: &mut String, c: char) {
+        push_mapped(out, &tables::UPPER_MAP, c);
+    }
+
+    fn push_title(out: &mut String, c: char) {
+        match tables::TITLE_MAP.get(python_minor(), c) {
+            Some(mapped) => out.push_str(mapped),
+            None => push_upper(out, c),
+        }
+    }
+
+    /// `text.lower()`.
+    pub fn lower(text: &str) -> String {
+        if text.is_ascii() {
+            return text.to_ascii_lowercase();
+        }
+        let chars: Vec<char> = text.chars().collect();
+        let mut out = String::with_capacity(text.len());
+        for at in 0..chars.len() {
+            push_lower_at(&mut out, &chars, at);
+        }
+        out
+    }
+
+    /// `text.upper()`.
+    pub fn upper(text: &str) -> String {
+        if text.is_ascii() {
+            return text.to_ascii_uppercase();
+        }
+        let mut out = String::with_capacity(text.len());
+        for c in text.chars() {
+            push_upper(&mut out, c);
+        }
+        out
+    }
+
+    /// `text.capitalize()`: the first character in title case, the rest
+    /// lower case.
+    pub fn capitalize(text: &str) -> String {
+        let chars: Vec<char> = text.chars().collect();
+        let mut out = String::with_capacity(text.len());
+        if let Some(&first) = chars.first() {
+            push_title(&mut out, first);
+        }
+        for at in 1..chars.len() {
+            push_lower_at(&mut out, &chars, at);
+        }
+        out
+    }
+
+    /// `text.title()`: a character after a cased one lower case, any other
+    /// in title case.
+    pub fn title(text: &str) -> String {
+        let chars: Vec<char> = text.chars().collect();
+        let mut out = String::with_capacity(text.len());
+        let mut previous_is_cased = false;
+        for at in 0..chars.len() {
+            let c = chars[at];
+            if previous_is_cased {
+                push_lower_at(&mut out, &chars, at);
+            } else {
+                push_title(&mut out, c);
+            }
+            previous_is_cased = is_cased(c);
+        }
+        out
+    }
+
+    /// `text.swapcase()`.
+    pub fn swapcase(text: &str) -> String {
+        let chars: Vec<char> = text.chars().collect();
+        let mut out = String::with_capacity(text.len());
+        for at in 0..chars.len() {
+            let c = chars[at];
+            if is_upper(c) {
+                push_lower_at(&mut out, &chars, at);
+            } else if is_lower(c) {
+                push_upper(&mut out, c);
+            } else {
+                out.push(c);
+            }
+        }
+        out
     }
 }
 
@@ -499,6 +793,60 @@ pub fn set_python_minor(minor: u32) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Characters the interpreters' Unicode databases disagree on, read
+    /// from the tables by an explicit interpreter.
+    #[test]
+    fn the_tables_answer_as_each_interpreter() {
+        assert_eq!(unicode_version(12), "15.0.0");
+        assert_eq!(unicode_version(13), "15.1.0");
+        assert_eq!(unicode_version(14), "16.0.0");
+        // An interpreter between or beyond the tables reads the newest older one.
+        assert_eq!(unicode_version(11), "15.0.0");
+        assert_eq!(unicode_version(15), "16.0.0");
+        // CJK UNIFIED IDEOGRAPH-2EBF0: Unicode 15.1.
+        let cjk = '\u{2EBF0}';
+        assert!(!tables::ALPHA.contains(12, cjk));
+        assert!(tables::ALPHA.contains(13, cjk));
+        assert!(tables::WORD.contains(14, cjk));
+        // CYRILLIC CAPITAL LETTER TJE: Unicode 16.0.
+        let tje = '\u{1C89}';
+        for minor in [12, 13] {
+            assert!(!tables::ALPHA.contains(minor, tje));
+            assert!(!tables::UPPER.contains(minor, tje));
+            assert_eq!(tables::FOLD.get(minor, tje), None);
+            assert_eq!(tables::CASE.get(minor, tje), None);
+        }
+        assert!(tables::ALPHA.contains(14, tje));
+        assert!(tables::UPPER.contains(14, tje));
+        assert_eq!(tables::FOLD.get(14, tje), Some("\u{1C8A}"));
+        assert_eq!(tables::CASE.get(14, tje), Some("\u{1C89}\u{1C8A}"));
+        // GARAY DIGIT ZERO: Unicode 16.0.
+        assert!(!tables::DIGIT.contains(13, '\u{10D40}'));
+        assert!(tables::DIGIT.contains(14, '\u{10D40}'));
+        // What every interpreter shares stays.
+        for minor in [12, 13, 14] {
+            assert!(tables::ALPHA.contains(minor, 'ж'));
+            assert_eq!(tables::FOLD.get(minor, 'ß'), Some("ss"));
+        }
+    }
+
+    #[test]
+    fn merged_ranges_are_the_union_in_order() {
+        for minor in [12, 13, 14] {
+            let ranges = tables::WORD.ranges(minor);
+            assert!(ranges.windows(2).all(|w| w[0].1 + 1 < w[1].0));
+            for c in ['a', 'ж', '\u{2EBF0}', '\u{1C89}', '\u{10D40}', ' ', '-'] {
+                assert_eq!(
+                    within(&ranges, c as u32),
+                    tables::WORD.contains(minor, c),
+                    "{minor} {c:?}"
+                );
+            }
+            let entries = tables::CASE.entries(minor);
+            assert!(entries.windows(2).all(|w| w[0].0 < w[1].0));
+        }
+    }
 
     #[test]
     fn the_interpreter_is_the_reference_until_a_host_names_another() {
