@@ -92,7 +92,7 @@ defect.
 
 | You do | You get |
 |---|---|
-| use a name of the pin that has no native translation (internal helpers, the turn-policy classes the native turn applies itself; 394 names once all 170 modules are imported) | `protocore._rs.UnbuiltError` (a subclass of `NotImplementedError`), naming the object. `protocore._rs.unbuilt_names()` lists all of them; `unbuilt_hits()` counts the touches. |
+| use a name of the pin that has no native translation (none at this writing: `unbuilt_names()` is empty with every module imported) | `protocore._rs.UnbuiltError` (a subclass of `NotImplementedError`), naming the object. `protocore._rs.unbuilt_names()` lists all of them; `unbuilt_hits()` counts the touches. |
 | replace a part the native turn calls directly (a tier function of the context manager, `fire_lifecycle`, `estimate_request_prompt_tokens`, a method of the engine's context manager other than its compaction) | `UnbuiltError` at the replacement or when the next turn opens |
 | change a `dict` or `list` nested *inside* a value the engine holds in place | `UnbuiltError` naming it; assign a changed copy instead |
 | assign to an engine attribute the native state cannot hold | `UnbuiltError` naming the slot; nothing is stored |
@@ -125,11 +125,8 @@ likely to meet:
   on its own copy. One that raises is carried in full, as on the pin.
 - **Tests that read the pin's source text** (29 nodes, `source_shape`) and the 7 nodes
   that call `inspect.getsource` on a native method (`excepted`) cannot judge the wheel.
-  The 7 and 21 of the 29 have a substitute test that checks the same property
-  (`export/source_shape_exceptions.toml`, `export/gate/native_exceptions.d/`); the
-  other 8 (`tests/unit/runtime/test_history_run_boundary.py` and
-  `test_injected_message_origin.py`) have none yet, and the gate's `source_shape` check
-  is red for that reason.
+  Each of the 7 and of the 29 has a substitute test that checks the same property
+  (`export/source_shape_exceptions.toml`, `export/gate/native_exceptions.d/`).
 - **Rust's Unicode tables** for case folding and `\s` under `IGNORECASE`; the
   stemmers are checked against golden files recorded on the pin.
 - **The native OpenAI provider** uses the system TLS roots, not `certifi`'s; it has no
@@ -182,20 +179,28 @@ prints is described in [`native/gate.md`](native/gate.md).
 
 ## 5. A host with its own `pyproject.toml` or lock
 
-A host (or a library it installs) that lists `protocore==2.0.0a26` or
-`protocore[testing]==2.0.0a26` makes a resolver fetch `protocore` from PyPI: it does
+A host (or a library it installs) that lists `protocore==2.0.0a26`, `protocore[openai,mcp]==2.0.0a26`
+or `protocore[testing]==2.0.0a26` makes a resolver fetch `protocore` from PyPI: it does
 not read `Provides-Dist`, and when it installs both, the files of the two distributions
 end up in one directory and the last writer wins. Make the resolver drop the requirement
-on `protocore` and ask for `protocore-rust` instead. The wheel is a file, so `protocore-rust`
-names its path (the file from section 0, checked against `SHA256SUMS`).
+on `protocore` and ask for `protocore-rust` instead, **with the same extras**: dropping
+`protocore[openai]` drops `httpx` with it, and `protocore.providers.openai_compat` and
+`protocore.mcp.http` then fail at import. `protocore-rust` has the pin's extras
+(`openai`, `mcp`, `testing`, with the same requirements). The wheel is a file, so
+`protocore-rust` names its path (the file from section 0, checked against `SHA256SUMS`).
+
+Collect the extras first: every `protocore[...]` of the host and of the libraries it
+installs (`uv tree --invert --package protocore`, `pipdeptree -r -p protocore`), and ask for
+their union on `protocore-rust` below. The examples use `openai,mcp` for the runtime and
+`testing` for the tests.
 
 **uv project** (`pyproject.toml` + `uv.lock`):
 
 ```toml
 [project]
-dependencies = ["protocore-rust==2.0.0a26"]   # next to the host's other dependencies
+dependencies = ["protocore-rust[openai,mcp]==2.0.0a26"]   # next to the host's other dependencies
 [project.optional-dependencies]
-test = ["pytest>=8.2", "pytest-asyncio>=0.23"]  # what protocore[testing] gave
+test = ["protocore-rust[testing]==2.0.0a26"]              # what protocore[testing] gave
 
 [tool.uv]
 # "protocore" is dropped from every requirement of the lock, the host's and its libraries'.
@@ -208,24 +213,29 @@ protocore-rust = { path = "vendor/protocore_rust-2.0.0a26-cp312-abi3-manylinux_2
 #    { path = "vendor/<aarch64 wheel>", marker = "platform_machine == 'aarch64'" }]
 ```
 
-`uv lock && uv sync` installs `protocore-rust`, no PyPI file of `protocore`; the lock may still
-list a `protocore` entry under `[manifest] overrides`, which no environment installs. The
-host's own line `protocore==2.0.0a26` can stay: the override drops it.
+`uv lock && uv sync` installs `protocore-rust` and its extras' requirements (`httpx`, `pytest`, ...),
+no PyPI file of `protocore`; the lock may still list a `protocore` entry under
+`[manifest] overrides`, which no environment installs. The host's own line
+`protocore[openai,mcp]==2.0.0a26` can stay: the override drops it, and `protocore-rust[...]`
+brings back what its extras asked for.
 
 **uv pip, constraints files** (`requirements.txt` flows):
 
 ```bash
 echo "protocore ; sys_platform == 'never'" > overrides.txt
-uv pip install --override overrides.txt ./host vendor/protocore_rust-2.0.0a26-*.whl
-uv pip compile requirements.in --override overrides.txt -o requirements.txt   # with `protocore-rust @ file:...` in the .in
+uv pip install --override overrides.txt ./host \
+    "protocore-rust[openai,mcp,testing] @ ./vendor/protocore_rust-2.0.0a26-cp312-abi3-manylinux_2_28_x86_64.whl"
+uv pip compile requirements.in --override overrides.txt -o requirements.txt
+# with `protocore-rust[openai,mcp] @ file:...` in the .in
 ```
 
 **pip**, which has no way to drop a requirement (a constraints file only narrows): install the
-wheel first and the host after it, in two commands, at the same version the host asks for.
+wheel first, with the extras, and the host after it, in two commands, at the same version the
+host asks for.
 
 ```bash
-pip install vendor/protocore_rust-2.0.0a26-*.whl
-pip install ./host            # 'protocore==2.0.0a26' is "already satisfied"; so is protocore[testing]
+pip install "vendor/protocore_rust-2.0.0a26-cp312-abi3-manylinux_2_28_x86_64.whl[openai,mcp,testing]"
+pip install ./host            # 'protocore[openai,mcp]==2.0.0a26' is "already satisfied"
 ```
 
 Do not give pip the wheel and the host in one command: the resolver then fetches `protocore`
@@ -233,16 +243,33 @@ from PyPI as well, and which files win depends on the order of installation. A h
 for another version (`protocore==2.0.0a25`) makes pip stop with "Cannot uninstall protocore ...
 no RECORD file was found"; the wheel is left as it was.
 
-Each recipe was run in a separate virtual environment against a wheel built from this
-tree, with `pip`, `uv pip` and a uv project whose lock named `protocore==2.0.0a26` and
-`protocore[testing]==2.0.0a26`; without the override or the order, the environment held
-the PyPI package and no `_rs` extension. After either recipe the check is
+For production, build a fresh image (or a fresh virtual environment) with the recipe rather
+than changing an environment in place that already holds the PyPI package.
+
+Each recipe was run in a separate, empty virtual environment against a wheel built from this
+tree, with `pip`, `uv pip` and a uv project whose host asked for `protocore[openai,mcp]==2.0.0a26`
+and, for its tests, `protocore[testing]==2.0.0a26`; without the extras on `protocore-rust`
+the uv recipes installed no `httpx` and the adapters failed at import. After either recipe
+the check is (run it in the environment the host runs in; `packaging` comes with pip and pytest):
 
 ```python
 import importlib.metadata as m, protocore, protocore._rs
+from packaging.requirements import Requirement
 assert m.version("protocore") == protocore.__version__
 assert m.files("protocore") is None          # the record of the wheel, not PyPI's
+# the adapters the host uses, with what their extras bring
+import protocore.providers.openai_compat, protocore.mcp.http, protocore.native.openai
+# every distribution that asks for protocore asks for this version
+for dist in m.distributions():
+    for line in dist.requires or []:
+        req = Requirement(line)
+        if req.name == "protocore":
+            assert req.specifier.contains(protocore.__version__, prereleases=True), (dist.metadata["Name"], line)
 ```
+
+`uv pip check` reports the record `protocore-<version>.dist-info` as "broken or incomplete
+(unable to read `WHEEL` file)": the record has no files of its own, on purpose; `pip check`
+reads it and finds nothing broken.
 
 ## 6. Rolling back
 

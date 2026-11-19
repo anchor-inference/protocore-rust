@@ -51,9 +51,10 @@ of its callables replaced it runs through the callables like any host-built poli
 an object in `turn_policies` leaves that name to the core's own set, which is what the merge by name
 gives.
 
-Not reached yet: `loop_strategies::NormalisedDeltas`, `surface_names` and `DeepStrategy.prepare_turn` (the
-turn refuses `run_mode="deep"`: the plan stream needs the stream area's idle watchdog as a reusable wrapper
-and the request manifest).
+`run_mode="deep"` runs natively: the turn's round calls `query::strategy::prepare_deep_turn`
+(`DeepStrategy.prepare_turn`, the plan call with `surface_names` and the provider stream through
+`loop_strategies::NormalisedDeltas`) before the action stream, and a host may drive `prepare_turn` itself
+(`crates/protocore-py/tests/test_policies_deep_strategy_engine.py`).
 
 The policy classes a host builds from its own callables (`bind/policies/classes.rs`):
 `AnswerFloorPolicy`, `CancellationPolicy`, `EmptyCompletionGuardPolicy`, `EmptyModelTurnPolicy`,

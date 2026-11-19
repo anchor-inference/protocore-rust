@@ -604,19 +604,21 @@ impl ToHost for c::Event {
         use crate::types::contracts::types;
         use std::borrow::Cow;
         let class = facade_class(py, EVENT)?;
+        let event = crate::rt::snapshot_py::event_in_set_order(py, Cow::Owned(self))?;
+        let this = event.into_owned();
         if !types::is_event_class(&class) {
-            return model_to_host(py, EVENT, &self);
+            return model_to_host(py, EVENT, &this);
         }
         let kwargs = PyDict::new(py);
         kwargs.set_item(
             "payload",
-            json_to_py(py, &Value::Object(self.payload.clone()))?,
+            json_to_py(py, &Value::Object(this.payload.clone()))?,
         )?;
         // What a dump of every field read back records as supplied.
         let given = crate::types::pydantic::GivenFields::flat(
             EVENT_DUMPED.iter().map(|n| Cow::Borrowed(*n)).collect(),
         );
-        types::event_over(py, Arc::new(self), &kwargs, given)
+        types::event_over(py, Arc::new(this), &kwargs, given)
     }
 }
 

@@ -115,4 +115,5 @@ event it had (`test_terminal_consultation_writes.py`).
 - `_parse_byte_result` on a payload integer beyond `i64` treats it as no
   bytes.
 - The live sets are sets to `isinstance` and answer every operation and
-  method of a `set`; `type(x)` is the extension's class, not `set`.
+  method of a `set`; `type(x)` is the extension's class, not `set`
+  (accepted deviation 12 of [`../native.md`](../native.md)).

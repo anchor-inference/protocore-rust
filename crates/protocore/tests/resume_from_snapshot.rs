@@ -16,7 +16,7 @@ use protocore::ports::drive::{DriveId, NativeDrive};
 use protocore::runtime::live_control::QueueEntry;
 use protocore::runtime::query_engine::resume::{ResumeError, resume_from_snapshot};
 use protocore::runtime::query_engine::snapshot::{EngineSnapshot, snapshot_with};
-use protocore::runtime::query_engine::{EngineSeams, QueryEngine, TurnError};
+use protocore::runtime::query_engine::{EngineSeams, QueryEngine};
 use serde_json::{Map, Value, json};
 
 fn seamed(engine: &QueryEngine) {
@@ -112,20 +112,25 @@ async fn a_refused_snapshot_changes_nothing() {
 }
 
 #[tokio::test]
-async fn a_field_the_native_engine_does_not_hold_is_refused_loudly_and_changes_nothing() {
+async fn the_heartbeat_stamp_travels_and_comes_back() {
     let source = a_finished_run().await;
     let mut taken = snapshot_of(&source.engine);
     taken.insert("last_heartbeat_ms".into(), json!(1_700_000_000_000_i64));
     let picked_up = rig();
     seamed(&picked_up.engine);
-    let before = timeless(snapshot_of(&picked_up.engine));
-    match resume(&picked_up.engine, &taken).await {
-        Err(ResumeError::Turn(TurnError::Unbuilt { what, .. })) => {
-            assert!(what.contains("last_heartbeat_ms"), "{what}")
-        }
-        other => panic!("not refused as unbuilt: {other:?}"),
-    }
-    assert_eq!(timeless(snapshot_of(&picked_up.engine)), before);
+    resume(&picked_up.engine, &taken)
+        .await
+        .expect("a snapshot carrying a heartbeat stamp resumes");
+    assert_eq!(
+        snapshot_of(&picked_up.engine)["last_heartbeat_ms"],
+        json!(1_700_000_000_000_i64)
+    );
+    // `int(...)` of what the snapshot carried (`query_engine.py:3819`).
+    taken.insert("last_heartbeat_ms".into(), json!(1.5));
+    let again = rig();
+    seamed(&again.engine);
+    resume(&again.engine, &taken).await.expect("resumes");
+    assert_eq!(snapshot_of(&again.engine)["last_heartbeat_ms"], json!(1));
 }
 
 #[tokio::test]

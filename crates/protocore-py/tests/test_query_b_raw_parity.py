@@ -35,7 +35,10 @@ def _pinned_tree() -> Path:
 
 def _answers(*args: str) -> dict:
     env = {**os.environ, "PYTHONDONTWRITEBYTECODE": "1"}
-    out = subprocess.run([sys.executable, "-P", str(PROBE), *args], capture_output=True, text=True, env=env)
+    # Every stream of the probe has its own deadline (``DEADLINE_S``); this
+    # one bounds the whole run, a hang outside a stream included.
+    out = subprocess.run([sys.executable, "-P", str(PROBE), *args], capture_output=True, text=True, env=env,
+                         timeout=600)
     assert out.returncode == 0, out.stderr[-4000:]
     return json.loads(out.stdout)
 

@@ -17,9 +17,8 @@ Measured by the upstream step of `scripts/gate.sh` on `main` `7316756c`, against
 the pin `5e0f073` (2.0.0a26): of the 4 915 nodes of the upstream suite, the wheel
 **passes 4 879** (including the 139 the reference skips and the wheel must run),
 29 are `source_shape` (they read the pin's source text; each is named in
-`export/source_shape_exceptions.toml`; 21 have a substitute that checks the same
-property, the 8 of two files in the `integration` area have none yet and keep the
-gate's `source_shape` check red), 7 fail as **excepted** (a native exception with a substitute test,
+`export/source_shape_exceptions.toml`, and every one has a substitute that checks
+the same property on the crate or the installed package), 7 fail as **excepted** (a native exception with a substitute test,
 whose `expect` is in the failure), none reaches a stand-in (`stub`), and **0 are open**. The reference itself passes
 4 776 and skips 139. Every one of the 942 nodes that run a turn passes on the
 native engine (`native_path`). The 36 nodes that do not pass as written are
@@ -57,9 +56,9 @@ there: the Python calls of a turn are the same whatever ran before it
 logged), and the collector does a quarter of the pin's work. "Strictly not
 slower" cannot be shown on this host beyond that spread.
 
-What does not exist natively: 394 names of the pin (internal helpers and the
-turn-policy classes the native turn applies itself). They are importable and
-raise `UnbuiltError` on use (`protocore._rs.unbuilt_names()`). A turn runs on
+What does not exist natively: no name of the pin - `protocore._rs.unbuilt_names()`
+is empty once every module is imported (a name not built would be importable and
+raise `UnbuiltError` on use, never answer with something else). A turn runs on
 worker threads of the runtime and a worker never takes the GIL (asserted by the
 binding's tests with the `count-gil` counter); what the turn needs from Python
 objects, it asks of the task that consumes the turn.
@@ -297,6 +296,51 @@ page of the area that has them under "Known differences".
     parser, which has no hook; binding all of them by hand would add a
     signature check to every successful call, and a patched PyO3 was
     declined for the cost of keeping the dependency up to date.
+12. **`type()` of an engine's live set is the extension's class.** The set
+    attributes of the engine (`_pending_reads_satisfied`,
+    `_pending_reads_abandoned`, `_longfile_truncated_paths`,
+    `_mid_chunked_write_paths`, `_circuit_broken_tools`,
+    `_circuit_breaker_notified_tools`) are live sets over the turn's state:
+    `isinstance(x, set)` is true (`x.__class__` is `set`), every operation
+    and method of a `set` answers as one, a change in place (`add`, `|=`,
+    `discard`, the `*_update` methods) is the engine's, and a copy, a pickle
+    or `set(x)` is a plain `set`. `type(x)` is `protocore._rs._EngineStateSet`,
+    so `type(x) is set` is `False` - loud to the code that asks, never a
+    wrong member
+    (`crates/protocore-py/tests/test_terminal_live_sets.py::test_type_of_a_live_set_is_the_extension_s_class`).
+    Recipe for a host: test `isinstance(x, set)` or
+    `isinstance(x, collections.abc.Set)` instead of `type(x) is set`, and pass
+    `set(x)` where a function wants a builtin `set` by its type (a C
+    function checking `PySet_CheckExact`, a `functools.singledispatch` on
+    `type(x)`). Why not removed: a builtin `set` cannot be watched - its
+    methods and operators change it through the interpreter's C slots, which
+    call no Python code the engine could hook - so a real `set` handed out
+    would be either a copy (a change in place lost: a silent difference worse
+    than this one) or the state itself, which the turn would then have to read
+    back from Python at every round it consults it (the pending reads, the
+    breaker, the long-file guard are read on every tool round), against the
+    rule that a round makes no call into the host. A setter or an explicit
+    write method would keep a real `set` only for reading and break the pin's
+    own code, which changes these sets in place (`engine._circuit_broken_tools
+    .add(name)`).
+13. **Snapshot counters past `±(2**53 - 1)`, and a snapshot past the input
+    budget of a resume.** `resume_from_snapshot` refuses with `ValueError`,
+    naming the field, a counter the pin would resume and count on in a
+    Python integer, and a converted field nested deeper than 256 levels or
+    a snapshot of more than 2^24 values or 2^28 characters of text
+    (`PROTOCORE_SNAPSHOT_MAX_DEPTH`, `_MAX_VALUES`, `_MAX_TEXT`); nothing
+    changed. Fields that are not the payload's are ignored unread, as on the
+    pin ([`native/resume.md`](native/resume.md)). Why not removed: the engine
+    counts in `i64`, and the range is the one in which no step of a resumed
+    run can overflow; the budget is what keeps a snapshot from an untrusted
+    store from exhausting the stack or the memory of the conversion.
+14. **Body limits of the native provider.** `NativeOpenAICompatibleProvider`
+    stops reading a response past `HttpOptions.max_response_bytes`,
+    `max_error_body_bytes` or `max_sse_event_bytes` (64 MiB, 1 MiB, 16 MiB)
+    with an `LLMProviderError` naming the limit, where `httpx` reads any size
+    ([`native/native-provider.md`](native/native-provider.md)). Why not
+    removed: a body without end would otherwise grow the process's memory
+    until the transfer ends.
 
 No longer a deviation, so as not to be looked for here: a `ToolDispatcher`
 the host puts at `engine._tool_dispatcher` is the one the turn dispatches
@@ -403,9 +447,8 @@ depends on the pin's behaviour here gets the wheel's without a word.
 14. *An accepted deviation since `33f8970a`* (the text of a `TypeError` PyO3
     writes): deviation 11 above.
 
-Not deviations but still open, so as not to be read as accepted: the
-`source_shape` nodes that have no substitute test yet and the one `stub` node
-counted at the top of this page. The benchmark targets and the node counts are
+Nothing is open beside them: every `source_shape` node has a substitute test
+and no node reaches a stand-in (counted at the top of this page). The benchmark targets and the node counts are
 reported by the gate on every run ([`native/gate.md`](native/gate.md)).
 
 ### Fixed since `33f8970a`
@@ -418,7 +461,7 @@ reference interpreter.
   (`_pending_reads_satisfied`, `_longfile_truncated_paths`,
   `_circuit_broken_tools`, ...) are live sets that `isinstance(x, set)`
   takes for sets, with every operation and method of a `set` (a copy is a
-  plain `set`; `type(x)` is the extension's class) -
+  plain `set`; `type(x)` is the extension's class, accepted deviation 12) -
   `test_terminal_live_sets.py`; `snapshot()["compaction"]["summarised_turn_ids"]`
   is the interpreter's order of the pin's set (the engine keeps the order the
   anchors were summarised in and lists a `set` made of them) -

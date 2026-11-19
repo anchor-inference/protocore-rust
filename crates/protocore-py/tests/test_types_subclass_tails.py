@@ -68,13 +68,13 @@ def test_the_answers_are_the_pin_s(answers, group: str) -> None:
     assert not wrong, json.dumps(wrong, indent=1)[:6000]
 
 
-def test_data_before_a_field_s_type_is_refused_where_it_is_not_known() -> None:
+def test_data_before_a_field_s_type_holds_the_fields_validated_before_it() -> None:
     """``info.data`` of a validator that runs before a field's type, when a
-    field before it was given: the native fields are validated together, so
-    what the pin would hand is not known, and reading it says so."""
+    field before it was given: the earlier fields as validated, as Pydantic
+    hands them (the probe's ``info:data-*`` cases hold the rest against the
+    pin)."""
     from pydantic import field_validator
 
-    from protocore._rs import UnbuiltError
     from protocore.contracts.types import ToolUseBlock
 
     seen = []
@@ -89,10 +89,8 @@ def test_data_before_a_field_s_type_is_refused_where_it_is_not_known() -> None:
     Watched(tool_call_id="c", name="n", arguments_json="{}")
     (info,) = seen
     assert info.field_name == "name"
-    with pytest.raises(UnbuiltError, match="ValidationInfo.data"):
-        info.data
-    with pytest.raises(UnbuiltError):
-        repr(info)
+    assert info.data["tool_call_id"] == "c" and "name" not in info.data
+    assert "'tool_call_id': 'c'" in repr(info)
 
 
 def test_a_model_serializer_s_info_has_no_field_name() -> None:

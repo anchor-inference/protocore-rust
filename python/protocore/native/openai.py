@@ -29,7 +29,10 @@ has no effect on the native calls.
 The connection and read timeouts come from the spec, retries are the turn's
 (``LoopConstants``), TLS trusts the system roots plus ``HttpOptions.ca_file``,
 the proxy and ``SSL_CERT_FILE``/``SSL_CERT_DIR`` are read from the environment
-as ``httpx.AsyncClient()`` reads them (``HttpOptions.trust_env``).
+as ``httpx.AsyncClient()`` reads them (``HttpOptions.trust_env``). Unlike
+``httpx``, the client holds a response to the body limits of ``HttpOptions``
+(a whole body, a refusal's body, one event of a stream): past one the call is
+an ``LLMProviderError`` and the rest of the body is not read.
 """
 from __future__ import annotations
 
@@ -57,6 +60,17 @@ class HttpOptions:
     proxy: str | None = None
     #: Read the proxy and the trust roots from the environment, as ``httpx`` does.
     trust_env: bool = True
+    #: The most bytes of a whole response body read (a completion, a counting answer);
+    #: past it the call is an ``LLMProviderError``. ``httpx`` has no such limit.
+    max_response_bytes: int = 64 << 20
+    #: The most bytes of the body of a refusal (HTTP 400 and up) read.
+    max_error_body_bytes: int = 1 << 20
+    #: The most bytes one event of a stream may hold before it ends (the unfinished
+    #: line and its ``data`` lines so far).
+    max_sse_event_bytes: int = 16 << 20
+    #: How long the body of a stream is still read after ``[DONE]`` for its
+    #: connection to go back to the pool, in milliseconds.
+    drain_after_done_ms: int = 5000
 
 
 def _plain(value: Any) -> Any:
@@ -93,7 +107,16 @@ def _spec_document(endpoint: Any, http: HttpOptions) -> str:
     raw["capabilities"] = caps
     raw["headers"] = dict(endpoint.headers)
     raw["extra_body"] = dict(endpoint.extra_body)
-    raw["http"] = {"ca_file": http.ca_file, "http2": http.http2, "proxy": http.proxy, "trust_env": http.trust_env}
+    raw["http"] = {
+        "ca_file": http.ca_file,
+        "http2": http.http2,
+        "proxy": http.proxy,
+        "trust_env": http.trust_env,
+        "max_response_bytes": http.max_response_bytes,
+        "max_error_body_bytes": http.max_error_body_bytes,
+        "max_sse_event_bytes": http.max_sse_event_bytes,
+        "drain_after_done_ms": http.drain_after_done_ms,
+    }
     return json.dumps(raw)
 
 

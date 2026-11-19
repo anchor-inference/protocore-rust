@@ -26,7 +26,8 @@ Written by this area only (`export/owners.d/gate.toml`); the shared index is
     ran into - a node that runs into one is a `stub` node and fails the run.
     Their number is printed (`stand-ins   N in the facade, ceiling C`) and may
     not grow: more than `FACADE_STAND_IN_CEILING` of `run_upstream_tests.py`
-    (394 at this writing) fails the run; a port that removes some lowers it.
+    (0 at this writing: the facade holds no stand-in, so any one fails the
+    run) fails the run; a port that removes some lowers it.
 
   Everything else that is not a pass is a FAIL (exit 1, a red job):
   an open failure or error, a node the reference passes that does not pass on

@@ -78,3 +78,21 @@ def test_a_set_attribute_is_a_set(name: str) -> None:
         live | ["x"]
     with pytest.raises(TypeError):
         hash(live)
+
+
+@pytest.mark.parametrize("name", NAMES)
+def test_type_of_a_live_set_is_the_extension_s_class(name: str) -> None:
+    """Accepted deviation 12 (``docs/native.md``): ``type(x)`` is the
+    extension's class; the host's recipe - ``isinstance`` and ``set(x)`` -
+    answers as on the pin."""
+    import collections.abc
+
+    engine = _engine()
+    live = getattr(engine, name)
+    live.add("a")
+    assert isinstance(live, set) and isinstance(live, collections.abc.Set)
+    assert live.__class__ is set
+    exact = set(live)
+    assert type(exact) is set and exact == {"a"}
+    if type(live) is not set:
+        assert type(live).__module__ == "protocore._rs" and type(live).__name__ == "_EngineStateSet"
