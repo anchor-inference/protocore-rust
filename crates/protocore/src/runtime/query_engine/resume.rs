@@ -166,6 +166,116 @@ pub const IDENTITY_FIELDS: &[&str] = &[
     "subagent_id",
 ];
 
+/// Whether a resume reads `key` of a snapshot at all. A key that is not one
+/// of the payload's is ignored, as the reference ignores it, without being
+/// converted.
+pub fn is_snapshot_field(key: &str) -> bool {
+    RESTORED_FIELDS.contains(&key)
+        || IDENTITY_FIELDS.contains(&key)
+        || REQUIRED_CONTINUITY_FIELDS.contains(&key)
+        || NOT_RESTORED_FIELDS.contains(&key)
+        || unheld_fields().iter().any(|(field, _)| *field == key)
+}
+
+/// The largest magnitude of a number in a snapshot's counters: the
+/// interoperable integer range of I-JSON (RFC 7493, section 2.2),
+/// `±(2**53 - 1)`, which every JSON store and a double can hold exactly.
+///
+/// The reference counts in Python integers and never overflows; the native
+/// engine counts in `i64`. A counter restored within this range can grow by
+/// `2**63 - 2**53` (about 9.2e18) steps, and a sum of up to 1024 such
+/// counters stays an `i64`, so no arithmetic on a restored counter can
+/// overflow. A value past it is refused at the resume, before anything
+/// changed, with the `ValueError` the reference raises for a counter it
+/// cannot read, instead of a run that ends in a panic at its next step.
+pub const SNAPSHOT_NUMBER_LIMIT: i64 = (1 << 53) - 1;
+
+/// The top-level fields of a snapshot that hold the engine's counters and
+/// nothing a host wrote: every number in them, at any depth, is held to
+/// [`SNAPSHOT_NUMBER_LIMIT`]. The history, the queues, the intents and the
+/// other fields that carry the host's own data are not walked.
+pub const COUNTER_FIELDS: &[&str] = &[
+    "turn_count",
+    "usage",
+    "last_observed_prompt_tokens",
+    "prompt_anchor",
+    "request_overhead_tokens_raw",
+    "compaction",
+    "last_heartbeat_ms",
+    "terminal_call_forced_attempts",
+    "self_verify_extra_turns_used",
+    "pointer_answer_repair_attempts",
+    "tool_precondition_index",
+    "tool_precondition_calls",
+    "tool_precondition_attempts",
+    "pending_reads_forced_attempts",
+    "turns_since_last_byte_adding_mutation",
+    "longfile_forced_appends",
+    "longfile_forced_finalizes",
+    "longfile_active_file_bytes",
+    "longfile_active_file_lines",
+    "longfile_salvage_seq",
+    "longfile_mutation_deltas",
+    "longfile_appends_per_path",
+    "loop_guard_nudge_count",
+    "reasoning_length_cut_count",
+    "identical_tool_counts",
+    "circuit_breaker_streak",
+    "discovered_tools",
+    "tool_call_ledger",
+    "tool_call_ledger_seq",
+    "provider_chain_advances",
+    "run_scoped_state",
+    "usage_rows",
+    "lanes",
+];
+
+/// `SNAPSHOT_NUMBER_LIMIT` for one counter `int()` read.
+fn bounded(value: i64, field: &str) -> Result<i64, ResumeError> {
+    if value.unsigned_abs() > SNAPSHOT_NUMBER_LIMIT.unsigned_abs() {
+        return Err(out_of_range(&value.to_string(), field));
+    }
+    Ok(value)
+}
+
+fn out_of_range(value: &str, field: &str) -> ResumeError {
+    refused(format!(
+        "snapshot {field} is {value}, outside the range a native engine restores a counter \
+         from (-{SNAPSHOT_NUMBER_LIMIT}..{SNAPSHOT_NUMBER_LIMIT})"
+    ))
+}
+
+/// Every number of the [`COUNTER_FIELDS`] within [`SNAPSHOT_NUMBER_LIMIT`];
+/// the first one past it is refused, naming its field.
+pub fn check_counter_numbers(snapshot: &Map<String, Value>) -> Result<(), ResumeError> {
+    let limit = SNAPSHOT_NUMBER_LIMIT;
+    for field in COUNTER_FIELDS {
+        let Some(value) = snapshot.get(*field) else {
+            continue;
+        };
+        // An explicit stack: the depth of the value is the snapshot's.
+        let mut stack = vec![value];
+        while let Some(value) = stack.pop() {
+            match value {
+                Value::Number(n) => {
+                    let within = match (n.as_i64(), n.as_f64()) {
+                        (Some(i), _) => i.unsigned_abs() <= limit.unsigned_abs(),
+                        (None, Some(f)) if n.is_f64() => f.abs().trunc() <= limit as f64,
+                        _ => false,
+                    };
+                    if !within {
+                        return Err(out_of_range(&n.to_string(), field));
+                    }
+                }
+                Value::Array(items) => stack.extend(items.iter()),
+                Value::Object(map) => stack.extend(map.values()),
+                _ => {}
+            }
+        }
+    }
+    Ok(())
+}
+
 /// The fields a resume restores into state the native engine does not
 /// hold, with the value a fresh engine's snapshot writes for each
 /// (`snapshot.rs`). A snapshot whose field differs is refused loudly.
@@ -260,6 +370,10 @@ pub struct ResumeOutcome {
 
 /// `int(value)` of a JSON value as Python reads it.
 fn py_int(value: &Value, field: &str) -> Result<i64, ResumeError> {
+    py_int_unbounded(value, field).and_then(|int| bounded(int, field))
+}
+
+fn py_int_unbounded(value: &Value, field: &str) -> Result<i64, ResumeError> {
     match value {
         Value::Bool(b) => Ok(i64::from(*b)),
         Value::Number(n) => n
@@ -267,9 +381,13 @@ fn py_int(value: &Value, field: &str) -> Result<i64, ResumeError> {
             .or_else(|| {
                 n.as_f64()
                     .filter(|f| f.is_finite())
+                    .filter(|f| f.abs().trunc() <= SNAPSHOT_NUMBER_LIMIT as f64)
                     .map(|f| f.trunc() as i64)
             })
-            .ok_or_else(|| refused(format!("snapshot {field} is not an integer"))),
+            .ok_or_else(|| out_of_range(&n.to_string(), field)),
+        Value::String(s) if is_decimal_literal(s.trim()) && s.trim().parse::<i64>().is_err() => {
+            Err(out_of_range(s.trim(), field))
+        }
         Value::String(s) => s.trim().parse::<i64>().map_err(|_| {
             refused(format!(
                 "invalid literal for int() with base 10: {}",
@@ -281,6 +399,12 @@ fn py_int(value: &Value, field: &str) -> Result<i64, ResumeError> {
             json_type(value)
         ))),
     }
+}
+
+/// A literal `int()` reads as a whole number, too long for an `i64`.
+fn is_decimal_literal(text: &str) -> bool {
+    let digits = text.strip_prefix(['-', '+']).unwrap_or(text);
+    !digits.is_empty() && digits.bytes().all(|b| b.is_ascii_digit())
 }
 
 fn json_type(value: &Value) -> &'static str {
@@ -1073,6 +1197,9 @@ async fn resume_pulled(
             )));
         }
     };
+    // A counter the native engine could not count on from (the reference's
+    // are unbounded integers), refused before anything else is read.
+    check_counter_numbers(snapshot)?;
     // Every value that can refuse, parsed before the chain moves
     // (`:3725-3768`).
     // `[Message.model_validate(m) for m in snapshot.get("history", [])]`.
@@ -1106,7 +1233,11 @@ async fn resume_pulled(
     let restored_usage = match snapshot.get("usage") {
         None => TokenUsage::default(),
         Some(Value::Object(map)) => {
-            TokenUsage::from_dict(map).map_err(|e| refused(e.to_string()))?
+            let usage = TokenUsage::from_dict(map).map_err(|e| refused(e.to_string()))?;
+            for (key, value) in usage.to_dict() {
+                bounded(value.as_i64().unwrap_or(i64::MAX), &format!("usage {key}"))?;
+            }
+            usage
         }
         Some(other) => return Err(no_get(other)),
     };
