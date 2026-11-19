@@ -206,3 +206,17 @@ def test_a_lock_taken_after_the_first_pass_and_held_past_any_wait_keeps_its_obje
     del held, ballast
 
 
+
+
+def test_the_runtime_says_whether_the_collection_hook_is_in_place() -> None:
+    """``gc.callbacks`` holds the wheel's hook from import on; a host that
+    resets the list is told by ``runtime_info()``."""
+    info = getattr(_native, "runtime_info")
+    assert info()["gc_hook_installed"] is True
+    saved = list(gc.callbacks)
+    try:
+        gc.callbacks.clear()
+        assert info()["gc_hook_installed"] is False
+    finally:
+        gc.callbacks[:] = saved
+    assert info()["gc_hook_installed"] is True

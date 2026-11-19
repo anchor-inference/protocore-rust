@@ -283,11 +283,29 @@ fn gc_phase(phase: &str, _info: &Bound<'_, PyAny>) {
 pub(crate) fn install(m: &Bound<'_, PyModule>) -> PyResult<()> {
     install_reader(m.py())?;
     let hook = wrap_pyfunction!(gc_phase, m)?;
+    let _ = HOOK.set(m.py(), hook.clone().into_any().unbind());
     m.py()
         .import("gc")?
         .getattr("callbacks")?
         .call_method1("append", (hook,))?;
     Ok(())
+}
+
+/// The hook [`install`] put into `gc.callbacks`.
+static HOOK: pyo3::sync::PyOnceLock<Py<PyAny>> = pyo3::sync::PyOnceLock::new();
+
+/// Whether the hook is in `gc.callbacks` now (`runtime_info()`): a host
+/// that took it out gets each traversal's own answer in every pass again.
+pub(crate) fn hook_installed(py: Python<'_>) -> PyResult<bool> {
+    let Some(hook) = HOOK.get(py) else {
+        return Ok(false);
+    };
+    for callback in py.import("gc")?.getattr("callbacks")?.try_iter()? {
+        if callback?.is(hook.bind(py)) {
+            return Ok(true);
+        }
+    }
+    Ok(false)
 }
 
 /// What a native value holds of Python, for the collector.

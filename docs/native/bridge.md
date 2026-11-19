@@ -369,11 +369,16 @@ while the object still holds it: its weak references are cleared and its
 `__del__` runs, although the check after the finalizers then keeps it. So the
 binding puts a hook into `gc.callbacks` at import, and each traversal answer is
 taken once per collection, between the hook's `start` and `stop`, and kept
-(`crates/protocore-py/src/gc.rs`, `decided`): a lock found free in the first
-pass is waited for in the next ones (its holder is a worker, which never waits
-for the GIL under a native lock; the wait is bounded at 1 s for a holder that
-does), one found busy is not read again. A host that takes the hook out of
-`gc.callbacks` gets the answers of each pass as they come, as before.
+(`crates/protocore-py/src/gc.rs`, `decided`). An answer about an `Arc` keeps
+a weak count of its allocation until the collection stops, so no object a
+finalizer makes between the passes takes its address and its answer. A lock is
+read once per collection, the first time it is asked and only if it is free
+then, never waited for: what that read visited is kept, each object with a
+reference of the collection's own, and visited in every later pass, whoever
+holds the lock by then; a lock found busy is not read in that collection. A
+host that takes the hook out of `gc.callbacks` gets the answers of each pass
+as they come, as before; `protocore.native.runtime_info()["gc_hook_installed"]`
+says whether it is in place.
 `test_rt_gc_traverse_stable.py` changes such state from a thread of its own
 while the host collects.
 

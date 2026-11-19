@@ -82,6 +82,7 @@ fn runtime_info(py: Python<'_>) -> PyResult<Bound<'_, PyDict>> {
     info.set_item("runtime_pid", built.map(|b| b.0))?;
     info.set_item("workers", built.map(|b| b.1))?;
     info.set_item("runtimes_built", builds)?;
+    info.set_item("gc_hook_installed", crate::gc::hook_installed(py)?)?;
     info.set_item("configured_workers", runtime::configured_workers().ok())?;
     info.set_item(
         "turns_started",
