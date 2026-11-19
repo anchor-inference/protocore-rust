@@ -37,7 +37,7 @@ use super::drive::{
     CallCtl, Drive, DriveResult, FinishCall, Request, TurnBody, TurnFailure, attach_task, launch,
     new_drive,
 };
-use super::host_error::{new_cancelled, port_error_into_py};
+use super::host_error::{new_cancelled, port_error_from_py, port_error_into_py};
 use super::loop_queue::queue_for;
 use super::profile::Span;
 use super::sync_cell::SyncCell;
@@ -178,6 +178,32 @@ impl TurnStream {
     /// part (host calls in it are served), emits nothing more, and ends.
     fn close(slf: &Bound<'_, Self>) -> PyResult<Py<super::turn_next::TurnNext>> {
         super::turn_next::TurnNext::make(slf, Mode::Close)
+    }
+
+    /// Throw `exc` in at the event the turn is waiting to hand on (what
+    /// `athrow` of the reference's generator raises at its `yield`), and
+    /// give the awaitable of what comes next. `None` when no event is
+    /// waiting (the turn has not started, or ended): there is no `yield` to
+    /// raise it at.
+    fn throw(
+        slf: &Bound<'_, Self>,
+        exc: &Bound<'_, PyAny>,
+    ) -> PyResult<Option<Py<super::turn_next::TurnNext>>> {
+        let py = slf.py();
+        let taken = with(slf, |s| {
+            if s.phase != Phase::Running || s.pending_ack.is_none() {
+                return None;
+            }
+            Some((s.pending_ack.take(), s.drive.clone()))
+        });
+        let Some((Some(ack), Some(drive))) = taken else {
+            return Ok(None);
+        };
+        let thrown = port_error_from_py(py, PyErr::from_value(exc.clone()));
+        drive.thrown.with(|slot| *slot = Some(thrown));
+        drive.closed.store(true, Ordering::Release);
+        let _ = ack.send(false);
+        super::turn_next::TurnNext::make(slf, Mode::Next).map(Some)
     }
 
     /// The task that made the first step (`asyncio.current_task()` there).
@@ -425,8 +451,18 @@ fn end(slf: &Bound<'_, TurnStream>, mode: Mode, result: DriveResult) -> Outcome 
     });
     // Nobody steps the drive from here: what the turn left running calls
     // the host through the loop.
+    let mut untaken = None;
     if let Some(drive) = drive {
         drive.release(py);
+        untaken = drive.thrown.with(Option::take);
+    }
+    // A throw the turn ended under without taking it (it was closed at
+    // that event instead) leaves the generator with the thrown exception,
+    // as a `yield` that raised it does.
+    if let Some(thrown) = untaken
+        && matches!(result, Ok(_) | Err(TurnFailure::Closed))
+    {
+        return Outcome::Raise(port_error_into_py(py, &thrown));
     }
     match result {
         Ok(value) => {
