@@ -408,6 +408,47 @@ page of the area that has them under "Known differences".
     pattern could hold a worker of the runtime for as long as `re` would
     hold the interpreter, with no way to stop it.
 
+18. **A hook of the wheel in `gc.callbacks`.** `import protocore` appends
+    one callable to `gc.callbacks` (`_gc_phase`), so `len(gc.callbacks)` is
+    one more than on the pin and every collection calls it at `start` and
+    `stop`. It tells the traversals of native objects one collection from
+    the next, so that each answers every pass of a collection alike
+    ([`native/bridge.md`](native/bridge.md), "The collector"). A host that
+    takes it out (`gc.callbacks.clear()`) gets each pass's own answer again,
+    and a reference a worker of the runtime changes between two passes can
+    then be seen in one and not the other: `protocore.native.runtime_info()["gc_hook_installed"]`
+    says whether it is in place. Recipe for a host or a test suite that
+    resets the list: put back the callables it found there (`saved =
+    list(gc.callbacks)`, then `gc.callbacks[:] = saved`). Why not removed:
+    CPython says when a collection starts and stops through this list only.
+
+19. **A provider's stream is let go when the attempt is done with it.** The
+    native turn holds the async iterator the provider's `stream_with_tools`
+    returned only while the attempt reads it: read to its `message_stop`,
+    failed, or left by a turn that is closed or has an exception thrown in,
+    the attempt drops its reference at once. Neither the turn nor the pin
+    calls `aclose()` itself; Python's finalization of async generators
+    closes the generator (the loop's finalizer hook schedules `aclose()`)
+    once the last reference goes. On the pin that reference lives in the
+    frames of `_drive_one_stream` and its callers until they are released,
+    so the provider's `finally` runs after the turn and, in a short turn,
+    after the code of the consumer that follows it; on the wheel it goes at
+    the attempt's end, and the `finally` runs on one of the loop's next
+    iterations - before or after `turn_end`, `run_finalize` and the
+    consumer's next line, as the loop schedules it. The events, values and
+    state of the turn are the same; only the moment of the provider's own
+    cleanup differs (`test_stream_provider_close_moment.py`: read to its end
+    first, closed once, by the end of the loop). Why it is better: what the
+    stream holds (an HTTP response, a connection of the pool, a file) is
+    released as soon as the turn no longer needs it, not when frames that
+    happen to hold it are. Closing it at a fixed point would be one more
+    call into the host on every attempt. Recipe for a host whose provider
+    relies on the pin's moment (work in its `finally` that expects the turn
+    to be over): do that work after the turn instead - in an observer of
+    `run_finalize`, or scheduled from the `finally` with
+    `asyncio.get_running_loop().call_soon(...)` - rather than in the
+    generator's `finally`.
+
 No longer a deviation, so as not to be looked for here: a `ToolDispatcher`
 the host puts at `engine._tool_dispatcher` is the one the turn dispatches
 through ([`native/dispatch.md`](native/dispatch.md)); a replaced reactive
@@ -479,7 +520,10 @@ depends on the pin's behaviour here gets the wheel's without a word.
    outside a runtime it is lost loudly (ERROR, a panic in a debug build).
 3. **Order, tasks and threads of the calls into the host.** A native async
    iterator is not an async generator (`inspect.isasyncgen` is false; no
-   `asend`/`athrow`). The branches of a `gather` are one host task per call,
+   `asend`/`athrow`). The async generators the wheel publishes for a turn
+   (`QueryEngine.run`, `_query_raw`, `_stream_one_assistant_message`,
+   `_drive_one_stream`, `resume`, ...) are real ones and answer `athrow` and
+   `aclose` at each event as the pin's do (`test_query_b_throw_parity.py`). The branches of a `gather` are one host task per call,
    so `current_task()` differs between two calls of one branch, and the host
    sees the calls of different branches in a different order (`rec0 rec1
    rec2 start0 start1 start2` where the pin shows `rec0 start0 rec1 start1
@@ -512,6 +556,7 @@ depends on the pin's behaviour here gets the wheel's without a word.
 13. *Fixed since `14acf136`* (the user message a turn admits): see "Fixed since `14acf136`" below.
 14. *An accepted deviation since `33f8970a`* (the text of a `TypeError` PyO3
     writes): deviation 11 above.
+15. *An accepted deviation* (when a provider's stream is closed): deviation 19 above.
 
 Nothing is open beside them: every `source_shape` node has a substitute test
 and no node reaches a stand-in (counted at the top of this page). The benchmark targets and the node counts are
@@ -659,6 +704,46 @@ loudly, with a test that fails on `52854a72`.
   backreferences), compiled once per pattern; a pattern `re` refuses is no
   match, as on the pin; one still unread warns once per pattern, not on
   every call. Test: `test_dispatch_hook_regex_unread.py`.
+
+### Fixed since `27237913`
+
+Each now behaves as the pin, with a test that fails on `27237913` (or on it
+with the test hook of the commit that adds one).
+
+- **An exception thrown into a turn at its usage, `response_received` or
+  `request_error` event** (SOL-R3's rest). The usage commit and
+  `response_received` sit inside the attempt's `try` in the pin and
+  `request_error`'s event inside the outer one: thrown in there, the
+  exception fails the attempt (`request_error` fired with it, then the
+  ranked recovery); thrown in at `request_error`'s own event, it is the
+  failure in place of the first. The wheel raised it out of the generator.
+  Test: `test_query_b_throw_parity.py` - every event of nine generators over
+  five turns, each with `athrow(ValueError)`, `athrow(GeneratorExit)` and
+  `aclose()` (1211 answers, 10 differed before).
+- **A stream left mid-turn in a cycle through its task.** The drive kept
+  its consumer's task strongly while the turn waited for the consumer, so
+  `Task -> TurnStream -> Task` was never collected; it keeps a weak
+  reference and the task's context now, and the collected stream closes
+  the turn. Test: `test_rt_stream_cycles.py` (the pin's answer, and a
+  thousand turns left mid-way leaving no task and no growth of `RssAnon`).
+- **The collector's answers across its passes** (M2). An answer about an
+  `Arc` is kept with a weak count of its allocation, so an object a
+  finalizer makes at a freed one's address is answered for itself; a lock
+  is read once per collection without waiting and what that read saw is
+  visited in every pass, so a lock held past any wait no longer drops a
+  child from a later pass. Tests: `test_rt_gc_traverse_stable.py`.
+- **A level assigned without `setLevel`** (`logger.level = ...`,
+  `root.level = ...`, `logger.disabled = ...`). The bridge filtered records
+  by the level it read at the last emptying of a cache and, delivering, made
+  its logger with `get_logger` again, which set a `NOTSET` logger back to
+  WARNING. It filters by a copy of each logger's `isEnabledFor` cache now,
+  and keeps the logger it made. Test: `test_bridge_log_levels_assigned.py`.
+- **A host `ToolDispatcher` given another class or dictionary**
+  (`d.__class__ = ...`, `d.__dict__ = ...` with the old one alive). The cap
+  compares the object's type and dictionary pointers with the ones it read
+  them with at each application. Tests: `test_dispatch_host_dispatcher.py`.
+- **The Deep strategy's steps on a host engine** take no GIL of their own:
+  they work on the caller's. Test: `test_policies_gil_entries.py`.
 
 ## Where each area stands
 

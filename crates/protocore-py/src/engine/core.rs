@@ -1084,8 +1084,9 @@ impl QueryEngineCore {
             if let Some(built) = self.built.get() {
                 built.stop_event.trace(&visit)?;
                 built.weak.trace(&visit)?;
-                let key = std::ptr::from_ref(self) as usize;
-                if crate::gc::engine_ports_visited(key, || !built.engine.drive_active()) {
+                if crate::gc::engine_ports_visited_of(&self.host_refs, || {
+                    !built.engine.drive_active()
+                }) {
                     self.host_refs.trace(&visit)?;
                 }
             }

@@ -504,3 +504,51 @@ async def test_a_dispatcher_class_changed_past_its_version_tags_is_read_at_every
         if (engine.run_state.consecutive_error.signature == "Read:TRANSPORT_DOWN") != down:
             stale.append(change)
     assert stale == []
+
+
+@pytest.mark.asyncio
+async def test_a_dispatchers_dict_replaced_while_the_old_one_lives_is_read_again() -> None:
+    # `vars(dispatcher)` swapped for another dict while something still
+    # holds the old one: no watched dictionary has an event, and the next
+    # application still reads the classifier of the new dict.
+    kept: list = []
+
+    class _Swapping(_FailingDispatcher):
+        async def dispatch(self, **kwargs):  # type: ignore[no-untyped-def]
+            if "_resilience_classifier" not in vars(self):
+                kept.append(vars(self))
+                self.__dict__ = {"calls": self.calls, "_resilience_classifier": _TransportDown()}
+            async for item in super().dispatch(**kwargs):
+                yield item
+
+    engine = _engine(_failing_batch(), _ReadTool())
+    dispatcher = _Swapping()
+    engine._tool_dispatcher = dispatcher
+    await _run(engine, "read a and b")
+    assert kept, "the dictionary was not swapped"
+    assert sorted(dispatcher.calls) == ["c-1", "c-2"]
+    assert engine.run_state.consecutive_error.signature == "Read:TRANSPORT_DOWN"
+
+
+@pytest.mark.asyncio
+async def test_a_dispatcher_given_another_class_during_a_turn_is_read_again() -> None:
+    # `dispatcher.__class__ = ...` changes no watched type or dictionary: the
+    # next application reads the classifier of the new class, as the pin
+    # looks `self._resilience_classifier` up again.
+    class _Down(_FailingDispatcher):
+        _resilience_classifier = _TransportDown()
+
+    class _Switching(_FailingDispatcher):
+        async def dispatch(self, **kwargs):  # type: ignore[no-untyped-def]
+            if type(self) is _Switching:
+                self.__class__ = _Down
+            async for item in _FailingDispatcher.dispatch(self, **kwargs):
+                yield item
+
+    engine = _engine(_failing_batch(), _ReadTool())
+    dispatcher = _Switching()
+    engine._tool_dispatcher = dispatcher
+    await _run(engine, "read a and b")
+    assert type(dispatcher) is _Down
+    assert sorted(dispatcher.calls) == ["c-1", "c-2"]
+    assert engine.run_state.consecutive_error.signature == "Read:TRANSPORT_DOWN"

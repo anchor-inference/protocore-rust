@@ -320,6 +320,141 @@ pub(crate) fn _traverse_panics() -> u64 {
     crate::gc::traverse_panics()
 }
 
+/// The state a [`GcLockHoldProbe`] shares with its thread.
+struct GcLockHoldShared {
+    lock: LevelLock<Vec<Py<PyAny>>>,
+    /// `arm()` was called: the next collection's first read lets the
+    /// thread take the lock.
+    armed: std::sync::atomic::AtomicBool,
+    /// The probe read the lock in a collection: the thread may take it.
+    read: std::sync::atomic::AtomicBool,
+    /// The thread holds the lock.
+    holding: std::sync::atomic::AtomicBool,
+}
+
+/// One host object behind a native lock that a thread of its own takes
+/// right after the first traversal of a collection read it, and holds for
+/// `hold_ms` - longer than any wait of a traversal: the shape of a lock
+/// that is free in a collection's first pass and stays taken through the
+/// next ones. `_GcLockHoldProbe(obj, hold_ms)`, then `arm()` right before
+/// the collection. The object is reachable through the probe all along.
+#[pyclass(module = "protocore.native", name = "_GcLockHoldProbe")]
+pub(crate) struct GcLockHoldProbe {
+    shared: Arc<GcLockHoldShared>,
+    worker: Option<std::thread::JoinHandle<()>>,
+}
+
+#[pymethods]
+impl GcLockHoldProbe {
+    #[new]
+    fn new(held: Py<PyAny>, hold_ms: u64) -> Self {
+        use std::sync::atomic::Ordering;
+        let shared = Arc::new(GcLockHoldShared {
+            lock: LevelLock::new(Level::Cell, vec![held]),
+            armed: std::sync::atomic::AtomicBool::new(false),
+            read: std::sync::atomic::AtomicBool::new(false),
+            holding: std::sync::atomic::AtomicBool::new(false),
+        });
+        let theirs = shared.clone();
+        let worker = std::thread::spawn(move || {
+            while !theirs.read.load(Ordering::Acquire) {
+                std::thread::sleep(Duration::from_micros(50));
+            }
+            theirs.lock.with(|_| {
+                theirs.holding.store(true, Ordering::Release);
+                std::thread::sleep(Duration::from_millis(hold_ms));
+            });
+            theirs.holding.store(false, Ordering::Release);
+        });
+        Self {
+            shared,
+            worker: Some(worker),
+        }
+    }
+
+    /// Let the thread take the lock after the next collection's first read.
+    fn arm(&self) {
+        self.shared
+            .armed
+            .store(true, std::sync::atomic::Ordering::Release);
+    }
+
+    /// The object, as the probe holds it (once the thread let go).
+    fn get(&mut self, py: Python<'_>) -> Option<Py<PyAny>> {
+        if let Some(worker) = self.worker.take() {
+            self.shared
+                .read
+                .store(true, std::sync::atomic::Ordering::Release);
+            py.detach(|| drop(worker.join()));
+        }
+        self.shared
+            .lock
+            .with(|held| held.first().map(|o| o.clone_ref(py)))
+    }
+
+    fn __traverse__(&self, visit: pyo3::PyVisit<'_>) -> Result<(), pyo3::PyTraverseError> {
+        use std::sync::atomic::Ordering;
+        crate::gc::guarded(|| {
+            let shared = &self.shared;
+            // A later traversal of the collection: the thread has the lock.
+            if shared.read.load(Ordering::Acquire) {
+                let start = std::time::Instant::now();
+                while !shared.holding.load(Ordering::Acquire)
+                    && self.worker.as_ref().is_some_and(|w| !w.is_finished())
+                    && start.elapsed() < Duration::from_secs(5)
+                {
+                    std::thread::yield_now();
+                }
+            }
+            let key = std::ptr::from_ref(&shared.lock) as usize;
+            let out = crate::gc::traverse_locked(key, &visit, |visit| {
+                shared
+                    .lock
+                    .try_with(|held| crate::gc::Trace::trace(held, visit))
+            });
+            if crate::gc::in_collection() && shared.armed.load(Ordering::Acquire) {
+                shared.read.store(true, Ordering::Release);
+            }
+            out
+        })
+    }
+}
+
+/// What a finalizer that runs inside a collection does to an object the
+/// collection already traversed: `_gc_arc_reuse_answer()`, called from a
+/// `__del__` the collector runs. An `Arc` its holder alone holds is asked
+/// about (followed), dropped, and new ones are made until one takes the
+/// freed allocation's address or `ATTEMPTS` were made; the last one made is
+/// then shared (a clone, as a worker clones a port) and asked about. The
+/// answer is whether the collection follows it - `False` is the right one,
+/// it is shared. `None` outside a collection.
+#[pyfunction]
+pub(crate) fn _gc_arc_reuse_answer() -> Option<(bool, bool)> {
+    const ATTEMPTS: usize = 4096;
+    if !crate::gc::in_collection() {
+        return None;
+    }
+    let first = Arc::new([0u64; 4]);
+    let address = Arc::as_ptr(&first) as usize;
+    let _ = crate::gc::follows(&first);
+    drop(first);
+    let mut kept = Vec::new();
+    let mut reused = false;
+    for _ in 0..ATTEMPTS {
+        let made = Arc::new([0u64; 4]);
+        reused = Arc::as_ptr(&made) as usize == address;
+        kept.push(made);
+        if reused {
+            break;
+        }
+    }
+    let last = kept.last()?;
+    let shared = last.clone();
+    let answer = crate::gc::follows(last);
+    drop(shared);
+    Some((reused, answer))
+}
+
 enum Step {
     Emit(Shared),
     EmitRange(i64),

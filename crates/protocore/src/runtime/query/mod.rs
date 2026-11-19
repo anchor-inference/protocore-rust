@@ -1240,6 +1240,43 @@ fn ready_now(engine: &QueryEngine) -> f64 {
     engine.timer().now().as_secs_f64()
 }
 
+/// The end of a stream attempt that finished (`query.py:3756-3779`): its
+/// usage committed and `response_received` fired, each event yielded.
+async fn finish_attempt(
+    engine: &QueryEngine,
+    cx: &CallCx,
+    result: &stream::StreamAttemptResult,
+) -> Result<(), TurnError> {
+    let (retrying, spent) = engine.with_state_host(|s| {
+        (
+            s.per_turn.transient_stream_retry_count > 0,
+            (
+                s.total_usage.this_turn_input,
+                s.total_usage.this_turn_output,
+            ),
+        )
+    });
+    let kind = if retrying { "retry" } else { "inference" };
+    if let Some(evt) = commit_usage(engine, cx, usage(kind, spent.0, spent.1, true))? {
+        yield_event(engine, cx, evt).await?;
+    }
+    let (_received, evt) = fire_lifecycle(
+        engine,
+        cx,
+        HookEvent::ResponseReceived,
+        obj(json!({
+            "finish_reason": result.finish_reason,
+            "tool_call_count": result.tool_calls.len(),
+            "text_length": result.text_buffer.chars().count(),
+        })),
+    )
+    .await?;
+    if let Some(evt) = evt {
+        yield_event(engine, cx, evt).await?;
+    }
+    Ok(())
+}
+
 /// `_stream_one_assistant_message(engine, context)` (`query.py:3559-4879`):
 /// the loop of assistant messages of one user input. Each message opens a
 /// stream (re-streamed in place on a recovery), passes the seams of the
@@ -1415,40 +1452,20 @@ pub async fn stream_one_assistant_message(
                 }
                 Err(error) => return Err(error),
             };
-            let failure = match end {
-                stream::AttemptEnd::Finished => {
-                    let (retrying, spent) = engine.with_state_host(|s| {
-                        (
-                            s.per_turn.transient_stream_retry_count > 0,
-                            (
-                                s.total_usage.this_turn_input,
-                                s.total_usage.this_turn_output,
-                            ),
-                        )
-                    });
-                    let kind = if retrying { "retry" } else { "inference" };
-                    if let Some(evt) =
-                        commit_usage(engine, cx, usage(kind, spent.0, spent.1, true))?
-                    {
-                        yield_event(engine, cx, evt).await?;
-                    }
-                    let (_received, evt) = fire_lifecycle(
-                        engine,
-                        cx,
-                        HookEvent::ResponseReceived,
-                        obj(json!({
-                            "finish_reason": result.finish_reason,
-                            "tool_call_count": result.tool_calls.len(),
-                            "text_length": result.text_buffer.chars().count(),
-                        })),
-                    )
-                    .await?;
-                    if let Some(evt) = evt {
-                        yield_event(engine, cx, evt).await?;
-                    }
-                    None
-                }
-                stream::AttemptEnd::Raised(error) => {
+            // The usage and `response_received` are inside the attempt's
+            // inner `try` (`:3756-3779`): an exception the consumer throws in
+            // at one of their events fails the attempt as a raise there does.
+            let raised = match end {
+                stream::AttemptEnd::Finished => match finish_attempt(engine, cx, &result).await {
+                    Ok(()) => None,
+                    Err(TurnError::Port(error)) if cx.took_thrown() => Some(error),
+                    Err(error) => return Err(error),
+                },
+                stream::AttemptEnd::Raised(error) => Some(error),
+            };
+            let failure = match raised {
+                None => None,
+                Some(error) => {
                     let raised = error.raised();
                     let class = raised
                         .class()
@@ -1461,10 +1478,18 @@ pub async fn stream_one_assistant_message(
                     payload.insert("error_type".into(), Value::from(class));
                     let (_errored, evt) =
                         fire_lifecycle(engine, cx, HookEvent::RequestError, payload).await?;
-                    if let Some(evt) = evt {
-                        yield_event(engine, cx, evt).await?;
+                    match evt {
+                        None => Some(error),
+                        // The `request_error` event is yielded inside the
+                        // outer `try` (`:3792`): what the consumer throws in
+                        // there is the attempt's failure in place of the
+                        // first one.
+                        Some(evt) => match yield_event(engine, cx, evt).await {
+                            Ok(()) => Some(error),
+                            Err(TurnError::Port(thrown)) if cx.took_thrown() => Some(thrown),
+                            Err(other) => return Err(other),
+                        },
                     }
-                    Some(error)
                 }
             };
             if let Some(error) = failure {

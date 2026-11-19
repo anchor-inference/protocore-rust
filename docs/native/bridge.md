@@ -369,18 +369,29 @@ while the object still holds it: its weak references are cleared and its
 `__del__` runs, although the check after the finalizers then keeps it. So the
 binding puts a hook into `gc.callbacks` at import, and each traversal answer is
 taken once per collection, between the hook's `start` and `stop`, and kept
-(`crates/protocore-py/src/gc.rs`, `decided`): a lock found free in the first
-pass is waited for in the next ones (its holder is a worker, which never waits
-for the GIL under a native lock; the wait is bounded at 1 s for a holder that
-does), one found busy is not read again. A host that takes the hook out of
-`gc.callbacks` gets the answers of each pass as they come, as before.
+(`crates/protocore-py/src/gc.rs`, `decided`). An answer about an `Arc` keeps
+a weak count of its allocation until the collection stops, so no object a
+finalizer makes between the passes takes its address and its answer. A lock is
+read once per collection, the first time it is asked and only if it is free
+then, never waited for: what that read visited is kept, each object with a
+reference of the collection's own, and visited in every later pass, whoever
+holds the lock by then; a lock found busy is not read in that collection. A
+host that takes the hook out of `gc.callbacks` gets the answers of each pass
+as they come, as before; `protocore.native.runtime_info()["gc_hook_installed"]`
+says whether it is in place.
 `test_rt_gc_traverse_stable.py` changes such state from a thread of its own
 while the host collects.
 
 A turn stream reports its event loop and its consumer's task, and a clear
 drops them, so a task whose result is a stream it ran to the end is collected.
-A stream left mid-turn is held by the runtime, which polls the turn and keeps
-the consumer's task until the turn ends.
+The drive, which the runtime's thread that polls the turn shares, keeps only a
+weak reference to the consumer's task, and that task's context
+(`task.get_context()`, in a copy of which the drive's later calls are made):
+a stream left mid-turn in a cycle through its task is garbage the collector
+finds while the turn still waits for its consumer, and once the stream goes
+the turn is closed, as the pin's generator is left when it is collected
+(`test_rt_stream_cycles.py`, with the pin's answer from
+`test_rt_stream_abandon_probe.py`).
 
 ## exc_info
 

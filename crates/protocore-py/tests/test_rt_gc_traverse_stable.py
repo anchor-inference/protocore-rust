@@ -154,3 +154,69 @@ def test_turns_on_workers_and_a_collecting_thread_leave_the_host_objects_whole()
         collector.join()
         if force is not None:
             force(None)
+
+
+reuse_answer = getattr(_native, "_gc_arc_reuse_answer", None)
+
+
+@pytest.mark.skipif(reuse_answer is None, reason="needs the rt-testing feature")
+def test_an_arc_made_where_a_finalizer_freed_one_is_answered_for_itself() -> None:
+    """A finalizer the collector runs drops an ``Arc`` the collection already
+    answered (followed: its holder alone held it) and makes others until one
+    takes the freed address; that one is shared. It must not inherit the
+    freed one's answer: a shared ``Arc`` is not followed."""
+    answers: list = []
+
+    class Finalizes:
+        def __init__(self) -> None:
+            self.cycle = self
+
+        def __del__(self) -> None:
+            answers.append(reuse_answer())
+
+    Finalizes()
+    gc.collect()
+    assert answers, "the finalizer did not run in the collection"
+    assert answers[0] is not None, "the finalizer ran outside a collection the hook opened"
+    reused, followed = answers[0]
+    assert followed is False, f"a shared Arc was followed (its address reused: {reused})"
+
+
+HoldProbe = getattr(_native, "_GcLockHoldProbe", None)
+
+
+@pytest.mark.skipif(HoldProbe is None, reason="needs the rt-testing feature")
+def test_a_lock_taken_after_the_first_pass_and_held_past_any_wait_keeps_its_object() -> None:
+    """The lock is free when the collection first reads it, then a thread
+    takes it and keeps it for longer than a traversal would wait: the later
+    passes still see the object the first one saw."""
+    ballast = _ballast()
+    Record.finalized.clear()
+    record = Record()
+    alive = weakref.ref(record)
+    probe = HoldProbe(record, 1500)
+    del record
+    probe.arm()
+    gc.collect()
+    assert alive() is not None, "the collection cleared the weak reference while the probe held it"
+    assert Record.finalized == [], "the collection finalized it while the probe held it"
+    held = probe.get()
+    assert held is alive()
+    assert held.payload == [1, 2, 3]
+    del held, ballast
+
+
+
+
+def test_the_runtime_says_whether_the_collection_hook_is_in_place() -> None:
+    """``gc.callbacks`` holds the wheel's hook from import on; a host that
+    resets the list is told by ``runtime_info()``."""
+    info = getattr(_native, "runtime_info")
+    assert info()["gc_hook_installed"] is True
+    saved = list(gc.callbacks)
+    try:
+        gc.callbacks.clear()
+        assert info()["gc_hook_installed"] is False
+    finally:
+        gc.callbacks[:] = saved
+    assert info()["gc_hook_installed"] is True
