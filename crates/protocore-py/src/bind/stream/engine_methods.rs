@@ -38,7 +38,7 @@ macro_rules! int_slot {
                 .into_py_any(py)
         }
         fn $set(engine: &QueryEngine, value: &Bound<'_, PyAny>) -> PyResult<()> {
-            let value: i64 = value.extract()?;
+            let value = crate::engine::slot_attrs::engine_count(stringify!($field), value)?;
             engine.with_state_host(|s: &mut EngineState| s.$field = value);
             Ok(())
         }
@@ -61,7 +61,7 @@ fn get_retry_count(engine: &QueryEngine, py: Python<'_>) -> PyResult<Py<PyAny>> 
 }
 
 fn set_retry_count(engine: &QueryEngine, value: &Bound<'_, PyAny>) -> PyResult<()> {
-    let value: i64 = value.extract()?;
+    let value = crate::engine::slot_attrs::engine_count("_transient_stream_retry_count", value)?;
     engine.with_state_host(|s| s.per_turn.transient_stream_retry_count = value);
     Ok(())
 }
