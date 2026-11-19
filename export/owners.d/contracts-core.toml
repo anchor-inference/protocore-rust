@@ -74,6 +74,7 @@ files = [
     "export/owners.d/contracts-core.toml",
     "crates/protocore/tests/contracts_core_*.rs",
     "crates/protocore/tests/contracts_core/**",
+    "crates/protocore/tests/contracts_python_int_versions.rs",
     "crates/protocore-py/tests/test_contracts_core_*.py",
     "crates/protocore/src/contracts/attempt_ledger/**",
     "crates/protocore/src/contracts/events/**",

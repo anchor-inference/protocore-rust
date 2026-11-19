@@ -15,6 +15,7 @@ files = [
     "crates/protocore-py/src/bind/prompts.rs",
     "export/gate/golden_cases/prompts.py",
     "export/gate/golden/prompts.jsonl",
+    "export/gate/golden/prompts-py3*.jsonl",
     "crates/protocore/tests/golden_prompts.rs",
     "export/facade/native.d/prompts.toml",
     "export/gate/subsets.d/prompts.toml",

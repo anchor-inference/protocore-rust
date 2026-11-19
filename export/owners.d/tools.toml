@@ -41,6 +41,7 @@ files = [
     "crates/protocore/tests/tools_*.rs",
     "crates/protocore/tests/tools/**",
     "crates/protocore-py/tests/test_tools_*.py",
+    "crates/protocore-py/tests/test_unicode_by_interpreter.py",
     "crates/protocore-py/src/bind/tools/**",
     "crates/protocore/src/runtime/text_analysis/**",
     "export/scripts/gen_text_tables.py",
