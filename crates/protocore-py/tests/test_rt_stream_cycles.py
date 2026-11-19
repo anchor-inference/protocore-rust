@@ -144,7 +144,8 @@ def test_a_context_var_that_refers_to_the_task_does_not_keep_the_cycle(finish: b
             del task
         if loop_open:
             # What the loop still holds of the last task (its callbacks) goes
-            # with its next iterations.
+            # with its next iterations. The loop's own reader of the native
+            # turns' wake-ups keeps no consumer's context.
             for _ in range(3):
                 loop.run_until_complete(asyncio.sleep(0))
         else:
