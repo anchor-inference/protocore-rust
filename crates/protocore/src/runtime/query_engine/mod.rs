@@ -1067,29 +1067,35 @@ impl QueryEngine {
         let (now_monotonic, now_epoch) = (clock.monotonic(), clock.time());
         let fresh = self.fresh();
         // A tool result the caller brings (the answer to a question the run
-        // parked on) is folded into the run's precondition progress once it
-        // is in history (`observe_injected_result_message`, `:2041`), before
-        // the turn is counted: an `IndexError` there leaves the message in
-        // the history and the turn uncounted, as the reference does.
-        let injected = initial_message
+        // parked on) is folded into the run's precondition progress as the
+        // history will be once it is appended (`observe_injected_result_message`,
+        // `:2041`), before the turn is counted. The fold runs first, outside
+        // the state's lock (it takes the engine's slots and reads the
+        // history, locks of the same level); the append, the turn count and
+        // the per-turn reset then share one hold, so nothing sees the message
+        // in the history at the old count. An `IndexError` of the fold still
+        // leaves the message in the history and the turn uncounted, as the
+        // reference does.
+        let continuation = initial_message.is_none();
+        let folded = match initial_message
             .as_ref()
             .filter(|m| m.role == crate::contracts::types::MessageRole::Tool)
-            .cloned();
-        let continuation = initial_message.is_none();
-        self.with_state_host(|s| {
+        {
+            Some(injected) => {
+                crate::runtime::run_tool_preconditions::observe_injected_result_before_append(
+                    self, injected,
+                )
+            }
+            None => Ok(()),
+        };
+        let admitted = self.with_state_host(|s| {
             match initial_message {
                 None => history::check_continuation(s.history.read(&fresh))?,
                 Some(message) => s.history.push(message),
             }
-            Ok::<(), AdmissionError>(())
-        })?;
-        // Not under the lock: the fold takes the engine's slots and reads
-        // the history, locks of the same level.
-        if let Some(injected) = &injected {
-            crate::runtime::run_tool_preconditions::observe_injected_result_message(self, injected)
-                .map_err(|_| AdmissionError::PreconditionIndex)?;
-        }
-        let admitted = self.with_state_host(|s| {
+            if folded.is_err() {
+                return Err(AdmissionError::PreconditionIndex);
+            }
             // Every way in (a setter, a resume) holds the count to
             // `±(2**53 - 1)`, so the step stays far below `i64::MAX`; the
             // saturation only makes a broken invariant a wrong count, never a
@@ -1106,8 +1112,8 @@ impl QueryEngine {
             if s.run_started_epoch == 0.0 {
                 s.run_started_epoch = now_epoch;
             }
-            Admitted { _private: () }
-        });
+            Ok(Admitted { _private: () })
+        })?;
         Ok(admitted)
     }
 

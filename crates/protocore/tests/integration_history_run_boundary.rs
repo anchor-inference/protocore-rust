@@ -895,6 +895,15 @@ const REGISTRY: &[Declaration] = &[
         ],
     ),
     entry(
+        "runtime/run_tool_preconditions.rs::observe_injected",
+        Claim::RunScoped,
+        "names each result's call through tool_name_in_history over the history it is given (with \
+         the message appended before an admission), which draws from this_run_messages",
+        &[
+            "integration_history_run_boundary.rs::a_seeded_turn_does_not_answer_a_question_keyed_on_this_runs_call",
+        ],
+    ),
+    entry(
         "runtime/run_tool_preconditions.rs::tool_name_in_history",
         Claim::Boundary,
         "draws the call's name from this_run_messages",
@@ -1009,6 +1018,7 @@ const PINNED_ENTRIES: &[(&str, &[&str])] = &[
             "runtime/query/dispatch/serial.rs::history_tool_result_is_terminal",
             "runtime/query/resume.rs::history_has_tool_result",
             "runtime/query/terminal.rs::maybe_drive_longfile_convergence",
+            "runtime/run_tool_preconditions.rs::observe_injected",
             "runtime/run_tool_preconditions.rs::observe_injected_result_message",
         ],
     ),
