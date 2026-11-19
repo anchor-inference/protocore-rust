@@ -17,7 +17,7 @@ use reqwest::header::HeaderMap;
 use serde_json::{Map, Value, json};
 
 use crate::host::Host;
-use crate::http::{transport_error, with_headers};
+use crate::http::{BodyError, BodyPart, read_limited, too_large, transport_error, with_headers};
 use crate::provider::ProviderError;
 use crate::spec::TokenizeDialect;
 use crate::transport::Transport;
@@ -39,6 +39,7 @@ pub struct TokenizeCounter {
     headers: HeaderMap,
     endpoint_name: String,
     unavailable: AtomicBool,
+    max_response_bytes: usize,
 }
 
 impl TokenizeCounter {
@@ -59,7 +60,15 @@ impl TokenizeCounter {
             headers,
             endpoint_name: endpoint_name.to_owned(),
             unavailable: AtomicBool::new(false),
+            max_response_bytes: crate::spec::DEFAULT_MAX_RESPONSE_BYTES,
         }
+    }
+
+    /// The most bytes of an answer read (`HttpOptions::max_response_bytes`).
+    #[must_use]
+    pub fn with_max_response_bytes(mut self, limit: usize) -> Self {
+        self.max_response_bytes = limit;
+        self
     }
 
     /// `available`: `false` once the server has said it has no counting route.
@@ -150,6 +159,14 @@ impl TokenizeCounter {
             let posted = host
                 .call(transport.post(host, &format!("{}{path}", self.root), body, &pairs))
                 .await?;
+            if posted.body.len() > self.max_response_bytes {
+                return Err(too_large(
+                    &self.endpoint_name,
+                    BodyPart::Response,
+                    self.max_response_bytes,
+                )
+                .into());
+            }
             (posted.status, posted.body)
         } else {
             let reply = host
@@ -162,11 +179,18 @@ impl TokenizeCounter {
                     .send()
                     .await?;
                     let status = response.status().as_u16();
-                    let text = response.bytes().await?;
-                    Ok::<_, reqwest::Error>((status, text))
+                    let text = read_limited(response, self.max_response_bytes).await?;
+                    Ok::<_, BodyError>((status, text))
                 })
                 .await?;
-            reply.map_err(|error| transport_error(&self.endpoint_name, &error))?
+            reply.map_err(|error| match error {
+                BodyError::Http(error) => transport_error(&self.endpoint_name, &error),
+                BodyError::TooLarge => too_large(
+                    &self.endpoint_name,
+                    BodyPart::Response,
+                    self.max_response_bytes,
+                ),
+            })?
         };
         let text = String::from_utf8_lossy(&text).into_owned();
         if NO_ROUTE.contains(&status) {

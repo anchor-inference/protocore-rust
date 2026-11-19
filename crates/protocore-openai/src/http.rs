@@ -270,6 +270,84 @@ fn describe(error: &reqwest::Error) -> String {
     text
 }
 
+/// What a body is read as when it is refused for its size.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum BodyPart {
+    /// A whole response body (`HttpOptions::max_response_bytes`).
+    Response,
+    /// The body of a refusal (`HttpOptions::max_error_body_bytes`).
+    Refusal,
+    /// One event of a stream (`HttpOptions::max_sse_event_bytes`).
+    Event,
+}
+
+impl BodyPart {
+    fn said(self) -> (&'static str, &'static str) {
+        match self {
+            Self::Response => ("response body", "max_response_bytes"),
+            Self::Refusal => ("body of the refusal", "max_error_body_bytes"),
+            Self::Event => ("event of the stream", "max_sse_event_bytes"),
+        }
+    }
+}
+
+/// The error for a response that passed one of the body limits of
+/// `HttpOptions`: an `LLMProviderError`, as a broken transfer is. A server
+/// that sends this much once sends it again, so it is not retryable.
+pub fn too_large(endpoint_name: &str, part: BodyPart, limit: usize) -> LlmError {
+    let (what, option) = part.said();
+    let detail = format!("the {what} passed {limit} bytes (HttpOptions.{option})");
+    LlmError::new(
+        LlmErrorKind::Provider,
+        format!("{endpoint_name}: {detail}; the rest was not read"),
+        None,
+        Some(ProviderFailure::new(R::ServerError, false, detail)),
+    )
+}
+
+/// Why a body was not read whole.
+#[derive(Debug)]
+pub enum BodyError {
+    /// The transfer failed.
+    Http(reqwest::Error),
+    /// The body passed the limit; what is left was not read.
+    TooLarge,
+}
+
+impl From<reqwest::Error> for BodyError {
+    fn from(error: reqwest::Error) -> Self {
+        Self::Http(error)
+    }
+}
+
+/// A body read to its end, chunk by chunk, refused once it passes `limit`
+/// bytes (decoded bytes: a compressed body is counted as it unpacks). A
+/// `Content-Length` past the limit is refused before a byte is read.
+pub async fn read_limited(
+    mut response: reqwest::Response,
+    limit: usize,
+) -> Result<bytes::Bytes, BodyError> {
+    if response
+        .content_length()
+        .is_some_and(|length| usize::try_from(length).map_or(true, |length| length > limit))
+        && response
+            .headers()
+            .get(reqwest::header::CONTENT_ENCODING)
+            .is_none()
+    {
+        return Err(BodyError::TooLarge);
+    }
+    let mut body = bytes::BytesMut::new();
+    while let Some(chunk) = response.chunk().await? {
+        if body.len() + chunk.len() > limit {
+            return Err(BodyError::TooLarge);
+        }
+        body.extend_from_slice(&chunk);
+    }
+    Ok(body.freeze())
+}
+
 /// `_transport_error`: the error for a request that never got an answer,
 /// verdict attached. A timeout is a timeout; a connection that could not be
 /// made, was reset, or broke mid-stream is `connection`, so a dead endpoint

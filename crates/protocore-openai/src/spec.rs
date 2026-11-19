@@ -224,7 +224,35 @@ pub struct HttpOptions {
     /// default: the reference's client is `httpx.AsyncClient()`, whose
     /// `trust_env` is.
     pub trust_env: bool,
+    /// The most bytes of a whole response body the client reads: a
+    /// completion's JSON, a counting route's answer. `httpx` reads any size;
+    /// past this the call is an `LLMProviderError` and the rest is not read.
+    /// 64 MiB is a hundred times a 128k-token completion's JSON.
+    pub max_response_bytes: usize,
+    /// The most bytes of the body of a refusal (an HTTP status of 400 or
+    /// more) the client reads. Its verdict reads the status, the headers and
+    /// the first few hundred characters of the text; 1 MiB is far past any
+    /// server's error document.
+    pub max_error_body_bytes: usize,
+    /// The most bytes one event of a stream may hold before its end: the
+    /// unfinished line and the `data` lines joined so far. An event is one
+    /// chunk of a completion (a few hundred bytes); 16 MiB holds a server that
+    /// sends a whole answer in one.
+    pub max_sse_event_bytes: usize,
+    /// How long, in milliseconds, the body of a stream is still read after
+    /// `[DONE]` so that its connection goes back to the pool; past it the
+    /// connection is closed. The stream itself never waits for it.
+    pub drain_after_done_ms: u64,
 }
+
+/// [`HttpOptions::max_response_bytes`] by default: 64 MiB.
+pub const DEFAULT_MAX_RESPONSE_BYTES: usize = 64 << 20;
+/// [`HttpOptions::max_error_body_bytes`] by default: 1 MiB.
+pub const DEFAULT_MAX_ERROR_BODY_BYTES: usize = 1 << 20;
+/// [`HttpOptions::max_sse_event_bytes`] by default: 16 MiB.
+pub const DEFAULT_MAX_SSE_EVENT_BYTES: usize = 16 << 20;
+/// [`HttpOptions::drain_after_done_ms`] by default: 5 s.
+pub const DEFAULT_DRAIN_AFTER_DONE_MS: u64 = 5_000;
 
 impl Default for HttpOptions {
     fn default() -> Self {
@@ -233,6 +261,10 @@ impl Default for HttpOptions {
             http2: false,
             proxy: None,
             trust_env: true,
+            max_response_bytes: DEFAULT_MAX_RESPONSE_BYTES,
+            max_error_body_bytes: DEFAULT_MAX_ERROR_BODY_BYTES,
+            max_sse_event_bytes: DEFAULT_MAX_SSE_EVENT_BYTES,
+            drain_after_done_ms: DEFAULT_DRAIN_AFTER_DONE_MS,
         }
     }
 }
@@ -344,6 +376,14 @@ impl EndpointSpec {
         if self.first_byte_timeout_seconds.is_nan() || self.first_byte_timeout_seconds < 0.0 {
             return Err(SpecError(format!(
                 "endpoint {name}: first_byte_timeout_seconds cannot be negative"
+            )));
+        }
+        if self.http.max_response_bytes == 0
+            || self.http.max_error_body_bytes == 0
+            || self.http.max_sse_event_bytes == 0
+        {
+            return Err(SpecError(format!(
+                "endpoint {name}: the body limits of http must be positive"
             )));
         }
         if !(0..=3).contains(&self.first_byte_retries) {
