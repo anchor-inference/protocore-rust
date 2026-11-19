@@ -172,12 +172,80 @@ def test_a_sample_starts_after_a_full_collection_outside_its_timing(monkeypatch)
     assert events == ["collect", "call"] * 4
 
 
-def test_the_components_measure_what_a_full_collection_costs_beside_the_pin():
+def _components():
     sys.path.insert(0, str(ROOT / "bench"))
-    source = (ROOT / "bench" / "components.py").read_text(encoding="utf-8")
-    assert "_collector_rows(repeat)" in source
-    assert 'f"gc full collect h={SNAPSHOT_HISTORY}"' in source
-    assert 'f"gc tracked objects h={SNAPSHOT_HISTORY}"' in source
+    spec = importlib.util.spec_from_file_location("_components_for_tests", ROOT / "bench" / "components.py")
+    module = importlib.util.module_from_spec(spec)
+    sys.modules[spec.name] = module
+    spec.loader.exec_module(module)
+    return module
+
+
+def test_the_collector_rows_time_full_collections_over_a_live_history(monkeypatch):
+    components = _components()
+    monkeypatch.setattr(components, "SNAPSHOT_HISTORY", 40)
+    real_collect = components.gc.collect
+    collected: list[int] = []
+    alive: list[int] = []
+
+    def collect(*args):
+        collected.append(1)
+        return real_collect(*args)
+
+    built = components._history
+
+    def history(n):
+        made = built(n)
+        alive.append(len(made))
+        return made
+
+    monkeypatch.setattr(components.gc, "collect", collect)
+    monkeypatch.setattr(components, "_history", history)
+    timed, tracked = components._collector_rows(3)
+    assert alive == [40]
+    # One collection before the count, then the warm-up and three timed ones.
+    assert len(collected) == 1 + 1 + 3
+    assert timed["name"] == "gc full collect h=40" and timed["unit"] == "ms" and timed["n"] == 3
+    assert 0 < timed["median"] <= timed["p95"]
+    assert tracked["name"] == "gc tracked objects h=40" and tracked["unit"] == "objects"
+    assert tracked["median"] == tracked["p95"] > 40 and tracked["n"] == 1
+
+
+def test_the_collector_measure_times_the_call_and_reports_what_stops_it():
+    components = _components()
+    calls: list[int] = []
+    row = components._measure("x", 4, lambda: calls.append(1))
+    assert len(calls) == 5 and row["n"] == 4 and row["median"] >= 0 and row["p95"] >= row["median"]
+
+    def broken():
+        raise RuntimeError("down")
+
+    assert "down" in components._measure("y", 2, broken)["unavailable"]
+
+
+def _collector_parts(collect: float, tracked: float) -> dict:
+    return {"results": [{"name": "gc full collect h=3000", "median": collect},
+                        {"name": "gc tracked objects h=3000", "median": tracked}]}
+
+
+@pytest.mark.parametrize(("collect", "tracked", "state"), [
+    (4.0, 60_000.0, "pass"),      # the wheel well under the pin
+    (10.0, 85_000.0, "pass"),     # within the noise of a full collection
+    (10.5, 85_000.0, "miss"),     # beyond it
+    (8.0, 89_000.0, "pass"),      # a count within its 5 %
+    (8.0, 89_500.0, "miss"),      # a count beyond it
+])
+def test_the_collector_target_holds_the_wheel_to_the_pin(collect: float, tracked: float, state: str):
+    gate = _bench_gate()
+    (verdict,) = gate.judge_collector(_collector_parts(8.0, 85_000.0), _collector_parts(collect, tracked))
+    assert verdict["target"] == "collector" and verdict["state"] == state, verdict
+
+
+def test_a_collector_row_missing_on_either_side_is_not_a_pass():
+    gate = _bench_gate()
+    wheel = {"results": [{"name": "gc full collect h=3000", "unavailable": "x"}]}
+    (verdict,) = gate.judge_collector(_collector_parts(8.0, 85_000.0), wheel)
+    assert verdict["state"] == "not yet native"
 
 
 def test_the_gate_runs_the_bench_smoke_after_the_upstream_step():
