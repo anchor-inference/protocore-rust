@@ -1618,7 +1618,8 @@ impl QueryEngineCore {
     }
 
     #[setter]
-    fn set_turn_count(&self, value: i64) -> PyResult<()> {
+    fn set_turn_count(&self, value: Bound<'_, PyAny>) -> PyResult<()> {
+        let value = crate::engine::slot_attrs::engine_count("turn_count", &value)?;
         self.engine("turn_count")?
             .with_state_host(|s| s.turn_count = value);
         Ok(())
