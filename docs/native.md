@@ -378,6 +378,33 @@ page of the area that has them under "Known differences".
     list(gc.callbacks)`, then `gc.callbacks[:] = saved`). Why not removed:
     CPython says when a collection starts and stops through this list only.
 
+17. **A provider's stream is let go when the attempt is done with it.** The
+    native turn holds the async iterator the provider's `stream_with_tools`
+    returned only while the attempt reads it: read to its `message_stop`,
+    failed, or left by a turn that is closed or has an exception thrown in,
+    the attempt drops its reference at once. Neither the turn nor the pin
+    calls `aclose()` itself; Python's finalization of async generators
+    closes the generator (the loop's finalizer hook schedules `aclose()`)
+    once the last reference goes. On the pin that reference lives in the
+    frames of `_drive_one_stream` and its callers until they are released,
+    so the provider's `finally` runs after the turn and, in a short turn,
+    after the code of the consumer that follows it; on the wheel it goes at
+    the attempt's end, and the `finally` runs on one of the loop's next
+    iterations - before or after `turn_end`, `run_finalize` and the
+    consumer's next line, as the loop schedules it. The events, values and
+    state of the turn are the same; only the moment of the provider's own
+    cleanup differs (`test_stream_provider_close_moment.py`: read to its end
+    first, closed once, by the end of the loop). Why it is better: what the
+    stream holds (an HTTP response, a connection of the pool, a file) is
+    released as soon as the turn no longer needs it, not when frames that
+    happen to hold it are. Closing it at a fixed point would be one more
+    call into the host on every attempt. Recipe for a host whose provider
+    relies on the pin's moment (work in its `finally` that expects the turn
+    to be over): do that work after the turn instead - in an observer of
+    `run_finalize`, or scheduled from the `finally` with
+    `asyncio.get_running_loop().call_soon(...)` - rather than in the
+    generator's `finally`.
+
 No longer a deviation, so as not to be looked for here: a `ToolDispatcher`
 the host puts at `engine._tool_dispatcher` is the one the turn dispatches
 through ([`native/dispatch.md`](native/dispatch.md)); a replaced reactive
@@ -485,18 +512,7 @@ depends on the pin's behaviour here gets the wheel's without a word.
 13. *Fixed since `14acf136`* (the user message a turn admits): see "Fixed since `14acf136`" below.
 14. *An accepted deviation since `33f8970a`* (the text of a `TypeError` PyO3
     writes): deviation 11 above.
-15. **When a provider's stream is closed.** The native turn closes the
-    provider's stream (`aclose()`) as soon as the attempt is done with it -
-    read to the end, failed, or left by a turn that is closed or has an
-    exception thrown in - so the provider's `finally` runs before the
-    turn's next coordinate (`turn_end`, `run_finalize`). The pin stops
-    iterating without closing it and leaves the async generator to Python's
-    finalization of async generators: its `finally` runs when the
-    generator is collected or the loop shuts its generators down, after
-    `run_finalize`, at a moment that depends on the collector. The values
-    and events of the turn are the same; only the moment of the provider's
-    own cleanup differs. Why not removed: a connection of the provider would
-    stay checked out until the collector ran.
+15. *An accepted deviation* (when a provider's stream is closed): deviation 17 above.
 
 Nothing is open beside them: every `source_shape` node has a substitute test
 and no node reaches a stand-in (counted at the top of this page). The benchmark targets and the node counts are
