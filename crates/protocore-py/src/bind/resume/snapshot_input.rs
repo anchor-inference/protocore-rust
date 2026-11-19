@@ -411,12 +411,20 @@ fn read<'py>(
             Number::from_f64(float).map_or(Value::Null, Value::Number),
         ));
     }
-    let as_list = |len: usize, iterable: &Bound<'py, PyAny>| -> PyResult<Read<'py>> {
-        spent.room_for(len, budget, field)?;
+    // At most `len` items of `iterable`: what a container that states its
+    // length yields past it (a subclass's own `__iter__`, a mapping whose
+    // `__len__` says less than its keys give) is not read, so the budget
+    // counted for `len` is what the read can cost.
+    let first = |len: usize, iterable: &Bound<'py, PyAny>| -> PyResult<Bound<'py, PyList>> {
         let list = PyList::empty(py);
-        for item in iterable.try_iter()? {
+        for item in iterable.try_iter()?.take(len) {
             list.append(item?)?;
         }
+        Ok(list)
+    };
+    let as_list = |len: usize, iterable: &Bound<'py, PyAny>| -> PyResult<Read<'py>> {
+        spent.room_for(len, budget, field)?;
+        let list = first(len, iterable)?;
         let len = list.len();
         Ok(Read::Container(Source::List(list, 0), len, false))
     };
@@ -437,8 +445,9 @@ fn read<'py>(
     if let Ok(mapping) = value.cast::<PyMapping>() {
         let len = mapping.len()?;
         spent.room_for(len.saturating_mul(2), budget, field)?;
-        let keys = mapping.keys()?;
-        let values = mapping.values()?;
+        let keys = first(len, &value.call_method0(pyo3::intern!(py, "keys"))?)?;
+        let values = first(len, &value.call_method0(pyo3::intern!(py, "values"))?)?;
+        let len = keys.len();
         return Ok(Read::Container(Source::Pairs(keys, values, 0), len, true));
     }
     if let Some(fields) = value.getattr_opt(pyo3::intern!(py, "__dataclass_fields__"))? {
