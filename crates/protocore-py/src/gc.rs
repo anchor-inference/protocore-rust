@@ -402,13 +402,6 @@ pub(crate) fn follows<T: ?Sized + 'static>(arc: &Arc<T>) -> bool {
     .0
 }
 
-/// Whether the host objects behind the ports of the engine at `key` are
-/// visited in this collection: while no drive ran on it when first asked
-/// (`idle`, [`decided`]).
-pub(crate) fn engine_ports_visited(key: usize, idle: impl FnOnce() -> bool) -> bool {
-    decided(Question::Engine(key), idle).0
-}
-
 /// Whether the host objects behind the ports of an engine are visited in
 /// this collection: while no drive ran on it when first asked (`idle`,
 /// [`decided`]). The engine is named by its [`HostRefs`], whose allocation
