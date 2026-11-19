@@ -124,7 +124,7 @@ fn usage_script(input: &Value) -> Value {
         let op = op.as_array().unwrap();
         if op[0] == "add" {
             let n = |i: usize| op[i].as_i64().unwrap();
-            u.add(n(1), n(2), n(3), n(4));
+            u.add(n(1), n(2), n(3), n(4)).unwrap();
         } else {
             u.reset_turn();
         }

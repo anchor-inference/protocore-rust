@@ -541,7 +541,12 @@ impl PyCompactionState {
                 let value = value.bind(py);
                 match index {
                     0 | 1 => {
-                        let count: i64 = value.extract()?;
+                        let name = if index == 0 {
+                            "compaction_state.retry_count"
+                        } else {
+                            "compaction_state.reactive_retry_count"
+                        };
+                        let count = crate::engine::slot_attrs::engine_count(name, value)?;
                         engine.with_state_host(|s| {
                             if index == 0 {
                                 s.compaction_state.retry_count = count;

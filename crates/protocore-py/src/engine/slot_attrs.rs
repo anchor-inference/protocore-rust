@@ -32,6 +32,35 @@ use pyo3::prelude::*;
 use protocore::exec::lock::{Level, LevelLock};
 use protocore::runtime::query_engine::QueryEngine;
 
+/// A number the host writes into one of the engine's counters
+/// (`engine.turn_count = n`, `engine._tool_call_ledger_seq = n`, …), held to
+/// the range a resumed counter is held to
+/// (`resume::SNAPSHOT_NUMBER_LIMIT`, `±(2**53 - 1)`).
+///
+/// The reference stores any Python integer and counts on from it; the
+/// native engine counts in `i64`, and a counter within this range can be
+/// stepped `2**63 - 2**53` times before an `i64` would overflow. Past it
+/// the write is refused with `ValueError` naming the attribute, and nothing
+/// changed, instead of a panic at the counter's next step.
+pub(crate) fn engine_count(name: &str, value: &Bound<'_, PyAny>) -> PyResult<i64> {
+    let limit = protocore::runtime::query_engine::resume::SNAPSHOT_NUMBER_LIMIT;
+    let refused = || {
+        pyo3::exceptions::PyValueError::new_err(format!(
+            "engine.{name} = {value} is outside the range a native engine counts from \
+             (-{limit}..{limit})"
+        ))
+    };
+    let count: i64 = match value.extract() {
+        Ok(count) => count,
+        Err(_) if value.is_instance_of::<pyo3::types::PyInt>() => return Err(refused()),
+        Err(error) => return Err(error),
+    };
+    if count.unsigned_abs() > limit.unsigned_abs() {
+        return Err(refused());
+    }
+    Ok(count)
+}
+
 /// Reads the attribute off the crate engine.
 pub(crate) type SlotGet = fn(&QueryEngine, Python<'_>) -> PyResult<Py<PyAny>>;
 /// Writes the attribute into the crate engine.
@@ -127,7 +156,7 @@ pub(crate) fn register_own(py: Python<'_>) -> PyResult<()> {
         engine.with_state_host(|s| s.wire_round_seq).into_py_any(py)
     }
     fn set_wire_round(engine: &QueryEngine, value: &Bound<'_, PyAny>) -> PyResult<()> {
-        let value: i64 = value.extract()?;
+        let value = engine_count("_wire_round_seq", value)?;
         engine.with_state_host(|s| s.wire_round_seq = value);
         Ok(())
     }
@@ -136,7 +165,7 @@ pub(crate) fn register_own(py: Python<'_>) -> PyResult<()> {
         engine.with_state_host(|s| s.block_idx).into_py_any(py)
     }
     fn set_block_idx(engine: &QueryEngine, value: &Bound<'_, PyAny>) -> PyResult<()> {
-        let value: i64 = value.extract()?;
+        let value = engine_count("_block_idx", value)?;
         engine.with_state_host(|s| s.block_idx = value);
         Ok(())
     }
@@ -151,7 +180,7 @@ pub(crate) fn register_own(py: Python<'_>) -> PyResult<()> {
             .into_py_any(py)
     }
     fn set_truncated_recovery(engine: &QueryEngine, value: &Bound<'_, PyAny>) -> PyResult<()> {
-        let value: i64 = value.extract()?;
+        let value = engine_count("_tool_call_truncated_recovery_count", value)?;
         engine.with_state_host(|s| s.per_turn.tool_call_truncated_recovery_count = value);
         Ok(())
     }
@@ -177,7 +206,7 @@ pub(crate) fn register_own(py: Python<'_>) -> PyResult<()> {
             .into_py_any(py)
     }
     fn set_pointer_attempts(engine: &QueryEngine, value: &Bound<'_, PyAny>) -> PyResult<()> {
-        let value: i64 = value.extract()?;
+        let value = engine_count("_pointer_answer_repair_attempts", value)?;
         engine.with_state_host(|s| s.pointer_answer_repair_attempts = value);
         Ok(())
     }

@@ -128,7 +128,7 @@ fn get_ledger_seq(engine: &QueryEngine, py: Python<'_>) -> PyResult<Py<PyAny>> {
 }
 
 fn set_ledger_seq(engine: &QueryEngine, value: &Bound<'_, PyAny>) -> PyResult<()> {
-    let value: i64 = value.extract()?;
+    let value = crate::engine::slot_attrs::engine_count("_tool_call_ledger_seq", value)?;
     engine.with_state_host(|s| s.tool_call_ledger_seq = value);
     Ok(())
 }

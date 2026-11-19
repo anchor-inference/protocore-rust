@@ -28,6 +28,10 @@ use crate::runtime::context::compaction::hex;
 use crate::runtime::context::compaction::{estimate_history_tokens_uncalibrated, py_round};
 use crate::runtime::tool_surface::{read_tool_surface, tool_surface_tokens};
 
+/// How far ahead a backoff the constants put past what an `Instant` holds
+/// is kept: a century, which is never in a process's life.
+const NEVER_AGAIN: Duration = Duration::from_secs(100 * 365 * 24 * 60 * 60);
+
 /// Request fields a request's size does not depend on.
 const SIZE_INDEPENDENT_FIELDS: [&str; 3] = ["max_tokens", "temperature", "observability"];
 
@@ -422,10 +426,14 @@ pub async fn count_request_tokens_exactly(
         Err(CountFailure::Raised(error)) => return Err(error),
         Err(CountFailure::Failed(error)) => {
             if let Some(cache) = cache {
-                let until = Instant::now()
-                    + Duration::from_secs_f64(
-                        rc.exact_token_count_failure_backoff_seconds.max(0.0),
-                    );
+                // A backoff past what an `Instant` holds is one that never
+                // ends: no deadline is kept and no count is tried again.
+                let now = Instant::now();
+                let until = now
+                    .checked_add(crate::exec::clock::seconds(
+                        rc.exact_token_count_failure_backoff_seconds,
+                    ))
+                    .unwrap_or_else(|| now + NEVER_AGAIN);
                 cache.with(|c| c.backoff_until = Some(until));
             }
             tracing::warn!(

@@ -950,6 +950,22 @@ pub fn record_plan_usage(
             message,
         ),
     })?;
+    // As the action stream: a count past what a report may state is the
+    // native engine's `OverflowError`, before anything was added.
+    for (key, count) in [
+        ("input_tokens", counts.input_tokens),
+        ("output_tokens", counts.output_tokens),
+        ("cache_read_tokens", counts.cache_read_tokens),
+        ("cache_creation_tokens", counts.cache_creation_tokens),
+    ] {
+        if count.unsigned_abs() > crate::runtime::usage::USAGE_COUNT_LIMIT.unsigned_abs() {
+            return Err(crate::runtime::query::stream::usage_overflow(format!(
+                "the plan call's usage {key} is {count}, past {}, the largest count a native \
+                 engine reads",
+                crate::runtime::usage::USAGE_COUNT_LIMIT
+            )));
+        }
+    }
     engine.charge_plan_usage(counts)
 }
 

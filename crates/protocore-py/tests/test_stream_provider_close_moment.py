@@ -4,7 +4,7 @@
 """The native turn lets a provider's stream go when the attempt is done
 with it.
 
-An accepted deviation (``docs/native.md``, 17): the attempt drops its
+An accepted deviation (``docs/native.md``, 19): the attempt drops its
 reference to the provider's async generator at its end and never closes it
 itself; Python's finalization of async generators closes it - on the loop's
 next iteration or later, so the moment against the turn's later coordinates

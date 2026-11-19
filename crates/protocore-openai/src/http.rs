@@ -349,6 +349,25 @@ pub async fn read_limited(
     Ok(body.freeze())
 }
 
+/// The first `limit` bytes of a body (decoded bytes), the rest not read: a
+/// refusal is classified by its status and the head of its text, so a long
+/// error page (a proxy's HTML) keeps the verdict its status gives it.
+pub async fn read_head(
+    mut response: reqwest::Response,
+    limit: usize,
+) -> Result<bytes::Bytes, reqwest::Error> {
+    let mut body = bytes::BytesMut::new();
+    while let Some(chunk) = response.chunk().await? {
+        let room = limit - body.len();
+        if chunk.len() >= room {
+            body.extend_from_slice(&chunk[..room]);
+            break;
+        }
+        body.extend_from_slice(&chunk);
+    }
+    Ok(body.freeze())
+}
+
 /// `_transport_error`: the error for a request that never got an answer,
 /// verdict attached. A timeout is a timeout; a connection that could not be
 /// made, was reset, or broke mid-stream is `connection`, so a dead endpoint

@@ -1090,7 +1090,11 @@ impl QueryEngine {
                 .map_err(|_| AdmissionError::PreconditionIndex)?;
         }
         let admitted = self.with_state_host(|s| {
-            s.turn_count += 1;
+            // Every way in (a setter, a resume) holds the count to
+            // `±(2**53 - 1)`, so the step stays far below `i64::MAX`; the
+            // saturation only makes a broken invariant a wrong count, never a
+            // panic.
+            s.turn_count = s.turn_count.saturating_add(1);
             let carried = continuation.then(|| rearm::take_forcing(s));
             rearm::reset_per_turn_state(s);
             if let Some(carried) = carried {
@@ -1576,7 +1580,8 @@ impl QueryEngine {
     pub fn record_tool_call(&self, name: &str, ok: bool) {
         let limit = self.rc().run_tool_call_ledger_max_entries;
         self.with_state_host(|s| {
-            s.tool_call_ledger_seq += 1;
+            // Held to `±(2**53 - 1)` where the host writes it (as `turn_count`).
+            s.tool_call_ledger_seq = s.tool_call_ledger_seq.saturating_add(1);
             if i64::try_from(s.tool_call_ledger.len()).unwrap_or(i64::MAX) >= limit {
                 s.tool_call_ledger_truncated = true;
                 return;

@@ -57,14 +57,15 @@ use serde_json::{Map, Value, json};
 use crate::failures::{classify_failure, error_for_response, read_error_body, stream_error_status};
 use crate::host::{self, Host, Waited};
 use crate::http::{
-    BodyError, BodyPart, build_client, header_map, read_limited, request_header_map, too_large,
-    transport_error, with_headers,
+    BodyError, BodyPart, build_client, header_map, read_head, read_limited, request_header_map,
+    too_large, transport_error, with_headers,
 };
 use crate::spec::{EndpointSpec, SpecError};
 use crate::stream::{
     AssemblerOptions, BodyLines, SseDecoder, SseItem, StreamAssembler, map_finish, normalize_usage,
 };
 use crate::tokenize::TokenizeCounter;
+use crate::transport::{HostBody, HostLine, ReadLimits};
 use crate::util::{head, json_dumps, json_loads, py_str, truthy};
 use crate::wire::{
     ImageLoader, apply_cache_control, apply_thinking, messages_to_wire, reasoning_envelope,
@@ -894,6 +895,16 @@ impl Inner {
     }
 
     /// The limit a whole body with `status` is read to.
+    /// What a host's client may read of a body (`HttpOptions`).
+    fn read_limits(&self) -> ReadLimits {
+        let http = &self.endpoint.http;
+        ReadLimits::new(
+            http.max_response_bytes,
+            http.max_error_body_bytes,
+            http.max_sse_event_bytes,
+        )
+    }
+
     fn body_limit(&self, status: i64) -> (BodyPart, usize) {
         if status >= 400 {
             (BodyPart::Refusal, self.endpoint.http.max_error_body_bytes)
@@ -1008,17 +1019,22 @@ impl Inner {
             let pairs = request_headers(&self.endpoint, Some(request));
             let url = self.endpoint.url("/chat/completions");
             let posted = host
-                .call(transport.post(host, &url, payload, &pairs))
+                .call(transport.post(host, &url, payload, &pairs, self.read_limits()))
                 .await
                 .map_err(|error| {
                     crate::transport::host_transport_error(&self.endpoint.name, error)
                 })?;
             let status = i64::from(posted.status);
             let (part, limit) = self.body_limit(status);
-            if posted.body.len() > limit {
-                return Err(too_large(&self.endpoint.name, part, limit).into());
-            }
-            (status, joined_headers(&posted.headers), posted.body)
+            let body = match posted.body {
+                HostBody::Read(body) if body.len() <= limit => body,
+                // A refusal is classified by its head (the helper keeps it).
+                HostBody::Read(body) if part == BodyPart::Refusal => body.slice(..limit),
+                // The client stopped at the limit, or (a client that reads
+                // past it) the body is refused now.
+                _ => return Err(too_large(&self.endpoint.name, part, limit).into()),
+            };
+            (status, joined_headers(&posted.headers), body)
         } else {
             let reply = host
                 .guarded(async {
@@ -1033,9 +1049,16 @@ impl Inner {
                     let status = i64::from(response.status().as_u16());
                     let headers = header_map(response.headers());
                     let (part, limit) = self.body_limit(status);
-                    let bytes = read_limited(response, limit)
-                        .await
-                        .map_err(|error| (error, part, limit))?;
+                    let bytes = if part == BodyPart::Refusal {
+                        // A refusal is read to its head and classified by it.
+                        read_head(response, limit)
+                            .await
+                            .map_err(|error| (BodyError::Http(error), part, limit))?
+                    } else {
+                        read_limited(response, limit)
+                            .await
+                            .map_err(|error| (error, part, limit))?
+                    };
                     Ok::<_, (BodyError, BodyPart, usize)>((status, headers, bytes))
                 })
                 .await?;
@@ -1096,7 +1119,12 @@ impl Inner {
             _ => Map::new(),
         };
         let normalized = self
-            .priced(host, request, normalize_usage(&raw_usage))
+            .priced(
+                host,
+                request,
+                normalize_usage(&raw_usage)
+                    .map_err(|e| usage_out_of_range(&self.endpoint.name, &e))?,
+            )
             .await?;
         self.observe_usage(host, request, purpose, &raw_usage, &normalized, started)
             .await?;
@@ -1208,6 +1236,26 @@ impl Drop for ReleaseGuard {
 }
 
 /// `_reported_counts`: whether the server reported any token count.
+/// A usage count past what the engine counts: the provider's error a reply
+/// it cannot read is (`ProviderFailure(server_error)`, as a reply that is not
+/// JSON), never a panic of the sum after it.
+fn usage_out_of_range(
+    endpoint_name: &str,
+    error: &crate::stream::UsageOutOfRange,
+) -> ProviderError {
+    LlmError::new(
+        LlmErrorKind::Provider,
+        format!("{endpoint_name}: {error}"),
+        None,
+        Some(ProviderFailure::new(
+            R::ServerError,
+            true,
+            error.to_string(),
+        )),
+    )
+    .into()
+}
+
 fn reported_counts(normalized: &Map<String, Value>) -> bool {
     ["input_tokens", "output_tokens"]
         .iter()
@@ -1441,9 +1489,15 @@ impl Reading {
                 if let Some(line) = self.first.take() {
                     return Ok(Some(line));
                 }
-                host.call(opened.line(host))
+                match host
+                    .call(opened.line(host))
                     .await
-                    .map_err(|error| crate::transport::host_transport_error(name, error))
+                    .map_err(|error| crate::transport::host_transport_error(name, error))?
+                {
+                    HostLine::Line(line) if line.len() <= self.limits.event => Ok(Some(line)),
+                    HostLine::End => Ok(None),
+                    _ => Err(too_large(name, BodyPart::Event, self.limits.event).into()),
+                }
             }
             Source::Closed => Ok(None),
         }
@@ -1460,21 +1514,23 @@ impl Reading {
                 };
                 let limit = self.limits.refusal;
                 Ok(host
-                    .guarded(read_limited(body.response, limit))
+                    .guarded(read_head(body.response, limit))
                     .await?
-                    .map_err(|error| match error {
-                        BodyError::Http(error) => transport_error(name, &error),
-                        BodyError::TooLarge => too_large(name, BodyPart::Refusal, limit),
-                    })?)
+                    .map_err(|error| transport_error(name, &error))?)
             }
             Source::Host(opened) => {
-                let body = host
+                let body = match host
                     .call(opened.read(host))
                     .await
-                    .map_err(|error| crate::transport::host_transport_error(name, error))?;
-                if body.len() > self.limits.refusal {
-                    return Err(too_large(name, BodyPart::Refusal, self.limits.refusal).into());
-                }
+                    .map_err(|error| crate::transport::host_transport_error(name, error))?
+                {
+                    // A refusal is classified by its head.
+                    HostBody::Read(body) if body.len() > self.limits.refusal => {
+                        body.slice(..self.limits.refusal)
+                    }
+                    HostBody::Read(body) => body,
+                    _ => return Err(too_large(name, BodyPart::Refusal, self.limits.refusal).into()),
+                };
                 Ok(body)
             }
             Source::Closed => Ok(Bytes::new()),
@@ -1690,7 +1746,12 @@ impl OpenAiStream {
                 let raw = self.assembler.usage.clone().unwrap_or_default();
                 let normalized = self
                     .inner
-                    .priced(host, &self.request, normalize_usage(&raw))
+                    .priced(
+                        host,
+                        &self.request,
+                        normalize_usage(&raw)
+                            .map_err(|e| usage_out_of_range(&self.inner.endpoint.name, &e))?,
+                    )
                     .await?;
                 self.inner
                     .observe_usage(
@@ -1753,15 +1814,24 @@ impl OpenAiStream {
         let outcome: Option<Result<Reading, ProviderError>> = if let Some(transport) =
             inner.options.transport.clone()
         {
-            let deadline = (timeout > 0.0).then(|| {
-                tokio::time::Instant::now()
-                    + Duration::try_from_secs_f64(timeout).unwrap_or(Duration::MAX)
-            });
+            // A timeout past what an `Instant` holds is no deadline.
+            let deadline = (timeout > 0.0)
+                .then(|| {
+                    tokio::time::Instant::now()
+                        .checked_add(Duration::try_from_secs_f64(timeout).unwrap_or(Duration::MAX))
+                })
+                .flatten();
             let pairs = request_headers(&inner.endpoint, Some(&self.request));
             let url = inner.endpoint.url("/chat/completions");
             match host
                 .call_until(
-                    transport.open(host, &url, self.payload.clone(), &pairs),
+                    transport.open(
+                        host,
+                        &url,
+                        self.payload.clone(),
+                        &pairs,
+                        inner.read_limits(),
+                    ),
                     deadline,
                 )
                 .await
@@ -1780,9 +1850,17 @@ impl OpenAiStream {
                             unreachable!("a host response")
                         };
                         match host.call_until(opened.line(host), deadline).await {
-                            Waited::Done(Ok(first)) => {
-                                reading.first = first;
+                            Waited::Done(Ok(HostLine::Line(first)))
+                                if first.len() <= reading.limits.event =>
+                            {
+                                reading.first = Some(first);
                                 Some(Ok(reading))
+                            }
+                            Waited::Done(Ok(HostLine::End)) => Some(Ok(reading)),
+                            Waited::Done(Ok(_)) => {
+                                let limit = reading.limits.event;
+                                reading.close(host).await?;
+                                Some(Err(too_large(name, BodyPart::Event, limit).into()))
                             }
                             waited => {
                                 // `except BaseException: await response.aclose()`.

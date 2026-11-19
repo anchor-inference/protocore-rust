@@ -251,6 +251,12 @@ impl Translator {
 
     fn run(&mut self) -> Result<(), Error> {
         while let Some(c) = self.peek(0) {
+            if self.out.len() > MAX_TRANSLATED_BYTES {
+                return Err(unread(format!(
+                    "the pattern spells out to more than {MAX_TRANSLATED_BYTES} bytes of classes \
+                     and case foldings; it is not read"
+                )));
+            }
             if self.scope.x {
                 if c.is_whitespace() {
                     self.at += 1;
@@ -474,19 +480,31 @@ impl Translator {
     }
 
     /// `{` at `at`: a repetition when `re` reads one (`{m}`, `{m,}`,
-    /// `{,n}`, `{m,n}`), else the character.
+    /// `{,n}`, `{m,n}`), else the character. As `re`'s parser, it reads
+    /// only digits and one comma after the `{`, so a pattern of unclosed
+    /// braces is read in time linear in its length.
     fn brace(&mut self) {
         let rest = &self.chars[self.at + 1..];
-        let close = rest.iter().position(|&c| c == '}');
+        let mut comma = None;
+        let mut close = None;
+        for (index, &c) in rest.iter().enumerate() {
+            match c {
+                '0'..='9' => {}
+                ',' if comma.is_none() => comma = Some(index),
+                '}' => {
+                    close = Some(index);
+                    break;
+                }
+                _ => break,
+            }
+        }
         if let Some(close) = close {
             let inner: String = rest[..close].iter().collect();
-            let (low, high) = match inner.split_once(',') {
-                Some((low, high)) => (low, Some(high)),
+            let (low, high) = match comma {
+                Some(at) => (&inner[..at], Some(&inner[at + 1..])),
                 None => (inner.as_str(), None),
             };
-            let digits = |s: &str| s.chars().all(|c| c.is_ascii_digit());
-            let valid =
-                digits(low) && high.is_none_or(digits) && !(low.is_empty() && high.is_none());
+            let valid = !(low.is_empty() && high.is_none());
             if valid {
                 let low = if low.is_empty() { "0" } else { low };
                 match high {
@@ -787,10 +805,82 @@ fn push_literal(out: &mut String, c: char) {
     }
 }
 
+/// The most bytes a translation may spell out (classes and case foldings are
+/// written out from the tables, a `\w` in a few kilobytes): past it the
+/// pattern is not read ([`Error`], not `refused_by_re`), before the engine
+/// is asked to compile it. Every pattern of the reference spells out to
+/// less than 64 KiB.
+pub const MAX_TRANSLATED_BYTES: usize = 16 << 20;
+
+/// The backtracking steps one search may take in the engine's virtual
+/// machine (`fancy-regex`), which runs every part with a look-around or a
+/// backreference, `\b` and `$` included: [`STEPS_PER_BYTE`] for each byte
+/// of the text, and never fewer than this. A search linear in the text
+/// (`\bREADME\b`) takes a few steps a byte, so it is always read to the
+/// end; one that backtracks without end on a short text (a nested
+/// repetition) gives up within a fraction of a second. The crate's default
+/// (10^6 steps whatever the text) gave up on a text of 600 000 characters,
+/// and a give-up read as no match.
+///
+/// Python's `re` has no such limit; a search past it is a
+/// [`MatchError`], never an answer.
+pub const BACKTRACK_LIMIT: usize = 1 << 21;
+
+/// The steps a search may take for each byte of its text, past
+/// [`BACKTRACK_LIMIT`].
+pub const STEPS_PER_BYTE: usize = 16;
+
+/// How many engines of growing budget a pattern may hold: each eight times
+/// the one before, from [`BACKTRACK_LIMIT`] (the last reads texts of
+/// hundreds of MiB). The engine for a budget is compiled when a text first
+/// needs it.
+const BUDGET_TIERS: usize = 5;
+
+/// The budget of tier `tier`.
+const fn tier_limit(tier: usize) -> usize {
+    BACKTRACK_LIMIT << (3 * tier)
+}
+
+/// The tier whose budget covers [`STEPS_PER_BYTE`] steps for each byte of a
+/// text of `len` bytes, or the last.
+fn tier_for(len: usize) -> usize {
+    let needed = len.saturating_mul(STEPS_PER_BYTE);
+    (0..BUDGET_TIERS)
+        .find(|&tier| tier_limit(tier) >= needed)
+        .unwrap_or(BUDGET_TIERS - 1)
+}
+
+/// A search the engine gave up on (its backtracking limit, [`BACKTRACK_LIMIT`]),
+/// where Python's `re` would have kept going and answered.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct MatchError {
+    pattern: String,
+    text_bytes: usize,
+    cause: String,
+}
+
+impl fmt::Display for MatchError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(
+            f,
+            "the pattern {:?} gave up on a text of {} bytes ({}); Python's re would have \
+             answered, so no answer is made up",
+            self.pattern, self.text_bytes, self.cause
+        )
+    }
+}
+
+impl std::error::Error for MatchError {}
+
 /// A compiled pattern of Python's `re`.
 #[derive(Debug, Clone)]
 pub struct Regex {
+    /// The engine of the smallest budget.
     engine: fancy_regex::Regex,
+    /// The engines of the larger budgets, compiled when first needed (from
+    /// the pattern again: its translation is not kept, a few KiB a pattern).
+    larger: [OnceLock<fancy_regex::Regex>; BUDGET_TIERS - 1],
+    flags: Flags,
     source: String,
 }
 
@@ -808,10 +898,13 @@ pub fn compile(pattern: &str, ignorecase: bool) -> Result<Regex, Error> {
 pub fn compile_with(pattern: &str, flags: Flags) -> Result<Regex, Error> {
     let translated = translate(pattern, flags)?;
     let engine = fancy_regex::RegexBuilder::new(&translated)
+        .backtrack_limit(tier_limit(0))
         .build()
         .map_err(|e| unread(e.to_string()))?;
     Ok(Regex {
         engine,
+        larger: Default::default(),
+        flags,
         source: pattern.to_string(),
     })
 }
@@ -822,59 +915,116 @@ impl Regex {
         &self.source
     }
 
-    /// `pattern.search(text) is not None`. A match the engine gives up on
-    /// (its backtracking limit) is none.
-    pub fn is_match(&self, text: &str) -> bool {
-        self.engine.is_match(text).unwrap_or(false)
+    /// The engine whose budget covers a search of `text`.
+    fn engine_for(&self, text: &str) -> &fancy_regex::Regex {
+        match tier_for(text.len()) {
+            0 => &self.engine,
+            tier => self.larger[tier - 1].get_or_init(|| {
+                translate(&self.source, self.flags)
+                    .ok()
+                    .and_then(|translated| {
+                        fancy_regex::RegexBuilder::new(&translated)
+                            .backtrack_limit(tier_limit(tier))
+                            .build()
+                            .ok()
+                    })
+                    // The same text compiled at the smallest budget.
+                    .unwrap_or_else(|| self.engine.clone())
+            }),
+        }
     }
 
-    /// `pattern.search(text)`.
-    pub fn find<'t>(&self, text: &'t str) -> Option<Match<'t>> {
-        self.engine.find(text).ok().flatten()
+    fn gave_up(&self, text: &str, error: &fancy_regex::Error) -> MatchError {
+        MatchError {
+            pattern: self.source.clone(),
+            text_bytes: text.len(),
+            cause: error.to_string(),
+        }
     }
 
-    /// `pattern.search(text)` with its groups.
-    pub fn captures<'t>(&self, text: &'t str) -> Option<Captures<'t>> {
-        self.engine.captures(text).ok().flatten()
+    /// What a search the engine gave up on answers to a caller that cannot
+    /// take an error: the crate's own patterns, each linear in the text
+    /// (searched within [`BACKTRACK_LIMIT`] on any text the engine holds).
+    /// Should it happen it is said, with an ERROR naming the pattern, and
+    /// read as no match.
+    fn said(&self, error: MatchError) {
+        tracing::error!(
+            target: "protocore.runtime.text_analysis",
+            "{error}; read as no match"
+        );
     }
 
-    /// `pattern.finditer(text)`, spans and groups.
-    pub fn captures_iter<'t>(&self, text: &'t str) -> Vec<Captures<'t>> {
+    /// `pattern.search(text) is not None`, or the [`MatchError`] of a
+    /// search the engine gave up on.
+    pub fn try_is_match(&self, text: &str) -> Result<bool, MatchError> {
+        self.engine_for(text)
+            .is_match(text)
+            .map_err(|e| self.gave_up(text, &e))
+    }
+
+    /// `pattern.search(text)`, or the [`MatchError`].
+    pub fn try_find<'t>(&self, text: &'t str) -> Result<Option<Match<'t>>, MatchError> {
+        self.engine_for(text)
+            .find(text)
+            .map_err(|e| self.gave_up(text, &e))
+    }
+
+    /// `pattern.search(text)` with its groups, or the [`MatchError`].
+    pub fn try_captures<'t>(&self, text: &'t str) -> Result<Option<Captures<'t>>, MatchError> {
+        self.engine_for(text)
+            .captures(text)
+            .map_err(|e| self.gave_up(text, &e))
+    }
+
+    /// `pattern.finditer(text)`, spans and groups, or the [`MatchError`].
+    pub fn try_captures_iter<'t>(&self, text: &'t str) -> Result<Vec<Captures<'t>>, MatchError> {
+        let engine = self.engine_for(text);
         let mut found = Vec::new();
         let mut at = 0;
         while at <= text.len() {
-            let Some(caps) = self.engine.captures_from_pos(text, at).ok().flatten() else {
+            let Some(caps) = engine
+                .captures_from_pos(text, at)
+                .map_err(|e| self.gave_up(text, &e))?
+            else {
                 break;
             };
             let whole = caps.get(0).expect("group 0");
             at = next_start(text, whole.start(), whole.end());
             found.push(caps);
         }
-        found
+        Ok(found)
     }
 
     /// `pattern.finditer(text)`: after a match, the next is searched for
     /// where it ended, an empty one there included; after an empty match,
-    /// one character on.
-    pub fn find_iter<'t>(&self, text: &'t str) -> Vec<Match<'t>> {
+    /// one character on. Or the [`MatchError`].
+    pub fn try_find_iter<'t>(&self, text: &'t str) -> Result<Vec<Match<'t>>, MatchError> {
+        let engine = self.engine_for(text);
         let mut found = Vec::new();
         let mut at = 0;
         while at <= text.len() {
-            let Some(hit) = self.engine.find_from_pos(text, at).ok().flatten() else {
+            let Some(hit) = engine
+                .find_from_pos(text, at)
+                .map_err(|e| self.gave_up(text, &e))?
+            else {
                 break;
             };
             at = next_start(text, hit.start(), hit.end());
             found.push(hit);
         }
-        found
+        Ok(found)
     }
 
     /// `pattern.sub(lambda _: replacement, text)`: every match replaced by
-    /// `replacement` as it is.
-    pub fn replace_all<'t>(&self, text: &'t str, replacement: &str) -> Cow<'t, str> {
-        let hits = self.find_iter(text);
+    /// `replacement` as it is, or the [`MatchError`] (nothing replaced).
+    pub fn try_replace_all<'t>(
+        &self,
+        text: &'t str,
+        replacement: &str,
+    ) -> Result<Cow<'t, str>, MatchError> {
+        let hits = self.try_find_iter(text)?;
         if hits.is_empty() {
-            return Cow::Borrowed(text);
+            return Ok(Cow::Borrowed(text));
         }
         let mut out = String::with_capacity(text.len());
         let mut last = 0;
@@ -884,7 +1034,59 @@ impl Regex {
             last = hit.end();
         }
         out.push_str(&text[last..]);
-        Cow::Owned(out)
+        Ok(Cow::Owned(out))
+    }
+
+    /// [`try_is_match`](Self::try_is_match) for the crate's own patterns
+    /// (see [`said`](Self::said)).
+    pub fn is_match(&self, text: &str) -> bool {
+        self.try_is_match(text).unwrap_or_else(|e| {
+            self.said(e);
+            false
+        })
+    }
+
+    /// [`try_find`](Self::try_find) for the crate's own patterns.
+    pub fn find<'t>(&self, text: &'t str) -> Option<Match<'t>> {
+        self.try_find(text).unwrap_or_else(|e| {
+            self.said(e);
+            None
+        })
+    }
+
+    /// [`try_captures`](Self::try_captures) for the crate's own patterns.
+    pub fn captures<'t>(&self, text: &'t str) -> Option<Captures<'t>> {
+        self.try_captures(text).unwrap_or_else(|e| {
+            self.said(e);
+            None
+        })
+    }
+
+    /// [`try_captures_iter`](Self::try_captures_iter) for the crate's own
+    /// patterns: no match at all when the search gave up.
+    pub fn captures_iter<'t>(&self, text: &'t str) -> Vec<Captures<'t>> {
+        self.try_captures_iter(text).unwrap_or_else(|e| {
+            self.said(e);
+            Vec::new()
+        })
+    }
+
+    /// [`try_find_iter`](Self::try_find_iter) for the crate's own patterns:
+    /// no match at all when the search gave up.
+    pub fn find_iter<'t>(&self, text: &'t str) -> Vec<Match<'t>> {
+        self.try_find_iter(text).unwrap_or_else(|e| {
+            self.said(e);
+            Vec::new()
+        })
+    }
+
+    /// [`try_replace_all`](Self::try_replace_all) for the crate's own
+    /// patterns: the text unchanged when the search gave up.
+    pub fn replace_all<'t>(&self, text: &'t str, replacement: &str) -> Cow<'t, str> {
+        self.try_replace_all(text, replacement).unwrap_or_else(|e| {
+            self.said(e);
+            Cow::Borrowed(text)
+        })
     }
 }
 
