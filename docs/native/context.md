@@ -75,7 +75,7 @@ was; the reference keeps what earlier batches absorbed.
 `summarised_turn_ids`, `blob_refs_created` and `failed_anchor_keys` are live
 views that answer as the pin's `set`, `list` and `dict` (`isinstance`, every
 method and operator, copies and pickles as the builtin); `type(x)` is the
-view's class, so `json.dumps` of one is refused (deviation 13 in
+view's class, so `json.dumps` of one is refused (deviation 15 in
 [`../native.md`](../native.md); `test_ctx_compaction_state_views.py`).
 
 What still waits: `LLMRequest`, `LLMResponse` and `BlobMetadata` have no

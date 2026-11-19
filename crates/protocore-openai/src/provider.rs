@@ -56,7 +56,10 @@ use serde_json::{Map, Value, json};
 
 use crate::failures::{classify_failure, error_for_response, read_error_body, stream_error_status};
 use crate::host::{self, Host, Waited};
-use crate::http::{build_client, header_map, request_header_map, transport_error, with_headers};
+use crate::http::{
+    BodyError, BodyPart, build_client, header_map, read_limited, request_header_map, too_large,
+    transport_error, with_headers,
+};
 use crate::spec::{EndpointSpec, SpecError};
 use crate::stream::{
     AssemblerOptions, BodyLines, SseDecoder, SseItem, StreamAssembler, map_finish, normalize_usage,
@@ -387,14 +390,17 @@ impl OpenAiCompatProvider {
             Some(dialect) => {
                 let headers = request_header_map(&request_headers(&endpoint, None))
                     .map_err(BuildError::Header)?;
-                Some(TokenizeCounter::new(
-                    client.clone(),
-                    options.transport.clone(),
-                    &endpoint.counting_root(),
-                    dialect,
-                    headers,
-                    &endpoint.name,
-                ))
+                Some(
+                    TokenizeCounter::new(
+                        client.clone(),
+                        options.transport.clone(),
+                        &endpoint.counting_root(),
+                        dialect,
+                        headers,
+                        &endpoint.name,
+                    )
+                    .with_max_response_bytes(endpoint.http.max_response_bytes),
+                )
             }
             None => None,
         };
@@ -887,6 +893,15 @@ impl Inner {
         }
     }
 
+    /// The limit a whole body with `status` is read to.
+    fn body_limit(&self, status: i64) -> (BodyPart, usize) {
+        if status >= 400 {
+            (BodyPart::Refusal, self.endpoint.http.max_error_body_bytes)
+        } else {
+            (BodyPart::Response, self.endpoint.http.max_response_bytes)
+        }
+    }
+
     /// `_refused`: the error for a refusal, after the failure observer has
     /// heard it.
     async fn refused(
@@ -998,11 +1013,12 @@ impl Inner {
                 .map_err(|error| {
                     crate::transport::host_transport_error(&self.endpoint.name, error)
                 })?;
-            (
-                i64::from(posted.status),
-                joined_headers(&posted.headers),
-                posted.body,
-            )
+            let status = i64::from(posted.status);
+            let (part, limit) = self.body_limit(status);
+            if posted.body.len() > limit {
+                return Err(too_large(&self.endpoint.name, part, limit).into());
+            }
+            (status, joined_headers(&posted.headers), posted.body)
         } else {
             let reply = host
                 .guarded(async {
@@ -1012,14 +1028,22 @@ impl Inner {
                     )
                     .body(payload)
                     .send()
-                    .await?;
+                    .await
+                    .map_err(|error| (BodyError::Http(error), BodyPart::Response, 0))?;
                     let status = i64::from(response.status().as_u16());
                     let headers = header_map(response.headers());
-                    let bytes = response.bytes().await?;
-                    Ok::<_, reqwest::Error>((status, headers, bytes))
+                    let (part, limit) = self.body_limit(status);
+                    let bytes = read_limited(response, limit)
+                        .await
+                        .map_err(|error| (error, part, limit))?;
+                    Ok::<_, (BodyError, BodyPart, usize)>((status, headers, bytes))
                 })
                 .await?;
-            reply.map_err(|error| transport_error(&self.endpoint.name, &error))?
+            let (status, headers, bytes) = reply.map_err(|(error, part, limit)| match error {
+                BodyError::Http(error) => transport_error(&self.endpoint.name, &error),
+                BodyError::TooLarge => too_large(&self.endpoint.name, part, limit),
+            })?;
+            (status, headers, bytes)
         };
         let text = String::from_utf8_lossy(&bytes).into_owned();
         if status >= 400 {
@@ -1281,10 +1305,30 @@ struct Reading {
     sse: SseDecoder,
     /// The line the first-byte wait already read from a host response.
     first: Option<String>,
+    /// The body limits of the endpoint (`HttpOptions`).
+    limits: BodyLimits,
+}
+
+/// What [`Reading`] holds a body to.
+#[derive(Clone, Copy)]
+struct BodyLimits {
+    event: usize,
+    refusal: usize,
+    drain: Duration,
+}
+
+impl BodyLimits {
+    fn of(http: &crate::spec::HttpOptions) -> Self {
+        Self {
+            event: http.max_sse_event_bytes,
+            refusal: http.max_error_body_bytes,
+            drain: Duration::from_millis(http.drain_after_done_ms),
+        }
+    }
 }
 
 impl Reading {
-    fn native(response: reqwest::Response) -> Self {
+    fn native(response: reqwest::Response, limits: BodyLimits) -> Self {
         Self {
             source: Source::Native(Box::new(NativeBody {
                 response,
@@ -1294,14 +1338,16 @@ impl Reading {
             })),
             sse: SseDecoder::default(),
             first: None,
+            limits,
         }
     }
 
-    fn host(opened: Box<dyn crate::transport::Opened>) -> Self {
+    fn host(opened: Box<dyn crate::transport::Opened>, limits: BodyLimits) -> Self {
         Self {
             source: Source::Host(opened),
             sse: SseDecoder::default(),
             first: None,
+            limits,
         }
     }
 
@@ -1326,7 +1372,9 @@ impl Reading {
                         pending.extend(lines.finish());
                     }
                 }
-                if !pending.is_empty() || *eof {
+                // An unfinished first line past the event's limit is left
+                // to the next read, which refuses it.
+                if !pending.is_empty() || *eof || lines.buffered_len() > self.limits.event {
                     break;
                 }
             }
@@ -1375,7 +1423,14 @@ impl Reading {
                     .await?
                     .map_err(|error| transport_error(name, &error))?
                 {
-                    Some(chunk) => pending.extend(lines.push(&chunk)),
+                    Some(chunk) => {
+                        pending.extend(lines.push(&chunk));
+                        // An unfinished line held past the event's limit is
+                        // never read to its end.
+                        if lines.buffered_len() > self.limits.event {
+                            return Err(too_large(name, BodyPart::Event, self.limits.event).into());
+                        }
+                    }
                     None => {
                         *eof = true;
                         pending.extend(lines.finish());
@@ -1403,15 +1458,25 @@ impl Reading {
                 else {
                     unreachable!("a native response")
                 };
+                let limit = self.limits.refusal;
                 Ok(host
-                    .guarded(body.response.bytes())
+                    .guarded(read_limited(body.response, limit))
                     .await?
-                    .map_err(|error| transport_error(name, &error))?)
+                    .map_err(|error| match error {
+                        BodyError::Http(error) => transport_error(name, &error),
+                        BodyError::TooLarge => too_large(name, BodyPart::Refusal, limit),
+                    })?)
             }
-            Source::Host(opened) => host
-                .call(opened.read(host))
-                .await
-                .map_err(|error| crate::transport::host_transport_error(name, error)),
+            Source::Host(opened) => {
+                let body = host
+                    .call(opened.read(host))
+                    .await
+                    .map_err(|error| crate::transport::host_transport_error(name, error))?;
+                if body.len() > self.limits.refusal {
+                    return Err(too_large(name, BodyPart::Refusal, self.limits.refusal).into());
+                }
+                Ok(body)
+            }
             Source::Closed => Ok(Bytes::new()),
         }
     }
@@ -1433,7 +1498,7 @@ impl Reading {
                 if let Some(runtime) =
                     runtime.or_else(|| tokio::runtime::Handle::try_current().ok())
                 {
-                    runtime.spawn(drain_body(body.response));
+                    runtime.spawn(drain_body(body.response, self.limits.drain));
                 }
                 Ok(())
             }
@@ -1460,15 +1525,19 @@ const DRAINED_AFTER_DONE_BYTES: usize = 64 * 1024;
 /// Read what is left of a body after `[DONE]` and drop it at its end: the
 /// connection is then idle and goes back to the pool. An error, or more than
 /// [`DRAINED_AFTER_DONE_BYTES`], drops it on the way, which closes the
-/// connection; the client's read timeout bounds a body that never ends.
-async fn drain_body(mut response: reqwest::Response) {
-    let mut left = DRAINED_AFTER_DONE_BYTES;
-    while let Ok(Some(chunk)) = response.chunk().await {
-        let Some(rest) = left.checked_sub(chunk.len()) else {
-            return;
-        };
-        left = rest;
-    }
+/// connection, and so does a body still open after `within`
+/// (`HttpOptions::drain_after_done_ms`), however slowly it trickles.
+async fn drain_body(mut response: reqwest::Response, within: Duration) {
+    let drain = async move {
+        let mut left = DRAINED_AFTER_DONE_BYTES;
+        while let Ok(Some(chunk)) = response.chunk().await {
+            let Some(rest) = left.checked_sub(chunk.len()) else {
+                return;
+            };
+            left = rest;
+        }
+    };
+    let _ = tokio::time::timeout(within, drain).await;
 }
 
 /// The headers of a host response as the reference reads them: names in lower
@@ -1681,85 +1750,86 @@ impl OpenAiStream {
         let headers = inner.headers_for(&self.request)?;
         let began = Instant::now();
         let mut answered_at: Option<Instant> = None;
-        let outcome: Option<Result<Reading, ProviderError>> =
-            if let Some(transport) = inner.options.transport.clone() {
-                let deadline = (timeout > 0.0).then(|| {
-                    tokio::time::Instant::now()
-                        + Duration::try_from_secs_f64(timeout).unwrap_or(Duration::MAX)
-                });
-                let pairs = request_headers(&inner.endpoint, Some(&self.request));
-                let url = inner.endpoint.url("/chat/completions");
-                match host
-                    .call_until(
-                        transport.open(host, &url, self.payload.clone(), &pairs),
-                        deadline,
-                    )
-                    .await
-                {
-                    Waited::Expired => None,
-                    Waited::Done(Err(error)) => {
-                        Some(Err(crate::transport::host_transport_error(name, error)))
-                    }
-                    Waited::Done(Ok(opened)) => {
-                        answered_at = Some(Instant::now());
-                        let mut reading = Reading::host(opened);
-                        if reading.status() >= 400 {
-                            Some(Ok(reading))
-                        } else {
-                            let Source::Host(opened) = &reading.source else {
-                                unreachable!("a host response")
-                            };
-                            match host.call_until(opened.line(host), deadline).await {
-                                Waited::Done(Ok(first)) => {
-                                    reading.first = first;
-                                    Some(Ok(reading))
-                                }
-                                waited => {
-                                    // `except BaseException: await response.aclose()`.
-                                    reading.close(host).await?;
-                                    match waited {
-                                        Waited::Done(Err(error)) => Some(Err(
-                                            crate::transport::host_transport_error(name, error),
-                                        )),
-                                        _ => None,
-                                    }
+        let outcome: Option<Result<Reading, ProviderError>> = if let Some(transport) =
+            inner.options.transport.clone()
+        {
+            let deadline = (timeout > 0.0).then(|| {
+                tokio::time::Instant::now()
+                    + Duration::try_from_secs_f64(timeout).unwrap_or(Duration::MAX)
+            });
+            let pairs = request_headers(&inner.endpoint, Some(&self.request));
+            let url = inner.endpoint.url("/chat/completions");
+            match host
+                .call_until(
+                    transport.open(host, &url, self.payload.clone(), &pairs),
+                    deadline,
+                )
+                .await
+            {
+                Waited::Expired => None,
+                Waited::Done(Err(error)) => {
+                    Some(Err(crate::transport::host_transport_error(name, error)))
+                }
+                Waited::Done(Ok(opened)) => {
+                    answered_at = Some(Instant::now());
+                    let mut reading = Reading::host(opened, BodyLimits::of(&inner.endpoint.http));
+                    if reading.status() >= 400 {
+                        Some(Ok(reading))
+                    } else {
+                        let Source::Host(opened) = &reading.source else {
+                            unreachable!("a host response")
+                        };
+                        match host.call_until(opened.line(host), deadline).await {
+                            Waited::Done(Ok(first)) => {
+                                reading.first = first;
+                                Some(Ok(reading))
+                            }
+                            waited => {
+                                // `except BaseException: await response.aclose()`.
+                                reading.close(host).await?;
+                                match waited {
+                                    Waited::Done(Err(error)) => Some(Err(
+                                        crate::transport::host_transport_error(name, error),
+                                    )),
+                                    _ => None,
                                 }
                             }
                         }
                     }
                 }
-            } else {
-                let attempt = async {
-                    let response = with_headers(
-                        inner.client.post(inner.endpoint.url("/chat/completions")),
-                        &headers,
-                    )
-                    .body(self.payload.clone())
-                    .send()
-                    .await?;
-                    answered_at = Some(Instant::now());
-                    let mut reading = Reading::native(response);
-                    if reading.status() < 400 {
-                        reading.prime().await?;
-                    }
-                    Ok::<_, reqwest::Error>(reading)
-                };
-                if timeout > 0.0 {
-                    host.guarded(tokio::time::timeout(
-                        Duration::try_from_secs_f64(timeout).unwrap_or(Duration::MAX),
-                        attempt,
-                    ))
-                    .await?
-                    .ok()
-                    .map(|r| r.map_err(|error| transport_error(name, &error).into()))
-                } else {
-                    Some(
-                        host.guarded(attempt)
-                            .await?
-                            .map_err(|error| transport_error(name, &error).into()),
-                    )
+            }
+        } else {
+            let attempt = async {
+                let response = with_headers(
+                    inner.client.post(inner.endpoint.url("/chat/completions")),
+                    &headers,
+                )
+                .body(self.payload.clone())
+                .send()
+                .await?;
+                answered_at = Some(Instant::now());
+                let mut reading = Reading::native(response, BodyLimits::of(&inner.endpoint.http));
+                if reading.status() < 400 {
+                    reading.prime().await?;
                 }
+                Ok::<_, reqwest::Error>(reading)
             };
+            if timeout > 0.0 {
+                host.guarded(tokio::time::timeout(
+                    Duration::try_from_secs_f64(timeout).unwrap_or(Duration::MAX),
+                    attempt,
+                ))
+                .await?
+                .ok()
+                .map(|r| r.map_err(|error| transport_error(name, &error).into()))
+            } else {
+                Some(
+                    host.guarded(attempt)
+                        .await?
+                        .map_err(|error| transport_error(name, &error).into()),
+                )
+            }
+        };
         let Some(outcome) = outcome else {
             let heard = match answered_at {
                 None => "no headers".to_owned(),
@@ -1844,6 +1914,9 @@ impl OpenAiStream {
                 Some(line) => {
                     if let Some(item) = reading.sse.push_line(&line) {
                         break Some(item);
+                    }
+                    if reading.sse.buffered_len() > reading.limits.event {
+                        return Err(too_large(name, BodyPart::Event, reading.limits.event).into());
                     }
                 }
                 None => break reading.sse.finish(),
