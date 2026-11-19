@@ -77,6 +77,19 @@ impl PyUpcasterRegistry {
             })
         })
     }
+
+    /// The host's steps go (a registry registered as its own step, or a
+    /// step that holds the registry, is a cycle the collector breaks here);
+    /// the built-in ones stay.
+    fn __clear__(&mut self) {
+        let mut kept = UpcasterRegistry::new(self.inner.current_version());
+        for (version, step) in self.inner.steps() {
+            if let Step::Builtin(builtin) = step {
+                let _ = kept.register(*version, Step::Builtin(*builtin));
+            }
+        }
+        drop(std::mem::replace(&mut self.inner, kept));
+    }
 }
 
 impl PyUpcasterRegistry {
