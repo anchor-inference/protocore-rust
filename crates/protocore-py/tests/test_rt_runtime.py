@@ -11,7 +11,7 @@ import sys
 import pytest
 
 import protocore.native as native
-from protocore._rs import UnbuiltError, _Unbuilt
+from protocore._rs import _Unbuilt
 
 from conftest import collect
 
@@ -30,6 +30,9 @@ def _python(code: str, **env: str) -> subprocess.CompletedProcess[str]:
         env=dict(os.environ, **env),
         capture_output=True,
         text=True,
+        # A child that hangs (a turn, a forked child the parent waits for)
+        # fails the test with TimeoutExpired instead of holding the run.
+        timeout=120,
     )
 
 
@@ -68,6 +71,8 @@ def test_a_forked_child_builds_its_own_runtime_and_runs_a_turn():
         + "parent = runtime_info()\n"
         + "pid = os.fork()\n"
         + "if pid == 0:\n"
+        + "    import signal\n"
+        + "    signal.alarm(20)\n"
         + "    ok = asyncio.run(turn()) == list(range(50))\n"
         + "    info = runtime_info()\n"
         + "    os._exit(0 if ok and info['runtime_pid'] == os.getpid() and info['runtimes_built'] == parent['runtimes_built'] + 1 else 3)\n"
@@ -110,8 +115,8 @@ def test_a_child_forked_while_the_wake_relay_is_armed_still_runs_turns():
     assert out.stdout.split() == ["0", "True"]
 
 
-def test_the_package_imports_with_its_stand_ins():
-    assert isinstance(native.drive, _Unbuilt)
+def test_the_package_imports_with_no_stand_in():
+    assert not any(isinstance(getattr(native, name), _Unbuilt) for name in native.__all__)
     # thread_safe is built: the extension's own function, marking and
     # returning the object it is given.
     assert not isinstance(native.thread_safe, _Unbuilt)
@@ -119,8 +124,6 @@ def test_the_package_imports_with_its_stand_ins():
     assert type(native.thread_safe).__name__ == "builtin_function_or_method"
     marked = type("Marked", (), {})()
     assert native.thread_safe(marked) is marked
-    with pytest.raises(UnbuiltError):
-        native.drive(None, None)
     assert set(native.__all__) <= set(dir(native))
 
 

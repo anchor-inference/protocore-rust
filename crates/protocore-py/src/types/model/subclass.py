@@ -226,17 +226,26 @@ def _decorators_of(cls: type, native: type, own: dict[str, Any]) -> Any:
     return infos
 
 
-_UNKNOWN = object()
+_MISSING = object()
+
+#: The key ``before`` hands ``after`` what the fields' validators made under.
+_EXACT = object()
+
+
+def _json_text(value: Any) -> str:
+    import json
+
+    return json.dumps(value, allow_nan=False)
 
 
 class ValidationInfo:
     """What a validator taking ``info`` is handed, as Pydantic's ``ValidationInfo`` reads.
 
-    ``data`` is the fields validated before the one validated (``None`` for a
-    model validator). Before a field's type is read, the native fields are not
-    validated one by one here: where a field before it was given, ``data`` is
-    not known, and reading it raises ``UnbuiltError`` rather than answer with
-    something else.
+    ``data`` is the fields validated before the one validated, as Pydantic
+    hands them: each earlier field given and validated (by its own
+    validators and its type), each earlier one not given at its default, a
+    field that failed left out; ``None`` for a model validator. What only the
+    types make of the earlier fields is worked out when ``data`` is read.
     """
 
     __slots__ = ("_data", "field_name", "mode", "context", "config")
@@ -250,18 +259,22 @@ class ValidationInfo:
 
     @property
     def data(self) -> Any:
-        if self._data is _UNKNOWN:
-            from protocore._rs import UnbuiltError
-
-            raise UnbuiltError(
-                f"ValidationInfo.data of a validator of {self.field_name!r} that runs before its type "
-                "is not built for a subclass of a native model when a field before it was given: "
-                "the native fields are validated together, after the validators that read their input")
+        if isinstance(self._data, _Later):
+            self._data = self._data.make()
         return self._data
 
     def __repr__(self) -> str:
         return (f"ValidationInfo(config={self.config!r}, context={self.context!r}, data={self.data!r}, "
                 f"field_name={self.field_name!r})")
+
+
+class _Later:
+    """``ValidationInfo.data`` made when it is first read."""
+
+    __slots__ = ("make",)
+
+    def __init__(self, make: Any) -> None:
+        self.make = make
 
 
 
@@ -352,22 +365,64 @@ def _decorated(infos: Any, cls: type, native: type, shadow: type) -> tuple[Any, 
 
     names = [*native.model_fields, *shadow.model_fields]
 
-    def prior(field: str, given: Any) -> Any:
-        """``info.data`` of a validator of ``field`` that runs before its type:
-        the fields before it, known here only while none of them was given."""
-        before_it = names[:names.index(field)] if field in names else names
-        if any(name in given for name in before_it):
-            return _UNKNOWN
-        found = {}
-        for name in before_it:
-            info = native.model_fields.get(name) or shadow.model_fields[name]
-            if not info.is_required():
-                found[name] = info.get_default(call_default_factory=True, validated_data=found)
-        return found
+    def validators_of(field: str) -> list[Any]:
+        """The field's validators, the innermost first, as Pydantic wraps
+        the field's type: the version 1 ones, then the ``@field_validator``s,
+        each in the order the class declares it."""
+        return [decorator for decorator in [*infos.validators.values(), *infos.field_validators.values()]
+                if field in fields_of(decorator, [field])]
+
+    field_types: dict[tuple[type, str], Any] = {}
+
+    def field_type(kind: type, field: str) -> Any:
+        """``validate(value, mode, context)`` of the field's type alone, as
+        the class reads it."""
+        key = (kind, field)
+        if key not in field_types:
+            if field in shadow.model_fields:
+                def validate(value: Any, mode: str, context: Any) -> Any:
+                    _complete(shadow)
+                    made = shadow.__pydantic_validator__.validate_assignment(
+                        shadow.model_construct(), field, value, context=context)
+                    return getattr(made, field)
+            else:
+                from pydantic import ConfigDict
+
+                annotation = native.model_fields[field].rebuild_annotation()
+                known = set(ConfigDict.__annotations__)
+                config = {k: v for k, v in kind.model_config.items()
+                          if k in known and k not in ("title", "frozen", "extra")}
+                try:
+                    adapter = TypeAdapter(annotation, config=ConfigDict(**config) if config else None)
+                except Exception:  # noqa: BLE001 - a type that takes no configuration of its own
+                    adapter = TypeAdapter(annotation)
+
+                def validate(value: Any, mode: str, context: Any) -> Any:
+                    if mode == "json":
+                        try:
+                            text = _json_text(value)
+                        except (TypeError, ValueError):
+                            text = None
+                        if text is not None:
+                            return adapter.validate_json(text, context=context)
+                    return adapter.validate_python(value, context=context)
+            field_types[key] = validate
+        return field_types[key]
+
+    def default_of(name: str, found: dict) -> Any:
+        info = native.model_fields.get(name) or shadow.model_fields[name]
+        if info.is_required():
+            return _MISSING
+        return info.get_default(call_default_factory=True, validated_data=found)
 
     def before(kind: type, data: Any, mode: str, context: Any) -> Any:
-        """The model's ``before`` validators, then the fields': the input the
-        native class and the fields model then read."""
+        """The model's ``before`` validators, then each field's validators in
+        the order of the fields, as Pydantic runs them: a field's own
+        validators around its type, ``info.data`` the fields before it as
+        validated. What a field's validators made is what the native class
+        and the fields model then read; ``_EXACT`` carries the values the
+        ``after``, ``wrap`` and ``plain`` validators returned, held as they
+        are, and the fields they ran for."""
         config = _core_config(kind)
         for decorator in reversed(model_validators):
             if decorator.info.mode == "before":
@@ -376,30 +431,94 @@ def _decorated(infos: Any, cls: type, native: type, shadow: type) -> tuple[Any, 
             return data
         data = dict(data)
         errors = []
-        for decorator in field_validators:
-            if decorator.info.mode not in ("before", "plain", "wrap"):
+        validated: dict[str, Any] = {}
+        # Earlier fields given without validators of their own: their type
+        # alone makes their value, worked out when a validator reads it.
+        pending: list[str] = []
+        exact: dict[str, Any] = {}
+        ran: set[str] = set()
+
+        def data_now(names_before: list[str], known: dict, waiting: list[str]) -> Any:
+            def make() -> dict:
+                found = {}
+                for name in names_before:
+                    if name in known:
+                        found[name] = known[name]
+                    elif name in waiting:
+                        try:
+                            found[name] = field_type(kind, name)(data[name], mode, context)
+                        except pydantic_core.ValidationError:
+                            continue
+                    else:
+                        default = default_of(name, found)
+                        if default is not _MISSING:
+                            found[name] = default
+                return found
+            return _Later(make)
+
+        for position, field in enumerate(names):
+            if field not in data:
                 continue
-            for field in fields_of(decorator, data):
-                value = data[field]
-                info = ValidationInfo(prior(field, data), field, mode, context, config)
-                args = (value,) if decorator.info.mode != "wrap" else (value, lambda item: item)
-                try:
-                    data[field] = call_validator(decorator, "field", args, info)
-                except (ValueError, AssertionError) as error:
-                    line = _line_error(error, (field,), value)
-                    errors.append(line)
+            chain = [d for d in validators_of(field) if d.info.mode in ("before", "after", "plain", "wrap")]
+            if not chain:
+                pending.append(field)
+                continue
+            ran.add(field)
+            given = data[field]
+            info = ValidationInfo(data_now(names[:position], dict(validated), list(pending)),
+                                  field, mode, context, config)
+            typed: dict[str, Any] = {}
+
+            def step(index: int, value: Any, chain=chain, info=info, field=field, typed=typed) -> Any:
+                if index < 0:
+                    typed["input"] = value
+                    out = field_type(kind, field)(value, mode, context)
+                    typed["value"] = out
+                    return out
+                decorator = chain[index]
+                how = decorator.info.mode
+                if how == "before":
+                    return step(index - 1, call_validator(decorator, "field", (value,), info))
+                if how == "after":
+                    return call_validator(decorator, "field", (step(index - 1, value),), info)
+                if how == "wrap":
+                    return call_validator(decorator, "field",
+                                          (value, lambda item: step(index - 1, item)), info)
+                return call_validator(decorator, "field", (value,), info)
+
+            try:
+                result = step(len(chain) - 1, given)
+            except (ValueError, AssertionError) as error:
+                if isinstance(error, pydantic_core.ValidationError):
+                    # The type refused it: the native class says how.
+                    data[field] = typed.get("input", given)
+                    continue
+                errors.append(_line_error(error, (field,), given))
+                continue
+            validated[field] = result
+            if all(d.info.mode == "before" for d in chain):
+                data[field] = result
+            else:
+                data[field] = typed["value"] if "value" in typed else result
+                exact[field] = result
         if errors:
             raise pydantic_core.ValidationError.from_exception_data(kind.__name__, errors, input_type="python")
+        data[_EXACT] = (exact, ran)
         return data
 
-    def after(kind: type, made: Any, mode: str, rebuild: Any, context: Any) -> Any:
-        """The fields' ``after`` validators, then the model's."""
+    def after(kind: type, made: Any, mode: str, rebuild: Any, context: Any,
+              exact: dict | None = None, ran: set | None = None) -> Any:
+        """The fields' ``after`` validators not run with the field's others
+        (``before``), then the model's."""
         config = _core_config(kind)
         values = {name: getattr(made, name) for name in names}
         changed: dict[str, Any] = {}
+        for name, value in (exact or {}).items():
+            if values.get(name) is not value:
+                values[name] = changed[name] = value
         errors = []
         # A default is not validated (Pydantic's validate_default=False).
-        given = set(made.model_fields_set)
+        given = set(made.model_fields_set) - (ran or set())
         for decorator in field_validators:
             if decorator.info.mode != "after":
                 continue
@@ -612,7 +731,8 @@ def _wire(cls: type, native: type, shadow: type, infos: Any = None) -> None:
                 item = before(kind, item, mode, context)
                 if isinstance(item, kind):
                     return item
-                return after(kind, build(kind, item), mode, rebuild, context)
+                exact, ran = item.pop(_EXACT, ({}, set())) if isinstance(item, dict) else ({}, set())
+                return after(kind, build(kind, item), mode, rebuild, context, exact, ran)
 
             return wrapped(kind, data, mode, validated, context)
         except pydantic_core.ValidationError as error:

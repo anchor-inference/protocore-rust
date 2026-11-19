@@ -92,7 +92,7 @@ defect.
 
 | You do | You get |
 |---|---|
-| use a name of the pin that has no native translation (internal helpers, the turn-policy classes the native turn applies itself; 394 names once all 170 modules are imported) | `protocore._rs.UnbuiltError` (a subclass of `NotImplementedError`), naming the object. `protocore._rs.unbuilt_names()` lists all of them; `unbuilt_hits()` counts the touches. |
+| use a name of the pin that has no native translation (none at this writing: `unbuilt_names()` is empty with every module imported) | `protocore._rs.UnbuiltError` (a subclass of `NotImplementedError`), naming the object. `protocore._rs.unbuilt_names()` lists all of them; `unbuilt_hits()` counts the touches. |
 | replace a part the native turn calls directly (a tier function of the context manager, `fire_lifecycle`, `estimate_request_prompt_tokens`, a method of the engine's context manager other than its compaction) | `UnbuiltError` at the replacement or when the next turn opens |
 | change a `dict` or `list` nested *inside* a value the engine holds in place | `UnbuiltError` naming it; assign a changed copy instead |
 | assign to an engine attribute the native state cannot hold | `UnbuiltError` naming the slot; nothing is stored |
@@ -125,11 +125,8 @@ likely to meet:
   on its own copy. One that raises is carried in full, as on the pin.
 - **Tests that read the pin's source text** (29 nodes, `source_shape`) and the 7 nodes
   that call `inspect.getsource` on a native method (`excepted`) cannot judge the wheel.
-  The 7 and 21 of the 29 have a substitute test that checks the same property
-  (`export/source_shape_exceptions.toml`, `export/gate/native_exceptions.d/`); the
-  other 8 (`tests/unit/runtime/test_history_run_boundary.py` and
-  `test_injected_message_origin.py`) have none yet, and the gate's `source_shape` check
-  is red for that reason.
+  Each of the 7 and of the 29 has a substitute test that checks the same property
+  (`export/source_shape_exceptions.toml`, `export/gate/native_exceptions.d/`).
 - **Rust's Unicode tables** for case folding and `\s` under `IGNORECASE`; the
   stemmers are checked against golden files recorded on the pin.
 - **The native OpenAI provider** uses the system TLS roots, not `certifi`'s; it has no

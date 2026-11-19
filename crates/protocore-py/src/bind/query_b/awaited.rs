@@ -38,6 +38,7 @@ use super::driven::{Value, awaitable, events, publish_generator};
 use crate::bind::context_manager::common::{message_of, message_to_py};
 use crate::bind::dispatch::{intent_record_of, outcome_from_py};
 use crate::compat::convert::{FromHost, ToHost, facade_class};
+use crate::compat::detect;
 
 /// A skill store argument must be the engine's own: the crate reaches the
 /// store through the engine's ports.
@@ -140,15 +141,19 @@ fn resolve_skill_bundle_py(
     skill_name: String,
 ) -> PyResult<Py<PyAny>> {
     let native = native(engine, "_resolve_skill_bundle")?;
-    engines_store(engine, store, "_resolve_skill_bundle")?;
+    // The engine's own store is the port its turn reads; any other is the
+    // host's object, read as a store.
+    let port = if store.is(&engine.getattr("skills")?) {
+        None
+    } else {
+        Some(detect::skill_store(store))
+    };
     awaitable(
         engine.py(),
         native,
         Box::new(move |engine, mut cx| {
             Box::pin(async move {
-                // `store` is the engine's own (`engines_store`): the port the
-                // turn reads.
-                let store = cx.ports().skills.clone();
+                let store = port.unwrap_or_else(|| cx.ports().skills.clone());
                 let bundle = resolve_skill_bundle(&engine, &mut cx, &*store, &skill_name).await?;
                 Ok(Value::new(move |py| match bundle {
                     Some(bundle) => bundle.to_host(py),

@@ -463,7 +463,7 @@ fn set_records(engine: &QueryEngine, records: &serde_json::Map<String, Value>) {
             .collect();
         s.session_grants = rows("session_grants")
             .iter()
-            .map(|r| CommandGrant::new(text(r, "kind"), text(r, "value")))
+            .map(|r| CommandGrant::new(text(r, "kind"), text(r, "value")).into())
             .collect();
         s.profile_audit = rows("profile_audit");
         s.spans = rows("spans")
