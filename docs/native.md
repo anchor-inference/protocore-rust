@@ -296,25 +296,6 @@ page of the area that has them under "Known differences".
     parser, which has no hook; binding all of them by hand would add a
     signature check to every successful call, and a patched PyO3 was
     declined for the cost of keeping the dependency up to date.
-12. **Snapshot counters past `±(2**53 - 1)`, and a snapshot past the input
-    budget of a resume.** `resume_from_snapshot` refuses with `ValueError`,
-    naming the field, a counter the pin would resume and count on in a
-    Python integer, and a converted field nested deeper than 256 levels or
-    a snapshot of more than 2^24 values or 2^28 characters of text
-    (`PROTOCORE_SNAPSHOT_MAX_DEPTH`, `_MAX_VALUES`, `_MAX_TEXT`); nothing
-    changed. Fields that are not the payload's are ignored unread, as on the
-    pin ([`native/resume.md`](native/resume.md)). Why not removed: the engine
-    counts in `i64`, and the range is the one in which no step of a resumed
-    run can overflow; the budget is what keeps a snapshot from an untrusted
-    store from exhausting the stack or the memory of the conversion.
-13. **Body limits of the native provider.** `NativeOpenAICompatibleProvider`
-    stops reading a response past `HttpOptions.max_response_bytes`,
-    `max_error_body_bytes` or `max_sse_event_bytes` (64 MiB, 1 MiB, 16 MiB)
-    with an `LLMProviderError` naming the limit, where `httpx` reads any size
-    ([`native/native-provider.md`](native/native-provider.md)). Why not
-    removed: a body without end would otherwise grow the process's memory
-    until the transfer ends.
-
 12. **`type()` of an engine's live set is the extension's class.** The set
     attributes of the engine (`_pending_reads_satisfied`,
     `_pending_reads_abandoned`, `_longfile_truncated_paths`,
@@ -342,6 +323,24 @@ page of the area that has them under "Known differences".
     write method would keep a real `set` only for reading and break the pin's
     own code, which changes these sets in place (`engine._circuit_broken_tools
     .add(name)`).
+13. **Snapshot counters past `±(2**53 - 1)`, and a snapshot past the input
+    budget of a resume.** `resume_from_snapshot` refuses with `ValueError`,
+    naming the field, a counter the pin would resume and count on in a
+    Python integer, and a converted field nested deeper than 256 levels or
+    a snapshot of more than 2^24 values or 2^28 characters of text
+    (`PROTOCORE_SNAPSHOT_MAX_DEPTH`, `_MAX_VALUES`, `_MAX_TEXT`); nothing
+    changed. Fields that are not the payload's are ignored unread, as on the
+    pin ([`native/resume.md`](native/resume.md)). Why not removed: the engine
+    counts in `i64`, and the range is the one in which no step of a resumed
+    run can overflow; the budget is what keeps a snapshot from an untrusted
+    store from exhausting the stack or the memory of the conversion.
+14. **Body limits of the native provider.** `NativeOpenAICompatibleProvider`
+    stops reading a response past `HttpOptions.max_response_bytes`,
+    `max_error_body_bytes` or `max_sse_event_bytes` (64 MiB, 1 MiB, 16 MiB)
+    with an `LLMProviderError` naming the limit, where `httpx` reads any size
+    ([`native/native-provider.md`](native/native-provider.md)). Why not
+    removed: a body without end would otherwise grow the process's memory
+    until the transfer ends.
 
 No longer a deviation, so as not to be looked for here: a `ToolDispatcher`
 the host puts at `engine._tool_dispatcher` is the one the turn dispatches
