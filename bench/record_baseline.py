@@ -37,6 +37,21 @@ TARGETS = {
     "loop_hold_ms_max": 2.0,
     "snapshot_repeat_ms_max": 5.0,
     "memory_growth_max": 0.10,
+    # Approved 2026-11-19: the repeated snapshot under the incremental collector (3.13 and later).
+    "snapshot_incremental_gc": {
+        "approved": "2026-11-19",
+        "from_python": "3.13",
+        "own_ms_max": 5.0,
+        "pin_full_ratio_max": 0.3333,
+        "why": (
+            'From 3.13 the collector is incremental: a call that allocates more than 2000 containers starts a'
+            ' collection inside itself, and one step of it over the old generation costs about 4 ms whatever '
+            'the call allocated (3.14.3, h=3000: 2100 empty dicts start the same one collection, 3.9 ms; the '
+            "snapshot's 18036 containers, every one of them part of what the pin returns, 6 ms). The wheel's "
+            "own cost is held to the old figure and the whole call to a third of the pin's on the same "
+            'interpreter (pin 27-30 ms, wheel 7.8-8.6 ms on 3.14.3).'
+        ),
+    },
 }
 
 

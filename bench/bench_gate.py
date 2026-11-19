@@ -19,7 +19,16 @@ install it). Each part runs in a child with its own interpreter:
    ``turn`` - the text turn and the turn with a tool call at most
    ``turn_ms_max`` at every history size; ``loop`` - no callback holds the
    loop longer than ``loop_hold_ms_max`` during the turn at 3k;
-   ``snapshot`` - a repeated snapshot at 3k within ``snapshot_repeat_ms_max``;
+   ``snapshot`` - a repeated snapshot at 3k within ``snapshot_repeat_ms_max``
+   on an interpreter before 3.13; from 3.13 (``snapshot_incremental_gc``:
+   the incremental collector, whose one step over the old generation costs
+   about 4 ms whatever the call allocated) both the call's own cost, in a
+   series with the collector held off around the call only, within
+   ``own_ms_max``, and the whole call within ``pin_full_ratio_max`` of the
+   pin's on the same interpreter, measured in the same run
+   (``turn_bench.py --impl reference --only snapshot``). The verdict line
+   carries every figure: the whole call, the call without a collection, the
+   collections per call and the pin's time;
    ``memory`` - the anonymous resident memory (``RssAnon`` of
    ``/proc/self/status``) after 20 runs within ``memory_growth_max`` of
    ``RssAnon`` after the history. The total resident set and its file part
@@ -145,8 +154,72 @@ def scenario_native(row: dict) -> tuple[bool, str]:
     return True, ""
 
 
-def judge_targets(turn: dict, baseline: dict) -> list[dict]:
-    """One verdict per approved target: ``pass``, ``miss`` or ``not yet native``."""
+def _python(text: str | None) -> tuple[int, ...]:
+    """``"3.14.3"`` as ``(3, 14)``; ``()`` when unknown."""
+    try:
+        return tuple(int(part) for part in (text or "").split(".")[:2])
+    except ValueError:
+        return ()
+
+
+def judge_snapshot(turn: dict, baseline: dict, pin: dict | None) -> dict:
+    """The ``snapshot`` verdict: the whole repeated call within the absolute
+    target before 3.13; from 3.13 the call without a collection within
+    ``own_ms_max`` and the whole call within ``pin_full_ratio_max`` of the
+    pin's, measured on the same interpreter in the same run."""
+    targets, reference = baseline["targets"], baseline["reference"]["turn_bench"]
+    rule = targets["snapshot_incremental_gc"]
+    results = turn["results"]
+    rows = {row["name"]: row for row in results}
+    full_name, own_name = "snapshot repeated h=3000", "snapshot repeated without collection h=3000"
+    full, why_full = _median(results, full_name)
+    own, why_own = _median(results, own_name)
+    collections, _ = _median(results, "snapshot collections per call h=3000")
+    python = turn["config"].get("python")
+    incremental = _python(python) >= _python(rule["from_python"])
+    pin_full, pin_python = None, None
+    if pin:
+        pin_full, _ = _median(pin["results"], full_name)
+        pin_python = pin["config"].get("python")
+    shown = [f"repeated {full:.3f} ms" if full is not None else f"repeated unavailable ({why_full})",
+             f"without collection {own:.3f} ms" if own is not None else f"without collection unavailable ({why_own})",
+             f"{collections:g} collections per call" if collections is not None else "collections not counted",
+             f"pin {pin_full:.3f} ms on python {pin_python}" if pin_full is not None else "pin not measured"]
+    measured = ", ".join(shown) + f" (python {python})"
+    if incremental:
+        goal = (f"python >= {rule['from_python']} (incremental collector): without collection <= "
+                f"{rule['own_ms_max']} ms and repeated <= x{rule['pin_full_ratio_max']:.3f} the pin's on the "
+                f"same interpreter")
+    else:
+        goal = f"repeated snapshot at 3k <= {targets['snapshot_repeat_ms_max']} ms"
+    needed = [full_name] + ([own_name] if incremental else [])
+    state = ""
+    for name in needed:
+        value, _ = _median(results, name)
+        if value is None:
+            state = "not yet native"
+            break
+        native, reason = scenario_native(rows[name])
+        if not native:
+            state = "not yet native"
+            measured += f" (not native: {_short(name)}: {reason})"
+            break
+    if not state and incremental and (pin_full is None or _python(pin_python) != _python(python)):
+        state = "not yet native"
+        measured += f" (no pin measured on python {python} to compare with)"
+    if not state:
+        if incremental:
+            met = own <= rule["own_ms_max"] and full <= pin_full * rule["pin_full_ratio_max"]
+        else:
+            met = full <= targets["snapshot_repeat_ms_max"]
+        state = "pass" if met else "miss"
+    return {"target": "snapshot", "state": state, "measured": measured, "goal": goal,
+            "reference": f"repeated {reference.get(full_name, '?')}"}
+
+
+def judge_targets(turn: dict, baseline: dict, pin: dict | None = None) -> list[dict]:
+    """One verdict per approved target: ``pass``, ``miss`` or ``not yet native``;
+    ``pin`` is the pin's snapshot run on the reference interpreter."""
     targets, reference = baseline["targets"], baseline["reference"]["turn_bench"]
     results = turn["results"]
     rows = {row["name"]: row for row in results}
@@ -182,8 +255,7 @@ def judge_targets(turn: dict, baseline: dict) -> list[dict]:
             f"<= {targets['turn_ms_max']} ms at every history size (constant, not O(n))")
     verdict("loop", ["loop hold max h=3000"], lambda v: v[0] <= targets["loop_hold_ms_max"],
             "hold max {:.3f} ms", f"no callback holds the loop > {targets['loop_hold_ms_max']} ms during a turn at 3k")
-    verdict("snapshot", ["snapshot repeated h=3000"], lambda v: v[0] <= targets["snapshot_repeat_ms_max"],
-            "repeated {:.3f} ms", f"repeated snapshot at 3k <= {targets['snapshot_repeat_ms_max']} ms")
+    verdicts.append(judge_snapshot(turn, baseline, pin))
     grow = targets["memory_growth_max"]
     # The anonymous part of the resident set (RssAnon): what the turn allocates. The total and the file
     # part (pages of _rs.so) move with the layout of the code in the library, so they are reported
@@ -285,7 +357,7 @@ def main() -> int:
     problems: list[str] = []
     ref_env = {"PYTHONPATH": args.pinned_tree} if args.pinned_tree else {}
     repeat = "2" if args.quick else "5"
-    turn = reference_parts = wheel_parts = None
+    turn = reference_parts = wheel_parts = pin_snapshot = None
     for python in (args.wheel_python, args.reference_python):
         if not Path(python).exists():
             problems.append(f"{python} does not exist (scripts/gate.sh's upstream step makes it)")
@@ -296,6 +368,14 @@ def main() -> int:
                               ["--impl", "wheel", "--lane", "native", "--repeat", repeat,
                                "--only", "turn", "--only", "lag", "--only", "snapshot", "--only", "memory"],
                               {}, Path(tmp) / "turn.json", log)
+            except RuntimeError as exc:
+                problems.append(str(exc))
+            try:
+                # The pin's snapshot on the reference interpreter, in the same run: from 3.13 the
+                # wheel's snapshot is judged against it.
+                pin_snapshot = _child(args.reference_python, "turn_bench.py",
+                                      ["--impl", "reference", "--repeat", repeat, "--only", "snapshot"],
+                                      ref_env, Path(tmp) / "snapshot-reference.json", log)
             except RuntimeError as exc:
                 problems.append(str(exc))
             parts = ["--repeat", "3" if args.quick else "7", *(["--quick"] if args.quick else [])]
@@ -309,7 +389,7 @@ def main() -> int:
                 problems.append(str(exc))
     for line in log:
         print(line)
-    verdicts = judge_targets(turn, baseline) if turn else []
+    verdicts = judge_targets(turn, baseline, pin_snapshot) if turn else []
     components = compare_components(reference_parts, wheel_parts) if reference_parts and wheel_parts else []
     if reference_parts and wheel_parts:
         verdicts += judge_collector(reference_parts, wheel_parts)
@@ -344,7 +424,8 @@ def main() -> int:
     print(f"elapsed     {time.monotonic() - started:.1f} s")
     if args.json:
         Path(args.json).write_text(json.dumps({"targets": verdicts, "components": components, "problems": problems,
-                                               "turn": turn, "reference_parts": reference_parts,
+                                               "turn": turn, "pin_snapshot": pin_snapshot,
+                                               "reference_parts": reference_parts,
                                                "wheel_parts": wheel_parts}, indent=1), encoding="utf-8")
     if args.report and not problems:
         print(f"bench       REPORT ({_summary(verdicts)})")

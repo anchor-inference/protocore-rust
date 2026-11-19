@@ -4,6 +4,7 @@
 """The benchmark gate: a target passes only on a native turn that meets it."""
 from __future__ import annotations
 
+import gc
 import importlib.util
 import json
 import mmap
@@ -72,8 +73,12 @@ def _states(turn: dict) -> dict[str, str]:
 
 def test_the_baseline_holds_the_owners_targets_and_the_reference_numbers():
     baseline = _baseline()
-    assert baseline["targets"] == {"approved": "2026-11-03", "turn_ms_max": 5.0, "loop_hold_ms_max": 2.0,
-                                   "snapshot_repeat_ms_max": 5.0, "memory_growth_max": 0.1}
+    incremental = baseline["targets"]["snapshot_incremental_gc"]
+    assert {k: v for k, v in baseline["targets"].items() if k != "snapshot_incremental_gc"} == {
+        "approved": "2026-11-03", "turn_ms_max": 5.0, "loop_hold_ms_max": 2.0,
+        "snapshot_repeat_ms_max": 5.0, "memory_growth_max": 0.1}
+    assert {k: v for k, v in incremental.items() if k != "why"} == {
+        "approved": "2026-11-19", "from_python": "3.13", "own_ms_max": 5.0, "pin_full_ratio_max": 0.3333}
     reference = baseline["reference"]["turn_bench"]
     for name in ("turn text h=0", "turn text h=1000", "turn text h=3000", "loop hold max h=3000",
                  "snapshot repeated h=3000", "rss after history h=3000", "rss after 20 turns h=3000",
@@ -404,3 +409,76 @@ def test_the_report_names_the_file_part_and_the_total_beside_the_judged_figure()
     line = _bench_gate().memory_info(_turn(_numbers(1.0, 1.0, 1.0, (100.0, 104.0)), 3))
     assert line == ("anon (judged) 100.0 -> 104.0 MiB (+4.0%); file 30.0 -> 60.0 MiB (+100.0%); "
                     "total 130.0 -> 164.0 MiB (+26.2%)")
+
+
+def _snapshot_run(python: str, full: float, own: float, collections: float = 1.0) -> dict:
+    turn = _turn(_numbers(1.0, 1.0, full, (100, 101)) | {
+        "snapshot repeated without collection h=3000": own,
+        "snapshot collections per call h=3000": collections}, 3)
+    turn["config"]["python"] = python
+    return turn
+
+
+def _pin_snapshot(python: str, full: float) -> dict:
+    return {"config": {"python": python}, "results": [{"name": "snapshot repeated h=3000", "samples": [full]}]}
+
+
+def _snapshot_verdict(turn: dict, pin: dict | None) -> dict:
+    (verdict,) = [v for v in _bench_gate().judge_targets(turn, _baseline(), pin) if v["target"] == "snapshot"]
+    return verdict
+
+
+@pytest.mark.parametrize(("full", "state"), [(4.9, "pass"), (5.1, "miss")])
+def test_before_313_the_snapshot_is_held_to_the_absolute_target(full: float, state: str):
+    # The pin, however slow, changes nothing before the incremental collector.
+    verdict = _snapshot_verdict(_snapshot_run("3.12.13", full, 1.0), _pin_snapshot("3.12.13", 100.0))
+    assert verdict["state"] == state
+
+
+@pytest.mark.parametrize(("full", "own", "pin", "state"), [
+    (8.0, 2.5, 30.0, "pass"),
+    (10.1, 2.5, 30.0, "miss"),   # over a third of the pin's whole call
+    (8.0, 5.1, 30.0, "miss"),    # the call's own cost over the old figure
+    (4.0, 4.0, 9.0, "miss"),     # within 5 ms, yet not a third of a fast pin
+])
+def test_from_313_the_snapshot_is_held_to_its_own_cost_and_to_a_third_of_the_pins(
+        full: float, own: float, pin: float, state: str):
+    verdict = _snapshot_verdict(_snapshot_run("3.14.3", full, own), _pin_snapshot("3.14.3", pin))
+    assert verdict["state"] == state
+
+
+def test_the_snapshot_verdict_shows_every_figure():
+    verdict = _snapshot_verdict(_snapshot_run("3.14.3", 8.0, 2.5, 1.0), _pin_snapshot("3.14.3", 30.0))
+    assert verdict["measured"] == ("repeated 8.000 ms, without collection 2.500 ms, 1 collections per call, "
+                                   "pin 30.000 ms on python 3.14.3 (python 3.14.3)")
+    old = _snapshot_verdict(_snapshot_run("3.12.13", 3.0, 2.5, 1.0), None)
+    assert "without collection 2.500 ms" in old["measured"] and "pin not measured" in old["measured"]
+
+
+@pytest.mark.parametrize("pin", [None, _pin_snapshot("3.12.13", 30.0)])
+def test_from_313_a_snapshot_without_a_pin_on_the_same_interpreter_is_not_a_pass(pin):
+    verdict = _snapshot_verdict(_snapshot_run("3.14.3", 1.0, 1.0), pin)
+    assert verdict["state"] == "not yet native"
+    assert "no pin measured on python 3.14.3" in verdict["measured"]
+
+
+def test_the_snapshot_rows_count_collections_and_hold_the_collector_off_in_a_series_of_their_own(monkeypatch):
+    bench = _turn_bench()
+    seen: list[bool] = []
+
+    class Engine:
+        def snapshot(self):
+            seen.append(gc.isenabled())
+            if gc.isenabled():
+                gc.collect()  # one collection inside the call
+            return {}
+
+    monkeypatch.setattr(bench, "_engine", lambda api, history: (Engine(), None))
+    monkeypatch.setattr(bench, "_native_code", lambda obj, name: True)
+    assert gc.isenabled()
+    rows = {row.name: row for row in bench.scenario_snapshot({}, 3)}
+    assert gc.isenabled()
+    assert rows["snapshot collections per call h=3000"].samples == [1.0, 1.0, 1.0]
+    assert len(rows["snapshot repeated without collection h=3000"].samples) == 3
+    # first: warm-up + 3; repeated: warm-up + 3, collector on; without collection: warm-up + 3, off.
+    assert seen == [True] * 8 + [False] * 4

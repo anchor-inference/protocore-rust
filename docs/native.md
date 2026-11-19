@@ -43,6 +43,24 @@ the pin's (`gc full collect h=3000` and `gc tracked objects h=3000` in
 `bench/components.py`), and the objects `import protocore` leaves for the
 collector are held under a ceiling by the binding's tests.
 
+From Python 3.13 the collector is incremental, and the repeated snapshot is
+judged in two parts (`snapshot_incremental_gc` in `bench/baseline.json`).
+A snapshot of 3 000 messages returns 18 036 new dicts and lists, every one of
+them part of what the pin returns, so the call passes the young generation's
+2 000 allocations and starts a collection inside itself. One step of it over
+the old generation costs about 4 ms whatever the call allocated: on 3.14.3
+2 100 empty dicts start the same one collection at 3.9 ms, the snapshot's own
+containers bring it to about 6 ms. The wheel's call takes 2.3 ms without the
+collection and 7.8-8.6 ms with it; the pin's takes 27-30 ms on the same
+interpreter (on 3.12: 2.8 ms against 20.6 ms). Holding the whole call to 5 ms
+there would mean returning fewer objects than the pin does. So on 3.13 and
+later the call's own cost, measured in a series of its own with the collector
+held off around the measured call only, stays within the old 5 ms, and the
+whole call, collector and all, within a third of the pin's measured in the
+same run on the same interpreter. The verdict line shows the whole call, the
+call without a collection, the collections per call and the pin's time.
+Before 3.13 the 5 ms of the whole call stands as it was.
+
 Short turns of a Python provider run 50 at a time (500 turns, 200 characters,
 no tool) take the same time on the wheel as on the pin: both are bound by
 the one thread of the event loop, which runs the host's provider and the
