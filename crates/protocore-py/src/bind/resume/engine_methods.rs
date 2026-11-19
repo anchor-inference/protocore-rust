@@ -435,7 +435,7 @@ fn get_chain_advances(engine: &QueryEngine, py: Python<'_>) -> PyResult<Py<PyAny
 }
 
 fn set_chain_advances(engine: &QueryEngine, value: &Bound<'_, PyAny>) -> PyResult<()> {
-    let value: i64 = value.extract()?;
+    let value = crate::engine::slot_attrs::engine_count("_provider_chain_advances", value)?;
     engine.with_state_host(|s| s.provider_chain_advances = value);
     Ok(())
 }
