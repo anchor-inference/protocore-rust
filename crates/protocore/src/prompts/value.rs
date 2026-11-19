@@ -433,7 +433,7 @@ pub fn py_str(value: &Value) -> Result<String, Error> {
 /// repr with every dict's keys sorted.
 pub fn py_pformat(value: &Value) -> Result<String, Error> {
     let mut out = String::new();
-    write_repr_sorted(&mut out, value, true)?;
+    write_repr_sorted(&mut out, value, true, 0)?;
     Ok(out)
 }
 
@@ -445,24 +445,39 @@ pub fn py_repr(value: &Value) -> Result<String, Error> {
 }
 
 fn write_repr(out: &mut String, value: &Value) -> Result<(), Error> {
-    write_repr_sorted(out, value, false)
+    write_repr_sorted(out, value, false, 0)
 }
 
-fn write_repr_sorted(out: &mut String, value: &Value, sort_dicts: bool) -> Result<(), Error> {
-    // A template value may be the host's, so the walk does not switch
-    // stacks; it stops where the reference's interpreter would.
-    if !crate::exec::stack::room() {
+fn write_repr_sorted(
+    out: &mut String,
+    value: &Value,
+    sort_dicts: bool,
+    depth: usize,
+) -> Result<(), Error> {
+    // A template value may be the host's, so the walk stops by depth, not
+    // by the stack, which it grows where it runs short.
+    if depth >= crate::exec::stack::HOST_WALK_MAX_DEPTH {
         return Err(Error::new(
             ErrorKind::InvalidOperation,
             crate::exec::stack::TOO_DEEP,
         ));
     }
+    crate::exec::stack::grow(|| write_repr_level(out, value, sort_dicts, depth))
+}
+
+/// One level of [`write_repr_sorted`].
+fn write_repr_level(
+    out: &mut String,
+    value: &Value,
+    sort_dicts: bool,
+    depth: usize,
+) -> Result<(), Error> {
     let write_items = |out: &mut String, items: &[Value]| -> Result<(), Error> {
         for (idx, item) in items.iter().enumerate() {
             if idx > 0 {
                 out.push_str(", ");
             }
-            write_repr_sorted(out, item, sort_dicts)?;
+            write_repr_sorted(out, item, sort_dicts, depth + 1)?;
         }
         Ok(())
     };
@@ -476,9 +491,9 @@ fn write_repr_sorted(out: &mut String, value: &Value, sort_dicts: bool) -> Resul
             if idx > 0 {
                 out.push_str(", ");
             }
-            write_repr_sorted(out, key, sort_dicts)?;
+            write_repr_sorted(out, key, sort_dicts, depth + 1)?;
             out.push_str(": ");
-            write_repr_sorted(out, item, sort_dicts)?;
+            write_repr_sorted(out, item, sort_dicts, depth + 1)?;
         }
         out.push('}');
         Ok(())

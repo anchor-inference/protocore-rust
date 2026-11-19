@@ -965,14 +965,24 @@ fn write_json(
     indent: Option<usize>,
     depth: usize,
 ) -> Result<(), Error> {
-    // A template value may be the host's, so the walk does not switch
-    // stacks; it stops where the reference's interpreter would.
-    if !crate::exec::stack::room() {
+    // A template value may be the host's, so the walk stops by depth, not
+    // by the stack, which it grows where it runs short.
+    if depth >= crate::exec::stack::HOST_WALK_MAX_DEPTH {
         return Err(Error::new(
             ErrorKind::InvalidOperation,
             crate::exec::stack::TOO_DEEP,
         ));
     }
+    crate::exec::stack::grow(|| write_json_level(out, value, indent, depth))
+}
+
+/// One level of [`write_json`].
+fn write_json_level(
+    out: &mut String,
+    value: &Value,
+    indent: Option<usize>,
+    depth: usize,
+) -> Result<(), Error> {
     let newline = |out: &mut String, depth: usize| {
         if let Some(width) = indent {
             out.push('\n');
