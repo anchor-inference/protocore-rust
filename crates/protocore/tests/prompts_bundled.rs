@@ -58,10 +58,7 @@ fn bundled_provider_renders_and_injects_the_date() {
     ] {
         ctx.insert(key, Value::from(()));
     }
-    let today = chrono::Local::now()
-        .date_naive()
-        .format("%Y-%m-%d")
-        .to_string();
+    let today = jiff::Zoned::now().date().to_string();
     let rendered = provider.render("leader_system", Some(ctx)).unwrap();
     assert!(rendered.starts_with("You are a Protocore agent.\nCurrent date: "));
     assert!(rendered.contains(&today));
