@@ -295,8 +295,10 @@ fn a_schema_that_refers_to_itself_stops_at_its_limit() {
 /// depth the program's rather than the data's.
 const GUARDS: &[&str] = &[
     "stack::deep(",
+    "stack::grow(",
     "stack::room(",
     "depth::Level::enter(",
+    "depth::level(",
     "depth::room(",
     "Recursion::enter(",
     "MAX_DATA_NESTING_DEPTH",
@@ -386,6 +388,7 @@ const KNOWN_BOUNDED: &[(&str, &str)] = &[
     ("bind/adapters/work.rs", "stop_each"),
     // The tests of the guard itself.
     ("exec/stack.rs", "depth_of"),
+    ("exec/stack.rs", "host_walk"),
     ("exec/stack.rs", "room_runs_out"),
 ];
 
