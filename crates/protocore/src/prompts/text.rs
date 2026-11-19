@@ -177,9 +177,10 @@ pub(crate) fn filter_wordwrap(value: Value, args: Rest<ValueOrKwargs>) -> Result
         _ => "\n".to_string(),
     };
     let hyphens = bound[3].as_ref().is_none_or(Value::is_true);
+    let minor = crate::runtime::text_analysis::python_minor();
     let mut paragraphs = Vec::new();
     for line in py_splitlines(text) {
-        let wrapped = wrap(&line, width, break_long, hyphens)?;
+        let wrapped = wrap(&line, width, break_long, hyphens, minor)?;
         paragraphs.push(wrapped.join(&wrapstring));
     }
     Ok(Value::from(paragraphs.join(&wrapstring)))
@@ -192,12 +193,12 @@ fn is_ws(c: char) -> bool {
 
 /// `\w` of Python's `re`.
 fn is_word(c: char) -> bool {
-    c.is_alphanumeric() || c == '_'
+    crate::runtime::text_analysis::pystr::is_word(c)
 }
 
 /// `[^\d\W]`: a word character that is not a digit.
 fn is_letter(c: char) -> bool {
-    is_word(c) && !c.is_numeric()
+    is_word(c) && !crate::runtime::text_analysis::pystr::is_digit(c)
 }
 
 /// `[\w!"'&.,?]`.
@@ -292,8 +293,14 @@ fn blank(chunk: &[char]) -> bool {
 }
 
 /// `textwrap.wrap(text, width, expand_tabs=False, replace_whitespace=False,
-/// break_long_words, break_on_hyphens)`.
-fn wrap(text: &str, width: i64, break_long: bool, hyphens: bool) -> Result<Vec<String>, Error> {
+/// break_long_words, break_on_hyphens)` of CPython `3.<minor>`.
+fn wrap(
+    text: &str,
+    width: i64,
+    break_long: bool,
+    hyphens: bool,
+    minor: u32,
+) -> Result<Vec<String>, Error> {
     if width <= 0 {
         return Err(Error::new(
             minijinja::ErrorKind::InvalidOperation,
@@ -319,7 +326,9 @@ fn wrap(text: &str, width: i64, break_long: bool, hyphens: bool) -> Result<Vec<S
             }
         }
         if stack.last().is_some_and(|c| c.len() > width) {
-            long_word(&mut stack, &mut line, len, width, break_long, hyphens);
+            long_word(
+                &mut stack, &mut line, len, width, break_long, hyphens, minor,
+            );
         }
         if line.last().is_some_and(|c| blank(c)) {
             line.pop();
@@ -331,7 +340,7 @@ fn wrap(text: &str, width: i64, break_long: bool, hyphens: bool) -> Result<Vec<S
     Ok(lines)
 }
 
-/// `TextWrapper._handle_long_word`.
+/// `TextWrapper._handle_long_word` of CPython `3.<minor>`.
 fn long_word(
     stack: &mut Vec<Vec<char>>,
     line: &mut Vec<Vec<char>>,
@@ -339,9 +348,13 @@ fn long_word(
     width: usize,
     break_long: bool,
     hyphens: bool,
+    minor: u32,
 ) {
     let space_left = if width < 1 { 1 } else { width - len };
-    if break_long {
+    // CPython 3.13 and later break a long word only into a line with room
+    // left; 3.12 breaks an empty head off, which leaves the line's trailing
+    // blank chunk in place.
+    if break_long && (space_left > 0 || minor < 13) {
         let Some(chunk) = stack.last_mut() else {
             return;
         };
@@ -366,5 +379,35 @@ fn long_word(
         && let Some(chunk) = stack.pop()
     {
         line.push(chunk);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn wrapped(text: &str, width: i64, minor: u32) -> Vec<String> {
+        wrap(text, width, true, true, minor).expect("a positive width")
+    }
+
+    /// `textwrap.wrap('one two three', 4)`: from CPython 3.13 a long word is
+    /// broken only into a line with room left, so a full line keeps no
+    /// trailing blank.
+    #[test]
+    fn a_full_line_keeps_its_trailing_blank_on_3_12_only() {
+        assert_eq!(
+            wrapped("one two three", 2, 12),
+            ["on", "e ", "tw", "o ", "th", "re", "e"]
+        );
+        for minor in [13, 14] {
+            assert_eq!(
+                wrapped("one two three", 2, minor),
+                ["on", "e", "tw", "o", "th", "re", "e"]
+            );
+        }
+        // Where the line has room, the interpreters agree.
+        for minor in [12, 13, 14] {
+            assert_eq!(wrapped("aaa bbb ccc ddd", 7, minor), ["aaa bbb", "ccc ddd"]);
+        }
     }
 }

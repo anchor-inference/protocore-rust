@@ -92,7 +92,8 @@ interpreter (`<pinned python> export/gate/golden_cases/contracts_core.py`):
   JSON integer of nineteen or more digits is `bool_type`, as Pydantic's parser
   reads it as a big integer; eighteen digits and fewer are `bool_parsing`.
 - `python_int` / `python_float` read decimal digits of every script and wide
-  whitespace as CPython 3.12 does (Unicode 15.0).
+  whitespace as the running interpreter does (its Unicode database: 15.0 on
+  CPython 3.12, 15.1 on 3.13, 16.0 on 3.14).
 - A set field (`ToolVisibilityPolicy`, `CandidateBundle.reader_capabilities`)
   is kept sorted. Python iterates a set in an order that changes from process
   to process.

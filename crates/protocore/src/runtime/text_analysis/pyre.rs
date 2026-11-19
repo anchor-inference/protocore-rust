@@ -158,20 +158,32 @@ fn push_char(out: &mut String, c: char) {
     push_code(out, c as u32);
 }
 
-/// `re`'s `\w`, `\d`, `\s` on `str`, as class bodies.
-fn word() -> &'static str {
-    static BODY: OnceLock<String> = OnceLock::new();
-    BODY.get_or_init(|| class_body(tables::WORD))
+/// How many interpreters the tables answer for.
+const VERSIONS: usize = tables::VERSIONS.len();
+
+/// `table` on CPython `3.<minor>` as a class body, built once per interpreter.
+fn class_for(
+    table: &super::RangeTable,
+    bodies: &'static [OnceLock<String>; VERSIONS],
+    minor: u32,
+) -> &'static str {
+    bodies[super::version_index(minor)].get_or_init(|| class_body(&table.ranges(minor)))
 }
 
-fn digit() -> &'static str {
-    static BODY: OnceLock<String> = OnceLock::new();
-    BODY.get_or_init(|| class_body(tables::DIGIT))
+/// `re`'s `\w`, `\d`, `\s` on `str` of CPython `3.<minor>`, as class bodies.
+fn word(minor: u32) -> &'static str {
+    static BODIES: [OnceLock<String>; VERSIONS] = [const { OnceLock::new() }; VERSIONS];
+    class_for(&tables::WORD, &BODIES, minor)
 }
 
-fn space() -> &'static str {
-    static BODY: OnceLock<String> = OnceLock::new();
-    BODY.get_or_init(|| class_body(tables::SPACE))
+fn digit(minor: u32) -> &'static str {
+    static BODIES: [OnceLock<String>; VERSIONS] = [const { OnceLock::new() }; VERSIONS];
+    class_for(&tables::DIGIT, &BODIES, minor)
+}
+
+fn space(minor: u32) -> &'static str {
+    static BODIES: [OnceLock<String>; VERSIONS] = [const { OnceLock::new() }; VERSIONS];
+    class_for(&tables::SPACE, &BODIES, minor)
 }
 
 /// `re.ASCII`'s `\w`, `\d` and `\s` (`Py_ISALNUM`, `Py_ISDIGIT`, `Py_ISSPACE`).
@@ -181,22 +193,27 @@ const ASCII_SPACE: &str = r"\x{9}-\x{D}\x{20}";
 
 /// What the literal `c` of an IGNORECASE pattern matches (itself among
 /// them), where that is more than itself.
-fn case_set(c: char) -> Option<&'static str> {
-    tables::CASE
-        .binary_search_by_key(&(c as u32), |&(code, _)| code)
-        .ok()
-        .map(|index| tables::CASE[index].1)
+fn case_set(c: char, minor: u32) -> Option<&'static str> {
+    tables::CASE.get(minor, c)
+}
+
+/// Every entry of `tables::CASE` on CPython `3.<minor>`, by code point,
+/// built once per interpreter.
+fn case_entries(minor: u32) -> &'static [(u32, &'static str)] {
+    static ENTRIES: [OnceLock<Vec<(u32, &'static str)>>; VERSIONS] =
+        [const { OnceLock::new() }; VERSIONS];
+    ENTRIES[super::version_index(minor)].get_or_init(|| tables::CASE.entries(minor))
 }
 
 /// The class escapes, as a class (`[...]` or `[^...]`) in `scope`.
-fn class_escape(kind: char, scope: Scope) -> Option<String> {
+fn class_escape(kind: char, scope: Scope, minor: u32) -> Option<String> {
     let (body, negated) = match kind {
-        'w' => (if scope.a { ASCII_WORD } else { word() }, false),
-        'W' => (if scope.a { ASCII_WORD } else { word() }, true),
-        'd' => (if scope.a { ASCII_DIGIT } else { digit() }, false),
-        'D' => (if scope.a { ASCII_DIGIT } else { digit() }, true),
-        's' => (if scope.a { ASCII_SPACE } else { space() }, false),
-        'S' => (if scope.a { ASCII_SPACE } else { space() }, true),
+        'w' => (if scope.a { ASCII_WORD } else { word(minor) }, false),
+        'W' => (if scope.a { ASCII_WORD } else { word(minor) }, true),
+        'd' => (if scope.a { ASCII_DIGIT } else { digit(minor) }, false),
+        'D' => (if scope.a { ASCII_DIGIT } else { digit(minor) }, true),
+        's' => (if scope.a { ASCII_SPACE } else { space(minor) }, false),
+        'S' => (if scope.a { ASCII_SPACE } else { space(minor) }, true),
         _ => return None,
     };
     Some(format!("[{}{body}]", if negated { "^" } else { "" }))
@@ -474,7 +491,7 @@ impl Translator {
                     Cow::Owned(c.to_string())
                 }
             } else {
-                Cow::Borrowed(case_set(c).unwrap_or(""))
+                Cow::Borrowed(case_set(c, self.minor).unwrap_or(""))
             };
             if members.chars().count() > 1 {
                 self.out.push('[');
@@ -532,14 +549,18 @@ impl Translator {
         let Some(next) = self.peek(1) else {
             return Err(error("bad escape (end of pattern)"));
         };
-        if let Some(class) = class_escape(next, self.scope) {
+        if let Some(class) = class_escape(next, self.scope, self.minor) {
             self.out.push_str(&class);
             self.at += 2;
             return Ok(());
         }
         match next {
             'b' | 'B' => {
-                let body = if self.scope.a { ASCII_WORD } else { word() };
+                let body = if self.scope.a {
+                    ASCII_WORD
+                } else {
+                    word(self.minor)
+                };
                 let w = format!("[{body}]");
                 // `\b`: a word character on one side only (the ends of the
                 // text are not word characters).
@@ -703,7 +724,7 @@ impl Translator {
                 let next = self
                     .peek(1)
                     .ok_or_else(|| error("unterminated character set"))?;
-                if let Some(class) = class_escape(next, self.scope) {
+                if let Some(class) = class_escape(next, self.scope, self.minor) {
                     items.push(Item::Nested(class));
                     self.at += 2;
                     continue;
@@ -732,7 +753,7 @@ impl Translator {
                 self.at += 1;
                 let high = if self.peek(0) == Some('\\') {
                     let next = self.peek(1).unwrap_or('\\');
-                    if class_escape(next, self.scope).is_some() {
+                    if class_escape(next, self.scope, self.minor).is_some() {
                         return Err(error(format!("bad character range {low}-\\{next}")));
                     }
                     self.char_escape()?
@@ -797,8 +818,9 @@ impl Translator {
             }
             return;
         }
-        let start = tables::CASE.partition_point(|&(code, _)| code < low as u32);
-        for &(code, members) in &tables::CASE[start..] {
+        let entries = case_entries(self.minor);
+        let start = entries.partition_point(|&(code, _)| code < low as u32);
+        for &(code, members) in &entries[start..] {
             if code > high as u32 {
                 break;
             }

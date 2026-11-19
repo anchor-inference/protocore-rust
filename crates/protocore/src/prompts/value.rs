@@ -650,20 +650,9 @@ pub fn str_repr(text: &str) -> String {
     out
 }
 
-/// Python's `str.isprintable()` of one character: not in the Unicode
-/// categories Other (Cc, Cf, Cs, Co, Cn) or Separator (Zl, Zp, Zs), the ASCII
-/// space excepted. Rust's debug escaping uses the same categories; a leading
-/// character keeps it from escaping a combining mark that starts the string.
+/// Python's `str.isprintable()` of one character.
 fn is_printable(c: char) -> bool {
-    if c == ' ' {
-        return true;
-    }
-    if c.is_ascii() {
-        return !c.is_ascii_control();
-    }
-    let probe: String = ['a', c].iter().collect();
-    let escaped: String = probe.escape_debug().collect();
-    escaped == probe
+    crate::runtime::text_analysis::pystr::is_printable(c)
 }
 
 fn bytes_repr(bytes: &[u8]) -> String {

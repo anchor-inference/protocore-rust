@@ -49,7 +49,21 @@ Written by this area only (`export/owners.d/prompts.toml`); the shared index is
   - `text.rs` — `striptags` (MarkupSafe's `Markup.striptags` and Python's
     `html.unescape`; the tables are `html_entities.rs`, written from Python's
     `html.entities` by `gen_html_entities.py`, `--check` compares) and
-    `wordwrap` (Python's `textwrap.wrap`, its `wordsep_re` chunking by hand).
+    `wordwrap` (Python's `textwrap.wrap`, its `wordsep_re` chunking by hand,
+    with the long-word break of the running interpreter: 3.13 stopped breaking
+    an empty head off a full line).
+  - What the interpreters word or classify differently is answered as the
+    running one (`text_analysis::python_minor()`, set when the extension is
+    imported): `ZeroDivisionError` texts (3.13 `float modulo by zero`, 3.14
+    `division by zero` and `zero to a negative power`), the argument errors of
+    `str.count` / `find` / `index` / `startswith` / `endswith` / `replace`
+    (Argument Clinic from 3.13), `list.index` (3.14), and every `str` case
+    mapping and class (`upper`, `lower` with the final sigma, `casefold`,
+    `title`, `capitalize`, `isalpha` ... `isdecimal`, `repr`'s printable
+    characters, `\w` of `wordcount` and `wordwrap`) by the interpreter's
+    Unicode database (`text_analysis/tables.rs`). The golden files are
+    `prompts.jsonl` (the reference) and `prompts-py3<minor>.jsonl` (the
+    synthetic corpus on every other interpreter of the matrix).
   - `no_context.rs` — `{% import %}` / `{% from %}` without `with context`:
     MiniJinja ignores the marker, so the loader marks such an import and
     serves the template with each of its free names bound first to an

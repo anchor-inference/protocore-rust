@@ -740,9 +740,10 @@ loudly, with a test that fails on `52854a72`.
 - **`re`'s grammar and tables in `pyre`** (silent 6). `\w`, `\W`, `\b` and
   `\B` are `re`'s (`str.isalnum()` or `_`: `²` is a word character, the
   combining mark of a decomposed `ё` is not), `\d` and `\s` are the
-  reference interpreter's tables (Unicode 15.0, not the crate's 16.0),
-  IGNORECASE folds as `re` folds (`İ`, `ı` with `i`, `I`; the Kelvin sign
-  and the long s; nothing that Unicode after 15.0 added) and only inside a
+  running interpreter's tables (Unicode 15.0 on CPython 3.12, 15.1 on
+  3.13, 16.0 on 3.14; `text_analysis/tables.rs` carries all three),
+  IGNORECASE folds as that interpreter's `re` folds (`İ`, `ı` with `i`, `I`;
+  the Kelvin sign and the long s; nothing a later Unicode added) and only inside a
   scoped `(?i:...)` / outside `(?-i:...)`, `$` matches before a final
   newline, `\Z`, `(?a)`, `(?x)`, `{` without a repetition, `[` in a class,
   octal and `\u` escapes, look-arounds and backreferences are read, and
