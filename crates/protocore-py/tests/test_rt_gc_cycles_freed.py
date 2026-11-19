@@ -122,7 +122,9 @@ def test_a_hundred_cycles_through_a_lock_are_freed_by_one_collection(case: str, 
             gc.enable()
         gc.collect()
         left = _alive(cls) - before
-    assert left == 0, f"{left} of {ROUNDS} cycles survived the collection (resurrected, never freed)"
+    # Not above the count before: cycles an earlier collection left (a
+    # wheel that resurrected them) may go with this one too.
+    assert left <= 0, f"{left} of {ROUNDS} cycles survived the collection (resurrected, never freed)"
 
 
 def test_the_cycles_are_freed_while_turns_run_on_workers_and_another_thread_collects() -> None:
