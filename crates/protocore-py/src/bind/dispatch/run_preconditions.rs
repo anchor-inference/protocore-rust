@@ -250,7 +250,7 @@ fn get_index(engine: &QueryEngine, py: Python<'_>) -> PyResult<Py<PyAny>> {
     core::state(engine).index.into_py_any(py)
 }
 fn set_index(engine: &QueryEngine, value: &Bound<'_, PyAny>) -> PyResult<()> {
-    let value: i64 = value.extract()?;
+    let value = crate::engine::slot_attrs::engine_count(INDEX, value)?;
     core::update_state(engine, |s| s.index = value);
     Ok(())
 }
@@ -258,7 +258,7 @@ fn get_calls(engine: &QueryEngine, py: Python<'_>) -> PyResult<Py<PyAny>> {
     core::state(engine).calls.into_py_any(py)
 }
 fn set_calls(engine: &QueryEngine, value: &Bound<'_, PyAny>) -> PyResult<()> {
-    let value: i64 = value.extract()?;
+    let value = crate::engine::slot_attrs::engine_count(CALLS, value)?;
     core::update_state(engine, |s| s.calls = value);
     Ok(())
 }
@@ -266,7 +266,7 @@ fn get_attempts(engine: &QueryEngine, py: Python<'_>) -> PyResult<Py<PyAny>> {
     core::state(engine).attempts.into_py_any(py)
 }
 fn set_attempts(engine: &QueryEngine, value: &Bound<'_, PyAny>) -> PyResult<()> {
-    let value: i64 = value.extract()?;
+    let value = crate::engine::slot_attrs::engine_count(ATTEMPTS, value)?;
     core::update_state(engine, |s| s.attempts = value);
     Ok(())
 }

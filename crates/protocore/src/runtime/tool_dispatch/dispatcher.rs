@@ -220,7 +220,7 @@ fn timed_invocation<'a>(
         Some(host_timed) => TimedInvocation::Host(host_timed),
         None => TimedInvocation::Native(timeout_task(
             timer,
-            Duration::from_secs_f64(effective_timeout),
+            crate::exec::clock::seconds(effective_timeout),
             tool.invoke(cx, ctx.clone(), final_args.clone()),
         )),
     }
@@ -352,7 +352,7 @@ pub async fn invoke_tool_raced_with_cancel(
         return Ok(timed.await);
     }
     timed.as_mut().interrupt();
-    let drain = crate::exec::clock::sleep(timer, Duration::from_secs_f64(drain_seconds));
+    let drain = crate::exec::clock::sleep(timer, crate::exec::clock::seconds(drain_seconds));
     let mut drain = std::pin::pin!(drain);
     std::future::poll_fn(|task_cx| {
         if timed.as_mut().poll(task_cx).is_ready() || drain.as_mut().poll(task_cx).is_ready() {
