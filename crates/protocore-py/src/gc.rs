@@ -129,15 +129,6 @@ pub(crate) fn traverse_panics() -> u64 {
 /// while one runs (between its `start` and its `stop`), even otherwise.
 static COLLECTION: AtomicU64 = AtomicU64::new(0);
 
-/// How long a traversal waits for a lock it read in an earlier pass of the
-/// same collection. Its holder is a worker that does not wait for the GIL,
-/// so the wait ends in the time the worker keeps the lock; the bound is only
-/// for a holder that waits for the GIL all the same (a thread of the host
-/// that dropped a Python object under a native lock and ran a finalizer):
-/// past it the lock is left unread, as it was before collections kept their
-/// answers.
-const LOCK_WAIT: std::time::Duration = std::time::Duration::from_secs(1);
-
 /// What a traversal asks of the decisions of the collection under way.
 #[derive(Clone, Copy, PartialEq, Eq, Hash)]
 enum Question {
@@ -665,47 +656,6 @@ fn read_recorded(
         Some(Some(result)) => Some((objects, result)),
         _ => None,
     }
-}
-
-/// The read of [`traverse_locked`] for a caller not moved to it yet: run
-/// `f`, which reads the native lock at `key` with `try_with`, the way a
-/// traversal may: not at all while the thread holds a native lock, with the
-/// release hook of the lock held back (`exec::lock::without_unlock_hook`),
-/// and the same way in every pass of a collection: a lock `f` found free the
-/// first time is waited for in the next passes, one it found busy is not
-/// read again.
-pub(crate) fn traverse_locked_at(
-    key: usize,
-    mut f: impl FnMut() -> Option<Result<(), PyTraverseError>>,
-) -> Result<(), PyTraverseError> {
-    // Stable for a whole collection: the collector runs on one thread, and
-    // the locks that thread holds stay held while it collects.
-    if locks_held() > 0 {
-        return Ok(());
-    }
-    protocore::exec::lock::without_unlock_hook(|| {
-        let mut first = None;
-        let (read, first_time) = decided(Question::Lock(key), || {
-            first = f();
-            first.is_some()
-        });
-        if first_time {
-            return first.unwrap_or(Ok(()));
-        }
-        if !read {
-            return Ok(());
-        }
-        let start = std::time::Instant::now();
-        loop {
-            if let Some(out) = f() {
-                return out;
-            }
-            if start.elapsed() > LOCK_WAIT {
-                return Ok(());
-            }
-            std::thread::yield_now();
-        }
-    })
 }
 
 /// What a clear does to a value: drop what it holds of Python, when it can
