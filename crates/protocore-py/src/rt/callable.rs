@@ -224,7 +224,7 @@ fn call_direct<T: Send + 'static>(
         let run = || -> PyResult<Py<PyAny>> {
             // A copy per call: two branches calling at once would otherwise
             // enter one context from two threads.
-            let copy = context.bind(py).call_method0("copy")?;
+            let copy = super::drive::CopyContext::copy(&*context, py)?;
             let cell = LevelLock::new(Level::Cell, Some(make));
             let thunk = PyCFunction::new_closure(
                 py,

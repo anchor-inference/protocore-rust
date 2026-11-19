@@ -327,6 +327,17 @@ impl crate::gc::Trace for ConsumerTask {
     }
 }
 
+/// A copy of a context a drive keeps, to run one call in.
+pub(crate) trait CopyContext {
+    fn copy<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyAny>>;
+}
+
+impl CopyContext for Py<PyAny> {
+    fn copy<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyAny>> {
+        self.bind(py).call_method0("copy")
+    }
+}
+
 tokio::task_local! {
     /// The drive whose turn the current task of the runtime runs.
     static CURRENT: Drive;
