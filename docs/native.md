@@ -355,7 +355,7 @@ page of the area that has them under "Known differences".
     the type itself, refuses `json.dumps(engine.compaction_state.blob_refs_created)`
     with a `TypeError` where the pin writes the list - loud, never another
     value (`crates/protocore-py/tests/test_ctx_compaction_state_views.py`:
-    185 answers against the pin, these two the only difference). Recipe for
+    189 answers against the pin, these two the only difference). Recipe for
     a host: `list(x)`, `dict(x)`, `set(x)` where a function wants the builtin
     by its type (`json.dumps`, a `functools.singledispatch` on `type(x)`, a C
     function checking `PyList_Check`). Why not removed: as for 12 - a
@@ -606,7 +606,7 @@ loudly, with a test that fails on `52854a72`.
   `failed_anchor_keys`, and the set operators, `copy()`, `sort`, `+`, `|` of a
   dict, `popitem`'s order, a copy and a pickle differed or failed. They now
   answer as the pin's builtins; what remains is deviation 15. Test:
-  `test_ctx_compaction_state_views.py` (74 of 185 answers differed before).
+  `test_ctx_compaction_state_views.py` (189 answers; 74 of the first 185 differed before).
 - **A hook's `$regex`** (silent 5, m3). Read through `pyre` (look-arounds,
   backreferences), compiled once per pattern; a pattern `re` refuses is no
   match, as on the pin; one still unread warns once per pattern, not on

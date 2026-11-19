@@ -87,7 +87,7 @@ SET_CALLS: dict[str, Callable[[Any], Any]] = {
 }
 SET_WRITES: dict[str, Callable[[Any], Any]] = {
     "add": lambda x: x.add("z"), "discard": lambda x: x.discard("a"), "remove": lambda x: x.remove("a"),
-    "remove_missing": lambda x: x.remove("q"), "pop": lambda x: x.pop() and None, "clear": lambda x: x.clear(),
+    "remove_missing": lambda x: x.remove("q"), "clear": lambda x: x.clear(),
     "update": lambda x: x.update({"y"}, ["z"]), "intersection_update": lambda x: x.intersection_update({"a"}),
     "difference_update": lambda x: x.difference_update({"a"}, ["b"]),
     "symmetric_difference_update": lambda x: x.symmetric_difference_update({"a", "z"}),
@@ -167,6 +167,12 @@ def main() -> None:
             engine, view = fresh()
             done = answer(lambda: write(view))
             out[f"{field}:write:{name}"] = [done[0], plain(getattr(engine.compaction_state, field))]
+        if field == "summarised_turn_ids":
+            # Which member `set.pop` takes is the hash order's: one of them, gone from the state.
+            engine, view = fresh()
+            taken = view.pop()
+            left = getattr(engine.compaction_state, field)
+            out[f"{field}:write:pop"] = [taken in start, taken not in left, len(left)]
         # An operator in place keeps the object the engine holds.
         engine, view = fresh()
 
