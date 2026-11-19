@@ -69,12 +69,13 @@ fn position(word: &[char], index: isize) -> PyResult<usize> {
 fn is_consonant_at(py: Python<'_>, word: &[char], index: isize) -> PyResult<bool> {
     // One level of the reference's recursion each: a run of `y` long enough
     // is its `RecursionError`.
-    let _level = crate::rt::depth::Level::enter(py, c" in _is_consonant")?;
-    let letter = word[position(word, index)?];
-    Ok(match letter {
-        'a' | 'e' | 'i' | 'o' | 'u' => false,
-        'y' => index == 0 || !is_consonant_at(py, word, index - 1)?,
-        _ => true,
+    crate::rt::depth::level(py, c" in _is_consonant", || {
+        let letter = word[position(word, index)?];
+        Ok(match letter {
+            'a' | 'e' | 'i' | 'o' | 'u' => false,
+            'y' => index == 0 || !is_consonant_at(py, word, index - 1)?,
+            _ => true,
+        })
     })
 }
 
