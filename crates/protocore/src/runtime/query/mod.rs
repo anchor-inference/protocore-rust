@@ -94,13 +94,31 @@ pub async fn yield_event(
     event: TurnEvent,
 ) -> Result<(), TurnError> {
     if cx.delivery() == Delivery::Raw {
-        cx.emit(event).await?;
-        return Ok(());
+        return emit(cx, event).await;
     }
     for projected in project_public_turn_event(engine, Some(cx), event)? {
-        cx.emit(projected).await?;
+        emit(cx, projected).await?;
     }
     Ok(())
+}
+
+/// One event to the consumer. An exception the consumer threw in at it
+/// (`athrow`) is raised here, at the `yield`, as the reference's generator
+/// raises it - unless the drive leaves it to the code that opened it
+/// ([`CallCx::throw_abandons`]): then the turn ends as a close ends it.
+async fn emit(cx: &CallCx, event: TurnEvent) -> Result<(), TurnError> {
+    match cx.emit(event).await {
+        Ok(()) => Ok(()),
+        Err(closed) => {
+            if !cx.throw_abandons()
+                && let Some(thrown) = cx.scope().take_thrown()
+            {
+                cx.note_thrown();
+                return Err(TurnError::Port(thrown));
+            }
+            Err(closed.into())
+        }
+    }
 }
 
 /// `_project_public_turn_event` (`query_engine.py:2193-2262`): the terminal
@@ -442,21 +460,39 @@ pub fn context_transform_updates(
 /// `_query_raw` (`query.py:2336-2365`): `run_finalize` however the turn
 /// ended — except by a cancellation, a close or another `BaseException`,
 /// which `except Exception` does not catch.
+///
+/// An exception the consumer throws in at an event of the turn
+/// (`athrow`) is raised by `_query_raw`'s own `yield`, caught by that
+/// `except Exception` and the turn it was iterating abandoned: here the turn
+/// ends as a close ends it, and the exception is the turn's error.
 pub async fn query_raw(engine: &QueryEngine, cx: &mut CallCx) -> Result<(), TurnError> {
+    let abandons = cx.throw_abandons();
+    cx.set_throw_abandons(true);
     let result = drive_turn(engine, cx).await;
-    let error = match result {
-        Ok(()) => None,
-        Err(e) if e.is_exception() => Some(e),
-        Err(e) => return Err(e),
+    cx.set_throw_abandons(abandons);
+    let thrown = cx.scope().take_thrown();
+    // `str(exc)` of what the consumer threw in: its message.
+    let thrown_text = thrown.as_ref().map(|t| t.raised().message().to_string());
+    let error = match (thrown, result) {
+        (Some(thrown), _) if matches!(thrown, crate::ports::PortError::Exception(_)) => {
+            Some(TurnError::Port(thrown))
+        }
+        (Some(thrown), _) => return Err(TurnError::Port(thrown)),
+        (None, Ok(())) => None,
+        (None, Err(e)) if e.is_exception() => Some(e),
+        (None, Err(e)) => return Err(e),
     };
     let mut payload = Map::new();
     payload.insert("run_id".into(), Value::from(engine.config().run_id.clone()));
     payload.insert("state".into(), Value::from(engine.state().as_str()));
     payload.insert(
         "error".into(),
-        error
-            .as_ref()
-            .map_or(Value::Null, |e| Value::from(e.to_string())),
+        match (&thrown_text, &error) {
+            (Some(text), Some(_)) => Value::from(text.clone()),
+            (_, error) => error
+                .as_ref()
+                .map_or(Value::Null, |e| Value::from(e.to_string())),
+        },
     );
     let (_finalize, finalize_evt) =
         fire_lifecycle(engine, cx, HookEvent::RunFinalize, payload).await?;
@@ -1361,14 +1397,24 @@ pub async fn stream_one_assistant_message(
             }
             // `_drive_one_stream`, then the usage and `response_received`;
             // a raise of any of them is the attempt's (`:3746-3791`).
-            let end = stream::drive_one_stream(
+            let end = match stream::drive_one_stream(
                 engine,
                 cx,
                 &current_context,
                 &mut result,
                 tool_results_ready_at,
             )
-            .await?;
+            .await
+            {
+                Ok(end) => end,
+                // An exception the consumer threw in at one of the
+                // attempt's events is raised inside the attempt's `try`
+                // (`:3746`) and fails it as any raise there does.
+                Err(TurnError::Port(error)) if cx.took_thrown() => {
+                    stream::AttemptEnd::Raised(error)
+                }
+                Err(error) => return Err(error),
+            };
             let failure = match end {
                 stream::AttemptEnd::Finished => {
                     let (retrying, spent) = engine.with_state_host(|s| {
