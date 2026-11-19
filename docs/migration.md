@@ -213,7 +213,8 @@ protocore-rust = { path = "vendor/protocore_rust-2.0.0a26-cp312-abi3-manylinux_2
 #    { path = "vendor/<aarch64 wheel>", marker = "platform_machine == 'aarch64'" }]
 ```
 
-`uv lock && uv sync` installs `protocore-rust` and its extras' requirements (`httpx`, `pytest`, ...),
+`uv lock && uv sync --extra test` installs `protocore-rust` and its extras' requirements (`httpx`, and
+`pytest` with the `test` extra, ...),
 no PyPI file of `protocore`; the lock may still list a `protocore` entry under
 `[manifest] overrides`, which no environment installs. The host's own line
 `protocore[openai,mcp]==2.0.0a26` can stay: the override drops it, and `protocore-rust[...]`

@@ -112,6 +112,8 @@ SELF = "    runs-on: [self-hosted, linux, x64, protocore-rust]\n"
      "run: true ../built/wheels-x86_64/release/*.whl", "recipes of docs/migration.md"),
     (RELEASE, "needs: wheels\n    runs-on: ubuntu-24.04\n    timeout-minutes: 20",
      "needs: version\n    runs-on: ubuntu-24.04\n    timeout-minutes: 20", "recipes of docs/migration.md"),
+    (RELEASE, "    needs: [wheels, recipe]", "    needs: wheels",
+     "collected before the recipes of docs/migration.md"),
     (SETUP, "GATE_TOOLS=\"$tools\" scripts/gate_tools.sh",
      "GATE_TOOLS=\"$tools\" scripts/gate_tools.sh\n        uv tool install \"maturin==1.14.0\"", "installed by a workflow"),
     (SETUP, "GATE_TOOLS=\"$tools\" scripts/gate_tools.sh",

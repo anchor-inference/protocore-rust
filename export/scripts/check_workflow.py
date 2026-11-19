@@ -498,6 +498,15 @@ def check(texts: dict[Path, str], root: Path = REPO_ROOT) -> list[str]:
             or "docs/migration.md" not in read("scripts/gate_migration_recipe.sh"):
         problems.append("release.yml: the recipes of docs/migration.md are not run on the release wheel "
                         "(scripts/gate_migration_recipe.sh, after the manifest is verified)")
+    script = read("scripts/gate_migration_recipe.sh")
+    if not all(marker in script for marker in ("```toml", "```bash", "```python", "uv lock && uv sync")):
+        problems.append("scripts/gate_migration_recipe.sh: the recipes are not taken from the toml, bash and "
+                        "python blocks of docs/migration.md")
+    collect_needs = (rjobs.get("collect") or {}).get("needs")
+    collect_needs = [collect_needs] if isinstance(collect_needs, str) else list(collect_needs or [])
+    if "recipe" not in collect_needs or "wheels" not in collect_needs:
+        problems.append("release.yml: the release artifacts are collected before the recipes of "
+                        "docs/migration.md passed (collect needs wheels and recipe)")
     return problems
 
 
