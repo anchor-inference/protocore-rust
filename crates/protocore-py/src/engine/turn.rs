@@ -193,10 +193,7 @@ pub(crate) fn failure(error: TurnError) -> TurnFailure {
             })),
             None => TurnFailure::Port(e),
         },
-        TurnError::Admission(e) => {
-            let text = e.to_string();
-            TurnFailure::Raise(Box::new(move |_py| PyValueError::new_err(text)))
-        }
+        TurnError::Admission(e) => TurnFailure::Raise(Box::new(move |_py| admission_error(&e))),
         TurnError::InvalidTransition(e) => {
             let (from, to) = (
                 e.from_state.as_str().to_string(),
@@ -216,6 +213,17 @@ pub(crate) fn failure(error: TurnError) -> TurnFailure {
         TurnError::Internal(text) => {
             TurnFailure::Raise(Box::new(move |_py| PyRuntimeError::new_err(text)))
         }
+    }
+}
+
+/// The error `run()`'s admission raises: `ValueError`, but the `IndexError`
+/// of a precondition index before the start of the entries.
+fn admission_error(error: &protocore::runtime::query_engine::AdmissionError) -> PyErr {
+    match error {
+        protocore::runtime::query_engine::AdmissionError::PreconditionIndex => {
+            pyo3::exceptions::PyIndexError::new_err(error.to_string())
+        }
+        _ => PyValueError::new_err(error.to_string()),
     }
 }
 
@@ -307,7 +315,7 @@ impl TurnBody for EngineTurn {
         let admitted = self
             .engine
             .admit_shared(message)
-            .map_err(|e| PyValueError::new_err(e.to_string()))?;
+            .map_err(|e| admission_error(&e))?;
         self.admitted = Some(admitted);
         self.virtual_loop = keeps_virtual_time(py)?;
         Ok(())

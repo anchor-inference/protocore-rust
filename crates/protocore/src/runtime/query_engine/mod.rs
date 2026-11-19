@@ -161,6 +161,9 @@ impl From<TurnError> for PortError {
                 ["builtins.GeneratorExit", "builtins.BaseException"],
                 "the event consumer closed the stream",
             )),
+            TurnError::Admission(AdmissionError::PreconditionIndex) => {
+                crate::runtime::run_tool_preconditions::IndexOutOfRange.into()
+            }
             TurnError::Admission(error) => PortError::exception(
                 ["builtins.ValueError", "builtins.Exception"],
                 error.to_string(),
@@ -1065,17 +1068,28 @@ impl QueryEngine {
         let fresh = self.fresh();
         // A tool result the caller brings (the answer to a question the run
         // parked on) is folded into the run's precondition progress once it
-        // is in history (`observe_injected_result_message`, `:2041`).
+        // is in history (`observe_injected_result_message`, `:2041`), before
+        // the turn is counted: an `IndexError` there leaves the message in
+        // the history and the turn uncounted, as the reference does.
         let injected = initial_message
             .as_ref()
             .filter(|m| m.role == crate::contracts::types::MessageRole::Tool)
             .cloned();
-        let admitted = self.with_state_host(|s| {
-            let continuation = initial_message.is_none();
+        let continuation = initial_message.is_none();
+        self.with_state_host(|s| {
             match initial_message {
                 None => history::check_continuation(s.history.read(&fresh))?,
                 Some(message) => s.history.push(message),
             }
+            Ok::<(), AdmissionError>(())
+        })?;
+        // Not under the lock: the fold takes the engine's slots and reads
+        // the history, locks of the same level.
+        if let Some(injected) = &injected {
+            crate::runtime::run_tool_preconditions::observe_injected_result_message(self, injected)
+                .map_err(|_| AdmissionError::PreconditionIndex)?;
+        }
+        let admitted = self.with_state_host(|s| {
             s.turn_count += 1;
             let carried = continuation.then(|| rearm::take_forcing(s));
             rearm::reset_per_turn_state(s);
@@ -1088,11 +1102,8 @@ impl QueryEngine {
             if s.run_started_epoch == 0.0 {
                 s.run_started_epoch = now_epoch;
             }
-            Ok(Admitted { _private: () })
-        })?;
-        if let Some(message) = injected {
-            crate::runtime::run_tool_preconditions::observe_injected_result_message(self, &message);
-        }
+            Admitted { _private: () }
+        });
         Ok(admitted)
     }
 

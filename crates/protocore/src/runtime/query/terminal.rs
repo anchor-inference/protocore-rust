@@ -499,7 +499,7 @@ pub async fn choose_forced_tool_slot(
     let offers = |name: &str| advertised.iter().any(|t| t == name);
     let mut slot = ForcedToolSlot::default();
     // `query.py:5086`.
-    let precondition_tool = run_tool_preconditions::outstanding_tool(engine);
+    let precondition_tool = run_tool_preconditions::outstanding_tool(engine)?;
     // `query.py:5091-5093`.
     slot.forced_terminal_mode = if precondition_tool.is_none() {
         forced_terminal::request_mode(engine)
@@ -534,12 +534,12 @@ pub async fn choose_forced_tool_slot(
         // spent attempt.
         if offers(&tool) {
             slot.forced_tool_choice = Some(tool);
-            run_tool_preconditions::charge_attempt(engine, None);
+            run_tool_preconditions::charge_attempt(engine, None)?;
         } else {
             let error = format!(
                 "{tool} was not advertised on this turn's tool surface, so it could not be forced"
             );
-            run_tool_preconditions::charge_attempt(engine, Some(&error));
+            run_tool_preconditions::charge_attempt(engine, Some(&error))?;
         }
     } else {
         // `query.py:5141-5163`: the convergence hint, peeked and taken only
@@ -1306,8 +1306,10 @@ pub fn forced_terminal_write_first_before_sealing(
 }
 
 /// `_forced_terminal_slot_taken(engine)` (`query.py:9719`).
-pub fn forced_terminal_slot_taken(engine: &QueryEngine) -> bool {
-    crate::runtime::run_tool_preconditions::outstanding_tool(engine).is_some()
+pub fn forced_terminal_slot_taken(
+    engine: &QueryEngine,
+) -> Result<bool, crate::runtime::run_tool_preconditions::IndexOutOfRange> {
+    Ok(crate::runtime::run_tool_preconditions::outstanding_tool(engine)?.is_some())
 }
 
 /// `_complete_on_delivered_answer(engine, reason)` (`query.py:9752`): the
@@ -1394,7 +1396,7 @@ pub fn terminal_nudge_policy(
             write_first_before_sealing: Arc::new(move |cx, _| {
                 forced_terminal_write_first_before_sealing(&j, cx)
             }),
-            slot_taken: Arc::new(move |_, _| Ok(forced_terminal_slot_taken(&k))),
+            slot_taken: Arc::new(move |_, _| Ok(forced_terminal_slot_taken(&k)?)),
             charge: Arc::new(move |_, _| Ok(forced_terminal::charge_attempt(&l))),
             set_mode: Arc::new(move |_, _, mode| {
                 forced_terminal::set_request_mode(&m, mode).map_err(|e| {

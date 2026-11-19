@@ -100,6 +100,11 @@ fn rc_int(engine: &Bound<'_, PyAny>, name: &str) -> PyResult<i64> {
         .extract()
 }
 
+/// The `IndexError` of `entries[index]` with an index before the start.
+fn index_error(error: core::IndexOutOfRange) -> PyErr {
+    pyo3::exceptions::PyIndexError::new_err(error.to_string())
+}
+
 // --- the functions ---------------------------------------------------------------
 
 /// Return the outstanding precondition entry, or ``None`` when there is none.
@@ -110,7 +115,8 @@ fn current_entry<'py>(engine: &Bound<'py, PyAny>) -> PyResult<Option<Bound<'py, 
         index: engine.getattr(INDEX)?.extract()?,
         ..Default::default()
     };
-    Ok(core::entry_position(&read, &state).and_then(|at| objects.get(at).cloned()))
+    let at = core::entry_position(&read, &state).map_err(index_error)?;
+    Ok(at.and_then(|at| objects.get(at).cloned()))
 }
 
 /// Return the tool name to force on this turn, or ``None`` to force nothing.
@@ -130,7 +136,7 @@ fn charge_attempt(engine: &Bound<'_, PyAny>, error: Option<&str>) -> PyResult<()
     let before = read_state(engine)?;
     let mut after = before.clone();
     let limit = rc_int(engine, "run_tool_precondition_error_max_chars")?;
-    core::charge_attempt_of(&read, &mut after, error, limit);
+    core::charge_attempt_of(&read, &mut after, error, limit).map_err(index_error)?;
     write_state(engine, &before, &after)
 }
 
@@ -152,7 +158,8 @@ fn observe(engine: &Bound<'_, PyAny>, name: &str, content: &str, is_error: bool)
     let before = read_state(engine)?;
     let mut after = before.clone();
     let limit = rc_int(engine, "run_tool_precondition_error_max_chars")?;
-    core::observe_tool_result_of(&read, &mut after, name, content, is_error, limit);
+    core::observe_tool_result_of(&read, &mut after, name, content, is_error, limit)
+        .map_err(index_error)?;
     write_state(engine, &before, &after)
 }
 
@@ -210,11 +217,14 @@ fn tool_name_in_history(engine: &Bound<'_, PyAny>, tool_call_id: &str) -> PyResu
 fn is_exhausted(engine: &Bound<'_, PyAny>) -> PyResult<bool> {
     let (_, read) = entries(engine)?;
     let state = read_state(engine)?;
-    if core::entry_position(&read, &state).is_none() {
+    if core::entry_position(&read, &state)
+        .map_err(index_error)?
+        .is_none()
+    {
         return Ok(false);
     }
     let max = rc_int(engine, "run_tool_precondition_max_attempts")?;
-    Ok(core::is_exhausted_of(&read, &state, max))
+    core::is_exhausted_of(&read, &state, max).map_err(index_error)
 }
 
 /// Reason for an exhausted entry, naming the tool and its last error.
@@ -222,11 +232,8 @@ fn is_exhausted(engine: &Bound<'_, PyAny>) -> PyResult<bool> {
 fn failure_message(engine: &Bound<'_, PyAny>) -> PyResult<String> {
     let (_, read) = entries(engine)?;
     let state = read_state(engine)?;
-    Ok(core::failure_message_of(
-        &read,
-        &state,
-        &protocore::prompts::value::str_repr,
-    ))
+    core::failure_message_of(&read, &state, &protocore::prompts::value::str_repr)
+        .map_err(index_error)
 }
 
 /// Clip error text to the RC bound before it is retained on the engine.

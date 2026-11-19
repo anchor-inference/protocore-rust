@@ -100,8 +100,12 @@ fn _apply_deferred_tool_history(
     let native = native_engine(engine)?;
     let call: ToolCall = model_from_host(tool_call, "protocore.contracts.types.ToolCall")?;
     let outcome = outcome_from_py(outcome)?;
-    apply_deferred_tool_history(&native, &call, &outcome, track_circuit_breaker);
-    Ok(())
+    apply_deferred_tool_history(&native, &call, &outcome, track_circuit_breaker).map_err(|e| {
+        crate::rt::host_error::port_error_into_py(
+            engine.py(),
+            &protocore::ports::PortError::from(e),
+        )
+    })
 }
 
 pub(super) fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {

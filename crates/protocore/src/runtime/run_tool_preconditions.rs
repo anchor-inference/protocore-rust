@@ -14,8 +14,10 @@
 //! `_last_error`), here the module's [`RunPreconditionState`] slot.
 
 use crate::contracts::types::{ContentBlock, Message, MessageRole, ToolPrecondition};
+use crate::ports::PortError;
 use crate::ports::engine_view::HistorySnapshot;
 use crate::runtime::query_engine::QueryEngine;
+use crate::runtime::query_engine::TurnError;
 use crate::runtime::query_engine::history::this_run_messages;
 use crate::runtime::text_analysis::pystr;
 
@@ -48,30 +50,71 @@ impl RunPreconditionState {
     }
 }
 
+/// `IndexError: tuple index out of range`: `entries[index]` of
+/// `current_entry` with an index before the start of the tuple, which a
+/// restored snapshot or a host's write can leave in the engine.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, thiserror::Error)]
+#[error("tuple index out of range")]
+pub struct IndexOutOfRange;
+
+/// The exception chain of an `IndexError`.
+const INDEX_ERROR_CLASSES: [&str; 3] = [
+    "builtins.IndexError",
+    "builtins.LookupError",
+    "builtins.Exception",
+];
+
+impl From<IndexOutOfRange> for PortError {
+    fn from(error: IndexOutOfRange) -> Self {
+        PortError::exception(INDEX_ERROR_CLASSES, error.to_string())
+    }
+}
+
+impl From<IndexOutOfRange> for crate::runtime::turn_policies::PolicyStop {
+    fn from(error: IndexOutOfRange) -> Self {
+        Self::Port(error.into())
+    }
+}
+
+impl From<IndexOutOfRange> for TurnError {
+    fn from(error: IndexOutOfRange) -> Self {
+        TurnError::Port(error.into())
+    }
+}
+
 /// `current_entry(engine)` (`run_tool_preconditions.py:52`) over the
 /// entries and the state.
 pub fn current_entry_of<'a>(
     entries: &'a [ToolPrecondition],
     state: &RunPreconditionState,
-) -> Option<&'a ToolPrecondition> {
-    entry_position(entries, state).map(|at| &entries[at])
+) -> Result<Option<&'a ToolPrecondition>, IndexOutOfRange> {
+    Ok(entry_position(entries, state)?.map(|at| &entries[at]))
 }
 
 /// Where `entries[index]` is when `index < len(entries)`: a negative index
-/// (only a host's write can make one) reads from the end, as a tuple index
-/// does, and one before the start is no entry (the reference raises
-/// `IndexError` there; nothing is forced instead).
-pub fn entry_position(entries: &[ToolPrecondition], state: &RunPreconditionState) -> Option<usize> {
+/// (only a host's write or a snapshot can make one) reads from the end, as a
+/// tuple index does, and one before the start is the reference's
+/// `IndexError`.
+pub fn entry_position(
+    entries: &[ToolPrecondition],
+    state: &RunPreconditionState,
+) -> Result<Option<usize>, IndexOutOfRange> {
     let len = entries.len() as i64;
     if state.index >= len {
-        return None;
+        return Ok(None);
     }
     let at = if state.index < 0 {
-        state.index + len
+        // `len` is at most `isize::MAX`, so the sum cannot overflow; a
+        // snapshot's index is held to the counters' range and a host's
+        // write to an `i64`.
+        state.index.saturating_add(len)
     } else {
         state.index
     };
-    usize::try_from(at).ok()
+    match usize::try_from(at) {
+        Ok(at) => Ok(Some(at)),
+        Err(_) => Err(IndexOutOfRange),
+    }
 }
 
 /// `_clip_error(engine, error)` (`:225`): stripped, then cut to `limit`
@@ -92,14 +135,15 @@ pub fn charge_attempt_of(
     state: &mut RunPreconditionState,
     error: Option<&str>,
     error_max_chars: i64,
-) {
-    if current_entry_of(entries, state).is_none() {
-        return;
+) -> Result<(), IndexOutOfRange> {
+    if current_entry_of(entries, state)?.is_none() {
+        return Ok(());
     }
     state.attempts += 1;
     if let Some(error) = error.filter(|e| !e.is_empty()) {
         state.last_error = Some(clip_error(error, error_max_chars));
     }
+    Ok(())
 }
 
 /// `observe_tool_result(engine, tool_call, content, is_error=)` (`:94`)
@@ -111,16 +155,16 @@ pub fn observe_tool_result_of(
     content: &str,
     is_error: bool,
     error_max_chars: i64,
-) {
-    let Some(entry) = current_entry_of(entries, state) else {
-        return;
+) -> Result<(), IndexOutOfRange> {
+    let Some(entry) = current_entry_of(entries, state)? else {
+        return Ok(());
     };
     if tool_name != entry.tool {
-        return;
+        return Ok(());
     }
     if is_error {
         state.last_error = Some(clip_error(content, error_max_chars));
-        return;
+        return Ok(());
     }
     let required = entry.calls;
     state.calls += 1;
@@ -130,6 +174,7 @@ pub fn observe_tool_result_of(
         state.index += 1;
         state.calls = 0;
     }
+    Ok(())
 }
 
 /// `is_exhausted(engine)` (`:192`).
@@ -137,8 +182,8 @@ pub fn is_exhausted_of(
     entries: &[ToolPrecondition],
     state: &RunPreconditionState,
     max_attempts: i64,
-) -> bool {
-    current_entry_of(entries, state).is_some() && state.attempts >= max_attempts
+) -> Result<bool, IndexOutOfRange> {
+    Ok(current_entry_of(entries, state)?.is_some() && state.attempts >= max_attempts)
 }
 
 /// `failure_message(engine)` (`:202`). `repr` is Python's `repr` of the
@@ -147,22 +192,22 @@ pub fn failure_message_of(
     entries: &[ToolPrecondition],
     state: &RunPreconditionState,
     repr: &dyn Fn(&str) -> String,
-) -> String {
-    let Some(entry) = current_entry_of(entries, state) else {
-        return "tool precondition unsatisfied".to_owned();
+) -> Result<String, IndexOutOfRange> {
+    let Some(entry) = current_entry_of(entries, state)? else {
+        return Ok("tool precondition unsatisfied".to_owned());
     };
     let detail = match state.last_error.as_deref().filter(|e| !e.is_empty()) {
         Some(last_error) => format!("last error: {last_error}"),
         None => "the tool was never called successfully and reported no error".to_owned(),
     };
-    format!(
+    Ok(format!(
         "tool precondition {} was not satisfied after {} forced attempt(s) ({} of {} successful \
          call(s)); {detail}",
         repr(&entry.tool),
         state.attempts,
         state.calls,
         entry.calls
-    )
+    ))
 }
 
 /// `_tool_name_in_history(engine, tool_call_id)` (`:174`): the name of the
@@ -230,20 +275,20 @@ pub fn update_state(engine: &QueryEngine, f: impl FnOnce(&mut RunPreconditionSta
 }
 
 /// `current_entry(engine)` (`:52`).
-pub fn current_entry(engine: &QueryEngine) -> Option<ToolPrecondition> {
+pub fn current_entry(engine: &QueryEngine) -> Result<Option<ToolPrecondition>, IndexOutOfRange> {
     let config = engine.config();
     with_slot(engine, |s| {
-        current_entry_of(&config.tool_preconditions, s).cloned()
+        Ok(current_entry_of(&config.tool_preconditions, s)?.cloned())
     })
 }
 
 /// `outstanding_tool(engine)` (`:66`).
-pub fn outstanding_tool(engine: &QueryEngine) -> Option<String> {
-    current_entry(engine).map(|entry| entry.tool)
+pub fn outstanding_tool(engine: &QueryEngine) -> Result<Option<String>, IndexOutOfRange> {
+    Ok(current_entry(engine)?.map(|entry| entry.tool))
 }
 
 /// `charge_attempt(engine, error=)` (`:72`).
-pub fn charge_attempt(engine: &QueryEngine, error: Option<&str>) {
+pub fn charge_attempt(engine: &QueryEngine, error: Option<&str>) -> Result<(), IndexOutOfRange> {
     let config = engine.config();
     with_slot(engine, |s| {
         charge_attempt_of(
@@ -251,12 +296,17 @@ pub fn charge_attempt(engine: &QueryEngine, error: Option<&str>) {
             s,
             error,
             config.rc.run_tool_precondition_error_max_chars,
-        );
-    });
+        )
+    })
 }
 
 /// `observe_tool_result(engine, tool_call, content, is_error=)` (`:94`).
-pub fn observe_tool_result(engine: &QueryEngine, tool_name: &str, content: &str, is_error: bool) {
+pub fn observe_tool_result(
+    engine: &QueryEngine,
+    tool_name: &str,
+    content: &str,
+    is_error: bool,
+) -> Result<(), IndexOutOfRange> {
     let config = engine.config();
     with_slot(engine, |s| {
         observe_tool_result_of(
@@ -266,15 +316,18 @@ pub fn observe_tool_result(engine: &QueryEngine, tool_name: &str, content: &str,
             content,
             is_error,
             config.rc.run_tool_precondition_error_max_chars,
-        );
-    });
+        )
+    })
 }
 
 /// `observe_injected_result_message(engine, message)` (`:125`).
-pub fn observe_injected_result_message(engine: &QueryEngine, message: &Message) {
+pub fn observe_injected_result_message(
+    engine: &QueryEngine,
+    message: &Message,
+) -> Result<(), IndexOutOfRange> {
     let results = injected_results(message);
     if results.is_empty() {
-        return;
+        return Ok(());
     }
     let history = engine.history();
     for (tool_call_id, content, is_error) in results {
@@ -282,12 +335,13 @@ pub fn observe_injected_result_message(engine: &QueryEngine, message: &Message) 
         if name.is_empty() {
             continue;
         }
-        observe_tool_result(engine, &name, content, is_error);
+        observe_tool_result(engine, &name, content, is_error)?;
     }
+    Ok(())
 }
 
 /// `is_exhausted(engine)` (`:192`).
-pub fn is_exhausted(engine: &QueryEngine) -> bool {
+pub fn is_exhausted(engine: &QueryEngine) -> Result<bool, IndexOutOfRange> {
     let config = engine.config();
     with_slot(engine, |s| {
         is_exhausted_of(
@@ -300,7 +354,7 @@ pub fn is_exhausted(engine: &QueryEngine) -> bool {
 
 /// `failure_message(engine)` (`:202`), the tool name quoted as `repr` of
 /// a `str` writes it.
-pub fn failure_message(engine: &QueryEngine) -> String {
+pub fn failure_message(engine: &QueryEngine) -> Result<String, IndexOutOfRange> {
     let config = engine.config();
     with_slot(engine, |s| {
         failure_message_of(
@@ -332,20 +386,20 @@ mod tests {
     fn successes_advance_and_errors_are_kept() {
         let e = entries();
         let mut s = RunPreconditionState::default();
-        observe_tool_result_of(&e, &mut s, "Other", "x", false, 10);
+        observe_tool_result_of(&e, &mut s, "Other", "x", false, 10).unwrap();
         assert_eq!(s, RunPreconditionState::default());
-        charge_attempt_of(&e, &mut s, Some("  not on the surface  "), 6);
+        charge_attempt_of(&e, &mut s, Some("  not on the surface  "), 6).unwrap();
         assert_eq!(s.attempts, 1);
         assert_eq!(s.last_error.as_deref(), Some("not on"));
-        observe_tool_result_of(&e, &mut s, "Search", "boom", true, 10);
+        observe_tool_result_of(&e, &mut s, "Search", "boom", true, 10).unwrap();
         assert_eq!(s.last_error.as_deref(), Some("boom"));
-        observe_tool_result_of(&e, &mut s, "Search", "ok", false, 10);
+        observe_tool_result_of(&e, &mut s, "Search", "ok", false, 10).unwrap();
         assert_eq!((s.index, s.calls, s.attempts), (0, 1, 0));
-        observe_tool_result_of(&e, &mut s, "Search", "ok", false, 10);
+        observe_tool_result_of(&e, &mut s, "Search", "ok", false, 10).unwrap();
         assert_eq!((s.index, s.calls), (1, 0));
-        observe_tool_result_of(&e, &mut s, "Read", "ok", false, 10);
-        assert!(current_entry_of(&e, &s).is_none());
-        charge_attempt_of(&e, &mut s, None, 10);
+        observe_tool_result_of(&e, &mut s, "Read", "ok", false, 10).unwrap();
+        assert!(current_entry_of(&e, &s).unwrap().is_none());
+        charge_attempt_of(&e, &mut s, None, 10).unwrap();
         assert_eq!(s.attempts, 0);
     }
 
@@ -358,18 +412,48 @@ mod tests {
             attempts: 3,
             last_error: None,
         };
-        assert!(is_exhausted_of(&e, &s, 3));
-        assert!(!is_exhausted_of(&e, &s, 4));
+        assert!(is_exhausted_of(&e, &s, 3).unwrap());
+        assert!(!is_exhausted_of(&e, &s, 4).unwrap());
         let repr = |t: &str| format!("'{t}'");
         assert_eq!(
-            failure_message_of(&e, &s, &repr),
+            failure_message_of(&e, &s, &repr).unwrap(),
             "tool precondition 'Search' was not satisfied after 3 forced attempt(s) (1 of 2 \
              successful call(s)); the tool was never called successfully and reported no error"
         );
         let done = RunPreconditionState { index: 2, ..s };
         assert_eq!(
-            failure_message_of(&e, &done, &repr),
+            failure_message_of(&e, &done, &repr).unwrap(),
             "tool precondition unsatisfied"
         );
+    }
+
+    /// `entries[index]` with an index before the start of the tuple is an
+    /// `IndexError` in every function that reads the current entry; an index
+    /// in `-len..0` reads from the end, as a tuple does.
+    #[test]
+    fn an_index_before_the_start_of_the_entries_is_an_index_error() {
+        let e = entries();
+        let at = |index: i64| RunPreconditionState {
+            index,
+            ..RunPreconditionState::default()
+        };
+        assert_eq!(entry_position(&e, &at(-1)), Ok(Some(1)));
+        assert_eq!(entry_position(&e, &at(-2)), Ok(Some(0)));
+        assert_eq!(entry_position(&e, &at(2)), Ok(None));
+        assert_eq!(entry_position(&e, &at(i64::MAX)), Ok(None));
+        for index in [-3, -100, i64::MIN, -(1 << 53)] {
+            let mut s = at(index);
+            assert_eq!(entry_position(&e, &s), Err(IndexOutOfRange), "{index}");
+            assert!(current_entry_of(&e, &s).is_err());
+            assert!(charge_attempt_of(&e, &mut s, None, 10).is_err());
+            assert!(observe_tool_result_of(&e, &mut s, "Search", "ok", false, 10).is_err());
+            assert!(is_exhausted_of(&e, &s, 1).is_err());
+            assert!(failure_message_of(&e, &s, &|t: &str| t.to_owned()).is_err());
+            assert_eq!(s, at(index), "a failed read changed nothing");
+        }
+        // No entries at all: every negative index is out of range.
+        assert_eq!(entry_position(&[], &at(-1)), Err(IndexOutOfRange));
+        assert_eq!(entry_position(&[], &at(0)), Ok(None));
+        assert_eq!(IndexOutOfRange.to_string(), "tuple index out of range");
     }
 }

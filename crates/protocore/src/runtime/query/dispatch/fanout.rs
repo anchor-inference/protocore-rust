@@ -463,7 +463,7 @@ pub fn apply_deferred_tool_history(
     tool_call: &ToolCall,
     outcome: &DispatchOutcome,
     track_circuit_breaker: bool,
-) {
+) -> Result<(), crate::runtime::run_tool_preconditions::IndexOutOfRange> {
     if !outcome.is_error {
         serial::record_chunk_write_success(engine, tool_call);
     }
@@ -473,7 +473,7 @@ pub fn apply_deferred_tool_history(
         &tool_call.name,
         &outcome.content,
         outcome.is_error,
-    );
+    )?;
     let config = engine.config();
     if crate::runtime::pending_reads::is_enabled(&config.rc) {
         engine.slots().with_unwitnessed(
@@ -510,6 +510,7 @@ pub fn apply_deferred_tool_history(
         serial::push_history(engine, message);
     }
     forget_tool_name(engine, &tool_call.id);
+    Ok(())
 }
 
 /// The batch kind of the parallel fan-out, in its DIAG lines.
@@ -591,7 +592,7 @@ async fn place_results(
             for event in events {
                 yield_event(engine, cx, event).await?;
             }
-            apply_deferred_tool_history(engine, tool_call, &outcome, false);
+            apply_deferred_tool_history(engine, tool_call, &outcome, false)?;
             continue;
         }
         // Only the parallel batch says it replays a helper (`:4462`); the
@@ -622,7 +623,7 @@ async fn place_results(
         for event in surface {
             yield_event(engine, cx, event).await?;
         }
-        apply_deferred_tool_history(engine, tool_call, &adjusted, true);
+        apply_deferred_tool_history(engine, tool_call, &adjusted, true)?;
         if !flags.snapshot().approval_pending
             && dispatch_outcome_is_terminal(engine, &tool_call.name, &adjusted)
         {

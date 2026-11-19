@@ -281,7 +281,9 @@ fn _forced_terminal_write_first_before_sealing(engine: &Bound<'_, PyAny>) -> PyR
 /// `_forced_terminal_slot_taken(engine)`.
 #[pyfunction]
 fn _forced_terminal_slot_taken(engine: &Bound<'_, PyAny>) -> PyResult<bool> {
-    Ok(terminal::forced_terminal_slot_taken(&native(engine)?))
+    let native = native(engine)?;
+    terminal::forced_terminal_slot_taken(&native)
+        .map_err(|e| port_err(engine.py(), &protocore::ports::PortError::from(e)))
 }
 
 /// `_answer_narration_split_active(engine)`.

@@ -3058,7 +3058,7 @@ pub mod policies {
         super::helpers::synthesize_missing_tool_results(engine).map_err(PolicyStop::from)?;
         let from = engine.state();
         let reason = "tool_precondition_unsatisfied";
-        let message = crate::runtime::run_tool_preconditions::failure_message(engine);
+        let message = crate::runtime::run_tool_preconditions::failure_message(engine)?;
         engine
             .transition_to(LoopState::Failed)
             .map_err(PolicyStop::from)?;
@@ -3135,7 +3135,7 @@ pub mod policies {
             }),
             // `_preconditions.is_exhausted` (`run_tool_preconditions.py:192`).
             precondition_exhausted: Arc::new(move |_, _| {
-                Ok(crate::runtime::run_tool_preconditions::is_exhausted(&e6))
+                Ok(crate::runtime::run_tool_preconditions::is_exhausted(&e6)?)
             }),
             precondition_terminal: event_source(move |_, _, out| {
                 let engine = e7.clone();
