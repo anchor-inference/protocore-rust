@@ -29,7 +29,6 @@ use serde_json::{Map, Value};
 
 use crate::bind::leaves::add_function;
 use crate::compat::convert::model_to_host;
-use crate::rt::gil::py_enter;
 use crate::rt::host_error::{port_error_from_py, port_error_into_py};
 use crate::surface::namespace;
 use crate::types::runtime_constants::snapshot_of;
@@ -113,7 +112,13 @@ const MESSAGE: &str = "protocore.contracts.types.Message";
 /// reference does. The primitives that build and stream the plan request are
 /// `runtime/query.py`'s; they are not part of this build, and asking for one
 /// raises `UnbuiltError` naming it.
-struct PyEngine(Py<PyAny>);
+struct PyEngine<'py> {
+    engine: Py<PyAny>,
+    /// The thread of the call from Python the view serves.
+    thread: std::thread::ThreadId,
+    /// The view lives no longer than the GIL scope of that call.
+    _call: std::marker::PhantomData<&'py ()>,
+}
 
 fn unbuilt(what: &str) -> PortError {
     crate::surface::unbuilt::port_error(format!(
@@ -121,17 +126,50 @@ fn unbuilt(what: &str) -> PortError {
     ))
 }
 
-fn through_host<T>(result: PyResult<T>) -> Result<T, PortError> {
-    result.map_err(|err| py_enter(|py| port_error_from_py(py, err)))
+/// Run `f` with the interpreter token of the call from Python this engine
+/// view serves. A `PyEngine` is made only from a `Bound<'py>` inside a
+/// method Python called (`DeepStrategy._record_plan_usage`,
+/// `_reasoning_step_payload`, `_append_plan_turn`, `_plan_turn_reasoning`),
+/// lives no longer than `'py` and is used on that call's thread, which
+/// holds the GIL for all of `'py`: so the view never enters the
+/// interpreter, on a worker of the runtime or anywhere else. Asked on
+/// another thread - which nothing does - it refuses rather than take the
+/// GIL.
+#[allow(clippy::disallowed_methods)]
+fn held<R>(thread: std::thread::ThreadId, f: impl for<'p> FnOnce(Python<'p>) -> R) -> R {
+    assert!(
+        std::thread::current().id() == thread,
+        "a host engine's strategy view is used only on the thread of the call that made it"
+    );
+    // SAFETY: the view was made from a `Bound<'py>` on this thread and
+    // lives within `'py` (`PyEngine::_call`), so this thread holds the GIL.
+    let py = unsafe { Python::assume_attached() };
+    f(py)
 }
 
-impl PyEngine {
-    fn config<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyAny>> {
-        self.0.bind(py).getattr("config")
+impl<'py> PyEngine<'py> {
+    fn new(engine: &Bound<'py, PyAny>) -> Self {
+        Self {
+            engine: engine.clone().unbind(),
+            thread: std::thread::current().id(),
+            _call: std::marker::PhantomData,
+        }
+    }
+
+    fn with_py<R>(&self, f: impl for<'p> FnOnce(Python<'p>) -> R) -> R {
+        held(self.thread, f)
+    }
+
+    fn through_host<T>(&self, result: PyResult<T>) -> Result<T, PortError> {
+        result.map_err(|err| self.with_py(|py| port_error_from_py(py, err)))
+    }
+
+    fn config<'p>(&self, py: Python<'p>) -> PyResult<Bound<'p, PyAny>> {
+        self.engine.bind(py).getattr("config")
     }
 
     fn config_text(&self, name: &str) -> String {
-        py_enter(|py| {
+        self.with_py(|py| {
             self.config(py)
                 .and_then(|config| config.getattr(name)?.extract())
                 .unwrap_or_default()
@@ -139,9 +177,9 @@ impl PyEngine {
     }
 }
 
-impl StrategyEngine for PyEngine {
+impl StrategyEngine for PyEngine<'_> {
     fn rc(&self) -> Arc<LoopConstants> {
-        py_enter(|py| {
+        self.with_py(|py| {
             self.config(py)
                 .and_then(|config| snapshot_of(&config.getattr("rc")?))
                 .unwrap_or_default()
@@ -157,9 +195,9 @@ impl StrategyEngine for PyEngine {
     }
 
     fn turn_id(&self) -> Result<String, PortError> {
-        py_enter(|py| {
-            through_host(
-                self.0
+        self.with_py(|py| {
+            self.through_host(
+                self.engine
                     .bind(py)
                     .call_method0("turn_id")
                     .and_then(|id| id.extract()),
@@ -168,8 +206,8 @@ impl StrategyEngine for PyEngine {
     }
 
     fn new_tool_call_id(&self) -> String {
-        py_enter(|py| {
-            self.0
+        self.with_py(|py| {
+            self.engine
                 .bind(py)
                 .call_method0("new_tool_call_id")
                 .and_then(|id| id.extract())
@@ -178,10 +216,10 @@ impl StrategyEngine for PyEngine {
     }
 
     fn append_history(&self, message: Message) -> Result<(), PortError> {
-        py_enter(|py| {
-            through_host((|| {
+        self.with_py(|py| {
+            self.through_host((|| {
                 let made = model_to_host(py, MESSAGE, &message)?;
-                self.0
+                self.engine
                     .bind(py)
                     .getattr("history")?
                     .call_method1("append", (made,))?;
@@ -220,9 +258,9 @@ impl StrategyEngine for PyEngine {
     }
 
     fn charge_plan_usage(&self, usage: PlanUsage) -> Result<(), PortError> {
-        py_enter(|py| {
-            through_host((|| {
-                let engine = self.0.bind(py);
+        self.with_py(|py| {
+            self.through_host((|| {
+                let engine = self.engine.bind(py);
                 if let Ok(core) = engine.cast::<crate::engine::core::QueryEngineCore>() {
                     // The engine's own counters, which the turn reads.
                     core.get().engine("total_usage")?.with_state_host(|s| {
@@ -266,17 +304,17 @@ impl StrategyEngine for PyEngine {
     }
 
     fn stash_plan_reasoning(&self, reasoning: String) {
-        py_enter(|py| {
+        self.with_py(|py| {
             let _ = self
-                .0
+                .engine
                 .bind(py)
                 .setattr(strategies::DEEP_PLAN_REASONING_ATTR, reasoning);
         });
     }
 
     fn take_plan_reasoning(&self) -> Option<String> {
-        py_enter(|py| {
-            let engine = self.0.bind(py);
+        self.with_py(|py| {
+            let engine = self.engine.bind(py);
             let attr = strategies::DEEP_PLAN_REASONING_ATTR;
             let captured = engine.getattr(attr).ok();
             // Consume and clear, so a later turn cannot inherit it.
@@ -622,7 +660,7 @@ impl PyDeepStrategy {
     fn _record_plan_usage(engine: &Bound<'_, PyAny>, usage: &Bound<'_, PyAny>) -> PyResult<()> {
         let py = engine.py();
         let usage: Map<String, Value> = depythonize(usage)?;
-        let host = PyEngine(engine.clone().unbind());
+        let host = PyEngine::new(engine);
         strategies::record_plan_usage(&host, &usage).map_err(|error| raise(py, error))
     }
 
@@ -673,7 +711,7 @@ impl PyDeepStrategy {
         engine: &Bound<'py, PyAny>,
         plan_args: &Bound<'py, PyAny>,
     ) -> PyResult<Bound<'py, PyAny>> {
-        let host = PyEngine(engine.clone().unbind());
+        let host = PyEngine::new(engine);
         let payload = DeepStrategy
             .reasoning_step_payload(&host, &plan_args_of(plan_args)?)
             .map_err(|error| raise(py, error))?;
@@ -687,7 +725,7 @@ impl PyDeepStrategy {
         engine: &Bound<'_, PyAny>,
         plan_args: &Bound<'_, PyAny>,
     ) -> PyResult<()> {
-        let host = PyEngine(engine.clone().unbind());
+        let host = PyEngine::new(engine);
         DeepStrategy
             .append_plan_turn(&host, &plan_args_of(plan_args)?)
             .map_err(|error| raise(py, error))
@@ -699,7 +737,7 @@ impl PyDeepStrategy {
         engine: &Bound<'_, PyAny>,
         plan_args: &Bound<'_, PyAny>,
     ) -> PyResult<String> {
-        let host = PyEngine(engine.clone().unbind());
+        let host = PyEngine::new(engine);
         Ok(DeepStrategy::plan_turn_reasoning(
             host.take_plan_reasoning(),
             &plan_args_of(plan_args)?,
