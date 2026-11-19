@@ -296,10 +296,8 @@ fn a_schema_that_refers_to_itself_stops_at_its_limit() {
 const GUARDS: &[&str] = &[
     "stack::deep(",
     "stack::grow(",
-    "stack::room(",
     "depth::Level::enter(",
     "depth::level(",
-    "depth::room(",
     "Recursion::enter(",
     "MAX_DATA_NESTING_DEPTH",
     "depth >",
@@ -389,7 +387,6 @@ const KNOWN_BOUNDED: &[(&str, &str)] = &[
     // The tests of the guard itself.
     ("exec/stack.rs", "depth_of"),
     ("exec/stack.rs", "host_walk"),
-    ("exec/stack.rs", "room_runs_out"),
 ];
 
 fn visit(dir: &Path, each: &mut dyn FnMut(&Path, &str)) {

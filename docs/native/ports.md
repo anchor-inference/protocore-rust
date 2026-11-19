@@ -19,7 +19,7 @@ only and is announced to their owners.
 | `timeout.rs` | `timeout`, `timeout_task` → `Timed`, `Elapsed` | `wait_for`/`timeout` of 3.12: cancel, **wait**, then `TimeoutError`; a value returned after swallowing the cancellation is the result; zero delay does not start a native operation; an outer cancellation is not turned into a timeout |
 | `join.rs` | `gather`, `gather_fail_fast`, `GatherError`, `BranchOutcome` | branches polled in the awaiting task (no `tokio::spawn`), results in branch order; `return_exceptions=True` waits for all; fail-fast returns the first failure *in time* and hands the rest to `Detach` uncancelled; a cancellation interrupts every running branch and waits for all |
 | `emitter.rs` | `channel() -> (Emitter, EventPull)`, `Closed` | `yield` of an async generator: `emit` resolves when the consumer asks for the **next** event; no buffer, no prefetch; `close()` (aclose) fails the waiting and every later `emit` with `Closed` |
-| `stack.rs` | `deep`, `room`, `TOO_DEEP`, `RED_ZONE`, `ROOM`, `SEGMENT` | the reference's walks over model and caller data run on the interpreter's heap-allocated frames and end in `RecursionError`; a native walk would end in `SIGSEGV` at a depth that depends on the build and the thread (see "Stack depth" below) |
+| `stack.rs` | `deep`, `grow`, `TOO_DEEP`, `RED_ZONE`, `ROOM`, `SEGMENT`, `HOST_WALK_MAX_DEPTH` | the reference's walks over model and caller data run on the interpreter's heap-allocated frames and end in `RecursionError`; a native walk would end in `SIGSEGV` at a depth that depends on the build and the thread (see "Stack depth" below) |
 | `clock.rs` | `Clock` (`monotonic`, `time`), `Timer` (`now`, `sleep_until`), `SystemClock`, `TokioTimer`, `ManualTimer`, `sleep` | `time.monotonic/time.time` and `loop.time/loop.call_at`, replaceable by the host (the bridge provides `PyClock` / `PyLoopTimer`) |
 
 Two ways to cancel an await:
@@ -178,14 +178,33 @@ Every recursive walk over data whose depth the data chooses takes a guard of
   parsed literal, a snapshot document, a schema): below `RED_ZONE` (512 KiB)
   of stack left the body moves to a 4 MiB heap segment (`stacker`), so the
   walk reaches any depth on any thread. Under Miri it runs in place.
-* `room()` for a walk that may enter the host (a Python object, a template
-  value backed by one): below `ROOM` (128 KiB) the walk fails with
-  `TOO_DEEP`; it never switches stacks, because CPython 3.14 measures its
-  own stack and treats a frame on a heap segment as an unrecoverable
-  overflow. In the binding such a walk enters each level through
-  `rt::depth::Level`, which is also `Py_EnterRecursiveCall`: the walk stops
-  with `RecursionError` where `json.dumps`, `repr` or `==` of the reference
-  would, and a value that holds itself ends there too.
+* `grow(|| ...)` for a walk that may enter the host (a Python object, a
+  template value backed by one): the same with `ROOM` (128 KiB) in place of
+  `RED_ZONE`, so a host thread started with a small `threading.stack_size()`
+  (64 KiB, a musl thread's default 128 KiB) walks as deep as the main thread.
+  Such a walk stops by depth, never by the stack: in the binding each level
+  runs through `rt::depth::level`, which is also `Py_EnterRecursiveCall`, so
+  the walk stops with `RecursionError` where `json.dumps`, `repr` or `==` of
+  the reference would, and a value that holds itself ends there too. CPython
+  3.14 counts C recursion by the stack pointer and leaves its check alone on
+  a segment (`_Py_MakeRecCheck` looks only just under the thread's own soft
+  limit), so there the levels are also counted against
+  `sys.getrecursionlimit()`. The crate's own host walks (a template value as
+  JSON or `repr`) stop at `HOST_WALK_MAX_DEPTH` (10 000).
+
+A turn whose consumer launches it on a thread with less than `RED_ZONE` of
+stack left is not polled by the consumer: it runs on a worker of the runtime
+(`rt::turn_task::stack_for_inline`), whose stack the crate's library walks
+(serde_json's clones, comparisons and drops) are measured against.
+`engine.snapshot()` assembles its payload under `deep` (the reads that may
+reach the host come first, on the caller's stack) and converts it to Python
+objects in a loop over an explicit stack (`rt::snapshot_py`), as it converts
+every JSON value and event payload it hands the host. The entry points with
+the largest frames of a debug build (`QueryEngine.__init__`, the
+configuration's conversion) run under `grow` too. Measured on the snapshot
+test of `test_resume_snapshot_budget_first.py` (a field 256 levels deep,
+resume, `snapshot()`, drop), the smallest host thread that runs it: release
+57 KiB, debug 65 KiB, the reference 58 KiB, whatever the depth.
 
 The explicit limits of the reference stay where they are, with their errors
 (`MAX_DATA_NESTING_DEPTH` for metadata and tool arguments, the parsers'

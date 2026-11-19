@@ -105,14 +105,6 @@ pub fn grow<R>(body: impl FnOnce() -> R) -> R {
     }
 }
 
-/// Whether the thread has [`ROOM`] bytes of stack left for one more
-/// level of a walk that may enter the host. A thread whose stack cannot be
-/// measured has room.
-#[inline]
-pub fn room() -> bool {
-    remaining().is_none_or(|left| left >= ROOM)
-}
-
 /// Stack the current thread has left, when it can be told.
 pub fn remaining() -> Option<usize> {
     #[cfg(miri)]
@@ -175,28 +167,6 @@ mod tests {
                 .join()
                 .expect("the walk did not overflow");
             assert_eq!(reached, 20_000, "{stack}");
-        }
-    }
-
-    fn room_runs_out(level: usize) -> usize {
-        if !room() {
-            return level;
-        }
-        let pad = std::hint::black_box([0u8; 1024]);
-        room_runs_out(level + 1) + usize::from(pad[level % pad.len()])
-    }
-
-    #[test]
-    #[cfg_attr(miri, ignore = "the stack is the interpreter's")]
-    fn a_walk_that_may_not_switch_stacks_is_told_before_the_stack_ends() {
-        for stack in [ROOM + 64 * 1024, 2 * 1024 * 1024, 8 * 1024 * 1024] {
-            let stopped = std::thread::Builder::new()
-                .stack_size(stack)
-                .spawn(|| room_runs_out(0))
-                .expect("thread")
-                .join()
-                .expect("the walk stopped before the stack ended");
-            assert!(stopped < stack / 1024, "{stack}: stopped at {stopped}");
         }
     }
 }
