@@ -1769,7 +1769,7 @@ async fn dispatch_tool_in_step(
         &tool_call.name,
         &outcome.content,
         outcome.is_error,
-    );
+    )?;
     if crate::runtime::pending_reads::is_enabled(&rc) {
         engine.slots().with_unwitnessed(
             |s: &mut crate::runtime::pending_reads::PendingReadsState| {

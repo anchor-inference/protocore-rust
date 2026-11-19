@@ -55,11 +55,6 @@ def _value(label: str) -> int:
     return eval(label, {})  # noqa: S307 - the probe's own literals
 
 
-# A difference that is not the counters' range: a negative precondition index, which the
-# pin's next turn fails on with IndexError and the wheel's does not (docs/native/resume.md).
-NEGATIVE_INDEX = "tool_precondition_index"
-
-
 def test_the_probe_covers_every_counter(answers) -> None:
     pin, wheel, _ = answers
     assert [(a["field"], a["value"]) for a in pin] == [(a["field"], a["value"]) for a in wheel]
@@ -78,8 +73,6 @@ def test_within_the_range_every_case_answers_as_the_pin(answers) -> None:
     pin, wheel, _ = answers
     for p, w in zip(pin, wheel):
         if abs(_value(p["value"])) > LIMIT:
-            continue
-        if p["field"] == NEGATIVE_INDEX and _value(p["value"]) < 0:
             continue
         assert w == p, (p, w)
 

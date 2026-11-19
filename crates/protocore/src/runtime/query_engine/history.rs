@@ -32,6 +32,11 @@ pub enum AdmissionError {
     )]
     /// The history ends where a continuation cannot start; the text says why.
     NotContinuable(String),
+    /// `IndexError`: a tool result the caller brings is folded into the
+    /// run's precondition progress, and the index is before the start of
+    /// the entries.
+    #[error("tuple index out of range")]
+    PreconditionIndex,
 }
 
 /// `latest_user_message`: the last `user` message, scanning from the end.
