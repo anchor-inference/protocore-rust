@@ -52,6 +52,47 @@ def _table(name: str, doc: str, ranges: list[tuple[int, int]]) -> str:
     return f"/// {doc}\npub(super) static {name}: &[(u32, u32)] = &[\n{body}];\n"
 
 
+def _case_sets() -> list[tuple[int, str]]:
+    """What a literal character of an IGNORECASE pattern matches, where it is more than itself.
+
+    ``re`` folds through its own tables (``_sre.unicode_tolower`` and the extra
+    cases of ``re._casefix``), which are neither Unicode's simple case folding
+    nor ``str.casefold``: every character those relate is a candidate, and the
+    interpreter says which of them ``re.fullmatch(re.escape(c), x, re.I)`` takes.
+    """
+    import _sre  # noqa: PLC0415
+
+    related: dict[int, set[int]] = {}
+
+    def relate(a: int, b: int) -> None:
+        related.setdefault(a, set()).add(b)
+        related.setdefault(b, set()).add(a)
+
+    for code in range(sys.maxunicode + 1):
+        if 0xD800 <= code <= 0xDFFF:
+            continue
+        char = chr(code)
+        relate(code, _sre.unicode_tolower(code))
+        for other in (char.lower(), char.upper(), char.casefold(), char.title()):
+            if len(other) == 1:
+                relate(code, ord(other))
+    sets = []
+    for code in sorted(related):
+        group, todo = set(), [code]
+        while todo:
+            item = todo.pop()
+            if item not in group:
+                group.add(item)
+                todo.extend(related.get(item, ()))
+        if len(group) < 2:
+            continue
+        literal = re.compile(re.escape(chr(code)), re.IGNORECASE)
+        matched = sorted(item for item in group if literal.fullmatch(chr(item)))
+        if len(matched) > 1:
+            sets.append((code, "".join(map(chr, matched))))
+    return sets
+
+
 def _rust_str(text: str) -> str:
     return "".join(c if c.isascii() and c.isprintable() and c not in '"\\' else f"\\u{{{ord(c):X}}}" for c in text)
 
@@ -65,6 +106,7 @@ def render() -> str:
         folded = char.casefold()
         if folded != char:
             folds.append((code, folded))
+    case_body = "".join(f"    (0x{code:X}, \"{_rust_str(matched)}\"),\n" for code, matched in _case_sets())
     fold_body = "".join(f"    (0x{code:X}, \"{_rust_str(folded)}\"),\n" for code, folded in folds)
     parts = [
         "// This Source Code Form is subject to the terms of the Mozilla Public\n"
@@ -92,6 +134,10 @@ def render() -> str:
         "\n",
         "/// `c.casefold()` for every character it changes, by code point.\n"
         f"pub(super) static FOLD: &[(u32, &str)] = &[\n{fold_body}];\n",
+        "\n",
+        "/// What `c`, a literal of an IGNORECASE pattern of `re`, matches (`c` among them), for every\n"
+        "/// character that matches more than itself, by code point.\n"
+        f"pub(super) static CASE: &[(u32, &str)] = &[\n{case_body}];\n",
     ]
     return "".join(parts)
 

@@ -11,11 +11,11 @@ use std::collections::BTreeMap;
 use std::sync::LazyLock;
 use std::time::{Duration, SystemTime};
 
-use fancy_regex::{Captures, Regex, RegexBuilder};
 use protocore::contracts::llm::{
     LlmError, LlmErrorKind, ProviderFailure, ProviderFailureReason as R,
 };
 use protocore::providers::text_tool_calls::py_strip;
+use protocore::runtime::text_analysis::pyre::{self, Captures, Regex};
 use serde_json::{Map, Value};
 
 use crate::util::{as_int, head, json_loads, py_str, truthy};
@@ -134,19 +134,14 @@ pub fn is_context_overflow(status: i64, text: &str) -> bool {
 }
 
 fn ci(pattern: &str) -> Regex {
-    // Python's folding of `i` (`pyre`).
-    RegexBuilder::new(&format!(
-        "(?i){}",
-        protocore::runtime::text_analysis::pyre::translate(pattern, true)
-    ))
-    .build()
-    .expect("the pattern is a literal of this file")
+    // `re.compile(pattern, re.IGNORECASE)`, read as `re` reads it (`pyre`).
+    pyre::compile(pattern, true).expect("the pattern is a literal of this file")
 }
 
 /// `pattern.search(text)`: a pattern that fails at run time (a backtrack
 /// limit) finds nothing.
-fn search<'t>(pattern: &Regex, text: &'t str) -> Option<Captures<'t, str>> {
-    pattern.captures(text).ok().flatten()
+fn search<'t>(pattern: &Regex, text: &'t str) -> Option<Captures<'t>> {
+    pattern.captures(text)
 }
 
 static WINDOW: LazyLock<Regex> = LazyLock::new(|| ci(r"maximum context length is (\d+) tokens"));
@@ -164,7 +159,7 @@ static LLAMA_CPP: LazyLock<Regex> = LazyLock::new(|| {
     ci(r"request \((\d+) tokens\) exceeds the available context size \((\d+) tokens\)")
 });
 
-fn number(captures: &Captures<'_, str>, group: usize) -> i64 {
+fn number(captures: &Captures<'_>, group: usize) -> i64 {
     captures[group].parse().unwrap_or(i64::MAX)
 }
 
@@ -224,15 +219,16 @@ pub fn context_overflow_sizes(text: &str) -> OverflowSizes {
 }
 
 static DURATION: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(
+    pyre::compile(
         r"^(?:(\d+(?:\.\d+)?)h)?(?:(\d+(?:\.\d+)?)m(?!s))?(?:(\d+(?:\.\d+)?)s)?(?:(\d+(?:\.\d+)?)ms)?$",
+        false,
     )
     .expect("the pattern is a literal of this file")
 });
 
 /// `_duration_seconds`: a Go-style duration (`6m0s`, `1.5s`, `20ms`).
 fn duration_seconds(value: &str) -> Option<f64> {
-    let captures = DURATION.captures(py_strip(value)).ok().flatten()?;
+    let captures = DURATION.captures(py_strip(value))?;
     let mut parts = [0.0f64; 4];
     let mut any = false;
     for (slot, part) in parts.iter_mut().zip(1..=4) {

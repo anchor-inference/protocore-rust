@@ -26,7 +26,7 @@ pub mod units;
 use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, OnceLock};
 
-use fancy_regex::Regex;
+use crate::runtime::text_analysis::pyre::Regex;
 use serde_json::{Map, Value};
 use sha2::{Digest, Sha256};
 
@@ -238,8 +238,8 @@ impl CompactionState {
     }
 }
 
-fn injection_patterns() -> &'static [regex::Regex] {
-    static RES: OnceLock<Vec<regex::Regex>> = OnceLock::new();
+fn injection_patterns() -> &'static [crate::runtime::text_analysis::pyre::Regex] {
+    static RES: OnceLock<Vec<crate::runtime::text_analysis::pyre::Regex>> = OnceLock::new();
     RES.get_or_init(|| {
         INJECTION_PATTERNS
             .iter()
@@ -255,7 +255,7 @@ pub fn strip_injection_patterns(text: &str) -> String {
     for pattern in injection_patterns() {
         if pattern.is_match(&redacted) {
             redacted = pattern
-                .replace_all(&redacted, regex::NoExpand(INJECTION_REPLACEMENT))
+                .replace_all(&redacted, INJECTION_REPLACEMENT)
                 .into_owned();
         }
     }
@@ -470,11 +470,12 @@ pub fn keep_reads_matcher(pattern: &str) -> Result<Arc<Regex>, CompactionError> 
     {
         return Ok(found);
     }
-    let translated = crate::runtime::text_analysis::pyre::translate(pattern, false);
     let compiled = Arc::new(
-        Regex::new(&translated).map_err(|e| CompactionError::Pattern {
-            pattern: pattern.to_string(),
-            message: e.to_string(),
+        crate::runtime::text_analysis::pyre::compile(pattern, false).map_err(|e| {
+            CompactionError::Pattern {
+                pattern: pattern.to_string(),
+                message: e.to_string(),
+            }
         })?,
     );
     cache.with(|c| {
@@ -497,7 +498,7 @@ pub fn kept_read_ids(
         return Ok(kept);
     }
     let matcher = keep_reads_matcher(pattern)?;
-    let search = |text: &str| matcher.is_match(text).unwrap_or(false);
+    let search = |text: &str| matcher.is_match(text);
     for message in history {
         for block in &message.content_blocks {
             match block {

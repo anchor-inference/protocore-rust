@@ -168,14 +168,15 @@ pub const STATED_WINDOW_PATTERNS: [&str; 5] = [
     r"context length of (?:only )?(\d+) tokens",
 ];
 
-static STATED_WINDOW: LazyLock<Vec<Regex>> = LazyLock::new(|| {
-    STATED_WINDOW_PATTERNS
-        .iter()
-        .map(|pattern| {
-            crate::runtime::text_analysis::pyre::compile(pattern, true).expect("valid pattern")
-        })
-        .collect()
-});
+static STATED_WINDOW: LazyLock<Vec<crate::runtime::text_analysis::pyre::Regex>> =
+    LazyLock::new(|| {
+        STATED_WINDOW_PATTERNS
+            .iter()
+            .map(|pattern| {
+                crate::runtime::text_analysis::pyre::compile(pattern, true).expect("valid pattern")
+            })
+            .collect()
+    });
 
 /// `stated_window(text)`. Python's `\d` and `\s` are Unicode-aware, as the
 /// `regex` crate's are; a captured run of digits other than ASCII is read
