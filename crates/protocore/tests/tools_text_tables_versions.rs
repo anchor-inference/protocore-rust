@@ -23,6 +23,7 @@ fn finds(pattern: &str, text: &str) -> Vec<String> {
 #[test]
 fn each_interpreter_reads_its_own_unicode() {
     let before = text_analysis::python_minor();
+    assert_eq!(before, text_analysis::DEFAULT_PYTHON_MINOR);
     // CYRILLIC CAPITAL LETTER TJE + its small letter, GARAY DIGIT ONE,
     // CJK UNIFIED IDEOGRAPH-2EBF0.
     let tje = "\u{1C89}\u{1C8A}";

@@ -848,14 +848,13 @@ mod tests {
         }
     }
 
+    /// The library's tests run side by side and read the interpreter, so
+    /// none of them sets it (`tests/tools_text_tables_versions.rs` does, in
+    /// a process of its own).
     #[test]
     fn the_interpreter_is_the_reference_until_a_host_names_another() {
         assert_eq!(DEFAULT_PYTHON_MINOR, 14);
-        let before = python_minor();
-        set_python_minor(12);
-        assert_eq!(python_minor(), 12);
-        set_python_minor(before);
-        assert_eq!(python_minor(), before);
+        assert_eq!(python_minor(), DEFAULT_PYTHON_MINOR);
     }
 
     /// `bool(re.search(pattern, text, flags))` on the reference interpreter
