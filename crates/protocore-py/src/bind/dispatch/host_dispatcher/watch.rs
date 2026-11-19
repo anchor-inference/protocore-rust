@@ -25,6 +25,14 @@
 //! dictionary of a live dispatcher's object is freed only when the object
 //! was given another one (`obj.__dict__ = ...`): its entry is marked.
 //!
+//! An object given another class (`obj.__class__ = ...`) or another
+//! dictionary while the old one lives on changes no watched type or
+//! dictionary. The entry keeps the object's own address, the place of its
+//! dictionary in it (`type.__dictoffset__`, which a class of the host with a
+//! native base inherits) and both addresses it was read with, and
+//! [`is_changed`] compares the object's type and dictionary pointers with
+//! them: two word reads of the object, no GIL.
+//!
 //! The interpreter calls a type's watchers only while the type holds a
 //! version tag: a change takes the tag away, and the next lookup of an
 //! attribute through the type gives it a new one. From 3.13 a class is
@@ -90,6 +98,9 @@ const READ_NOW_SLOTS: usize = 512;
 struct Entry {
     kind: AtomicUsize,
     dict: AtomicUsize,
+    /// The object read, and where its dictionary pointer is in it.
+    object: AtomicUsize,
+    dict_offset: AtomicUsize,
     changed: AtomicBool,
 }
 
@@ -100,6 +111,8 @@ static READ_NOW: [Entry; READ_NOW_SLOTS] = [const {
     Entry {
         kind: AtomicUsize::new(0),
         dict: AtomicUsize::new(0),
+        object: AtomicUsize::new(0),
+        dict_offset: AtomicUsize::new(0),
         changed: AtomicBool::new(false),
     }
 }; READ_NOW_SLOTS];
@@ -111,7 +124,7 @@ pub(super) struct Registration(usize);
 impl Registration {
     /// Taken with the GIL held, as the interpreter tells its events: the
     /// entry is complete and clean before any event can mark it.
-    fn take(kind: usize, dict: usize) -> Option<Self> {
+    fn take(kind: usize, dict: usize, object: usize, dict_offset: usize) -> Option<Self> {
         let index = READ_NOW.iter().position(|entry| {
             entry
                 .dict
@@ -119,6 +132,10 @@ impl Registration {
                 .is_ok()
         })?;
         READ_NOW[index].kind.store(kind, Ordering::Release);
+        READ_NOW[index].object.store(object, Ordering::Release);
+        READ_NOW[index]
+            .dict_offset
+            .store(dict_offset, Ordering::Release);
         READ_NOW[index].changed.store(false, Ordering::Release);
         Some(Self(index))
     }
@@ -133,18 +150,48 @@ impl Drop for Registration {
     fn drop(&mut self) {
         let entry = &READ_NOW[self.0];
         entry.kind.store(0, Ordering::Release);
+        entry.object.store(0, Ordering::Release);
+        entry.dict_offset.store(0, Ordering::Release);
         // Last: a free entry is one whose dictionary is `0`.
         entry.dict.store(0, Ordering::Release);
     }
 }
 
 /// Whether the object of the entry at `index` (a [`Registration`] the
-/// caller keeps) may answer differently since it was read; `true` for no
-/// entry.
+/// caller keeps, and so the object alive) may answer differently since it
+/// was read: an event of its type or dictionary, or another type or
+/// dictionary in the object now; `true` for no entry.
 pub(super) fn is_changed(index: usize) -> bool {
-    READ_NOW
-        .get(index)
-        .is_none_or(|entry| entry.changed.load(Ordering::Acquire))
+    let Some(entry) = READ_NOW.get(index) else {
+        return true;
+    };
+    if entry.changed.load(Ordering::Acquire) {
+        return true;
+    }
+    let object = entry.object.load(Ordering::Acquire) as *mut ffi::PyObject;
+    if object.is_null() {
+        return true;
+    }
+    // SAFETY: the object is alive (the caller holds it, and its entry), and
+    // both places are pointer-sized words inside it: its type pointer, and
+    // the dictionary pointer at the offset its type gave when it was read
+    // (checked then to hold the dictionary). The interpreter writes each
+    // with one aligned store under the GIL; read atomically here, a read
+    // racing a store sees the old or the new pointer, either of which says
+    // what the object answers from at that moment.
+    let (kind, dict) = unsafe {
+        let kind = std::sync::atomic::AtomicPtr::from_ptr(
+            std::ptr::addr_of_mut!((*object).ob_type).cast::<*mut ffi::PyTypeObject>(),
+        )
+        .load(Ordering::Acquire) as usize;
+        let place = object
+            .cast::<u8>()
+            .add(entry.dict_offset.load(Ordering::Acquire))
+            .cast::<*mut ffi::PyObject>();
+        let dict = std::sync::atomic::AtomicPtr::from_ptr(place).load(Ordering::Acquire) as usize;
+        (kind, dict)
+    };
+    kind != entry.kind.load(Ordering::Acquire) || dict != entry.dict.load(Ordering::Acquire)
 }
 
 type TypeCallback = extern "C" fn(*mut ffi::PyTypeObject) -> c_int;
@@ -287,6 +334,29 @@ pub(super) fn watch(
 ) -> Option<Registration> {
     let watchers = WATCHERS.get_or_init(object.py(), register).as_ref()?;
     let own = own?;
+    // Where the object keeps its dictionary: a class of the host with the
+    // native base inherits the base's place. Kept only when the place holds
+    // `own` now.
+    let dict_offset = object
+        .get_type()
+        .getattr("__dictoffset__")
+        .ok()?
+        .extract::<usize>()
+        .ok()
+        .filter(|offset| *offset >= std::mem::size_of::<ffi::PyObject>())?;
+    // SAFETY: the GIL is held and the object is live; the offset is the one
+    // its type gives for its dictionary pointer, inside the object.
+    let held = unsafe {
+        object
+            .as_ptr()
+            .cast::<u8>()
+            .add(dict_offset)
+            .cast::<*mut ffi::PyObject>()
+            .read()
+    };
+    if !std::ptr::eq(held, own.as_ptr()) {
+        return None;
+    }
     // SAFETY: the GIL is held; the type object and the dictionary are live
     // (the `Bound`s hold them), and both functions only set a bit on the
     // object (raising for an object of another kind, which is cleared).
@@ -306,5 +376,7 @@ pub(super) fn watch(
         // SAFETY: as above; only the address is kept.
         unsafe { ffi::Py_TYPE(object.as_ptr()) } as usize,
         own.as_ptr() as usize,
+        object.as_ptr() as usize,
+        dict_offset,
     )
 }
