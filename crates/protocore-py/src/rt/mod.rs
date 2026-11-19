@@ -149,6 +149,7 @@ pub(crate) fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
         ns.add_class::<testing::TestTurn>()?;
         ns.add_class::<testing::TestState>()?;
         ns.add_class::<testing::TraversePanics>()?;
+        ns.add_class::<testing::GcRaceProbe>()?;
         ns.add_function(wrap_pyfunction!(testing::_traverse_panics, &ns)?)?;
         ns.add_function(wrap_pyfunction!(handoff::_hold_wake_relay, &ns)?)?;
         ns.add_function(wrap_pyfunction!(handoff::_arm_wake_relay, &ns)?)?;
@@ -156,6 +157,7 @@ pub(crate) fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
         ns.add_function(wrap_pyfunction!(testing::_settle_before_pop, &ns)?)?;
         ns.add_function(wrap_pyfunction!(testing::_panic, &ns)?)?;
         ns.add_function(wrap_pyfunction!(testing::_inline_max_history, &ns)?)?;
+        ns.add_function(wrap_pyfunction!(testing::_py_enters, &ns)?)?;
         ns.add_function(wrap_pyfunction!(testing::_enter_from_a_worker, &ns)?)?;
         ns.add_function(wrap_pyfunction!(host_error::testing::_read_llm_error, &ns)?)?;
         ns.add_function(wrap_pyfunction!(

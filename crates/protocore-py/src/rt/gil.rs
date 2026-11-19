@@ -38,7 +38,21 @@ pub(crate) fn worker_entries() -> u64 {
 }
 
 #[cfg(feature = "count-gil")]
+thread_local! {
+    /// The entries this thread made (`_py_enters`, a build with
+    /// `rt-testing`): a call that holds the GIL already makes none.
+    static ENTRIES_HERE: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+}
+
+/// How many times this thread entered the interpreter through the bridge.
+#[cfg(all(feature = "count-gil", feature = "rt-testing"))]
+pub(crate) fn entries_here() -> u64 {
+    ENTRIES_HERE.with(std::cell::Cell::get)
+}
+
+#[cfg(feature = "count-gil")]
 fn count() {
+    ENTRIES_HERE.with(|n| n.set(n.get() + 1));
     if on_runtime_thread() {
         PY_ENTER_ON_WORKERS.bump();
     }
