@@ -1757,10 +1757,17 @@ impl QueryEngineCore {
                 // The object the attribute reads as, assigned back.
                 return Ok(());
             }
+            let before = (slot.get)(engine, py).ok();
+            slot_attrs::take_count_refusal();
+            let set = (slot.set)(engine, value);
+            if set.is_err() && slot_attrs::take_count_refusal() {
+                // A count past the range a native engine counts in: refused
+                // at the write, loudly, and nothing changed.
+                return set;
+            }
             this.unhold(py, slot.name)?;
             this.forget(py, slot.name)?;
-            let before = (slot.get)(engine, py).ok();
-            match (slot.set)(engine, value) {
+            match set {
                 Ok(()) => {
                     // A slot that took a value for its truth keeps a `bool`
                     // where the pin keeps the object: the object is held,
@@ -1816,6 +1823,14 @@ impl QueryEngineCore {
             this.put_tool_dispatcher(py, Some(value))?;
         }
         let overlaid = this.is_built() && HELD_PROPERTIES.contains(&name.to_str()?);
+        if overlaid
+            && name.to_str()? == "turn_count"
+            && value.is_instance_of::<pyo3::types::PyInt>()
+        {
+            // A count past the range is refused before anything changes, as
+            // a counter slot's is.
+            slot_attrs::engine_count("turn_count", value)?;
+        }
         if overlaid {
             this.unhold(py, name.to_str()?)?;
         }
