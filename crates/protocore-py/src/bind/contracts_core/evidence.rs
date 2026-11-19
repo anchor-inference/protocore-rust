@@ -244,33 +244,34 @@ fn _utcnow(py: Python<'_>) -> PyResult<Bound<'_, PyAny>> {
 }
 
 fn freeze<'py>(value: &Bound<'py, PyAny>, budget: i64) -> PyResult<Bound<'py, PyAny>> {
-    let _level = crate::rt::depth::Level::enter(value.py(), c" while freezing a value")?;
-    use pyo3::types::{PyDict, PyList, PyTuple};
-    let py = value.py();
-    if value.is_instance_of::<PyDict>() {
-        if budget < 1 {
-            return Err(too_deep());
+    crate::rt::depth::level(value.py(), c" while freezing a value", || {
+        use pyo3::types::{PyDict, PyList, PyTuple};
+        let py = value.py();
+        if value.is_instance_of::<PyDict>() {
+            if budget < 1 {
+                return Err(too_deep());
+            }
+            let frozen = PyDict::new(py);
+            for (key, item) in value.cast::<PyDict>()?.iter() {
+                frozen.set_item(key, freeze(&item, budget - 1)?)?;
+            }
+            return py
+                .import("types")?
+                .getattr("MappingProxyType")?
+                .call1((frozen,));
         }
-        let frozen = PyDict::new(py);
-        for (key, item) in value.cast::<PyDict>()?.iter() {
-            frozen.set_item(key, freeze(&item, budget - 1)?)?;
+        if value.is_instance_of::<PyList>() {
+            if budget < 2 {
+                return Err(too_deep());
+            }
+            let mut items = Vec::new();
+            for item in value.try_iter()? {
+                items.push(freeze(&item?, budget - 2)?);
+            }
+            return Ok(PyTuple::new(py, items)?.into_any());
         }
-        return py
-            .import("types")?
-            .getattr("MappingProxyType")?
-            .call1((frozen,));
-    }
-    if value.is_instance_of::<PyList>() {
-        if budget < 2 {
-            return Err(too_deep());
-        }
-        let mut items = Vec::new();
-        for item in value.try_iter()? {
-            items.push(freeze(&item?, budget - 2)?);
-        }
-        return Ok(PyTuple::new(py, items)?.into_any());
-    }
-    Ok(value.clone())
+        Ok(value.clone())
+    })
 }
 
 /// A recursively immutable representation of JSON-compatible data.
