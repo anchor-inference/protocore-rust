@@ -799,6 +799,27 @@ fn parse_py_int(text: &str, base: u32) -> Option<i64> {
         Some(rest) => (true, rest),
         None => (false, cleaned.strip_prefix('+').unwrap_or(&cleaned)),
     };
+    // `int(text, 0)` reads the base off the prefix; a base outside 2..=36 is a
+    // ValueError (the caller's fallback).
+    let (base, digits) = if base == 0 {
+        let lower = digits.get(..2).map(str::to_ascii_lowercase);
+        match lower.as_deref() {
+            Some("0x") => (16, digits),
+            Some("0o") => (8, digits),
+            Some("0b") => (2, digits),
+            _ if digits.len() > 1
+                && digits.starts_with('0')
+                && digits.bytes().any(|b| b != b'0') =>
+            {
+                return None;
+            }
+            _ => (10, digits),
+        }
+    } else if (2..=36).contains(&base) {
+        (base, digits)
+    } else {
+        return None;
+    };
     let digits = match base {
         16 => digits
             .strip_prefix("0x")
@@ -1967,6 +1988,37 @@ mod tests {
             .strip_prefix("\u{1}TypeError:")
             .unwrap_or(detail)
             .to_string()
+    }
+
+    /// `int(text, base)` with a base outside 2..=36 is a ValueError the
+    /// filter falls back from, not a panic; base 0 reads the prefix.
+    #[test]
+    fn int_filter_takes_any_base_as_python_does() {
+        assert_eq!(
+            render("{{ 'abc'|int(2, true) }}", Value::from(())).unwrap(),
+            "2"
+        );
+        assert_eq!(
+            render("{{ '7'|int(0, 40) }}", Value::from(())).unwrap(),
+            "7"
+        );
+        assert_eq!(
+            render("{{ '7'|int(0, -1) }}", Value::from(())).unwrap(),
+            "7"
+        );
+        assert_eq!(
+            render("{{ '0x1f'|int(0, 0) }}", Value::from(())).unwrap(),
+            "31"
+        );
+        assert_eq!(
+            render("{{ '0b11'|int(base=0) }}", Value::from(())).unwrap(),
+            "3"
+        );
+        assert_eq!(
+            render("{{ '010'|int(5, 0) }}", Value::from(())).unwrap(),
+            "10"
+        );
+        assert_eq!(render("{{ '0'|int(5, 0) }}", Value::from(())).unwrap(), "0");
     }
 
     #[test]
