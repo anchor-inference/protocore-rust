@@ -15,7 +15,6 @@ mod compaction_names;
 mod delta_bridge;
 pub(crate) mod driven;
 mod engine_methods;
-mod manifest;
 mod partial_reply;
 mod reasoning;
 pub(crate) mod request_budget;
@@ -32,7 +31,6 @@ pub(crate) fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
     delta_bridge::register(m)?;
     request_budget::register(m)?;
     reasoning::register(m)?;
-    manifest::register(m)?;
     engine_methods::register(m)?;
     attempt::register(m)?;
     watchdog::register(m)?;
