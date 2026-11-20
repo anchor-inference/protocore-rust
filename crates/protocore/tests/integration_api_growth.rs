@@ -227,6 +227,8 @@ const EXHAUSTIVE: &[&str] = &[
     "protocore-openai/src/spec.rs::ImageLimits",
     "protocore-openai/src/stream.rs::AssemblerOptions",
     "protocore-openai/src/transport.rs::Posted",
+    // Matched whole by the binding: a delta is kept or renamed, nothing else.
+    "protocore/src/runtime/tool_call_ids.rs::Assigned",
 ];
 
 fn rust_files(dir: &Path, out: &mut Vec<PathBuf>) {
