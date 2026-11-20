@@ -144,6 +144,75 @@ async fn resume_interrupts_driven(
     finish_resumed_drive(engine, cx, true).await
 }
 
+/// `redispatch_external_calls(engine)`: every parked external call handed
+/// to its tool again, now that its executor is back.
+///
+/// The resume of an `external_call` interrupt is not an answer the host
+/// composes but the same call dispatched again, through the whole path a
+/// fresh call takes, with the gate skipped because it already let the call
+/// through once; the tool owes the repeat the executor's own answer, keyed
+/// by the call's id. The calls go in the order they were parked. One whose
+/// executor is still away parks again under the identity it already had and
+/// the run stays `AWAITING`; when nothing is left parked the run is
+/// `RUNNING` and nothing is driven (the caller opens the next turn with
+/// `run(None)`). A stopped run hands nothing over; a call whose result is
+/// already in the history is released without running the tool again; an
+/// approval or a question parked beside them stays parked.
+pub async fn redispatch_external_calls(
+    engine: &QueryEngine,
+    cx: &mut CallCx,
+) -> Result<(), TurnError> {
+    in_driving_turn(engine, cx, |engine, cx| {
+        Box::pin(redispatch_external_calls_driven(engine, cx))
+    })
+    .await
+}
+
+async fn redispatch_external_calls_driven(
+    engine: &QueryEngine,
+    cx: &mut CallCx,
+) -> Result<(), TurnError> {
+    let external = crate::contracts::interrupt::interrupts_of_kind(
+        &engine.pending_interrupts(),
+        InterruptKind::ExternalCall,
+    );
+    if engine.stop_requested() || external.is_empty() {
+        return Ok(());
+    }
+    if engine.state() == LoopState::Awaiting {
+        engine.transition_to(LoopState::Running)?;
+    }
+    // `dispatch_parking_holds(..., park=_park_pause_interrupt,
+    // parked=reparked)`: a call whose executor is still away parks again.
+    let mut sink = super::dispatch::RoundSink::new();
+    for interrupt in external {
+        if engine.stop_requested() {
+            break;
+        }
+        if history_has_tool_result(engine, &interrupt.tool_call_id) {
+            release_by_id(engine, &interrupt.interrupt_id);
+            continue;
+        }
+        let tool_call = tool_call_from_history(engine, &interrupt.tool_call_id)?;
+        // Released only once the call has an answer, not before it is
+        // dispatched: parking a call that is still recorded keeps the
+        // identity the host was handed instead of minting a second one.
+        let held = sink.parked.len();
+        super::dispatch::dispatch_tool_preapproved(engine, cx, &tool_call, &mut sink).await?;
+        if sink.parked.len() == held {
+            release_by_id(engine, &interrupt.interrupt_id);
+        }
+    }
+    if let Some(last) = sink.parked.last() {
+        let event = super::dispatch::interrupt_parked_event(engine, last)?;
+        super::yield_event(engine, cx, event).await?;
+    }
+    if !engine.pending_interrupts().is_empty() && engine.state() == LoopState::Running {
+        engine.transition_to(LoopState::Awaiting)?;
+    }
+    super::persist_snapshot(engine, cx).await
+}
+
 /// The close of a resumed drive (`query.py:12731-12758`, `:12866-12891`):
 /// back to `AWAITING` with a `message_stop` while anything is still parked,
 /// else the `message_stop` and `COMPLETED`.

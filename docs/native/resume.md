@@ -65,6 +65,7 @@ The chain (`_restore_provider_chain_position`, `:3543-3620`): no chain and a dem
 - `load_triggered_skill_bodies` — every `<command-name>` of this turn's user message resolved (a direct load, else `list_subset` and a load by id) into the slot `SkillLoadedBundles`, which the context build reads.
 - `background_wake_events` — the pool's finished work as one wake turn, and a detached pool (no pool bound for recorded commands, a session not re-attached, commands not re-adopted) reported once per run.
 - `answer_pending` — the engine's coroutine and the module's function.
+- `redispatch_external_calls` (2.0.0b1) — inside the engine's driving turn: every parked `external_call` interrupt, in the order parked, dispatched again past the gate (`dispatch_tool_preapproved`) under the parking walk (`RoundSink::new`); a call already answered in the history is released without running, one still away parks again under its own interrupt id and the run stays `AWAITING`, an emptied run is `RUNNING` with nothing driven. `_dispatch_tool_preapproved` and the generator itself are native functions of the query module (`bind/dispatch/engine_calls.rs`).
 - `resume(engine, snapshot, ...)` — an async generator (`bind/resume/entry.py`, the shape the reference's is) over native steps; the resolution map and the approved-call drives it reaches are still `Unbuilt` (`resume_interrupts`, `resume_approved_tool`: they dispatch a preapproved call, which the dispatch area does not offer yet).
 
 ### The snapshot (`runtime/query_engine/snapshot.rs`)
