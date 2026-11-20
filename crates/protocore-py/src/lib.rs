@@ -55,6 +55,9 @@ fn _rs(m: &Bound<'_, PyModule>) -> PyResult<()> {
     bind::register(m)?;
     engine::register(m)?;
     native_provider::register(m)?;
+    // Once every class is: the private steps of a pin class its native
+    // class does not call are refused where a host would redefine them.
+    surface::unbuilt::overrides::install(m)?;
     // Last: every class registered above that the pin declares gets the
     // annotations its class body states.
     types::model_meta::declare_annotations(m)?;
