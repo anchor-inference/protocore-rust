@@ -52,6 +52,8 @@
 //! engine, not to one list).
 
 use std::collections::{HashMap, HashSet, VecDeque};
+
+use indexmap::IndexMap;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 
@@ -66,7 +68,8 @@ use protocore::runtime::query_engine::QueryEngine;
 
 use crate::compat::convert::{model_from_host, model_to_host};
 use crate::types::contracts::types::{
-    Standing, message_allocation, message_standing, rest_message, shared_message,
+    Standing, message_allocation, message_standing, message_standing_knowing, rest_message,
+    shared_message,
 };
 
 const MESSAGE: &str = "protocore.contracts.types.Message";
@@ -82,9 +85,10 @@ pub(crate) struct EngineHistory {
     objects: Py<PyDict>,
     /// The messages that can change in place.
     watch: Arc<Watch>,
-    /// The watched messages: the Python object and the allocation the
+    /// The watched messages, by the address of their Python object, in the
+    /// order they were first watched: the object and the allocation the
     /// history holds for it.
-    open: LevelLock<Vec<Open>>,
+    open: LevelLock<Open>,
     /// A sync is running (a finaliser it sets off does not start another).
     syncing: AtomicBool,
 }
@@ -94,8 +98,11 @@ crate::gc::gc_class!(EngineHistory {
     clear: [open]
 });
 
+/// The watched messages of a history, by the address of the Python object.
+type Open = IndexMap<usize, Opened>;
+
 /// A message of a history that has handed out something that can change.
-struct Open {
+struct Opened {
     object: Py<PyAny>,
     held: Arc<Message>,
     /// Looks left before the next try to let the message rest
@@ -105,9 +112,13 @@ struct Open {
     /// out only keeps a message watched.
     rest_in: u16,
     failed_rests: u8,
+    /// Whether `held`'s blocks and reasoning items are those of the
+    /// allocation the object was made over, once a look compared them
+    /// (`types::message_standing_knowing`); emptied when `held` changes.
+    rest_known: Option<bool>,
 }
 
-crate::gc::trace_fields!(Open { object });
+crate::gc::trace_fields!(Opened { object });
 
 /// The most looks between two tries to let a message rest.
 const REST_BACKOFF_MAX: u8 = 6;
@@ -312,7 +323,7 @@ impl EngineHistory {
             engine,
             objects: PyDict::new(py).unbind(),
             watch,
-            open: LevelLock::new(Level::Cell, Vec::new()),
+            open: LevelLock::new(Level::Cell, IndexMap::new()),
             syncing: AtomicBool::new(false),
         }
     }
@@ -320,19 +331,20 @@ impl EngineHistory {
     /// Watch `object`, the object of `held` in this history, unless it is
     /// watched already.
     fn watch(&self, object: &Bound<'_, PyAny>, held: &Arc<Message>) {
-        let entry = Open {
+        let entry = Opened {
             object: object.clone().unbind(),
             held: held.clone(),
             rest_in: 0,
             failed_rests: 0,
+            rest_known: None,
         };
         let at = object.as_ptr() as usize;
         // Not added twice; the entry not added is released after the lock.
         let spare = self.open.with(|open| {
-            if open.iter().any(|o| o.object.as_ptr() as usize == at) {
+            if open.contains_key(&at) {
                 Some(entry)
             } else {
-                open.push(entry);
+                open.insert(at, entry);
                 self.watch.open.store(open.len(), Ordering::Release);
                 None
             }
@@ -366,26 +378,33 @@ impl EngineHistory {
         // Taken out of the lock while Python is read.
         let mut open = self.open.with(std::mem::take);
         let mut swaps: HashMap<usize, Arc<Message>> = HashMap::new();
-        let mut kept = Vec::with_capacity(open.len());
+        let mut kept = Open::with_capacity(open.len());
         let mut failed = None;
-        for mut entry in open.drain(..) {
-            match message_standing(entry.object.bind(py), &entry.held) {
+        for (at, mut entry) in open.drain(..) {
+            match message_standing_knowing(
+                entry.object.bind(py),
+                &entry.held,
+                &mut entry.rest_known,
+            ) {
                 Ok(Standing::Fixed) => drop(entry),
                 // Nothing but the message holds what it handed out: taken
                 // back, it stands for its own allocation until it hands
                 // something out again, which the log then tells.
                 Ok(Standing::Same) if self.rests(py, &mut entry)? => drop(entry),
-                Ok(Standing::Same) => kept.push(entry),
+                Ok(Standing::Same) => {
+                    kept.insert(at, entry);
+                }
                 Ok(Standing::Changed(now)) => {
                     swaps.insert(key(&entry.held), now.clone());
                     entry.held = now;
-                    kept.push(entry);
+                    entry.rest_known = None;
+                    kept.insert(at, entry);
                 }
                 Err(err) => {
                     // What Python put there is not a message any more: it
                     // stays watched, the others are still looked at, and
                     // the first such error is what the host is told.
-                    kept.push(entry);
+                    kept.insert(at, entry);
                     if failed.is_none() {
                         failed = Some(err);
                     }
@@ -399,7 +418,7 @@ impl EngineHistory {
             let mut gone = Vec::new();
             let old_of: HashMap<usize, usize> =
                 swaps.iter().map(|(old, new)| (key(new), *old)).collect();
-            kept.retain(|entry| {
+            kept.retain(|_, entry| {
                 let now = key(&entry.held);
                 let Some(old) = old_of.get(&now) else {
                     return true;
@@ -419,12 +438,11 @@ impl EngineHistory {
         let displaced = self.open.with(|open| {
             let added = std::mem::replace(open, kept);
             let mut twice = Vec::new();
-            for entry in added {
-                let at = entry.object.as_ptr();
-                if open.iter().any(|o| o.object.as_ptr() == at) {
+            for (at, entry) in added {
+                if open.contains_key(&at) {
                     twice.push(entry);
                 } else {
-                    open.push(entry);
+                    open.insert(at, entry);
                 }
             }
             self.watch.open.store(open.len(), Ordering::Release);
@@ -448,7 +466,7 @@ impl EngineHistory {
     /// for it, took back what it handed out (`types::rest_message`). Only
     /// a message that stands for its own allocation: one changed in place
     /// before stands for a value its allocation does not hold.
-    fn rests(&self, py: Python<'_>, entry: &mut Open) -> PyResult<bool> {
+    fn rests(&self, py: Python<'_>, entry: &mut Opened) -> PyResult<bool> {
         if entry.rest_in > 0 {
             entry.rest_in -= 1;
             return Ok(false);
@@ -562,7 +580,33 @@ impl EngineHistory {
     }
 
     /// The crate's message of a Python one, remembered as its object.
+    ///
+    /// An object the history watches is first held against what the history
+    /// holds for it: when it still stands for that, that allocation is the
+    /// message, and nothing is read back from Python (a history assigned its
+    /// own objects again shares every message it had).
     pub(crate) fn message_of(&self, obj: &Bound<'_, PyAny>) -> PyResult<Arc<Message>> {
+        let at = obj.as_ptr() as usize;
+        if let Some((held, mut rest_known)) = self
+            .open
+            .with(|open| open.get(&at).map(|e| (e.held.clone(), e.rest_known)))
+        {
+            let same = matches!(
+                message_standing_knowing(obj, &held, &mut rest_known)?,
+                Standing::Same
+            );
+            self.open.with(|open| {
+                if let Some(entry) = open.get_mut(&at)
+                    && Arc::ptr_eq(&entry.held, &held)
+                {
+                    entry.rest_known = rest_known;
+                }
+            });
+            if same {
+                self.objects.bind(obj.py()).set_item(key(&held), obj)?;
+                return Ok(held);
+            }
+        }
         let message = match shared_message(obj) {
             Some(shared) => shared,
             None => Arc::new(model_from_host::<Message>(obj, MESSAGE)?),
@@ -607,16 +651,13 @@ impl EngineHistory {
             }
             let mut gone = Vec::new();
             self.open.with(|open| {
-                let mut at = 0;
-                while at < open.len() {
-                    let still = alive.get(&key(&open[at].held)).copied()
-                        == Some(open[at].object.as_ptr() as usize);
-                    if still {
-                        at += 1;
-                    } else {
-                        gone.push(open.swap_remove(at));
+                open.retain(|at, entry| {
+                    let still = alive.get(&key(&entry.held)).copied() == Some(*at);
+                    if !still {
+                        gone.push(entry.object.clone_ref(py));
                     }
-                }
+                    still
+                });
                 self.watch.open.store(open.len(), Ordering::Release);
             });
             drop(gone);
@@ -837,5 +878,17 @@ impl EngineHistory {
 impl EngineHistory {
     fn _watched(&self) -> usize {
         self.watch.open.load(Ordering::Acquire)
+    }
+
+    /// The address of the allocation the engine's history holds at each
+    /// place, in order.
+    fn _allocations(&self) -> Vec<usize> {
+        shared(&self.snapshot()).map(key).collect()
+    }
+
+    /// How many times a look compared a changed message's blocks and
+    /// reasoning items with those of the allocation it was made over.
+    fn _rest_compares(&self) -> u64 {
+        crate::types::contracts::types::rest_compares()
     }
 }
