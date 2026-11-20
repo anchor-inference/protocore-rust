@@ -141,6 +141,14 @@ def build(core, unbuilt):
             """Durably checkpoint the current typed verification lifecycle."""
             await self._persist_snapshot()
 
+        async def persist_snapshot(self):
+            """Write the run's durable state: whatever ``_persist_snapshot`` is now, the instance's first."""
+            await self._persist_snapshot()
+
+        async def _restore_provider_chain_position(self, snapshot):
+            """Put the run back on the provider-chain rung it had reached, and the snapshot's model on the config."""
+            await self._seat_provider_chain(snapshot)
+
         async def _persist_snapshot(self):
             """Write the snapshot via :class:`IEventStream`, serialised on a worker thread."""
             from protocore.contracts.types import Event as DurableEvent
@@ -166,6 +174,8 @@ def build(core, unbuilt):
         "retire_own_background_work",
         "seal_candidate_and_persist",
         "persist_verification_lifecycle",
+        "persist_snapshot",
+        "_restore_provider_chain_position",
         "_persist_snapshot",
     ):
         getattr(QueryEngine, name).__qualname__ = f"QueryEngine.{name}"
