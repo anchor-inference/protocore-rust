@@ -56,7 +56,11 @@ pub fn entry_cap_plan(
     rc: &LoopConstants,
     reserve_tokens: i64,
 ) -> Option<EntryCapPlan> {
-    if outcome.approval_required || outcome.ask_user_required || outcome.content.is_empty() {
+    if outcome.approval_required
+        || outcome.ask_user_required
+        || outcome.external_call_required
+        || outcome.content.is_empty()
+    {
         return None;
     }
     let limit =

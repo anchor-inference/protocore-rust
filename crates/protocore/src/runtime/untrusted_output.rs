@@ -82,6 +82,7 @@ pub fn fence_overhead_text(
 pub fn wants_fence(outcome: &DispatchOutcome) -> bool {
     !(outcome.approval_required
         || outcome.ask_user_required
+        || outcome.external_call_required
         || outcome.content.is_empty()
         || outcome
             .metadata
