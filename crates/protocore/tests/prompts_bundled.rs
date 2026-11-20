@@ -41,7 +41,7 @@ fn registry_and_allowlist_name_compiled_files() {
     for file in BUNDLED_INCLUDE_ALLOWLIST {
         assert!(compiled.contains(file), "{file}");
     }
-    assert_eq!(BUNDLED_TEMPLATES.len(), 19);
+    assert_eq!(BUNDLED_TEMPLATES.len(), 20);
 }
 
 #[test]
