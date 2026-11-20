@@ -498,8 +498,11 @@ fn split_message(message: &Message, rc: &LoopConstants) -> Option<Message> {
 /// message is followed at once, in call order, by a tool message with its
 /// first real result found anywhere in the list, or by an `is_error` result
 /// saying `placeholder`; every result block elsewhere is dropped (with a
-/// message it leaves empty), and only the first occurrence of a call id is
-/// kept (an assistant message left empty by that is dropped). Messages the
+/// message it leaves empty), and only the first result of a call is kept.
+/// Before any of that a call id repeated on a second call is given an id of
+/// its own
+/// ([`rekey_repeated_tool_call_ids`](crate::runtime::tool_call_ids::rekey_repeated_tool_call_ids)), each result paired with the
+/// oldest call of its id that has none. Messages the
 /// repair does not rebuild are the list's own `Arc`s; the tool messages it
 /// emits are new, stamped now, as `Message(role=tool, content_blocks=[block])`.
 pub fn repair_outbound_tool_pairing(
@@ -523,6 +526,10 @@ pub fn repair_outbound_tool_pairing_with<E>(
     mut placeholder: impl FnMut() -> Result<String, E>,
 ) -> Result<Vec<Arc<Message>>, E> {
     use crate::contracts::types::MessageRole;
+    // `messages = rekey_repeated_tool_call_ids(messages)`: a call
+    // id repeated on a second call is given one of its own before anything
+    // pairs by id, so neither call nor its result is dropped.
+    let messages = crate::runtime::tool_call_ids::rekey_repeated_tool_call_ids(messages);
     let mut rendered: Option<String> = None;
     // Pass 1 (`:13077-13085`): the first real result per id.
     let mut result_block_by_id: HashMap<&str, &ToolResultBlock> = HashMap::new();
@@ -536,45 +543,20 @@ pub fn repair_outbound_tool_pairing_with<E>(
         }
     }
     let mut out = Repaired::of(&messages);
-    let mut seen_tool_use_ids: HashSet<&str> = HashSet::new();
     let mut emitted_result_ids: HashSet<&str> = HashSet::new();
     for shared in &messages {
         if shared.role == MessageRole::Assistant {
-            // `:13094-13115`: the first occurrence of each call id.
-            let mut kept_tool_use_ids: Vec<&str> = Vec::new();
-            let mut changed = false;
-            for block in &shared.content_blocks {
-                if let ContentBlock::ToolUse(call) = block {
-                    if !seen_tool_use_ids.insert(call.tool_call_id.as_str()) {
-                        changed = true;
-                        continue;
-                    }
-                    kept_tool_use_ids.push(call.tool_call_id.as_str());
-                }
-            }
-            if changed {
-                let mut seen_here: HashSet<&str> = HashSet::new();
-                let blocks: Vec<ContentBlock> = shared
-                    .content_blocks
-                    .iter()
-                    .filter(|block| match block {
-                        ContentBlock::ToolUse(call) => {
-                            kept_tool_use_ids.contains(&call.tool_call_id.as_str())
-                                && seen_here.insert(call.tool_call_id.as_str())
-                        }
-                        _ => true,
-                    })
-                    .cloned()
-                    .collect();
-                if blocks.is_empty() {
-                    continue;
-                }
-                let mut copy = shared.clone_without_blocks();
-                copy.content_blocks = blocks;
-                out.push(Arc::new(copy));
-            } else {
-                out.keep(shared);
-            }
+            // Every call of the turn: the rekeying above left no id on two
+            // calls, so none is dropped.
+            let kept_tool_use_ids: Vec<&str> = shared
+                .content_blocks
+                .iter()
+                .filter_map(|block| match block {
+                    ContentBlock::ToolUse(call) => Some(call.tool_call_id.as_str()),
+                    _ => None,
+                })
+                .collect();
+            out.keep(shared);
             // `:13116-13138`: each kept call's result right after it.
             for call_id in kept_tool_use_ids {
                 if !emitted_result_ids.insert(call_id) {

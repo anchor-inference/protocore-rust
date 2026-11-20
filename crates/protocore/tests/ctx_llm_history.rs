@@ -457,10 +457,16 @@ fn the_lazy_placeholder_is_asked_for_once_and_only_for_a_missing_result() {
 
 /// The repair as it is written in the reference, every message of its
 /// output pushed onto a new list: what [`repair_outbound_tool_pairing`]
-/// must return, whichever part of its input it hands back uncopied.
+/// must return, whichever part of its input it hands back uncopied. A call
+/// id repeated on a second call is first given one of its own
+/// (`rekey_repeated_tool_call_ids`, checked against the pin by its own
+/// tests), so no call is dropped.
 fn repair_by_copy(messages: &[Arc<Message>], placeholder: &str) -> Vec<Arc<Message>> {
     use protocore::contracts::types::{ContentBlock, ToolResultBlock};
     use std::collections::{HashMap, HashSet};
+    let rekeyed =
+        protocore::runtime::tool_call_ids::rekey_repeated_tool_call_ids(messages.to_vec());
+    let messages = rekeyed.as_slice();
     let mut result_block_by_id: HashMap<&str, &ToolResultBlock> = HashMap::new();
     for message in messages {
         for block in &message.content_blocks {
@@ -472,44 +478,18 @@ fn repair_by_copy(messages: &[Arc<Message>], placeholder: &str) -> Vec<Arc<Messa
         }
     }
     let mut out: Vec<Arc<Message>> = Vec::new();
-    let mut seen_tool_use_ids: HashSet<&str> = HashSet::new();
     let mut emitted_result_ids: HashSet<&str> = HashSet::new();
     for shared in messages {
         if shared.role == MessageRole::Assistant {
-            let mut kept_tool_use_ids: Vec<&str> = Vec::new();
-            let mut changed = false;
-            for block in &shared.content_blocks {
-                if let ContentBlock::ToolUse(call) = block {
-                    if !seen_tool_use_ids.insert(call.tool_call_id.as_str()) {
-                        changed = true;
-                        continue;
-                    }
-                    kept_tool_use_ids.push(call.tool_call_id.as_str());
-                }
-            }
-            if changed {
-                let mut seen_here: HashSet<&str> = HashSet::new();
-                let blocks: Vec<ContentBlock> = shared
-                    .content_blocks
-                    .iter()
-                    .filter(|block| match block {
-                        ContentBlock::ToolUse(call) => {
-                            kept_tool_use_ids.contains(&call.tool_call_id.as_str())
-                                && seen_here.insert(call.tool_call_id.as_str())
-                        }
-                        _ => true,
-                    })
-                    .cloned()
-                    .collect();
-                if blocks.is_empty() {
-                    continue;
-                }
-                let mut copy = Message::new(shared.role, blocks);
-                copy.metadata = shared.metadata.clone();
-                out.push(Arc::new(copy));
-            } else {
-                out.push(Arc::clone(shared));
-            }
+            let kept_tool_use_ids: Vec<&str> = shared
+                .content_blocks
+                .iter()
+                .filter_map(|block| match block {
+                    ContentBlock::ToolUse(call) => Some(call.tool_call_id.as_str()),
+                    _ => None,
+                })
+                .collect();
+            out.push(Arc::clone(shared));
             for call_id in kept_tool_use_ids {
                 if !emitted_result_ids.insert(call_id) {
                     continue;
