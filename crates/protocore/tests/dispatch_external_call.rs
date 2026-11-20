@@ -267,3 +267,67 @@ async fn a_call_handed_over_again_lands_its_result_once_the_executor_is_back() {
     task.await.unwrap().unwrap();
     assert_eq!(rig.engine.state(), LoopState::Completed);
 }
+
+#[tokio::test]
+async fn an_abandoned_external_call_is_closed_with_the_unknown_outcome() {
+    use indexmap::IndexMap;
+    use protocore::contracts::interrupt::{InterruptDecision, InterruptResolution};
+    let rig = rig();
+    park(&rig).await;
+    let parked = rig.engine.pending_interrupts()[0].clone();
+    let mut resolutions = IndexMap::new();
+    resolutions.insert(
+        parked.interrupt_id.clone(),
+        InterruptResolution::new(parked.interrupt_id.clone(), InterruptDecision::Abandon),
+    );
+    rig.llm.queue_response("noted", StopReason::EndTurn, 1, 1);
+    let (drive, mut pull) = NativeDrive::open();
+    let mut cx = rig.engine.call_cx(drive, DriveId::next());
+    let events = tokio::spawn(async move { collect(&mut pull).await });
+    protocore::runtime::query::resume::resume_interrupts(&rig.engine, &mut cx, &resolutions, false)
+        .await
+        .unwrap();
+    drop(cx);
+    events.await.unwrap();
+    let rc = rig.engine.rc();
+    // Not "never approved, nothing changed": the command may have run.
+    assert_eq!(
+        results(&rig.engine),
+        vec![(
+            "call-1".to_owned(),
+            rc.tool_result_unknown_outcome_placeholder.clone()
+        )]
+    );
+    assert_ne!(
+        rc.tool_result_unknown_outcome_placeholder,
+        rc.tool_result_approval_abandoned_placeholder
+    );
+    assert!(rig.engine.with_state_host(|s| s.open_intents.is_empty()));
+}
+
+#[tokio::test]
+async fn a_parked_call_missing_from_the_history_is_refused_before_anything_moves() {
+    let rig = rig();
+    park(&rig).await;
+    // A second wait naming a call the history does not hold.
+    protocore::runtime::query::dispatch::mark_awaiting_external_call(
+        &rig.engine,
+        "call-ghost",
+        "Remote",
+        Map::new(),
+    )
+    .unwrap();
+    rig.back.store(true, Ordering::SeqCst);
+    let (drive, mut pull) = NativeDrive::open();
+    let mut cx = rig.engine.call_cx(drive, DriveId::next());
+    let events = tokio::spawn(async move { collect(&mut pull).await });
+    let refused =
+        protocore::runtime::query::resume::redispatch_external_calls(&rig.engine, &mut cx).await;
+    drop(cx);
+    events.await.unwrap();
+    assert!(refused.is_err());
+    assert_eq!(rig.engine.state(), LoopState::Awaiting);
+    assert_eq!(rig.engine.pending_interrupts().len(), 2);
+    assert!(results(&rig.engine).is_empty(), "nothing was handed over");
+    assert_eq!(rig.invoked.load(Ordering::SeqCst), 1);
+}

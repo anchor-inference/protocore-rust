@@ -533,7 +533,10 @@ where
 }
 
 /// `orphaned_intents(intents, resolved_tool_call_ids=)` (`:325`): the
-/// indices of the records left `DISPATCHED` with no result anywhere.
+/// indices of the records left `DISPATCHED` with no result anywhere. Every
+/// other state is left alone: `PENDING_APPROVAL`, `PAUSED_ASK_USER` and
+/// `PAUSED_EXTERNAL` wait for something that has not arrived, and
+/// `RESERVED` was recorded before anything was tried.
 pub fn orphaned_intents<'a, I>(intents: I, resolved_tool_call_ids: &HashSet<String>) -> Vec<usize>
 where
     I: IntoIterator<Item = &'a IntentRecord>,
