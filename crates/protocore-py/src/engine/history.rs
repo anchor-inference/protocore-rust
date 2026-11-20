@@ -555,6 +555,27 @@ impl EngineHistory {
         Ok(made)
     }
 
+    /// The Python objects of `view`, a view the turn made over this history
+    /// (`_llm_history`): a message of the history is its object, as the
+    /// reference's view holds the history's own objects; a message the view
+    /// made itself (an evicted or trimmed copy) is a new object.
+    pub(crate) fn view_objects(
+        &self,
+        py: Python<'_>,
+        view: &[Arc<Message>],
+    ) -> PyResult<Vec<Py<PyAny>>> {
+        let members = self.members();
+        view.iter()
+            .map(|message| {
+                if members.contains(&key(message)) {
+                    self.object_of(py, message)
+                } else {
+                    model_to_host(py, MESSAGE, &**message)
+                }
+            })
+            .collect()
+    }
+
     /// The allocations of the messages the history holds now (keys of
     /// [`Self::object_of`]).
     pub(crate) fn members(&self) -> HashSet<usize> {
