@@ -7,12 +7,26 @@
 //! the session-state notice, a `#[pymethods]` block of its own on the engine.
 //!
 //! The marker is the crate's (`EngineState::persisted_history`, weak
-//! pointers to the messages handed over, kept across a re-arm); from Python
-//! it reads as the reference's tuple of `weakref.ref` to the history's
-//! message objects. A message the marker names that the history no longer
-//! holds reads as a dead reference, which is what the comparison concludes
-//! anyway (a rewrite); `note_history_persisted` records a message that is not
-//! in the engine's history as one that matches nothing.
+//! pointers to the messages handed over, kept across a re-arm): whether
+//! there is one is the crate's to say (`forget_persisted_history`, a resume,
+//! the host writing `_persisted_history = None`).
+//!
+//! **What it names is the host's objects.** `note_history_persisted` also
+//! keeps the reference's own value, `tuple(weakref.ref(m) for m in
+//! history)`, among the engine's objects, and `persisted_history_marker`
+//! reads as that tuple while the crate holds a marker (only this note sets
+//! one; a copy of the engine shares both). A message is then the object it was, as on the pin, whatever
+//! happened to it in place: a store that stamps a message's metadata after
+//! the hand-over (`message.metadata.setdefault(...)`) makes the history put
+//! a new allocation in its place (`engine/history.rs`, the look), and an
+//! assignment of the same objects builds another one, so a comparison over
+//! the history's allocations would call every later round a rewrite; and
+//! two objects over one allocation (`model_copy()` of an unchanged message)
+//! are still two. Without that tuple (an engine object that did not note
+//! the marker it holds) the marker reads from the crate's: a message the
+//! history no longer holds reads as a dead reference, which is what the
+//! comparison concludes anyway (a rewrite), and a message that was not in
+//! the history when it was noted matches nothing.
 
 use std::collections::HashMap;
 use std::sync::{Arc, Weak};
@@ -26,6 +40,10 @@ use pyo3::types::{PyList, PyTuple};
 
 use crate::engine::core::QueryEngineCore;
 use crate::engine::history::EngineHistory;
+
+/// The key of the engine's objects under which the marker noted last is
+/// kept as the reference's tuple of weak references (see the module's notes).
+const NOTED: &str = "\0persisted_history";
 
 /// The engine's history and the Python object of each of its messages, in
 /// order.
@@ -111,6 +129,18 @@ impl QueryEngineCore {
     /// the store has been handed, in order; `None` when its copy is unknown.
     #[getter]
     fn persisted_history_marker(slf: &Bound<'_, Self>) -> PyResult<Py<PyAny>> {
+        let py = slf.py();
+        let engine = slf.get().engine("persisted_history_marker")?;
+        let Some(len) = engine.with_state_host(|s| s.persisted_history.as_ref().map(|m| m.len()))
+        else {
+            return Ok(py.None());
+        };
+        if let Some(noted) = slf.get().objects.bind(py).get_item(NOTED)?
+            && let Ok(noted) = noted.cast_into::<PyTuple>()
+            && noted.len() == len
+        {
+            return Ok(noted.into_any().unbind());
+        }
         marker_to_host(slf)
     }
 
@@ -126,8 +156,16 @@ impl QueryEngineCore {
     /// `note_history_persisted(history)` (`:4675`).
     fn note_history_persisted(slf: &Bound<'_, Self>, history: Bound<'_, PyAny>) -> PyResult<()> {
         let engine = slf.get().engine("note_history_persisted")?;
+        let py = slf.py();
         let messages = history.try_iter()?.collect::<PyResult<Vec<_>>>()?;
+        let weakref = py.import("weakref")?.getattr("ref")?;
+        let refs = messages
+            .iter()
+            .map(|message| weakref.call1((message,)))
+            .collect::<PyResult<Vec<_>>>()?;
+        let noted = PyTuple::new(py, refs)?;
         let marker = marker_of_host(slf, engine, &messages)?;
+        slf.get().objects.bind(py).set_item(NOTED, noted)?;
         engine.with_state_host(|s| s.persisted_history = Some(marker));
         Ok(())
     }
