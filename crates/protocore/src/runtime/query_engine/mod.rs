@@ -1337,6 +1337,25 @@ pub struct HostContextBundle {
     pub max_context: i64,
 }
 
+impl HostContextBundle {
+    /// The bundle's fields, as the host read them.
+    pub fn new(
+        messages: Vec<Arc<Message>>,
+        tools: Vec<crate::contracts::types::ToolDefinition>,
+        system_prompt_sections: Vec<String>,
+        active_language: String,
+        max_context: i64,
+    ) -> Self {
+        Self {
+            messages,
+            tools,
+            system_prompt_sections,
+            active_language,
+            max_context,
+        }
+    }
+}
+
 /// The keywords of a compaction pass the host's manager runs.
 #[derive(Clone, Debug)]
 #[non_exhaustive]
