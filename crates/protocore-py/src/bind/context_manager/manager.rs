@@ -240,6 +240,17 @@ impl PyContextManager {
         name: &Bound<'_, PyAny>,
         value: &Bound<'_, PyAny>,
     ) -> PyResult<()> {
+        // A private step or state of the pin's manager the native one never
+        // reads: refused whether or not an engine holds the manager.
+        if let Ok(text) = name.extract::<&str>() {
+            crate::surface::unbuilt::overrides::refuse_assignment(
+                slf.as_any(),
+                "protocore.runtime.context.manager",
+                "ContextManager",
+                text,
+            )?;
+        }
+
         if slf.borrow().engine_held.load(Ordering::Acquire)
             && let Ok(name) = name.extract::<String>()
             && !HOSTED_METHODS.contains(&name.as_str())
