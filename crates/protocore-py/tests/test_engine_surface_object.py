@@ -123,12 +123,12 @@ def test_host_attributes_set_and_clear_their_bit() -> None:
     assert engine.anything_else == 1
 
 
-def test_unbuilt_member_names_itself() -> None:
+def test_a_member_of_the_pin_answers_and_a_stranger_is_an_attribute_error() -> None:
     engine = _engine()
-    with pytest.raises(rs.UnbuiltError, match="QueryEngine._run_outcome"):
-        engine._run_outcome  # noqa: B018
-    with pytest.raises(AttributeError):
+    assert callable(engine._run_outcome)
+    with pytest.raises(AttributeError) as raised:
         engine.not_a_member_of_the_engine  # noqa: B018
+    assert not isinstance(raised.value, rs.UnbuiltError)
 
 
 async def test_stop_from_the_driving_task_only_sets_the_flag() -> None:
