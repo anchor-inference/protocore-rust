@@ -8,6 +8,7 @@ area = "dispatch"
 files = [
     "tests/scenarios/test_ask_user_precondition_sequence.py",  # engine
     "tests/scenarios/test_delegation.py",  # engine
+    "tests/scenarios/test_external_call_pause.py",  # engine
     "tests/scenarios/test_gated_batch.py",  # engine
     "tests/scenarios/test_tool_call_cap.py",  # engine
     "tests/scenarios/test_tool_context_surface.py",  # engine

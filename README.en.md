@@ -4,7 +4,7 @@ A native Rust implementation of the [`protocore`](https://github.com/anchor-infe
 agent core, shipped as a Python package that replaces it. The import name
 stays `import protocore`; the distribution name is `protocore-rust`.
 
-It follows upstream `2.0.0a26` (commit `5e0f073`, recorded in
+It follows upstream `2.0.0b1` (commit `0e80b0c`, recorded in
 [`export/UPSTREAM`](export/UPSTREAM)): the same agent loop, the same contracts,
 the same snapshot format. The turn itself runs in Rust, on a tokio runtime
 owned by the extension, not in the interpreter. Python code that works against
@@ -17,7 +17,7 @@ owned by the extension, not in the interpreter. Python code that works against
 
 ## Status
 
-Alpha (`Development Status :: 3 - Alpha`), version `2.0.0a26`, licence MPL-2.0.
+Alpha (`Development Status :: 3 - Alpha`), version `2.0.0b1`, licence MPL-2.0.
 
 Compatibility is measured, not claimed: the gate runs the **unchanged upstream
 test suite** of the pinned commit against the installed wheel. Result at
@@ -68,11 +68,11 @@ as the run's artifact `release-v<version>` (90 days): the wheels
 and `SHA256SUMS`. You need read access to the repository.
 
 ```bash
-gh run download <run-id> --repo <owner>/protocore-rust -n release-v2.0.0a26 -D release   # or take the zip from the run's page
+gh run download <run-id> --repo <owner>/protocore-rust -n release-v2.0.0b1 -D release   # or take the zip from the run's page
 cd release
 sha256sum --ignore-missing -c SHA256SUMS     # every file you kept must say OK; stop on anything else
 cd .. && pip uninstall protocore
-pip install release/protocore_rust-2.0.0a26-cp312-abi3-manylinux_2_28_x86_64.whl
+pip install release/protocore_rust-2.0.0b1-cp312-abi3-manylinux_2_28_x86_64.whl
 ```
 
 Check the sums before the first `pip install`, on the machine that installs: a wheel
@@ -88,7 +88,7 @@ machine; its platform tag is the machine's glibc, not `manylinux_2_28`. Record
 ```bash
 scripts/gate_manylinux.sh
 pip uninstall protocore
-pip install target/manylinux/wheels/x86_64/release/protocore_rust-2.0.0a26-*.whl
+pip install target/manylinux/wheels/x86_64/release/protocore_rust-2.0.0b1-*.whl
 ```
 
 Check what you got:

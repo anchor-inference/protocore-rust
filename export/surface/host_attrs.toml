@@ -7,7 +7,7 @@
 # host-attribute mask (host, lazy and seam names). `absent` is what the reader
 # takes when the attribute is missing (the getattr default as written);
 # `writes` are the setattr calls of the package that put it on the engine.
-pin = "5e0f07377fd0f2868db300d162e7be5cbe1a7e47"
+pin = "0e80b0cfddc075a42f301fc2ac6400a15a2264b1"
 
 [[attr]]
 name = "_deep_plan_reasoning"
@@ -34,8 +34,8 @@ absent = [
     "False",
 ]
 reads = [
-    "protocore/runtime/query.py:8927",
-    "protocore/runtime/query.py:9034",
+    "protocore/runtime/query.py:9059",
+    "protocore/runtime/query.py:9166",
 ]
 writes = []
 calls = []
@@ -114,7 +114,7 @@ absent = [
 ]
 reads = [
     "protocore/runtime/loop_strategies.py:330",
-    "protocore/runtime/query.py:5031",
+    "protocore/runtime/query.py:5129",
 ]
 writes = []
 calls = []
@@ -127,7 +127,7 @@ absent = [
     "[]",
 ]
 reads = [
-    "protocore/runtime/query.py:12450",
+    "protocore/runtime/query.py:12615",
 ]
 writes = []
 calls = []
@@ -140,7 +140,7 @@ absent = [
     "False",
 ]
 reads = [
-    "protocore/runtime/query.py:9507",
+    "protocore/runtime/query.py:9639",
 ]
 writes = []
 calls = []
@@ -153,7 +153,7 @@ absent = [
     "False",
 ]
 reads = [
-    "protocore/runtime/query.py:8066",
+    "protocore/runtime/query.py:8198",
 ]
 writes = []
 calls = []
@@ -166,7 +166,7 @@ absent = [
     "None",
 ]
 reads = [
-    "protocore/runtime/live_control.py:286",
+    "protocore/runtime/live_control.py:291",
 ]
 writes = []
 calls = []
@@ -179,8 +179,8 @@ absent = [
     "0.0",
 ]
 reads = [
-    "protocore/runtime/query.py:8026",
-    "protocore/runtime/query.py:8578",
+    "protocore/runtime/query.py:8158",
+    "protocore/runtime/query.py:8710",
 ]
 writes = []
 calls = []
@@ -193,10 +193,10 @@ absent = [
     "0",
 ]
 reads = [
-    "protocore/runtime/query.py:8069",
-    "protocore/runtime/query.py:8089",
-    "protocore/runtime/query.py:9510",
-    "protocore/runtime/query.py:11994",
+    "protocore/runtime/query.py:8201",
+    "protocore/runtime/query.py:8221",
+    "protocore/runtime/query.py:9642",
+    "protocore/runtime/query.py:12136",
 ]
 writes = []
 calls = []
@@ -288,9 +288,9 @@ absent = [
     "False",
 ]
 reads = [
-    "protocore/runtime/query.py:7863",
-    "protocore/runtime/query.py:10447",
-    "protocore/runtime/query.py:7913",
+    "protocore/runtime/query.py:7995",
+    "protocore/runtime/query.py:10579",
+    "protocore/runtime/query.py:8045",
 ]
 writes = []
 calls = []
@@ -304,7 +304,7 @@ absent = [
     "None",
 ]
 reads = [
-    "protocore/runtime/query.py:13582",
+    "protocore/runtime/query.py:13813",
 ]
 writes = []
 calls = []
@@ -317,7 +317,7 @@ absent = [
     "None",
 ]
 reads = [
-    "protocore/runtime/query.py:1170",
+    "protocore/runtime/query.py:1178",
 ]
 writes = []
 calls = []
@@ -330,7 +330,7 @@ absent = [
     "None",
 ]
 reads = [
-    "protocore/runtime/query.py:6739",
+    "protocore/runtime/query.py:6866",
 ]
 writes = []
 calls = []
@@ -357,7 +357,7 @@ absent = [
     "None",
 ]
 reads = [
-    "protocore/runtime/query.py:1397",
+    "protocore/runtime/query.py:1405",
 ]
 writes = []
 calls = [
@@ -405,7 +405,7 @@ absent = [
     "None",
 ]
 reads = [
-    "protocore/runtime/query.py:1594",
+    "protocore/runtime/query.py:1602",
 ]
 writes = []
 calls = [
@@ -437,7 +437,7 @@ absent = [
     "None",
 ]
 reads = [
-    "protocore/runtime/query.py:1587",
+    "protocore/runtime/query.py:1595",
 ]
 writes = []
 calls = [
@@ -453,7 +453,7 @@ absent = [
     "None",
 ]
 reads = [
-    "protocore/runtime/query.py:1378",
+    "protocore/runtime/query.py:1386",
 ]
 writes = []
 calls = []
@@ -467,7 +467,7 @@ absent = [
     "()",
 ]
 reads = [
-    "protocore/runtime/query.py:1373",
+    "protocore/runtime/query.py:1381",
 ]
 writes = []
 calls = []
@@ -480,9 +480,9 @@ absent = [
     "None",
 ]
 reads = [
-    "protocore/runtime/query.py:8838",
-    "protocore/runtime/query.py:9586",
-    "protocore/runtime/query.py:9711",
+    "protocore/runtime/query.py:8970",
+    "protocore/runtime/query.py:9718",
+    "protocore/runtime/query.py:9843",
 ]
 writes = []
 calls = []
@@ -513,7 +513,7 @@ writes = []
 calls = []
 replaced_in = [
     "tests/unit/runtime/test_query_hardening.py:4224",
-    "tests/unit/runtime/test_query_tool_pairing_repair.py:1315",
+    "tests/unit/runtime/test_query_tool_pairing_repair.py:1324",
 ]
 
 [[attr]]

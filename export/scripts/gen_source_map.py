@@ -95,7 +95,7 @@ AREAS: dict[str, list[str]] = {
     "engine-surface": [_R + "query", _R + "query_engine"],
     "policies": _many(_R, "loop_strategies loop_guard deadline_clock usage usage_ledger telemetry lanes "
                           "execution_profile correctness_bind"),
-    "stream": [_R + "llm/__init__", _R + "llm/delta_bridge", _R + "resilience"],
+    "stream": [_R + "llm/__init__", _R + "llm/delta_bridge", _R + "resilience", _R + "tool_call_ids"],
     "dispatch": [_R + "tool_dispatch",
                  *_many(_R, "tool_permission tool_preconditions run_tool_preconditions tool_outcomes intent "
                             "child_capabilities permission_widen")],

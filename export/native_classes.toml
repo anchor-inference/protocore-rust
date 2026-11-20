@@ -449,7 +449,7 @@ field_only = false
 [[class]]
 name = "protocore.runtime.live_control.QueueSync"
 frozen = false
-fields = ["seen_steer", "seen_follow_up", "withdrawn", "promoted"]
+fields = ["seen_steer", "seen_follow_up", "withdrawn", "promoted", "placed"]
 field_only = false
 
 [[class]]
@@ -522,7 +522,7 @@ field_only = true
 [[class]]
 name = "protocore.runtime.tool_dispatch.DispatchOutcome"
 frozen = true
-fields = ["tool_call", "success", "content", "is_error", "error_kind", "approval_required", "approval_token", "ask_user_required", "ask_user_payload", "duration_ms", "metadata", "evidence_records", "evidence_producer", "canonical_content", "ui_payload", "canonical_ref", "path", "images", "replay_message"]
+fields = ["tool_call", "success", "content", "is_error", "error_kind", "approval_required", "approval_token", "ask_user_required", "ask_user_payload", "external_call_required", "external_call_payload", "duration_ms", "metadata", "evidence_records", "evidence_producer", "canonical_content", "ui_payload", "canonical_ref", "path", "images", "replay_message"]
 field_only = true
 
 [[class]]

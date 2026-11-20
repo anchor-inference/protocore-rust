@@ -5,555 +5,562 @@
 # `missing` when the module does not define the name (the test reaches a
 # name that is gone). `line` is the definition's line at the pin, `tests`
 # the number of test files that reach it.
-pin = "5e0f07377fd0f2868db300d162e7be5cbe1a7e47"
+pin = "0e80b0cfddc075a42f301fc2ac6400a15a2264b1"
 
 [[name]]
 name = "_CORE_TURN_POLICIES"
 kind = "value"
-line = 13714
+line = 13945
 tests = 1
 
 [[name]]
 name = "_StreamAttemptResult"
 kind = "class"
-line = 4882
+line = 4980
 tests = 8
 
 [[name]]
 name = "_append_terminal_tool_nudge"
 kind = "function"
 signature = "(engine: QueryEngine)"
-line = 9779
+line = 9911
 tests = 2
 
 [[name]]
 name = "_apply_context_overflow_retry_output_cap"
 kind = "function"
 signature = "(engine: QueryEngine, max_output_tokens: int)"
-line = 7921
+line = 8053
 tests = 1
 
 [[name]]
 name = "_apply_deferred_tool_history"
 kind = "function"
 signature = "(engine: QueryEngine, tool_call: ToolCall, outcome: DispatchOutcome, *, track_circuit_breaker: bool=True)"
-line = 7461
+line = 7593
 tests = 2
 
 [[name]]
 name = "_apply_updated_input"
 kind = "function"
 signature = "(engine: QueryEngine, tool_call: ToolCall, updated_input: dict[str, Any])"
-line = 11066
+line = 11208
 tests = 1
 
 [[name]]
 name = "_assert_history_has_matching_pending_tool_use"
 kind = "function"
 signature = "(engine: QueryEngine, tool_call: ToolCall)"
-line = 12929
+line = 13172
 tests = 1
 
 [[name]]
 name = "_await_transient_retry_backoff"
 kind = "coroutine"
 signature = "(engine: QueryEngine, seconds: float)"
-line = 8563
+line = 8695
 tests = 1
 
 [[name]]
 name = "_block_identical_tools"
 kind = "function"
 signature = "(engine: QueryEngine, tool_calls: Sequence[ToolCall], nudge_index: int=0)"
-line = 1304
+line = 1312
 tests = 1
 
 [[name]]
 name = "_calibrate_near_compaction_trigger"
 kind = "coroutine"
 signature = "(engine: QueryEngine)"
-line = 5885
+line = 6012
 tests = 1
 
 [[name]]
 name = "_calibrate_token_estimate"
 kind = "function"
 signature = "(engine: QueryEngine, request: LLMRequest, observed: int, *, exact: bool=False)"
-line = 5772
+line = 5899
+tests = 1
+
+[[name]]
+name = "_close_on_partial_reply"
+kind = "function"
+signature = "(engine: QueryEngine, messages: list[Message])"
+line = 1790
 tests = 1
 
 [[name]]
 name = "_delegation_child_run_count"
 kind = "function"
 signature = "(engine: QueryEngine, tool_call: ToolCall)"
-line = 6603
+line = 6730
 tests = 1
 
 [[name]]
 name = "_delegation_is_background"
 kind = "function"
 signature = "(engine: QueryEngine, tool_call: ToolCall)"
-line = 6626
+line = 6753
 tests = 1
 
 [[name]]
 name = "_discard_answered_tool_outcomes"
 kind = "coroutine"
 signature = "(engine: QueryEngine)"
-line = 11433
+line = 11575
 tests = 1
 
 [[name]]
 name = "_dispatch_subagent_under_semaphore"
 kind = "coroutine"
 signature = "(engine: QueryEngine, tool_call: ToolCall, semaphore: asyncio.Semaphore, budget: SubagentTreeBudget, *, dispatch_order: int | None=None, dispatch_group: str | None=None)"
-line = 7287
+line = 7419
 tests = 1
 
 [[name]]
 name = "_dispatch_tool"
 kind = "asyncgen"
 signature = "(engine: QueryEngine, tool_call: ToolCall, *, preapproved: bool=False, synthetic_recovery: bool=False, synthetic_recovery_kind: str=SYNTHETIC_RECOVERY_GUARANTEED_TERMINAL, keep_truncated_tail: bool=False)"
-line = 11618
+line = 11760
 tests = 9
 
 [[name]]
 name = "_drain_dispatch_tool_deferred"
 kind = "coroutine"
 signature = "(engine: QueryEngine, tool_call: ToolCall, *, dispatch_order: int | None=None, dispatch_group: str | None=None, tree_permit: SubagentTreePermit | None=None)"
-line = 6815
+line = 6942
 tests = 5
 
 [[name]]
 name = "_drive_one_stream"
 kind = "asyncgen"
 signature = "(engine: QueryEngine, context: ContextBundle, result: _StreamAttemptResult, *, previous_tool_results_ready_at: float | None=None)"
-line = 4952
+line = 5050
 tests = 8
 
 [[name]]
 name = "_emit_llm_terminal"
 kind = "asyncgen"
 signature = "(engine: QueryEngine, exc: BaseException, *, kind: str)"
-line = 6300
+line = 6427
 tests = 2
 
 [[name]]
 name = "_ensure_run_skill_catalog"
 kind = "coroutine"
 signature = "(engine: QueryEngine)"
-line = 13291
+line = 13522
 tests = 1
 
 [[name]]
 name = "_finalize_prose_gate_applies"
 kind = "function"
 signature = "(engine: QueryEngine, tool_call: ToolCall)"
-line = 8861
+line = 8993
 tests = 2
 
 [[name]]
 name = "_first_delta_budget"
 kind = "function"
 signature = "(request: LLMRequest, rc: LoopConstants)"
-line = 6156
+line = 6283
 tests = 1
 
 [[name]]
 name = "_has_visible_assistant_prose_after_work"
 kind = "function"
 signature = "(engine: QueryEngine, terminal_tool: str, min_chars: int)"
-line = 8422
+line = 8554
 tests = 1
 
 [[name]]
 name = "_history_has_file_write_result"
 kind = "function"
 signature = "(engine: QueryEngine)"
-line = 7939
+line = 8071
 tests = 2
 
 [[name]]
 name = "_history_has_terminal_tool_result"
 kind = "function"
 signature = "(engine: QueryEngine)"
-line = 7752
+line = 7884
 tests = 2
 
 [[name]]
 name = "_history_has_tool_result"
 kind = "function"
 signature = "(engine: QueryEngine, tool_call_id: str)"
-line = 12905
+line = 13148
 tests = 1
 
 [[name]]
 name = "_history_tool_result_is_terminal"
 kind = "function"
 signature = "(engine: QueryEngine, tool_call_id: str)"
-line = 10479
+line = 10611
 tests = 1
 
 [[name]]
 name = "_hook_matchers_could_match_tool"
 kind = "function"
 signature = "(matchers: Mapping[str, Any], tool_name: str)"
-line = 6649
+line = 6776
 tests = 1
 
 [[name]]
 name = "_is_delegation_parallel_safe"
 kind = "function"
 signature = "(engine: QueryEngine, tool_call: ToolCall, hook_match_predicate: Callable[[str], bool] | None=None)"
-line = 6517
+line = 6644
 tests = 1
 
 [[name]]
 name = "_is_non_terminal_tool_activity"
 kind = "function"
 signature = "(block: object, terminal_tool: str, call_names: Mapping[str, str] | None=None)"
-line = 8363
+line = 8495
 tests = 1
 
 [[name]]
 name = "_is_parallel_safe_tool"
 kind = "function"
 signature = "(engine: QueryEngine, tool_call: ToolCall, hook_match_predicate: Callable[[str], bool] | None=None)"
-line = 6455
+line = 6582
 tests = 1
 
 [[name]]
 name = "_is_terminal_tool_name"
 kind = "function"
 signature = "(name: object, terminal_tool: str)"
-line = 8351
+line = 8483
 tests = 1
 
 [[name]]
 name = "_iter_with_idle_watchdog"
 kind = "asyncgen"
 signature = "(source: AsyncIterator[ProviderDelta], *, idle_timeout: float, stall_threshold: float, reasoning_idle_timeout: float | None=None, first_delta_timeout: float | None=None)"
-line = 6170
+line = 6297
 tests = 2
 
 [[name]]
 name = "_maybe_drive_longfile_convergence"
 kind = "asyncgen"
 signature = "(engine: QueryEngine)"
-line = 10310
+line = 10442
 tests = 1
 
 [[name]]
 name = "_maybe_seal_longfile_at_voluntary_finish"
 kind = "asyncgen"
 signature = "(engine: QueryEngine)"
-line = 10178
+line = 10310
 tests = 1
 
 [[name]]
 name = "_normalize_outbound_system_messages"
 kind = "function"
 signature = "(messages: list[Message])"
-line = 13163
+line = 13394
 tests = 1
 
 [[name]]
 name = "_plain_stop_answer_floor_applies"
 kind = "function"
 signature = "(engine: QueryEngine)"
-line = 8930
+line = 9062
 tests = 2
 
 [[name]]
 name = "_pre_dispatch_terminal_verify_applies"
 kind = "function"
 signature = "(engine: QueryEngine, tool_call: ToolCall)"
-line = 9476
+line = 9608
 tests = 1
 
 [[name]]
 name = "_pre_tool_use_match_predicate"
 kind = "coroutine"
 signature = "(engine: QueryEngine)"
-line = 6716
+line = 6843
 tests = 1
 
 [[name]]
 name = "_prepend_system_sections"
 kind = "function"
 signature = "(sections: tuple[str, ...], messages: tuple[Message, ...])"
-line = 12997
+line = 13240
 tests = 1
 
 [[name]]
 name = "_proactive_llm_tiers_allowed"
 kind = "function"
 signature = "(engine: QueryEngine)"
-line = 2784
+line = 2867
 tests = 1
 
 [[name]]
 name = "_proactive_pass_is_idle"
 kind = "function"
 signature = "(engine: QueryEngine, *, force: bool, protect_tail_from_index: int | None, llm_tiers: bool)"
-line = 2802
+line = 2885
 tests = 1
 
 [[name]]
 name = "_prose_gate_just_injected"
 kind = "function"
 signature = "(engine: QueryEngine)"
-line = 8802
+line = 8934
 tests = 2
 
 [[name]]
 name = "_query"
 kind = "function"
 signature = "(engine: QueryEngine)"
-line = 2249
+line = 2332
 tests = 11
 
 [[name]]
 name = "_rebuild_context_for_recovery"
 kind = "coroutine"
 signature = "(engine: QueryEngine)"
-line = 6434
+line = 6561
 tests = 5
 
 [[name]]
 name = "_record_batch_tool_intents"
 kind = "coroutine"
 signature = "(engine: QueryEngine, tool_calls: Sequence[ToolCall])"
-line = 6775
+line = 6902
 tests = 1
 
 [[name]]
 name = "_rehydrate_satisfied_from_history"
 kind = "function"
 signature = "(engine: QueryEngine)"
-line = 10775
+line = 10907
 tests = 1
 
 [[name]]
 name = "_repair_outbound_tool_pairing"
 kind = "function"
 signature = "(messages: list[Message], *, placeholder: str)"
-line = 13036
+line = 13279
 tests = 1
 
 [[name]]
 name = "_replay_recorded_tool_outcomes"
 kind = "asyncgen"
 signature = "(engine: QueryEngine)"
-line = 11349
+line = 11491
 tests = 1
 
 [[name]]
 name = "_resolve_max_consecutive_tool_errors"
 kind = "function"
 signature = "(engine: QueryEngine)"
-line = 10848
+line = 10980
 tests = 1
 
 [[name]]
 name = "_resolve_run_work_ledger"
 kind = "function"
 signature = "(engine: QueryEngine)"
-line = 7107
+line = 7239
 tests = 2
 
 [[name]]
 name = "_resolve_safety_band_value"
 kind = "function"
 signature = "(engine: QueryEngine)"
-line = 13680
+line = 13911
 tests = 1
 
 [[name]]
 name = "_resolve_terminal_candidate_corrective"
 kind = "function"
 signature = "(engine: QueryEngine, tool_call: ToolCall, corrective: str | None)"
-line = 8172
+line = 8304
 tests = 1
 
 [[name]]
 name = "_resolved_terminal_tool_name"
 kind = "function"
 signature = "(engine: QueryEngine)"
-line = 7733
+line = 7865
 tests = 2
 
 [[name]]
 name = "_resolved_terminal_tool_nudge_text"
 kind = "function"
 signature = "(engine: QueryEngine)"
-line = 7971
+line = 8103
 tests = 1
 
 [[name]]
 name = "_result_block_from_outcome"
 kind = "function"
 signature = "(tool_call_id: str, outcome: DispatchOutcome)"
-line = 7434
+line = 7566
 tests = 1
 
 [[name]]
 name = "_run_compaction"
 kind = "asyncgen"
 signature = "(engine: QueryEngine, *, force: bool=False, reason: str='routine', protect_tail_from_index: int | None=None)"
-line = 2856
+line = 2939
 tests = 2
 
 [[name]]
 name = "_run_produced_output"
 kind = "function"
 signature = "(engine: QueryEngine)"
-line = 7662
+line = 7794
 tests = 2
 
 [[name]]
 name = "_step_reasoning_after_cut"
 kind = "function"
 signature = "(engine: QueryEngine, round_: int)"
-line = 405
+line = 413
 tests = 1
 
 [[name]]
 name = "_suppress_terminal_only_meta_text"
 kind = "function"
 signature = "(engine: QueryEngine)"
-line = 7815
+line = 7947
 tests = 1
 
 [[name]]
 name = "_suspend_proactive_compaction"
 kind = "function"
 signature = "(engine: QueryEngine)"
-line = 2757
+line = 2840
 tests = 1
 
 [[name]]
 name = "_synthesize_delegation_error_result"
 kind = "function"
 signature = "(engine: QueryEngine, tool_call: ToolCall, exc: BaseException)"
-line = 7041
+line = 7173
 tests = 1
 
 [[name]]
 name = "_synthesize_missing_tool_results"
 kind = "function"
 signature = "(history: list[Message], *, error_content: str)"
-line = 13199
+line = 13430
 tests = 2
 
 [[name]]
 name = "_terminal_candidate_hash"
 kind = "function"
 signature = "(message: str)"
-line = 8166
+line = 8298
 tests = 1
 
 [[name]]
 name = "_terminal_candidate_message"
 kind = "function"
 signature = "(tool_call: ToolCall)"
-line = 8132
+line = 8264
 tests = 1
 
 [[name]]
 name = "_terminal_only_blocks"
 kind = "function"
 signature = "(engine: QueryEngine, tool_call: ToolCall)"
-line = 10421
+line = 10553
 tests = 3
 
 [[name]]
 name = "_terminal_only_enforced"
 kind = "function"
 signature = "(engine: QueryEngine)"
-line = 10404
+line = 10536
 tests = 3
 
 [[name]]
 name = "_terminal_only_error_message"
 kind = "function"
 signature = "(engine: QueryEngine, blocked_tool_name: str)"
-line = 10457
+line = 10589
 tests = 2
 
 [[name]]
 name = "_terminal_tool_carries_answer_field"
 kind = "function"
 signature = "(engine: QueryEngine, terminal_tool: str)"
-line = 8816
+line = 8948
 tests = 1
 
 [[name]]
 name = "_terminal_tool_nudge_required"
 kind = "function"
 signature = "(engine: QueryEngine)"
-line = 7797
+line = 7929
 tests = 3
 
 [[name]]
 name = "_this_round_messages"
 kind = "function"
 signature = "(engine: QueryEngine)"
-line = 7631
+line = 7763
 tests = 1
 
 [[name]]
 name = "_tool_call_from_history"
 kind = "function"
 signature = "(engine: QueryEngine, tool_call_id: str)"
-line = 11040
+line = 11182
 tests = 1
 
 [[name]]
 name = "_tool_is_delegation"
 kind = "function"
 signature = "(engine: QueryEngine, tool_call: ToolCall)"
-line = 6581
+line = 6708
 tests = 2
 
 [[name]]
 name = "_tool_name_for_call_id"
 kind = "function"
 signature = "(engine: QueryEngine, tool_call_id: str)"
-line = 7744
+line = 7876
 tests = 1
 
 [[name]]
 name = "_tool_result_content_with_finalization_hint"
 kind = "function"
 signature = "(outcome: DispatchOutcome)"
-line = 7383
+line = 7515
 tests = 1
 
 [[name]]
 name = "_transient_retry_backoff_seconds"
 kind = "function"
 signature = "(rc: LoopConstants, attempt: int, exc: BaseException)"
-line = 8588
+line = 8720
 tests = 1
 
 [[name]]
 name = "_transient_retry_permitted"
 kind = "function"
 signature = "(engine: QueryEngine)"
-line = 8550
+line = 8682
 tests = 1
 
 [[name]]
 name = "_turn_at"
 kind = "function"
 signature = "(engine: QueryEngine, flags: TurnFlags, coordinate: TurnCoordinate, *, turn_budget: int=0, stored_stream_error: tuple[BaseException, str] | None=None, text_emitted: bool=False, reasoning_emitted: bool=False, reasoning_chars: int=0, tool_calls_pending: bool=False, tool_results_ready: bool=False, record_partial_attempt: Callable[[], None]=_record_nothing, terminal_tool_finished: bool=False, dispatched_tools: bool=False, pending_tool_calls: Sequence[ToolCall]=(), finish_reason: str='', stream_error: BaseException | None=None, cancel_checkpoint: Callable[[], AsyncIterator[TurnEvent]] | None=None, stream_repeat_guard: Callable[[], tuple[str, int] | None] | None=None)"
-line = 933
+line = 941
 tests = 1
 
 [[name]]
 name = "_unload_tools_over_cap"
 kind = "function"
 signature = "(engine: QueryEngine, *, reason: str)"
-line = 11500
+line = 11642
 tests = 1

@@ -51,6 +51,7 @@ files = [
     "python/protocore/prompts/templates/finalize_prose_gate_repair.j2",
     "python/protocore/prompts/templates/leader_system.j2",
     "python/protocore/prompts/templates/macros.j2",
+    "python/protocore/prompts/templates/partial_reply_resume.j2",
     "python/protocore/prompts/templates/planner.j2",
     "python/protocore/prompts/templates/result_eviction.j2",
     "python/protocore/prompts/templates/result_stale_trim.j2",

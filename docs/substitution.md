@@ -25,7 +25,7 @@ Python work.
 |---|---|---|
 | Distribution name | `protocore` | `protocore-rust` |
 | Import name | `protocore` | `protocore` |
-| Version | `2.0.0a26` (pyproject) | same (`2.0.0a26`) |
+| Version | `2.0.0b1` (pyproject) | same (`2.0.0b1`) |
 | Wheel tag | `py3-none-any` | `cp312-abi3`, `manylinux_2_28` on x86_64 and aarch64 |
 
 Only one of the two distributions may be installed in an environment.

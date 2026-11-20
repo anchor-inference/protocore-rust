@@ -2410,29 +2410,29 @@ pub mod policies {
         TurnCoordinate::VoluntaryFinish,
     ];
 
-    /// The pin's core set (`_CORE_TURN_POLICIES`, `query.py:13714-13895`):
+    /// The pin's core set (`_CORE_TURN_POLICIES`, `query.py:13945-14126` at 0e80b0c):
     /// every policy by name, the line its constructor stands on and the
     /// coordinates it answers at (`turn_policies/*.py`, `coordinates`).
     pub const PIN_CORE_SET: [(&str, u32, &[TurnCoordinate]); 13] = [
         (
             "longfile_convergence",
-            13716,
+            13947,
             &[
                 TurnCoordinate::TurnEnd,
                 TurnCoordinate::VoluntaryFinish,
                 TurnCoordinate::TerminalToolFinish,
             ],
         ),
-        ("answer_floor", 13720, &[TurnCoordinate::AnswerFloor]),
+        ("answer_floor", 13951, &[TurnCoordinate::AnswerFloor]),
         (
             "run_ceilings",
-            13730,
+            13961,
             &[TurnCoordinate::TurnStart, TurnCoordinate::TurnBudget],
         ),
-        ("empty_model_turn", 13747, &[TurnCoordinate::EmptyModelTurn]),
+        ("empty_model_turn", 13978, &[TurnCoordinate::EmptyModelTurn]),
         (
             "empty_completion_guard",
-            13776,
+            14007,
             &[
                 TurnCoordinate::VoluntaryFinish,
                 TurnCoordinate::TerminalToolFinish,
@@ -2440,29 +2440,29 @@ pub mod policies {
         ),
         (
             "per_iteration_compaction",
-            13786,
+            14017,
             &[TurnCoordinate::IterationEnd],
         ),
         (
             "terminal_nudge",
-            13791,
+            14022,
             &[TurnCoordinate::TurnStart, TurnCoordinate::FinishNudge],
         ),
-        ("cancellation", 13812, &[TurnCoordinate::CancelCheckpoint]),
+        ("cancellation", 14043, &[TurnCoordinate::CancelCheckpoint]),
         (
             "output_cap_recovery",
-            13813,
+            14044,
             &[TurnCoordinate::OutputTruncated],
         ),
         (
             "terminal_tool_finish",
-            13842,
+            14073,
             &[TurnCoordinate::TerminalToolFinish],
         ),
-        ("stream_loop_guard", 13843, &[TurnCoordinate::StreamSettled]),
+        ("stream_loop_guard", 14074, &[TurnCoordinate::StreamSettled]),
         (
             "provider_failure",
-            13852,
+            14083,
             &[
                 TurnCoordinate::StreamFailed,
                 TurnCoordinate::StreamSettled,
@@ -2471,7 +2471,7 @@ pub mod policies {
         ),
         (
             "truncated_tool_call_recovery",
-            13880,
+            14111,
             &[TurnCoordinate::ToolCallsReady],
         ),
     ];
@@ -2981,7 +2981,7 @@ pub mod policies {
         )
     }
 
-    /// `AnswerFloorPolicy(...)` of `_CORE_TURN_POLICIES` (`query.py:13720`).
+    /// `AnswerFloorPolicy(...)` of `_CORE_TURN_POLICIES` (`query.py:13951` at 0e80b0c).
     fn answer_floor(engine: &QueryEngine) -> AnswerFloorPolicy {
         let (e1, e2, e3, e4, e5, e6, e7, e8) = (
             engine.clone(),

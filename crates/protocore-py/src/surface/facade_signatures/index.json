@@ -76,6 +76,10 @@
    "method",
    "ag"
   ],
+  "protocore.runtime.query:redispatch_external_calls": [
+   "function",
+   "ag"
+  ],
   "protocore.runtime.query:resume_approved_tool": [
    "function",
    "ag"

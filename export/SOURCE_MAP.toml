@@ -6,10 +6,10 @@
 # (see the docstring of gen_source_map.py); area: the part of the port a
 # module belongs to, by which the gate groups its results.
 #
-upstream_commit = "5e0f07377fd0f2868db300d162e7be5cbe1a7e47"
+upstream_commit = "0e80b0cfddc075a42f301fc2ac6400a15a2264b1"
 upstream_path = "../protocore"
-file_count = 192
-# kinds: asset=23, barrel=10, generated=1, hybrid=54, native=80, shim=24
+file_count = 194
+# kinds: asset=24, barrel=10, generated=1, hybrid=54, native=81, shim=24
 
 [[files]]
 src = "protocore/__init__.py"
@@ -511,6 +511,12 @@ src = "protocore/prompts/templates/macros.j2"
 kind = "asset"
 rust = "crates/protocore/src/prompts/templates/macros.j2"
 py = "python/protocore/prompts/templates/macros.j2"
+
+[[files]]
+src = "protocore/prompts/templates/partial_reply_resume.j2"
+kind = "asset"
+rust = "crates/protocore/src/prompts/templates/partial_reply_resume.j2"
+py = "python/protocore/prompts/templates/partial_reply_resume.j2"
 
 [[files]]
 src = "protocore/prompts/templates/planner.j2"
@@ -1095,6 +1101,13 @@ rust = "crates/protocore/src/runtime/tool_arguments.rs"
 py = "python/protocore/runtime/tool_arguments.py"
 bind = "crates/protocore-py/src/bind/leaves.rs"
 area = "leaves"
+
+[[files]]
+src = "protocore/runtime/tool_call_ids.py"
+kind = "native"
+rust = "crates/protocore/src/runtime/tool_call_ids.rs"
+py = "python/protocore/runtime/tool_call_ids.py"
+area = "stream"
 
 [[files]]
 src = "protocore/runtime/tool_deferral.py"

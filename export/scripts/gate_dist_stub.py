@@ -4,7 +4,7 @@
 # file, You can obtain one at https://mozilla.org/MPL/2.0/.
 """The wheel is the distribution ``protocore-rust`` and provides the distribution ``protocore``.
 
-A host that depends on ``protocore`` (``protocore==2.0.0a26``,
+A host that depends on ``protocore`` (``protocore==2.0.0b1``,
 ``protocore[testing]==2.0.0a4``) and reads ``importlib.metadata.version("protocore")``
 asks the environment for a distribution of that name. Two things make the
 wheel answer:

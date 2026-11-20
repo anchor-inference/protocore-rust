@@ -13,7 +13,9 @@ files = [
     "tests/scenarios/test_manifest_continuity.py",  # engine
     "tests/scenarios/test_mcp_run.py",  # engine
     "tests/scenarios/test_openai_compat_run.py",  # engine
+    "tests/scenarios/test_partial_reply_resume.py",  # engine
     "tests/scenarios/test_provider_failure.py",  # engine
+    "tests/scenarios/test_repeated_tool_call_ids.py",  # engine
     "tests/scenarios/test_stream_liveness.py",  # engine
     "tests/unit/runtime/test_cache_observer_protocol.py",  # engine
     "tests/unit/runtime/test_cache_routing_key.py",  # engine
@@ -48,5 +50,6 @@ files = [
     "tests/unit/runtime/test_session_compaction.py",  # engine
     "tests/unit/runtime/test_stream_idle_watchdog.py",  # engine
     "tests/unit/runtime/test_token_estimate_calibration.py",  # engine
+    "tests/unit/runtime/test_tool_call_ids.py",  # free
     "tests/unit/runtime/test_truncation_chunk_recovery.py",  # engine
 ]

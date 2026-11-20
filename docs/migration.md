@@ -1,7 +1,7 @@
 # Moving from `protocore` to `protocore-rust`
 
 `protocore-rust` installs the same top-level package, `protocore`, at the same
-version (`2.0.0a26`). A host changes the distribution it installs, not its
+version (`2.0.0b1`). A host changes the distribution it installs, not its
 imports. This page says what to expect, how to check your own code before you
 switch, and how to go back.
 
@@ -14,11 +14,11 @@ commands are in the "Install" section of [`../README.en.md`](../README.en.md); t
 short form:
 
 ```bash
-# the artifact of the release workflow for the tag v2.0.0a26: two wheels,
+# the artifact of the release workflow for the tag v2.0.0b1: two wheels,
 # the source archive and SHA256SUMS
-gh run download <run-id> --repo <owner>/protocore-rust -n release-v2.0.0a26 -D release
+gh run download <run-id> --repo <owner>/protocore-rust -n release-v2.0.0b1 -D release
 (cd release && sha256sum --ignore-missing -c SHA256SUMS)   # OK for every file you keep
-pip install release/protocore_rust-2.0.0a26-cp312-abi3-manylinux_2_28_x86_64.whl
+pip install release/protocore_rust-2.0.0b1-cp312-abi3-manylinux_2_28_x86_64.whl
 
 # or build the release wheel yourself (Docker; --arch aarch64 cross-compiles)
 scripts/gate_manylinux.sh   # -> target/manylinux/wheels/x86_64/release/
@@ -34,8 +34,8 @@ The wheel is the distribution `protocore-rust`, and it also answers as the distr
 `protocore`: it installs `protocore-<version>.dist-info/METADATA` (name, version,
 requirements and extras of the package; no file list) next to its own record, and its
 `METADATA` says `Provides-Dist: protocore`. So `importlib.metadata.version("protocore")`
-returns `2.0.0a26`, `protocore[testing]` has its `pytest` and `pytest-asyncio`, and a
-requirement `protocore==2.0.0a26` is met by what is installed. The record has no `RECORD`
+returns `2.0.0b1`, `protocore[testing]` has its `pytest` and `pytest-asyncio`, and a
+requirement `protocore==2.0.0b1` is met by what is installed. The record has no `RECORD`
 on purpose: a tool that wants to replace `protocore` with another version stops with
 "no RECORD file was found" instead of unpacking files over the wheel's. Uninstalling
 `protocore-rust` removes it. A host whose resolver builds the environment itself needs
@@ -141,9 +141,9 @@ compare the results.
 
 ```bash
 # the reference
-uv venv .venv-ref && uv pip install -p .venv-ref protocore==2.0.0a26 pytest pytest-asyncio
+uv venv .venv-ref && uv pip install -p .venv-ref protocore==2.0.0b1 pytest pytest-asyncio
 # the wheel (a file from section 0, checked against SHA256SUMS; not on PyPI)
-uv venv .venv-rust && uv pip install -p .venv-rust release/protocore_rust-2.0.0a26-*.whl pytest pytest-asyncio
+uv venv .venv-rust && uv pip install -p .venv-rust release/protocore_rust-2.0.0b1-*.whl pytest pytest-asyncio
 # add your own dependencies to both, then
 .venv-ref/bin/python  -m pytest your_tests -q   > ref.log  2>&1
 .venv-rust/bin/python -m pytest your_tests -q   > rust.log 2>&1
@@ -179,8 +179,8 @@ prints is described in [`native/gate.md`](native/gate.md).
 
 ## 5. A host with its own `pyproject.toml` or lock
 
-A host (or a library it installs) that lists `protocore==2.0.0a26`, `protocore[openai,mcp]==2.0.0a26`
-or `protocore[testing]==2.0.0a26` makes a resolver fetch `protocore` from PyPI: it does
+A host (or a library it installs) that lists `protocore==2.0.0b1`, `protocore[openai,mcp]==2.0.0b1`
+or `protocore[testing]==2.0.0b1` makes a resolver fetch `protocore` from PyPI: it does
 not read `Provides-Dist`, and when it installs both, the files of the two distributions
 end up in one directory and the last writer wins. Make the resolver drop the requirement
 on `protocore` and ask for `protocore-rust` instead, **with the same extras**: dropping
@@ -198,16 +198,16 @@ their union on `protocore-rust` below. The examples use `openai,mcp` for the run
 
 ```toml
 [project]
-dependencies = ["protocore-rust[openai,mcp]==2.0.0a26"]   # next to the host's other dependencies
+dependencies = ["protocore-rust[openai,mcp]==2.0.0b1"]   # next to the host's other dependencies
 [project.optional-dependencies]
-test = ["protocore-rust[testing]==2.0.0a26"]              # what protocore[testing] gave
+test = ["protocore-rust[testing]==2.0.0b1"]              # what protocore[testing] gave
 
 [tool.uv]
 # "protocore" is dropped from every requirement of the lock, the host's and its libraries'.
 override-dependencies = ["protocore ; sys_platform == 'never'"]
 
 [tool.uv.sources]
-protocore-rust = { path = "vendor/protocore_rust-2.0.0a26-cp312-abi3-manylinux_2_28_x86_64.whl" }
+protocore-rust = { path = "vendor/protocore_rust-2.0.0b1-cp312-abi3-manylinux_2_28_x86_64.whl" }
 # two architectures: a list of sources, each with a marker
 #   [{ path = "vendor/<x86_64 wheel>", marker = "platform_machine == 'x86_64'" },
 #    { path = "vendor/<aarch64 wheel>", marker = "platform_machine == 'aarch64'" }]
@@ -217,7 +217,7 @@ protocore-rust = { path = "vendor/protocore_rust-2.0.0a26-cp312-abi3-manylinux_2
 `pytest` with the `test` extra, ...),
 no PyPI file of `protocore`; the lock may still list a `protocore` entry under
 `[manifest] overrides`, which no environment installs. The host's own line
-`protocore[openai,mcp]==2.0.0a26` can stay: the override drops it, and `protocore-rust[...]`
+`protocore[openai,mcp]==2.0.0b1` can stay: the override drops it, and `protocore-rust[...]`
 brings back what its extras asked for.
 
 **uv pip, constraints files** (`requirements.txt` flows):
@@ -225,7 +225,7 @@ brings back what its extras asked for.
 ```bash
 echo "protocore ; sys_platform == 'never'" > overrides.txt
 uv pip install --override overrides.txt ./host \
-    "protocore-rust[openai,mcp,testing] @ ./vendor/protocore_rust-2.0.0a26-cp312-abi3-manylinux_2_28_x86_64.whl"
+    "protocore-rust[openai,mcp,testing] @ ./vendor/protocore_rust-2.0.0b1-cp312-abi3-manylinux_2_28_x86_64.whl"
 uv pip compile requirements.in --override overrides.txt -o requirements.txt
 # with `protocore-rust[openai,mcp] @ file:...` in the .in
 ```
@@ -235,8 +235,8 @@ wheel first, with the extras, and the host after it, in two commands, at the sam
 host asks for.
 
 ```bash
-pip install "vendor/protocore_rust-2.0.0a26-cp312-abi3-manylinux_2_28_x86_64.whl[openai,mcp,testing]"
-pip install ./host            # 'protocore[openai,mcp]==2.0.0a26' is "already satisfied"
+pip install "vendor/protocore_rust-2.0.0b1-cp312-abi3-manylinux_2_28_x86_64.whl[openai,mcp,testing]"
+pip install ./host            # 'protocore[openai,mcp]==2.0.0b1' is "already satisfied"
 ```
 
 Do not give pip the wheel and the host in one command: the resolver then fetches `protocore`
@@ -248,8 +248,8 @@ For production, build a fresh image (or a fresh virtual environment) with the re
 than changing an environment in place that already holds the PyPI package.
 
 Each recipe was run in a separate, empty virtual environment against a wheel built from this
-tree, with `pip`, `uv pip` and a uv project whose host asked for `protocore[openai,mcp]==2.0.0a26`
-and, for its tests, `protocore[testing]==2.0.0a26`; without the extras on `protocore-rust`
+tree, with `pip`, `uv pip` and a uv project whose host asked for `protocore[openai,mcp]==2.0.0b1`
+and, for its tests, `protocore[testing]==2.0.0b1`; without the extras on `protocore-rust`
 the uv recipes installed no `httpx` and the adapters failed at import. After either recipe
 the check is (run it in the environment the host runs in; `packaging` comes with pip and pytest):
 
@@ -279,7 +279,7 @@ reinstall; no data changes shape.
 
 ```bash
 pip uninstall protocore-rust
-pip install protocore==2.0.0a26
+pip install protocore==2.0.0b1
 ```
 
 Snapshots written while the wheel was installed resume on `protocore`; snapshots
