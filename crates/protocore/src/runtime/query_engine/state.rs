@@ -206,6 +206,14 @@ pub struct EngineState {
     pub persisted_history: Option<crate::runtime::history_persist::PersistMarker>,
     /// `_persisted_history_epoch`.
     pub persisted_history_epoch: i64,
+    /// `_tool_call_ids_used`: every tool call id the conversation has used,
+    /// kept apart from the history because the history forgets (a
+    /// compaction folds old calls away while the host's transcript still
+    /// shows them). A new call is never given an id in here
+    /// (`crate::runtime::tool_call_ids`); each request adds the ids it
+    /// sends, and the host adds the ones from before this engine's history
+    /// began through `QueryEngine::reserve_tool_call_ids`.
+    pub tool_call_ids_used: std::collections::HashSet<String>,
     /// The running estimate of the history ([`HistoryEstimateMemo`]).
     pub history_estimate: Option<HistoryEstimateMemo>,
     /// `_consecutive_empty_responses`.
@@ -414,6 +422,7 @@ impl Default for EngineState {
             idle_compaction_probe: None,
             persisted_history: None,
             persisted_history_epoch: 0,
+            tool_call_ids_used: std::collections::HashSet::new(),
             history_estimate: None,
             consecutive_empty_responses: 0,
             reasoning_length_cut_count: 0,

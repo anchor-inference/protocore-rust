@@ -1612,6 +1612,23 @@ impl QueryEngine {
         });
     }
 
+    /// `engine.reserve_tool_call_ids(ids)`: never give a new tool call any
+    /// of `ids`. For the ids a conversation used before this engine's
+    /// history begins (calls a compaction folded away, or an earlier run's
+    /// calls the host did not seed), which a host still shows and pairs by
+    /// id; the engine already keeps clear of every id in its own history.
+    pub fn reserve_tool_call_ids<I: IntoIterator<Item = String>>(&self, ids: I) {
+        self.with_state_host(|s| s.tool_call_ids_used.extend(ids));
+    }
+
+    /// `engine._tool_call_ids_used`, sorted.
+    pub fn tool_call_ids_used(&self) -> Vec<String> {
+        let mut ids: Vec<String> =
+            self.with_state_host(|s| s.tool_call_ids_used.iter().cloned().collect());
+        ids.sort();
+        ids
+    }
+
     /// `engine.trimmed_tool_result_ids` (`:2395`): the results stale
     /// trimming has cut so far, sorted.
     pub fn trimmed_tool_result_ids(&self) -> Vec<String> {
