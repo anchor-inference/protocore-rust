@@ -4,6 +4,27 @@
 
 Changes after the figures of 2.0.0a26 below were taken.
 
+### Upstream 2.0.0b1
+
+The native engine does what the upstream core's 2.0.0b1 changed:
+
+- Every tool call gets an id of its own within the conversation as its response
+  arrives, before any event, history entry, dispatch or approval reads it: a provider
+  id not yet used is kept, a repeat takes the next number of its stem
+  (`functions.Write:0` → `functions.Write:3`) or a `_2` suffix. The engine remembers
+  every id it has used across compactions and re-arms;
+  `QueryEngine.reserve_tool_call_ids` adds the ones a host still shows from before its
+  history. A stored transcript with a repeated id is read back whole.
+- `merge_queued` reports as `consumed` only the ids a `queue_update` named as placed
+  (`note_placed`); items a stop handed back stay in the store.
+- A tool whose executor went away raises `ExternalCallPauseRequested`: the call is
+  parked as an `external_call` interrupt, its intent `PAUSED_EXTERNAL`, nothing
+  written for it; `redispatch_external_calls(engine)` hands every parked external call
+  over again once the executor is back.
+- The turn's cache hit rate is the cached share of the whole prompt, clamped to one;
+  the native OpenAI-compatible provider sums an Anthropic-shaped usage report up to
+  the whole prompt.
+
 ### Compatibility and performance
 
 - The unchanged upstream suite of the pin passes 4 879 of 4 915 nodes on the wheel
