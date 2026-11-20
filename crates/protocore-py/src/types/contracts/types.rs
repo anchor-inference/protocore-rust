@@ -841,19 +841,49 @@ fn blocks_reached_through_alone(blocks: &Bound<'_, PyAny>) -> PyResult<bool> {
 /// The caller has just found that the message stands for `known`, its
 /// Rust value ([`message_standing`]); nothing of the host runs in between.
 pub(crate) fn rest_message(message: &Bound<'_, PyAny>) -> PyResult<bool> {
+    let Some((dict, taken)) = held_alone(message)? else {
+        return Ok(false);
+    };
+    if taken.is_empty() {
+        return Ok(false);
+    }
+    for name in taken {
+        dict.del_item(name)?;
+    }
+    Ok(true)
+}
+
+/// Whether nothing but `message` itself reaches what it handed out, proved
+/// as [`rest_message`] proves it, without taking anything back: a holder that
+/// also knows nothing of the host holds `message` itself can then tell that
+/// nothing changes it in place until it hands `message` out again.
+pub(crate) fn message_held_alone(message: &Bound<'_, PyAny>) -> PyResult<bool> {
+    Ok(held_alone(message)?.is_some())
+}
+
+/// What [`held_alone`] found: the instance dictionary and the names of the
+/// fields it holds that nothing else reaches.
+type HeldAlone<'py> = Option<(
+    Bound<'py, pyo3::types::PyDict>,
+    Vec<&'py Bound<'py, pyo3::types::PyString>>,
+)>;
+
+/// The proof of [`rest_message`]: the instance dictionary and the fields it
+/// would take back, when nothing but the message reaches any of them.
+fn held_alone<'py>(message: &Bound<'py, PyAny>) -> PyResult<HeldAlone<'py>> {
     static OFFSET: pyo3::sync::PyOnceLock<isize> = pyo3::sync::PyOnceLock::new();
     if !message.is_exact_instance_of::<PyMessage>() {
-        return Ok(false);
+        return Ok(None);
     }
     let native = message.cast::<PyMessage>()?;
     let Some(dict) = crate::types::model::existing_instance_dict::<PyMessage>(message, &OFFSET)?
     else {
-        return Ok(false);
+        return Ok(None);
     };
     let py = message.py();
     // The object's slot and `dict` here.
     if crate::rt::pyobj::refcnt(dict.as_any()) != 2 {
-        return Ok(false);
+        return Ok(None);
     }
     let host = &native.get().host;
     let mut taken = Vec::new();
@@ -884,10 +914,10 @@ pub(crate) fn rest_message(message: &Bound<'_, PyAny>) -> PyResult<bool> {
             (field, pyo3::ffi::Py_REFCNT(field))
         };
         let Some(own) = host.refs_to(field) else {
-            return Ok(false);
+            return Ok(None);
         };
         if usize::try_from(held).ok() != Some(1 + own) {
-            return Ok(false);
+            return Ok(None);
         }
         let alone = if name.to_str()? == "content_blocks" {
             // SAFETY: `field` is held by `dict` for the whole call.
@@ -897,28 +927,22 @@ pub(crate) fn rest_message(message: &Bound<'_, PyAny>) -> PyResult<bool> {
             unsafe { reached_through_alone(field, 0) }
         };
         if !alone {
-            return Ok(false);
+            return Ok(None);
         }
         taken.push(name);
-    }
-    if taken.is_empty() {
-        return Ok(false);
     }
     // Last, as the dearest: a key that is not a declared field (a write
     // past the model) may hold anything.
     let declared = &crate::types::model_fields::layout(py, "Message").names;
     for key in dict.keys() {
         let Ok(key) = key.cast_exact::<pyo3::types::PyString>() else {
-            return Ok(false);
+            return Ok(None);
         };
         if !declared.contains(&key.to_str()?) {
-            return Ok(false);
+            return Ok(None);
         }
     }
-    for name in taken {
-        dict.del_item(name)?;
-    }
-    Ok(true)
+    Ok(Some((dict, taken)))
 }
 
 /// The allocation a native message was made over, whatever Python has done
