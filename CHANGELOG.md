@@ -27,8 +27,8 @@ The native engine does what the upstream core's 2.0.0b1 changed:
 
 ### Compatibility and performance
 
-- The unchanged upstream suite of the pin passes 4 879 of 4 915 nodes on the wheel
-  (29 `source_shape`, 7 `excepted`, 0 `stub`, 0 open); every one of the 942 nodes
+- The unchanged upstream suite of the pin (2.0.0b1) passes 4 916 of 4 952 nodes on the wheel
+  (29 `source_shape`, 7 `excepted`, 0 `stub`, 0 open); every one of the 963 nodes
   that run a turn passes on the native engine.
 - A 3 000-message text turn takes 3.00 ms against 442.7 ms for the pinned core; the
   longest hold of the event loop is 0.95 ms; a repeated snapshot 2.74 ms; anonymous
