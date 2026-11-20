@@ -33,6 +33,10 @@ median and p95 of ``--repeat`` runs after one warm-up):
   assigning the history its objects plus the new one; ``note`` says how many
   rounds were handed over as rewrites (an append writes one row, a rewrite
   every row);
+* ``assign stamped history h=10k``, ``text turn h=10k`` / ``... stamped``: a
+  history whose every message the host changed in place
+  (``metadata.setdefault``), assigned back with one new message, and a text
+  turn over 10k short text messages without and with that change;
 * ``host turn ...``: a whole short turn on the path a migration takes first -
   a provider written in Python (an async generator of ``LLMStreamEvent``s,
   a text delta every 7 characters with an ``await asyncio.sleep(0)`` between
@@ -69,6 +73,10 @@ QUICK_SIZES = (0, 1_000, 3_000)
 #: The histories of the ``persist history`` rows, in quick runs too: a live
 #: session of a host reaches 10k messages.
 PERSIST_SIZES = (1_000, 10_000)
+#: The history of the rows over a history the host changed in place.
+STAMPED_SIZE = 10_000
+#: A window the 10k history fits in, so the turn compacts nothing.
+TURN_WINDOW = 10_000_000
 MESSAGE_CHARS = turn_bench.MESSAGE_CHARS
 RESULT_EVERY = 3
 #: Longer than the default stale limit, so a trim has something to cut.
@@ -356,7 +364,69 @@ def _persist_rows(repeat: int) -> list[dict]:
     return rows
 
 
-def _bench_engine():
+def _stamped_rows(repeat: int) -> list[dict]:
+    """What a history whose every message the host changed in place costs to assign and to run a turn over.
+
+    A host that labels the rows it stored (``message.metadata.setdefault``)
+    leaves every message of a long session changed in place. ``assign
+    stamped history h=10k``: the host assigning the history its own objects
+    plus one new message (``engine.history = [*engine.history, m]``), as it
+    does when it builds an engine for a run. ``text turn h=10k``: a whole
+    text turn over a history of 10k short text messages, plain and stamped
+    (the pin's turn takes seconds there, so this row runs at most 5 times).
+    """
+    import asyncio  # noqa: PLC0415
+
+    from protocore.contracts.types import Message, MessageRole, TextBlock  # noqa: PLC0415
+    from protocore.tests_support.adapters import InMemoryLLMProvider  # noqa: PLC0415
+
+    def texts(size: int) -> list:
+        return [Message(role=MessageRole.user if i % 2 == 0 else MessageRole.assistant,
+                        content_blocks=[TextBlock(text=f"m{i} " + "x" * MESSAGE_CHARS)], metadata={"k": i})
+                for i in range(size)]
+
+    def stamp(engine) -> None:
+        for message in engine.history:
+            message.metadata.setdefault("host.run_id", "bench")
+
+    rows = []
+    engine = _bench_engine()
+    engine.history = _history(STAMPED_SIZE)
+    stamp(engine)
+    counter = {"i": 0}
+
+    def assign(engine=engine, counter=counter) -> None:
+        counter["i"] += 1
+        engine.history = [*engine.history, Message(role=MessageRole.user,
+                                                   content_blocks=[TextBlock(text=f"round {counter['i']}")])]
+
+    rows.append(_measure(f"assign stamped history h={STAMPED_SIZE // 1000}k", repeat, assign))
+    for stamped in (False, True):
+        llm = InMemoryLLMProvider()
+        for _ in range(min(repeat, 5) + 1):
+            llm.queue_response(text="answer")
+        engine = _bench_engine(llm, window=TURN_WINDOW)
+        engine.history = texts(STAMPED_SIZE)
+        if stamped:
+            stamp(engine)
+        runs = {"n": 0}
+
+        def turn(engine=engine, runs=runs) -> None:
+            async def drive() -> None:
+                if runs["n"]:
+                    engine.rearm()
+                runs["n"] += 1
+                async for event in engine.run(Message(role=MessageRole.user, content_blocks=[TextBlock(text="go")])):
+                    event.type  # noqa: B018 - a host reads every event
+
+            asyncio.run(drive())
+
+        name = f"text turn h={STAMPED_SIZE // 1000}k" + (" stamped" if stamped else "")
+        rows.append(_measure(name, min(repeat, 5), turn))
+    return rows
+
+
+def _bench_engine(llm=None, window: int = 200_000):
     from protocore.contracts.runtime_constants import LoopConstants  # noqa: PLC0415
     from protocore.runtime.query_engine import QueryEngine, QueryEngineConfig  # noqa: PLC0415
     from protocore.tests_support.adapters import (InMemoryBlobStore, InMemoryEventStream,  # noqa: PLC0415
@@ -365,8 +435,8 @@ def _bench_engine():
 
     return QueryEngine(
         config=QueryEngineConfig(run_id="bench", tenant_id="t", session_id="s", model_name="bench-model",
-                                 rc=LoopConstants(model_context_window=200_000)),
-        llm_provider=InMemoryLLMProvider(), tool_registry=InMemoryToolRegistry(),
+                                 rc=LoopConstants(model_context_window=window)),
+        llm_provider=llm if llm is not None else InMemoryLLMProvider(), tool_registry=InMemoryToolRegistry(),
         event_stream=InMemoryEventStream(), hook_manager=InMemoryHookManager(),
         skill_store=InMemorySkillStore(), blob_store=InMemoryBlobStore())
 
@@ -393,6 +463,7 @@ def run(repeat: int, quick: bool) -> list[dict]:
     for part in (lambda: _request_rows(repeat, sizes), lambda: _trim_rows(repeat, sizes),
                  lambda: _snapshot_rows(repeat), lambda: _model_rows(repeat), lambda: _prompt_rows(repeat),
                  lambda: _host_turn_rows(max(repeat, 9)), lambda: _persist_rows(repeat),
+                 lambda: _stamped_rows(repeat),
                  lambda: _collector_rows(repeat)):
         started = time.perf_counter()
         try:
