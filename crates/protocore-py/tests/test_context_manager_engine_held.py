@@ -7,9 +7,11 @@ The pin's turn calls ``self.context_manager.run_compaction(...)`` and the
 other methods through the object, so a test that replaces one on the
 instance changes what the turn does. ``force_compaction``, ``run_compaction``
 and ``has_proactive_work`` are the turn's compaction: replaced, the turn
-calls them on the object (``test_context_manager_host_pass.py``). The native
-turn calls the crate's manager for every other method; a replacement of one
-would be ignored, so it is ``UnbuiltError`` instead. A manager no engine
+calls them on the object (``test_context_manager_host_pass.py``), and so is
+``build_context``, which builds every request from what it returns
+(``test_context_manager_host_build_context.py``). The native turn calls the
+crate's manager for every other method; a replacement of one would be
+ignored, so it is ``UnbuiltError`` instead. A manager no engine
 holds is the host's plain object. The same holds for a method replaced on
 the class (``ContextManager.needs_compaction = f``): the engine refuses such
 a manager, and a turn refuses to open while the class of the engine's
@@ -60,7 +62,7 @@ def _manager() -> ContextManager:
     )
 
 
-@pytest.mark.parametrize("name", ["needs_compaction", "build_context"])
+@pytest.mark.parametrize("name", ["needs_compaction", "current_prompt_tokens"])
 def test_a_method_the_turn_calls_natively_replaced_on_an_engines_manager_is_unbuilt(
     monkeypatch: pytest.MonkeyPatch, name: str
 ) -> None:
@@ -72,7 +74,7 @@ def test_a_method_the_turn_calls_natively_replaced_on_an_engines_manager_is_unbu
         monkeypatch.setattr(manager, name, lambda *_a, **_k: None)
 
 
-@pytest.mark.parametrize("name", ["run_compaction", "force_compaction", "has_proactive_work"])
+@pytest.mark.parametrize("name", ["run_compaction", "force_compaction", "has_proactive_work", "build_context"])
 def test_a_pass_method_replaced_on_an_engines_manager_is_taken(
     monkeypatch: pytest.MonkeyPatch, name: str
 ) -> None:
@@ -102,7 +104,8 @@ def test_a_free_manager_takes_a_replacement_and_an_engine_then_refuses_another()
     engine.context_manager = manager
     assert engine.context_manager is manager
     with pytest.raises(UnbuiltError):
-        manager.build_context = lambda *_a, **_k: None
+        manager.needs_compaction = lambda *_a, **_k: None
+    manager.build_context = lambda *_a, **_k: None
 
 
 def test_a_subclass_redefining_a_method_is_refused_by_the_engine() -> None:
@@ -126,7 +129,7 @@ async def _turn(engine: QueryEngine) -> None:
         pass
 
 
-@pytest.mark.parametrize("name", ["needs_compaction", "build_context"])
+@pytest.mark.parametrize("name", ["needs_compaction", "current_prompt_tokens"])
 async def test_a_method_replaced_on_the_class_refuses_the_turn(
     monkeypatch: pytest.MonkeyPatch, name: str
 ) -> None:
@@ -160,6 +163,23 @@ async def test_the_class_restored_runs_the_turn(monkeypatch: pytest.MonkeyPatch)
         m.setattr(ContextManager, "run_compaction", lambda *_a, **_k: None)
     engine = _engine()
     await _turn(engine)
+    assert str(engine.state).endswith("completed")
+
+
+async def test_build_context_replaced_on_the_class_opens_the_turn(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    build = ContextManager.build_context
+    seen: list[str] = []
+
+    def patched(self, **options):  # type: ignore[no-untyped-def]
+        seen.append(options["history"][-1].text)
+        return build(self, **options)
+
+    engine = _engine()
+    monkeypatch.setattr(ContextManager, "build_context", patched)
+    await _turn(engine)
+    assert seen == ["hi"]
     assert str(engine.state).endswith("completed")
 
 

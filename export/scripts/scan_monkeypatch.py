@@ -407,15 +407,22 @@ def _hosted_manager_methods() -> set[str]:
     """The manager's methods a turn calls on the engine's manager object when the host replaced them.
 
     The names of ``HOSTED_METHODS`` in the binding's source (the turn's
-    compaction through the host's manager, ``bind/context_manager/host_pass.rs``):
-    a patch of one is reached, not refused. Empty when the constant is gone.
+    compaction through the host's manager, ``bind/context_manager/host_pass.rs``)
+    and the name of ``HOST_BUILT`` (the round's context built by the host's
+    ``build_context``): a patch of one is reached, not refused. Empty when the
+    constant is gone.
     """
     if not REFUSAL_SOURCE.exists():
         return set()
-    found = re.search(r"HOSTED_METHODS: \[&str; \d+\] =\s*\[([^\]]*)\]", REFUSAL_SOURCE.read_text(encoding="utf-8"))
+    text = REFUSAL_SOURCE.read_text(encoding="utf-8")
+    found = re.search(r"HOSTED_METHODS: \[&str; \d+\] =\s*\[([^\]]*)\]", text)
     if found is None or not HOST_PASS_SOURCE.exists():
         return set()
-    return set(re.findall(r'"([A-Za-z_]+)"', found.group(1)))
+    names = set(re.findall(r'"([A-Za-z_]+)"', found.group(1)))
+    built = re.search(r'HOST_BUILT: &str = "([A-Za-z_]+)";', text)
+    if built is not None:
+        names.add(built.group(1))
+    return names
 
 
 def _unwatched_instance(parts: list[str], methods: set[str], refused: set[str] | None = None) -> tuple[str, bool] | None:

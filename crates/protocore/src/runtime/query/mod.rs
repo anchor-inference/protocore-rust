@@ -985,6 +985,18 @@ impl RoundContext {
             view: history,
             evicted,
         } = request::llm_history(engine, cx, &snapshot)?;
+        // A `build_context` the host replaced is what the reference's turn
+        // calls (settled when the turn opened): the round is the bundle it
+        // returned, estimated as the request it makes is.
+        if let Some(host) = engine.host().filter(|host| host.host_build_context()) {
+            let call = crate::runtime::query_engine::HostBuildContext {
+                history,
+                tools,
+                skill_index_block: skill_index_block.to_string(),
+            };
+            let bundle = host.host_build_context_call(cx, call)?;
+            return Self::of_host_bundle(engine, bundle, evicted);
+        }
         // `build_context(..., skills_loaded=engine._skill_loaded_bundles)`.
         let loaded = skills::skill_loaded_bundles(engine);
         // The bundle's `messages` and `tools` are the lists handed in,
@@ -1001,6 +1013,45 @@ impl RoundContext {
             tools: Arc::from(tools),
             system_sections: frame.system_prompt_sections,
             active_language: frame.active_language,
+            evicted,
+        })
+    }
+
+    /// The round a host's `build_context` returned `bundle` for. The output
+    /// budget is sized from the rc's `max_context` (`derive_budgets`), so a
+    /// bundle whose budgets say otherwise is refused rather than sized from
+    /// a figure it did not give.
+    fn of_host_bundle(
+        engine: &QueryEngine,
+        bundle: crate::runtime::query_engine::HostContextBundle,
+        evicted: Vec<String>,
+    ) -> Result<Self, TurnError> {
+        let max_context = derive_budgets(&engine.rc()).max_context;
+        if bundle.max_context != max_context {
+            return Err(TurnError::Port(crate::ports::PortError::exception(
+                [
+                    "protocore._rs.UnbuiltError",
+                    "builtins.NotImplementedError",
+                    "builtins.RuntimeError",
+                    "builtins.Exception",
+                ],
+                format!(
+                    "a ContextBundle whose budgets.max_context ({}) is not derive_budgets(rc)'s \
+                     ({max_context}) is not built yet: the native turn sizes the request's output \
+                     budget from the rc, and engine.context_manager.build_context returned other \
+                     budgets",
+                    bundle.max_context
+                ),
+            )));
+        }
+        let snapshot: HistorySnapshot = bundle.messages.iter().cloned().collect();
+        let estimate = engine.estimate_history(&snapshot);
+        Ok(Self {
+            history: bundle.messages,
+            estimate,
+            tools: Arc::from(bundle.tools),
+            system_sections: bundle.system_prompt_sections,
+            active_language: bundle.active_language,
             evicted,
         })
     }
