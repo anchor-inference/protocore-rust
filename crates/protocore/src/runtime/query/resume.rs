@@ -695,6 +695,10 @@ pub fn inject_queue_into_history(
         let left = remaining.len();
         // `engine._steer_queue = remaining_dicts` (or the follow-up's).
         let old = std::mem::replace(queue, remaining);
+        // `note_placed(engine, [item.id for item in placed])`: the write-back
+        // calls consumed exactly what this `queue_update` names.
+        s.live_queues
+            .note_placed(items[..count].iter().map(|item| item.id.as_str()));
         Ok(Some((items[..count].to_vec(), left, old)))
     })?;
     let Some((placed, remaining, old)) = placed else {

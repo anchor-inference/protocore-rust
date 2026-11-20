@@ -361,6 +361,10 @@ pub struct QueueSync {
     pub withdrawn: Vec<String>,
     /// Follow-ups turned into steers since that read, in the order turned.
     pub promoted: Vec<String>,
+    /// Ids placed into the history since the last write-back, in the order
+    /// of the `queue_update` events that named them: the only consumed
+    /// items.
+    pub placed: Vec<String>,
 }
 
 impl QueueSync {
@@ -504,8 +508,17 @@ impl LiveQueues {
 
     /// `load_queued(engine, steer, follow_up)`: entries that are not dicts
     /// are dropped (`isinstance(item, dict)`).
+    /// An item placed since the last write-back stays out too: the store
+    /// lists it until that write-back, and a read in between would place
+    /// it a second time.
     pub fn load(&mut self, steer: &[QueueEntry], follow_up: &[QueueEntry]) {
-        let withdrawn: HashSet<String> = self.sync.withdrawn.iter().cloned().collect();
+        let withdrawn: HashSet<String> = self
+            .sync
+            .withdrawn
+            .iter()
+            .chain(self.sync.placed.iter())
+            .cloned()
+            .collect();
         let promoted: HashSet<String> = self.sync.promoted.iter().cloned().collect();
         let mut next_steer: Vec<QueueEntry> = steer
             .iter()
@@ -543,6 +556,14 @@ impl LiveQueues {
     /// `merge_queued(engine, stored_steer, stored_follow_up)`. The merged
     /// queues name their entries: [`MergedEntry::Kept`] is the engine's
     /// dict, [`MergedEntry::Stored`] the index of a stored entry.
+    ///
+    /// Consumed is judged only by the `queue_update` events
+    /// ([`QueueSync::placed`]), never by an item having left the engine's
+    /// lists: a stop empties those lists to hand the items back and then
+    /// writes back, and such an item stays in the store for the host to
+    /// decide about. What the store lists and the engine neither holds nor
+    /// placed nor gave up stays: an arrival after the read, and an item a
+    /// stop handed back.
     pub fn merge(
         &mut self,
         stored_steer: &[String],
@@ -561,14 +582,25 @@ impl LiveQueues {
         let id_of = |map: &Map<String, Value>| QueueEntry::Dict(map.clone()).item_id();
         let steer_ids: Vec<String> = kept_steer.iter().map(id_of).collect();
         let follow_up_ids: Vec<String> = kept_follow_up.iter().map(id_of).collect();
-        let mut known = self.sync.seen();
-        known.extend(self.sync.withdrawn.iter().cloned());
-        known.extend(self.sync.promoted.iter().cloned());
+        let held: HashSet<&String> = steer_ids.iter().chain(follow_up_ids.iter()).collect();
+        let withdrawn: HashSet<&String> = self.sync.withdrawn.iter().collect();
+        let mut consumed: Vec<String> = Vec::new();
+        for id in &self.sync.placed {
+            if !id.is_empty()
+                && !held.contains(id)
+                && !withdrawn.contains(id)
+                && !consumed.contains(id)
+            {
+                consumed.push(id.clone());
+            }
+        }
+        let mut gone = consumed.clone();
+        gone.extend(self.sync.withdrawn.iter().cloned());
         let merged = |kept: &[Map<String, Value>],
                       kept_ids: &[String],
                       other_ids: &[String],
                       stored: &[String]| {
-            let mut seen = known.clone();
+            let mut seen = gone.clone();
             seen.extend(other_ids.iter().cloned());
             let mask = merge_queue_mask(kept_ids, stored, &seen);
             let mut out: Vec<MergedEntry> = kept.iter().cloned().map(MergedEntry::Kept).collect();
@@ -587,26 +619,27 @@ impl LiveQueues {
             &steer_ids,
             stored_follow_up,
         );
-        let held: HashSet<&String> = steer_ids.iter().chain(follow_up_ids.iter()).collect();
-        let withdrawn: HashSet<&String> = self.sync.withdrawn.iter().collect();
-        let mut consumed: Vec<String> = Vec::new();
-        for id in self.sync.seen().iter().chain(self.sync.promoted.iter()) {
-            if !id.is_empty()
-                && !held.contains(id)
-                && !withdrawn.contains(id)
-                && !consumed.contains(id)
-            {
-                consumed.push(id.clone());
-            }
-        }
         self.sync.seen_steer = steer_ids;
         self.sync.seen_follow_up = follow_up_ids;
         self.sync.withdrawn.clear();
         self.sync.promoted.clear();
+        self.sync.placed.clear();
         QueueMerge {
             steer: merged_steer,
             follow_up: merged_follow_up,
             consumed,
+        }
+    }
+
+    /// `note_placed(engine, item_ids)`: the items a `queue_update` names
+    /// were placed into the history, recorded where that event is made, so
+    /// the write-back's `consumed` is exactly the ids the events reported,
+    /// in their order.
+    pub fn note_placed<'a>(&mut self, item_ids: impl IntoIterator<Item = &'a str>) {
+        for id in item_ids {
+            if !id.is_empty() && !self.sync.placed.iter().any(|p| p == id) {
+                self.sync.placed.push(id.to_owned());
+            }
         }
     }
 
@@ -744,14 +777,51 @@ mod tests {
         let ids: Vec<String> = queues.steer.iter().map(QueueEntry::item_id).collect();
         assert_eq!(ids, vec!["s1", "f1"]);
         assert!(queues.follow_up.is_empty());
-        // s1 placed.
+        // s1 placed, and named by its `queue_update`.
         queues.steer.remove(0);
+        queues.note_placed(["s1"]);
         let merge = queues.merge(&["s1".into(), "late".into()], &["f1".into(), "f2".into()]);
         assert_eq!(merge.consumed, vec!["s1"]);
         assert_eq!(merge.steer.len(), 2);
         assert_eq!(merge.steer[1], MergedEntry::Stored(1));
         assert!(merge.follow_up.is_empty());
         assert_eq!(queues.sync.seen_steer, vec!["f1"]);
+    }
+
+    #[test]
+    fn a_stop_that_hands_the_items_back_consumes_none_of_them() {
+        let mut queues = LiveQueues::default();
+        let stored = [
+            dict(json!({"id": "s1", "text": "a"})),
+            dict(json!({"id": "s2", "text": "b"})),
+        ];
+        queues.load(&stored, &[]);
+        assert_eq!(queues.restore().len(), 2);
+        let merge = queues.merge(&["s1".into(), "s2".into()], &[]);
+        assert!(merge.consumed.is_empty());
+        assert_eq!(
+            merge.steer,
+            vec![MergedEntry::Stored(0), MergedEntry::Stored(1)]
+        );
+    }
+
+    #[test]
+    fn a_placed_item_is_not_handed_over_again_by_a_read_before_the_write_back() {
+        let mut queues = LiveQueues::default();
+        let stored = [
+            dict(json!({"id": "s1", "text": "a"})),
+            dict(json!({"id": "s2", "text": "b"})),
+        ];
+        queues.load(&stored, &[]);
+        queues.steer.remove(0);
+        queues.note_placed(["s1", "", "s1"]);
+        assert_eq!(queues.sync.placed, vec!["s1"]);
+        queues.load(&stored, &[]);
+        let ids: Vec<String> = queues.steer.iter().map(QueueEntry::item_id).collect();
+        assert_eq!(ids, vec!["s2"]);
+        let merge = queues.merge(&["s1".into(), "s2".into()], &[]);
+        assert_eq!(merge.consumed, vec!["s1"]);
+        assert!(queues.sync.placed.is_empty());
     }
 
     #[test]

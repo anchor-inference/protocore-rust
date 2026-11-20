@@ -197,7 +197,8 @@ impl PyQueuedPrompt {
 
 // --- QueueSync -------------------------------------------------------------
 
-/// `QueueSync(seen_steer=[], seen_follow_up=[], withdrawn=[], promoted=[])`.
+/// `QueueSync(seen_steer=[], seen_follow_up=[], withdrawn=[], promoted=[],
+/// placed=[])`.
 #[pyclass(name = "QueueSync", module = "protocore.runtime.live_control")]
 pub(crate) struct PyQueueSync {
     #[pyo3(get, set)]
@@ -208,10 +209,12 @@ pub(crate) struct PyQueueSync {
     withdrawn: Py<PyAny>,
     #[pyo3(get, set)]
     promoted: Py<PyAny>,
+    #[pyo3(get, set)]
+    placed: Py<PyAny>,
 }
 
 crate::gc::gc_class!(PyQueueSync {
-    traverse: [seen_steer, seen_follow_up, withdrawn, promoted]
+    traverse: [seen_steer, seen_follow_up, withdrawn, promoted, placed]
 });
 
 fn strings_of(obj: &Bound<'_, PyAny>) -> PyResult<Vec<String>> {
@@ -229,6 +232,7 @@ impl PyQueueSync {
             seen_follow_up: strings_of(self.seen_follow_up.bind(py))?,
             withdrawn: strings_of(self.withdrawn.bind(py))?,
             promoted: strings_of(self.promoted.bind(py))?,
+            placed: strings_of(self.placed.bind(py))?,
         })
     }
 
@@ -238,6 +242,7 @@ impl PyQueueSync {
             seen_follow_up: list_of(py, &sync.seen_follow_up)?,
             withdrawn: list_of(py, &sync.withdrawn)?,
             promoted: list_of(py, &sync.promoted)?,
+            placed: list_of(py, &sync.placed)?,
         })
     }
 
@@ -255,6 +260,7 @@ impl PyQueueSync {
                 self.seen_follow_up.bind(py),
                 self.withdrawn.bind(py),
                 self.promoted.bind(py),
+                self.placed.bind(py),
             ],
         )
     }
@@ -263,13 +269,14 @@ impl PyQueueSync {
 #[pymethods]
 impl PyQueueSync {
     #[new]
-    #[pyo3(signature = (seen_steer = None, seen_follow_up = None, withdrawn = None, promoted = None))]
+    #[pyo3(signature = (seen_steer = None, seen_follow_up = None, withdrawn = None, promoted = None, placed = None))]
     fn new(
         py: Python<'_>,
         seen_steer: Option<Py<PyAny>>,
         seen_follow_up: Option<Py<PyAny>>,
         withdrawn: Option<Py<PyAny>>,
         promoted: Option<Py<PyAny>>,
+        placed: Option<Py<PyAny>>,
     ) -> Self {
         let empty = || PyList::empty(py).into_any().unbind();
         Self {
@@ -277,6 +284,7 @@ impl PyQueueSync {
             seen_follow_up: seen_follow_up.unwrap_or_else(empty),
             withdrawn: withdrawn.unwrap_or_else(empty),
             promoted: promoted.unwrap_or_else(empty),
+            placed: placed.unwrap_or_else(empty),
         }
     }
 
@@ -303,11 +311,12 @@ impl PyQueueSync {
 
     fn __repr__(&self, py: Python<'_>) -> PyResult<String> {
         Ok(format!(
-            "QueueSync(seen_steer={}, seen_follow_up={}, withdrawn={}, promoted={})",
+            "QueueSync(seen_steer={}, seen_follow_up={}, withdrawn={}, promoted={}, placed={})",
             self.seen_steer.bind(py).repr()?,
             self.seen_follow_up.bind(py).repr()?,
             self.withdrawn.bind(py).repr()?,
-            self.promoted.bind(py).repr()?
+            self.promoted.bind(py).repr()?,
+            self.placed.bind(py).repr()?
         ))
     }
 }
@@ -938,6 +947,16 @@ fn merge_queued<'py>(
     )
 }
 
+/// `note_placed(engine, item_ids)`.
+#[pyfunction]
+fn note_placed(engine: &Bound<'_, PyAny>, item_ids: &Bound<'_, PyAny>) -> PyResult<()> {
+    let ids = item_ids
+        .try_iter()?
+        .map(|id| str_of(&id?))
+        .collect::<PyResult<Vec<_>>>()?;
+    with_queues(engine, |q| q.note_placed(ids.iter().map(String::as_str)))
+}
+
 #[pyfunction]
 fn leftover_queued_ids(engine: &Bound<'_, PyAny>) -> PyResult<Vec<String>> {
     with_queues(engine, |q| q.leftover_ids())
@@ -1004,6 +1023,7 @@ pub(super) fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
             ("seen_follow_up", "list[str]", FieldDefault::List),
             ("withdrawn", "list[str]", FieldDefault::List),
             ("promoted", "list[str]", FieldDefault::List),
+            ("placed", "list[str]", FieldDefault::List),
         ],
         false,
     )?;
@@ -1040,6 +1060,7 @@ pub(super) fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
         wrap_pyfunction!(promote_queued, &ns)?,
         wrap_pyfunction!(load_queued, &ns)?,
         wrap_pyfunction!(merge_queued, &ns)?,
+        wrap_pyfunction!(note_placed, &ns)?,
         wrap_pyfunction!(leftover_queued_ids, &ns)?,
     ] {
         add_function(&ns, MODULE, function)?;
