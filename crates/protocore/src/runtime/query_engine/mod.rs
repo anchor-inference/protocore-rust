@@ -1324,6 +1324,7 @@ pub struct HostBuildContext {
 /// request is built from it (`_drive_one_stream`, `query.py:5074-5103`,
 /// `:5340`).
 #[derive(Clone, Debug)]
+#[non_exhaustive]
 pub struct HostContextBundle {
     /// `bundle.messages`: the history the request sends.
     pub messages: Vec<Arc<Message>>,
