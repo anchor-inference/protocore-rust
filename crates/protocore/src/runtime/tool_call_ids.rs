@@ -154,6 +154,7 @@ pub enum Assigned {
 /// The id one call delta carries in the conversation, and the id issued for
 /// it when it was a repeat (`(provider id, issued id)`, for the warning).
 #[derive(Clone, Debug, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct Assignment {
     /// What the delta becomes.
     pub assigned: Assigned,
