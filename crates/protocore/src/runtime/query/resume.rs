@@ -111,7 +111,7 @@ async fn resume_interrupts_driven(
         release_by_id(engine, &interrupt.interrupt_id);
         match resolution.decision {
             InterruptDecision::Abandon => {
-                abandon_pending_approval(engine, &interrupt.tool_call_id);
+                abandon_parked_call(engine, &interrupt);
                 continue;
             }
             InterruptDecision::Deny => {
@@ -179,6 +179,18 @@ async fn redispatch_external_calls_driven(
     if engine.stop_requested() || external.is_empty() {
         return Ok(());
     }
+    // Every parked call is found in the history before anything moves: an
+    // interrupt naming a call the history does not hold is refused with the
+    // run still AWAITING and nothing handed over.
+    let mut calls: std::collections::HashMap<String, ToolCall> = std::collections::HashMap::new();
+    for interrupt in &external {
+        if !history_has_tool_result(engine, &interrupt.tool_call_id) {
+            calls.insert(
+                interrupt.interrupt_id.clone(),
+                tool_call_from_history(engine, &interrupt.tool_call_id)?,
+            );
+        }
+    }
     if engine.state() == LoopState::Awaiting {
         engine.transition_to(LoopState::Running)?;
     }
@@ -193,7 +205,14 @@ async fn redispatch_external_calls_driven(
             release_by_id(engine, &interrupt.interrupt_id);
             continue;
         }
-        let tool_call = tool_call_from_history(engine, &interrupt.tool_call_id)?;
+        // `calls[interrupt.interrupt_id]`: every call without a result was
+        // looked up above.
+        let Some(tool_call) = calls.get(&interrupt.interrupt_id).cloned() else {
+            return Err(TurnError::Internal(format!(
+                "KeyError: {}",
+                crate::prompts::str_repr(&interrupt.interrupt_id)
+            )));
+        };
         // Released only once the call has an answer, not before it is
         // dispatched: parking a call that is still recorded keeps the
         // identity the host was handed instead of minting a second one.
@@ -532,6 +551,53 @@ pub fn settle_parked_call(
         if let Some(at) = intent::find_intent(&s.open_intents, tool_call_id) {
             intent::settle_intent(&mut s.open_intents[at], content);
             // `_forget_intent`: the record whose call history now answers.
+            s.open_intents.remove(at);
+        }
+    });
+    super::stream::forget_tool_name(engine, tool_call_id);
+}
+
+/// `_abandon_parked_call(engine, interrupt)`: close a parked call that will
+/// never be answered, with what is true of it. A call held at a gate or on
+/// a question never reached an effect worth hiding, and is closed as never
+/// approved. An external call did: it was handed to an executor that went
+/// away, so it may have run or may still be running, and telling the model
+/// it never ran invites the repeat the pause exists to prevent; it is
+/// closed with the unknown outcome a call lost in flight gets.
+pub fn abandon_parked_call(
+    engine: &QueryEngine,
+    interrupt: &crate::contracts::interrupt::PendingInterrupt,
+) {
+    if interrupt.kind == InterruptKind::ExternalCall {
+        close_external_call_as_unknown(engine, &interrupt.tool_call_id);
+        return;
+    }
+    abandon_pending_approval(engine, &interrupt.tool_call_id);
+}
+
+/// `_close_external_call_as_unknown(engine, tool_call_id)`: an abandoned
+/// external call answered with the unknown-outcome text, its intent settled
+/// as unknown and forgotten, the call's name forgotten.
+pub fn close_external_call_as_unknown(engine: &QueryEngine, tool_call_id: &str) {
+    let rc = engine.rc();
+    let text =
+        engine.with_state_host(
+            |s| match intent::find_intent(&s.open_intents, tool_call_id) {
+                Some(at) => intent::unknown_outcome_text(&s.open_intents[at], &rc).to_owned(),
+                None => rc.tool_result_unknown_outcome_placeholder.clone(),
+            },
+        );
+    crate::runtime::query::helpers::insert_tool_result_after_use(
+        engine,
+        tool_call_id,
+        &text,
+        false,
+        Map::new(),
+    );
+    engine.with_state_host(|s| {
+        if let Some(at) = intent::find_intent(&s.open_intents, tool_call_id) {
+            intent::settle_unknown(&mut s.open_intents[at]);
+            // `_forget_intent`.
             s.open_intents.remove(at);
         }
     });
