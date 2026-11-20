@@ -616,7 +616,7 @@ fn host_bundle(bundle: &Bound<'_, PyAny>) -> PyResult<HostContextBundle> {
                 .unwrap_or_else(|_| "object".to_string());
             pyo3::exceptions::PyTypeError::new_err(format!(
                 "engine.context_manager.build_context returned {kind}, not a ContextBundle: it \
-                 has no {name:?}, and the native turn builds the request from a bundle's \
+                 has no '{name}', and the native turn builds the request from a bundle's \
                  messages, tools, system_prompt_sections, active_language and budgets"
             ))
         })
