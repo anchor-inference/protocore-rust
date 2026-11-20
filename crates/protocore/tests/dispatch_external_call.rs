@@ -171,6 +171,17 @@ fn results(engine: &QueryEngine) -> Vec<(String, String)> {
         .collect()
 }
 
+async fn redispatch(engine: &QueryEngine) -> Vec<TurnEvent> {
+    let (drive, mut pull) = NativeDrive::open();
+    let mut cx = engine.call_cx(drive, DriveId::next());
+    let events = tokio::spawn(async move { collect(&mut pull).await });
+    protocore::runtime::query::resume::redispatch_external_calls(engine, &mut cx)
+        .await
+        .unwrap();
+    drop(cx);
+    events.await.unwrap()
+}
+
 async fn park(rig: &Rig) -> Vec<TurnEvent> {
     rig.llm
         .queue_tool_call_response("call-1", "Remote", Some(&cmd()), "", 0);
@@ -214,4 +225,45 @@ async fn a_call_whose_executor_went_away_is_parked_not_failed() {
         .engine
         .with_state_host(|s| s.open_intents.iter().map(|i| i.state.clone()).collect());
     assert_eq!(states, vec![intent::PAUSED_EXTERNAL.to_owned()]);
+}
+
+#[tokio::test]
+async fn a_call_handed_over_again_lands_its_result_once_the_executor_is_back() {
+    let rig = rig();
+    park(&rig).await;
+    let parked = rig.engine.pending_interrupts()[0].clone();
+
+    // Still away: parked again under the identity the host already holds.
+    let events = redispatch(&rig.engine).await;
+    assert_eq!(rig.engine.state(), LoopState::Awaiting);
+    let again = rig.engine.pending_interrupts();
+    assert_eq!(again.len(), 1);
+    assert_eq!(again[0].interrupt_id, parked.interrupt_id);
+    assert!(events.iter().any(|e| e.kind == EventType::InterruptParked));
+    assert!(results(&rig.engine).is_empty());
+
+    // Back: the same call runs through the dispatch and its result lands.
+    rig.back.store(true, Ordering::SeqCst);
+    redispatch(&rig.engine).await;
+    assert_eq!(rig.engine.state(), LoopState::Running);
+    assert!(rig.engine.pending_interrupts().is_empty());
+    assert_eq!(
+        results(&rig.engine),
+        vec![("call-1".to_owned(), "ran on box-1".to_owned())]
+    );
+    assert_eq!(rig.invoked.load(Ordering::SeqCst), 3);
+    assert!(rig.engine.with_state_host(|s| s.open_intents.is_empty()));
+
+    // Nothing left parked: a further hand-over does nothing.
+    let events = redispatch(&rig.engine).await;
+    assert!(events.is_empty());
+    assert_eq!(rig.invoked.load(Ordering::SeqCst), 3);
+
+    // The next turn reads the result as the newest thing in the history.
+    rig.llm.queue_response("built", StopReason::EndTurn, 1, 1);
+    let admitted = rig.engine.admit(None).unwrap();
+    let (mut pull, task) = harness::start(&rig.engine, admitted);
+    collect(&mut pull).await;
+    task.await.unwrap().unwrap();
+    assert_eq!(rig.engine.state(), LoopState::Completed);
 }
