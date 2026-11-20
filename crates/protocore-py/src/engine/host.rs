@@ -19,7 +19,10 @@ use serde_json::Value;
 
 use protocore::ports::drive::CallCx;
 use protocore::ports::{HostValue, PortError, PortFuture};
-use protocore::runtime::query_engine::EngineHost;
+use protocore::runtime::query_engine::{EngineHost, HostBuildContext, HostContextBundle};
+
+use super::history::EngineHistory;
+use pyo3::types::PyList;
 
 use crate::compat::convert::{FromHost, ToHost};
 use crate::compat::host::drive_of;
@@ -34,6 +37,9 @@ use pyo3::types::PyDict;
 
 /// `_persist_snapshot` as the host may replace it on the instance.
 const PERSIST_SNAPSHOT: &str = "_persist_snapshot";
+
+const MESSAGE: &str = "protocore.contracts.types.Message";
+const TOOL_DEFINITION: &str = "protocore.contracts.types.ToolDefinition";
 
 pub(crate) struct BindingHost {
     cell: Arc<EngineCell>,
@@ -413,6 +419,32 @@ impl EngineHost for BindingHost {
         )
     }
 
+    fn host_build_context(&self) -> bool {
+        self.cell
+            .host_build_context
+            .load(std::sync::atomic::Ordering::Acquire)
+    }
+
+    fn host_build_context_call(
+        &self,
+        cx: &CallCx,
+        call: HostBuildContext,
+    ) -> Result<HostContextBundle, PortError> {
+        let Some(drive) = drive_of(cx) else {
+            return Err(no_drive("context_manager.build_context"));
+        };
+        let weak = self.engine.clone();
+        drive.inline_blocking(
+            move |py| {
+                let engine = engine_object(py, &weak)?;
+                build_context_of_host(py, &engine, call)
+            },
+            |py, value| {
+                host_bundle(&value).map_err(|e| crate::rt::host_error::port_error_from_py(py, e))
+            },
+        )
+    }
+
     fn persist_history(&self, cx: &CallCx) -> Option<Result<(), PortError>> {
         let Some(drive) = drive_of(cx) else {
             return Some(Err(no_drive("persist_history")));
@@ -525,6 +557,88 @@ impl EngineHost for BindingHost {
             }
         });
     }
+}
+
+/// `engine.context_manager.build_context(history=llm_history,
+/// tools=tool_defs, system_prompt_sections=engine.config.system_prompt_sections,
+/// skill_index_block=..., skills_loaded=engine._skill_loaded_bundles)`, the
+/// keywords and their order as the reference's turn passes them
+/// (`query.py:2713-2719`). The history is a list holding the engine
+/// history's own objects.
+fn build_context_of_host(
+    py: Python<'_>,
+    engine: &Bound<'_, PyAny>,
+    call: HostBuildContext,
+) -> PyResult<Py<PyAny>> {
+    let history = engine.getattr("history")?;
+    let history = match history.cast::<EngineHistory>() {
+        Ok(own) => own.borrow().view_objects(py, &call.history)?,
+        Err(_) => call
+            .history
+            .iter()
+            .map(|message| crate::compat::convert::model_to_host(py, MESSAGE, &**message))
+            .collect::<PyResult<_>>()?,
+    };
+    let tools = call
+        .tools
+        .iter()
+        .map(|tool| crate::compat::convert::model_to_host(py, TOOL_DEFINITION, tool))
+        .collect::<PyResult<Vec<_>>>()?;
+    let kwargs = PyDict::new(py);
+    kwargs.set_item("history", PyList::new(py, history)?)?;
+    kwargs.set_item("tools", PyList::new(py, tools)?)?;
+    kwargs.set_item(
+        "system_prompt_sections",
+        engine
+            .getattr("config")?
+            .getattr("system_prompt_sections")?,
+    )?;
+    kwargs.set_item("skill_index_block", call.skill_index_block)?;
+    kwargs.set_item("skills_loaded", engine.getattr("_skill_loaded_bundles")?)?;
+    Ok(engine
+        .getattr("context_manager")?
+        .getattr("build_context")?
+        .call((), Some(&kwargs))?
+        .unbind())
+}
+
+/// The fields of the `ContextBundle` a host's `build_context` returned that
+/// the request is built from. An object without one of them is a
+/// `TypeError` naming it: the reference's turn fails on the same read
+/// later, with less to say.
+fn host_bundle(bundle: &Bound<'_, PyAny>) -> PyResult<HostContextBundle> {
+    let field = |name: &str| -> PyResult<Bound<'_, PyAny>> {
+        bundle.getattr_opt(name)?.ok_or_else(|| {
+            let kind = bundle
+                .get_type()
+                .qualname()
+                .map(|q| q.to_string())
+                .unwrap_or_else(|_| "object".to_string());
+            pyo3::exceptions::PyTypeError::new_err(format!(
+                "engine.context_manager.build_context returned {kind}, not a ContextBundle: it \
+                 has no '{name}', and the native turn builds the request from a bundle's \
+                 messages, tools, system_prompt_sections, active_language and budgets"
+            ))
+        })
+    };
+    let messages = crate::bind::context_manager::common::messages_of(&field("messages")?)?;
+    let tools = field("tools")?
+        .try_iter()?
+        .map(|tool| crate::compat::convert::model_from_host(&tool?, TOOL_DEFINITION))
+        .collect::<PyResult<Vec<_>>>()?;
+    let system_prompt_sections = field("system_prompt_sections")?
+        .try_iter()?
+        .map(|section| section?.extract::<String>())
+        .collect::<PyResult<Vec<_>>>()?;
+    let active_language: String = field("active_language")?.extract()?;
+    let max_context: i64 = field("budgets")?.getattr("max_context")?.extract()?;
+    Ok(HostContextBundle::new(
+        messages,
+        tools,
+        system_prompt_sections,
+        active_language,
+        max_context,
+    ))
 }
 
 /// `_rule_file_tuples` / `list_rule_files()` / `_rule_project_roots`

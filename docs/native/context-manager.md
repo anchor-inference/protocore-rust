@@ -46,6 +46,25 @@ Written by this area only (`export/owners.d/context-manager.toml`); the shared i
   engine refuses a manager that already has a replaced method on the instance or a subclass
   that redefines one (`PyContextManager::hold_for_engine`). Data attributes, the
   `_compaction_llm` setter and a manager no engine holds are unaffected.
+- `build_context` replaced on the manager object or on its class (or redefined by a
+  subclass) is taken, as the pin takes it: the pin's turn calls
+  `engine.context_manager.build_context(history=, tools=, system_prompt_sections=,
+  skill_index_block=, skills_loaded=)` for every request (`query.py:2713`, `:2759`,
+  `:4967`, `:6573`). The turn settles once, when it opens, whether the method is
+  replaced (`EngineCell::host_build_context`); a turn without a replacement builds its
+  context natively and pays nothing more. With one, every request is built from the
+  bundle it returned (`EngineHost::host_build_context_call`, a sync call through the
+  drive's trampoline): its `messages`, `tools`, `system_prompt_sections` and
+  `active_language` are the request's, estimated as the request is, and the request
+  manifest is made from that request. The keywords, their order and values are the pin's:
+  `history` is a list of the history's own message objects (a copy made by eviction is a
+  new one), `system_prompt_sections` is `engine.config.system_prompt_sections`,
+  `skills_loaded` is `engine._skill_loaded_bundles`. Any object with those five fields is
+  taken as the bundle; one without a field is `TypeError` naming it, and one whose
+  `budgets.max_context` is not `derive_budgets(rc)`'s is `UnbuiltError` (the native turn
+  sizes the request's output budget from the rc). An exception of the replacement is the
+  turn's, as on the pin. Tests: `test_context_manager_host_build_context.py` (against the
+  pin through `test_context_manager_build_probe.py`).
 - `run_compaction` / `force_compaction` are native coroutines over the bridge's
   trampoline. When the pass ends, the history list is rewritten in place only if it
   changed (the caller's objects for the messages left alone), and the state is written

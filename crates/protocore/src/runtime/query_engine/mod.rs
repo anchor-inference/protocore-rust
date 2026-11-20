@@ -399,6 +399,31 @@ pub trait EngineHost: Send + Sync {
         ))
     }
 
+    /// Whether the turn's context is built by the host: `build_context` of
+    /// `engine.context_manager` replaced on the instance or the class (or
+    /// redefined by a subclass), which the reference's turn calls for every
+    /// request (`query.py:2713`, `:2759`, `:4967`, `:6573`). Settled once,
+    /// when the turn opens; `false` builds every context natively.
+    fn host_build_context(&self) -> bool {
+        false
+    }
+
+    /// `engine.context_manager.build_context(history=..., tools=...,
+    /// system_prompt_sections=engine.config.system_prompt_sections,
+    /// skill_index_block=..., skills_loaded=engine._skill_loaded_bundles)` of
+    /// the host's replacement, and what the bundle it returned holds.
+    fn host_build_context_call(
+        &self,
+        cx: &CallCx,
+        call: HostBuildContext,
+    ) -> Result<HostContextBundle, PortError> {
+        let _ = (cx, call);
+        Err(PortError::exception(
+            ["builtins.AttributeError", "builtins.Exception"],
+            "'QueryEngine' object has no attribute 'context_manager'",
+        ))
+    }
+
     /// `persist_history(engine)` (`runtime/history_persist.py:309`) when the
     /// host attached a session history store (`persist_history_delta` or
     /// `persist_session_history` on the engine, `has_attr`): the host
@@ -1279,6 +1304,58 @@ impl QueryEngine {
 
 /// The rule files a host lists (`(path, body)`) and its project roots.
 pub type HostRuleFiles = (Vec<(String, String)>, Vec<String>);
+
+/// What the turn hands a host's `build_context`: the history the model is
+/// to see (`_llm_history(engine)`), the tool surface and the run's skill
+/// index block. The config's sections and the loaded skill bundles are the
+/// engine's own, which the host reads off its object.
+#[derive(Clone, Debug)]
+#[non_exhaustive]
+pub struct HostBuildContext {
+    /// `history=`: the view `_llm_history` made.
+    pub history: Vec<Arc<Message>>,
+    /// `tools=`: what `build_tool_surface` gave.
+    pub tools: Vec<crate::contracts::types::ToolDefinition>,
+    /// `skill_index_block=`: the run's catalogues and active rule bodies.
+    pub skill_index_block: String,
+}
+
+/// What a `ContextBundle` returned by a host's `build_context` holds, as the
+/// request is built from it (`_drive_one_stream`, `query.py:5074-5103`,
+/// `:5340`).
+#[derive(Clone, Debug)]
+#[non_exhaustive]
+pub struct HostContextBundle {
+    /// `bundle.messages`: the history the request sends.
+    pub messages: Vec<Arc<Message>>,
+    /// `bundle.tools`: the definitions the request advertises.
+    pub tools: Vec<crate::contracts::types::ToolDefinition>,
+    /// `bundle.system_prompt_sections`: the request's system message.
+    pub system_prompt_sections: Vec<String>,
+    /// `bundle.active_language`.
+    pub active_language: String,
+    /// `bundle.budgets.max_context`: what the output budget is sized from.
+    pub max_context: i64,
+}
+
+impl HostContextBundle {
+    /// The bundle's fields, as the host read them.
+    pub fn new(
+        messages: Vec<Arc<Message>>,
+        tools: Vec<crate::contracts::types::ToolDefinition>,
+        system_prompt_sections: Vec<String>,
+        active_language: String,
+        max_context: i64,
+    ) -> Self {
+        Self {
+            messages,
+            tools,
+            system_prompt_sections,
+            active_language,
+            max_context,
+        }
+    }
+}
 
 /// The keywords of a compaction pass the host's manager runs.
 #[derive(Clone, Debug)]

@@ -126,7 +126,11 @@ The loop's own pieces stay here: `cancel_checkpoint` (1097),
 `emit_llm_terminal` (6300), `hook_denied_stop` (2293), `RoundContext` (the
 context bundle: the view of `request::llm_history`, the context area's
 `_llm_history` 1159, and `build_context`; the first build of a turn emits
-`TOOL_RESULT_EVICTED` with the evicted ids, 2637).
+`TOOL_RESULT_EVICTED` with the evicted ids, 2637). When the host replaced
+`build_context` on the engine's manager (`EngineHost::host_build_context`,
+settled when the turn opens), `RoundContext::built` hands the view, the tool
+surface and the skill index block to `EngineHost::host_build_context_call`
+and the round is the bundle it returned, estimated over its own messages.
 `EngineState::reset_recovery_state` resets the fields the native state has;
 an area adding a recovery latch resets it there.
 

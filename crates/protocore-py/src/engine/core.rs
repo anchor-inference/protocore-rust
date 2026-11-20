@@ -76,6 +76,9 @@ pub(crate) struct EngineCell {
     /// The turn reaches compaction through the host's manager
     /// (`EngineHost::host_manager`), settled when the turn opens.
     pub(crate) host_manager: std::sync::atomic::AtomicBool,
+    /// The turn's context is the bundle the host's `build_context` returns
+    /// (`EngineHost::host_build_context`), settled when the turn opens.
+    pub(crate) host_build_context: std::sync::atomic::AtomicBool,
     /// `correctness_bind.fire_lifecycle` is the host's
     /// (`EngineHost::host_lifecycle`), settled when the turn opens.
     pub(crate) host_lifecycle: std::sync::atomic::AtomicBool,
@@ -844,7 +847,9 @@ impl QueryEngineCore {
     /// (replaced on the class or on the manager object), or a tier of the
     /// manager's module, send the turn's compaction through the host's
     /// manager (`EngineCell::host_manager`, settled here once per turn);
-    /// any other method refuses the turn when it opens. The class is the
+    /// `build_context` replaced makes every round's context the bundle the
+    /// host's method returns (`EngineCell::host_build_context`, settled here
+    /// too); any other method refuses the turn when it opens. The class is the
     /// manager object's when the engine made one, `ContextManager` otherwise.
     ///
     /// The same holds for the in-memory provider, blob store and event
@@ -859,6 +864,8 @@ impl QueryEngineCore {
         let hosted = PyContextManager::hosted_pass(manager.as_ref(), &cls)?
             || crate::bind::context_manager::replaced::tiers_replaced(py)?;
         self.cell.host_manager.store(hosted, Ordering::Release);
+        let built = PyContextManager::hosted_build_context(manager.as_ref(), &cls)?;
+        self.cell.host_build_context.store(built, Ordering::Release);
         let lifecycle = !py
             .import("protocore.runtime.correctness_bind")?
             .getattr("fire_lifecycle")?
@@ -1186,6 +1193,7 @@ impl QueryEngineCore {
                 dict_names: LevelLock::new(Level::Cell, Vec::new()),
                 current_task: LevelLock::new(Level::Cell, None),
                 host_manager: std::sync::atomic::AtomicBool::new(false),
+                host_build_context: std::sync::atomic::AtomicBool::new(false),
                 host_lifecycle: std::sync::atomic::AtomicBool::new(false),
                 host_request_estimate: std::sync::atomic::AtomicBool::new(false),
                 records: AtomicU64::new(0),

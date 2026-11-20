@@ -353,8 +353,8 @@ def test_the_scanner_does_not_count_unseen_instance_patches_as_honoured(tmp_path
     # The scan believes the refusal only while the binding's source holds it: with the flag, the
     # __setattr__ or the UnbuiltError gone, or a method the native class does not have, it is open again.
     names = scanner._native_manager_methods()
-    assert {"needs_compaction", "build_context"} <= names
-    assert not {"run_compaction", "has_proactive_work", "force_compaction"} & names
+    assert "needs_compaction" in names
+    assert not {"run_compaction", "has_proactive_work", "force_compaction", "build_context"} & names
     source = tmp_path / "manager.rs"
     for text in ("", "fn run_compaction() {}", "engine_held fn __setattr__ UnbuiltError"):
         source.write_text(text, encoding="utf-8")
