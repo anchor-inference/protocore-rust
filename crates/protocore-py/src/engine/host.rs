@@ -632,13 +632,13 @@ fn host_bundle(bundle: &Bound<'_, PyAny>) -> PyResult<HostContextBundle> {
         .collect::<PyResult<Vec<_>>>()?;
     let active_language: String = field("active_language")?.extract()?;
     let max_context: i64 = field("budgets")?.getattr("max_context")?.extract()?;
-    Ok(HostContextBundle {
+    Ok(HostContextBundle::new(
         messages,
         tools,
         system_prompt_sections,
         active_language,
         max_context,
-    })
+    ))
 }
 
 /// `_rule_file_tuples` / `list_rule_files()` / `_rule_project_roots`
