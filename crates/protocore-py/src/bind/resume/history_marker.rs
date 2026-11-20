@@ -39,7 +39,7 @@ use pyo3::types::{PyTuple, PyWeakrefReference};
 use crate::engine::core::QueryEngineCore;
 
 /// The key of the engine's objects under which the noted marker is kept.
-const NOTED: &str = "\0persisted_history";
+pub(crate) const NOTED: &str = "\0persisted_history";
 
 /// `weakref.ref(x)` of an object that is already gone.
 fn dead_ref(py: Python<'_>) -> PyResult<Bound<'_, PyAny>> {
