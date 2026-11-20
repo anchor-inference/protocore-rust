@@ -65,6 +65,8 @@ pub(crate) fn outcome_from_py(outcome: &Bound<'_, PyAny>) -> PyResult<DispatchOu
     native.approval_token = opt_string(outcome, "approval_token")?;
     native.ask_user_required = outcome.getattr("ask_user_required")?.is_truthy()?;
     native.ask_user_payload = opt_map(outcome, "ask_user_payload")?;
+    native.external_call_required = outcome.getattr("external_call_required")?.is_truthy()?;
+    native.external_call_payload = opt_map(outcome, "external_call_payload")?;
     native.duration_ms = outcome.getattr("duration_ms")?.extract()?;
     native.metadata = opt_map(outcome, "metadata")?;
     native.canonical_content = opt_string(outcome, "canonical_content")?;

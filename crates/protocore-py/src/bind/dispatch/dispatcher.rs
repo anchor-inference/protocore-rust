@@ -543,6 +543,13 @@ pub(crate) fn outcome_to_py(
             .into_any()
             .unbind(),
         opt_map(outcome.ask_user_payload)?,
+        outcome
+            .external_call_required
+            .into_pyobject(py)?
+            .to_owned()
+            .into_any()
+            .unbind(),
+        opt_map(outcome.external_call_payload)?,
         outcome.duration_ms.into_pyobject(py)?.into_any().unbind(),
         opt_map(outcome.metadata)?,
         PyTuple::empty(py).into_any().unbind(),
