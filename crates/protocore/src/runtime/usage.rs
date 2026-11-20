@@ -149,16 +149,20 @@ impl TokenUsage {
         self.this_turn_input.saturating_add(self.this_turn_output)
     }
 
-    /// Cache hit rate in [0, 1] for this turn.
+    /// Cache hit rate in [0, 1] for this turn: `cache_read / input`.
     ///
-    /// Computed as `cache_read / (cache_read + new_input_tokens)`. 0 when no
-    /// input tokens were observed (avoids ZeroDivisionError).
+    /// `input_tokens` is the whole prompt with its cached part inside it,
+    /// which is what every adapter normalises to; adding the cache reads on
+    /// top once more counted them twice. Clamped to 1 in case a provider
+    /// reports more cached tokens than prompt tokens; 0 when no input was
+    /// observed.
     pub fn this_turn_cache_hit_rate(&self) -> f64 {
-        let total_input = i128::from(self.this_turn_input) + i128::from(self.this_turn_cache_read);
-        if total_input <= 0 {
+        if self.this_turn_input <= 0 {
             return 0.0;
         }
-        self.this_turn_cache_read as f64 / total_input as f64
+        let rate = self.this_turn_cache_read as f64 / self.this_turn_input as f64;
+        // `min(rate, 1.0)`: the first unless the second is smaller.
+        if 1.0 < rate { 1.0 } else { rate }
     }
 
     /// The eight counters, in field order.
@@ -263,6 +267,26 @@ fn parse_int_text(text: &str) -> Result<i64, UsageDictError> {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn the_cache_hit_rate_is_the_cached_share_of_the_whole_prompt() {
+        let usage = TokenUsage {
+            this_turn_input: 2_970_000,
+            this_turn_cache_read: 2_680_000,
+            ..TokenUsage::default()
+        };
+        assert_eq!(
+            usage.this_turn_cache_hit_rate(),
+            2_680_000_f64 / 2_970_000_f64
+        );
+        assert_eq!(TokenUsage::default().this_turn_cache_hit_rate(), 0.0);
+        let odd = TokenUsage {
+            this_turn_input: 10,
+            this_turn_cache_read: 12,
+            ..TokenUsage::default()
+        };
+        assert_eq!(odd.this_turn_cache_hit_rate(), 1.0);
+    }
+
     use super::*;
     use serde_json::json;
 
@@ -316,13 +340,14 @@ mod tests {
     }
 
     #[test]
-    fn the_hit_rate_is_read_over_read_plus_new_input() {
+    fn the_hit_rate_is_read_over_the_whole_input() {
         let mut usage = TokenUsage::default();
-        usage.add(25, 0, 75, 0).unwrap();
+        usage.add(100, 0, 75, 0).unwrap();
         assert_eq!(usage.this_turn_cache_hit_rate(), 0.75);
-        let mut all_hit = TokenUsage::default();
-        all_hit.add(0, 0, 5, 0).unwrap();
-        assert_eq!(all_hit.this_turn_cache_hit_rate(), 1.0);
+        // Cache reads without input are no rate at all.
+        let mut no_input = TokenUsage::default();
+        no_input.add(0, 0, 5, 0).unwrap();
+        assert_eq!(no_input.this_turn_cache_hit_rate(), 0.0);
     }
 
     #[test]
@@ -454,7 +479,7 @@ mod tests {
             ..TokenUsage::default()
         };
         assert_eq!(written.this_turn_total(), i64::MAX);
-        assert_eq!(written.this_turn_cache_hit_rate(), 0.5);
+        assert_eq!(written.this_turn_cache_hit_rate(), 1.0);
         written.reset_turn();
     }
 }

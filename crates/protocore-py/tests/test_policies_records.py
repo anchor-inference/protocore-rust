@@ -84,18 +84,19 @@ def test_token_usage_is_the_pins_dataclass():
 def test_token_usage_counts_as_the_pin_counts():
     for module in (native_usage, pin_usage):
         usage = module.TokenUsage()
-        usage.add(input_tokens=10, output_tokens=5, cache_read_tokens=30)
+        usage.add(input_tokens=40, output_tokens=5, cache_read_tokens=30)
         usage.add(output_tokens=1, cache_creation_tokens=4)
         assert usage.to_dict() == {
-            "input_tokens": 10, "output_tokens": 6, "cache_read_tokens": 30, "cache_creation_tokens": 4,
-            "this_turn_input": 10, "this_turn_output": 6, "this_turn_cache_read": 30,
+            "input_tokens": 40, "output_tokens": 6, "cache_read_tokens": 30, "cache_creation_tokens": 4,
+            "this_turn_input": 40, "this_turn_output": 6, "this_turn_cache_read": 30,
             "this_turn_cache_creation": 4,
         }
-        assert usage.this_turn_total() == 16
+        assert usage.this_turn_total() == 46
+        # The cached share of the whole prompt: input already holds the cache.
         assert usage.this_turn_cache_hit_rate() == 30 / 40
         usage.reset_turn()
         assert usage.this_turn_total() == 0 and usage.this_turn_cache_hit_rate() == 0.0
-        assert usage.input_tokens == 10
+        assert usage.input_tokens == 40
         assert module.TokenUsage.from_dict(usage.to_dict()) == usage
         assert module.TokenUsage.from_dict({"input_tokens": "7", "output_tokens": 2.9}).to_dict()[
             "input_tokens"

@@ -404,14 +404,17 @@ impl PyTokenUsage {
         self.get(py, 4)?.bind(py).add(self.get(py, 5)?.bind(py))
     }
 
-    /// Cache hit rate in [0, 1] for this turn.
+    /// Cache hit rate in [0, 1] for this turn: `cache_read / input`,
+    /// clamped to 1 (`min(..., 1.0)`).
     fn this_turn_cache_hit_rate<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyAny>> {
         let read = self.get(py, 6)?.into_bound(py);
-        let total_input = self.get(py, 4)?.bind(py).add(&read)?;
-        if total_input.le(0)? {
+        let input = self.get(py, 4)?.into_bound(py);
+        if input.le(0)? {
             return Ok(pyo3::types::PyFloat::new(py, 0.0).into_any());
         }
-        read.div(total_input)
+        let rate = read.div(input)?;
+        let one = pyo3::types::PyFloat::new(py, 1.0).into_any();
+        if one.lt(&rate)? { Ok(one) } else { Ok(rate) }
     }
 
     fn to_dict<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyDict>> {
