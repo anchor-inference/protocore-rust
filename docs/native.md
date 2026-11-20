@@ -445,6 +445,28 @@ page of the area that has them under "Known differences".
     silent difference 16 below. Nothing refuses at the call for it.
 19. *Moved to the silent differences* (the moment a provider's stream is
     closed): silent difference 15 below. Nothing refuses at the call for it.
+20. **A private step of a pin class that its native class never calls is
+    refused where a host would redefine it.** The pin's `ToolDispatcher`
+    calls `self._post_tool_use`, its `HookManager` `self._call`, its turn
+    policies `self._recover` and the like, a pin model the validators its
+    class body names; the native class runs its own translation and never
+    looks the name up. 131 such names of 57 classes (the list, with the
+    reason for each class, is `export/gate/member_parity.toml`, and the
+    table the wheel enforces is `protocore._rs.unbuilt_steps()`): a subclass
+    that defines one fails with `UnbuiltError` naming the step when its class
+    statement runs; an instance of a class whose objects carry a dictionary
+    (`ToolDispatcher`, `ContextManager`, `ListProviderChain`,
+    `ContextWindowResolver`) refuses it when it is assigned; the classes that
+    cannot be subclassed and whose objects have no dictionary
+    (`TokenEstimator`, `Ledger`, `TurnPolicyRegistry`, `TerminalNudgePolicy`,
+    ...) refuse it as any such class does. The private state the pin's
+    objects keep in attributes (`ContextManager._token_estimator`,
+    `ListProviderChain._index`, ...) is refused the same way. A step assigned
+    on the class object itself (`ToolDispatcher._fail = f`) is not seen. Why
+    not removed: calling into Python for each step would put a call into the
+    interpreter on every tool call, hook and request; the gate check
+    `member_parity` holds every pin name not built to this list, and fails
+    on a new one.
 
 No longer a deviation, so as not to be looked for here: a `ToolDispatcher`
 the host puts at `engine._tool_dispatcher` is the one the turn dispatches

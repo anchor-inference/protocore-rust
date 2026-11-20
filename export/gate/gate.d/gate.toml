@@ -33,3 +33,12 @@ run = ["python3", "export/scripts/check_workflow.py"]
 [[check]]
 name = "shards"
 run = ["python3", "export/scripts/_gate_shards.py", "--check"]
+
+# Every name the pin's classes (and the objects a host builds itself) answer
+# for resolves on the wheel's, but for the exceptions of
+# export/gate/member_parity.toml, each of which the wheel refuses loudly when
+# a host redefines it. Needs the reference's interpreter and the gate's wheel
+# (taken as the upstream step takes them).
+[[check]]
+name = "member_parity"
+run = ["python3", "export/scripts/gate_member_parity.py"]

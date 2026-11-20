@@ -1,0 +1,420 @@
+# Exceptions of the member_parity check (export/scripts/gate_member_parity.py).
+#
+# A name the pin's class (or a built object of the pin) answers for and the
+# wheel's does not is a gap. Every gap is excepted here, by a rule or by name;
+# anything else fails the check, and so does an exception that no longer is a
+# gap (remove it with the change that builds the name). Each rule and the
+# exceptions by name together state how many gaps they cover (expect).
+#
+# An exception by name says how the wheel refuses a host's redefinition of the
+# name, so it is never passed over in silence (loud):
+#   refused - protocore._rs.unbuilt_steps() lists it: a subclass defining it
+#             fails at its class statement, an instance with a dictionary when
+#             the name is assigned (crates/protocore-py/src/surface/unbuilt/overrides.rs);
+#   sealed  - the wheel's class cannot be subclassed and its objects carry no
+#             dictionary.
+
+# Names a total of the exceptions by name below covers.
+expect = 187
+
+[[rule]]
+id = "abc"
+names = ["_abc_impl", "_is_protocol", "_is_runtime_protocol"]
+reason = """The bookkeeping ABCMeta and typing.Protocol write into the dictionary of a class \
+they make (the cache of isinstance checks, the protocol flags). The native class is made by \
+the extension, not by ABCMeta, so it has none; nothing of the package or of a host reads them, \
+and isinstance/issubclass against the class answer as the pin's."""
+expect = 130
+
+[[rule]]
+id = "pydantic"
+reason = """The methods and attributes a pydantic model takes from pydantic.BaseModel \
+(model_rebuild, model_construct, model_fields_set, model_extra, the v1 names dict, json, copy, \
+parse_obj, schema and the like). The native models emulate the validation, serialisation and \
+model_* surface the package uses; these are not emulated yet. Open: the next port of the \
+pydantic surface of the native models closes this rule."""
+expect = 1855
+
+[[class]]
+name = "protocore.contracts.attempt_ledger.AttemptLedger"
+names = ["_coerce_declarations", "model_post_init"]
+loud = "refused"
+reason = "validators and hooks of the pin's pydantic model: the native model validates in the crate, so the private methods the pin's class body declares do not exist on it"
+
+[[class]]
+name = "protocore.contracts.config.ConstantGroup"
+names = ["_validate_group"]
+loud = "refused"
+reason = "validators and hooks of the pin's pydantic model: the native model validates in the crate, so the private methods the pin's class body declares do not exist on it"
+
+[[class]]
+name = "protocore.contracts.config.ConstantSpec"
+names = ["_validate_descriptor", "_within_bounds"]
+loud = "refused"
+reason = "validators and hooks of the pin's pydantic model: the native model validates in the crate, so the private methods the pin's class body declares do not exist on it"
+
+[[class]]
+name = "protocore.contracts.config.CrossGroupInvariant"
+names = ["_validate_invariant", "_validate_span"]
+loud = "refused"
+reason = "validators and hooks of the pin's pydantic model: the native model validates in the crate, so the private methods the pin's class body declares do not exist on it"
+
+[[class]]
+name = "protocore.contracts.config.GroupInvariant"
+names = ["_validate_invariant"]
+loud = "refused"
+reason = "validators and hooks of the pin's pydantic model: the native model validates in the crate, so the private methods the pin's class body declares do not exist on it"
+
+[[class]]
+name = "protocore.contracts.evidence.CandidateBundle"
+names = ["_require_deliverable_content"]
+loud = "refused"
+reason = "validators and hooks of the pin's pydantic model: the native model validates in the crate, so the private methods the pin's class body declares do not exist on it"
+
+[[class]]
+name = "protocore.contracts.evidence.CandidateReleasedProjection"
+names = ["_require_reader_delivery_decision"]
+loud = "refused"
+reason = "validators and hooks of the pin's pydantic model: the native model validates in the crate, so the private methods the pin's class body declares do not exist on it"
+
+[[class]]
+name = "protocore.contracts.evidence.CitationSpan"
+names = ["_validate_offsets"]
+loud = "refused"
+reason = "validators and hooks of the pin's pydantic model: the native model validates in the crate, so the private methods the pin's class body declares do not exist on it"
+
+[[class]]
+name = "protocore.contracts.evidence.EvidenceLedger"
+names = ["_require_unique_record_ids"]
+loud = "refused"
+reason = "validators and hooks of the pin's pydantic model: the native model validates in the crate, so the private methods the pin's class body declares do not exist on it"
+
+[[class]]
+name = "protocore.contracts.evidence.EvidenceProducerBinding"
+names = ["_require_identifier"]
+loud = "refused"
+reason = "validators and hooks of the pin's pydantic model: the native model validates in the crate, so the private methods the pin's class body declares do not exist on it"
+
+[[class]]
+name = "protocore.contracts.evidence.EvidenceRecord"
+names = ["_freeze_metadata", "_serialize_metadata"]
+loud = "refused"
+reason = "validators and hooks of the pin's pydantic model: the native model validates in the crate, so the private methods the pin's class body declares do not exist on it"
+
+[[class]]
+name = "protocore.contracts.evidence.InheritedEvidencePrefix"
+names = ["_require_identifier", "_require_unique_nonempty_record_ids"]
+loud = "refused"
+reason = "validators and hooks of the pin's pydantic model: the native model validates in the crate, so the private methods the pin's class body declares do not exist on it"
+
+[[class]]
+name = "protocore.contracts.evidence.RequirementsManifest"
+names = ["_freeze_requirements", "_serialize_requirements"]
+loud = "refused"
+reason = "validators and hooks of the pin's pydantic model: the native model validates in the crate, so the private methods the pin's class body declares do not exist on it"
+
+[[class]]
+name = "protocore.contracts.evidence.RunTreeOrigin"
+names = ["_validate_run_tree_binding"]
+loud = "refused"
+reason = "validators and hooks of the pin's pydantic model: the native model validates in the crate, so the private methods the pin's class body declares do not exist on it"
+
+[[class]]
+name = "protocore.contracts.evidence.VerificationLifecycle"
+names = ["_validate_semantic_invariants"]
+loud = "refused"
+reason = "validators and hooks of the pin's pydantic model: the native model validates in the crate, so the private methods the pin's class body declares do not exist on it"
+
+[[class]]
+name = "protocore.contracts.memory.MemoryWriteVerdict"
+names = ["_refusal_says_why"]
+loud = "refused"
+reason = "validators and hooks of the pin's pydantic model: the native model validates in the crate, so the private methods the pin's class body declares do not exist on it"
+
+[[class]]
+name = "protocore.contracts.middleware.LifecycleDisposer"
+names = ["_disposed", "_remove"]
+loud = "sealed"
+reason = "private steps and state of the pin's class: the native class runs them in the crate"
+
+[[class]]
+name = "protocore.contracts.runtime_constants.LoopConstants"
+names = ["_validate_relationships"]
+loud = "refused"
+reason = "validators and hooks of the pin's pydantic model: the native model validates in the crate, so the private methods the pin's class body declares do not exist on it"
+
+[[class]]
+name = "protocore.contracts.types.AgentEnvelope"
+names = ["_cap_payload"]
+loud = "refused"
+reason = "validators and hooks of the pin's pydantic model: the native model validates in the crate, so the private methods the pin's class body declares do not exist on it"
+
+[[class]]
+name = "protocore.contracts.types.Event"
+names = ["_reject_non_finite_payload"]
+loud = "refused"
+reason = "validators and hooks of the pin's pydantic model: the native model validates in the crate, so the private methods the pin's class body declares do not exist on it"
+
+[[class]]
+name = "protocore.contracts.types.ExecutionReport"
+names = ["_enforce_caps"]
+loud = "refused"
+reason = "validators and hooks of the pin's pydantic model: the native model validates in the crate, so the private methods the pin's class body declares do not exist on it"
+
+[[class]]
+name = "protocore.contracts.types.Message"
+names = ["_empty_reasoning_items_are_absent", "_freeze_content_blocks", "_omit_absent_reasoning_items", "_reject_non_finite_metadata", "_validate_blocks"]
+loud = "refused"
+reason = "validators and hooks of the pin's pydantic model: the native model validates in the crate, so the private methods the pin's class body declares do not exist on it"
+
+[[class]]
+name = "protocore.contracts.types.SubagentTask"
+names = ["_cap_task"]
+loud = "refused"
+reason = "validators and hooks of the pin's pydantic model: the native model validates in the crate, so the private methods the pin's class body declares do not exist on it"
+
+[[class]]
+name = "protocore.contracts.types.TextBlock"
+names = ["_omit_default_visibility"]
+loud = "refused"
+reason = "validators and hooks of the pin's pydantic model: the native model validates in the crate, so the private methods the pin's class body declares do not exist on it"
+
+[[class]]
+name = "protocore.contracts.types.ToolCallRecord"
+names = ["_cap_arguments"]
+loud = "refused"
+reason = "validators and hooks of the pin's pydantic model: the native model validates in the crate, so the private methods the pin's class body declares do not exist on it"
+
+[[class]]
+name = "protocore.contracts.types.ToolResult"
+names = ["_cap_images", "_reject_non_finite_ui_payload", "_validate_evidence_records"]
+loud = "refused"
+reason = "validators and hooks of the pin's pydantic model: the native model validates in the crate, so the private methods the pin's class body declares do not exist on it"
+
+[[class]]
+name = "protocore.contracts.types.ToolResultBlock"
+names = ["_cap_images", "_omit_absent_images", "_reject_non_finite_metadata"]
+loud = "refused"
+reason = "validators and hooks of the pin's pydantic model: the native model validates in the crate, so the private methods the pin's class body declares do not exist on it"
+
+[[class]]
+name = "protocore.contracts.types.ToolResultImage"
+names = ["_compact_dump", "_data_as_base64", "_decode_base64_data", "_image_media_type", "_one_source", "_reject_non_finite_metadata"]
+loud = "refused"
+reason = "validators and hooks of the pin's pydantic model: the native model validates in the crate, so the private methods the pin's class body declares do not exist on it"
+
+[[class]]
+name = "protocore.contracts.types.ToolUseBlock"
+names = ["_cap_arguments"]
+loud = "refused"
+reason = "validators and hooks of the pin's pydantic model: the native model validates in the crate, so the private methods the pin's class body declares do not exist on it"
+
+[[class]]
+name = "protocore.contracts.workspace.WorkspaceUnit"
+names = ["_decode_content", "_serialize_content"]
+loud = "refused"
+reason = "validators and hooks of the pin's pydantic model: the native model validates in the crate, so the private methods the pin's class body declares do not exist on it"
+
+[[class]]
+name = "protocore.hooks.manager.HookManager"
+names = ["_call", "_call_around"]
+loud = "refused"
+reason = "private steps and state of the pin's class: the native class runs them in the crate and never looks the name up"
+
+[[class]]
+name = "protocore.providers.chain.ListProviderChain"
+names = ["_materialise", "_unusable", "_window"]
+loud = "refused"
+reason = "private steps and state of the pin's class: the native class runs them in the crate and never looks the name up"
+
+[[class]]
+name = "protocore.providers.context_window.ContextWindowResolver"
+names = ["_ask"]
+loud = "refused"
+reason = "private steps and state of the pin's class: the native class runs them in the crate and never looks the name up"
+
+[[class]]
+name = "protocore.runtime.context.compaction.TokenEstimator"
+names = ["_estimate"]
+loud = "sealed"
+reason = "private steps and state of the pin's class: the native class runs them in the crate"
+
+[[class]]
+name = "protocore.runtime.context.ledger.Ledger"
+names = ["_absorb_call", "_add_operator", "_identifiers_from", "_operator_lines"]
+loud = "sealed"
+reason = "private steps and state of the pin's class: the native class runs them in the crate"
+
+[[class]]
+name = "protocore.runtime.context.manager.ContextManager"
+names = ["_fold", "_run_pass", "_settle_pass"]
+loud = "refused"
+reason = "private steps and state of the pin's class: the native class runs them in the crate and never looks the name up"
+
+[[class]]
+name = "protocore.runtime.context.session_compaction.SummariserLadder"
+names = ["_ask"]
+loud = "sealed"
+reason = "private steps and state of the pin's class: the native class runs them in the crate"
+
+[[class]]
+name = "protocore.runtime.history_persist.OrderedHistoryPersister"
+names = ["_run"]
+loud = "refused"
+reason = "private steps and state of the pin's class: the native class runs them in the crate and never looks the name up"
+
+[[class]]
+name = "protocore.runtime.run_work_budget.RunWorkLedger"
+names = ["_child_runs_started", "_max_child_runs", "_max_tokens", "_tokens_charged"]
+loud = "sealed"
+reason = "private steps and state of the pin's class: the native class runs them in the crate"
+
+[[class]]
+name = "protocore.runtime.tool_call_ids.ToolCallIdAssigner"
+names = ["_issue"]
+loud = "sealed"
+reason = "private steps and state of the pin's class: the native class runs them in the crate"
+
+[[class]]
+name = "protocore.runtime.tool_dispatch.ToolDispatcher"
+names = ["_apply_consecutive_error_cap", "_check_tool_preconditions", "_emit_failure", "_fail", "_invoke_within_lifecycle", "_nearest_admitted_names", "_post_tool_use", "_record_precondition_satisfaction", "_record_tool_error", "_reset_consecutive_error_streak", "_resolve_consecutive_error_cap", "_resolve_preconditions_enabled", "_resolve_string_type_terminal_cap", "_resolve_transport_down_threshold", "_store_inline_images", "_track_string_type_streak", "_track_transport_down_streak"]
+loud = "refused"
+reason = "private steps and state of the pin's class: the native class runs them in the crate and never looks the name up"
+
+[[class]]
+name = "protocore.runtime.tool_registry.ToolRegistry"
+names = ["_floored_visible_tools", "_rank"]
+loud = "refused"
+reason = "private steps and state of the pin's class: the native class runs them in the crate and never looks the name up"
+
+[[class]]
+name = "protocore.runtime.turn_policies.TurnPolicyRegistry"
+names = ["_by_coordinate", "_policies"]
+loud = "sealed"
+reason = "private steps and state of the pin's class: the native class runs them in the crate"
+
+[[class]]
+name = "protocore.runtime.turn_policies.compaction.PerIterationCompactionPolicy"
+names = ["_compact", "_prompt_tokens", "_protect_index"]
+loud = "sealed"
+reason = "private steps and state of the pin's class: the native class runs them in the crate"
+
+[[class]]
+name = "protocore.runtime.turn_policies.empty_completion.EmptyCompletionGuardPolicy"
+names = ["_empty"]
+loud = "refused"
+reason = "private steps of the pin's turn policy: the native policy runs them in the crate"
+
+[[class]]
+name = "protocore.runtime.turn_policies.empty_model_turn.EmptyModelTurnPolicy"
+names = ["_length_cut", "_nothing_consumable", "_thinking_trap"]
+loud = "refused"
+reason = "private steps of the pin's turn policy: the native policy runs them in the crate"
+
+[[class]]
+name = "protocore.runtime.turn_policies.longfile.LongFileConvergencePolicy"
+names = ["_converge"]
+loud = "refused"
+reason = "private steps of the pin's turn policy: the native policy runs them in the crate"
+
+[[class]]
+name = "protocore.runtime.turn_policies.output_cap.OutputCapRecoveryPolicy"
+names = ["_cut_mid_call", "_cut_mid_prose", "_dispatch_the_siblings", "_exhausted", "_land_the_partials", "_salvageable"]
+loud = "refused"
+reason = "private steps of the pin's turn policy: the native policy runs them in the crate"
+
+[[class]]
+name = "protocore.runtime.turn_policies.provider_failure.ProviderFailurePolicy"
+names = ["_crash", "_recover", "_retry_in_place", "_shrink_the_request", "_stored_failure_is_the_outcome", "_terminal"]
+loud = "refused"
+reason = "private steps of the pin's turn policy: the native policy runs them in the crate"
+
+[[class]]
+name = "protocore.runtime.turn_policies.run_ceilings.RunCeilingsPolicy"
+names = ["_at_the_turn_cap", "_before_the_message", "_spent_turn_budget", "_wind_down"]
+loud = "refused"
+reason = "private steps of the pin's turn policy: the native policy runs them in the crate"
+
+[[class]]
+name = "protocore.runtime.turn_policies.terminal_nudge.TerminalNudgePolicy"
+names = ["_append", "_at_the_finish", "_before_the_request", "_forced", "_required", "_state_change"]
+loud = "sealed"
+reason = "private steps and state of the pin's class: the native class runs them in the crate"
+
+[[class]]
+name = "protocore.runtime.turn_policies.truncated_tool_call.TruncatedToolCallRecoveryPolicy"
+names = ["_dispatch_the_rest", "_teach_one"]
+loud = "refused"
+reason = "private steps of the pin's turn policy: the native policy runs them in the crate"
+
+[[class]]
+name = "protocore.tools.ask_user.AskUserInput"
+names = ["_validate_input"]
+loud = "refused"
+reason = "validators and hooks of the pin's pydantic model: the native model validates in the crate, so the private methods the pin's class body declares do not exist on it"
+
+[[class]]
+name = "protocore.tools.ask_user.AskUserQuestion"
+names = ["_validate_question"]
+loud = "refused"
+reason = "validators and hooks of the pin's pydantic model: the native model validates in the crate, so the private methods the pin's class body declares do not exist on it"
+
+[[class]]
+name = "protocore.tools.memory.RecallInput"
+names = ["_coalesce_kind"]
+loud = "refused"
+reason = "validators and hooks of the pin's pydantic model: the native model validates in the crate, so the private methods the pin's class body declares do not exist on it"
+
+[[class]]
+name = "protocore.tools.memory.RememberInput"
+names = ["_coalesce_kind"]
+loud = "refused"
+reason = "validators and hooks of the pin's pydantic model: the native model validates in the crate, so the private methods the pin's class body declares do not exist on it"
+
+[[class]]
+name = "protocore.tools.tool_search.ToolSearchInput"
+names = ["_something_asked", "_split_names"]
+loud = "refused"
+reason = "validators and hooks of the pin's pydantic model: the native model validates in the crate, so the private methods the pin's class body declares do not exist on it"
+
+[[object]]
+name = "ContextManager"
+class = "protocore.runtime.context.manager.ContextManager"
+names = ["_called_tools", "_discovered_tools", "_discovery_clock", "_fold", "_run_pass", "_settle_pass", "_token_estimator", "_tool_groups"]
+loud = "refused"
+reason = "the private steps and state of the pin's object: the native object keeps them in the crate"
+
+[[object]]
+name = "ContextWindowResolver"
+class = "protocore.providers.context_window.ContextWindowResolver"
+names = ["_ask", "_clock", "_locks", "_miss_ttl", "_probe", "_probed", "_refused", "_resolved", "_ttl"]
+loud = "refused"
+reason = "the private steps and state of the pin's object: the native object keeps them in the crate"
+
+[[object]]
+name = "HookManager"
+class = "protocore.hooks.manager.HookManager"
+names = ["_by_point", "_call", "_call_around", "_seq"]
+loud = "refused"
+reason = "the private steps and state of the pin's object: the native object keeps them in the crate"
+
+[[object]]
+name = "ListProviderChain"
+class = "protocore.providers.chain.ListProviderChain"
+names = ["_advance_lock", "_index", "_materialise", "_prompt_tokens", "_providers", "_resting", "_ruled_out", "_rungs", "_unusable", "_window", "_window_of"]
+loud = "refused"
+reason = "the private steps and state of the pin's object: the native object keeps them in the crate"
+
+[[object]]
+name = "ToolDispatcher"
+class = "protocore.runtime.tool_dispatch.ToolDispatcher"
+names = ["_apply_consecutive_error_cap", "_check_tool_preconditions", "_emit_failure", "_fail", "_invoke_within_lifecycle", "_nearest_admitted_names", "_post_tool_use", "_record_precondition_satisfaction", "_record_tool_error", "_reset_consecutive_error_streak", "_resolve_consecutive_error_cap", "_resolve_preconditions_enabled", "_resolve_string_type_terminal_cap", "_resolve_transport_down_threshold", "_store_inline_images", "_track_string_type_streak", "_track_transport_down_streak"]
+loud = "refused"
+reason = "the private steps and state of the pin's object: the native object keeps them in the crate"
+
+[[object]]
+name = "ToolRegistry"
+class = "protocore.runtime.tool_registry.ToolRegistry"
+names = ["_floored_visible_tools", "_groups", "_index_lock", "_lexicon_choice", "_lock", "_rank", "_tools"]
+loud = "refused"
+reason = "the private steps and state of the pin's object: the native object keeps them in the crate"
