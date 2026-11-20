@@ -278,7 +278,14 @@ fn set_used(engine: &QueryEngine, value: &Bound<'_, PyAny>) -> PyResult<()> {
 #[pymethods]
 impl QueryEngineCore {
     /// `reserve_tool_call_ids(ids)`: never give a new tool call any of `ids`.
+    /// A bare string is refused: iterated, it would reserve its characters
+    /// and leave the id itself free.
     fn reserve_tool_call_ids(&self, ids: &Bound<'_, PyAny>) -> PyResult<()> {
+        if ids.is_instance_of::<PyString>() {
+            return Err(pyo3::exceptions::PyTypeError::new_err(
+                "reserve_tool_call_ids takes an iterable of ids, not a single id string",
+            ));
+        }
         let engine = self.engine("reserve_tool_call_ids")?;
         let ids = ids
             .try_iter()?
