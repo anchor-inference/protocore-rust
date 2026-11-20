@@ -22,6 +22,8 @@ files = [
     "crates/protocore/src/runtime/query/recovery.rs",
     "crates/protocore/src/runtime/query/stream.rs",
     "crates/protocore/src/runtime/resilience.rs",
+    "crates/protocore/src/runtime/tool_call_ids.rs",
+    "python/protocore/runtime/tool_call_ids.py",
     "python/protocore/runtime/resilience.py",
     "export/owners.d/stream.toml",
     "crates/protocore/src/runtime/llm/**",
