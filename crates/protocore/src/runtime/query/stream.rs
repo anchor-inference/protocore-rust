@@ -397,6 +397,48 @@ async fn fit_request_measured(
     .await
 }
 
+/// `_close_on_partial_reply(engine, messages)`: `messages` closed with a
+/// note when they end on a reply a dropped stream cut short, and how many
+/// messages it added.
+///
+/// A stream that fails mid-reply leaves its partial reply in the history,
+/// so the transcript and what the reader saw agree, and the retry is then
+/// built on a history that ends on that assistant message. Some providers
+/// take a request ending on an assistant message as a prefill and refuse it
+/// outright, and a chat template renders a second assistant turn after the
+/// first. A short user note (`partial_reply_resume`) asking the model to go
+/// on from where it stopped closes the request for every adapter. Like the
+/// turn context it exists in this request only, after the cache
+/// breakpoints; it is never written to the history.
+pub fn close_on_partial_reply(
+    engine: &QueryEngine,
+    cx: &CallCx,
+    mut messages: Vec<Arc<Message>>,
+) -> Result<(Vec<Arc<Message>>, i64), TurnError> {
+    let Some(last) = messages.last() else {
+        return Ok((messages, 0));
+    };
+    if last.role != MessageRole::Assistant
+        || last
+            .metadata
+            .get(crate::contracts::types::PARTIAL_ASSISTANT_ATTEMPT_METADATA_KEY)
+            != Some(&Value::Bool(true))
+    {
+        return Ok((messages, 0));
+    }
+    let text = engine.prompt_text(cx, "partial_reply_resume", Map::new())?;
+    let mut note = Message::new(
+        MessageRole::User,
+        vec![ContentBlock::Text(TextBlock::new(text))],
+    );
+    note.metadata.insert(
+        crate::contracts::types::SYNTHETIC_RECOVERY_METADATA_KEY.into(),
+        Value::from(crate::contracts::types::SYNTHETIC_RECOVERY_PARTIAL_REPLY_RESUME),
+    );
+    messages.push(Arc::new(note));
+    Ok((messages, 1))
+}
+
 /// `_tool_call_ids_in_use(engine, outbound, result)`: every id a call
 /// arriving now must not be given, as the engine's own set - the whole
 /// history (an earlier run's call is paired by id like any other), the
@@ -552,9 +594,13 @@ pub async fn drive_one_stream(
         .collect();
     // `_with_turn_context` (`query.py:5056`), after the breakpoints: the
     // block differs every time and carries no cache marker.
+    // `_close_on_partial_reply` first: a request that ends on a reply a
+    // dropped stream cut short is closed with a note of this request only.
+    let (messages, resume_note) = close_on_partial_reply(engine, cx, messages)?;
     let (messages, volatile_suffix) =
         crate::runtime::turn_policies::turn_context::with_turn_context(engine, cx, messages)
             .await?;
+    let volatile_suffix = volatile_suffix + resume_note;
     let context_messages = messages.len();
     // The ids of the outbound list, for `_tool_call_ids_in_use` below: the
     // pairing repair gave a stored repeat an id the history does not carry.
