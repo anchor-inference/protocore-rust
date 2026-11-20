@@ -2,7 +2,7 @@
 // License, v. 2.0. If a copy of the MPL was not distributed with this
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
-//! The wind-down causes of `protocore/runtime/soft_stop.py @ 5e0f073` that the
+//! The wind-down causes of `protocore/runtime/soft_stop.py @ 0e80b0c` that the
 //! turn policies name.
 //!
 //! The module itself belongs to the dispatch area; these are the string

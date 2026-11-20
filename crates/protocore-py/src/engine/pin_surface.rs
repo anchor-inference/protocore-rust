@@ -3,7 +3,7 @@
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
 //! What the pin's `QueryEngine` and `QueryEngineConfig` declare, read off
-//! the pin (5e0f073) by export/scripts/scan_host_attrs.py; do not edit.
+//! the pin (0e80b0c) by export/scripts/scan_host_attrs.py; do not edit.
 
 /// Names of the engine's host-attribute mask, with their bit
 /// (export/surface/host_attrs.toml: kinds host, lazy and seam).
@@ -171,6 +171,7 @@ pub(crate) const PIN_MEMBERS: &[&str] = &[
     "_terminal_only_active",
     "_token_estimate_calibration_baseline",
     "_token_estimate_calibration_model",
+    "_tool_call_ids_used",
     "_tool_call_ledger",
     "_tool_call_ledger_seq",
     "_tool_call_ledger_truncated",
@@ -273,6 +274,7 @@ pub(crate) const PIN_MEMBERS: &[&str] = &[
     "replace_history",
     "replace_verification_lifecycle",
     "request_overhead_tokens",
+    "reserve_tool_call_ids",
     "reset_block_idx",
     "reset_reasoning_recovery",
     "reset_recovery_state",

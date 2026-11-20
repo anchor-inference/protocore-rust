@@ -2,7 +2,7 @@
 // License, v. 2.0. If a copy of the MPL was not distributed with this
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
-//! Translation of protocore/contracts/memory.py @ 5e0f073.
+//! Translation of protocore/contracts/memory.py @ 0e80b0c.
 //!
 //! The data of the memory contract: the scope grammar, the record a store
 //! keeps, the outcome of a write, a ranked hit, the request a write policy is

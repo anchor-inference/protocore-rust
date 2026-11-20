@@ -295,7 +295,7 @@ GATE_FRESH=1 python3 export/scripts/run_upstream_tests.py       # ask the pin an
 - The reference (the pinned package, installed from that checkout) and the
   wheel run in two fresh venvs built from `export/gate/requirements.lock` on
   the interpreter of `export/gate/reference_env.toml`. On the whole suite
-  the reference must give 4 776 passed, 139 skipped, 0 failed, 0 errors;
+  the reference must give 4 813 passed, 139 skipped, 0 failed, 0 errors;
   otherwise the wheel is not compared.
 - Before the suite, the runner checks what the wheel venv imports: the
   wheel's `protocore`, its `_rs` shared object (sha256 against the wheel's

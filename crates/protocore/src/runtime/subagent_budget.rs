@@ -4,7 +4,7 @@
 
 //! Tree-wide concurrency budget for parallel subagent delegation.
 //!
-//! Translation of protocore/runtime/subagent_budget.py @ 5e0f073.
+//! Translation of protocore/runtime/subagent_budget.py @ 0e80b0c.
 //!
 //! A per-turn width cap composes multiplicatively down a delegation tree; one
 //! shared semaphore held across a child's whole run deadlocks instead, since

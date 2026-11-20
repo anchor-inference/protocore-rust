@@ -2,7 +2,7 @@
 // License, v. 2.0. If a copy of the MPL was not distributed with this
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
-//! Translation of protocore/contracts/outcome.py @ 5e0f073: how a run ended,
+//! Translation of protocore/contracts/outcome.py @ 0e80b0c: how a run ended,
 //! and why, as the terminal event states it.
 
 use serde::{Deserialize, Serialize};

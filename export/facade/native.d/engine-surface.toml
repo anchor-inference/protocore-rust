@@ -124,4 +124,10 @@ names = [
     "protocore.runtime.query_engine._parse_request_manifest_reference",
     "protocore.runtime.query_engine._parse_run_continuity",
     "protocore.runtime.query_engine._parse_step_settings",
+    "protocore.runtime.query._abandon_parked_call",
+    "protocore.runtime.query._close_external_call_as_unknown",
+    "protocore.runtime.query._close_on_partial_reply",
+    "protocore.runtime.query._dispatch_tool_preapproved",
+    "protocore.runtime.query.redispatch_external_calls",
+    "protocore.runtime.query._tool_call_ids_in_use",
 ]

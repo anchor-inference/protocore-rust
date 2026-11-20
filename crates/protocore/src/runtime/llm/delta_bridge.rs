@@ -2,7 +2,7 @@
 // License, v. 2.0. If a copy of the MPL was not distributed with this
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
-//! Translation of protocore/runtime/llm/delta_bridge.py @ 5e0f073.
+//! Translation of protocore/runtime/llm/delta_bridge.py @ 0e80b0c.
 //!
 //! Between the Anthropic-style [`LLMStreamEvent`] and the loop's
 //! [`ProviderDelta`] (`stream_events_to_provider_deltas`, one event at a

@@ -900,7 +900,10 @@ def main() -> int:
     parser.add_argument("--check", action="store_true")
     parser.add_argument("--only")
     parser.add_argument("--show", action="store_true", help="print each difference with both values")
-    parser.add_argument("--example", default=str(REPO / "target" / "debug" / "examples" / "parity"))
+    # Where `cargo build` below puts the example: the target directory the
+    # environment names, else the workspace's.
+    target = Path(os.environ.get("CARGO_TARGET_DIR") or REPO / "target")
+    parser.add_argument("--example", default=str(target / "debug" / "examples" / "parity"))
     parser.add_argument("--dump", action="store_true", help="print what both sides did, for each selected scenario")
     parser.add_argument("--inner", action="store_true")
     parser.add_argument("--list", action="store_true")

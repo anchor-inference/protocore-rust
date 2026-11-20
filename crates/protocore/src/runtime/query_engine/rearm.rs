@@ -105,6 +105,7 @@ pub const REARM_PRESERVED_ATTRS: &[&str] = &[
     "_steer_queue",
     "_token_estimate_calibration_baseline",
     "_token_estimate_calibration_model",
+    "_tool_call_ids_used",
     "_tool_deferral",
     "_tool_deferral_key",
     "_tool_group_rules_given",
@@ -158,6 +159,9 @@ pub fn rearm_state(state: &mut EngineState) {
         history,
         persisted_history,
         persisted_history_epoch,
+        // The ids the conversation has used: the history carries on into the
+        // next turn and so do they.
+        tool_call_ids_used,
         compaction_state,
         compact_checkpoint,
         last_observed_prompt_tokens,
@@ -255,6 +259,7 @@ pub fn rearm_state(state: &mut EngineState) {
         history,
         persisted_history,
         persisted_history_epoch,
+        tool_call_ids_used,
         compaction_state,
         compact_checkpoint,
         last_observed_prompt_tokens,

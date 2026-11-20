@@ -146,6 +146,7 @@ const PROCESS_LOCAL: &[&str] = &[
     "_resumed_skill_catalog_sha256",
     "_seeded_tool_names",
     "_token_estimate_calibration_baseline",
+    "_tool_call_ids_used",
     "_tool_deferral_key",
     "_tool_shared_state_lock",
     "background_pool",

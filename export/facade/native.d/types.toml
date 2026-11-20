@@ -98,4 +98,5 @@ names = [
     "protocore.contracts.types._cap_tool_images",
     "protocore.contracts.types._reject_non_finite_floats",
     "protocore.contracts.types._scan_for_non_finite",
+    "protocore.contracts.types.SYNTHETIC_RECOVERY_PARTIAL_REPLY_RESUME",
 ]

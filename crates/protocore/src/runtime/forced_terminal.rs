@@ -2,7 +2,7 @@
 // License, v. 2.0. If a copy of the MPL was not distributed with this
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
-//! Translation of protocore/runtime/forced_terminal.py @ 5e0f073.
+//! Translation of protocore/runtime/forced_terminal.py @ 0e80b0c.
 //!
 //! The terminal call a run owes once its answer is delivered. From the moment
 //! the answer is delivered every request the run makes is constrained to a

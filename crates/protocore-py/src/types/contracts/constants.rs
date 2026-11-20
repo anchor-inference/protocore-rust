@@ -259,6 +259,12 @@ pub(crate) fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
     publish(
         m,
         "protocore.contracts.types",
+        "SYNTHETIC_RECOVERY_PARTIAL_REPLY_RESUME",
+        protocore::contracts::types::SYNTHETIC_RECOVERY_PARTIAL_REPLY_RESUME,
+    )?;
+    publish(
+        m,
+        "protocore.contracts.types",
         "SYNTHETIC_RECOVERY_GUARANTEED_TERMINAL",
         protocore::contracts::types::SYNTHETIC_RECOVERY_GUARANTEED_TERMINAL,
     )?;

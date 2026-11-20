@@ -8,7 +8,7 @@
 # the native turn calls the target directly, every node needs a native exception;
 # other (c) - nothing of the turn.
 
-total_nodes = 4915
+total_nodes = 4952
 native_nodes = 0
 host_nodes = 0
 refused_nodes = 0

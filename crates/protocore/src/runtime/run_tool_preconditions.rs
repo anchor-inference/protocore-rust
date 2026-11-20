@@ -2,7 +2,7 @@
 // License, v. 2.0. If a copy of the MPL was not distributed with this
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
-//! Translation of protocore/runtime/run_tool_preconditions.py @ 5e0f073:
+//! Translation of protocore/runtime/run_tool_preconditions.py @ 0e80b0c:
 //! the tools a run MUST call before it may answer.
 //!
 //! `QueryEngineConfig.tool_preconditions` is an ordered tuple of entries;

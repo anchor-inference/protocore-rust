@@ -2,7 +2,7 @@
 // License, v. 2.0. If a copy of the MPL was not distributed with this
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
-//! Translation of protocore/runtime/context/carrier.py @ 5e0f073.
+//! Translation of protocore/runtime/context/carrier.py @ 0e80b0c.
 //!
 //! The compaction carrier: a summary is plain text under five fixed
 //! headings, requested with `complete_text` and read tolerantly - headed

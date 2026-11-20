@@ -133,7 +133,7 @@ null
 3,
 [
 "obj",
-"Optional[Literal['succeeded', 'failed_max_iter', 'failed_provider', 'failed_other']]"
+"Literal['succeeded', 'failed_max_iter', 'failed_provider', 'failed_other'] | None"
 ],
 [
 "lit",
@@ -169,7 +169,7 @@ null
 "obj",
 "None"
 ],
-"sig": "(*, agent_id: Annotated[str, MinLen(min_length=1)], parent_call_id: str | None = None, started_at: datetime.datetime = <factory>, ended_at: datetime.datetime | None = None, iteration_count: Annotated[int, Ge(ge=0)] = 0, self_reported_status: Literal['success', 'partial', 'failure', 'unknown'] = 'unknown', runtime_status: Optional[Literal['succeeded', 'failed_max_iter', 'failed_provider', 'failed_other']] = None, deliverables_touched: list[str] = <factory>, failure_class: str | None = None) -> None"
+"sig": "(*, agent_id: Annotated[str, MinLen(min_length=1)], parent_call_id: str | None = None, started_at: datetime.datetime = <factory>, ended_at: datetime.datetime | None = None, iteration_count: Annotated[int, Ge(ge=0)] = 0, self_reported_status: Literal['success', 'partial', 'failure', 'unknown'] = 'unknown', runtime_status: Literal['succeeded', 'failed_max_iter', 'failed_provider', 'failed_other'] | None = None, deliverables_touched: list[str] = <factory>, failure_class: str | None = None) -> None"
 },
 "protocore.contracts.attempt_ledger:DeliverableDeclaration": {
 "async": null,
@@ -995,7 +995,7 @@ null
 3,
 [
 "obj",
-"collections.abc.Callable[[collections.abc.Mapping[str, typing.Any]], bool] | None"
+"collections.abc.Callable[[collections.abc.Mapping[str, Any]], bool] | None"
 ],
 [
 "lit",
@@ -1016,7 +1016,7 @@ null
 "obj",
 "None"
 ],
-"sig": "(*, key: Annotated[str, MinLen(min_length=1)], fields: tuple[str, ...], message: Annotated[str, MinLen(min_length=1)], predicate: collections.abc.Callable[[collections.abc.Mapping[str, typing.Any]], bool] | None = None, groups: tuple[str, ...]) -> None"
+"sig": "(*, key: Annotated[str, MinLen(min_length=1)], fields: tuple[str, ...], message: Annotated[str, MinLen(min_length=1)], predicate: collections.abc.Callable[[collections.abc.Mapping[str, Any]], bool] | None = None, groups: tuple[str, ...]) -> None"
 },
 "protocore.contracts.config:GroupInvariant": {
 "async": null,
@@ -1054,7 +1054,7 @@ null
 3,
 [
 "obj",
-"collections.abc.Callable[[collections.abc.Mapping[str, typing.Any]], bool] | None"
+"collections.abc.Callable[[collections.abc.Mapping[str, Any]], bool] | None"
 ],
 [
 "lit",
@@ -1066,7 +1066,7 @@ null
 "obj",
 "None"
 ],
-"sig": "(*, key: Annotated[str, MinLen(min_length=1)], fields: tuple[str, ...], message: Annotated[str, MinLen(min_length=1)], predicate: collections.abc.Callable[[collections.abc.Mapping[str, typing.Any]], bool] | None = None) -> None"
+"sig": "(*, key: Annotated[str, MinLen(min_length=1)], fields: tuple[str, ...], message: Annotated[str, MinLen(min_length=1)], predicate: collections.abc.Callable[[collections.abc.Mapping[str, Any]], bool] | None = None) -> None"
 },
 "protocore.contracts.config:InvariantViolation": {
 "async": null,
@@ -3214,7 +3214,7 @@ null
 3,
 [
 "obj",
-"dict[str, typing.Any] | None"
+"dict[str, Any] | None"
 ],
 [
 "lit",
@@ -3226,7 +3226,7 @@ null
 3,
 [
 "obj",
-"Optional[Literal['stop', 'tool_use', 'length', 'content_filter']]"
+"Literal['stop', 'tool_use', 'length', 'content_filter'] | None"
 ],
 [
 "lit",
@@ -3238,7 +3238,7 @@ null
 3,
 [
 "obj",
-"dict[str, typing.Any] | None"
+"dict[str, Any] | None"
 ],
 [
 "lit",
@@ -3286,7 +3286,7 @@ null
 3,
 [
 "obj",
-"tuple[dict[str, typing.Any], ...] | None"
+"tuple[dict[str, Any], ...] | None"
 ],
 [
 "lit",
@@ -3298,7 +3298,7 @@ null
 "obj",
 "None"
 ],
-"sig": "(*, kind: protocore.contracts.llm.ProviderDeltaKind, content: str | None = None, tool_call_id: str | None = None, tool_name: str | None = None, tool_input_delta: str | None = None, tool_input_final: dict[str, typing.Any] | None = None, finish_reason: Optional[Literal['stop', 'tool_use', 'length', 'content_filter']] = None, usage: dict[str, typing.Any] | None = None, is_block_end: bool = False, truncated_by_output_cap: bool = False, args_partial_truncated: bool = False, reasoning_items: tuple[dict[str, typing.Any], ...] | None = None) -> None"
+"sig": "(*, kind: protocore.contracts.llm.ProviderDeltaKind, content: str | None = None, tool_call_id: str | None = None, tool_name: str | None = None, tool_input_delta: str | None = None, tool_input_final: dict[str, Any] | None = None, finish_reason: Literal['stop', 'tool_use', 'length', 'content_filter'] | None = None, usage: dict[str, Any] | None = None, is_block_end: bool = False, truncated_by_output_cap: bool = False, args_partial_truncated: bool = False, reasoning_items: tuple[dict[str, Any], ...] | None = None) -> None"
 },
 "protocore.contracts.llm:ProviderFailure": {
 "async": null,
@@ -4115,7 +4115,7 @@ null
 3,
 [
 "obj",
-"dict[str, typing.Any] | None"
+"dict[str, Any] | None"
 ],
 [
 "lit",
@@ -4127,7 +4127,7 @@ null
 "obj",
 "None"
 ],
-"sig": "(*, verdict: protocore.contracts.middleware.LifecycleVerdict = <LifecycleVerdict.allow: 'allow'>, reason: str = '', approval_token: str | None = None, replacement: dict[str, typing.Any] | None = None) -> None"
+"sig": "(*, verdict: protocore.contracts.middleware.LifecycleVerdict = <LifecycleVerdict.allow: 'allow'>, reason: str = '', approval_token: str | None = None, replacement: dict[str, Any] | None = None) -> None"
 },
 "protocore.contracts.middleware:LifecycleDisposer": {
 "async": null,
@@ -9396,7 +9396,7 @@ null
 3,
 [
 "obj",
-"dict[str, typing.Any] | None"
+"dict[str, Any] | None"
 ],
 [
 "lit",
@@ -9408,7 +9408,7 @@ null
 "obj",
 "None"
 ],
-"sig": "(*, invocation_id: str, tenant_id: str, run_id: str, tool_call_id: str, tool_name: str, arguments_digest: str, step: int = 0, repeat_safe: bool = False, state: Literal['started', 'finished'] = 'started', outcome: dict[str, typing.Any] | None = None) -> None"
+"sig": "(*, invocation_id: str, tenant_id: str, run_id: str, tool_call_id: str, tool_name: str, arguments_digest: str, step: int = 0, repeat_safe: bool = False, state: Literal['started', 'finished'] = 'started', outcome: dict[str, Any] | None = None) -> None"
 },
 "protocore.contracts.tool_registry:ToolGroup": {
 "async": null,
@@ -10807,7 +10807,7 @@ null
 3,
 [
 "obj",
-"tuple[dict[str, typing.Any], ...] | None"
+"tuple[dict[str, Any], ...] | None"
 ],
 [
 "lit",
@@ -10843,7 +10843,7 @@ null
 "obj",
 "None"
 ],
-"sig": "(*, role: protocore.contracts.types.MessageRole, content_blocks: collections.abc.Sequence[protocore.contracts.types.TextBlock | protocore.contracts.types.ThinkingBlock | protocore.contracts.types.ImageRefBlock | protocore.contracts.types.ToolUseBlock | protocore.contracts.types.ToolResultBlock] = <factory>, reasoning_content: str | None = None, reasoning_items: tuple[dict[str, typing.Any], ...] | None = None, created_at: datetime.datetime = <factory>, metadata: dict[str, typing.Any] = <factory>) -> None"
+"sig": "(*, role: protocore.contracts.types.MessageRole, content_blocks: collections.abc.Sequence[protocore.contracts.types.TextBlock | protocore.contracts.types.ThinkingBlock | protocore.contracts.types.ImageRefBlock | protocore.contracts.types.ToolUseBlock | protocore.contracts.types.ToolResultBlock] = <factory>, reasoning_content: str | None = None, reasoning_items: tuple[dict[str, Any], ...] | None = None, created_at: datetime.datetime = <factory>, metadata: dict[str, typing.Any] = <factory>) -> None"
 },
 "protocore.contracts.types:Run": {
 "async": null,
@@ -12012,7 +12012,7 @@ null
 3,
 [
 "obj",
-"dict[str, typing.Any] | None"
+"dict[str, Any] | None"
 ],
 [
 "lit",
@@ -12060,7 +12060,7 @@ null
 "obj",
 "None"
 ],
-"sig": "(*, tool_call_id: str, content: str, is_error: bool = False, metadata: dict[str, typing.Any] = <factory>, evidence_records: tuple[typing.Any, ...] = (), model_projection: str | None = None, ui_payload: dict[str, typing.Any] | None = None, canonical_ref: str | None = None, images: tuple[protocore.contracts.types.ToolResultImage, ...] = (), path: str | None = None) -> None"
+"sig": "(*, tool_call_id: str, content: str, is_error: bool = False, metadata: dict[str, typing.Any] = <factory>, evidence_records: tuple[typing.Any, ...] = (), model_projection: str | None = None, ui_payload: dict[str, Any] | None = None, canonical_ref: str | None = None, images: tuple[protocore.contracts.types.ToolResultImage, ...] = (), path: str | None = None) -> None"
 },
 "protocore.contracts.types:ToolResultBlock": {
 "async": null,
@@ -15359,6 +15359,26 @@ null
 ],
 "sig": "(kind: 'GrantKind', value: 'str') -> None"
 },
+"protocore.runtime.query:redispatch_external_calls": {
+"async": "ag",
+"kind": "function",
+"params": [
+[
+"engine",
+1,
+[
+"str",
+"QueryEngine"
+],
+null
+]
+],
+"ret": [
+"str",
+"AsyncIterator[TurnEvent]"
+],
+"sig": "(engine: 'QueryEngine') -> 'AsyncIterator[TurnEvent]'"
+},
 "protocore.runtime.query:resume_approved_tool": {
 "async": "ag",
 "kind": "function",
@@ -16848,6 +16868,30 @@ null
 ]
 ],
 [
+"external_call_required",
+1,
+[
+"str",
+"bool"
+],
+[
+"lit",
+"False"
+]
+],
+[
+"external_call_payload",
+1,
+[
+"str",
+"dict[str, Any] | None"
+],
+[
+"lit",
+"None"
+]
+],
+[
 "duration_ms",
 1,
 [
@@ -16972,7 +17016,7 @@ null
 "obj",
 "None"
 ],
-"sig": "(tool_call: 'ToolCall', success: 'bool', content: 'str', is_error: 'bool', error_kind: 'DispatchErrorKind | None' = None, approval_required: 'bool' = False, approval_token: 'str | None' = None, ask_user_required: 'bool' = False, ask_user_payload: 'dict[str, Any] | None' = None, duration_ms: 'int' = 0, metadata: 'dict[str, Any] | None' = None, evidence_records: 'tuple[EvidenceRecord, ...]' = (), evidence_producer: 'EvidenceProducerBinding | None' = None, canonical_content: 'str | None' = None, ui_payload: 'dict[str, Any] | None' = None, canonical_ref: 'str | None' = None, path: 'str | None' = None, images: 'tuple[ToolResultImage, ...]' = (), replay_message: 'str | None' = None) -> None"
+"sig": "(tool_call: 'ToolCall', success: 'bool', content: 'str', is_error: 'bool', error_kind: 'DispatchErrorKind | None' = None, approval_required: 'bool' = False, approval_token: 'str | None' = None, ask_user_required: 'bool' = False, ask_user_payload: 'dict[str, Any] | None' = None, external_call_required: 'bool' = False, external_call_payload: 'dict[str, Any] | None' = None, duration_ms: 'int' = 0, metadata: 'dict[str, Any] | None' = None, evidence_records: 'tuple[EvidenceRecord, ...]' = (), evidence_producer: 'EvidenceProducerBinding | None' = None, canonical_content: 'str | None' = None, ui_payload: 'dict[str, Any] | None' = None, canonical_ref: 'str | None' = None, path: 'str | None' = None, images: 'tuple[ToolResultImage, ...]' = (), replay_message: 'str | None' = None) -> None"
 },
 "protocore.runtime.tool_dispatch:ToolDispatcher.dispatch": {
 "async": "ag",

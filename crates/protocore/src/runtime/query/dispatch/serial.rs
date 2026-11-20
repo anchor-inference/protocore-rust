@@ -257,6 +257,24 @@ pub fn mark_awaiting_answer(
     )
 }
 
+/// `engine.mark_awaiting_answer(tool_call_id, tool_name=, payload=,
+/// kind=InterruptKind.external_call)`: a call whose executor went away,
+/// parked to be handed over again.
+pub fn mark_awaiting_external_call(
+    engine: &QueryEngine,
+    tool_call_id: &str,
+    tool_name: &str,
+    payload: Map<String, Value>,
+) -> Result<PendingInterrupt, TurnError> {
+    park_wait(
+        engine,
+        tool_call_id,
+        tool_name,
+        payload,
+        InterruptKind::ExternalCall,
+    )
+}
+
 /// `engine.park_interrupt(PendingInterrupt(...))` (`query_engine.py:2833`)
 /// stamped on the engine's clock; an approval also moves the call's intent
 /// off "dispatched" (`mark_pending_approval`, `:2856`).
@@ -324,6 +342,16 @@ pub fn park_pause_interrupt(
         || payload.get("kind").and_then(Value::as_str) == Some("ask_user");
     if asks {
         return mark_awaiting_answer(engine, tool_call_id, &name, payload);
+    }
+    if payload.get("kind").and_then(Value::as_str) == Some("external_call") {
+        // Handed to an executor that went away: the host hands it over
+        // again when that executor is back, so the interrupt carries what
+        // the tool said about where the call went, not the whole envelope.
+        let said = match payload.get("external_call_payload") {
+            Some(Value::Object(map)) => map.clone(),
+            _ => Map::new(),
+        };
+        return mark_awaiting_external_call(engine, tool_call_id, &name, said);
     }
     mark_pending_approval(engine, tool_call_id, &name, payload)
 }
@@ -975,7 +1003,7 @@ pub async fn record_outcome_finished(
     let Some(store) = cx.ports().tool_outcome_store.clone() else {
         return Ok(());
     };
-    if outcome.approval_required || outcome.ask_user_required {
+    if outcome.approval_required || outcome.ask_user_required || outcome.external_call_required {
         return Ok(());
     }
     store
@@ -1641,6 +1669,32 @@ async fn dispatch_tool_in_step(
             &tool_call.id,
             &tool_call.name,
             outcome.ask_user_payload.clone().unwrap_or_default(),
+        )?;
+        if let Some(permit) = &tree_permit {
+            delegation::reacquire_permit(cx, permit).await?;
+        }
+        for evt in buffered {
+            sink.emit(engine, cx, evt).await?;
+        }
+        forget_tool_name(engine, &tool_call.id);
+        persist_snapshot(engine, cx).await?;
+        return Ok(());
+    } else if outcome.external_call_required {
+        // The call went to an executor outside the run, which went away
+        // before it answered. Like a question, it appends nothing to
+        // history and settles nothing: the parking walk records the wait
+        // off the pending envelope, and the host hands the call over again
+        // with `redispatch_external_calls` once the executor is back.
+        assert_pause_envelope_matches_intent(&intent_record, &buffered)?;
+        mark_intent(engine, &tool_call.id, intent::mark_paused_external);
+        // Parked here as well as by the walk, as a question is: a call
+        // handed over again from a resume, outside the walk, must still
+        // leave a wait.
+        mark_awaiting_external_call(
+            engine,
+            &tool_call.id,
+            &tool_call.name,
+            outcome.external_call_payload.clone().unwrap_or_default(),
         )?;
         if let Some(permit) = &tree_permit {
             delegation::reacquire_permit(cx, permit).await?;

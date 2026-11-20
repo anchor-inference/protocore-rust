@@ -2,7 +2,7 @@
 // License, v. 2.0. If a copy of the MPL was not distributed with this
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
-//! Translation of protocore/runtime/longfile_convergence.py @ 5e0f073.
+//! Translation of protocore/runtime/longfile_convergence.py @ 0e80b0c.
 //!
 //! Runtime-driven, stall-aware large-file convergence: the pure decision
 //! logic that drives a large-file write to completion on a weak model at a

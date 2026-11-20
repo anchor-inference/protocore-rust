@@ -128,4 +128,6 @@ names = [
     "protocore.runtime.tool_dispatch._run_constants",
     "protocore.runtime.tool_dispatch._tool_cancel_drain_seconds",
     "protocore.runtime.tool_dispatch._unseen_tool_signature",
+    "protocore.runtime.intent.PAUSED_EXTERNAL",
+    "protocore.runtime.intent.mark_paused_external",
 ]

@@ -2,7 +2,7 @@
 // License, v. 2.0. If a copy of the MPL was not distributed with this
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
-//! Translation of protocore/contracts/attempt_ledger.py @ 5e0f073.
+//! Translation of protocore/contracts/attempt_ledger.py @ 0e80b0c.
 //!
 //! The attempt ledger records what artifacts a subagent attempt **declared**
 //! it created or modified, and independently verifies their existence before

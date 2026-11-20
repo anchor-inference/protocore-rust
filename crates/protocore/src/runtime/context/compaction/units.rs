@@ -2,7 +2,7 @@
 // License, v. 2.0. If a copy of the MPL was not distributed with this
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
-//! The pieces every model tier shares (`compaction.py:1134-1615` @ 5e0f073):
+//! The pieces every model tier shares (`compaction.py:1134-1615` @ 0e80b0c):
 //! the tool-pairing units, which turns are the operator's, the summary
 //! wrapper, and the span as the summariser reads it.
 

@@ -2,7 +2,7 @@
 // License, v. 2.0. If a copy of the MPL was not distributed with this
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
-//! Translation of protocore/providers/text_tool_calls.py @ 5e0f073.
+//! Translation of protocore/providers/text_tool_calls.py @ 0e80b0c.
 //!
 //! Tool calls a model wrote as text, recovered while the reply streams.
 //! [`TextToolCallGuard`] holds text back from the first marker of a known

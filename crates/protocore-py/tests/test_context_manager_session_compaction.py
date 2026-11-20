@@ -3,7 +3,7 @@
 # file, You can obtain one at https://mozilla.org/MPL/2.0/.
 """The pure parts of ``protocore.runtime.context.session_compaction`` against the reference.
 
-``EXPECTED`` is what the pinned Python module (5e0f073) answers for the cases
+``EXPECTED`` is what the pinned Python module (0e80b0c) answers for the cases
 of ``cases()``: the transcript split and clipped, notes packed, sections
 validated, the cut, the rendering of a history for the summariser, the
 operator's passages, the settings and the hold policy. The wheel must answer

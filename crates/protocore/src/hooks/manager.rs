@@ -2,7 +2,7 @@
 // License, v. 2.0. If a copy of the MPL was not distributed with this
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
-//! Translation of protocore/hooks/manager.py @ 5e0f073: the in-process
+//! Translation of protocore/hooks/manager.py @ 0e80b0c: the in-process
 //! implementation of the lifecycle contract.
 //!
 //! Four properties the loop relies on, as in the reference:

@@ -289,7 +289,16 @@ pub async fn drain_deferred(
             "an ask-user pause of a call in a fanned-out batch",
         ));
     }
-    if !outcome.approval_required {
+    if outcome.external_call_required {
+        // Its executor went away: the call is parked, not finished, and the
+        // record says so, so a restart hands it over again rather than
+        // calling its outcome unknown.
+        engine.with_state_host(|s| {
+            if let Some(at) = intent::find_intent(&s.open_intents, &tool_call.id) {
+                intent::mark_paused_external(&mut s.open_intents[at]);
+            }
+        });
+    } else if !outcome.approval_required {
         serial::record_outcome_finished(engine, cx, tool_call, &record, &outcome).await?;
         // `settle_intent(...)` then `_forget_intent`: the record leaves the list.
         engine.with_state_host(|s| {
@@ -332,7 +341,7 @@ pub fn replay_dispatch_state(
     tool_call: &ToolCall,
     outcome: DispatchOutcome,
 ) -> Result<DispatchOutcome, TurnError> {
-    if outcome.approval_required {
+    if outcome.approval_required || outcome.external_call_required {
         return Ok(outcome);
     }
     // Gathered calls defer their evidence so the ledger follows the order
@@ -572,6 +581,14 @@ async fn place_results(
     for (tool_call, (events, outcome)) in results {
         if batch_drained {
             forget_tool_name(engine, &tool_call.id);
+            continue;
+        }
+        if outcome.external_call_required {
+            // A call handed to an executor that went away: parked like a
+            // held call, so its siblings keep their results and the host
+            // hands this one over again later.
+            flags.with(|f| f.approval_pending = true);
+            park_deferred_hold(engine, cx, &tool_call.id, events, sink).await?;
             continue;
         }
         if outcome.approval_required {

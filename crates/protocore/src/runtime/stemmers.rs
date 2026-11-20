@@ -2,7 +2,7 @@
 // License, v. 2.0. If a copy of the MPL was not distributed with this
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
-//! Translation of protocore/runtime/stemmers.py @ 5e0f073.
+//! Translation of protocore/runtime/stemmers.py @ 0e80b0c.
 //!
 //! Russian and English stemmers for tool retrieval. Russian follows the
 //! Snowball Russian stemmer over the RV region; English follows the original

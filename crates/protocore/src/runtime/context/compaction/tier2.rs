@@ -2,7 +2,7 @@
 // License, v. 2.0. If a copy of the MPL was not distributed with this
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
-//! Tier 2: summarising the oldest spans (`compaction.py:1862-2361` @ 5e0f073).
+//! Tier 2: summarising the oldest spans (`compaction.py:1862-2361` @ 0e80b0c).
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::sync::Arc;

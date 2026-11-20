@@ -143,6 +143,7 @@ pub(super) fn outcome_of(
     );
     outcome.approval_required = obj.getattr("approval_required")?.is_truthy()?;
     outcome.ask_user_required = obj.getattr("ask_user_required")?.is_truthy()?;
+    outcome.external_call_required = obj.getattr("external_call_required")?.is_truthy()?;
     outcome.canonical_content = obj.getattr("canonical_content")?.extract()?;
     outcome.canonical_ref = obj.getattr("canonical_ref")?.extract()?;
     let metadata = obj.getattr("metadata")?;

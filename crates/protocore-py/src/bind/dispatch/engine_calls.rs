@@ -43,6 +43,7 @@ enum Call {
             indexmap::IndexMap<String, protocore::contracts::interrupt::InterruptResolution>,
         allow_partial: bool,
     },
+    RedispatchExternal,
 }
 
 struct EngineCall {
@@ -108,6 +109,10 @@ impl TurnBody for EngineCall {
                         allow_partial,
                     )
                     .await
+                }
+                Call::RedispatchExternal => {
+                    protocore::runtime::query::resume::redispatch_external_calls(&engine, &mut cx)
+                        .await
                 }
             };
             result.map(|()| None).map_err(failure_of)
@@ -183,6 +188,31 @@ fn _dispatch_tool(
         keep_truncated_tail,
     };
     open(py, native, Call::Dispatch { tool_call, options })
+}
+
+/// `_dispatch_tool_preapproved(engine, tool_call)`: a call the gate already
+/// let through once, dispatched again without asking it twice.
+#[pyfunction]
+fn _dispatch_tool_preapproved(
+    py: Python<'_>,
+    engine: &Bound<'_, PyAny>,
+    tool_call: &Bound<'_, PyAny>,
+) -> PyResult<Py<PyAny>> {
+    let native = native_engine(engine)?;
+    let tool_call: ToolCall = model_from_host(tool_call, "protocore.contracts.types.ToolCall")?;
+    let options = DispatchToolOptions {
+        preapproved: true,
+        ..DispatchToolOptions::default()
+    };
+    open(py, native, Call::Dispatch { tool_call, options })
+}
+
+/// `redispatch_external_calls(engine)`: every parked external call handed
+/// to its tool again.
+#[pyfunction]
+fn redispatch_external_calls(py: Python<'_>, engine: &Bound<'_, PyAny>) -> PyResult<Py<PyAny>> {
+    let native = native_engine(engine)?;
+    open(py, native, Call::RedispatchExternal)
 }
 
 /// `_replay_recorded_tool_outcomes(engine)`.
@@ -531,6 +561,8 @@ pub(super) fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
         wrap_pyfunction!(_discard_answered_tool_outcomes, &ns)?,
         wrap_pyfunction!(resume_approved_tool, &ns)?,
         wrap_pyfunction!(resume_interrupts, &ns)?,
+        wrap_pyfunction!(_dispatch_tool_preapproved, &ns)?,
+        wrap_pyfunction!(redispatch_external_calls, &ns)?,
     ] {
         add_function(&ns, MODULE, function)?;
     }

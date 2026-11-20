@@ -3,7 +3,7 @@
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
 //! One summariser exchange, shared by tier 2 and the fold
-//! (`compaction.py:1420-1860` @ 5e0f073): the originals read back from and
+//! (`compaction.py:1420-1860` @ 0e80b0c): the originals read back from and
 //! kept in the blob store, the request, the deadline, the reply read as a
 //! carrier and held to the net-gain rule.
 

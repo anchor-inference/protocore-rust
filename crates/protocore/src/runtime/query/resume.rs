@@ -111,7 +111,7 @@ async fn resume_interrupts_driven(
         release_by_id(engine, &interrupt.interrupt_id);
         match resolution.decision {
             InterruptDecision::Abandon => {
-                abandon_pending_approval(engine, &interrupt.tool_call_id);
+                abandon_parked_call(engine, &interrupt);
                 continue;
             }
             InterruptDecision::Deny => {
@@ -142,6 +142,94 @@ async fn resume_interrupts_driven(
         super::dispatch::dispatch_tool_preapproved(engine, cx, &tool_call, &mut sink).await?;
     }
     finish_resumed_drive(engine, cx, true).await
+}
+
+/// `redispatch_external_calls(engine)`: every parked external call handed
+/// to its tool again, now that its executor is back.
+///
+/// The resume of an `external_call` interrupt is not an answer the host
+/// composes but the same call dispatched again, through the whole path a
+/// fresh call takes, with the gate skipped because it already let the call
+/// through once; the tool owes the repeat the executor's own answer, keyed
+/// by the call's id. The calls go in the order they were parked. One whose
+/// executor is still away parks again under the identity it already had and
+/// the run stays `AWAITING`; when nothing is left parked the run is
+/// `RUNNING` and nothing is driven (the caller opens the next turn with
+/// `run(None)`). A stopped run hands nothing over; a call whose result is
+/// already in the history is released without running the tool again; an
+/// approval or a question parked beside them stays parked.
+pub async fn redispatch_external_calls(
+    engine: &QueryEngine,
+    cx: &mut CallCx,
+) -> Result<(), TurnError> {
+    in_driving_turn(engine, cx, |engine, cx| {
+        Box::pin(redispatch_external_calls_driven(engine, cx))
+    })
+    .await
+}
+
+async fn redispatch_external_calls_driven(
+    engine: &QueryEngine,
+    cx: &mut CallCx,
+) -> Result<(), TurnError> {
+    let external = crate::contracts::interrupt::interrupts_of_kind(
+        &engine.pending_interrupts(),
+        InterruptKind::ExternalCall,
+    );
+    if engine.stop_requested() || external.is_empty() {
+        return Ok(());
+    }
+    // Every parked call is found in the history before anything moves: an
+    // interrupt naming a call the history does not hold is refused with the
+    // run still AWAITING and nothing handed over.
+    let mut calls: std::collections::HashMap<String, ToolCall> = std::collections::HashMap::new();
+    for interrupt in &external {
+        if !history_has_tool_result(engine, &interrupt.tool_call_id) {
+            calls.insert(
+                interrupt.interrupt_id.clone(),
+                tool_call_from_history(engine, &interrupt.tool_call_id)?,
+            );
+        }
+    }
+    if engine.state() == LoopState::Awaiting {
+        engine.transition_to(LoopState::Running)?;
+    }
+    // `dispatch_parking_holds(..., park=_park_pause_interrupt,
+    // parked=reparked)`: a call whose executor is still away parks again.
+    let mut sink = super::dispatch::RoundSink::new();
+    for interrupt in external {
+        if engine.stop_requested() {
+            break;
+        }
+        if history_has_tool_result(engine, &interrupt.tool_call_id) {
+            release_by_id(engine, &interrupt.interrupt_id);
+            continue;
+        }
+        // `calls[interrupt.interrupt_id]`: every call without a result was
+        // looked up above.
+        let Some(tool_call) = calls.get(&interrupt.interrupt_id).cloned() else {
+            return Err(TurnError::Internal(format!(
+                "KeyError: {}",
+                crate::prompts::str_repr(&interrupt.interrupt_id)
+            )));
+        };
+        // Released only once the call has an answer, not before it is
+        // dispatched: parking a call that is still recorded keeps the
+        // identity the host was handed instead of minting a second one.
+        let held = sink.parked.len();
+        super::dispatch::dispatch_tool_preapproved(engine, cx, &tool_call, &mut sink).await?;
+        if sink.parked.len() == held {
+            release_by_id(engine, &interrupt.interrupt_id);
+        }
+    }
+    if let Some(last) = sink.parked.last() {
+        let event = super::dispatch::interrupt_parked_event(engine, last)?;
+        super::yield_event(engine, cx, event).await?;
+    }
+    if !engine.pending_interrupts().is_empty() && engine.state() == LoopState::Running {
+        engine.transition_to(LoopState::Awaiting)?;
+    }
+    super::persist_snapshot(engine, cx).await
 }
 
 /// The close of a resumed drive (`query.py:12731-12758`, `:12866-12891`):
@@ -469,6 +557,53 @@ pub fn settle_parked_call(
     super::stream::forget_tool_name(engine, tool_call_id);
 }
 
+/// `_abandon_parked_call(engine, interrupt)`: close a parked call that will
+/// never be answered, with what is true of it. A call held at a gate or on
+/// a question never reached an effect worth hiding, and is closed as never
+/// approved. An external call did: it was handed to an executor that went
+/// away, so it may have run or may still be running, and telling the model
+/// it never ran invites the repeat the pause exists to prevent; it is
+/// closed with the unknown outcome a call lost in flight gets.
+pub fn abandon_parked_call(
+    engine: &QueryEngine,
+    interrupt: &crate::contracts::interrupt::PendingInterrupt,
+) {
+    if interrupt.kind == InterruptKind::ExternalCall {
+        close_external_call_as_unknown(engine, &interrupt.tool_call_id);
+        return;
+    }
+    abandon_pending_approval(engine, &interrupt.tool_call_id);
+}
+
+/// `_close_external_call_as_unknown(engine, tool_call_id)`: an abandoned
+/// external call answered with the unknown-outcome text, its intent settled
+/// as unknown and forgotten, the call's name forgotten.
+pub fn close_external_call_as_unknown(engine: &QueryEngine, tool_call_id: &str) {
+    let rc = engine.rc();
+    let text =
+        engine.with_state_host(
+            |s| match intent::find_intent(&s.open_intents, tool_call_id) {
+                Some(at) => intent::unknown_outcome_text(&s.open_intents[at], &rc).to_owned(),
+                None => rc.tool_result_unknown_outcome_placeholder.clone(),
+            },
+        );
+    crate::runtime::query::helpers::insert_tool_result_after_use(
+        engine,
+        tool_call_id,
+        &text,
+        false,
+        Map::new(),
+    );
+    engine.with_state_host(|s| {
+        if let Some(at) = intent::find_intent(&s.open_intents, tool_call_id) {
+            intent::settle_unknown(&mut s.open_intents[at]);
+            // `_forget_intent`.
+            s.open_intents.remove(at);
+        }
+    });
+    super::stream::forget_tool_name(engine, tool_call_id);
+}
+
 /// `_abandon_pending_approval(engine, tool_call_id)` (`query.py:2226`): the
 /// parked call closed with the result that says it was never approved and
 /// never ran, and its durable record settled.
@@ -695,6 +830,10 @@ pub fn inject_queue_into_history(
         let left = remaining.len();
         // `engine._steer_queue = remaining_dicts` (or the follow-up's).
         let old = std::mem::replace(queue, remaining);
+        // `note_placed(engine, [item.id for item in placed])`: the write-back
+        // calls consumed exactly what this `queue_update` names.
+        s.live_queues
+            .note_placed(items[..count].iter().map(|item| item.id.as_str()));
         Ok(Some((items[..count].to_vec(), left, old)))
     })?;
     let Some((placed, remaining, old)) = placed else {

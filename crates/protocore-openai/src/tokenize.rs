@@ -2,7 +2,7 @@
 // License, v. 2.0. If a copy of the MPL was not distributed with this
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
-//! Translation of protocore/providers/openai_compat/tokenize.py @ 5e0f073:
+//! Translation of protocore/providers/openai_compat/tokenize.py @ 0e80b0c:
 //! counting a chat-completions body on the server that will serve it (vLLM's
 //! `/tokenize`, llama.cpp's `/apply-template` then `/tokenize`).
 

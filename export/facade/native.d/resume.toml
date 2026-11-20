@@ -18,6 +18,7 @@ names = [
     "protocore.runtime.live_control.merge_queue",
     "protocore.runtime.live_control.merge_queued",
     "protocore.runtime.live_control.new_queued_prompt",
+    "protocore.runtime.live_control.note_placed",
     "protocore.runtime.live_control.place_items",
     "protocore.runtime.live_control.placed_as_user_message",
     "protocore.runtime.live_control.promote_queued",

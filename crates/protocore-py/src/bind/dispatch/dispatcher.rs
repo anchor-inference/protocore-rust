@@ -455,6 +455,25 @@ impl RaisedReader for HostRaisedReader {
                 .map_err(|e| port_error_from_py(py, e))
         })
     }
+
+    fn external_call_payload(
+        &self,
+        raised: &Raised,
+    ) -> Result<Option<Map<String, Value>>, PortError> {
+        crate::rt::gil::py_enter(|py| {
+            let Some(exc) = origin_of(py, raised) else {
+                return Ok(None);
+            };
+            // `dict(pause.payload)`.
+            let copied = exc
+                .getattr("payload")
+                .and_then(|p| py.get_type::<PyDict>().call1((p,)))
+                .map_err(|e| port_error_from_py(py, e))?;
+            Map::<String, Value>::from_host(&copied)
+                .map(Some)
+                .map_err(|e| port_error_from_py(py, e))
+        })
+    }
 }
 
 // --- the outcome ----------------------------------------------------------------------------
@@ -524,6 +543,13 @@ pub(crate) fn outcome_to_py(
             .into_any()
             .unbind(),
         opt_map(outcome.ask_user_payload)?,
+        outcome
+            .external_call_required
+            .into_pyobject(py)?
+            .to_owned()
+            .into_any()
+            .unbind(),
+        opt_map(outcome.external_call_payload)?,
         outcome.duration_ms.into_pyobject(py)?.into_any().unbind(),
         opt_map(outcome.metadata)?,
         PyTuple::empty(py).into_any().unbind(),

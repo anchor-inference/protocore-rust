@@ -2,7 +2,7 @@
 // License, v. 2.0. If a copy of the MPL was not distributed with this
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
-//! Translation of protocore/runtime/loop_strategies.py @ 5e0f073.
+//! Translation of protocore/runtime/loop_strategies.py @ 0e80b0c.
 //!
 //! Agent loop strategies - Direct vs Deep (SGR) - for the harness modes.
 //!

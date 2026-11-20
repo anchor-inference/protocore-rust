@@ -28,4 +28,11 @@ names = [
     "protocore.runtime.resilience.reason_to_error_class",
     "protocore.runtime.resilience.resilient_transport_call",
     "protocore.runtime.resilience.transport_retry_after_seconds",
+    "protocore.runtime.tool_call_ids.ToolCallIdAssigner",
+    "protocore.runtime.tool_call_ids._CALL_DELTAS",
+    "protocore.runtime.tool_call_ids._TRAILING_NUMBER",
+    "protocore.runtime.tool_call_ids._logger",
+    "protocore.runtime.tool_call_ids.fresh_tool_call_id",
+    "protocore.runtime.tool_call_ids.rekey_repeated_tool_call_ids",
+    "protocore.runtime.tool_call_ids.tool_call_ids_in",
 ]

@@ -4,7 +4,7 @@ A native Rust implementation of the [`protocore`](https://github.com/anchor-infe
 agent core, shipped as a Python package that replaces it. The import name
 stays `import protocore`; the distribution name is `protocore-rust`.
 
-It follows upstream `2.0.0a26` (commit `5e0f073`, recorded in
+It follows upstream `2.0.0b1` (commit `0e80b0c`, recorded in
 [`export/UPSTREAM`](export/UPSTREAM)): the same agent loop, the same contracts,
 the same snapshot format. The turn itself runs in Rust, on a tokio runtime
 owned by the extension, not in the interpreter. Python code that works against
@@ -17,16 +17,16 @@ owned by the extension, not in the interpreter. Python code that works against
 
 ## Status
 
-Alpha (`Development Status :: 3 - Alpha`), version `2.0.0a26`, licence MPL-2.0.
+Alpha (`Development Status :: 3 - Alpha`), version `2.0.0b1`, licence MPL-2.0.
 
 Compatibility is measured, not claimed: the gate runs the **unchanged upstream
 test suite** of the pinned commit against the installed wheel. Result at
-`7316756c`:
+`486b5705`, pin `0e80b0c`:
 
 | | nodes |
 |---|---|
-| the upstream suite | 4 915 |
-| pass on the wheel | **4 879** |
+| the upstream suite | 4 952 |
+| pass on the wheel | **4 916** |
 | read the pin's *source text* and cannot say anything about a wheel (`source_shape`; each has a substitute test that checks the same property on the crate or the installed package) | 29 |
 | fail because of an accepted deviation, each with a substitute test (`excepted`) | 7 |
 | reach a stand-in and stop (`stub`) | 0 |
@@ -37,7 +37,7 @@ listed, with the reason and the substitute, in [`docs/native.md`](docs/native.md
 and [`docs/native/gate.md`](docs/native/gate.md). The gate's own verdict at that
 commit is still `RED (honest)` for exactly these classes: it does not call the wheel
 equal to the reference while an excepted or substitute-less node remains. Source:
-the upstream block of the gate log at `7316756c`.
+the upstream block of the gate log at `486b5705`.
 
 Names of the pin that have no native translation (none at this writing, with every module imported) would be importable but
 raise `protocore._rs.UnbuiltError` on use, so a gap is a loud error and never a
@@ -68,11 +68,11 @@ as the run's artifact `release-v<version>` (90 days): the wheels
 and `SHA256SUMS`. You need read access to the repository.
 
 ```bash
-gh run download <run-id> --repo <owner>/protocore-rust -n release-v2.0.0a26 -D release   # or take the zip from the run's page
+gh run download <run-id> --repo <owner>/protocore-rust -n release-v2.0.0b1 -D release   # or take the zip from the run's page
 cd release
 sha256sum --ignore-missing -c SHA256SUMS     # every file you kept must say OK; stop on anything else
 cd .. && pip uninstall protocore
-pip install release/protocore_rust-2.0.0a26-cp312-abi3-manylinux_2_28_x86_64.whl
+pip install release/protocore_rust-2.0.0b1-cp312-abi3-manylinux_2_28_x86_64.whl
 ```
 
 Check the sums before the first `pip install`, on the machine that installs: a wheel
@@ -88,7 +88,7 @@ machine; its platform tag is the machine's glibc, not `manylinux_2_28`. Record
 ```bash
 scripts/gate_manylinux.sh
 pip uninstall protocore
-pip install target/manylinux/wheels/x86_64/release/protocore_rust-2.0.0a26-*.whl
+pip install target/manylinux/wheels/x86_64/release/protocore_rust-2.0.0b1-*.whl
 ```
 
 Check what you got:

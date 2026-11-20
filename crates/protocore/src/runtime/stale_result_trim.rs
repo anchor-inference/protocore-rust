@@ -2,7 +2,7 @@
 // License, v. 2.0. If a copy of the MPL was not distributed with this
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
-//! Translation of protocore/runtime/stale_result_trim.py @ 5e0f073.
+//! Translation of protocore/runtime/stale_result_trim.py @ 0e80b0c.
 //!
 //! Cut down the tool results the run has already finished reading: keep the
 //! head and the lines that identify the result, say what was cut. Age, not

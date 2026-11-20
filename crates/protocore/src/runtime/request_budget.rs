@@ -2,7 +2,7 @@
 // License, v. 2.0. If a copy of the MPL was not distributed with this
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
-//! Translation of protocore/runtime/request_budget.py @ 5e0f073.
+//! Translation of protocore/runtime/request_budget.py @ 0e80b0c.
 //!
 //! Hard context-window budgeting of an assembled request. The estimate is
 //! local and free; a provider that can count the rendered request is asked

@@ -19,7 +19,7 @@ use std::sync::Arc;
 use serde_json::{Map, Value, json};
 
 use super::{RoundContext, obj, turn_event, yield_event};
-use crate::contracts::llm::{LLMRequest, ProviderDeltaKind};
+use crate::contracts::llm::{LLMRequest, ProviderDelta, ProviderDeltaKind};
 use crate::contracts::types::{ContentBlock, Message, MessageRole, TextBlock, ToolCall};
 use crate::exec::cancel::cancellable_task;
 use crate::exec::timeout::{Timed, timeout_task};
@@ -397,6 +397,104 @@ async fn fit_request_measured(
     .await
 }
 
+/// `_close_on_partial_reply(engine, messages)`: `messages` closed with a
+/// note when they end on a reply a dropped stream cut short, and how many
+/// messages it added.
+///
+/// A stream that fails mid-reply leaves its partial reply in the history,
+/// so the transcript and what the reader saw agree, and the retry is then
+/// built on a history that ends on that assistant message. Some providers
+/// take a request ending on an assistant message as a prefill and refuse it
+/// outright, and a chat template renders a second assistant turn after the
+/// first. A short user note (`partial_reply_resume`) asking the model to go
+/// on from where it stopped closes the request for every adapter. Like the
+/// turn context it exists in this request only, after the cache
+/// breakpoints; it is never written to the history.
+pub fn close_on_partial_reply(
+    engine: &QueryEngine,
+    cx: &CallCx,
+    mut messages: Vec<Arc<Message>>,
+) -> Result<(Vec<Arc<Message>>, i64), TurnError> {
+    let Some(last) = messages.last() else {
+        return Ok((messages, 0));
+    };
+    if last.role != MessageRole::Assistant
+        || last
+            .metadata
+            .get(crate::contracts::types::PARTIAL_ASSISTANT_ATTEMPT_METADATA_KEY)
+            != Some(&Value::Bool(true))
+    {
+        return Ok((messages, 0));
+    }
+    let text = engine.prompt_text(cx, "partial_reply_resume", Map::new())?;
+    let mut note = Message::new(
+        MessageRole::User,
+        vec![ContentBlock::Text(TextBlock::new(text))],
+    );
+    note.metadata.insert(
+        crate::contracts::types::SYNTHETIC_RECOVERY_METADATA_KEY.into(),
+        Value::from(crate::contracts::types::SYNTHETIC_RECOVERY_PARTIAL_REPLY_RESUME),
+    );
+    messages.push(Arc::new(note));
+    Ok((messages, 1))
+}
+
+/// `_tool_call_ids_in_use(engine, outbound, result)`: every id a call
+/// arriving now must not be given, as the engine's own set - the whole
+/// history (an earlier run's call is paired by id like any other), the
+/// outbound list's ids, and the calls already taken from this stream's
+/// earlier tries. Kept in the engine, so the ids the stream issues stay used
+/// after a compaction folds their calls away.
+fn tool_call_ids_in_use(
+    engine: &QueryEngine,
+    cx: &mut CallCx,
+    outbound: std::collections::HashSet<String>,
+    result: &mut impl AttemptAccumulator,
+) {
+    let history = engine.history();
+    let attempt: Vec<String> = result.with(|r| r.tool_calls.iter().map(|c| c.id.clone()).collect());
+    engine.with_state(cx, |s| {
+        crate::runtime::tool_call_ids::extend_tool_call_ids(
+            &mut s.tool_call_ids_used,
+            history.iter(),
+        );
+        s.tool_call_ids_used.extend(outbound);
+        s.tool_call_ids_used.extend(attempt);
+    });
+}
+
+/// `call_ids.assign(delta)` over the engine's set of ids; a repeat renamed
+/// is warned about once the state is let go of.
+fn assign_call_id(
+    engine: &QueryEngine,
+    cx: &mut CallCx,
+    call_ids: &mut crate::runtime::tool_call_ids::ToolCallIdAssigner,
+    delta: ProviderDelta,
+) -> ProviderDelta {
+    use crate::runtime::tool_call_ids::{Assigned, CALL_DELTAS, warn_repeat};
+    if !CALL_DELTAS.contains(&delta.kind) || delta.tool_call_id.as_deref().is_none_or(str::is_empty)
+    {
+        return delta;
+    }
+    let assignment = engine.with_state(cx, |s| {
+        call_ids.assign_in(
+            delta.kind,
+            delta.tool_call_id.as_deref(),
+            &mut s.tool_call_ids_used,
+        )
+    });
+    if let Some((provider_id, call_id)) = &assignment.renamed_repeat {
+        warn_repeat(provider_id, call_id);
+    }
+    match assignment.assigned {
+        Assigned::Same => delta,
+        Assigned::Renamed(call_id) => ProviderDelta {
+            tool_call_id: Some(call_id),
+            ..delta
+        },
+    }
+}
+
 /// `_drive_one_stream` (`query.py:4952-5770`): one provider stream, its
 /// deltas turned into the turn's events and gathered into `result`.
 ///
@@ -496,10 +594,18 @@ pub async fn drive_one_stream(
         .collect();
     // `_with_turn_context` (`query.py:5056`), after the breakpoints: the
     // block differs every time and carries no cache marker.
+    // `_close_on_partial_reply` first: a request that ends on a reply a
+    // dropped stream cut short is closed with a note of this request only.
+    let (messages, resume_note) = close_on_partial_reply(engine, cx, messages)?;
     let (messages, volatile_suffix) =
         crate::runtime::turn_policies::turn_context::with_turn_context(engine, cx, messages)
             .await?;
+    let volatile_suffix = volatile_suffix + resume_note;
     let context_messages = messages.len();
+    // The ids of the outbound list, for `_tool_call_ids_in_use` below: the
+    // pairing repair gave a stored repeat an id the history does not carry.
+    let outbound_call_ids =
+        crate::runtime::tool_call_ids::tool_call_ids_in(messages.iter().map(|message| &**message));
     // The forced-tool slot (`query.py:5057-5205`): a precondition, a
     // forced terminal call, a convergence hint or a read-back gate may
     // claim it, and each may only name a tool this request advertises.
@@ -693,6 +799,13 @@ pub async fn drive_one_stream(
     let timer_handle = engine.timer();
     let timer: &dyn crate::exec::clock::Timer = &**timer_handle;
     let mut watchdog = IdleWatchdog::new(&rc, first_delta_budget(&calibration_request, &rc));
+    // `call_ids = ToolCallIdAssigner(_tool_call_ids_in_use(engine,
+    // full_messages, result))`: the calls are renamed before anything reads
+    // them - the events, the attempt's calls and through them the history,
+    // the dispatcher and the approvals all carry the conversation's id, and a
+    // provider that repeats an id cannot make two calls one.
+    let mut call_ids = crate::runtime::tool_call_ids::ToolCallIdAssigner::new();
+    tool_call_ids_in_use(engine, cx, outbound_call_ids, result);
     loop {
         let (active, window) = watchdog.budget();
         let began = timer.now();
@@ -756,6 +869,8 @@ pub async fn drive_one_stream(
         if engine.stop_requested() {
             break;
         }
+        // `delta = call_ids.assign(delta)`, into the engine's own set of ids.
+        let delta = assign_call_id(engine, cx, &mut call_ids, delta);
         // `result.reasoning_items.extend(...)` (`query.py:5439`), before the
         // delta's kind is looked at.
         if let Some(items) = delta.reasoning_items.as_ref() {

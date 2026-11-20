@@ -2,7 +2,7 @@
 // License, v. 2.0. If a copy of the MPL was not distributed with this
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
-//! Translation of protocore/contracts/turn_context.py @ 5e0f073: what a host
+//! Translation of protocore/contracts/turn_context.py @ 0e80b0c: what a host
 //! appends after the cache-stable prefix of each request.
 //! `ITurnContextProvider` is a port trait.
 

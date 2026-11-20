@@ -47,6 +47,7 @@ pub mod telemetry;
 pub mod text_analysis;
 pub mod token_counting;
 pub mod tool_arguments;
+pub mod tool_call_ids;
 pub mod tool_deferral;
 pub mod tool_dispatch;
 pub mod tool_image_retention;

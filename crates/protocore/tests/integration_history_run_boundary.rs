@@ -501,6 +501,12 @@ const REGISTRY: &[Declaration] = &[
         &[],
     ),
     entry(
+        "runtime/query/stream.rs::tool_call_ids_in_use",
+        Claim::Whole,
+        "every tool call id the conversation still shows, whichever run made it: a new call must not reuse one, and the results pair by id across the whole transcript",
+        &[],
+    ),
+    entry(
         "runtime/query/stream.rs::drive_one_stream",
         Claim::Whole,
         "prompt assembly and the output budget, sized against the whole transcript that goes on the wire",

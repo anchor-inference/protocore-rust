@@ -2,7 +2,7 @@
 // License, v. 2.0. If a copy of the MPL was not distributed with this
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
-//! Translation of protocore/contracts/search.py @ 5e0f073.
+//! Translation of protocore/contracts/search.py @ 0e80b0c.
 //!
 //! The data of a pluggable, tenant-scoped search index: the document that is
 //! indexed and the hit a search answers with. The index itself

@@ -4,7 +4,7 @@
 на Rust, поставляемая как Python-пакет, который его заменяет. Имя импорта
 остаётся `import protocore`, имя дистрибутива — `protocore-rust`.
 
-Пакет следует за upstream `2.0.0a26` (коммит `5e0f073`, записан в
+Пакет следует за upstream `2.0.0b1` (коммит `0e80b0c`, записан в
 [`export/UPSTREAM`](export/UPSTREAM)): тот же агентный цикл, те же контракты,
 тот же формат снапшота. Сам ход выполняется на Rust, в рантайме tokio,
 которым владеет расширение, а не в интерпретаторе. Код на Python, написанный
@@ -17,16 +17,16 @@
 
 ## Статус
 
-Альфа (`Development Status :: 3 - Alpha`), версия `2.0.0a26`, лицензия MPL-2.0.
+Альфа (`Development Status :: 3 - Alpha`), версия `2.0.0b1`, лицензия MPL-2.0.
 
 Совместимость измеряется, а не заявляется: гейт запускает **неизменённый набор
 тестов upstream** закреплённого коммита против установленного колеса. Результат
-на `7316756c`:
+на `486b5705`, пин `0e80b0c`:
 
 | | узлов |
 |---|---|
-| набор тестов upstream | 4 915 |
-| проходят на колесе | **4 879** |
+| набор тестов upstream | 4 952 |
+| проходят на колесе | **4 916** |
 | читают *текст исходников* пина и ничего не говорят о колесе (`source_shape`; у каждого есть замещающий тест, проверяющий то же свойство на крейте или установленном пакете) | 29 |
 | падают из-за принятого отклонения, у каждого есть замещающий тест (`excepted`) | 7 |
 | доходят до заглушки и останавливаются (`stub`) | 0 |
@@ -37,7 +37,7 @@
 [`docs/native/gate.md`](docs/native/gate.md). Собственный вердикт гейта на этом
 коммите — по-прежнему `RED (honest)` ровно по этим классам: пока остаётся
 исключение или узел без замещающего теста, он не называет колесо равным
-эталону. Источник: блок upstream в логе гейта на `7316756c`.
+эталону. Источник: блок upstream в логе гейта на `486b5705`.
 
 Имена пина, у которых нет нативного перевода (сейчас таких нет, при импорте всех модулей), импортировались бы, но
 при использовании бросали бы `protocore._rs.UnbuiltError`. Расхождение — это
@@ -67,11 +67,11 @@ protocore-rust` ничего не найдёт или поставит чужо�
 и `SHA256SUMS`. Нужен доступ на чтение к репозиторию.
 
 ```bash
-gh run download <run-id> --repo <owner>/protocore-rust -n release-v2.0.0a26 -D release   # или zip со страницы запуска
+gh run download <run-id> --repo <owner>/protocore-rust -n release-v2.0.0b1 -D release   # или zip со страницы запуска
 cd release
 sha256sum --ignore-missing -c SHA256SUMS     # у каждого оставленного файла должно быть OK; на любом другом ответе стоп
 cd .. && pip uninstall protocore
-pip install release/protocore_rust-2.0.0a26-cp312-abi3-manylinux_2_28_x86_64.whl
+pip install release/protocore_rust-2.0.0b1-cp312-abi3-manylinux_2_28_x86_64.whl
 ```
 
 Суммы проверяйте до первого `pip install` и на той машине, где ставите: колесо,
@@ -87,7 +87,7 @@ pip install release/protocore_rust-2.0.0a26-cp312-abi3-manylinux_2_28_x86_64.whl
 ```bash
 scripts/gate_manylinux.sh
 pip uninstall protocore
-pip install target/manylinux/wheels/x86_64/release/protocore_rust-2.0.0a26-*.whl
+pip install target/manylinux/wheels/x86_64/release/protocore_rust-2.0.0b1-*.whl
 ```
 
 Проверка:

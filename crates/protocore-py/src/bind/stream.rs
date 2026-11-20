@@ -16,11 +16,13 @@ mod delta_bridge;
 pub(crate) mod driven;
 mod engine_methods;
 mod manifest;
+mod partial_reply;
 mod reasoning;
 pub(crate) mod request_budget;
 mod request_names;
 mod resilience;
 mod safety_band;
+mod tool_call_ids;
 mod watchdog;
 
 use pyo3::prelude::*;
@@ -38,5 +40,7 @@ pub(crate) fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
     request_names::register(m)?;
     safety_band::register(m)?;
     compaction_names::register(m)?;
+    tool_call_ids::register(m)?;
+    partial_reply::register(m)?;
     Ok(())
 }

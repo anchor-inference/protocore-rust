@@ -2,7 +2,7 @@
 // License, v. 2.0. If a copy of the MPL was not distributed with this
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
-//! Translation of protocore/contracts/resilience.py @ 5e0f073: the
+//! Translation of protocore/contracts/resilience.py @ 0e80b0c: the
 //! backend-agnostic failure taxonomy, the decision a policy makes about a
 //! failure, the retry-budget bucket and the description of one transport
 //! call. `IResilienceClassifier` and `IToolTransport` are port traits.

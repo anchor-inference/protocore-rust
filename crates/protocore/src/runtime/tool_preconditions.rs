@@ -2,7 +2,7 @@
 // License, v. 2.0. If a copy of the MPL was not distributed with this
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
-//! Translation of protocore/runtime/tool_preconditions.py @ 5e0f073: the
+//! Translation of protocore/runtime/tool_preconditions.py @ 0e80b0c: the
 //! per-tool dependency graph (`ToolDefinition.preconditions`).
 //!
 //! A precondition is `"tool_name"`, `"tool_name:{param}"` (the placeholder

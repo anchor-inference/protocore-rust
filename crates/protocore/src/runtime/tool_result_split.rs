@@ -2,7 +2,7 @@
 // License, v. 2.0. If a copy of the MPL was not distributed with this
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
-//! Translation of protocore/runtime/tool_result_split.py @ 5e0f073.
+//! Translation of protocore/runtime/tool_result_split.py @ 0e80b0c.
 //!
 //! Projecting a tool result down to what the next request can afford: keep
 //! the head, say how much was cut, point at where the whole value is. Applied

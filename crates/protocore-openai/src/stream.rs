@@ -373,8 +373,14 @@ fn number(n: i64) -> Value {
 
 /// `normalize_usage`: the usage shapes chat-completions servers send, onto
 /// the keys the core reads.
+///
+/// `input_tokens` is the whole prompt, cached part included, which is what
+/// the OpenAI shape's `prompt_tokens` already means. An Anthropic-shaped
+/// count (no `prompt_tokens`, the cache named by `cache_read_input_tokens`
+/// or `cache_creation_input_tokens`) leaves the cache out of its input, so
+/// it is summed up to the whole prompt here.
 pub fn normalize_usage(raw: &Map<String, Value>) -> Result<Map<String, Value>, UsageOutOfRange> {
-    let prompt = count(
+    let mut prompt = count(
         "prompt_tokens",
         first_truthy(&[raw.get("prompt_tokens"), raw.get("input_tokens")]),
     )?;
@@ -395,6 +401,20 @@ pub fn normalize_usage(raw: &Map<String, Value>) -> Result<Map<String, Value>, U
             raw.get("cache_read_input_tokens"),
         ]),
     )?;
+    let cache_write = count(
+        "cache_creation_input_tokens",
+        raw.get("cache_creation_input_tokens"),
+    )?;
+    if !raw.contains_key("prompt_tokens")
+        && (raw.contains_key("cache_read_input_tokens")
+            || raw.contains_key("cache_creation_input_tokens"))
+    {
+        // Each within the limit: the sum of three is an `i64`.
+        prompt += count(
+            "cache_read_input_tokens",
+            raw.get("cache_read_input_tokens"),
+        )? + cache_write;
+    }
     let reasoning = match first_truthy(&[raw.get("completion_tokens_details")]) {
         Some(Value::Object(map)) => count("reasoning_tokens", map.get("reasoning_tokens"))?,
         _ => 0,
@@ -409,13 +429,7 @@ pub fn normalize_usage(raw: &Map<String, Value>) -> Result<Map<String, Value>, U
     normalized.insert("output_tokens".into(), number(completion));
     normalized.insert("cache_read_tokens".into(), number(cache_hit));
     normalized.insert("cache_read_input_tokens".into(), number(cache_hit));
-    normalized.insert(
-        "cache_creation_input_tokens".into(),
-        number(count(
-            "cache_creation_input_tokens",
-            raw.get("cache_creation_input_tokens"),
-        )?),
-    );
+    normalized.insert("cache_creation_input_tokens".into(), number(cache_write));
     normalized.insert("reasoning_tokens".into(), number(reasoning));
     normalized.insert("total_tokens".into(), number(total));
     if let Some(Value::Number(cost)) = raw.get("cost")
@@ -925,6 +939,22 @@ mod tests {
         assert_eq!(normalized["reasoning_tokens"], 2);
         assert_eq!(normalized["total_tokens"], 15);
         assert_eq!(normalized["cost_usd"], 0.5);
+    }
+
+    #[test]
+    fn usage_of_an_anthropic_shaped_count_is_summed_up_to_the_whole_prompt() {
+        // No `prompt_tokens`: the cache is outside `input_tokens` and added.
+        let anthropic = chunk(json!({"input_tokens": 30, "output_tokens": 5,
+            "cache_read_input_tokens": 900, "cache_creation_input_tokens": 70}));
+        let normalized = normalize_usage(&anthropic).unwrap();
+        assert_eq!(normalized["input_tokens"], 1000);
+        assert_eq!(normalized["cache_read_tokens"], 900);
+        assert_eq!(normalized["cache_creation_input_tokens"], 70);
+        assert_eq!(normalized["total_tokens"], 1005);
+        // An OpenAI-shaped count already is the whole prompt.
+        let openai = chunk(json!({"prompt_tokens": 1000, "completion_tokens": 5,
+            "cache_read_input_tokens": 900}));
+        assert_eq!(normalize_usage(&openai).unwrap()["input_tokens"], 1000);
     }
 
     #[test]

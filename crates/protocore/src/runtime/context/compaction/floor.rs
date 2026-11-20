@@ -3,7 +3,7 @@
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
 //! The floor, the ledger's place and the event payload
-//! (`compaction.py:2747-3081` @ 5e0f073).
+//! (`compaction.py:2747-3081` @ 0e80b0c).
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::sync::Arc;

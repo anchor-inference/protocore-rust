@@ -158,6 +158,7 @@ fn spent() -> EngineState {
         }),
         persisted_history: Some(protocore::runtime::history_persist::marker_of(&history)),
         persisted_history_epoch: 2,
+        tool_call_ids_used: ["functions.Write:0".to_string()].into_iter().collect(),
         history_estimate: Some(HistoryEstimateMemo {
             history: history.clone(),
             rc,
@@ -363,6 +364,11 @@ fn field(state: &EngineState, name: &str) -> String {
                 .collect::<Vec<_>>())
         ),
         "persisted_history_epoch" => s.persisted_history_epoch.to_string(),
+        "tool_call_ids_used" => {
+            let mut ids: Vec<&String> = s.tool_call_ids_used.iter().collect();
+            ids.sort();
+            format!("{ids:?}")
+        }
         "history_estimate" => format!(
             "{:?}",
             s.history_estimate.as_ref().map(|e| (
@@ -485,6 +491,7 @@ fn classified() -> Inventory {
         history => Some("history"),
         persisted_history => Some("_persisted_history"),
         persisted_history_epoch => Some("_persisted_history_epoch"),
+        tool_call_ids_used => Some("_tool_call_ids_used"),
         compaction_state => Some("compaction_state"),
         compact_checkpoint => Some("compact_checkpoint"),
         last_observed_prompt_tokens => Some("last_observed_prompt_tokens"),

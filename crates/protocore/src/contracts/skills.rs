@@ -2,7 +2,7 @@
 // License, v. 2.0. If a copy of the MPL was not distributed with this
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
-//! Translation of protocore/contracts/skills.py @ 5e0f073.
+//! Translation of protocore/contracts/skills.py @ 0e80b0c.
 //!
 //! The data of the skill catalog: the entry point of a skill bundle, an index
 //! entry, the create/update payload, a file of a multi-file bundle, and the

@@ -356,6 +356,12 @@ pub const SYNTHETIC_RECOVERY_CIRCUIT_BREAKER: &str = "tool_error_circuit_breaker
 /// instead of retrying. Runtime scaffolding (not user-authored), so it is filtered from the durable
 /// transcript like the other synthetic user nudges.
 pub const SYNTHETIC_RECOVERY_BACKGROUND_WAKE: &str = "background_tasks_finished";
+/// `SYNTHETIC_RECOVERY_METADATA_KEY` value for the note that closes a request
+/// whose history ends on a reply a dropped stream cut short. It exists in that
+/// request only, never in the history: a request that ends on an assistant
+/// message is a prefill to some providers, which refuse it, and a second
+/// assistant turn to a chat template.
+pub const SYNTHETIC_RECOVERY_PARTIAL_REPLY_RESUME: &str = "partial_reply_resume";
 /// `SYNTHETIC_RECOVERY_METADATA_KEY` value for guaranteed-terminal scaffold.
 pub const SYNTHETIC_RECOVERY_GUARANTEED_TERMINAL: &str = "guaranteed_terminal_scaffold";
 /// `SYNTHETIC_RECOVERY_METADATA_KEY` value for the terminal-tool repair nudge.
@@ -433,6 +439,10 @@ pub const ORIGIN_BY_RECOVERY_KIND: &[(&str, MessageOrigin)] = &[
         MessageOrigin::Recovery,
     ),
     (SYNTHETIC_RECOVERY_CIRCUIT_BREAKER, MessageOrigin::Recovery),
+    (
+        SYNTHETIC_RECOVERY_PARTIAL_REPLY_RESUME,
+        MessageOrigin::Recovery,
+    ),
     (
         SYNTHETIC_RECOVERY_GUARANTEED_TERMINAL,
         MessageOrigin::Recovery,

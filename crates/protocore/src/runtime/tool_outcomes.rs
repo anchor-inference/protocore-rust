@@ -2,7 +2,7 @@
 // License, v. 2.0. If a copy of the MPL was not distributed with this
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
-//! Translation of protocore/runtime/tool_outcomes.py @ 5e0f073: the outcome
+//! Translation of protocore/runtime/tool_outcomes.py @ 0e80b0c: the outcome
 //! store's in-memory default and the rules a run applies with it - which
 //! calls are recorded when, how a recorded outcome is matched back to the
 //! call it answers after a restart, and where in history a replayed result

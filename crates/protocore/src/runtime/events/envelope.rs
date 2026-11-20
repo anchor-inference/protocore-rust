@@ -4,7 +4,7 @@
 
 //! `TurnEvent` — the per-turn streaming envelope.
 //!
-//! Translation of protocore/runtime/events/envelope.py @ 5e0f073. A frozen
+//! Translation of protocore/runtime/events/envelope.py @ 0e80b0c. A frozen
 //! record: the discriminator (`EventType`) and a payload object, with an id
 //! and a server timestamp filled in when they are not given. The durable
 //! record it becomes on the event stream is `contracts.types.Event`

@@ -2,7 +2,7 @@
 // License, v. 2.0. If a copy of the MPL was not distributed with this
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
-//! Translation of protocore/prompts/__init__.py @ 5e0f073.
+//! Translation of protocore/prompts/__init__.py @ 0e80b0c.
 //!
 //! The prompt template provider and the bundled templates. A host that needs
 //! per-tenant templates wraps the provider in an override layer of its own;

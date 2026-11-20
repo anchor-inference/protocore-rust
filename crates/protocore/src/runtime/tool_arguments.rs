@@ -4,7 +4,7 @@
 
 //! Reading one named value out of raw tool arguments.
 //!
-//! Translation of protocore/runtime/tool_arguments.py @ 5e0f073. The spellings
+//! Translation of protocore/runtime/tool_arguments.py @ 0e80b0c. The spellings
 //! of a slot live on the host's [`ToolRoleMap`]; the path slot alone has a
 //! canonical pair the runtime falls back to, because the runtime resolves a
 //! path for its own state on every installation.

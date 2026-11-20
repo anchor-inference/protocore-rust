@@ -2,7 +2,7 @@
 // License, v. 2.0. If a copy of the MPL was not distributed with this
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
-//! Translation of protocore/contracts/interrupt.py @ 5e0f073: what a run is
+//! Translation of protocore/contracts/interrupt.py @ 0e80b0c: what a run is
 //! waiting for, stated as a value rather than as a latch.
 
 use indexmap::IndexMap;

@@ -2,7 +2,7 @@
 // License, v. 2.0. If a copy of the MPL was not distributed with this
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
-//! Translation of protocore/runtime/manifest_diff.py @ 5e0f073.
+//! Translation of protocore/runtime/manifest_diff.py @ 0e80b0c.
 //!
 //! Which part of a request moved between two provider calls: the model, the
 //! tool catalogue and the system prompt by digest, the history message by

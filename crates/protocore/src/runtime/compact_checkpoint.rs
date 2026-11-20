@@ -2,7 +2,7 @@
 // License, v. 2.0. If a copy of the MPL was not distributed with this
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
-//! Translation of protocore/runtime/compact_checkpoint.py @ 5e0f073.
+//! Translation of protocore/runtime/compact_checkpoint.py @ 0e80b0c.
 //!
 //! Compaction as a retained-tail checkpoint the next LLM request cannot read
 //! through. The history is read as a [`HistorySnapshot`]; the request view

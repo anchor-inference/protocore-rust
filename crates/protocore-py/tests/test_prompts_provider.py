@@ -508,7 +508,7 @@ def test_provider_is_the_protocol_and_lists_its_templates():
 def test_bundled_registry_and_directory():
     assert type(BUNDLED_TEMPLATES).__name__ == "mappingproxy"
     assert BUNDLED_TEMPLATES["leader_system"] == "leader_system.j2"
-    assert len(BUNDLED_TEMPLATES) == 19
+    assert len(BUNDLED_TEMPLATES) == 20
     assert BUNDLED_TEMPLATE_DIR == Path(prompts_pkg.__file__).parent / "templates"
     assert all((BUNDLED_TEMPLATE_DIR / f).is_file() for f in BUNDLED_TEMPLATES.values())
     assert jinja_provider._BUNDLED_INCLUDE_ALLOWLIST == frozenset({"macros.j2", "environment_manifest.j2"})

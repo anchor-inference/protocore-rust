@@ -13,7 +13,7 @@
 //! beside it, at the transition, where the caller that skipped the record is
 //! still on the stack.
 //!
-//! Translation of protocore/runtime/loop_state.py @ 5e0f073.
+//! Translation of protocore/runtime/loop_state.py @ 0e80b0c.
 
 use serde::{Deserialize, Serialize};
 

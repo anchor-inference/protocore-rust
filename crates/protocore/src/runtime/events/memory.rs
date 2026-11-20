@@ -4,7 +4,7 @@
 
 //! In-memory buffer of `TurnEvent`s — a test fixture.
 //!
-//! Translation of protocore/runtime/events/memory.py @ 5e0f073. Generic over
+//! Translation of protocore/runtime/events/memory.py @ 0e80b0c. Generic over
 //! the event so a binding can keep its own objects in it; the crate keeps
 //! [`TurnEvent`]s.
 

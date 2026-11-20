@@ -2,7 +2,7 @@
 // License, v. 2.0. If a copy of the MPL was not distributed with this
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
-//! Translation of protocore/contracts/tool_retrieval.py @ 5e0f073: the
+//! Translation of protocore/contracts/tool_retrieval.py @ 0e80b0c: the
 //! searchable form of a tool and the tunable part of lexical retrieval.
 //! `IToolRetriever` is a port trait. `RetrievalSettings::from_constants`
 //! reads `LoopConstants`; it is added beside the constants' port.

@@ -58,6 +58,7 @@ pub const BUNDLED_TEMPLATES: &[(&str, &str)] = &[
         "tool_result_pairing_repair",
         "tool_result_pairing_repair.j2",
     ),
+    ("partial_reply_resume", "partial_reply_resume.j2"),
     ("result_eviction", "result_eviction.j2"),
     ("result_stale_trim", "result_stale_trim.j2"),
     ("tool_image_elided", "tool_image_elided.j2"),
@@ -141,6 +142,10 @@ pub const BUNDLED_SOURCES: &[(&str, &str)] = &[
     (
         "untrusted_tool_output.j2",
         include_str!("templates/untrusted_tool_output.j2"),
+    ),
+    (
+        "partial_reply_resume.j2",
+        include_str!("templates/partial_reply_resume.j2"),
     ),
 ];
 

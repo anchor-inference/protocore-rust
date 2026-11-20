@@ -261,6 +261,7 @@ class Outcome:
     is_error: bool
     approval_required: bool = False
     ask_user_required: bool = False
+    external_call_required: bool = False
     metadata: dict[str, Any] | None = None
     canonical_content: str | None = None
     canonical_ref: str | None = None

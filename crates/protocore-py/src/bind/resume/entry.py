@@ -7,14 +7,14 @@ What must be Python of it is that it is an async generator over the drives it
 chooses between (``inspect.isasyncgenfunction`` holds, ``aclose`` reaches the
 drive it is in). Every step is native: the restore
 (``engine.resume_from_snapshot``), the closing of a parked call
-(``_abandon_pending_approval``, ``_settle_parked_call``), the drives
+(``_abandon_parked_call``, ``_settle_parked_call``), the drives
 (``resume_interrupts``, ``resume_approved_tool``, ``engine.run``), each read
 off ``protocore.runtime.query`` when it is reached.
 """
 
 
 def build(native):
-    abandon = native._abandon_pending_approval
+    abandon = native._abandon_parked_call
     settle = native._settle_parked_call
     message_text = native._message_text
 
@@ -74,12 +74,14 @@ def build(native):
 
         if engine.state is LoopState.AWAITING:
             parked = engine.pending_interrupts
+            # Only a question is answered by the next message: an external
+            # call's result comes from its executor.
             answerable = tuple(
-                item for item in parked if item.kind is not InterruptKind.approval
+                item for item in parked if item.kind is InterruptKind.question
             )
             if abandon_approval:
                 for item in parked:
-                    abandon(engine, item.tool_call_id)
+                    abandon(engine, item)
                     engine.release_interrupt(item.interrupt_id)
             elif message is not None and len(parked) == len(answerable) == 1:
                 waiting = parked[0]
@@ -100,7 +102,9 @@ def build(native):
                     "decided on, and questions the model really asked, to the "
                     "model as failures. Pass resolutions to answer them all, "
                     "approved_tool_call for the single-approval case, or "
-                    "abandon_approval=True to close them as never answered."
+                    "abandon_approval=True to close them as never answered; a "
+                    "parked external call is handed over again with "
+                    "redispatch_external_calls once its executor is back."
                 )
             engine.transition_to(LoopState.RUNNING)
 
