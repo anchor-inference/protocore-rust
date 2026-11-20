@@ -253,7 +253,7 @@ impl PyContextManager {
 
         if slf.borrow().engine_held.load(Ordering::Acquire)
             && let Ok(name) = name.extract::<String>()
-            && !HOSTED_METHODS.contains(&name.as_str())
+            && !host_called(&name)
             && is_method(&slf.get_type(), &name)
         {
             return Err(replaced_method(&name));
@@ -602,6 +602,12 @@ fn class_value<'py>(
 pub(crate) const HOSTED_METHODS: [&str; 3] =
     ["force_compaction", "run_compaction", "has_proactive_work"];
 
+/// The method a turn calls on the engine's manager object for every request
+/// when the host replaced it (`query.py:2713`, `:2759`, `:4967`, `:6573`):
+/// the round's context is then the bundle it returns
+/// (`EngineHost::host_build_context`).
+pub(crate) const HOST_BUILT: &str = "build_context";
+
 /// The extension's methods `cls` no longer resolves to the extension's
 /// own: written on the class (`ContextManager.run_compaction = f`), on a
 /// base of a subclass, or redefined by a subclass.
@@ -625,20 +631,26 @@ fn replaced_on_class_all(cls: &Bound<'_, pyo3::types::PyType>) -> PyResult<Vec<S
     Ok(out)
 }
 
+/// Whether the turn calls `name` on the engine's manager object when the
+/// host replaced it: one of [`HOSTED_METHODS`], or [`HOST_BUILT`].
+fn host_called(name: &str) -> bool {
+    name == HOST_BUILT || HOSTED_METHODS.contains(&name)
+}
+
 /// The first replaced method of `cls` the turn does not call through the
-/// host (one of [`HOSTED_METHODS`] is carried).
+/// host (one of [`HOSTED_METHODS`] or [`HOST_BUILT`] is carried).
 fn replaced_on_class(cls: &Bound<'_, pyo3::types::PyType>) -> PyResult<Option<String>> {
     Ok(replaced_on_class_all(cls)?
         .into_iter()
-        .find(|name| !HOSTED_METHODS.contains(&name.as_str())))
+        .find(|name| !host_called(name)))
 }
 
 fn replaced_method(name: &str) -> PyErr {
     crate::surface::unbuilt::UnbuiltError::new_err(format!(
         "{MODULE}.ContextManager.{name} replaced on an engine's manager or on its class is not \
          built yet: the native turn calls the crate's manager directly, not the method on this \
-         object (only force_compaction, run_compaction and has_proactive_work are called \
-         through the host)"
+         object (only build_context, force_compaction, run_compaction and has_proactive_work \
+         are called through the host)"
     ))
 }
 
@@ -655,7 +667,7 @@ impl PyContextManager {
         {
             for key in dict.keys() {
                 if let Ok(name) = key.extract::<String>()
-                    && !HOSTED_METHODS.contains(&name.as_str())
+                    && !host_called(&name)
                     && is_method(&cls, &name)
                 {
                     return Err(replaced_method(&name));
@@ -694,6 +706,26 @@ impl PyContextManager {
         Ok(replaced_on_class_all(cls)?
             .iter()
             .any(|name| HOSTED_METHODS.contains(&name.as_str())))
+    }
+
+    /// Whether the turn builds its context through the host:
+    /// [`HOST_BUILT`] replaced on `manager` (the engine's manager object,
+    /// when the engine made one) or on `cls`, or redefined by a subclass.
+    /// Asked once when a turn opens.
+    pub(crate) fn hosted_build_context(
+        manager: Option<&Bound<'_, PyAny>>,
+        cls: &Bound<'_, pyo3::types::PyType>,
+    ) -> PyResult<bool> {
+        if let Some(manager) = manager
+            && let Ok(dict) = manager.getattr("__dict__")
+            && let Ok(dict) = dict.cast_into::<PyDict>()
+            && dict.contains(HOST_BUILT)?
+        {
+            return Ok(true);
+        }
+        Ok(replaced_on_class_all(cls)?
+            .iter()
+            .any(|name| name == HOST_BUILT))
     }
 
     pub(crate) fn refuse_replaced_on_class(cls: &Bound<'_, pyo3::types::PyType>) -> PyResult<()> {

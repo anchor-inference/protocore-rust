@@ -138,8 +138,9 @@ page of the area that has them under "Known differences".
    see "Fixed since `14acf136`" below.
 2. **Replacing a part the native turn calls directly is refused, not ignored.**
    A method replaced on the instance or the class of an engine's
-   `ContextManager` other than its compaction (`force_compaction`,
-   `run_compaction`, `has_proactive_work` replaced, a tier of the manager's
+   `ContextManager` other than its compaction and its `build_context`
+   (`force_compaction`, `run_compaction`, `has_proactive_work`,
+   `build_context` replaced, a tier of the manager's
    module replaced, `correctness_bind.fire_lifecycle` or
    `request_budget.estimate_request_prompt_tokens` replaced: the turn goes
    through the host's object, settled once when the turn opens, and never
@@ -445,7 +446,18 @@ page of the area that has them under "Known differences".
     silent difference 16 below. Nothing refuses at the call for it.
 19. *Moved to the silent differences* (the moment a provider's stream is
     closed): silent difference 15 below. Nothing refuses at the call for it.
-20. **A private step of a pin class that its native class never calls is
+20. **A `ContextBundle` from a host's `build_context` with other budgets.**
+    The turn builds every request from the bundle a replaced
+    `engine.context_manager.build_context` returns, as the pin does
+    ([`native/context-manager.md`](native/context-manager.md)), except one
+    whose `budgets.max_context` is not `derive_budgets(rc).max_context`: that
+    request is refused with `UnbuiltError` naming both figures, before the
+    provider is asked. A bundle that lacks a field is `TypeError` naming it
+    (the pin fails later on the same read). Why not removed: the native turn
+    sizes the request's output budget from the rc, and the pin's own
+    `build_context` always returns the rc's budgets; a host that changes them
+    is told at the request rather than sized from a figure it did not give.
+21. **A private step of a pin class that its native class never calls is
     refused where a host would redefine it.** The pin's `ToolDispatcher`
     calls `self._post_tool_use`, its `HookManager` `self._call`, its turn
     policies `self._recover` and the like, a pin model the validators its
