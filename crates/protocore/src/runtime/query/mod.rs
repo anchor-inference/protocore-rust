@@ -152,39 +152,13 @@ pub fn stamp_run_outcome(
     cx: Option<&CallCx>,
     mut event: TurnEvent,
 ) -> Result<TurnEvent, crate::ports::PortError> {
-    use crate::contracts::outcome::{RunCause, RunOutcome};
     let stop_reason = event.payload.get("stop_reason").cloned();
     if stop_reason.as_ref().and_then(Value::as_str) == Some(StopReason::ToolUse.as_str()) {
         return Ok(event);
     }
-    let state = engine.state();
     let reason = stop_reason.as_ref().and_then(Value::as_str);
-    // `_run_outcome(stop_reason, windup_cause)` (`query_engine.py:2309`): a
-    // stop and a failure outrank the wind-down.
     let windup_cause = crate::runtime::soft_stop::cause(engine);
-    let (outcome, cause) =
-        if reason == Some(StopReason::Cancelled.as_str()) || state == LoopState::Cancelled {
-            (
-                RunOutcome::Stopped,
-                Some(RunCause::new(StopReason::Cancelled.as_str())),
-            )
-        } else if reason == Some(StopReason::Error.as_str()) || state == LoopState::Failed {
-            let recorded = engine.with_state_host(|s| s.run_cause.clone());
-            (
-                RunOutcome::Failed,
-                Some(recorded.unwrap_or_else(|| RunCause::new(StopReason::Error.as_str()))),
-            )
-        } else if let Some(windup) = windup_cause.as_deref() {
-            let recorded = engine
-                .with_state_host(|s| s.run_cause.clone())
-                .filter(|c| c.kind == windup);
-            (
-                crate::runtime::soft_stop::outcome_of(windup),
-                Some(recorded.unwrap_or_else(|| RunCause::new(windup))),
-            )
-        } else {
-            (RunOutcome::Completed, None)
-        };
+    let (outcome, cause) = run_outcome(engine, reason, windup_cause.as_deref());
     // `recoverable_after(outcome, cause, self.recovery_budget, rc)`: the
     // budget is minted here if nothing minted it yet.
     let budget = engine.ensure_recovery_budget(cx)?;
@@ -221,6 +195,46 @@ pub fn stamp_run_outcome(
         recoverable.map_or(Value::Null, Value::from),
     );
     Ok(event)
+}
+
+/// `_run_outcome(stop_reason, windup_cause)` (`query_engine.py:2321`): the
+/// run's outcome and its typed cause, decided from how its last turn
+/// stopped. A stop and a failure outrank the wind-down: a run cancelled or
+/// failed while winding down ended that way, not by the bound it was
+/// closing on. `stop_reason` is the stop's reason when it is a string (the
+/// reference compares it with `==`, so anything else matches no reason).
+pub fn run_outcome(
+    engine: &QueryEngine,
+    stop_reason: Option<&str>,
+    windup_cause: Option<&str>,
+) -> (
+    crate::contracts::outcome::RunOutcome,
+    Option<crate::contracts::outcome::RunCause>,
+) {
+    use crate::contracts::outcome::{RunCause, RunOutcome};
+    let state = engine.state();
+    if stop_reason == Some(StopReason::Cancelled.as_str()) || state == LoopState::Cancelled {
+        (
+            RunOutcome::Stopped,
+            Some(RunCause::new(StopReason::Cancelled.as_str())),
+        )
+    } else if stop_reason == Some(StopReason::Error.as_str()) || state == LoopState::Failed {
+        let recorded = engine.with_state_host(|s| s.run_cause.clone());
+        (
+            RunOutcome::Failed,
+            Some(recorded.unwrap_or_else(|| RunCause::new(StopReason::Error.as_str()))),
+        )
+    } else if let Some(windup) = windup_cause {
+        let recorded = engine
+            .with_state_host(|s| s.run_cause.clone())
+            .filter(|c| c.kind == windup);
+        (
+            crate::runtime::soft_stop::outcome_of(windup),
+            Some(recorded.unwrap_or_else(|| RunCause::new(windup))),
+        )
+    } else {
+        (RunOutcome::Completed, None)
+    }
 }
 
 /// The native `_persist_snapshot` (`query_engine.py:4274-4318`), or the

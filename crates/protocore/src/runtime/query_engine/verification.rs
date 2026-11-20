@@ -36,9 +36,21 @@ impl QueryEngine {
         }
     }
 
-    /// `_evidence_origin_belongs_to_engine_tree(origin)` (`:2979`).
-    fn belongs_to_engine_tree(&self, origin: &RunTreeOrigin) -> bool {
+    /// `_evidence_origin_belongs_to_engine_tree(origin)` (`:2991`): typed
+    /// evidence belongs to this engine's whole run tree.
+    pub fn belongs_to_engine_tree(&self, origin: &RunTreeOrigin) -> bool {
         origin.belongs_to_root(&self.config().root_run_id)
+    }
+
+    /// `_evidence_origin_belongs_to_exact_engine(origin)` (`:2981`):
+    /// evidence carries this engine's complete identity.
+    pub fn belongs_to_exact_engine(&self, origin: &RunTreeOrigin) -> bool {
+        let config = self.config();
+        origin.run_id == config.run_id
+            && origin.root_run_id == config.root_run_id
+            && origin.depth == config.run_depth
+            && origin.parent_run_id == config.parent_run_id
+            && origin.subagent_id == config.subagent_id
     }
 
     /// `replace_verification_lifecycle(value)` (`:2940`): install a restored
