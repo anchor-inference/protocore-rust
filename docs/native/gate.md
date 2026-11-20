@@ -351,8 +351,11 @@ on another interpreter of `reference_env.toml` (`python` or `matrix`), in
 `target/gate/venv-{reference,wheel}-<version>` with results in
 `target/upstream-gate-<version>/`. `scripts/gate_matrix.sh [version…]` runs
 every `matrix` version and prints one block; exit 0 / 3 / 1 as the runner.
-At the pin the reference reproduces 4 915 / 4 776 / 139 / 0 / 0 on 3.12.13,
-3.13.12 and 3.14.3, and the wheel (abi3) gives the same counts on all three.
+At the pin `0e80b0c` (2.0.0b1) the reference reproduces 4 952 / 4 813 / 139 / 0 / 0
+on 3.14.3 and the wheel gives 4 916 passed, 29 `source_shape`, 7 excepted, 0 stub,
+0 open. The matrix (3.12.13, 3.13.12) was last run at the previous pin `5e0f073`,
+where reference and wheel gave the same counts on all three versions; it has not
+been run again at `0e80b0c`.
 
 ## Benchmarks: `bench/`
 
