@@ -63,6 +63,10 @@ impl QueryEngineCore {
             && let Ok(noted) = noted.cast_into::<PyTuple>()
             && noted.len() == len
         {
+            // The host can reach every message the marker names from here on.
+            if let Some(history) = slf.get().history_object(py)? {
+                history.borrow().unseal_all();
+            }
             return Ok(noted.into_any().unbind());
         }
         let dead = (0..len)
