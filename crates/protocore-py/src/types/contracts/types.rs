@@ -949,6 +949,31 @@ pub(crate) fn message_standing(
     message: &Bound<'_, PyAny>,
     known: &std::sync::Arc<core::Message>,
 ) -> PyResult<Standing> {
+    message_standing_knowing(message, known, &mut None)
+}
+
+/// How many times [`message_standing_knowing`] compared a message's blocks
+/// and reasoning items with its own allocation's, for the binding's tests.
+#[cfg(feature = "rt-testing")]
+static REST_COMPARES: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+/// See [`REST_COMPARES`].
+#[cfg(feature = "rt-testing")]
+pub(crate) fn rest_compares() -> u64 {
+    REST_COMPARES.load(std::sync::atomic::Ordering::Relaxed)
+}
+
+/// [`message_standing`] for a holder that asks again and again about the
+/// same message against the same `known`: `rest_known` keeps whether
+/// `known`'s blocks and reasoning items are the Rust value's, which the
+/// first answer that needs it compares and every later one reads. The
+/// holder empties it when it takes another `known` for the message (a
+/// message's own Rust value never changes).
+pub(crate) fn message_standing_knowing(
+    message: &Bound<'_, PyAny>,
+    known: &std::sync::Arc<core::Message>,
+    rest_known: &mut Option<bool>,
+) -> PyResult<Standing> {
     static OFFSET: pyo3::sync::PyOnceLock<isize> = pyo3::sync::PyOnceLock::new();
     let Ok(native) = message.cast::<PyMessage>() else {
         return Ok(Standing::Fixed);
@@ -1025,8 +1050,12 @@ pub(crate) fn message_standing(
         // found a change: its blocks and reasoning items are compared only
         // then.
         let rest_is_known = std::sync::Arc::ptr_eq(inner, known)
-            || (known.content_blocks == inner.content_blocks
-                && known.reasoning_items == inner.reasoning_items);
+            || *rest_known.get_or_insert_with(|| {
+                #[cfg(feature = "rt-testing")]
+                REST_COMPARES.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                known.content_blocks == inner.content_blocks
+                    && known.reasoning_items == inner.reasoning_items
+            });
         if rest_is_known && metadata_of(known) {
             return Ok(Standing::Same);
         }
