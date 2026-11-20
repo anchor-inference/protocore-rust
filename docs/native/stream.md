@@ -11,7 +11,24 @@ Written by this area only (`export/owners.d/stream.toml`); the shared index is
 |---|---|---|---|
 | `runtime/resilience.py` | `runtime/resilience.rs` | `bind/stream/resilience.rs` | every name native |
 | `runtime/llm/delta_bridge.py` | `runtime/llm/delta_bridge.rs` | `bind/stream/delta_bridge.rs` | every name native (`_FINISH_REASON` is a copied alias) |
+| `runtime/tool_call_ids.py` | `runtime/tool_call_ids.rs` | `bind/stream/tool_call_ids.rs` | every name native |
 | `runtime/query.py` (stream round, recovery, compaction round) | `runtime/query/{stream,recovery,compaction_round,request}.rs` | - | none: the native turn drives them (see "The stream round") |
+
+### Tool call ids
+
+Every call of a response is given an id of its own in the conversation as
+the response arrives, before any event, history entry, dispatch or approval
+reads it (`delta = call_ids.assign(delta)` of `_drive_one_stream`). The
+engine keeps the ids it has used in `EngineState::tool_call_ids_used`
+(`_tool_call_ids_used`): every request adds the ids of the history and of
+the outbound list, a re-arm keeps them, a snapshot does not carry them, and
+a host adds the ones from before the history with
+`QueryEngine.reserve_tool_call_ids`. A repeat takes the next number of its
+stem (the number unbounded and read in any script, as `int()` reads `\d+`)
+or a `_2` suffix. The outbound pairing repair first rekeys a stored repeat
+(`rekey_repeated_tool_call_ids`), which leaves a list without one as it is.
+The binding's `ToolCallIdAssigner` extends the caller's own set in place and
+answers the caller's delta where it renames nothing.
 
 ### Resilience
 
