@@ -12,6 +12,9 @@ not at every look. What the host changes later still reaches the engine.
 """
 from __future__ import annotations
 
+import gc
+import weakref
+
 import pytest
 
 from protocore.contracts.runtime_constants import LoopConstants
@@ -69,8 +72,15 @@ def _stamped(size: int) -> QueryEngine:
     engine.history = _history(size)
     for message in engine.history:
         message.metadata.setdefault("host.run_id", "run-1")
+    gc.collect()
     run_has_final_answer(engine)  # a native read: the look puts the stamped values in
     return engine
+
+
+def _look(engine: QueryEngine) -> None:
+    """Code of the host ran, then a native read of the history: the look comes first."""
+    engine.turn_count  # noqa: B018
+    run_has_final_answer(engine)
 
 
 def _stored_metadata(engine: QueryEngine) -> list[dict]:
@@ -113,3 +123,95 @@ def test_a_look_compares_a_stamped_message_with_its_own_allocation_once() -> Non
         run_has_final_answer(engine)
     assert compares() - start <= 30, "every look compared every stamped message again"
     assert all(m.get("host.run_id") == "run-1" for m in _stored_metadata(engine))
+
+
+def test_a_message_nothing_of_the_host_reaches_is_passed_by() -> None:
+    engine = _stamped(30)
+    sealed = _needs(engine, "_sealed")
+    _look(engine)
+    assert sealed() == 30
+    assert all(m.get("host.run_id") == "run-1" for m in _stored_metadata(engine))
+
+
+def test_reading_the_history_again_makes_every_message_looked_at() -> None:
+    engine = _stamped(12)
+    sealed = _needs(engine, "_sealed")
+    _look(engine)
+    message = engine.history[5]
+    assert sealed() == 11
+    message.metadata["later"] = 1
+    del message
+    _look(engine)
+    assert _stored_metadata(engine)[5]["later"] == 1
+    for message in list(engine.history):
+        message.metadata["all"] = True
+    _look(engine)
+    assert all(m["all"] is True for m in _stored_metadata(engine))
+
+
+def test_a_message_the_host_kept_is_looked_at() -> None:
+    engine = _engine()
+    engine.history = _history(9)
+    kept = engine.history[3]
+    for message in engine.history:
+        message.metadata.setdefault("host.run_id", "run-1")
+    _look(engine)
+    _look(engine)
+    kept.metadata["kept"] = 1
+    _look(engine)
+    assert _stored_metadata(engine)[3]["kept"] == 1
+
+
+def test_a_container_the_host_kept_is_looked_at() -> None:
+    engine = _engine()
+    engine.history = _history(9)
+    for message in engine.history:
+        message.metadata.setdefault("host.run_id", "run-1")
+    alias = engine.history[0].metadata
+    _look(engine)
+    _look(engine)
+    alias["alias"] = 1
+    _look(engine)
+    assert _stored_metadata(engine)[0]["alias"] == 1
+
+
+def test_a_message_reached_through_a_weak_reference_is_looked_at() -> None:
+    engine = _engine()
+    engine.history = _history(9)
+    for message in engine.history:
+        message.metadata.setdefault("host.run_id", "run-1")
+    ref = weakref.ref(engine.history[2])
+    keyed = weakref.WeakValueDictionary({"m": engine.history[4]})
+    _look(engine)
+    _look(engine)
+    ref().metadata["weak"] = 1  # type: ignore[union-attr]
+    keyed["m"].metadata["keyed"] = 1
+    _look(engine)
+    stored = _stored_metadata(engine)
+    assert stored[2]["weak"] == 1 and stored[4]["keyed"] == 1
+
+
+def test_a_message_reached_through_the_persisted_marker_is_looked_at() -> None:
+    from protocore.runtime.history_persist import persist_history
+
+    engine = _engine()
+    engine.persist_history_delta = lambda eng, delta: None  # type: ignore[attr-defined]
+    engine.history = _history(9)
+    for message in engine.history:
+        message.metadata.setdefault("host.run_id", "run-1")
+    persist_history(engine)
+    gc.collect()
+    _look(engine)
+    _look(engine)
+    marker = engine.persisted_history_marker
+    marker[1]().metadata["marked"] = 1
+    del marker
+    _look(engine)
+    assert _stored_metadata(engine)[1]["marked"] == 1
+    # The marker's tuple kept by the host keeps every message looked at.
+    held = engine.persisted_history_marker
+    _look(engine)
+    _look(engine)
+    held[7]().metadata["held"] = 1
+    _look(engine)
+    assert _stored_metadata(engine)[7]["held"] == 1
