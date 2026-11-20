@@ -592,9 +592,18 @@ pub trait RaisedReader: Send + Sync {
         &self,
         raised: &crate::ports::Raised,
     ) -> Result<Option<Map<String, Value>>, PortError>;
+    /// `dict(pause.payload)` of an `ExternalCallPauseRequested`.
+    fn external_call_payload(
+        &self,
+        raised: &crate::ports::Raised,
+    ) -> Result<Option<Map<String, Value>>, PortError>;
 }
 
 static RAISED_READER: std::sync::OnceLock<Arc<dyn RaisedReader>> = std::sync::OnceLock::new();
+
+/// The class a tool raises when the executor it handed the call to went
+/// away (`protocore.contracts.tools.ExternalCallPauseRequested`).
+pub const EXTERNAL_CALL_PAUSE_CLASS: &str = "protocore.contracts.tools.ExternalCallPauseRequested";
 
 /// The host's reader of raised exceptions, installed once by the host.
 pub fn install_raised_reader(reader: Arc<dyn RaisedReader>) {
@@ -1602,6 +1611,40 @@ impl ToolDispatcher {
                     let mut outcome = DispatchOutcome::new(tool_call.clone(), false, "", false);
                     outcome.ask_user_required = true;
                     outcome.ask_user_payload = Some(payload);
+                    outcome.duration_ms = duration_ms;
+                    return Ok(outcome);
+                }
+                if err.is_instance(EXTERNAL_CALL_PAUSE_CLASS) {
+                    // The executor the call was handed to is out of reach.
+                    // Announced with the `tool_call_pending` envelope of the
+                    // other pauses, tagged with its own kind so the loop
+                    // parks it as an external call; no result is emitted,
+                    // because the call may still be running over there.
+                    let payload = match raised_reader() {
+                        Some(reader) => reader.external_call_payload(err.raised())?,
+                        None => None,
+                    };
+                    let Some(payload) = payload else {
+                        return Err(TurnError::unbuilt(
+                            AREA,
+                            "the payload of an ExternalCallPauseRequested no host reader can read",
+                        ));
+                    };
+                    events.push(event(
+                        EventType::ToolCallPending,
+                        &ctx.run_id,
+                        json!({
+                            "tool_call_id": tool_call.id,
+                            "tool_name": tool_call.name,
+                            "tool_input": Value::Object(tool_call.arguments.clone()),
+                            "requires_approval": false,
+                            "kind": "external_call",
+                            "external_call_payload": Value::Object(payload.clone()),
+                        }),
+                    ));
+                    let mut outcome = DispatchOutcome::new(tool_call.clone(), false, "", false);
+                    outcome.external_call_required = true;
+                    outcome.external_call_payload = Some(payload);
                     outcome.duration_ms = duration_ms;
                     return Ok(outcome);
                 }

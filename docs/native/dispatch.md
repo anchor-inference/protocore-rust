@@ -229,6 +229,18 @@ and two delegations of one message overlapping.
   reader envelope is an engine slot (not preserved by a re-arm).
 - **Ask-user pause**: the intent goes to paused with the question's
   fingerprint, a question interrupt is parked, nothing reaches history.
+- **External-call pause** (2.0.0b1): a tool that raises
+  `ExternalCallPauseRequested` is announced with a `tool_call_pending`
+  envelope tagged `external_call` (its `payload` read off the host's
+  exception, `dict(pause.payload)`, by the installed `RaisedReader`); the
+  serial dispatch marks the intent `PAUSED_EXTERNAL`, parks an
+  `external_call` interrupt carrying the tool's payload and writes nothing to
+  history; a fanned-out call or a delegated child parks the same way while
+  its siblings keep their results, and its record stays `PAUSED_EXTERNAL`
+  instead of being recorded as finished. The result cap and the untrusted
+  fence leave such an outcome alone. `redispatch_external_calls` (area
+  `resume`) hands every parked external call over again through
+  `_dispatch_tool_preapproved`.
 - **Evidence**: the producer binding is frozen in the call's context;
   records are stamped and admitted through the serial dispatch's
   `append_tool_evidence`, or deferred to the fan-out replay

@@ -6,7 +6,8 @@
 //! intent, the record a run writes BEFORE it calls a tool.
 //!
 //! The record carries an explicit lifecycle (`RESERVED`,
-//! `PENDING_APPROVAL`, `DISPATCHED`, `PAUSED_ASK_USER`, `SETTLED`) a
+//! `PENDING_APPROVAL`, `DISPATCHED`, `PAUSED_ASK_USER`, `PAUSED_EXTERNAL`,
+//! `SETTLED`) a
 //! resumed run reads to tell "never started", "outcome unknown" and
 //! "waiting for an answer" apart; `replay` stays beside it as the policy
 //! that says whether repeating the tool is acceptable at all.
@@ -29,15 +30,20 @@ pub const PENDING_APPROVAL: &str = "PENDING_APPROVAL";
 pub const DISPATCHED: &str = "DISPATCHED";
 /// The call paused to ask the user.
 pub const PAUSED_ASK_USER: &str = "PAUSED_ASK_USER";
+/// The call was handed to an executor outside the run (another machine),
+/// which went away before it answered: a resumed run hands it to that
+/// executor again rather than declaring the outcome unknown.
+pub const PAUSED_EXTERNAL: &str = "PAUSED_EXTERNAL";
 /// The call's outcome is settled.
 pub const SETTLED: &str = "SETTLED";
 
 /// `_STATES` (`intent.py:185`).
-pub const STATES: [&str; 5] = [
+pub const STATES: [&str; 6] = [
     RESERVED,
     PENDING_APPROVAL,
     DISPATCHED,
     PAUSED_ASK_USER,
+    PAUSED_EXTERNAL,
     SETTLED,
 ];
 /// `_OUTCOMES` (`:188`).
@@ -442,6 +448,14 @@ pub fn mark_paused_ask_user(
     if intent.state != SETTLED {
         intent.state = PAUSED_ASK_USER.to_owned();
         intent.pause_fingerprint = Some(pause_fingerprint(&intent.tool_name));
+    }
+}
+
+/// `mark_paused_external(intent)`: the executor the call was handed to
+/// went away before it answered.
+pub fn mark_paused_external(intent: &mut IntentRecord) {
+    if intent.state != SETTLED {
+        intent.state = PAUSED_EXTERNAL.to_owned();
     }
 }
 

@@ -455,6 +455,25 @@ impl RaisedReader for HostRaisedReader {
                 .map_err(|e| port_error_from_py(py, e))
         })
     }
+
+    fn external_call_payload(
+        &self,
+        raised: &Raised,
+    ) -> Result<Option<Map<String, Value>>, PortError> {
+        crate::rt::gil::py_enter(|py| {
+            let Some(exc) = origin_of(py, raised) else {
+                return Ok(None);
+            };
+            // `dict(pause.payload)`.
+            let copied = exc
+                .getattr("payload")
+                .and_then(|p| py.get_type::<PyDict>().call1((p,)))
+                .map_err(|e| port_error_from_py(py, e))?;
+            Map::<String, Value>::from_host(&copied)
+                .map(Some)
+                .map_err(|e| port_error_from_py(py, e))
+        })
+    }
 }
 
 // --- the outcome ----------------------------------------------------------------------------

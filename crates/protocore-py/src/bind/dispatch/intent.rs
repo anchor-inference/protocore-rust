@@ -473,6 +473,12 @@ fn mark_paused_ask_user<'py>(
     })
 }
 
+/// The executor the call was handed to went away before it answered.
+#[pyfunction]
+fn mark_paused_external<'py>(intent: &Bound<'py, PyAny>) -> PyResult<Bound<'py, PyAny>> {
+    transition(intent, core::mark_paused_external)
+}
+
 #[pyfunction]
 #[pyo3(signature = (intent, *, result))]
 fn settle_intent<'py>(
@@ -611,6 +617,7 @@ pub(super) fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
         ("PENDING_APPROVAL", core::PENDING_APPROVAL),
         ("DISPATCHED", core::DISPATCHED),
         ("PAUSED_ASK_USER", core::PAUSED_ASK_USER),
+        ("PAUSED_EXTERNAL", core::PAUSED_EXTERNAL),
         ("SETTLED", core::SETTLED),
     ] {
         ns.add(name, value)?;
@@ -630,6 +637,7 @@ pub(super) fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
     add_function(&ns, MODULE, wrap_pyfunction!(mark_pending_approval, &ns)?)?;
     add_function(&ns, MODULE, wrap_pyfunction!(mark_dispatched, &ns)?)?;
     add_function(&ns, MODULE, wrap_pyfunction!(mark_paused_ask_user, &ns)?)?;
+    add_function(&ns, MODULE, wrap_pyfunction!(mark_paused_external, &ns)?)?;
     add_function(&ns, MODULE, wrap_pyfunction!(settle_intent, &ns)?)?;
     add_function(&ns, MODULE, wrap_pyfunction!(settle_unknown, &ns)?)?;
     add_function(&ns, MODULE, wrap_pyfunction!(unknown_outcome_text, &ns)?)?;
