@@ -107,6 +107,13 @@ pub struct DispatchOutcome {
     pub ask_user_required: bool,
     /// The question, for the host to show.
     pub ask_user_payload: Option<Map<String, Value>>,
+    /// Whether the tool raised `ExternalCallPauseRequested`: the call was
+    /// handed to an executor outside the run that went away. The loop
+    /// parks it as an `external_call` interrupt and appends no result; the
+    /// host hands the call over again when the executor is back.
+    pub external_call_required: bool,
+    /// What the tool said about where the call went, verbatim.
+    pub external_call_payload: Option<Map<String, Value>>,
     /// How long the call took, in milliseconds.
     pub duration_ms: i64,
     /// What the tool and the dispatcher note on the result.
@@ -148,6 +155,8 @@ impl DispatchOutcome {
             approval_token: None,
             ask_user_required: false,
             ask_user_payload: None,
+            external_call_required: false,
+            external_call_payload: None,
             duration_ms: 0,
             metadata: None,
             evidence_records: Vec::new(),
@@ -174,6 +183,8 @@ impl PartialEq for DispatchOutcome {
             && self.approval_token == other.approval_token
             && self.ask_user_required == other.ask_user_required
             && self.ask_user_payload == other.ask_user_payload
+            && self.external_call_required == other.external_call_required
+            && self.external_call_payload == other.external_call_payload
             && self.duration_ms == other.duration_ms
             && self.metadata == other.metadata
             && self.evidence_records == other.evidence_records
