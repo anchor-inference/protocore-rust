@@ -21,12 +21,12 @@ Alpha (`Development Status :: 3 - Alpha`), version `2.0.0b1`, licence MPL-2.0.
 
 Compatibility is measured, not claimed: the gate runs the **unchanged upstream
 test suite** of the pinned commit against the installed wheel. Result at
-`7316756c`:
+`486b5705`, pin `0e80b0c`:
 
 | | nodes |
 |---|---|
-| the upstream suite | 4 915 |
-| pass on the wheel | **4 879** |
+| the upstream suite | 4 952 |
+| pass on the wheel | **4 916** |
 | read the pin's *source text* and cannot say anything about a wheel (`source_shape`; each has a substitute test that checks the same property on the crate or the installed package) | 29 |
 | fail because of an accepted deviation, each with a substitute test (`excepted`) | 7 |
 | reach a stand-in and stop (`stub`) | 0 |
@@ -37,7 +37,7 @@ listed, with the reason and the substitute, in [`docs/native.md`](docs/native.md
 and [`docs/native/gate.md`](docs/native/gate.md). The gate's own verdict at that
 commit is still `RED (honest)` for exactly these classes: it does not call the wheel
 equal to the reference while an excepted or substitute-less node remains. Source:
-the upstream block of the gate log at `7316756c`.
+the upstream block of the gate log at `486b5705`.
 
 Names of the pin that have no native translation (none at this writing, with every module imported) would be importable but
 raise `protocore._rs.UnbuiltError` on use, so a gap is a loud error and never a

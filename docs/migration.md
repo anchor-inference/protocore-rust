@@ -48,8 +48,8 @@ the recipe in section 5.
   `from protocore.runtime.query import query, resume`, the contract types, the
   in-memory adapters and the tool decorator are the same names with the same
   signatures.
-- The unchanged upstream suite of the pinned commit passes on the wheel: 4 879 of
-  4 915 nodes (see section 3 for the other 36).
+- The unchanged upstream suite of the pinned commit passes on the wheel: 4 916 of
+  4 952 nodes (see section 3 for the other 36).
 - Event taxonomy (`type`, `run_id`, `payload`), the order of events, and the text
   the model is asked with. A snapshot written by `protocore` resumes on this
   wheel, and the other way round, and the next request to the model carries the
