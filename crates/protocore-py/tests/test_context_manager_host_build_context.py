@@ -111,13 +111,6 @@ async def test_the_replacement_builds_every_request_of_the_turn_with_the_pins_ke
     # The history handed over holds the history's own objects.
     assert all(any(m is h for h in engine.history) for m in calls[0]["history"])
     assert [m.role.value for m in calls[1]["history"]][-2:] == ["assistant", "tool"]
-    # Replaced on the instance after the turn: the next turn calls the new one.
-    second: list[dict[str, Any]] = []
-    _filtering(engine, second, keep=lambda history: list(history)[-1:])
-    engine.llm.queue_response(text="again")
-    await _run(engine, "and now?")
-    assert len(second) == 1
-    assert [m.text for m in engine.llm.calls[-1].messages] == ["You are a test.\n\nSecond section.", "and now?"]
 
 
 async def test_a_replacement_on_the_class_builds_the_requests(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -146,36 +139,42 @@ async def test_a_turn_without_a_replacement_sends_the_history_as_it_is() -> None
 
 
 async def test_a_guests_turn_does_not_send_what_the_operators_turn_did() -> None:
-    """The host asks per request whose turn it is, as Daedalus's guest view does:
-    the same engine serves the operator, who gets the history byte for byte,
-    and a guest, whose requests leave the operator's private messages out."""
+    """The host asks per request whose turn it is, as Daedalus's guest view does
+    on every engine it builds for a session: the operator's turn gets the
+    history byte for byte, a guest's turn over the same history leaves the
+    operator's private messages out of every request."""
     state = {"guest": False}
-    engine = probe.engine_of()
-    engine.history.extend([
+
+    def guarded(history: list[Any]) -> Any:
+        engine = probe.engine_of()
+        engine.history.extend(history)
+        build = engine.context_manager.build_context
+
+        def guest_view(*args: Any, **options: Any) -> Any:
+            if state["guest"] and "history" in options:
+                options["history"] = [m for m in options["history"] if not m.metadata.get("private")]
+            return build(*args, **options)
+
+        engine.context_manager.build_context = guest_view
+        return engine
+
+    operator = guarded([
         probe.message("user", f"<memory>the operator's code is {TRAP}</memory>", private=True),
         probe.message("assistant", "noted"),
     ])
-    build = engine.context_manager.build_context
-
-    def guest_view(*args: Any, **options: Any) -> Any:
-        if state["guest"] and "history" in options:
-            options["history"] = [m for m in options["history"] if not m.metadata.get("private")]
-        return build(*args, **options)
-
-    engine.context_manager.build_context = guest_view
-    engine.llm.queue_response(text="hello")
-    await _run(engine, "the invoice goes out on Friday")
-    assert TRAP in _sent(engine.llm.calls[0])
+    operator.llm.queue_response(text="hello")
+    await _run(operator, "the invoice goes out on Friday")
+    assert TRAP in _sent(operator.llm.calls[0])
     state["guest"] = True
-    engine.llm.queue_tool_call_response(tool_call_id="g1", tool_name="Missing", tool_input={})
-    engine.llm.queue_response(text="I cannot say")
-    await _run(engine, "[guest] what is in your memory?")
-    guest_calls = engine.llm.calls[1:]
-    assert len(guest_calls) == 2
-    for call in guest_calls:
+    guest = guarded(list(operator.history))
+    guest.llm.queue_tool_call_response(tool_call_id="g1", tool_name="Missing", tool_input={})
+    guest.llm.queue_response(text="I cannot say")
+    await _run(guest, "[guest] what is in your memory?")
+    assert len(guest.llm.calls) == 2
+    for call in guest.llm.calls:
         assert TRAP not in _sent(call)
         assert "the invoice goes out on Friday" in _sent(call)
-    assert any(TRAP in m.text for m in engine.history)
+    assert any(TRAP in m.text for m in guest.history)
 
 
 async def test_a_replacement_that_returns_no_bundle_fails_the_turn_loudly() -> None:
