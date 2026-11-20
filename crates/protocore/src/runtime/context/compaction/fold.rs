@@ -3,7 +3,7 @@
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
 //! Tier 2b: folding runs of old summaries and old operator turns into one
-//! summary each (`compaction.py:2364-2744` @ 5e0f073).
+//! summary each (`compaction.py:2364-2744` @ 0e80b0c).
 
 use std::collections::{BTreeMap, HashSet};
 use std::sync::{Arc, OnceLock};

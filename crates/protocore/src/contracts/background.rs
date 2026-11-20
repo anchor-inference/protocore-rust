@@ -2,7 +2,7 @@
 // License, v. 2.0. If a copy of the MPL was not distributed with this
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
-//! Translation of protocore/contracts/background.py @ 5e0f073.
+//! Translation of protocore/contracts/background.py @ 0e80b0c.
 //!
 //! The session work pool as the loop sees it: one pool holds two kinds of
 //! work - a shell command started in the background and a child run started

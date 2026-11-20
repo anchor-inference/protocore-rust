@@ -2,7 +2,7 @@
 // License, v. 2.0. If a copy of the MPL was not distributed with this
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
-//! Translation of protocore/contracts/evidence.py @ 5e0f073.
+//! Translation of protocore/contracts/evidence.py @ 0e80b0c.
 //!
 //! Evidence a run observed, and the optional lifecycle that seals a
 //! candidate answer and judges it. The reference freezes JSON metadata into

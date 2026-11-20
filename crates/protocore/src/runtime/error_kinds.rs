@@ -4,7 +4,7 @@
 
 //! The names a run's terminal failure is reported under.
 //!
-//! Translation of protocore/runtime/error_kinds.py @ 5e0f073.
+//! Translation of protocore/runtime/error_kinds.py @ 0e80b0c.
 
 /// Terminal `kind` for a failure that is this process, not the upstream: a
 /// parser bug, an exhausted stack, a missing attribute in the loop. Kept

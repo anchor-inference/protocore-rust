@@ -2,7 +2,7 @@
 // License, v. 2.0. If a copy of the MPL was not distributed with this
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
-//! Translation of protocore/contracts/middleware.py @ 5e0f073: the lifecycle
+//! Translation of protocore/contracts/middleware.py @ 0e80b0c: the lifecycle
 //! contract - one extension seam for the whole run. The handler types and
 //! `ILifecycleRegistry` are the ports area's (`crate::ports::hooks`).
 

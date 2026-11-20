@@ -2,7 +2,7 @@
 // License, v. 2.0. If a copy of the MPL was not distributed with this
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
-//! Translation of protocore/contracts/observability.py @ 5e0f073: the record
+//! Translation of protocore/contracts/observability.py @ 0e80b0c: the record
 //! of exactly what one provider call was made of, and the digests over it.
 //! `CacheObserverProtocol` and `IRequestManifestSink` are port traits.
 

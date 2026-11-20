@@ -2,7 +2,7 @@
 // License, v. 2.0. If a copy of the MPL was not distributed with this
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
-//! Translation of protocore/providers/openai_compat/failures.py @ 5e0f073:
+//! Translation of protocore/providers/openai_compat/failures.py @ 0e80b0c:
 //! reading a refusal, from status, body and headers to the core's verdict.
 //!
 //! Everything here is a pure function of the response.

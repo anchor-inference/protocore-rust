@@ -2,7 +2,7 @@
 // License, v. 2.0. If a copy of the MPL was not distributed with this
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
-//! Translation of protocore/ingress.py @ 5e0f073: the single ingress
+//! Translation of protocore/ingress.py @ 0e80b0c: the single ingress
 //! contract, a defensive parse of an [`AgentEnvelope`] for cross-component
 //! messaging. The payload bound (`MAX_ENVELOPE_PAYLOAD_CHARS`) is the
 //! model's own validation.

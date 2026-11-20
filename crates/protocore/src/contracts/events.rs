@@ -2,7 +2,7 @@
 // License, v. 2.0. If a copy of the MPL was not distributed with this
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
-//! Translation of protocore/contracts/events.py @ 5e0f073: which events a
+//! Translation of protocore/contracts/events.py @ 0e80b0c: which events a
 //! stream keeps for replay, and the payload members a store may keep once
 //! under a digest. `IEventStream` is a port trait.
 

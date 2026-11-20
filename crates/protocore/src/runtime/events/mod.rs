@@ -4,7 +4,7 @@
 
 //! Per-turn streaming event taxonomy and envelope.
 //!
-//! Translation of protocore/runtime/events/__init__.py @ 5e0f073.
+//! Translation of protocore/runtime/events/__init__.py @ 0e80b0c.
 
 pub mod envelope;
 pub mod memory;

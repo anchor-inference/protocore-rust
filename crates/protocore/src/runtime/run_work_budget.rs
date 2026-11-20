@@ -4,7 +4,7 @@
 
 //! Cumulative total-work budget for one root run and everything it spawns.
 //!
-//! Translation of protocore/runtime/run_work_budget.py @ 5e0f073.
+//! Translation of protocore/runtime/run_work_budget.py @ 0e80b0c.
 //!
 //! Width and depth caps are instantaneous; a leader can dispatch legal waves
 //! forever. [`RunWorkLedger`] is the third dimension: how many child runs the

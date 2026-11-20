@@ -2,7 +2,7 @@
 // License, v. 2.0. If a copy of the MPL was not distributed with this
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
-//! Translation of protocore/providers/chain.py @ 5e0f073.
+//! Translation of protocore/providers/chain.py @ 0e80b0c.
 //!
 //! A concrete `IProviderChain` over an ordered list of rungs. Two parts:
 //!

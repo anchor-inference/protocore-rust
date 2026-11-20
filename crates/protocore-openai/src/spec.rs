@@ -2,7 +2,7 @@
 // License, v. 2.0. If a copy of the MPL was not distributed with this
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
-//! Translation of protocore/providers/openai_compat/spec.py @ 5e0f073: what the
+//! Translation of protocore/providers/openai_compat/spec.py @ 0e80b0c: what the
 //! adapter needs to know about one endpoint, as typed values.
 //!
 //! The defaults are the plain OpenAI API and nothing more. An unknown

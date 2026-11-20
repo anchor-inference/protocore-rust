@@ -5,7 +5,7 @@
 //! In-process typed pub/sub: the event taxonomy, the subscription table and
 //! the bus.
 //!
-//! Translation of protocore/events.py @ 5e0f073. This is the sibling-handler
+//! Translation of protocore/events.py @ 0e80b0c. This is the sibling-handler
 //! signal inside one process, not the durable cross-pod stream
 //! (`IEventStream`, which survives a reconnect and replays).
 //!

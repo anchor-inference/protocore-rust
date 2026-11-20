@@ -2,7 +2,7 @@
 // License, v. 2.0. If a copy of the MPL was not distributed with this
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
-//! Translation of protocore/contracts/blob.py @ 5e0f073.
+//! Translation of protocore/contracts/blob.py @ 0e80b0c.
 //!
 //! The error hierarchy of the content-addressed blob store. The store itself
 //! (`IBlobStore`) is a port (`crate::ports`); its `BlobMetadata` is a

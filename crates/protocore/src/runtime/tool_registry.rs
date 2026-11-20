@@ -2,7 +2,7 @@
 // License, v. 2.0. If a copy of the MPL was not distributed with this
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
-//! Translation of protocore/runtime/tool_registry.py @ 5e0f073.
+//! Translation of protocore/runtime/tool_registry.py @ 0e80b0c.
 //!
 //! The in-core tool registry: the three-layer surface (policy → clip →
 //! progressive discovery) over the BM25F retrieval of

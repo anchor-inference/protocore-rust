@@ -2,7 +2,7 @@
 // License, v. 2.0. If a copy of the MPL was not distributed with this
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
-//! Translation of protocore/runtime/text_analysis.py @ 5e0f073.
+//! Translation of protocore/runtime/text_analysis.py @ 0e80b0c.
 //!
 //! Tokenising text for tool retrieval: identifiers, case, stopwords, stems.
 //! One analyser serves both sides of a match, so a word reaches the index in

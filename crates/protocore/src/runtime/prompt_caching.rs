@@ -2,7 +2,7 @@
 // License, v. 2.0. If a copy of the MPL was not distributed with this
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
-//! Translation of protocore/runtime/prompt_caching.py @ 5e0f073.
+//! Translation of protocore/runtime/prompt_caching.py @ 0e80b0c.
 //!
 //! Prompt-caching breakpoint placement, `system_and_3`: the system prompt at
 //! index 0 (when the history starts with one) and the last non-system

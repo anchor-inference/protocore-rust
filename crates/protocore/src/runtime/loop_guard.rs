@@ -2,7 +2,7 @@
 // License, v. 2.0. If a copy of the MPL was not distributed with this
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
-//! Translation of protocore/runtime/loop_guard.py @ 5e0f073.
+//! Translation of protocore/runtime/loop_guard.py @ 0e80b0c.
 //!
 //! Repeating-stream and identical-tool loop guard. Pure functions over stream
 //! text and tool fingerprints. The query loop calls these; when the RC flag is

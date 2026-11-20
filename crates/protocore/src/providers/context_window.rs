@@ -2,7 +2,7 @@
 // License, v. 2.0. If a copy of the MPL was not distributed with this
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
-//! Translation of protocore/providers/context_window.py @ 5e0f073.
+//! Translation of protocore/providers/context_window.py @ 0e80b0c.
 //!
 //! How much a model can hold, from the first source that knows: the
 //! server's own listing (a probe the host supplies), a catalogue in the

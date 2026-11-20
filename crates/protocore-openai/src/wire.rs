@@ -2,7 +2,7 @@
 // License, v. 2.0. If a copy of the MPL was not distributed with this
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
-//! Translation of protocore/providers/openai_compat/wire.py @ 5e0f073:
+//! Translation of protocore/providers/openai_compat/wire.py @ 0e80b0c:
 //! rendering core requests into chat-completions JSON.
 //!
 //! Pure functions over the core's types and [`ProviderCapabilities`]: no I/O

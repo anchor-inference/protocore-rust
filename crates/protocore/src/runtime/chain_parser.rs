@@ -8,7 +8,7 @@
 //! surfaces `$()` and backtick substitution bodies so a policy can be applied
 //! to each of them separately.
 //!
-//! Translation of protocore/runtime/chain_parser.py @ 5e0f073.
+//! Translation of protocore/runtime/chain_parser.py @ 0e80b0c.
 
 use serde::{Deserialize, Serialize};
 
