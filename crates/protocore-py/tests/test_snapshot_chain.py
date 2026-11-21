@@ -305,12 +305,25 @@ def test_a_builtin_step_called_directly_leaves_its_input_alone() -> None:
     assert wheel._open_intent_for({"open_intents": [{"tool_call_id": "c"}]}, "c") == {"tool_call_id": "c"}
 
 
-def test_a_builtin_step_refuses_a_value_that_is_not_a_dict() -> None:
+def test_a_step_called_directly_reads_any_mapping_as_the_reference() -> None:
+    """The module's steps are the pin's: a list of pairs goes through ``dict()``.
+
+    The extension's built-in steps refuse it (``TypeError``); they are only
+    ever handed a ``dict`` by a chain, which reads the version of a mapping
+    first."""
+    _same(_outcome(wheel._v7_to_v8, [("a", 1)]), _outcome(pin._v7_to_v8, [("a", 1)]))
+    assert wheel._v7_to_v8([("a", 1)]) == {"a": 1, "run_cause": None}
     with pytest.raises(TypeError, match="reads a dict, got list"):
-        wheel._v7_to_v8([("a", 1)])
+        native._v7_to_v8([("a", 1)])
 
 
-def test_the_native_names_are_the_extensions() -> None:
-    for name in ("migrate_snapshot", "UpcasterRegistry", "UPCASTERS", "read_schema_version"):
-        assert getattr(wheel, name) is getattr(native, name)
+def test_the_modules_names_are_the_pins_python() -> None:
+    """The wheel keeps the pin's file, so a host can load it on its own; the
+    extension's chain stays in its own namespace."""
+    for name in ("migrate_snapshot", "UpcasterRegistry", "UPCASTERS", "read_schema_version", "_v5_to_v6"):
+        assert getattr(wheel, name) is not getattr(native, name), name
+    assert type(wheel.migrate_snapshot).__name__ == "function"
+    assert wheel.migrate_snapshot.__module__ == "protocore.contracts.snapshot"
     assert wheel.UpcasterRegistry.__module__ == "protocore.contracts.snapshot"
+    assert type(wheel.UPCASTERS) is wheel.UpcasterRegistry
+    assert Path(wheel.__file__).read_bytes() == (_pinned_tree() / "protocore" / "contracts" / "snapshot.py").read_bytes()
