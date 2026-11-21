@@ -21,7 +21,10 @@ Kinds:
 * ``hybrid``     also declares Protocol, ABC, exception or Enum classes verbatim;
 * ``shim``       the module is the pin's file, byte for byte; the crate does not translate it,
                  except a module of :data:`TRANSLATED_SHIMS`, whose translation other
-                 native modules call while the facade keeps the pin's own;
+                 native modules call while the facade keeps the pin's own, and a module
+                 an area's fragment lists under ``pin_modules`` (``gen_facade.py``): a
+                 host reads that file on its own, and the area's translation is checked
+                 against it;
 * ``barrel``     imports and ``__all__`` only;
 * ``alias-only`` typing aliases and imports only;
 * ``generated``  the crate's translation is generated from a catalog of the pin;

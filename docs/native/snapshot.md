@@ -7,11 +7,31 @@ Written by this area only (`export/owners.d/snapshot.toml`); the shared index is
 
 ## Current state
 
-- `protocore.contracts.snapshot` is native except `SnapshotSchemaError` (the
-  facade's class, copied from the pin) and the alias `SnapshotUpcaster`.
-  The constants, `read_schema_version`, `UpcasterRegistry`, `UPCASTERS`, the
-  ten steps `_v1_to_v2` … `_v10_to_v11`, `_open_intent_for` and
-  `migrate_snapshot` come from `protocore._rs.contracts.snapshot`.
+- `protocore.contracts.snapshot` in the wheel is the pin's file, byte for
+  byte (`pin_modules` in `export/facade/native.d/snapshot.toml`; the facade
+  generator copies it, `SOURCE_MAP.toml` kind `shim`). A host reads saved
+  runs with a candidate core's decoder before it replaces its core: it loads
+  that one file on its own, without the package, in a bare interpreter, and
+  refuses a file that imports anything but `__future__`, `collections.abc`,
+  `hashlib` and `typing` (Daedalus's update drain, `checkpoint_probe.py`).
+  The pin's file is such a file. So every name of the module -
+  `SnapshotSchemaError`, `UpcasterRegistry`, `UPCASTERS`, the steps,
+  `read_schema_version`, `migrate_snapshot` - is the pin's Python, a
+  `UpcasterRegistry` a host makes is the pin's class, and
+  `QueryEngine.resume_from_snapshot` migrates through the module's
+  `migrate_snapshot` (the binding looks it up on the module when the
+  coroutine is made). A native chain in the resume would buy nothing: on
+  3 000 messages it measured 1.15 ms against the pin's 1.18 ms for a
+  version-10 payload and 0.001 ms on both for a current one (below), and it
+  would answer differently from the pin wherever a host patches the module.
+- The extension's chain is `protocore._rs.contracts.snapshot`: the same
+  constants, a native `UpcasterRegistry` (`__module__`
+  `protocore._rs.contracts.snapshot`), its `UPCASTERS`, the ten steps,
+  `read_schema_version`, `_open_intent_for` and `migrate_snapshot`, which
+  reads that namespace's `UPCASTERS` when it is called. Every refusal of the
+  schema it makes raises the facade module's `SnapshotSchemaError` itself,
+  the class a host catches. It is checked against the module and the pin on
+  every input (`test_snapshot_decoder_parity.py`).
 - The chain is written once in the crate (`crates/protocore/src/contracts/snapshot/`)
   over the trait `Payload`: every operation is one expression of the pin
   (`dict.get`, `dict(x)`, `{**d, **x}`, `{**x, k: v}`, `setdefault`,
@@ -42,6 +62,8 @@ Written by this area only (`export/owners.d/snapshot.toml`); the shared index is
 | golden `snapshot` (1 544 cases: 148 corpus payloads as they are; 65 engine snapshots each brought back to the real shape of every version 1–10 and stamped with every older version; 31 hand-written edge cases), compared by SHA-256 of the pin's compact JSON (values and key order) or by the refusal's message | `export/gate/golden_cases/snapshot.py --check` (gate.d), `crates/protocore/tests/golden_snapshot.rs` (crate), `crates/protocore-py/tests/test_snapshot_chain.py` (wheel) |
 | the corpus: `export/gate/capture_snapshots.py` runs the pin's 98 test files that name `snapshot` on the reference and records every `QueryEngine.snapshot()` and every input of the build's own chain; one engine snapshot per shape is kept (smallest), every chain input is kept | `capture_snapshots.py --check` (gate.d) checks it is well formed |
 | round trip of a current snapshot by value, key order and (wheel) identity of values | `golden_snapshot.rs`, `test_snapshot_chain.py` |
+| the installed `snapshot.py` passes the host's purity check (Daedalus's `import_is_pure`, copied verbatim), is the pin's file, and loads in `python -I -S -B` without the package, answering every stored version and refusal as the pin does | `crates/protocore-py/tests/test_snapshot_decoder_purity.py` |
+| one behaviour: every golden chain case and every golden `resume_snapshot` engine snapshot at every version, stamped and damaged (2 300+ inputs) through the module's `migrate_snapshot`, the extension's and the installed pin's, by SHA-256 or refusal; the same resume inputs through `resume_from_snapshot` on the wheel and the pin; every refusal the module's `SnapshotSchemaError` itself | `crates/protocore-py/tests/test_snapshot_decoder_parity.py` |
 | host values JSON cannot carry (an `IntEnum` version, ints past 64 bits, `dict` subclasses, non-`str` keys, Python steps, a parked id UTF-8 cannot encode, values with a raising `__eq__`, objects with their own `__str__`) against the pin's module loaded side by side | `test_snapshot_chain.py` |
 
 Cost (`export/gate/snapshots/bench_snapshot.py`, 3 000 messages, 1 in 3 a
@@ -59,11 +81,13 @@ area's chain.
   `PendingInterrupt` at import, so all its nodes wait for the Python objects
   of `contracts.interrupt` (`waits_on = ["contracts-core"]`). Its seven
   `migrate_snapshot` cases are in the golden corpus and pass there.
-- Differences from the pin, each loud:
-  - a built-in step handed a value that is not a `dict` raises `TypeError`
-    ("a snapshot upcaster reads a dict, got …"); the pin's steps accept any
-    mapping through `dict()`/`**`. In the chain a built-in step only ever sees
-    a `dict`.
+- Differences from the pin: none in `protocore.contracts.snapshot`, which
+  is the pin's file. The extension's own chain (`protocore._rs.contracts.snapshot`,
+  not a name of the pin) differs where a value is outside what a chain hands it:
+  - a built-in step called directly with a value that is not a `dict` raises
+    `TypeError` ("a snapshot upcaster reads a dict, got …"); the pin's steps
+    accept any mapping through `dict()`/`**`. In a chain a step only ever
+    sees a `dict`.
   - a `dict` or `list` subclass is read through the C API: an overridden
     `get`, `items` or `__iter__` is not called.
   - `UpcasterRegistry(current_version)` and `register(from_version, …)`
@@ -84,4 +108,4 @@ adds its new files.
 Its gate fragments: `export/gate/subsets.d/snapshot.toml` (the upstream tests that answer
 for it), `export/gate/native_exceptions.d/snapshot.toml`, `export/gate/log_messages.d/snapshot.toml`,
 `export/gate/gate.d/snapshot.toml` (its checks) and `export/facade/native.d/snapshot.toml` (the
-names the extension builds for its modules).
+modules the facade keeps as the pin's file).
