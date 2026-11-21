@@ -1240,9 +1240,30 @@ impl DriveShared {
     /// loop and start together, as the tasks `asyncio.gather` makes do.
     fn start_branch(&self, branch: u64, make: MakeCall, finish: FinishCall, ctl: Arc<CallCtl>) {
         counters::BRANCH_HOST_TASKS.bump();
+        if !on_runtime_thread() && turn_task::serves(&self.queue) {
+            // The consumer polls the turn on the loop's thread, inside its
+            // step: the branch's task starts right here and runs eagerly up
+            // to its first suspension, as the reference's branch runs a
+            // coroutine of the host it awaits without giving the loop back.
+            // A call that does not suspend is then answered within this
+            // poll, and the branch goes on to its next call before the next
+            // branch is polled - the order the reference's tasks run in.
+            let me = self.me();
+            let started = py_try_enter(move |py| {
+                me.settle(py);
+                me.before_host(py);
+                me.start_branch_call(py, branch, make, finish, ctl, true);
+            });
+            if let Err(err) = started {
+                // No interpreter to run the call in: the finish was dropped
+                // with the closure and the call fails as one to a gone host.
+                drop(err);
+            }
+            return;
+        }
         let me = self.me();
         let job: BranchStart =
-            Box::new(move |py| me.start_branch_call(py, branch, make, finish, ctl));
+            Box::new(move |py| me.start_branch_call(py, branch, make, finish, ctl, false));
         let first = self.branch_starts.with(|starts| {
             starts.push(job);
             starts.len() == 1
@@ -1301,6 +1322,7 @@ impl DriveShared {
         make: MakeCall,
         finish: FinishCall,
         ctl: Arc<CallCtl>,
+        eager: bool,
     ) {
         if ctl.cancel_requested.load(Ordering::Acquire) || self.orphaned.load(Ordering::Acquire) {
             return finish(py, Err(new_cancelled(py)));
@@ -1315,7 +1337,77 @@ impl DriveShared {
             Ok(c) => c,
             Err(err) => return finish(py, Err(err)),
         };
-        self.start_in_context(py, context.bind(py), make, finish, &ctl);
+        if eager {
+            self.start_eagerly(py, context.bind(py), make, finish, &ctl);
+        } else {
+            self.start_in_context(py, context.bind(py), make, finish, &ctl);
+        }
+    }
+
+    /// [`Self::start_in_context`] for a call made in the consumer's own
+    /// poll: a coroutine becomes a task that runs at once, up to its first
+    /// suspension (`asyncio.Task(..., eager_start=True)`), and one that ends
+    /// there is answered right away, not from a done callback a round of
+    /// the loop later. A loop with a task factory of its own makes the task
+    /// as before.
+    fn start_eagerly(
+        &self,
+        py: Python<'_>,
+        context: &Bound<'_, PyAny>,
+        make: MakeCall,
+        finish: FinishCall,
+        ctl: &Arc<CallCtl>,
+    ) {
+        let Some(event_loop) = upgrade(py, &self.queue.event_loop_ref()) else {
+            return finish(
+                py,
+                Err(PyRuntimeError::new_err("the drive's event loop is closed")),
+            );
+        };
+        let made = match run_in_context(py, context, make) {
+            Ok(made) => made.into_bound(py),
+            Err(err) => return finish(py, Err(err)),
+        };
+        let started = (|| -> PyResult<Option<Bound<'_, PyAny>>> {
+            let asyncio = py.import("asyncio")?;
+            if asyncio.call_method1("iscoroutine", (&made,))?.is_truthy()? {
+                let kwargs = PyDict::new(py);
+                kwargs.set_item("context", context)?;
+                if !event_loop.call_method0("get_task_factory")?.is_none() {
+                    return Ok(Some(event_loop.call_method(
+                        "create_task",
+                        (&made,),
+                        Some(&kwargs),
+                    )?));
+                }
+                kwargs.set_item("loop", &event_loop)?;
+                kwargs.set_item("eager_start", true)?;
+                return Ok(Some(
+                    asyncio.getattr("Task")?.call((&made,), Some(&kwargs))?,
+                ));
+            }
+            if made.hasattr("__await__")? {
+                return Ok(Some(asyncio.call_method1("ensure_future", (&made,))?));
+            }
+            Ok(None)
+        })();
+        match started {
+            Ok(Some(task)) => {
+                if task
+                    .call_method0("done")
+                    .is_ok_and(|d| d.is_truthy().unwrap_or(false))
+                {
+                    let result = task.call_method0("result").map(Bound::unbind);
+                    return finish(py, result);
+                }
+                // Code of the host ran up to its suspension: native code of
+                // the turn goes on before the task's end is reported.
+                self.after_host(py);
+                attach_task(py, &task, finish, ctl);
+            }
+            Ok(None) => finish(py, Ok(made.unbind())),
+            Err(err) => finish(py, Err(err)),
+        }
     }
 
     /// Make a call in `context` and, when it returns something to await,
