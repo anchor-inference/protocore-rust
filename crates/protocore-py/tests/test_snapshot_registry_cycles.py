@@ -1,17 +1,19 @@
 # This Source Code Form is subject to the terms of the Mozilla Public
 # License, v. 2.0. If a copy of the MPL was not distributed with this
 # file, You can obtain one at https://mozilla.org/MPL/2.0/.
-"""Cycles through an upcaster registry are collected, as the pin collects them.
+"""Cycles through the extension's upcaster registry are collected, as the pin collects them.
 
 The registry keeps the host's steps; a registry registered as its own step, or
-a step that holds the registry, is a cycle through it.
+a step that holds the registry, is a cycle through it. The facade's
+``protocore.contracts.snapshot.UpcasterRegistry`` is the pin's Python class;
+these tests are of the native one, ``protocore._rs.contracts.snapshot``.
 """
 from __future__ import annotations
 
 import gc
 import weakref
 
-from protocore.contracts.snapshot import UpcasterRegistry
+from protocore._rs.contracts.snapshot import UpcasterRegistry
 
 
 def _registries() -> int:
