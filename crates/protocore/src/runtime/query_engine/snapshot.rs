@@ -1186,6 +1186,21 @@ fn prompt_anchor_record(
     Some(out)
 }
 
+impl QueryEngine {
+    /// `_prompt_anchor_record()` (`query_engine.py:4525`): the live anchor
+    /// (`_live_prompt_anchor()`) as the snapshot writes it - the model, the
+    /// provider's count and how many messages of the history it counted -
+    /// or `None` when no anchor is live.
+    pub fn prompt_anchor_record(&self) -> Option<Map<String, Value>> {
+        let anchor = self.live_prompt_anchor()?;
+        let mut out = Map::new();
+        out.insert("model".into(), Value::from(anchor.model.clone()));
+        out.insert("prompt_tokens".into(), Value::from(anchor.prompt_tokens));
+        out.insert("prefix_length".into(), Value::from(anchor.prefix.len()));
+        Some(out)
+    }
+}
+
 /// `_live_background_task_ids()` (`query_engine.py:3532`).
 fn live_background_task_ids(engine: &QueryEngine, cx: &CallCx) -> Result<Vec<String>, TurnError> {
     let Some(pool) = engine.ports().background_pool.clone() else {

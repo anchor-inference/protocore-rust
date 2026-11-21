@@ -28,6 +28,8 @@ use pyo3::types::{
     PyBool, PyBytes, PyDict, PyFloat, PyFrozenSet, PyInt, PyList, PySet, PyString, PyTuple, PyType,
 };
 
+pub(crate) mod overrides;
+
 pyo3::create_exception!(
     protocore._rs,
     UnbuiltError,
@@ -510,5 +512,6 @@ pub(crate) fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
     )?;
     m.add_function(wrap_pyfunction!(unbuilt_names, m)?)?;
     m.add_function(wrap_pyfunction!(unbuilt_hits, m)?)?;
+    overrides::register(m)?;
     Ok(())
 }

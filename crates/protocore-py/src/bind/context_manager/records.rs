@@ -260,6 +260,12 @@ macro_rules! record {
                 Ok(PyTuple::new(py, names)?.unbind())
             }
 
+            /// The value of the field `name`, which the class's field
+            /// descriptors read (`types::dataclass`).
+            fn __protocore_field__(&self, py: Python<'_>, name: &str) -> PyResult<Py<PyAny>> {
+                self.__getattr__(py, name)
+            }
+
             fn __getattr__(&self, py: Python<'_>, name: &str) -> PyResult<Py<PyAny>> {
                 match $fields.iter().position(|(n, _, _)| *n == name) {
                     Some(at) => Ok(self.values[at].clone_ref(py)),

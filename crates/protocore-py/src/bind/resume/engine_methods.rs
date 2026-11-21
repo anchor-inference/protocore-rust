@@ -247,24 +247,7 @@ fn host_reads(
         return Ok(None);
     }
     let mut reads = protocore::runtime::query_engine::snapshot::HostReads::default();
-    let pool = slf.as_any().getattr("background_pool")?;
-    if !pool.is_none() {
-        let session = slf.as_any().getattr("config")?.getattr("session_id")?;
-        let terminal = crate::bind::leaves::facade_attr(
-            slf.py(),
-            "protocore.contracts.background",
-            "BACKGROUND_TERMINAL_STATUSES",
-        )?;
-        let mut ids = Vec::new();
-        for item in pool.call_method1("list", (session,))?.try_iter()? {
-            let item = item?;
-            if !terminal.contains(item.getattr("status")?)? {
-                ids.push(item.getattr("id")?.extract::<String>()?);
-            }
-        }
-        ids.sort();
-        reads.background_task_ids = ids;
-    }
+    reads.background_task_ids = live_background_task_ids(slf.as_any())?;
     let chain = slf.as_any().getattr("provider_chain")?;
     if !chain.is_none() {
         reads.provider_chain_model_name = Some(
@@ -426,6 +409,132 @@ where
     A: pyo3::call::PyCallArgs<'py>,
 {
     crate::bind::leaves::facade_attr(slf.py(), LIVE_CONTROL, name)?.call(args, kwargs)
+}
+
+/// `_live_background_task_ids()` (`query_engine.py:3544`): the ids of this
+/// session's background commands that have not finished, sorted, read off
+/// the host's pool as the reference reads them.
+pub(crate) fn live_background_task_ids(engine: &Bound<'_, PyAny>) -> PyResult<Vec<String>> {
+    let pool = engine.getattr("background_pool")?;
+    if pool.is_none() {
+        return Ok(Vec::new());
+    }
+    let session = engine.getattr("config")?.getattr("session_id")?;
+    let terminal = crate::bind::leaves::facade_attr(
+        engine.py(),
+        "protocore.contracts.background",
+        "BACKGROUND_TERMINAL_STATUSES",
+    )?;
+    let mut ids = Vec::new();
+    for item in pool.call_method1("list", (session,))?.try_iter()? {
+        let item = item?;
+        if !terminal.contains(item.getattr("status")?)? {
+            ids.push(item.getattr("id")?.extract::<String>()?);
+        }
+    }
+    ids.sort();
+    Ok(ids)
+}
+
+/// The keys `_restore_provider_chain_position` reads off a snapshot.
+const CHAIN_KEYS: [&str; 3] = [
+    "model_name",
+    "provider_chain_advances",
+    "provider_chain_model_name",
+];
+
+/// `await engine._restore_provider_chain_position(snapshot)` on the bridge.
+struct SeatChain {
+    engine: QueryEngine,
+    host: Py<QueryEngineCore>,
+    snapshot: Map<String, Value>,
+}
+
+/// After the native walk: `self.config = replace(self.config, model_name=...)`.
+struct Seated {
+    host: Py<QueryEngineCore>,
+    model_name: String,
+}
+
+impl IntoPy for Seated {
+    fn into_py(self: Box<Self>, py: Python<'_>) -> PyResult<Py<PyAny>> {
+        let engine = self.host.bind(py).as_any();
+        let fields = PyDict::new(py);
+        fields.set_item("model_name", &self.model_name)?;
+        let replaced = py
+            .import("dataclasses")?
+            .getattr("replace")?
+            .call((engine.getattr("config")?,), Some(&fields))?;
+        engine.setattr("config", replaced)?;
+        Ok(py.None())
+    }
+}
+
+impl TurnBody for SeatChain {
+    fn events(&self) -> EventToPy {
+        no_events
+    }
+
+    fn is_turn(&self) -> bool {
+        false
+    }
+
+    fn run(self: Box<Self>, drive: Drive) -> BoxFuture<'static, DriveResult> {
+        let this = *self;
+        Box::pin(async move {
+            let scope: std::sync::Arc<dyn DriveScope> = drive.clone();
+            let cx = this.engine.call_cx(scope, drive.id());
+            match protocore::runtime::query_engine::resume::restore_provider_chain_position(
+                &this.engine,
+                &cx,
+                &this.snapshot,
+            )
+            .await
+            {
+                Ok(model_name) => Ok(Some(Box::new(Seated {
+                    host: this.host,
+                    model_name,
+                }) as Box<dyn IntoPy>)),
+                Err(error) => Err(resume_failure(error)),
+            }
+        })
+    }
+}
+
+#[pymethods]
+impl QueryEngineCore {
+    /// The native half of `async _restore_provider_chain_position(snapshot)`
+    /// (`wrapper.py` awaits it from a coroutine function): the three keys
+    /// the reference reads, with `snapshot.get`, and the walk on a drive.
+    /// A value JSON cannot carry reads as absent, which every check of the
+    /// reference treats as it treats a value of the wrong type.
+    fn _seat_provider_chain(
+        slf: &Bound<'_, Self>,
+        snapshot: Bound<'_, PyAny>,
+    ) -> PyResult<Py<PyAny>> {
+        let py = slf.py();
+        let engine = slf.get().engine("_restore_provider_chain_position")?;
+        let mut read = Map::new();
+        for key in CHAIN_KEYS {
+            let value = snapshot.call_method1("get", (key,))?;
+            if value.is_none() {
+                continue;
+            }
+            if let Ok(value) = pythonize::depythonize::<Value>(&value) {
+                read.insert(key.to_owned(), value);
+            }
+        }
+        engine.set_config(slf.get().native_config(&slf.as_any().getattr("config")?)?);
+        Ok(host_awaitable(
+            py,
+            Box::new(SeatChain {
+                engine: engine.clone(),
+                host: slf.clone().unbind(),
+                snapshot: read,
+            }),
+        )?
+        .into_any())
+    }
 }
 
 /// `engine._provider_chain_advances`: the rungs the run stepped down,
