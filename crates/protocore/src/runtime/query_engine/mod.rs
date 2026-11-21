@@ -1318,7 +1318,7 @@ pub struct HostBuildContext {
     /// `history=`: the view `_llm_history` made.
     pub history: Vec<Arc<Message>>,
     /// `tools=`: what `build_tool_surface` gave.
-    pub tools: Vec<crate::contracts::types::ToolDefinition>,
+    pub tools: Arc<[crate::contracts::types::ToolDefinition]>,
     /// `skill_index_block=`: the run's catalogues and active rule bodies.
     pub skill_index_block: String,
 }

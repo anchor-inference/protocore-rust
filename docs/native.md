@@ -452,17 +452,9 @@ page of the area that has them under "Known differences".
     silent difference 16 below. Nothing refuses at the call for it.
 19. *Moved to the silent differences* (the moment a provider's stream is
     closed): silent difference 15 below. Nothing refuses at the call for it.
-20. **A `ContextBundle` from a host's `build_context` with other budgets.**
-    The turn builds every request from the bundle a replaced
-    `engine.context_manager.build_context` returns, as the pin does
-    ([`native/context-manager.md`](native/context-manager.md)), except one
-    whose `budgets.max_context` is not `derive_budgets(rc).max_context`: that
-    request is refused with `UnbuiltError` naming both figures, before the
-    provider is asked. A bundle that lacks a field is `TypeError` naming it
-    (the pin fails later on the same read). Why not removed: the native turn
-    sizes the request's output budget from the rc, and the pin's own
-    `build_context` always returns the rc's budgets; a host that changes them
-    is told at the request rather than sized from a figure it did not give.
+20. *Removed* (a `ContextBundle` from a host's `build_context` with other
+    budgets): the request's output budget is sized from the bundle's
+    `budgets.max_context`, as on the pin. Nothing refuses at the call for it.
 21. **A private step of a pin class that its native class never calls is
     refused where a host would redefine it.** The pin's `ToolDispatcher`
     calls `self._post_tool_use`, its `HookManager` `self._call`, its turn
@@ -535,7 +527,10 @@ page of the area that has them under "Known differences".
     years has no use, and holding an unbounded integer in every interrupt
     would cost each one a Python object.
 
-No longer a deviation, so as not to be looked for here: a `ToolDispatcher`
+No longer a deviation, so as not to be looked for here: a bundle a host's
+`build_context` returns with budgets other than the engine's rc's sizes the
+request's output from them, and a turn without a replacement sizes it from
+its manager's rc, as the pin does; a `ToolDispatcher`
 the host puts at `engine._tool_dispatcher` is the one the turn dispatches
 through ([`native/dispatch.md`](native/dispatch.md)); a replaced reactive
 compaction pass is called with the pin's keywords only (`reactive=True`, no
