@@ -34,6 +34,8 @@ use pyo3::types::{PyDict, PyList, PySet, PyTuple};
 use super::convert::{Awaiting, Resumed, dict_of};
 use crate::bind::leaves::coro::{Body, Input, NativeCoroutine, Step};
 use crate::bind::leaves::{add_function, facade_attr};
+use crate::bind::resume::history_marker::marker_object;
+use crate::engine::core::QueryEngineCore;
 use crate::rt::host_error::is_cancelled;
 use crate::surface::namespace;
 
@@ -60,6 +62,15 @@ fn tuple_of<'py>(obj: &Bound<'py, PyAny>) -> PyResult<Bound<'py, PyTuple>> {
     PyTuple::new(obj.py(), obj.try_iter()?.collect::<PyResult<Vec<_>>>()?)
 }
 
+/// Whether `engine.<name>` is the engine's own descriptor: no class between
+/// the engine's and the instance's replaced it (a data descriptor, so the
+/// instance's dictionary cannot).
+fn reads_own(engine: &Bound<'_, QueryEngineCore>, name: &str) -> bool {
+    let own = engine.py().get_type::<QueryEngineCore>().getattr(name);
+    let found = engine.get_type().getattr(name);
+    matches!((own, found), (Ok(own), Ok(found)) if own.is(&found))
+}
+
 /// `callable(getattr(engine, name, None))`.
 fn callable_attr<'py>(engine: &Bound<'py, PyAny>, name: &str) -> Option<Bound<'py, PyAny>> {
     engine.getattr(name).ok().filter(|attr| attr.is_callable())
@@ -73,8 +84,38 @@ pub(crate) fn persist_history(py: Python<'_>, engine: &Bound<'_, PyAny>) -> PyRe
     if incremental.is_none() && persister.is_none() {
         return Ok(());
     }
-    let persisted = engine.getattr("persisted_history_marker")?;
-    let history = tuple_of(&engine.getattr("history")?)?;
+    // The engine's own attributes, when the host replaced neither (its
+    // class reads both through the engine's own descriptors): the marker
+    // and the history are then
+    // compared without handing the host any message, so a round with
+    // nothing to hand over leaves every message nothing of the host reaches
+    // as it was (`engine/history.rs`, a sealed message). What the store is
+    // handed it can reach, and is handed as the reference hands it.
+    let own = engine
+        .cast::<QueryEngineCore>()
+        .ok()
+        .filter(|core| reads_own(core, "history") && reads_own(core, "persisted_history_marker"));
+    let persisted = match own {
+        Some(core) => marker_object(core, false)?.into_bound(py),
+        None => engine.getattr("persisted_history_marker")?,
+    };
+    let kept = match own {
+        Some(core) => core.get().history_object(py)?,
+        None => None,
+    };
+    let kept = kept.map(|history| {
+        let snapshot = history.borrow().snapshot_kept();
+        (history, snapshot)
+    });
+    let handed = match kept {
+        Some(_) => None,
+        None => Some(tuple_of(&engine.getattr("history")?)?),
+    };
+    let history_len = match (&kept, &handed) {
+        (Some((_, snapshot)), _) => snapshot.len(),
+        (None, Some(handed)) => handed.len(),
+        (None, None) => 0,
+    };
     let known: Option<Bound<'_, PyTuple>> = if persisted.is_none() {
         None
     } else {
@@ -91,7 +132,15 @@ pub(crate) fn persist_history(py: Python<'_>, engine: &Bound<'_, PyAny>) -> PyRe
                 .expect("a marker to compare")
                 .get_item(index)?
                 .call0()?;
-            Ok(before.is(history.get_item(index)?))
+            let now = match (&kept, &handed) {
+                (Some((history, snapshot)), _) => match snapshot.get_shared(index) {
+                    Some(message) => history.borrow().object_kept(py, message)?,
+                    None => None,
+                },
+                (None, Some(handed)) => Some(handed.get_item(index)?),
+                (None, None) => None,
+            };
+            Ok(now.is_some_and(|now| before.is(now)))
         })();
         result.unwrap_or_else(|error| {
             failure = Some(error);
@@ -101,7 +150,7 @@ pub(crate) fn persist_history(py: Python<'_>, engine: &Bound<'_, PyAny>) -> PyRe
     let state_changed = engine.getattr("session_state_changed")?;
     let shape = delta_shape(
         known.as_ref().map(|k| k.len()),
-        history.len(),
+        history_len,
         &mut same,
         state_changed.is_truthy()?,
     );
@@ -110,6 +159,11 @@ pub(crate) fn persist_history(py: Python<'_>, engine: &Bound<'_, PyAny>) -> PyRe
     }
     let Some(shape) = shape else {
         return Ok(());
+    };
+    // Handed to the store from here on.
+    let history = match handed {
+        Some(handed) => handed,
+        None => tuple_of(&engine.getattr("history")?)?,
     };
     let epoch = engine.getattr("persisted_history_epoch")?;
     if let Some(incremental) = incremental {

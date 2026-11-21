@@ -155,6 +155,8 @@ fn no_events(
 struct Resume {
     engine: QueryEngine,
     host: Py<QueryEngineCore>,
+    /// What the host handed over, until the first step reads it.
+    given: Option<Py<PyAny>>,
     snapshot: Map<String, Value>,
 }
 
@@ -176,6 +178,11 @@ impl IntoPy for Resumed {
             self.host.bind(py).get().objects.bind(py),
             &self.lists,
         )?;
+        // The restored history holds none of the messages before it: their
+        // objects are let go of, as the reference's list of them is.
+        if let Some(history) = self.host.bind(py).get().history_object(py)? {
+            history.borrow().forget_dropped(py)?;
+        }
         let engine = self.host.bind(py).as_any();
         let config = engine.getattr("config")?;
         let rc = config.getattr("rc")?;
@@ -200,6 +207,38 @@ impl IntoPy for Resumed {
 }
 
 impl TurnBody for Resume {
+    /// The coroutine's first step, as the reference's body starts: the
+    /// input budget, then `migrate_snapshot` as `query_engine` names it
+    /// (`query_engine.py:3658`, a global of the module read when the line
+    /// runs, so a patch of `protocore.runtime.query_engine.migrate_snapshot`
+    /// is what is called), then the host's config. Whatever refuses is
+    /// raised from that `await`, not from the call that made the coroutine.
+    fn admit(&mut self, py: Python<'_>) -> PyResult<()> {
+        let Some(given) = self.given.take() else {
+            return Ok(());
+        };
+        let given = given.into_bound(py);
+        // The input budget is spent before anything is copied for the
+        // snapshot: the mapping the host handed over is counted before the
+        // migration copies it (and, for an older version, rebuilds it),
+        // and the migrated payload as it is converted. Only the payload's
+        // fields are converted; any other key is ignored unread, as the
+        // reference ignores it.
+        let budget = super::snapshot_input::SnapshotBudget::from_env()?;
+        super::snapshot_input::precheck(&given, &budget)?;
+        let migrated = py
+            .import("protocore.runtime.query_engine")?
+            .getattr("migrate_snapshot")?
+            .call1((given,))?;
+        self.snapshot = super::snapshot_input::snapshot_document(&migrated, &budget)?;
+        let host = self.host.bind(py);
+        self.engine.set_config(
+            host.get()
+                .native_config(&host.as_any().getattr("config")?)?,
+        );
+        Ok(())
+    }
+
     fn events(&self) -> EventToPy {
         no_events
     }
@@ -261,37 +300,23 @@ fn host_reads(
 
 #[pymethods]
 impl QueryEngineCore {
-    /// `async resume_from_snapshot(snapshot)`: the snapshot is brought to the
-    /// current schema (`migrate_snapshot`) when the coroutine is made, then
-    /// the engine is restored from it, or nothing changes.
+    /// `async resume_from_snapshot(snapshot)`: at the coroutine's first step
+    /// the snapshot is brought to the current schema (`migrate_snapshot`,
+    /// [`Resume::admit`]), then the engine is restored from it, or nothing
+    /// changes. Making the coroutine reads nothing.
     fn resume_from_snapshot<'py>(
         slf: &Bound<'py, Self>,
         snapshot: Bound<'py, PyAny>,
     ) -> PyResult<Py<PyAny>> {
         let py = slf.py();
         let engine = slf.get().engine("resume_from_snapshot")?;
-        // The input budget is spent before anything is copied for the
-        // snapshot: the mapping the host handed over is counted before the
-        // migration copies it (and, for an older version, rebuilds it),
-        // and the migrated payload as it is converted. Only the payload's
-        // fields are converted; any other key is ignored unread, as the
-        // reference ignores it.
-        let budget = super::snapshot_input::SnapshotBudget::from_env()?;
-        super::snapshot_input::precheck(&snapshot, &budget)?;
-        let migrated = crate::bind::leaves::facade_attr(
-            py,
-            "protocore.contracts.snapshot",
-            "migrate_snapshot",
-        )?
-        .call1((snapshot,))?;
-        let snapshot = super::snapshot_input::snapshot_document(&migrated, &budget)?;
-        engine.set_config(slf.get().native_config(&slf.as_any().getattr("config")?)?);
         Ok(host_awaitable(
             py,
             Box::new(Resume {
                 engine: engine.clone(),
                 host: slf.clone().unbind(),
-                snapshot,
+                given: Some(snapshot.unbind()),
+                snapshot: Map::new(),
             }),
         )?
         .into_any())

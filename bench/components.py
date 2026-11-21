@@ -37,6 +37,11 @@ median and p95 of ``--repeat`` runs after one warm-up):
   history whose every message the host changed in place
   (``metadata.setdefault``), assigned back with one new message, and a text
   turn over 10k short text messages without and with that change;
+* ``turn text h=N live queues`` / ``turn one tool call h=N live queues``:
+  ``turn_bench.py``'s turns of the same name without the suffix (the same
+  engine, history and scripted answers), with plain lists assigned to
+  ``engine._steer_queue`` and ``engine._follow_up_queue`` before the turn,
+  as a host that keeps the queues itself does; N in 1k / 3k;
 * ``text turn host build_context h=1k tools=40``: a text turn over 1k short
   text messages and a surface of 40 tools, with ``build_context`` of the
   engine's manager wrapped by the host on the instance (it passes every
@@ -434,6 +439,51 @@ def _stamped_rows(repeat: int) -> list[dict]:
     return rows
 
 
+#: The histories of the ``... live queues`` rows.
+QUEUE_SIZES = (1_000, 3_000)
+
+
+def _queue_rows(repeat: int) -> list[dict]:
+    """A turn with the live-control queues held as the host's own lists.
+
+    The host assigns a plain list to each queue (``engine._steer_queue =
+    []``, ``engine._follow_up_queue = []``) and keeps it as the queue; the
+    turns are ``turn_bench.py``'s text turn and turn with one tool call over
+    the same history, so each row reads beside the turn of the same name
+    without the queues.
+    """
+    import asyncio  # noqa: PLC0415
+
+    api = turn_bench._api()
+    rows = []
+    for size in QUEUE_SIZES:
+        for name, tool in ((f"turn text h={size} live queues", False),
+                           (f"turn one tool call h={size} live queues", True)):
+            def turn(size=size, tool=tool) -> float:
+                tools = [turn_bench._tool_class(api, 0.0)("Noop")] if tool else None
+                engine, llm = turn_bench._engine(api, size, tools)
+                engine._steer_queue = []
+                engine._follow_up_queue = []
+                if tool:
+                    llm.queue_tool_call_response(tool_call_id="toolu_bench", tool_name="Noop", tool_input={})
+                llm.queue_scripted_stream(turn_bench._text_stream(api, turn_bench.TEXT_DELTAS))
+                seconds, _ = asyncio.run(turn_bench._drain(engine, turn_bench._user(api)))
+                return seconds * 1e3
+
+            # Timed as turn_bench times the rows of the same name: the turn
+            # alone, a full collection before each sample and outside it.
+            measured = turn_bench._measure(name, "ms", repeat, turn)
+            row: dict[str, Any] = {"name": name, "unit": "ms"}
+            if measured.unavailable:
+                row["unavailable"] = measured.unavailable
+            else:
+                samples = sorted(measured.samples)
+                row.update(median=statistics.median(samples),
+                           p95=samples[max(0, round(0.95 * len(samples)) - 1)], n=len(samples))
+            rows.append(row)
+    return rows
+
+
 #: The history and the tool surface of the ``host build_context`` row.
 HOST_BUILD_SIZE = 1_000
 HOST_BUILD_TOOLS = 40
@@ -539,7 +589,7 @@ def run(repeat: int, quick: bool) -> list[dict]:
     for part in (lambda: _request_rows(repeat, sizes), lambda: _trim_rows(repeat, sizes),
                  lambda: _snapshot_rows(repeat), lambda: _model_rows(repeat), lambda: _prompt_rows(repeat),
                  lambda: _host_turn_rows(max(repeat, 9)), lambda: _persist_rows(repeat),
-                 lambda: _stamped_rows(repeat), lambda: _host_build_rows(repeat),
+                 lambda: _stamped_rows(repeat), lambda: _queue_rows(repeat), lambda: _host_build_rows(repeat),
                  lambda: _collector_rows(repeat)):
         started = time.perf_counter()
         try:

@@ -91,6 +91,9 @@ pub(crate) struct EngineHistory {
     open: LevelLock<Open>,
     /// A sync is running (a finaliser it sets off does not start another).
     syncing: AtomicBool,
+    /// The engine history's `dropped` when `objects` last let go of the
+    /// objects of messages it no longer holds ([`Self::forget_dropped`]).
+    forgot: AtomicU64,
 }
 
 crate::gc::gc_class!(EngineHistory {
@@ -241,26 +244,46 @@ static LOG: LevelLock<Log> = LevelLock::new(
 /// it does for the loop's clock; the loop's thread never waits for a
 /// worker, so the wait ends. Where neither can be done the note stays for
 /// the next reader that can.
-pub(crate) fn look(watch: &Arc<Watch>, weak: &Arc<Py<PyAny>>) {
-    if !watch.take_host_ran() {
-        return;
-    }
-    if !watch.may_have_changed() {
+///
+/// The lists of the host's the live-control queues hold are put into the
+/// state in the same look, when one is held and code of the host ran
+/// (`state_list::QueueWatch::due`): one hand-over to the loop for both.
+pub(crate) fn look(
+    watch: &Arc<Watch>,
+    queues: &Arc<super::state_list::QueueWatch>,
+    weak: &Arc<Py<PyAny>>,
+) {
+    let history = watch.take_host_ran() && watch.may_have_changed();
+    // The live-control queues are looked at too, when due
+    // (`state_list::QueueWatch::due`): one hand-over to the loop for both.
+    let queued = queues.due();
+    if !history && !queued {
         return;
     }
     let sync = {
         let weak = weak.clone();
+        let settle = queued.then(|| super::state_list::settle_of(&weak));
         move |py: Python<'_>| {
-            let Ok(engine) = weak.bind(py).call0() else {
-                return;
-            };
-            let Ok(core) = engine.cast::<super::core::QueryEngineCore>() else {
-                return;
-            };
-            // No caller to raise to from inside a read: the watch keeps
-            // what went wrong, and the next place that can raise does
-            // (`Watch::failure`).
-            let _ = core.get().sync_history(py);
+            if history
+                && let Ok(engine) = weak.bind(py).call0()
+                && let Ok(core) = engine.cast::<super::core::QueryEngineCore>()
+            {
+                // No caller to raise to from inside a read: the watch keeps
+                // what went wrong, and the next place that can raise does
+                // (`Watch::failure`).
+                let _ = core.get().sync_history(py);
+            }
+            if let Some(settle) = settle {
+                settle(py);
+            }
+        }
+    };
+    let missed = || {
+        if history {
+            watch.mark();
+        }
+        if queued {
+            queues.mark();
         }
     };
     if crate::rt::runtime::on_runtime_thread() {
@@ -271,17 +294,17 @@ pub(crate) fn look(watch: &Arc<Watch>, weak: &Arc<Py<PyAny>>) {
                     Some(())
                 });
                 if looked.is_none() {
-                    watch.mark();
+                    missed();
                 }
             }
-            None => watch.mark(),
+            None => missed(),
         }
     } else if protocore::exec::lock::locks_held() == 0 {
         if crate::rt::gil::py_try_enter(sync).is_err() {
-            watch.mark();
+            missed();
         }
     } else {
-        watch.mark();
+        missed();
     }
 }
 
@@ -314,6 +337,12 @@ pub(crate) fn note_handed_out(object: &Bound<'_, PyAny>) {
     });
 }
 
+/// A `dropped` no engine history has: the first look at a history made
+/// from one (`EngineHistory::forget_dropped`) reads it whole.
+fn engine_dropped_never() -> u64 {
+    0
+}
+
 /// The shared messages of `history`, in order.
 fn shared(history: &HistorySnapshot) -> impl Iterator<Item = &Arc<Message>> {
     (0..history.len()).filter_map(|i| history.get_shared(i))
@@ -331,6 +360,7 @@ impl EngineHistory {
             watch,
             open: LevelLock::new(Level::Cell, IndexMap::new()),
             syncing: AtomicBool::new(false),
+            forgot: AtomicU64::new(engine_dropped_never()),
         }
     }
 
@@ -673,6 +703,25 @@ impl EngineHistory {
         Ok(made)
     }
 
+    /// The history as a reader sees it (after a look), for a reader of the
+    /// engine's own that hands none of its objects to the host
+    /// ([`Self::object_kept`]).
+    pub(crate) fn snapshot_kept(&self) -> HistorySnapshot {
+        self.snapshot()
+    }
+
+    /// The Python object of `message`, a message of the history, when one
+    /// was made: unlike [`Self::object_of`] it is not handed to the host, so
+    /// a message nothing of the host reaches stays passed by
+    /// (`Opened::sealed`). For a comparison by identity of the engine's own.
+    pub(crate) fn object_kept<'py>(
+        &self,
+        py: Python<'py>,
+        message: &Arc<Message>,
+    ) -> PyResult<Option<Bound<'py, PyAny>>> {
+        self.objects.bind(py).get_item(key(message))
+    }
+
     /// The Python objects of `view`, a view the turn made over this history
     /// (`_llm_history`): a message of the history is its object, as the
     /// reference's view holds the history's own objects; a message the view
@@ -752,22 +801,49 @@ impl EngineHistory {
     }
 
     /// Store `history`, then forget the objects of allocations it no longer
-    /// holds. Only a write that took messages out leaves more objects than
-    /// messages (an append adds one of each), so the forgetting is paid by
-    /// the writes that already rebuild the list; a message the history let go
-    /// of is then not kept alive by its object (`weakref` to it dies, as on
-    /// the pin's list).
+    /// holds ([`Self::forget_dropped`]).
     fn store(&self, py: Python<'_>, history: HistorySnapshot) -> PyResult<()> {
-        let len = history.len();
         self.engine.set_history(history);
+        self.forget_dropped(py)
+    }
+
+    /// Forget the objects of the allocations the engine's history no longer
+    /// holds, when a write since the last time left one out
+    /// (`LiveHistory::dropped`): a write from Python or one of the turn's
+    /// own (a compaction, a rewrite). Only such a write leaves an object
+    /// behind (an append adds one of each), so a turn that only appends pays
+    /// one read of the engine's state here; a message the history let go of
+    /// is then not kept alive by its object (`weakref` to it dies, as on the
+    /// pin's list). Called after a write from Python and, for the turn's
+    /// writes, before code of the host runs (`rt::drive`: `before_host`).
+    pub(crate) fn forget_dropped(&self, py: Python<'_>) -> PyResult<()> {
+        let dropped = self.engine.history_dropped();
+        if self.forgot.load(Ordering::Acquire) == dropped {
+            return Ok(());
+        }
+        self.forget_unheld(py)?;
+        self.forgot.store(dropped, Ordering::Release);
+        Ok(())
+    }
+
+    /// [`Self::forget_dropped`] whatever the history's `dropped` says.
+    fn forget_unheld(&self, py: Python<'_>) -> PyResult<()> {
         let objects = self.objects.bind(py);
-        if objects.len() > len {
+        if !objects.is_empty() {
             let kept = PyDict::new(py);
-            let snapshot = self.snapshot();
+            // The allocations alone, not the messages: no look first (one
+            // that puts a changed message in its place moves its object
+            // along with it, `sync`).
+            let snapshot = self
+                .engine
+                .with_state_host(|s| s.history.held_for_look().clone());
             for message in shared(&snapshot) {
                 if let Some(found) = objects.get_item(key(message))? {
                     kept.set_item(key(message), found)?;
                 }
+            }
+            if kept.len() == objects.len() {
+                return Ok(());
             }
             objects.clear();
             objects.update(kept.as_mapping())?;

@@ -53,28 +53,41 @@ impl QueryEngineCore {
     /// the store has been handed, in order; `None` when its copy is unknown.
     #[getter]
     fn persisted_history_marker(slf: &Bound<'_, Self>) -> PyResult<Py<PyAny>> {
-        let py = slf.py();
-        let engine = slf.get().engine("persisted_history_marker")?;
-        let Some(len) = engine.with_state_host(|s| s.persisted_history.as_ref().map(|m| m.len()))
-        else {
-            return Ok(py.None());
-        };
-        if let Some(noted) = slf.get().objects.bind(py).get_item(NOTED)?
-            && let Ok(noted) = noted.cast_into::<PyTuple>()
-            && noted.len() == len
-        {
-            // The host can reach every message the marker names from here on.
-            if let Some(history) = slf.get().history_object(py)? {
-                history.borrow().unseal_all();
-            }
-            return Ok(noted.into_any().unbind());
-        }
-        let dead = (0..len)
-            .map(|_| dead_ref(py))
-            .collect::<PyResult<Vec<_>>>()?;
-        Ok(PyTuple::new(py, dead)?.into_any().unbind())
+        marker_object(slf, true)
     }
+}
 
+/// `persisted_history_marker`; `hand_out`: the host is handed it, and can
+/// reach every message it names from here on (a read of the engine's own,
+/// `persist_history`, hands nothing out).
+pub(crate) fn marker_object(
+    slf: &Bound<'_, QueryEngineCore>,
+    hand_out: bool,
+) -> PyResult<Py<PyAny>> {
+    let py = slf.py();
+    let engine = slf.get().engine("persisted_history_marker")?;
+    let Some(len) = engine.with_state_host(|s| s.persisted_history.as_ref().map(|m| m.len()))
+    else {
+        return Ok(py.None());
+    };
+    if let Some(noted) = slf.get().objects.bind(py).get_item(NOTED)?
+        && let Ok(noted) = noted.cast_into::<PyTuple>()
+        && noted.len() == len
+    {
+        // The host can reach every message the marker names from here on.
+        if hand_out && let Some(history) = slf.get().history_object(py)? {
+            history.borrow().unseal_all();
+        }
+        return Ok(noted.into_any().unbind());
+    }
+    let dead = (0..len)
+        .map(|_| dead_ref(py))
+        .collect::<PyResult<Vec<_>>>()?;
+    Ok(PyTuple::new(py, dead)?.into_any().unbind())
+}
+
+#[pymethods]
+impl QueryEngineCore {
     /// `persisted_history_epoch` (`:4671`): bumped whenever the marker is
     /// invalidated.
     #[getter]
