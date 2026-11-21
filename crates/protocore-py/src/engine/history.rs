@@ -254,8 +254,8 @@ pub(crate) fn look(
     weak: &Arc<Py<PyAny>>,
 ) {
     let history = watch.take_host_ran() && watch.may_have_changed();
-    // The live-control queues' look (`state_list::QueueWatch::due`) rides
-    // along: one hand-over to the loop for both.
+    // The live-control queues are looked at too, when due
+    // (`state_list::QueueWatch::due`): one hand-over to the loop for both.
     let queued = queues.due();
     if !history && !queued {
         return;
