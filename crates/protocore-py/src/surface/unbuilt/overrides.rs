@@ -214,6 +214,29 @@ fn refuse_subclass(
     Ok(())
 }
 
+/// The name a class with an `instance` row gives the method that refuses
+/// the row's names and writes every other one (`#[pyo3(name = ...)]`), for
+/// [`install_refusing_setattr`] to make its `__setattr__`.
+pub(crate) const REFUSING_SETATTR: &str = "__protocore_refusing_setattr__";
+
+/// Make the class's [`REFUSING_SETATTR`] method its `__setattr__`, and take
+/// the helper name off the class.
+///
+/// A `__setattr__` the extension declares as the slot (`fn __setattr__` in
+/// `#[pymethods]`) is a C-level `tp_setattro` of the class, and CPython
+/// before 3.13 refuses `object.__setattr__(obj, ...)` on an object of a
+/// subclass of such a class ("can't apply this __setattr__"), which the
+/// pin's plain class allows: a host's double that skips the parent's
+/// `__init__` writes its state that way. A method put in the class's
+/// dictionary under `__setattr__` gives the class the slot that looks the
+/// method up, so `object.__setattr__` stays the generic write it is on the
+/// pin, and an assignment still runs native code only.
+fn install_refusing_setattr(class: &Bound<'_, PyType>, own: &Bound<'_, PyAny>) -> PyResult<()> {
+    let method = own.get_item(REFUSING_SETATTR)?;
+    class.setattr("__setattr__", method)?;
+    class.delattr(REFUSING_SETATTR)
+}
+
 /// One `__init_subclass__` for the class, knowing every row of it.
 fn install_class(
     py: Python<'_>,
@@ -228,11 +251,15 @@ fn install_class(
     // An object with a dictionary refuses the steps of an `instance` row in
     // the class's own native `__setattr__`, through [`refuse_assignment`]:
     // a class without one would take the names in silence.
-    if rows.iter().any(|steps| steps.instance) && !own.contains("__setattr__")? {
-        return Err(pyo3::exceptions::PyRuntimeError::new_err(format!(
-            "{}.{} refuses steps on its objects but defines no __setattr__ of its own to refuse them in",
-            rows[0].module, rows[0].class
-        )));
+    if rows.iter().any(|steps| steps.instance) {
+        if own.contains(REFUSING_SETATTR)? {
+            install_refusing_setattr(class, &own)?;
+        } else if !own.contains("__setattr__")? {
+            return Err(pyo3::exceptions::PyRuntimeError::new_err(format!(
+                "{}.{} refuses steps on its objects but defines no __setattr__ of its own to refuse them in",
+                rows[0].module, rows[0].class
+            )));
+        }
     }
     let previous = own.get_item("__init_subclass__").ok().map(Bound::unbind);
     let native = class.clone().unbind();
