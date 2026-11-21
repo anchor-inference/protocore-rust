@@ -276,6 +276,11 @@ pub(crate) fn refuse_assignment(
     class: &str,
     name: &str,
 ) -> PyResult<()> {
+    // Every name of an `instance` row is private (`instance_names_are_private`):
+    // a host's public attribute is written without a walk of the table.
+    if !name.starts_with('_') {
+        return Ok(());
+    }
     for steps in rows_of(module, class) {
         if steps.instance && steps.names.contains(&name) {
             let owner = format!("{} object", obj.get_type().qualname()?);
@@ -322,4 +327,16 @@ fn unbuilt_steps(py: Python<'_>) -> PyResult<Bound<'_, pyo3::types::PyList>> {
 pub(crate) fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(unbuilt_steps, m)?)?;
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn instance_names_are_private() {
+        for steps in super::STEPS.iter().filter(|steps| steps.instance) {
+            for name in steps.names {
+                assert!(name.starts_with('_'), "{}.{name}", steps.class);
+            }
+        }
+    }
 }
