@@ -52,18 +52,13 @@ def answers() -> tuple[dict, dict]:
     return _answers(_reference_python(), str(tree)), _answers(sys.executable)
 
 
-#: Answers that differ from the pin on purpose, each refused loudly (docs/native.md,
-#: "Deviations accepted"): a dump measuring defaults after a rebuild changed one.
-LOUD = {"LoopConstants dump after the rebuild": "UnbuiltError"}
-
-
 def test_every_answer_is_the_pins(answers: tuple[dict, dict]) -> None:
+    # A dump measuring defaults after a rebuild changed one included: it is
+    # measured against the rebuilt default, as the pin's is.
     pin, wheel = answers
     assert set(pin) == set(wheel)
-    differ = {k: (pin[k], wheel.get(k)) for k in pin if pin[k] != wheel.get(k) and k not in LOUD}
+    differ = {k: (pin[k], wheel.get(k)) for k in pin if pin[k] != wheel.get(k)}
     assert not differ, json.dumps(differ, indent=1)[:6000]
-    for name, error in LOUD.items():
-        assert wheel[name].get("raised") == error, wheel[name]
 
 
 def test_a_fixture_changes_a_default_and_gives_it_back() -> None:
