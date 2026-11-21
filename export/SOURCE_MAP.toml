@@ -9,7 +9,7 @@
 upstream_commit = "0e80b0cfddc075a42f301fc2ac6400a15a2264b1"
 upstream_path = "../protocore"
 file_count = 194
-# kinds: asset=24, barrel=10, generated=1, hybrid=54, native=81, shim=24
+# kinds: asset=24, barrel=10, generated=1, hybrid=53, native=81, shim=25
 
 [[files]]
 src = "protocore/__init__.py"
@@ -276,7 +276,7 @@ area = "contracts-stores"
 
 [[files]]
 src = "protocore/contracts/snapshot.py"
-kind = "hybrid"
+kind = "shim"
 rust = "crates/protocore/src/contracts/snapshot.rs"
 py = "python/protocore/contracts/snapshot.py"
 bind = "crates/protocore-py/src/bind/snapshot.rs"
