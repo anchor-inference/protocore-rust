@@ -26,7 +26,6 @@ from typing import Any
 
 import pytest
 
-from protocore._rs import UnbuiltError
 from protocore.contracts.observability import request_digest
 from protocore.runtime.context.manager import ContextManager
 
@@ -206,7 +205,9 @@ async def test_a_bundle_of_the_hosts_own_shape_is_taken() -> None:
         assert TRAP not in _sent(call)
 
 
-async def test_a_bundle_with_other_budgets_is_refused_with_the_reason() -> None:
+async def test_a_bundle_with_other_budgets_sizes_the_output_from_them() -> None:
+    """The output budget is ``bundle.budgets.max_context * ratio``
+    (``query.py:5072-5075``), whatever the engine's rc says."""
     engine = _engine()
     build = engine.context_manager.build_context
 
@@ -220,9 +221,83 @@ async def test_a_bundle_with_other_budgets_is_refused_with_the_reason() -> None:
         )
 
     engine.context_manager.build_context = shrunk
-    with pytest.raises(UnbuiltError, match=r"budgets\.max_context \(1234\) is not derive_budgets\(rc\)'s"):
-        await _run(engine)
-    assert engine.llm.calls == ()
+    await _run(engine)
+    ratio = engine.config.rc.llm_output_max_tokens_ratio
+    assert [call.max_tokens for call in engine.llm.calls] == [max(1, int(1234 * ratio))] * 2
+    assert str(engine.state).endswith("completed")
+
+
+async def test_the_output_budget_is_the_managers_window_not_the_engines() -> None:
+    """A manager of the host's own with another window sizes the output, and
+    a config replaced after the engine made its manager leaves the manager's
+    window in place, as on the pin (``manager.py:335``)."""
+    from dataclasses import replace
+
+    from protocore.contracts.runtime_constants import LoopConstants
+    from protocore.tests_support.adapters import InMemoryBlobStore
+
+    own = _engine()
+    own.context_manager = ContextManager(
+        rc=LoopConstants(model_context_window=200_000), blob_store=InMemoryBlobStore(), compaction_llm=own.llm,
+    )
+    await _run(own)
+    ratio = own.config.rc.llm_output_max_tokens_ratio
+    assert [call.max_tokens for call in own.llm.calls] == [int(200_000 * ratio)] * 2
+    swapped = _engine()
+    swapped.config = replace(swapped.config, rc=LoopConstants(model_context_window=300_000))
+    _filtering(swapped, [])
+    await _run(swapped)
+    assert [call.max_tokens for call in swapped.llm.calls] == [int(1_000_000 * ratio)] * 2
+
+
+async def test_a_surface_that_did_not_change_is_handed_as_the_same_objects() -> None:
+    """The tool objects ``build_context`` is handed are made once per surface:
+    the round after a tool call, and the next turn, are handed the objects
+    the first round was."""
+    from protocore import ToolContext, ToolResult, tool
+
+    @tool(name="Read", description="Read a file.")
+    async def read(context: ToolContext, path: str) -> ToolResult:
+        return ToolResult(tool_call_id="x", content="text of " + path)
+
+    engine = probe.engine_of(tools=(read(),))
+    probe.seeded(engine)
+    engine.llm.queue_tool_call_response(tool_call_id="t1", tool_name="Read", tool_input={"path": "a"})
+    engine.llm.queue_response(text="the answer")
+    calls: list[dict[str, Any]] = []
+    _filtering(engine, calls)
+    await _run(engine)
+    assert len(calls) == 2
+    first, second = calls[0]["tools"], calls[1]["tools"]
+    assert [t.name for t in first] == ["Read"]
+    assert all(a is b for a, b in zip(first, second, strict=True))
+    assert [t.name for t in engine.llm.calls[1].tools] == ["Read"]
+    engine.rearm()
+    engine.llm.queue_response(text="again")
+    await _run(engine, "and now?")
+    assert len(calls) == 3
+    assert all(a is b for a, b in zip(first, calls[2]["tools"], strict=True))
+
+
+async def test_tools_the_replacement_adds_or_changes_are_what_the_request_advertises() -> None:
+    from protocore.contracts.types import ToolDefinition
+
+    engine = _engine()
+    build = engine.context_manager.build_context
+    extra = ToolDefinition(name="Extra", description="One more.", parameters={"type": "object", "properties": {}})
+
+    def adding(**options: Any) -> Any:
+        made = build(**options)
+        return SimpleNamespace(
+            messages=made.messages, tools=[*made.tools, extra],
+            system_prompt_sections=made.system_prompt_sections,
+            active_language=made.active_language, budgets=made.budgets,
+        )
+
+    engine.context_manager.build_context = adding
+    await _run(engine)
+    assert [[t.name for t in call.tools] for call in engine.llm.calls] == [["Extra"], ["Extra"]]
+    assert engine.llm.calls[0].tools[0].description == "One more."
 
 
 async def test_an_exception_of_the_replacement_is_the_turns() -> None:
@@ -291,3 +366,25 @@ def test_an_exception_of_the_replacement_ends_the_turn_as_on_the_pin(answers: tu
     pin, wheel = answers
     assert pin["raises"]["outcome"]["raised"] == ["ValueError", "the host's filter failed"]
     assert wheel["raises"] == pin["raises"]
+
+
+@pytest.mark.turn_paths("consumer")
+@pytest.mark.parametrize("kind", probe.BUDGETS)
+def test_the_output_budget_is_the_pins_when_the_bundles_budgets_are_not_the_engines(
+    answers: tuple[dict[str, Any], dict[str, Any]], kind: str,
+) -> None:
+    pin, wheel = answers
+    assert pin["budgets:" + kind]["outcome"] == {"raised": None, "state": "completed"}
+    assert wheel["budgets:" + kind] == pin["budgets:" + kind]
+
+
+@pytest.mark.turn_paths("consumer")
+def test_a_deep_turn_rebuilds_its_context_from_the_surface_as_the_pin_does(
+    answers: tuple[dict[str, Any], dict[str, Any]],
+) -> None:
+    pin, wheel = answers
+    # The rebuild after the plan is handed the whole surface again, not what
+    # the first bundle kept of it; the plan is asked over the bundle.
+    assert [h["tools"] for h in pin["deep"]["handed"]] == [["Read", "Write"], ["Read", "Write"]]
+    assert pin["deep"]["requests"][0]["messages"][0][1] == "Plan with care."
+    assert wheel["deep"] == pin["deep"]

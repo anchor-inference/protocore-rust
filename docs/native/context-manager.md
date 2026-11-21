@@ -60,10 +60,18 @@ Written by this area only (`export/owners.d/context-manager.toml`); the shared i
   `history` is a list of the history's own message objects (a copy made by eviction is a
   new one), `system_prompt_sections` is `engine.config.system_prompt_sections`,
   `skills_loaded` is `engine._skill_loaded_bundles`. Any object with those five fields is
-  taken as the bundle; one without a field is `TypeError` naming it, and one whose
-  `budgets.max_context` is not `derive_budgets(rc)`'s is `UnbuiltError` (the native turn
-  sizes the request's output budget from the rc). An exception of the replacement is the
-  turn's, as on the pin. Tests: `test_context_manager_host_build_context.py` (against the
+  taken as the bundle; one without a field is `TypeError` naming it. The request's output
+  budget is the bundle's `budgets.max_context` times `llm_output_max_tokens_ratio`
+  (`query.py:5072-5075`), and the Deep plan's cap reads the same figure
+  (`loop_strategies.py:929`); a turn without a replacement takes it from
+  `derive_budgets` of the manager's own rc (`manager.py:335`), so a manager the host made
+  with another window, or a config replaced after the engine made its manager, sizes the
+  output as on the pin. After Deep's planning turn the rebuild is handed the surface the
+  first build was, not what a bundle kept of it (`query.py:2759-2765`). The tool objects
+  the replacement is handed are made once per surface: while the surface and the facade's
+  `ToolDefinition` class stay the same, every round hands the same objects, and the
+  extension's own definitions it returns are read back without a dump. An exception of
+  the replacement is the turn's, as on the pin. Tests: `test_context_manager_host_build_context.py` (against the
   pin through `test_context_manager_build_probe.py`).
 - `run_compaction` / `force_compaction` are native coroutines over the bridge's
   trampoline. When the pass ends, the history list is rewritten in place only if it
