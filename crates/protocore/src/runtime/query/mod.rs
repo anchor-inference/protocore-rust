@@ -887,7 +887,7 @@ pub async fn drive_turn(engine: &QueryEngine, cx: &mut CallCx) -> Result<(), Tur
     }
 
     // ── 4. Context bundle (`:2601-2642`).
-    let tools = build_tool_surface(engine, cx)?;
+    let tools: Arc<[ToolDefinition]> = Arc::from(build_tool_surface(engine, cx)?);
     let catalogue = skills::run_catalogue_blocks(engine, cx).await?;
     let rule_bodies = skills::rule_bodies_for_prompt(engine)?;
     skills::load_triggered_skill_bodies(engine, cx).await?;
@@ -904,8 +904,14 @@ pub async fn drive_turn(engine: &QueryEngine, cx: &mut CallCx) -> Result<(), Tur
         (current, estimate)
     };
     let kept = snapshot.clone();
-    let mut context =
-        RoundContext::built(engine, cx, snapshot, estimate, tools, &skill_index_block)?;
+    let mut context = RoundContext::built(
+        engine,
+        cx,
+        snapshot,
+        estimate,
+        tools.clone(),
+        &skill_index_block,
+    )?;
     // `:2637-2642`: only the first build of the turn reports what it evicted.
     if !context.evicted.is_empty() {
         let evicted = turn_event(
@@ -922,11 +928,10 @@ pub async fn drive_turn(engine: &QueryEngine, cx: &mut CallCx) -> Result<(), Tur
     engine.with_state(cx, |s| s.begin_wire_round());
     // ── 4b. The loop strategy's step (`:2667-2682`): Direct contributes
     // nothing; Deep's planning turn, once recorded, is in the history the
-    // action stream sees.
-    if config.run_mode == "deep"
-        && strategy::prepare_deep_turn(engine, cx, &context.history, &context.tools).await?
-    {
-        let tools = context.tools.to_vec();
+    // action stream sees. The rebuild is handed the surface the first build
+    // was (`tools=tool_defs`, `:2759-2765`), not what a host's bundle kept of
+    // it.
+    if config.run_mode == "deep" && strategy::prepare_deep_turn(engine, cx, &context).await? {
         let snapshot = engine.history();
         let estimate = engine.estimate_history(&snapshot);
         context = RoundContext::built(engine, cx, snapshot, estimate, tools, &skill_index_block)?;
@@ -961,6 +966,11 @@ pub struct RoundContext {
     /// `context.tools`: the definitions `build_tool_surface` gave, the list
     /// the request advertises.
     pub tools: Arc<[ToolDefinition]>,
+    /// `context.budgets.max_context`: what the request's output budget is
+    /// sized from (`query.py:5074`) - `derive_budgets` of the manager's rc
+    /// for the manager's own bundle (`manager.py:335`), whatever a host's
+    /// bundle says for its own.
+    pub max_context: i64,
     /// `context.system_prompt_sections`: the config's sections, then the
     /// run's catalogue block, then the loaded skills' - what the request's
     /// system message is made of.
@@ -994,7 +1004,7 @@ impl RoundContext {
         cx: &CallCx,
         snapshot: HistorySnapshot,
         estimate: HistoryEstimate,
-        tools: Vec<ToolDefinition>,
+        tools: Arc<[ToolDefinition]>,
         skill_index_block: &str,
     ) -> Result<Self, TurnError> {
         let request::LlmHistory {
@@ -1017,7 +1027,8 @@ impl RoundContext {
         let loaded = skills::skill_loaded_bundles(engine);
         // The bundle's `messages` and `tools` are the lists handed in,
         // which the round keeps itself: only the rest is worked out.
-        let frame = engine.context_manager().context_frame(
+        let manager = engine.context_manager();
+        let frame = manager.context_frame(
             history.last().map(|m| m.as_ref()),
             &loaded,
             &engine.config().system_prompt_sections,
@@ -1026,46 +1037,29 @@ impl RoundContext {
         Ok(Self {
             history,
             estimate,
-            tools: Arc::from(tools),
+            tools,
+            max_context: derive_budgets(&manager.rc()).max_context,
             system_sections: frame.system_prompt_sections,
             active_language: frame.active_language,
             evicted,
         })
     }
 
-    /// The round a host's `build_context` returned `bundle` for. The output
-    /// budget is sized from the rc's `max_context` (`derive_budgets`), so a
-    /// bundle whose budgets say otherwise is refused rather than sized from
-    /// a figure it did not give.
+    /// The round a host's `build_context` returned `bundle` for: its
+    /// messages, tools and sections, and its `budgets.max_context` the
+    /// output budget is sized from, as the reference's request reads them.
     fn of_host_bundle(
         engine: &QueryEngine,
         bundle: crate::runtime::query_engine::HostContextBundle,
         evicted: Vec<String>,
     ) -> Result<Self, TurnError> {
-        let max_context = derive_budgets(&engine.rc()).max_context;
-        if bundle.max_context != max_context {
-            return Err(TurnError::Port(crate::ports::PortError::exception(
-                [
-                    "protocore._rs.UnbuiltError",
-                    "builtins.NotImplementedError",
-                    "builtins.RuntimeError",
-                    "builtins.Exception",
-                ],
-                format!(
-                    "a ContextBundle whose budgets.max_context ({}) is not derive_budgets(rc)'s \
-                     ({max_context}) is not built yet: the native turn sizes the request's output \
-                     budget from the rc, and engine.context_manager.build_context returned other \
-                     budgets",
-                    bundle.max_context
-                ),
-            )));
-        }
         let snapshot: HistorySnapshot = bundle.messages.iter().cloned().collect();
         let estimate = engine.estimate_history(&snapshot);
         Ok(Self {
             history: bundle.messages,
             estimate,
             tools: Arc::from(bundle.tools),
+            max_context: bundle.max_context,
             system_sections: bundle.system_prompt_sections,
             active_language: bundle.active_language,
             evicted,
@@ -1074,7 +1068,7 @@ impl RoundContext {
 
     /// The context of the next message, after a tool round (`:4865-4875`).
     pub async fn next(engine: &QueryEngine, cx: &mut CallCx) -> Result<Self, TurnError> {
-        let tools = build_tool_surface(engine, cx)?;
+        let tools = Arc::from(build_tool_surface(engine, cx)?);
         let (snapshot, replaced) = engine.history_kept();
         let estimate = engine.estimate_history(&snapshot);
         let kept = snapshot.clone();

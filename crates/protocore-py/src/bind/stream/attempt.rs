@@ -421,12 +421,17 @@ fn bundle_context(engine: &QueryEngine, bundle: &Bound<'_, PyAny>) -> PyResult<R
         .map(|s| s?.extract::<String>())
         .collect::<PyResult<Vec<_>>>()?;
     let active_language: String = bundle.getattr("active_language")?.extract()?;
+    let max_context: i64 = bundle
+        .getattr("budgets")?
+        .getattr("max_context")?
+        .extract()?;
     let snapshot: HistorySnapshot = history.iter().cloned().collect();
     let estimate = engine.estimate_history(&snapshot);
     Ok(RoundContext {
         history,
         estimate,
         tools: Arc::from(tools),
+        max_context,
         system_sections,
         active_language,
         evicted: Vec::new(),
