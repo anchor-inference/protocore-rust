@@ -514,7 +514,10 @@ fn build_declared_fields(py: Python<'_>, name: &str) -> PyResult<Py<PyDict>> {
                     rebuilt: OnceLock::new(),
                     fallback: OnceLock::new(),
                     made_by: OnceLock::new(),
-                    assigned: std::sync::Mutex::new(Assigned::default()),
+                    assigned: protocore::exec::lock::LevelLock::new(
+                        protocore::exec::lock::Level::Cell,
+                        Assigned::default(),
+                    ),
                 },
             )?,
         )?;
@@ -570,7 +573,7 @@ pub(crate) struct PyFieldInfo {
     /// A default (or default factory) a caller assigned in place of the
     /// catalog's (`model_fields[name].default = value`), which
     /// `model_rebuild(force=True)` makes the class's (`model_api`).
-    assigned: std::sync::Mutex<Assigned>,
+    assigned: protocore::exec::lock::LevelLock<Assigned>,
 }
 
 /// What a caller assigned to a field's `default` and `default_factory`.
@@ -740,11 +743,7 @@ pub(crate) fn evaluate(
 impl PyFieldInfo {
     /// Run `f` on what a caller assigned.
     fn assigned<R>(&self, f: impl FnOnce(&mut Assigned) -> R) -> R {
-        let mut held = self
-            .assigned
-            .lock()
-            .unwrap_or_else(|poison| poison.into_inner());
-        f(&mut held)
+        self.assigned.with(f)
     }
 
     /// The default the catalog declares, read in the namespace the
@@ -871,7 +870,9 @@ impl PyFieldInfo {
                 "cannot delete the default of a field",
             ));
         };
-        self.assigned(|a| a.default = Some(value.unbind()));
+        // The default it replaces is let go of after the lock.
+        let replaced = self.assigned(|a| a.default.replace(value.unbind()));
+        drop(replaced);
         Ok(())
     }
 
@@ -884,7 +885,8 @@ impl PyFieldInfo {
             ));
         };
         let py = value.py();
-        self.assigned(|a| a.factory = Some(value.unbind()));
+        let replaced = self.assigned(|a| a.factory.replace(value.unbind()));
+        drop(replaced);
         // A factory set to `None` leaves the default to say what is left out.
         let _ = py;
         Ok(())
@@ -1348,11 +1350,7 @@ fn as_annotated(
 /// pair for the process: `FieldInfo.annotation` hands out this object, and
 /// a field of a `Literal` reads back as one of its arguments
 /// ([`literal_choice`]), so the two are the same objects.
-pub(crate) fn resolved_annotation(
-    py: Python<'_>,
-    module: &str,
-    text: &str,
-) -> PyResult<Py<PyAny>> {
+pub(crate) fn resolved_annotation(py: Python<'_>, module: &str, text: &str) -> PyResult<Py<PyAny>> {
     static KNOWN: pyo3::sync::PyOnceLock<Py<PyDict>> = pyo3::sync::PyOnceLock::new();
     let known = KNOWN.get_or_init(py, || PyDict::new(py).unbind()).bind(py);
     if let Some(found) = known.get_item((module, text))? {

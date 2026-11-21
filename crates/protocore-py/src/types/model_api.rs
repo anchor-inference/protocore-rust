@@ -26,8 +26,10 @@
 
 use std::collections::HashMap;
 use std::ffi::CString;
+use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex};
+
+use protocore::exec::lock::{Level, LevelLock};
 
 use pyo3::prelude::*;
 use pyo3::types::{PyDict, PyModule, PyType};
@@ -42,6 +44,11 @@ enum Changed {
 
 type Defaults = Arc<Vec<(String, Changed)>>;
 
+/// The changed defaults of each rebuilt class, by the address of its type
+/// object, with the type itself (so the address names it while the entry
+/// lives).
+type Table = HashMap<usize, (Py<PyType>, Defaults)>;
+
 /// Whether any class was rebuilt with a changed default: read by every
 /// constructor first.
 static ANY: AtomicBool = AtomicBool::new(false);
@@ -49,36 +56,36 @@ static ANY: AtomicBool = AtomicBool::new(false);
 /// The changed defaults of each rebuilt class, by the address of its type
 /// object (a class object lives as long as an entry names it: its type is
 /// held below).
-static CHANGED: Mutex<Option<HashMap<usize, (Py<PyType>, Defaults)>>> = Mutex::new(None);
+static CHANGED: LevelLock<Option<Table>> = LevelLock::new(Level::Cell, None);
 
 /// The models whose constructors read the changed defaults
 /// ([`note_reader`]): a rebuild of another class that changes a default is
 /// refused rather than ignored.
-static READERS: Mutex<Vec<&'static str>> = Mutex::new(Vec::new());
+static READERS: LevelLock<Vec<&'static str>> = LevelLock::new(Level::Cell, Vec::new());
 
 /// `model`'s constructors put in the changed defaults of a rebuild.
 pub(crate) fn note_reader(model: &'static str) {
-    let mut readers = READERS.lock().unwrap_or_else(|poison| poison.into_inner());
-    if !readers.contains(&model) {
-        readers.push(model);
-    }
+    READERS.with(|readers| {
+        if !readers.contains(&model) {
+            readers.push(model);
+        }
+    });
 }
 
 fn reads_defaults(model: &str) -> bool {
-    READERS
-        .lock()
-        .unwrap_or_else(|poison| poison.into_inner())
-        .contains(&model)
+    READERS.with(|readers| readers.contains(&model))
 }
 
 fn defaults_of(cls: &Bound<'_, PyType>) -> Option<Defaults> {
     if !ANY.load(Ordering::Acquire) {
         return None;
     }
-    let held = CHANGED.lock().unwrap_or_else(|poison| poison.into_inner());
-    held.as_ref()?
-        .get(&(cls.as_ptr() as usize))
-        .map(|(_, defaults)| defaults.clone())
+    let key = cls.as_ptr() as usize;
+    CHANGED.with(|held| {
+        held.as_ref()?
+            .get(&key)
+            .map(|(_, defaults)| defaults.clone())
+    })
 }
 
 /// `given` with the changed defaults of `cls` put in for the fields it leaves
@@ -134,7 +141,11 @@ pub(crate) fn refuse_rebuilt_defaults_filter(
     if !ANY.load(Ordering::Acquire) {
         return Ok(());
     }
-    let Some(asked) = kwargs.map(|k| k.get_item("exclude_defaults")).transpose()?.flatten() else {
+    let Some(asked) = kwargs
+        .map(|k| k.get_item("exclude_defaults"))
+        .transpose()?
+        .flatten()
+    else {
         return Ok(());
     };
     if !asked.is_truthy()? {
@@ -211,15 +222,23 @@ pub(crate) fn rebuild(
         )));
     }
     let key = cls.as_ptr() as usize;
-    let mut held = CHANGED.lock().unwrap_or_else(|poison| poison.into_inner());
-    let table = held.get_or_insert_with(HashMap::new);
-    if changed.is_empty() {
-        table.remove(&key);
-    } else {
-        table.insert(key, (cls.clone().unbind(), Arc::new(changed)));
-    }
-    ANY.store(!table.is_empty(), Ordering::Release);
-    Ok(pyo3::types::PyBool::new(py, true).to_owned().into_any().unbind())
+    let entry = (!changed.is_empty()).then(|| (cls.clone().unbind(), Arc::new(changed)));
+    // What the table held before is let go of after the lock: dropping a
+    // Python object may run Python code.
+    let replaced = CHANGED.with(|held| {
+        let table = held.get_or_insert_with(HashMap::new);
+        let replaced = match entry {
+            Some(entry) => table.insert(key, entry),
+            None => table.remove(&key),
+        };
+        ANY.store(!table.is_empty(), Ordering::Release);
+        replaced
+    });
+    drop(replaced);
+    Ok(pyo3::types::PyBool::new(py, true)
+        .to_owned()
+        .into_any()
+        .unbind())
 }
 
 /// The JSON schema of `cls` with the changed defaults of its rebuild stated.
