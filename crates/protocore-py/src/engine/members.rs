@@ -168,18 +168,22 @@ impl QueryEngineCore {
     }
 
     /// `_interrupt_expiry_ms(created_at_ms)`: when a parked wait made at
-    /// `created_at_ms` expires, or `None` without a time to live.
-    fn _interrupt_expiry_ms(slf: &Bound<'_, Self>, created_at_ms: i64) -> PyResult<Option<i64>> {
-        let seconds: i64 = slf
+    /// `created_at_ms` expires, or `None` without a time to live. Python's
+    /// arithmetic, as the pin's: an integer past 64 bits is one, not an
+    /// overflow, and a value of another type answers as `+` and `*` do.
+    fn _interrupt_expiry_ms<'py>(
+        slf: &Bound<'py, Self>,
+        created_at_ms: &Bound<'py, PyAny>,
+    ) -> PyResult<Option<Bound<'py, PyAny>>> {
+        let seconds = slf
             .as_any()
             .getattr("config")?
             .getattr("rc")?
-            .getattr("pending_interrupt_ttl_seconds")?
-            .extract()?;
-        if seconds <= 0 {
+            .getattr("pending_interrupt_ttl_seconds")?;
+        if seconds.le(0)? {
             return Ok(None);
         }
-        Ok(Some(created_at_ms + seconds * 1000))
+        Ok(Some(created_at_ms.add(seconds.mul(1000)?)?))
     }
 
     /// `_project_public_turn_event(event)`: the events the public delivery
