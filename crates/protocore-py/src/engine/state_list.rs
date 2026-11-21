@@ -2309,10 +2309,10 @@ pub(crate) fn look_queues(watch: &Arc<QueueWatch>, weak: &Arc<Py<PyAny>>) {
             };
             // No caller to raise to from inside a read: an error leaves the
             // state as it was, and the next look tries again.
-            if core.get().settle_queues(py).is_err() {
-                if let Some(watch) = core.get().queue_watch() {
-                    watch.mark();
-                }
+            if core.get().settle_queues(py).is_err()
+                && let Some(watch) = core.get().queue_watch()
+            {
+                watch.mark();
             }
         }
     };
