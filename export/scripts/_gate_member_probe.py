@@ -30,7 +30,7 @@ import pkgutil
 import sys
 import warnings
 
-SKIPPED = (".tests_support", "._rs", "._native", ".testing")
+SKIPPED = ("._rs", "._native", ".testing")
 
 
 def _classes() -> dict[str, type]:
