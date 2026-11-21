@@ -527,7 +527,7 @@ struct Built {
     watch: Arc<super::history::Watch>,
     /// What the live-control queues hold of the host's: a plain list it
     /// assigned, put into the state before the crate reads the queues
-    /// (`state_list::look_queues`).
+    /// (`history::look`, `state_list::read_queues`).
     queues: Arc<super::state_list::QueueWatch>,
     stop_event: Py<StopEvent>,
     /// `weakref.ref(self)`: the object as native callbacks hand it to the
@@ -1410,19 +1410,23 @@ impl QueryEngineCore {
                 .unbind();
             // Before the crate reads its history, the messages Python may have
             // changed in place are looked at (`history::look`).
-            // So are the lists of the host's the live-control queues hold
-            // (`state_list::look_queues`): every reader of the queues looks
-            // first too.
+            // So are the lists of the host's the live-control queues hold, in
+            // the same look (`state_list::QueueWatch::due`): every reader of
+            // the queues looks first too.
             let watch = super::history::Watch::new();
             let queues = super::state_list::QueueWatch::new();
             native.look_before_history({
                 let watch = watch.clone();
                 let queues = queues.clone();
                 let weak = Arc::new(weak.clone_ref(py));
-                Arc::new(move || {
-                    super::history::look(&watch, &weak);
-                    super::state_list::look_queues(&queues, &weak);
-                })
+                Arc::new(move || super::history::look(&watch, &queues, &weak))
+            });
+            // A placement out of a queue reads the host's list of it where
+            // that list can no longer change (`state_list::read_queues`).
+            native.read_queues_with({
+                let queues = queues.clone();
+                let weak = Arc::new(weak.clone_ref(py));
+                Arc::new(move |job| super::state_list::read_queues(&queues, &weak, job))
             });
             let built = Built {
                 stop_event: Py::new(py, StopEvent::new(py, native.clone()))?,

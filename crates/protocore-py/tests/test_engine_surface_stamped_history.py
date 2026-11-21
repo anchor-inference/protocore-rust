@@ -215,3 +215,30 @@ def test_a_message_reached_through_the_persisted_marker_is_looked_at() -> None:
     held[7]().metadata["held"] = 1
     _look(engine)
     assert _stored_metadata(engine)[7]["held"] == 1
+
+
+def test_a_hand_over_with_nothing_new_leaves_the_messages_passed_by() -> None:
+    from protocore.runtime.history_persist import persist_history
+
+    engine = _stamped(30)
+    sealed = _needs(engine, "_sealed")
+    handed: list = []
+    engine.persist_history_delta = lambda eng, delta: handed.append(delta)
+    persist_history(engine)  # the first hand-over: every message, to the store
+    assert len(handed) == 1 and len(handed[0].history) == 30
+    _look(engine)
+    assert sealed() == 0, "the store still holds the messages it was handed"
+    delta = handed.pop()
+    delta.history[2].metadata["stored_as"] = "row-2"
+    del delta
+    _look(engine)
+    assert _stored_metadata(engine)[2]["stored_as"] == "row-2"
+    _look(engine)
+    assert sealed() == 30
+    # Nothing new since: the store is not called, and nothing of the host
+    # was handed a message, so a look still passes every one by.
+    persist_history(engine)
+    assert not handed
+    assert sealed() == 30
+    _look(engine)
+    assert sealed() == 30

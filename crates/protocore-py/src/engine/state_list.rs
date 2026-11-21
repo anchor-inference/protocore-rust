@@ -2108,8 +2108,9 @@ state_field_queue!(FollowUpQueue, follow_up, "_follow_up_queue");
 // queue is the engine state's, so a plain list the host assigns is held as
 // the attribute's value (the attribute reads `q` itself) and put into the
 // state before every native read of the queues: the look the crate makes
-// before it reads its history ([`look_queues`]), which a reader of the
-// queues makes too. Once the turn has assigned the queue afresh - or a
+// before it reads its history (`history::look`, [`QueueWatch::due`]), which
+// a reader of the queues makes too, and the placement of the turn
+// ([`read_queues`]). Once the turn has assigned the queue afresh - or a
 // resume has - the list is let go of, as the pin's old list is.
 
 /// The two queues: which holds a list the host assigned, and what the state
@@ -2176,6 +2177,14 @@ impl QueueWatch {
     fn take_host_ran(&self) -> bool {
         use std::sync::atomic::Ordering;
         self.host_ran.load(Ordering::Acquire) && self.host_ran.swap(false, Ordering::AcqRel)
+    }
+
+    /// The engine's look before a native read
+    /// (`QueryEngine::look_before_history`, `history::look`) has the lists
+    /// put in: one is held for a queue and code of the host ran since the
+    /// last look. Read without the GIL; takes the note that the code ran.
+    pub(crate) fn due(&self) -> bool {
+        self.attached.load(std::sync::atomic::Ordering::Acquire) && self.take_host_ran()
     }
 
     fn set(&self, field: ListField, attached: Option<QueueHeld>) {
@@ -2286,59 +2295,65 @@ pub(crate) fn settle_attached(
     })
 }
 
-/// The engine's look before a native read (`QueryEngine::look_before_history`)
-/// for the queues: when a list of the host's is held for one and code of the
-/// host ran since the last look, the lists are put into the state
-/// (`QueryEngineCore::settle_queues`) of the engine `weak` refers to. Taken
-/// the way the history's look takes the GIL (`history::look`).
-pub(crate) fn look_queues(watch: &Arc<QueueWatch>, weak: &Arc<Py<PyAny>>) {
-    if !watch.attached.load(std::sync::atomic::Ordering::Acquire) {
-        return;
-    }
-    if !watch.take_host_ran() {
-        return;
-    }
-    let settle = {
-        let weak = weak.clone();
-        move |py: Python<'_>| {
-            let Ok(engine) = weak.bind(py).call0() else {
-                return;
-            };
-            let Ok(core) = engine.cast::<super::core::QueryEngineCore>() else {
-                return;
-            };
-            // No caller to raise to from inside a read: an error leaves the
-            // state as it was, and the next look tries again.
-            if core.get().settle_queues(py).is_err()
-                && let Some(watch) = core.get().queue_watch()
-            {
-                watch.mark();
-            }
-        }
-    };
-    if crate::rt::runtime::on_runtime_thread() {
-        match crate::rt::drive::current_drive() {
-            Some(drive) => {
-                let looked = drive.on_loop_blocking(move |py| {
-                    settle(py);
-                    Some(())
-                });
-                if looked.is_none() {
-                    watch.mark();
-                }
-            }
-            None => watch.mark(),
-        }
-    } else if protocore::exec::lock::locks_held() == 0 {
-        if crate::rt::gil::py_try_enter(settle).is_err() {
-            watch.mark();
-        }
-    } else {
-        watch.mark();
-    }
-}
-
 /// Both live-control queues.
 pub(crate) fn queue_fields() -> [ListField; 2] {
     QUEUES
+}
+
+/// Put the lists of the host's the live-control queues hold into the state
+/// of the engine `weak` refers to (`QueryEngineCore::settle_queues`).
+pub(crate) fn settle_of(weak: &Arc<Py<PyAny>>) -> impl FnOnce(Python<'_>) + Send + 'static {
+    let weak = weak.clone();
+    move |py: Python<'_>| {
+        let Ok(engine) = weak.bind(py).call0() else {
+            return;
+        };
+        let Ok(core) = engine.cast::<super::core::QueryEngineCore>() else {
+            return;
+        };
+        // No caller to raise to from inside a read: an error leaves the
+        // state as it was, and the next look tries again.
+        if core.get().settle_queues(py).is_err()
+            && let Some(watch) = core.get().queue_watch()
+        {
+            watch.mark();
+        }
+    }
+}
+
+/// The engine's queue reader (`QueryEngine::read_queues_with`): a placement
+/// out of the live-control queues, `job`, runs under the GIL right after the
+/// lists of the host's the queues hold are put into the state, whether or
+/// not code of the host ran since the last look - another thread of the
+/// host may have appended to one meanwhile, with nothing the extension
+/// sees. Under the GIL no thread of the host changes a list until the job
+/// has assigned what is left, as on the reference, where the turn reads
+/// `engine._steer_queue` and assigns the rest in one stretch of bytecode. A
+/// worker of the runtime runs it on the loop, as the look does. With no list
+/// held, the job runs right here.
+pub(crate) fn read_queues(
+    watch: &Arc<QueueWatch>,
+    weak: &Arc<Py<PyAny>>,
+    job: Box<dyn FnOnce() + Send>,
+) {
+    if !watch.attached.load(std::sync::atomic::Ordering::Acquire) {
+        return job();
+    }
+    let settle = settle_of(weak);
+    let run = move |py: Python<'_>| {
+        settle(py);
+        job();
+    };
+    if crate::rt::runtime::on_runtime_thread() {
+        if let Some(drive) = crate::rt::drive::current_drive() {
+            // Unrun when the loop is gone: the crate runs it then.
+            let _ = drive.on_loop_blocking(move |py| {
+                run(py);
+                Some(())
+            });
+        }
+    } else if protocore::exec::lock::locks_held() == 0 {
+        // Unrun when the GIL cannot be taken: the crate runs it then.
+        let _ = crate::rt::gil::py_try_enter(run);
+    }
 }
