@@ -138,3 +138,23 @@ def test_live_controls_read_the_run_mode_the_host_config_holds_now() -> None:
     object.__setattr__(engine.config, "run_mode", "deep")
     with pytest.raises(ValueError, match="deep_requires_thinking"):
         engine.apply_live_controls(thinking_enabled=False)
+
+
+def test_a_wait_whose_expiry_is_past_64_bits_is_refused_and_not_parked() -> None:
+    # The pin's expiry is a Python int; a parked interrupt of the crate holds
+    # 64 bits, so an expiry past them is refused loudly, never wrapped.
+    import pytest
+
+    from protocore._rs import UnbuiltError
+
+    engine = QueryEngine(
+        config=QueryEngineConfig(run_id="run-1", tenant_id="t", session_id="s", model_name="m",
+                                 rc=LoopConstants(model_context_window=4096,
+                                                  pending_interrupt_ttl_seconds=2**62)),
+        llm_provider=InMemoryLLMProvider(), tool_registry=InMemoryToolRegistry(),
+        event_stream=InMemoryEventStream(), hook_manager=InMemoryHookManager(),
+        skill_store=InMemorySkillStore(), blob_store=InMemoryBlobStore(),
+    )
+    with pytest.raises(UnbuiltError, match=r"expires past 64 bits"):
+        engine.mark_pending_approval("call-1", tool_name="shell")
+    assert engine.pending_interrupts == ()
