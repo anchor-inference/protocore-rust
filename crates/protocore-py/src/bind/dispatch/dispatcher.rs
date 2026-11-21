@@ -951,8 +951,13 @@ impl PyToolDispatcher {
     /// `object.__setattr__`, except a private step or state of the pin's
     /// dispatcher that the native one never reads: the write is
     /// `UnbuiltError` (`surface/unbuilt/overrides.rs`), not a value nothing
-    /// reads. Native, so an assignment costs no Python frame.
-    fn __setattr__(
+    /// reads. Native, so an assignment costs no Python frame. The class's
+    /// `__setattr__` once the refusals are installed
+    /// (`overrides::install_refusing_setattr`), a method rather than the
+    /// slot, so `object.__setattr__` on an object of a subclass is the
+    /// generic write on every interpreter, as on the pin.
+    #[pyo3(name = "__protocore_refusing_setattr__")]
+    fn refusing_setattr(
         slf: &Bound<'_, Self>,
         name: &Bound<'_, PyAny>,
         value: &Bound<'_, PyAny>,
@@ -966,10 +971,6 @@ impl PyToolDispatcher {
             )?;
         }
         crate::rt::pyobj::generic_setattr(slf.as_any(), name, Some(value))
-    }
-
-    fn __delattr__(slf: &Bound<'_, Self>, name: &Bound<'_, PyAny>) -> PyResult<()> {
-        crate::rt::pyobj::generic_setattr(slf.as_any(), name, None)
     }
 
     /// `ToolDispatcher(*, registry, permission_gate, hook_manager=None,
