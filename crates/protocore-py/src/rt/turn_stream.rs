@@ -721,6 +721,8 @@ fn step_in(
         let request = drive.pop();
         if request.is_some() {
             drive.step_clock.lap(Span::RequestWait);
+            // Whatever it is, code of the host runs next.
+            drive.before_host(py);
         }
         match request {
             Some(Request::Event { event, ack }) => {
@@ -839,6 +841,7 @@ fn step_in(
                         return Outcome::Raise(err);
                     }
                     in_step.comes_back = true;
+                    drive.before_host(py);
                     drive.step_clock.lap(Span::RequestWait);
                     return Outcome::Yield(fut);
                 }
@@ -861,6 +864,8 @@ fn step_in(
                         drive.wake_consumer();
                     }
                 }
+                // The loop's other tasks run next.
+                drive.before_host(py);
                 drive.step_clock.lap(Span::RequestWait);
                 return Outcome::Yield(fut);
             }
