@@ -88,6 +88,9 @@ pub(crate) struct EngineCell {
     /// One bit per name of `held::SNAPSHOT_ONLY` whose record the snapshot
     /// cannot carry yet: a non-empty list, or a held value.
     pub(crate) records: AtomicU64,
+    /// The `ToolDefinition` objects a host's `build_context` was last
+    /// handed, kept from turn to turn while the surface stays the same.
+    pub(crate) tool_objects: LevelLock<Option<Arc<super::host::ToolObjects>>>,
 }
 
 impl EngineCell {
@@ -1258,6 +1261,7 @@ impl QueryEngineCore {
                 host_lifecycle: std::sync::atomic::AtomicBool::new(false),
                 host_request_estimate: std::sync::atomic::AtomicBool::new(false),
                 records: AtomicU64::new(0),
+                tool_objects: LevelLock::new(Level::Cell, None),
             }),
             objects: PyDict::new(py).unbind(),
             held: Arc::new(super::held::Held::new(py)),
