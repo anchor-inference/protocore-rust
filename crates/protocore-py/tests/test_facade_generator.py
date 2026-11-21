@@ -265,3 +265,61 @@ def test_a_kept_module_cannot_also_take_names_from_the_extension(
         root = pinned_tree()
     with pytest.raises(SystemExit, match="keeps as the pin's file"):
         gen_facade.build(root)
+
+
+# ---- pin_python_modules: a module kept as the pin's file, importing the package --
+
+SUBCLASSED_MODULE = "protocore.tests_support.adapters"
+
+
+def _pin_python_modules(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, area: str, *qualnames: str) -> None:
+    listed = ", ".join(f'"{q}"' for q in qualnames)
+    (tmp_path / f"{area}.toml").write_text(f'area = "{area}"\npin_python_modules = [{listed}]\n', encoding="utf-8")
+    monkeypatch.setattr(gen_facade, "NATIVE_FRAGMENTS", tmp_path)
+
+
+def test_a_module_whose_classes_a_host_subclasses_is_kept_although_it_imports_the_package(
+    modules: dict[str, gen_facade.Module], tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    area = load_owners().owner_of("python/protocore/tests_support/adapters.py")
+    _pin_python_modules(tmp_path, monkeypatch, area, SUBCLASSED_MODULE)
+    assert gen_facade.load_pin_modules(modules) == {"tests_support/adapters": area}
+
+
+def test_a_module_that_imports_the_package_is_still_refused_as_a_pure_one(
+    modules: dict[str, gen_facade.Module], tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    area = load_owners().owner_of("python/protocore/tests_support/adapters.py")
+    _pin_modules(tmp_path, monkeypatch, area, SUBCLASSED_MODULE)
+    with pytest.raises(SystemExit):
+        gen_facade.load_pin_modules(modules)
+    assert "pin_modules: the pin's tests_support/adapters.py imports from the package" in capsys.readouterr().err
+
+
+@pytest.mark.parametrize(
+    ("qualname", "why"),
+    [
+        ("protocore.tests_support.no_such_module", "pin_python_modules: the pin has no module"),
+        ("protocore.testing", "pin_python_modules: protocore.testing is a shim of the generator already"),
+    ],
+)
+def test_a_subclassed_module_is_held_to_the_other_checks(
+    modules: dict[str, gen_facade.Module], tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str], qualname: str, why: str,
+) -> None:
+    area = load_owners().owner_of("python/protocore/tests_support/adapters.py")
+    _pin_python_modules(tmp_path, monkeypatch, area, qualname)
+    with pytest.raises(SystemExit):
+        gen_facade.load_pin_modules(modules)
+    assert why in capsys.readouterr().err
+
+
+def test_a_subclassed_module_of_another_area_is_refused(
+    modules: dict[str, gen_facade.Module], tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    _pin_python_modules(tmp_path, monkeypatch, "gate", SUBCLASSED_MODULE)
+    with pytest.raises(SystemExit):
+        gen_facade.load_pin_modules(modules)
+    assert "belongs to area providers, not gate" in capsys.readouterr().err

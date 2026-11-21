@@ -39,7 +39,8 @@ A module an area's fragment lists under ``pin_modules`` is copied byte for
 byte as well (kind ``shim``), although the crate translates it: a host reads
 that file on its own, outside the package, so the facade keeps the pin's
 file, which imports nothing of the package, and the area checks its
-translation against it (:func:`load_pin_modules`).
+translation against it (:func:`load_pin_modules`); so is a module listed
+under ``pin_python_modules``, whose classes a host subclasses.
 ``export/facade/overrides.toml`` names declarations that would otherwise be
 copied but cannot be at import time, each with its reason.
 
@@ -590,8 +591,13 @@ def load_pin_modules(modules: dict[str, Module]) -> dict[str, str]:
     generator copies as a shim already, one whose facade file the fragment's
     area (or its ``module_area``) does not own, and one whose pin file
     imports anything of the package: the point of keeping the file is that it
-    loads on its own, without the package. That a fragment lists no names of
-    such a module is checked when the facade is built (:func:`build`).
+    loads on its own, without the package. A fragment lists under
+    ``pin_python_modules`` a module kept as the pin's file for another
+    reason, which is held to every check but the last: a host subclasses its
+    classes and reaches into their state, which only the pin's own classes
+    hold as the pin does, and the file imports the package as the pin's does.
+    That a fragment lists no names of such a module is checked when the
+    facade is built (:func:`build`).
     """
     owners = load_owners()
     listed: dict[str, str] = {}
@@ -600,22 +606,24 @@ def load_pin_modules(modules: dict[str, Module]) -> dict[str, str]:
         rel = _shown(fragment)
         data = tomllib.loads(fragment.read_text(encoding="utf-8"))
         module_area = data.get("module_area", fragment.stem)
-        for qualname in data.get("pin_modules", []):
+        listings = [(key, qualname, key == "pin_modules")
+                    for key in ("pin_modules", "pin_python_modules") for qualname in data.get(key, [])]
+        for key, qualname, pure in listings:
             path = module_path(qualname)
             mod = modules.get(path or "") or modules.get(f"{path}/__init__")
             if mod is None:
-                problems.append(f"{rel}: pin_modules: the pin has no module {qualname}")
+                problems.append(f"{rel}: {key}: the pin has no module {qualname}")
                 continue
             if mod.path in listed:
-                problems.append(f"{qualname} is in pin_modules of both {listed[mod.path]} and {fragment.stem}")
+                problems.append(f"{qualname} is kept as the pin's file by both {listed[mod.path]} and {fragment.stem}")
                 continue
             if is_shim(mod.path):
-                problems.append(f"{rel}: pin_modules: {qualname} is a shim of the generator already")
+                problems.append(f"{rel}: {key}: {qualname} is a shim of the generator already")
                 continue
             facade_file = f"python/protocore/{mod.path}.py"
             file_owner = owners.owner_of(facade_file)
             if file_owner != module_area:
-                problems.append(f"{rel}: pin_modules: {facade_file} belongs to area {file_owner}, not {module_area} "
+                problems.append(f"{rel}: {key}: {facade_file} belongs to area {file_owner}, not {module_area} "
                                 "(export/owners.d/)")
                 continue
             def of_package(name: str | None) -> bool:
@@ -626,8 +634,8 @@ def load_pin_modules(modules: dict[str, Module]) -> dict[str, str]:
                 if isinstance(node, ast.ImportFrom) and (node.level or of_package(node.module))
                 or isinstance(node, ast.Import) and any(of_package(a.name) for a in node.names)
             )
-            if lines:
-                problems.append(f"{rel}: pin_modules: the pin's {mod.path}.py imports from the package "
+            if pure and lines:
+                problems.append(f"{rel}: {key}: the pin's {mod.path}.py imports from the package "
                                 f"(line {', '.join(map(str, lines))}), so it does not load on its own")
                 continue
             listed[mod.path] = fragment.stem
