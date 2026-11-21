@@ -157,6 +157,31 @@ def _why(exc: BaseException) -> str:
 # --- the pieces of a run ---------------------------------------------------------
 
 
+# The lane of this run (``--lane``): which in-memory adapters a turn is built with.
+LANE = "native"
+
+
+def adapters(lane: str | None = None) -> Any:
+    """The module the six in-memory adapters of a turn come from.
+
+    The wheel's native lane builds the turn with the extension's native twins
+    (``protocore._rs._testing``), the provider, blob store and event stream of
+    which the engine takes as its native ports: the turn without the cost of a
+    Python test double, which is what the targets judge. The reference and the
+    wheel's compat lane use the pin's Python adapters of
+    ``protocore.tests_support.adapters``, which the wheel ships as they are.
+    """
+    if (lane or LANE) == "native":
+        try:
+            import protocore._rs._testing as native  # noqa: PLC0415
+        except ImportError:
+            native = None
+        if native is not None:
+            return native
+    import protocore.tests_support.adapters as python  # noqa: PLC0415
+    return python
+
+
 def _api():
     from protocore.contracts.llm import LLMStreamEvent
     from protocore.contracts.runtime_constants import LoopConstants
@@ -164,8 +189,11 @@ def _api():
     from protocore.contracts.types import (Message, MessageRole, StopReason, TextBlock, ToolDefinition,
                                            ToolParameterSchema, ToolResult)
     from protocore.runtime.query_engine import QueryEngine, QueryEngineConfig
-    from protocore.tests_support.adapters import (InMemoryBlobStore, InMemoryEventStream, InMemoryHookManager,
-                                                  InMemoryLLMProvider, InMemorySkillStore, InMemoryToolRegistry)
+    found = adapters()
+    InMemoryBlobStore, InMemoryEventStream, InMemoryHookManager, InMemoryLLMProvider, InMemorySkillStore, \
+        InMemoryToolRegistry = (getattr(found, name) for name in (
+            "InMemoryBlobStore", "InMemoryEventStream", "InMemoryHookManager", "InMemoryLLMProvider",
+            "InMemorySkillStore", "InMemoryToolRegistry"))
     return locals()
 
 
@@ -581,7 +609,8 @@ def scenario_memory(api: dict, repeat: int) -> list[Result]:
     a, b = rows[("anon", "history")], rows[("anon", "turns")]
     counted: list[list[int] | None] = []
     for _ in range(max(1, min(repeat, 3))):
-        proc = subprocess.run([sys.executable, __file__, "--memory-child"], capture_output=True, text=True)
+        proc = subprocess.run([sys.executable, __file__, "--memory-child", "--lane", LANE], capture_output=True,
+                              text=True)
         try:
             data = json.loads(proc.stdout.strip().splitlines()[-1])
         except (ValueError, IndexError):
@@ -667,6 +696,7 @@ def _config(impl: str, lane: str) -> dict:
         info["tokio_workers"] = os.environ.get("PROTOCORE_TOKIO_WORKERS", "default")
     except ImportError:
         info["extension"] = None
+    info["adapters"] = adapters(lane).__name__
     governor = "/sys/devices/system/cpu/cpu0/cpufreq/scaling_governor"
     info["governor"] = open(governor, encoding="ascii").read().strip() if os.path.exists(governor) else "n/a"
     return info
@@ -688,12 +718,14 @@ def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
     parser.add_argument("--impl", choices=("reference", "wheel"), required=False)
     parser.add_argument("--lane", choices=("native", "compat"), default="native",
-                        help="wheel only: native adapters, or Python subclasses through the compat lane")
+                        help="wheel only: the extension's native twins of the adapters, or the pin's Python ones")
     parser.add_argument("--repeat", type=int, default=5)
     parser.add_argument("--only", action="append", choices=sorted(SCENARIOS))
     parser.add_argument("--json", help="write every measured number here")
     parser.add_argument("--memory-child", action="store_true", help=argparse.SUPPRESS)
     args = parser.parse_args()
+    global LANE
+    LANE = args.lane
     if args.memory_child:
         memory_child()
         return 0
@@ -704,7 +736,7 @@ def main() -> int:
         raise SystemExit(f"--impl {args.impl}, but protocore here is {config['protocore']} "
                          f"(extension: {config['extension']}): run it with that implementation's interpreter")
     if args.impl == "wheel" and args.lane == "compat":
-        print("note: the compat lane uses the same Python adapters as the reference until the native ones land")
+        print("note: the compat lane uses the pin's Python adapters of protocore.tests_support, as the reference")
     label = {"reference": "R", "wheel": "N" if args.lane == "native" else "C"}[args.impl]
     print(f"== turn bench {label} ==")
     for key, value in config.items():
