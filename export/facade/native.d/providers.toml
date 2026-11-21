@@ -1,33 +1,21 @@
 # Names of the pin that the extension builds, for the providers area (the
-# pure providers, the provider chain and the in-memory test adapters). The
-# facade generator (export/scripts/gen_facade.py) imports each of them from
-# protocore._rs instead of binding a stand-in.
+# pure providers and the provider chain). The facade generator
+# (export/scripts/gen_facade.py) imports each of them from protocore._rs
+# instead of binding a stand-in.
 
 area = "providers"
+# protocore.tests_support is kept as the pin's files (pin_python_modules): a
+# host subclasses the in-memory adapters and reaches into their state
+# (`self._store`, `self._counter`, `self._calls`), which only the pin's own
+# classes hold as the pin does. The extension's native twins of six of them,
+# which the engine takes as its native ports, are protocore._rs._testing:
+# private, for the engine's own tests and the benchmark.
+pin_python_modules = [
+    "protocore.tests_support",
+    "protocore.tests_support.adapters",
+    "protocore.tests_support.runtime",
+]
 names = [
-    "protocore.tests_support.adapters.InMemoryWorkspace",
-    "protocore.tests_support.adapters._path_safe",
-    "protocore.tests_support.adapters.InMemoryMemory",
-    "protocore.tests_support.adapters._normalise_memory_text",
-    "protocore.tests_support.adapters._token_jaccard",
-    "protocore.tests_support.adapters.InMemoryRequestManifestSink",
-    "protocore.tests_support.adapters.ReplayLLMProvider",
-    "protocore.tests_support.adapters._REPLAY_TENANT",
-    "protocore.tests_support.adapters._response_from_events",
-    "protocore.tests_support.adapters.InMemorySessionStore",
-    "protocore.tests_support.adapters.InMemoryRunStore",
-    "protocore.tests_support.adapters.InMemoryTodoStorage",
-    "protocore.tests_support.adapters.InMemorySearchIndex",
-    "protocore.tests_support.adapters.InMemorySkillStore",
-    "protocore.tests_support.adapters.InMemoryToolRegistry",
-    "protocore.tests_support.adapters.InMemoryWorkHandle",
-    "protocore.tests_support.adapters.InMemoryWorkPool",
-    "protocore.tests_support.adapters.InMemoryAgentDispatch",
-    "protocore.tests_support.runtime.InMemoryRuntime",
-    "protocore.tests_support.runtime.build_in_memory_runtime",
-    "protocore.tests_support.adapters.InMemoryBlobStore",
-    "protocore.tests_support.adapters.InMemoryEventStream",
-    "protocore.tests_support.adapters.InMemoryHookManager",
     "protocore.providers.context_window._SMALLEST_WINDOW",
     "protocore.providers.context_window._LARGEST_WINDOW",
     "protocore.providers.context_window._STATED_WINDOW",
@@ -70,7 +58,6 @@ names = [
     "protocore.providers.text_tool_calls._canonical",
     "protocore.providers.text_tool_calls._dsml_arguments",
     "protocore.providers.text_tool_calls._looks_like_json",
-    "protocore.tests_support.adapters.InMemoryLLMProvider",
 ]
 dataclass_python = [
     "protocore.providers.context_window.FoundWindow",
