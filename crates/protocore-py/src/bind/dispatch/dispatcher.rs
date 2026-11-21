@@ -948,6 +948,30 @@ impl PyToolDispatcher {
 
 #[pymethods]
 impl PyToolDispatcher {
+    /// `object.__setattr__`, except a private step or state of the pin's
+    /// dispatcher that the native one never reads: the write is
+    /// `UnbuiltError` (`surface/unbuilt/overrides.rs`), not a value nothing
+    /// reads. Native, so an assignment costs no Python frame.
+    fn __setattr__(
+        slf: &Bound<'_, Self>,
+        name: &Bound<'_, PyAny>,
+        value: &Bound<'_, PyAny>,
+    ) -> PyResult<()> {
+        if let Ok(text) = name.extract::<&str>() {
+            crate::surface::unbuilt::overrides::refuse_assignment(
+                slf.as_any(),
+                "protocore.runtime.tool_dispatch",
+                "ToolDispatcher",
+                text,
+            )?;
+        }
+        crate::rt::pyobj::generic_setattr(slf.as_any(), name, Some(value))
+    }
+
+    fn __delattr__(slf: &Bound<'_, Self>, name: &Bound<'_, PyAny>) -> PyResult<()> {
+        crate::rt::pyobj::generic_setattr(slf.as_any(), name, None)
+    }
+
     /// `ToolDispatcher(*, registry, permission_gate, hook_manager=None,
     /// tool_error_counter=None, roles=None, resilience_classifier=None,
     /// blob_store=None)`. A subclass with its own `__init__` is built from
