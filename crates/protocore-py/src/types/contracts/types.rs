@@ -668,6 +668,18 @@ pub(crate) fn tool_definition_to_py(
     Ok(PyToolDefinition::wrap(py, definition)?.into_any())
 }
 
+/// The crate's value of the extension's own `ToolDefinition` (exactly that
+/// class) as it stands now, read without its dump; `None` for any other
+/// object, a subclass's included, which is read back from its dump.
+pub(crate) fn tool_definition_of(
+    definition: &Bound<'_, PyAny>,
+) -> PyResult<Option<core::ToolDefinition>> {
+    let Ok(native) = definition.cast_exact::<PyToolDefinition>() else {
+        return Ok(None);
+    };
+    Ok(Some((*PyToolDefinition::current(native)?.inner).clone()))
+}
+
 /// The crate's own allocation behind a native `Message` as it stands now
 /// (shared, not copied); `None` for any other object. Its address is the
 /// message's identity for as long as the object, or anything sharing the

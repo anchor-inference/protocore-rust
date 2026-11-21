@@ -25,7 +25,6 @@ use crate::exec::cancel::cancellable_task;
 use crate::exec::timeout::{Timed, timeout_task};
 use crate::ports::drive::CallCx;
 use crate::ports::llm::StreamItem;
-use crate::runtime::context::budgets::derive_budgets;
 use crate::runtime::context::compaction::estimate::estimate_history_tokens_both;
 use crate::runtime::events::envelope::TurnEvent;
 use crate::runtime::events::types::EventType;
@@ -515,10 +514,10 @@ pub async fn drive_one_stream(
     let history = &context.history;
     let estimate = &context.estimate;
     // The request: system sections, then the history as it is; sized on
-    // the round's one estimate.
-    let budgets = derive_budgets(&rc);
+    // the round's one estimate, its output on the bundle's
+    // `budgets.max_context` (`query.py:5072-5075`).
     let max_output_tokens =
-        1.max((budgets.max_context as f64 * rc.llm_output_max_tokens_ratio) as i64);
+        1.max((context.max_context as f64 * rc.llm_output_max_tokens_ratio) as i64);
     // The global per-message output cap (`query.py:4980-4985`), which the
     // final-turn floor below never exceeds.
     let output_cap_before_band = max_output_tokens;
