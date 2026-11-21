@@ -156,4 +156,4 @@ def test_each_limit_is_set_by_its_variable(
 def test_a_limit_that_is_not_a_number_is_refused(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("PROTOCORE_SNAPSHOT_MAX_TEXT", "lots")
     with pytest.raises(ValueError, match="PROTOCORE_SNAPSHOT_MAX_TEXT='lots' is not a whole number"):
-        probe._engine().resume_from_snapshot(probe._base())
+        asyncio.run(probe._engine().resume_from_snapshot(probe._base()))
