@@ -645,6 +645,15 @@ fn replaced_on_class(cls: &Bound<'_, pyo3::types::PyType>) -> PyResult<Option<St
         .find(|name| !host_called(name)))
 }
 
+/// What a turn opened on an engine's manager calls through the host
+/// ([`PyContextManager::settle_for_turn`]).
+pub(crate) struct TurnHosting {
+    /// The compaction passes: one of [`HOSTED_METHODS`] is replaced.
+    pub(crate) compaction: bool,
+    /// The round's context: [`HOST_BUILT`] is replaced.
+    pub(crate) build_context: bool,
+}
+
 fn replaced_method(name: &str) -> PyErr {
     crate::surface::unbuilt::UnbuiltError::new_err(format!(
         "{MODULE}.ContextManager.{name} replaced on an engine's manager or on its class is not \
@@ -679,12 +688,43 @@ impl PyContextManager {
         Ok(())
     }
 
-    /// A turn is opened on a manager of class `cls` (the engine's manager's
-    /// class, or `ContextManager` when the engine has not made the object):
-    /// refused when one of the extension's methods was replaced on the class
-    /// since - the pin's turn would call the replacement, the native turn
-    /// calls the crate's manager. Cost: one `__dict__` lookup per method
-    /// along a short MRO, once per turn.
+    /// A turn is opened on `manager` (the engine's manager object, when the
+    /// engine made one) of class `cls` (its class, or `ContextManager`
+    /// otherwise), settled in one pass over the class: refused when one of
+    /// the extension's methods the turn does not call through the host was
+    /// replaced on the class since - the pin's turn would call the
+    /// replacement, the native turn calls the crate's manager; otherwise
+    /// whether the turn's compaction goes through the host (one of
+    /// [`HOSTED_METHODS`] replaced on the instance or the class) and whether
+    /// its context does ([`HOST_BUILT`] replaced there, or redefined by a
+    /// subclass). Cost: one `__dict__` lookup per method along a short MRO,
+    /// once per turn.
+    pub(crate) fn settle_for_turn(
+        manager: Option<&Bound<'_, PyAny>>,
+        cls: &Bound<'_, pyo3::types::PyType>,
+    ) -> PyResult<TurnHosting> {
+        let replaced = replaced_on_class_all(cls)?;
+        if let Some(name) = replaced.iter().find(|name| !host_called(name)) {
+            return Err(replaced_method(name));
+        }
+        let mut hosting = TurnHosting {
+            compaction: replaced
+                .iter()
+                .any(|name| HOSTED_METHODS.contains(&name.as_str())),
+            build_context: replaced.iter().any(|name| name == HOST_BUILT),
+        };
+        if let Some(manager) = manager
+            && let Ok(dict) = manager.getattr("__dict__")
+            && let Ok(dict) = dict.cast_into::<PyDict>()
+        {
+            for name in HOSTED_METHODS {
+                hosting.compaction = hosting.compaction || dict.contains(name)?;
+            }
+            hosting.build_context = hosting.build_context || dict.contains(HOST_BUILT)?;
+        }
+        Ok(hosting)
+    }
+
     /// Whether a turn calls the compaction of `manager` (the engine's
     /// manager object, when the engine made one) or of `cls` through the
     /// host: one of [`HOSTED_METHODS`] replaced on the instance or the
@@ -728,6 +768,8 @@ impl PyContextManager {
             .any(|name| name == HOST_BUILT))
     }
 
+    /// Refused when one of the extension's methods the turn does not call
+    /// through the host was replaced on `cls` or redefined by a subclass.
     pub(crate) fn refuse_replaced_on_class(cls: &Bound<'_, pyo3::types::PyType>) -> PyResult<()> {
         match replaced_on_class(cls)? {
             Some(name) => Err(replaced_method(&name)),
