@@ -797,6 +797,8 @@ pub fn inject_queue_into_history(
 ) -> Result<Option<TurnEvent>, TurnError> {
     let rc = engine.rc();
     let enabled = rc.steer_follow_up_enabled;
+    // The host may hold the queue as a list of its own: looked at first.
+    let _ = engine.fresh();
     let placed = engine.with_state_host(|s| -> Result<Option<Placed>, TurnError> {
         let queue = if kind == KIND_STEER {
             &mut s.live_queues.steer
