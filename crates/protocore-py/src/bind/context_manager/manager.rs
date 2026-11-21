@@ -725,49 +725,6 @@ impl PyContextManager {
         Ok(hosting)
     }
 
-    /// Whether a turn calls the compaction of `manager` (the engine's
-    /// manager object, when the engine made one) or of `cls` through the
-    /// host: one of [`HOSTED_METHODS`] replaced on the instance or the
-    /// class. Asked once when a turn opens.
-    pub(crate) fn hosted_pass(
-        manager: Option<&Bound<'_, PyAny>>,
-        cls: &Bound<'_, pyo3::types::PyType>,
-    ) -> PyResult<bool> {
-        if let Some(manager) = manager
-            && let Ok(dict) = manager.getattr("__dict__")
-            && let Ok(dict) = dict.cast_into::<PyDict>()
-        {
-            for name in HOSTED_METHODS {
-                if dict.contains(name)? {
-                    return Ok(true);
-                }
-            }
-        }
-        Ok(replaced_on_class_all(cls)?
-            .iter()
-            .any(|name| HOSTED_METHODS.contains(&name.as_str())))
-    }
-
-    /// Whether the turn builds its context through the host:
-    /// [`HOST_BUILT`] replaced on `manager` (the engine's manager object,
-    /// when the engine made one) or on `cls`, or redefined by a subclass.
-    /// Asked once when a turn opens.
-    pub(crate) fn hosted_build_context(
-        manager: Option<&Bound<'_, PyAny>>,
-        cls: &Bound<'_, pyo3::types::PyType>,
-    ) -> PyResult<bool> {
-        if let Some(manager) = manager
-            && let Ok(dict) = manager.getattr("__dict__")
-            && let Ok(dict) = dict.cast_into::<PyDict>()
-            && dict.contains(HOST_BUILT)?
-        {
-            return Ok(true);
-        }
-        Ok(replaced_on_class_all(cls)?
-            .iter()
-            .any(|name| name == HOST_BUILT))
-    }
-
     /// Refused when one of the extension's methods the turn does not call
     /// through the host was replaced on `cls` or redefined by a subclass.
     pub(crate) fn refuse_replaced_on_class(cls: &Bound<'_, pyo3::types::PyType>) -> PyResult<()> {
