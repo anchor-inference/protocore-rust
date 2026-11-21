@@ -27,7 +27,7 @@ use crate::exec::emitter::Closed;
 use crate::ports::PortError;
 use crate::ports::drive::{CallCx, PortStream};
 use crate::ports::llm::{ProviderStream, StreamItem, StreamKind};
-use crate::runtime::context::manager::{ContextBundle, detect_active_language};
+use crate::runtime::context::manager::ContextBundle;
 use crate::runtime::events::envelope::TurnEvent;
 use crate::runtime::loop_strategies::{
     AgentLoop, DeepStrategy, PlanRequestSpec, PlanUsage, StrategyEngine,
@@ -327,18 +327,20 @@ impl EventSink for StepSink<'_> {
 pub async fn prepare_deep_turn(
     engine: &QueryEngine,
     cx: &CallCx,
-    history: &[Arc<Message>],
-    tools: &[crate::contracts::types::ToolDefinition],
+    context: &super::RoundContext,
 ) -> Result<bool, TurnError> {
-    let config = engine.config();
     let rc = engine.rc();
-    let latest = engine.latest_user_message();
+    // `strategy.prepare_turn(engine, context)` reads the round's bundle: its
+    // sections, messages and tools (`loop_strategies.py:242`, `:317-319`)
+    // and the plan's output cap its `budgets.max_context` (`:929`).
+    let mut budgets = crate::runtime::context::budgets::derive_budgets(&rc);
+    budgets.max_context = context.max_context;
     let bundle = ContextBundle {
-        system_prompt_sections: config.system_prompt_sections.clone(),
-        tools: tools.to_vec(),
-        messages: history.to_vec(),
-        active_language: detect_active_language(latest.as_deref()).to_owned(),
-        budgets: crate::runtime::context::budgets::derive_budgets(&rc),
+        system_prompt_sections: context.system_sections.clone(),
+        tools: context.tools.to_vec(),
+        messages: context.history.clone(),
+        active_language: context.active_language.clone(),
+        budgets,
     };
     let host = PlanHost {
         engine,

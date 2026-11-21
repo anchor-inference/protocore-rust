@@ -33,7 +33,7 @@ class Sink:
         self.manifests.append(manifest)
 
 
-def engine_of(sink: Sink | None = None) -> Any:
+def engine_of(sink: Sink | None = None, *, run_mode: str = "direct", tools: Any = ()) -> Any:
     from protocore.contracts.runtime_constants import LoopConstants
     from protocore.runtime.query_engine import QueryEngine, QueryEngineConfig
     from protocore.tests_support.adapters import (
@@ -45,15 +45,19 @@ def engine_of(sink: Sink | None = None) -> Any:
         InMemoryToolRegistry,
     )
 
+    registry = InMemoryToolRegistry()
+    for made in tools:
+        registry.register(made)
     return QueryEngine(
         config=QueryEngineConfig(
             run_id="run-1", tenant_id="t", session_id="s", model_name="m",
             rc=LoopConstants(model_context_window=1_000_000),
             system_prompt_sections=("You are a test.", "Second section."),
             request_manifest_sink=sink,
+            run_mode=run_mode,
         ),
         llm_provider=InMemoryLLMProvider(),
-        tool_registry=InMemoryToolRegistry(),
+        tool_registry=registry,
         event_stream=InMemoryEventStream(),
         hook_manager=InMemoryHookManager(),
         skill_store=InMemorySkillStore(),
@@ -187,8 +191,117 @@ async def scenario(kind: str) -> dict[str, Any]:
     }
 
 
+def filtering(engine: Any, seen: list[dict[str, Any]], **bundle: Any) -> None:
+    """``build_context`` wrapped on the instance: the history without the
+    secret, and the bundle's fields in ``bundle`` put over what it built."""
+    from types import SimpleNamespace
+
+    build = engine.context_manager.build_context
+
+    def build_context(*args: Any, **options: Any) -> Any:
+        seen.append(handed(engine, options))
+        options["history"] = without_secret(options["history"])
+        made = build(*args, **options)
+        fields = {name: getattr(made, name) for name in
+                  ("messages", "tools", "system_prompt_sections", "active_language", "budgets")}
+        for name, value in bundle.items():
+            fields[name] = value(made) if callable(value) else value
+        return SimpleNamespace(**fields)
+
+    engine.context_manager.build_context = build_context
+
+
+def answer(engine: Any, sink: Sink, outcome: dict[str, Any], seen: list[dict[str, Any]]) -> dict[str, Any]:
+    calls = engine.llm.calls
+    return {
+        "outcome": outcome,
+        "handed": seen,
+        "requests": [request(c) for c in calls],
+        "manifests": manifests(sink, calls),
+        "history": [shown(m) for m in engine.history],
+    }
+
+
+async def budgets(kind: str) -> dict[str, Any]:
+    """The output budget when the bundle's budgets are not the engine's rc's:
+    a manager of the host's own with another window, or the engine's config
+    replaced with another rc after the engine made its manager; with and
+    without a replaced ``build_context``, and a bundle whose budgets the
+    replacement made up."""
+    from dataclasses import replace
+    from types import SimpleNamespace
+
+    from protocore.contracts.runtime_constants import LoopConstants
+    from protocore.runtime.context.manager import ContextManager
+    from protocore.tests_support.adapters import InMemoryBlobStore
+
+    sink = Sink()
+    engine = engine_of(sink)
+    seeded(engine)
+    engine.llm.queue_tool_call_response(tool_call_id="t1", tool_name="Missing", tool_input={})
+    engine.llm.queue_response(text="the answer")
+    seen: list[dict[str, Any]] = []
+    case, _, replaced = kind.partition("+")
+    if case == "own_manager":
+        engine.context_manager = ContextManager(
+            rc=LoopConstants(model_context_window=200_000),
+            blob_store=InMemoryBlobStore(),
+            compaction_llm=engine.llm,
+        )
+    elif case == "config_rc":
+        engine.config = replace(engine.config, rc=LoopConstants(model_context_window=300_000))
+    if replaced == "filter":
+        filtering(engine, seen)
+    elif replaced == "made_up":
+        filtering(engine, seen, budgets=SimpleNamespace(max_context=1234))
+    outcome = await drive(engine, "what is in your memory?")
+    return answer(engine, sink, outcome, seen)
+
+
+async def deep() -> dict[str, Any]:
+    """A Deep turn whose replacement keeps one tool of two and gives the
+    round its own system section: the plan is asked over the bundle, and the
+    rebuild after it is handed the surface the first build was."""
+    from protocore import ToolContext, ToolResult, tool
+    from protocore.runtime.loop_strategies import PLAN_TOOL_NAME
+
+    @tool(name="Read", description="Read a file.")
+    async def read(context: ToolContext, path: str) -> ToolResult:
+        return ToolResult(tool_call_id="x", content="text of " + path)
+
+    @tool(name="Write", description="Write a file.")
+    async def write(context: ToolContext, path: str, text: str) -> ToolResult:
+        return ToolResult(tool_call_id="x", content="wrote " + path)
+
+    sink = Sink()
+    engine = engine_of(sink, run_mode="deep", tools=(read(), write()))
+    seeded(engine)
+    engine.llm.queue_tool_call_response(
+        tool_call_id="toolu_plan", tool_name=PLAN_TOOL_NAME,
+        tool_input={"plan": ["answer"], "next_tool": "Read", "task_complete": False},
+    )
+    engine.llm.queue_response(text="the answer")
+    seen: list[dict[str, Any]] = []
+    filtering(engine, seen, tools=lambda made: [t for t in made.tools if t.name != "Write"],
+              system_prompt_sections=("Plan with care.",))
+    outcome = await drive(engine, "what is in your memory?")
+    out = answer(engine, sink, outcome, seen)
+    # The planning turn's call id is random on both: the requests after it
+    # are compared by what they hold, not by their digest.
+    for made in out["requests"]:
+        del made["digest"]
+    return out
+
+
+BUDGETS = ("own_manager", "own_manager+filter", "config_rc", "config_rc+filter", "none+made_up")
+
+
 async def main() -> dict[str, Any]:
-    return {kind: await scenario(kind) for kind in ("none", "instance", "class", "raises")}
+    out = {kind: await scenario(kind) for kind in ("none", "instance", "class", "raises")}
+    for kind in BUDGETS:
+        out["budgets:" + kind] = await budgets(kind)
+    out["deep"] = await deep()
+    return out
 
 
 if __name__ == "__main__":

@@ -61,6 +61,45 @@ impl BindingHost {
     }
 }
 
+/// A tool surface as the facade's `ToolDefinition` objects: what
+/// `build_context(tools=...)` is handed for as long as the surface is equal
+/// to `surface` and the facade's class is still `class`, so a round over
+/// the same surface hands the same objects and makes none.
+pub(crate) struct ToolObjects {
+    surface: Arc<[protocore::contracts::types::ToolDefinition]>,
+    class: Py<PyAny>,
+    objects: Vec<Py<PyAny>>,
+}
+
+impl ToolObjects {
+    /// The objects of `surface`: the kept ones when nothing changed, made
+    /// (and kept in `slot`) otherwise.
+    fn of(
+        py: Python<'_>,
+        slot: &LevelLock<Option<Arc<ToolObjects>>>,
+        surface: &Arc<[protocore::contracts::types::ToolDefinition]>,
+    ) -> PyResult<Arc<ToolObjects>> {
+        let class = crate::compat::convert::facade_class(py, TOOL_DEFINITION)?;
+        if let Some(kept) = slot.with(|kept| kept.clone())
+            && kept.class.bind(py).is(&class)
+            && (Arc::ptr_eq(&kept.surface, surface) || *kept.surface == **surface)
+        {
+            return Ok(kept);
+        }
+        let objects = surface
+            .iter()
+            .map(|tool| crate::compat::convert::model_to_host(py, TOOL_DEFINITION, tool))
+            .collect::<PyResult<Vec<_>>>()?;
+        let made = Arc::new(ToolObjects {
+            surface: surface.clone(),
+            class: class.unbind(),
+            objects,
+        });
+        slot.with(|kept| *kept = Some(made.clone()));
+        Ok(made)
+    }
+}
+
 /// `self.config = replace(self.config, rc=self.config.rc.model_copy(
 /// update={"token_estimate_calibration": factor}))`, unless it already says
 /// so.
@@ -434,10 +473,12 @@ impl EngineHost for BindingHost {
             return Err(no_drive("context_manager.build_context"));
         };
         let weak = self.engine.clone();
+        let cell = self.cell.clone();
         drive.inline_blocking(
             move |py| {
                 let engine = engine_object(py, &weak)?;
-                build_context_of_host(py, &engine, call)
+                let tools = ToolObjects::of(py, &cell.tool_objects, &call.tools)?;
+                build_context_of_host(py, &engine, call, &tools)
             },
             |py, value| {
                 host_bundle(&value).map_err(|e| crate::rt::host_error::port_error_from_py(py, e))
@@ -569,6 +610,7 @@ fn build_context_of_host(
     py: Python<'_>,
     engine: &Bound<'_, PyAny>,
     call: HostBuildContext,
+    tools: &ToolObjects,
 ) -> PyResult<Py<PyAny>> {
     let history = engine.getattr("history")?;
     let history = match history.cast::<EngineHistory>() {
@@ -579,14 +621,12 @@ fn build_context_of_host(
             .map(|message| crate::compat::convert::model_to_host(py, MESSAGE, &**message))
             .collect::<PyResult<_>>()?,
     };
-    let tools = call
-        .tools
-        .iter()
-        .map(|tool| crate::compat::convert::model_to_host(py, TOOL_DEFINITION, tool))
-        .collect::<PyResult<Vec<_>>>()?;
     let kwargs = PyDict::new(py);
     kwargs.set_item("history", PyList::new(py, history)?)?;
-    kwargs.set_item("tools", PyList::new(py, tools)?)?;
+    kwargs.set_item(
+        "tools",
+        PyList::new(py, tools.objects.iter().map(|tool| tool.bind(py)))?,
+    )?;
     kwargs.set_item(
         "system_prompt_sections",
         engine
@@ -622,9 +662,17 @@ fn host_bundle(bundle: &Bound<'_, PyAny>) -> PyResult<HostContextBundle> {
         })
     };
     let messages = crate::bind::context_manager::common::messages_of(&field("messages")?)?;
+    // The extension's own definitions are read as they stand, without a
+    // dump; any other object through its dump.
     let tools = field("tools")?
         .try_iter()?
-        .map(|tool| crate::compat::convert::model_from_host(&tool?, TOOL_DEFINITION))
+        .map(|tool| {
+            let tool = tool?;
+            match crate::types::contracts::types::tool_definition_of(&tool)? {
+                Some(native) => Ok(native),
+                None => crate::compat::convert::model_from_host(&tool, TOOL_DEFINITION),
+            }
+        })
         .collect::<PyResult<Vec<_>>>()?;
     let system_prompt_sections = field("system_prompt_sections")?
         .try_iter()?

@@ -88,6 +88,9 @@ pub(crate) struct EngineCell {
     /// One bit per name of `held::SNAPSHOT_ONLY` whose record the snapshot
     /// cannot carry yet: a non-empty list, or a held value.
     pub(crate) records: AtomicU64,
+    /// The `ToolDefinition` objects a host's `build_context` was last
+    /// handed, kept from turn to turn while the surface stays the same.
+    pub(crate) tool_objects: LevelLock<Option<Arc<super::host::ToolObjects>>>,
 }
 
 impl EngineCell {
@@ -915,17 +918,18 @@ impl QueryEngineCore {
     /// The same holds for the in-memory provider, blob store and event
     /// stream the engine calls natively (`refuse_replaced_adapter_methods`).
     pub(crate) fn refuse_replaced_manager_methods(&self, py: Python<'_>) -> PyResult<()> {
-        let cls = match self.objects.bind(py).get_item(CONTEXT_MANAGER)? {
+        let manager = self.objects.bind(py).get_item(CONTEXT_MANAGER)?;
+        let cls = match &manager {
             Some(manager) => manager.get_type(),
             None => py.get_type::<PyContextManager>(),
         };
-        PyContextManager::refuse_replaced_on_class(&cls)?;
-        let manager = self.objects.bind(py).get_item(CONTEXT_MANAGER)?;
-        let hosted = PyContextManager::hosted_pass(manager.as_ref(), &cls)?
-            || crate::bind::context_manager::replaced::tiers_replaced(py)?;
+        let hosting = PyContextManager::settle_for_turn(manager.as_ref(), &cls)?;
+        let hosted =
+            hosting.compaction || crate::bind::context_manager::replaced::tiers_replaced(py)?;
         self.cell.host_manager.store(hosted, Ordering::Release);
-        let built = PyContextManager::hosted_build_context(manager.as_ref(), &cls)?;
-        self.cell.host_build_context.store(built, Ordering::Release);
+        self.cell
+            .host_build_context
+            .store(hosting.build_context, Ordering::Release);
         let lifecycle = !py
             .import("protocore.runtime.correctness_bind")?
             .getattr("fire_lifecycle")?
@@ -1257,6 +1261,7 @@ impl QueryEngineCore {
                 host_lifecycle: std::sync::atomic::AtomicBool::new(false),
                 host_request_estimate: std::sync::atomic::AtomicBool::new(false),
                 records: AtomicU64::new(0),
+                tool_objects: LevelLock::new(Level::Cell, None),
             }),
             objects: PyDict::new(py).unbind(),
             held: Arc::new(super::held::Held::new(py)),
@@ -1519,10 +1524,23 @@ impl QueryEngineCore {
             return Ok(found.unbind());
         }
         let config = self.object(py, CONFIG)?.into_bound(py);
+        // The object's `rc` is the manager's own (`self._rc`, the config's
+        // when the engine made it): a config replaced since does not move it.
+        let rc = config.getattr("rc")?;
+        let held = core.rc();
+        let rc = match crate::types::runtime_constants::snapshot_of(&rc) {
+            Ok(given) if Arc::ptr_eq(&given, &held) || *given == *held => rc,
+            _ => crate::compat::convert::model_to_host(
+                py,
+                "protocore.contracts.runtime_constants.LoopConstants",
+                &*held,
+            )?
+            .into_bound(py),
+        };
         let made = PyContextManager::from_native(
             py,
             core,
-            config.getattr("rc")?,
+            rc,
             self.object(py, BLOBS)?.into_bound(py),
             self.object(py, COMPACTION_LLM)?.into_bound(py),
             config.getattr("prompt_provider")?,

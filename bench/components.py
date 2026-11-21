@@ -42,6 +42,10 @@ median and p95 of ``--repeat`` runs after one warm-up):
   engine, history and scripted answers), with plain lists assigned to
   ``engine._steer_queue`` and ``engine._follow_up_queue`` before the turn,
   as a host that keeps the queues itself does; N in 1k / 3k;
+* ``text turn host build_context h=1k tools=40``: a text turn over 1k short
+  text messages and a surface of 40 tools, with ``build_context`` of the
+  engine's manager wrapped by the host on the instance (it passes every
+  keyword through, as a guest-view filter that finds nothing to drop does);
 * ``host turn ...``: a whole short turn on the path a migration takes first -
   a provider written in Python (an async generator of ``LLMStreamEvent``s,
   a text delta every 7 characters with an ``await asyncio.sleep(0)`` between
@@ -480,7 +484,70 @@ def _queue_rows(repeat: int) -> list[dict]:
     return rows
 
 
-def _bench_engine(llm=None, window: int = 200_000):
+#: The history and the tool surface of the ``host build_context`` row.
+HOST_BUILD_SIZE = 1_000
+HOST_BUILD_TOOLS = 40
+
+
+def _host_build_rows(repeat: int) -> list[dict]:
+    """A text turn whose every request is built by a ``build_context`` the host wrapped.
+
+    The wrapper is a host's that keeps a guest's private messages out of the
+    request and finds none here: what the row measures is the hand-over of
+    the history and the surface to the host and the read-back of its bundle.
+    """
+    import asyncio  # noqa: PLC0415
+
+    from protocore import ToolContext, ToolResult, tool  # noqa: PLC0415
+    from protocore.contracts.types import Message, MessageRole, TextBlock  # noqa: PLC0415
+    found = turn_bench.adapters()
+
+    def made(index: int):
+        @tool(name=f"tool_{index}", description=f"Tool number {index}: reads the record it is given.")
+        async def one(context: ToolContext, path: str, limit: int = 10) -> ToolResult:
+            return ToolResult(tool_call_id="x", content=path)
+
+        return one()
+
+    llm = found.InMemoryLLMProvider()
+    for _ in range(repeat + 1):
+        llm.queue_response(text="answer")
+    registry = found.InMemoryToolRegistry()
+    for index in range(HOST_BUILD_TOOLS):
+        registry.register(made(index))
+    engine = _bench_engine(llm, window=TURN_WINDOW, registry=registry)
+    engine.history = [Message(role=MessageRole.user if i % 2 == 0 else MessageRole.assistant,
+                              content_blocks=[TextBlock(text=f"m{i} " + "x" * MESSAGE_CHARS)], metadata={"k": i})
+                      for i in range(HOST_BUILD_SIZE)]
+    build = engine.context_manager.build_context
+    seen = {"tools": 0}
+
+    def build_context(*args, **options):
+        options["history"] = [m for m in options["history"] if not m.metadata.get("private")]
+        seen["tools"] = len(options["tools"])
+        return build(*args, **options)
+
+    engine.context_manager.build_context = build_context
+    runs = {"n": 0}
+
+    def turn() -> None:
+        async def drive() -> None:
+            if runs["n"]:
+                engine.rearm()
+            runs["n"] += 1
+            async for event in engine.run(Message(role=MessageRole.user, content_blocks=[TextBlock(text="go")])):
+                event.type  # noqa: B018 - a host reads every event
+
+        asyncio.run(drive())
+
+    row = _measure(f"text turn host build_context h={HOST_BUILD_SIZE // 1000}k tools={HOST_BUILD_TOOLS}",
+                   repeat, turn)
+    if "unavailable" not in row:
+        row["note"] = f"handed tools={seen['tools']}"
+    return [row]
+
+
+def _bench_engine(llm=None, window: int = 200_000, registry=None):
     from protocore.contracts.runtime_constants import LoopConstants  # noqa: PLC0415
     from protocore.runtime.query_engine import QueryEngine, QueryEngineConfig  # noqa: PLC0415
     found = turn_bench.adapters()
@@ -494,7 +561,8 @@ def _bench_engine(llm=None, window: int = 200_000):
     return QueryEngine(
         config=QueryEngineConfig(run_id="bench", tenant_id="t", session_id="s", model_name="bench-model",
                                  rc=LoopConstants(model_context_window=window)),
-        llm_provider=llm if llm is not None else InMemoryLLMProvider(), tool_registry=InMemoryToolRegistry(),
+        llm_provider=llm if llm is not None else InMemoryLLMProvider(),
+        tool_registry=registry if registry is not None else InMemoryToolRegistry(),
         event_stream=InMemoryEventStream(), hook_manager=InMemoryHookManager(),
         skill_store=InMemorySkillStore(), blob_store=InMemoryBlobStore())
 
@@ -521,7 +589,7 @@ def run(repeat: int, quick: bool) -> list[dict]:
     for part in (lambda: _request_rows(repeat, sizes), lambda: _trim_rows(repeat, sizes),
                  lambda: _snapshot_rows(repeat), lambda: _model_rows(repeat), lambda: _prompt_rows(repeat),
                  lambda: _host_turn_rows(max(repeat, 9)), lambda: _persist_rows(repeat),
-                 lambda: _stamped_rows(repeat), lambda: _queue_rows(repeat),
+                 lambda: _stamped_rows(repeat), lambda: _queue_rows(repeat), lambda: _host_build_rows(repeat),
                  lambda: _collector_rows(repeat)):
         started = time.perf_counter()
         try:
