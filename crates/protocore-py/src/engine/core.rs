@@ -763,7 +763,14 @@ impl QueryEngineCore {
         let Some(history) = self.objects.bind(py).get_item(HISTORY)? else {
             return Ok(());
         };
-        history.cast::<EngineHistory>()?.borrow().sync(py)
+        let noted = self
+            .objects
+            .bind(py)
+            .get_item(crate::bind::resume::history_marker::NOTED)?;
+        history
+            .cast::<EngineHistory>()?
+            .borrow()
+            .sync(py, noted.as_ref())
     }
 
     /// What tells, without the GIL, whether [`Self::sync_history`] has
