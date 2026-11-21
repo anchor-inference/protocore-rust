@@ -6,16 +6,18 @@
 ``InMemoryHookManager.invocations`` is a list attribute on the reference: one
 object, which a replaced ``invoke`` appends to; so is the LLM provider's
 ``_calls``, which ``calls`` reads. The adapters' private state
-(``_queue``, ``_store``, ``_streams``, ...) is native here; reading it is a
-loud ``UnbuiltError``, not the ``AttributeError`` a provider would turn into a
-failed run.
+(``_queue``, ``_store``, ``_streams``, ...) is the pin's: the package ships
+``protocore.tests_support`` as the pin's Python, so what a host writes into
+that state is what the adapter itself reads.
 """
 from __future__ import annotations
 
+import asyncio
+from collections import deque
+
 import pytest
 
-from protocore._rs import UnbuiltError
-from protocore.contracts.types import Event, HookEvent
+from protocore.contracts.types import BlobMetadata, Event, HookEvent
 from protocore.tests_support.adapters import (
     InMemoryBlobStore,
     InMemoryEventStream,
@@ -61,20 +63,21 @@ async def test_calls_reads_the_list_a_subclass_appends_to() -> None:
 
 
 @pytest.mark.parametrize(
-    ("factory", "name"),
+    ("factory", "name", "kind"),
     [
-        (InMemoryLLMProvider, "_queue"),
-        (InMemoryBlobStore, "_lock"),
-        (InMemoryEventStream, "_new_event"),
-        (InMemoryHookManager, "_specs"),
+        (InMemoryLLMProvider, "_queue", deque),
+        (InMemoryBlobStore, "_lock", asyncio.Lock),
+        (InMemoryEventStream, "_new_event", dict),
+        (InMemoryHookManager, "_specs", dict),
     ],
 )
-def test_the_references_private_state_is_unbuilt(factory, name: str) -> None:
-    with pytest.raises(UnbuiltError, match=rf"{factory.__name__}\.{name} is not built yet"):
-        getattr(factory(), name)
+def test_the_references_private_state_is_the_pins(factory, name: str, kind: type) -> None:
+    adapter = factory()
+    assert isinstance(getattr(adapter, name), kind)
+    assert name in vars(adapter)
 
 
-async def test_the_blob_store_shows_what_it_holds_read_only() -> None:
+async def test_the_blob_store_reads_what_a_host_puts_into_its_store() -> None:
     store = InMemoryBlobStore()
     md = await store.put("t", b"masked text", content_type="text/plain")
     view = store._store
@@ -82,20 +85,21 @@ async def test_the_blob_store_shows_what_it_holds_read_only() -> None:
     content, held = view[("t", md.ref)]
     assert content == b"masked text"
     assert held == md
-    with pytest.raises(TypeError):
-        view[("t", "other")] = (b"x", md)  # type: ignore[index]
-    assert ("t", "other") not in store._store
+    other = BlobMetadata(ref="t/other", tenant_id="t", content_type="text/plain", size_bytes=1, sha256="0")
+    view[("t", "t/other")] = (b"x", other)
+    assert await store.get("t", "t/other") == b"x"
+    assert await store.exists("t", "t/other")
 
 
-async def test_the_event_stream_shows_what_it_holds_read_only() -> None:
+async def test_the_event_stream_reads_what_a_host_puts_into_its_streams() -> None:
     stream = InMemoryEventStream()
     for run in ("r2", "r1", "r2"):
         await stream.emit(Event(name="x", run_id=run, payload={"tenant_id": "t"}))
     view = stream._streams
     assert list(view) == [("t", "r2"), ("t", "r1")]
     assert [e.run_id for e in view[("t", "r2")]] == ["r2", "r2"]
-    with pytest.raises(TypeError):
-        view[("t", "r3")] = []  # type: ignore[index]
+    view[("t", "r3")] = [Event(name="y", run_id="r3")]
+    assert [e.name for e in stream.stream_for("t", "r3")] == ["y"]
 
 
 def test_another_missing_name_is_an_attribute_error() -> None:

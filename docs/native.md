@@ -160,8 +160,11 @@ page of the area that has them under "Known differences".
    Tests that patch module functions the crate calls itself are *native
    exceptions* with a substitute test in the crate or the binding
    (`export/gate/native_exceptions.d/`, 7 nodes, ceiling 1 % of the suite);
-   the gate holds each to the text it fails with. Open: the same refusal for the
-   in-memory hook/blob/event adapters, and `needs_compaction = None`.
+   the gate holds each to the text it fails with. Open: `needs_compaction = None`.
+   The in-memory adapters of `protocore.tests_support` are the pin's Python
+   and are called as the pin calls them; a method replaced on the class of
+   one of their private native twins (`protocore._rs._testing`) refuses the
+   turn.
 3. **Values a snapshot cannot carry.** Each difference of a snapshot from
    the pin's is loud: a float outside the finite set, an integer beyond
    `i64` or a value the pin's schema does not take raises `TypeError`,
@@ -663,6 +666,20 @@ depends on the pin's behaviour here gets the wheel's without a word.
 Nothing is open beside them: every `source_shape` node has a substitute test
 and no node reaches a stand-in (counted at the top of this page). The benchmark targets and the node counts are
 reported by the gate on every run ([`native/gate.md`](native/gate.md)).
+
+### Test support is the pin's Python
+
+`protocore.tests_support` (`__init__`, `adapters`, `runtime`) is the pin's
+files, byte for byte. A host builds its stores over the in-memory adapters
+and writes their state (`self._store`, `self._counter`, `self._calls`); with
+native adapters that state did not exist and such a host failed at its first
+load. The engine does not accelerate the test doubles: a turn on them calls
+their methods as it calls any host's (the text turn: the engine's 14 inline
+calls, plus 6 steps of the pin's provider and 2 emits of its event stream).
+The benchmark and the engine's own tests build the native turn on private
+native twins of six adapters, `protocore._rs._testing`, which are not part
+of the package. Tests: `test_providers_tests_support_parity.py`,
+`test_integration_text_turn.py`.
 
 ### Fixed since `33f8970a`
 

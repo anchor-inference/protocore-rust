@@ -2,21 +2,20 @@
 // License, v. 2.0. If a copy of the MPL was not distributed with this
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
-//! The record stores of `tests_support/adapters.py`: sessions, runs, todos,
-//! the search index, skills and the tool registry.
+//! The skill store of `tests_support/adapters.py`, the extension's private
+//! twin the engine tests and the benchmark build a turn from.
 //!
-//! These keep the host's objects as given (a session read back is the
-//! session stored, as in the reference), in native maps with the
+//! It keeps the host's objects as given, in native maps with the
 //! reference's order (`dict` insertion order: re-assigning a key keeps its
-//! place, `pop` closes the gap). Their logic - keys, filters, slices,
-//! ranking - is here; the values are the facade's contract classes (the
-//! types area's), read through their attributes and built by their class.
+//! place, `pop` closes the gap). Its logic - keys, filters, slices - is
+//! here; the values are the facade's contract classes (the types area's),
+//! read through their attributes and built by their class.
 
 use std::collections::HashMap;
 
 use indexmap::IndexMap;
 use protocore::exec::lock::{Level, LevelLock};
-use protocore::tests_support::adapters::stores::{py_head, sha256_hex};
+use protocore::tests_support::adapters::stores::sha256_hex;
 use pyo3::exceptions::{PyKeyError, PyTypeError};
 use pyo3::prelude::*;
 use pyo3::types::{PyBool, PyBytes, PyDict, PyList, PyTuple};
@@ -58,26 +57,9 @@ fn list_of(py: Python<'_>, items: Vec<Py<PyAny>>) -> PyResult<Py<PyAny>> {
     Ok(PyList::new(py, items)?.into_any().unbind())
 }
 
-fn boolean(py: Python<'_>, value: bool) -> Py<PyAny> {
-    PyBool::new(py, value).to_owned().into_any().unbind()
-}
-
-/// `items[:limit]`.
-fn head(py: Python<'_>, items: &[Py<PyAny>], limit: i64) -> Vec<Py<PyAny>> {
-    let indices: Vec<usize> = (0..items.len()).collect();
-    py_head(&indices, limit)
-        .into_iter()
-        .map(|i| items[i].clone_ref(py))
-        .collect()
-}
-
-fn clone_all(py: Python<'_>, items: &[Py<PyAny>]) -> Vec<Py<PyAny>> {
-    items.iter().map(|i| i.clone_ref(py)).collect()
-}
-
 macro_rules! store_class {
     ($rust:ident, $name:literal, $state:ty) => {
-        #[pyclass(module = "protocore.tests_support.adapters", name = $name, subclass, dict, weakref, frozen)]
+        #[pyclass(module = "protocore._rs._testing", name = $name, subclass, dict, weakref, frozen)]
         pub(crate) struct $rust {
             state: LevelLock<$state>,
         }
@@ -101,316 +83,11 @@ macro_rules! store_class {
 
         // The records the store keeps are the host's objects, which may
         // refer back to the store.
-        crate::gc::gc_class!($rust { traverse: [state], clear_shared: [state] });
+        crate::gc::gc_class!($rust {
+            traverse: [state],
+            clear_shared: [state]
+        });
     };
-}
-
-// Sessions -------------------------------------------------------------------
-
-#[derive(Default)]
-struct Sessions {
-    sessions: IndexMap<Key, Py<PyAny>>,
-    messages: HashMap<Key, Vec<Py<PyAny>>>,
-}
-
-crate::gc::trace_fields!(Sessions { sessions, messages });
-
-store_class!(PyInMemorySessionStore, "InMemorySessionStore", Sessions);
-
-const SESSION: &str = "protocore.contracts.session";
-
-fn session_create(i: &Bound<'_, PyAny>, a: &Bound<'_, PyDict>) -> PyResult<Py<PyAny>> {
-    let me = PyInMemorySessionStore::of(i)?;
-    let session = arg(a, "session")?;
-    let key = (attr(&session, "tenant_id")?, attr(&session, "id")?);
-    let session = session.unbind();
-    ready(i.py(), "InMemorySessionStore.create", move |py| {
-        me.get().state.with(|s| s.sessions.insert(key, session));
-        none(py)
-    })
-}
-
-fn session_get(i: &Bound<'_, PyAny>, a: &Bound<'_, PyDict>) -> PyResult<Py<PyAny>> {
-    let me = PyInMemorySessionStore::of(i)?;
-    let (id, tenant) = (text(a, "session_id")?, text(a, "tenant_id")?);
-    ready(i.py(), "InMemorySessionStore.get", move |py| {
-        let found = me.get().state.with(|s| {
-            s.sessions
-                .get(&(tenant, id.clone()))
-                .map(|v| v.clone_ref(py))
-        });
-        found.ok_or_else(|| error(py, SESSION, "SessionNotFoundError", &id))
-    })
-}
-
-fn session_append(i: &Bound<'_, PyAny>, a: &Bound<'_, PyDict>) -> PyResult<Py<PyAny>> {
-    let me = PyInMemorySessionStore::of(i)?;
-    let (id, tenant) = (text(a, "session_id")?, text(a, "tenant_id")?);
-    let message = arg(a, "message")?.unbind();
-    ready(i.py(), "InMemorySessionStore.append_message", move |py| {
-        let key = (tenant, id.clone());
-        let known = me.get().state.with(|s| {
-            if !s.sessions.contains_key(&key) {
-                return false;
-            }
-            s.messages.entry(key).or_default().push(message);
-            true
-        });
-        if known {
-            none(py)
-        } else {
-            Err(error(py, SESSION, "SessionNotFoundError", &id))
-        }
-    })
-}
-
-fn session_list_messages(i: &Bound<'_, PyAny>, a: &Bound<'_, PyDict>) -> PyResult<Py<PyAny>> {
-    let me = PyInMemorySessionStore::of(i)?;
-    let (id, tenant) = (text(a, "session_id")?, text(a, "tenant_id")?);
-    let since = arg(a, "since")?.unbind();
-    let limit: i64 = arg(a, "limit")?.extract()?;
-    ready(i.py(), "InMemorySessionStore.list_messages", move |py| {
-        let key = (tenant, id.clone());
-        let messages = me.get().state.with(|s| {
-            s.sessions
-                .contains_key(&key)
-                .then(|| clone_all(py, s.messages.get(&key).map_or(&[][..], Vec::as_slice)))
-        });
-        let Some(mut messages) = messages else {
-            return Err(error(py, SESSION, "SessionNotFoundError", &id));
-        };
-        let since = since.bind(py);
-        if !since.is_none() {
-            let mut kept = Vec::new();
-            for m in messages {
-                if m.bind(py).getattr("created_at")?.gt(since)? {
-                    kept.push(m);
-                }
-            }
-            messages = kept;
-        }
-        list_of(py, head(py, &messages, limit))
-    })
-}
-
-// Runs -----------------------------------------------------------------------
-
-#[derive(Default)]
-struct Runs {
-    runs: IndexMap<Key, Py<PyAny>>,
-}
-
-crate::gc::trace_fields!(Runs { runs });
-
-store_class!(PyInMemoryRunStore, "InMemoryRunStore", Runs);
-
-const RUN: &str = "protocore.contracts.run";
-
-fn run_lookup(py: Python<'_>, me: &Py<PyInMemoryRunStore>, key: &Key) -> PyResult<Py<PyAny>> {
-    me.get()
-        .state
-        .with(|s| s.runs.get(key).map(|v| v.clone_ref(py)))
-        .ok_or_else(|| error(py, RUN, "RunNotFoundError", &key.1))
-}
-
-fn run_create(i: &Bound<'_, PyAny>, a: &Bound<'_, PyDict>) -> PyResult<Py<PyAny>> {
-    let me = PyInMemoryRunStore::of(i)?;
-    let run = arg(a, "run")?;
-    let key = (attr(&run, "tenant_id")?, attr(&run, "id")?);
-    let run = run.unbind();
-    ready(i.py(), "InMemoryRunStore.create", move |py| {
-        me.get().state.with(|s| s.runs.insert(key, run));
-        none(py)
-    })
-}
-
-fn run_get(i: &Bound<'_, PyAny>, a: &Bound<'_, PyDict>) -> PyResult<Py<PyAny>> {
-    let me = PyInMemoryRunStore::of(i)?;
-    let key = (text(a, "tenant_id")?, text(a, "run_id")?);
-    ready(i.py(), "InMemoryRunStore.get", move |py| {
-        run_lookup(py, &me, &key)
-    })
-}
-
-/// `run.model_copy(update={field: value})` stored back.
-fn run_update(
-    i: &Bound<'_, PyAny>,
-    a: &Bound<'_, PyDict>,
-    field: &'static str,
-    given: &str,
-) -> PyResult<Py<PyAny>> {
-    let me = PyInMemoryRunStore::of(i)?;
-    let key = (text(a, "tenant_id")?, text(a, "run_id")?);
-    let value = arg(a, given)?.unbind();
-    ready(i.py(), "InMemoryRunStore.update", move |py| {
-        let run = run_lookup(py, &me, &key)?;
-        let update = PyDict::new(py);
-        update.set_item(field, value)?;
-        let kwargs = PyDict::new(py);
-        kwargs.set_item("update", update)?;
-        let copied = run
-            .bind(py)
-            .call_method("model_copy", (), Some(&kwargs))?
-            .unbind();
-        me.get().state.with(|s| s.runs.insert(key, copied));
-        none(py)
-    })
-}
-
-fn run_update_status(i: &Bound<'_, PyAny>, a: &Bound<'_, PyDict>) -> PyResult<Py<PyAny>> {
-    run_update(i, a, "status", "status")
-}
-
-fn run_flush_terminal(i: &Bound<'_, PyAny>, a: &Bound<'_, PyDict>) -> PyResult<Py<PyAny>> {
-    run_update(i, a, "detail_blob_ref", "detail_blob_ref")
-}
-
-fn run_list(i: &Bound<'_, PyAny>, a: &Bound<'_, PyDict>) -> PyResult<Py<PyAny>> {
-    let me = PyInMemoryRunStore::of(i)?;
-    let tenant = text(a, "tenant_id")?;
-    let filters = arg(a, "filters")?.unbind();
-    let limit: i64 = arg(a, "limit")?.extract()?;
-    ready(i.py(), "InMemoryRunStore.list", move |py| {
-        let mut items: Vec<Py<PyAny>> = me.get().state.with(|s| {
-            s.runs
-                .iter()
-                .filter(|((t, _), _)| *t == tenant)
-                .map(|(_, r)| r.clone_ref(py))
-                .collect()
-        });
-        let filters = filters.bind(py);
-        if filters.is_truthy()? {
-            let getattr = py.import("builtins")?.getattr("getattr")?;
-            let mut kept = Vec::new();
-            'runs: for run in items {
-                for item in filters.call_method0("items")?.try_iter()? {
-                    let (k, v): (Bound<'_, PyAny>, Bound<'_, PyAny>) = item?.extract()?;
-                    if !getattr.call1((run.bind(py), k, py.None()))?.eq(v)? {
-                        continue 'runs;
-                    }
-                }
-                kept.push(run);
-            }
-            items = kept;
-        }
-        list_of(py, head(py, &items, limit))
-    })
-}
-
-// Todos ----------------------------------------------------------------------
-
-#[derive(Default)]
-struct Todos {
-    store: HashMap<Key, Vec<Py<PyAny>>>,
-}
-
-crate::gc::trace_fields!(Todos { store });
-
-store_class!(PyInMemoryTodoStorage, "InMemoryTodoStorage", Todos);
-
-fn todo_read(i: &Bound<'_, PyAny>, a: &Bound<'_, PyDict>) -> PyResult<Py<PyAny>> {
-    let me = PyInMemoryTodoStorage::of(i)?;
-    let key = (text(a, "tenant_id")?, text(a, "session_id")?);
-    ready(i.py(), "InMemoryTodoStorage.read", move |py| {
-        let items = me
-            .get()
-            .state
-            .with(|s| clone_all(py, s.store.get(&key).map_or(&[][..], Vec::as_slice)));
-        list_of(py, items)
-    })
-}
-
-fn todo_write(i: &Bound<'_, PyAny>, a: &Bound<'_, PyDict>) -> PyResult<Py<PyAny>> {
-    let me = PyInMemoryTodoStorage::of(i)?;
-    let key = (text(a, "tenant_id")?, text(a, "session_id")?);
-    let todos = arg(a, "todos")?
-        .try_iter()?
-        .map(|t| t.map(Bound::unbind))
-        .collect::<PyResult<Vec<_>>>()?;
-    ready(i.py(), "InMemoryTodoStorage.write", move |py| {
-        me.get().state.with(|s| s.store.insert(key, todos));
-        none(py)
-    })
-}
-
-// Search ---------------------------------------------------------------------
-
-#[derive(Default)]
-struct Docs {
-    docs: IndexMap<Key, Py<PyAny>>,
-}
-
-crate::gc::trace_fields!(Docs { docs });
-
-store_class!(PyInMemorySearchIndex, "InMemorySearchIndex", Docs);
-
-fn search_index(i: &Bound<'_, PyAny>, a: &Bound<'_, PyDict>) -> PyResult<Py<PyAny>> {
-    let me = PyInMemorySearchIndex::of(i)?;
-    let doc = arg(a, "doc")?;
-    let key = (attr(&doc, "tenant_id")?, attr(&doc, "doc_id")?);
-    let doc = doc.unbind();
-    ready(i.py(), "InMemorySearchIndex.index", move |py| {
-        me.get().state.with(|s| s.docs.insert(key, doc));
-        none(py)
-    })
-}
-
-fn search_delete(i: &Bound<'_, PyAny>, a: &Bound<'_, PyDict>) -> PyResult<Py<PyAny>> {
-    let me = PyInMemorySearchIndex::of(i)?;
-    let key = (text(a, "tenant_id")?, text(a, "doc_id")?);
-    ready(i.py(), "InMemorySearchIndex.delete", move |py| {
-        Ok(boolean(
-            py,
-            me.get().state.with(|s| s.docs.shift_remove(&key).is_some()),
-        ))
-    })
-}
-
-/// `search`: every doc of the tenant matching the filters whose fields,
-/// lowered and joined, contain the lowered query; score 1.0.
-fn search_search(i: &Bound<'_, PyAny>, a: &Bound<'_, PyDict>) -> PyResult<Py<PyAny>> {
-    let me = PyInMemorySearchIndex::of(i)?;
-    let query: String = text(a, "query")?;
-    let tenant = text(a, "tenant_id")?;
-    let filters = arg(a, "filters")?.unbind();
-    let limit: i64 = arg(a, "limit")?.extract()?;
-    ready(i.py(), "InMemorySearchIndex.search", move |py| {
-        let q = query.to_lowercase();
-        let docs: Vec<(String, Py<PyAny>)> = me.get().state.with(|s| {
-            s.docs
-                .iter()
-                .filter(|((t, _), _)| *t == tenant)
-                .map(|((_, id), d)| (id.clone(), d.clone_ref(py)))
-                .collect()
-        });
-        let filters = filters.bind(py);
-        let hit_class = py.import("protocore.contracts.search")?.getattr("Hit")?;
-        let mut hits = Vec::new();
-        'docs: for (doc_id, doc) in docs {
-            let fields = doc.bind(py).getattr("fields")?;
-            if filters.is_truthy()? {
-                for item in filters.call_method0("items")?.try_iter()? {
-                    let (k, v): (Bound<'_, PyAny>, Bound<'_, PyAny>) = item?.extract()?;
-                    if fields.call_method1("get", (k,))?.ne(v)? {
-                        continue 'docs;
-                    }
-                }
-            }
-            let mut blob = Vec::new();
-            for value in fields.call_method0("values")?.try_iter()? {
-                blob.push(value?.str()?.to_string().to_lowercase());
-            }
-            if !q.is_empty() && !blob.join(" ").contains(&q) {
-                continue;
-            }
-            let kwargs = PyDict::new(py);
-            kwargs.set_item("doc_id", doc_id)?;
-            kwargs.set_item("score", 1.0)?;
-            kwargs.set_item("fields", fields)?;
-            hits.push(hit_class.call((), Some(&kwargs))?.unbind());
-        }
-        list_of(py, head(py, &hits, limit))
-    })
 }
 
 // Skills ---------------------------------------------------------------------
@@ -773,78 +450,6 @@ fn skill_load_file(i: &Bound<'_, PyAny>, a: &Bound<'_, PyDict>) -> PyResult<Py<P
 pub(crate) fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
     let py = m.py();
     let co = Kind::Coroutine;
-    let sessions = py.get_type::<PyInMemorySessionStore>();
-    AsyncMethod::install(&sessions, "create", "self, session", co, session_create)?;
-    AsyncMethod::install(
-        &sessions,
-        "get",
-        "self, session_id, tenant_id",
-        co,
-        session_get,
-    )?;
-    AsyncMethod::install(
-        &sessions,
-        "append_message",
-        "self, session_id, tenant_id, message",
-        co,
-        session_append,
-    )?;
-    AsyncMethod::install(
-        &sessions,
-        "list_messages",
-        "self, session_id, tenant_id, *, since=None, limit=200",
-        co,
-        session_list_messages,
-    )?;
-    let runs = py.get_type::<PyInMemoryRunStore>();
-    AsyncMethod::install(&runs, "create", "self, run", co, run_create)?;
-    AsyncMethod::install(&runs, "get", "self, run_id, tenant_id", co, run_get)?;
-    AsyncMethod::install(
-        &runs,
-        "update_status",
-        "self, run_id, tenant_id, status",
-        co,
-        run_update_status,
-    )?;
-    AsyncMethod::install(
-        &runs,
-        "list",
-        "self, tenant_id, *, filters=None, limit=100",
-        co,
-        run_list,
-    )?;
-    AsyncMethod::install(
-        &runs,
-        "flush_terminal",
-        "self, run_id, tenant_id, detail_blob_ref",
-        co,
-        run_flush_terminal,
-    )?;
-    let todos = py.get_type::<PyInMemoryTodoStorage>();
-    AsyncMethod::install(&todos, "read", "self, session_id, tenant_id", co, todo_read)?;
-    AsyncMethod::install(
-        &todos,
-        "write",
-        "self, session_id, tenant_id, todos",
-        co,
-        todo_write,
-    )?;
-    let search = py.get_type::<PyInMemorySearchIndex>();
-    AsyncMethod::install(&search, "index", "self, doc", co, search_index)?;
-    AsyncMethod::install(
-        &search,
-        "search",
-        "self, query, tenant_id, *, filters=None, limit=20",
-        co,
-        search_search,
-    )?;
-    AsyncMethod::install(
-        &search,
-        "delete",
-        "self, doc_id, tenant_id",
-        co,
-        search_delete,
-    )?;
     let skills = py.get_type::<PyInMemorySkillStore>();
     AsyncMethod::install(&skills, "list", "self, account_id", co, skill_list)?;
     AsyncMethod::install(
@@ -920,10 +525,6 @@ pub(crate) fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
     let publish = |name: &str, value: Bound<'_, PyAny>| {
         crate::surface::namespace::publish(m, MODULE, name, value)
     };
-    publish("InMemorySessionStore", sessions.into_any())?;
-    publish("InMemoryRunStore", runs.into_any())?;
-    publish("InMemoryTodoStorage", todos.into_any())?;
-    publish("InMemorySearchIndex", search.into_any())?;
     publish("InMemorySkillStore", skills.into_any())?;
     Ok(())
 }

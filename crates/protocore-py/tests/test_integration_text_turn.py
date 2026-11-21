@@ -175,26 +175,115 @@ async def test_the_cache_observer_runs_in_the_consuming_task_on_the_loop_thread(
     assert rs.runtime_info()["inline_host_calls"] > before
 
 
-async def test_a_text_turn_makes_fourteen_calls_into_the_host_inline() -> None:
-    # What a plain text turn asks of the host: each a call the consumer makes
-    # in its own task. A new one on this path is a step into Python on every
-    # turn; the number moves only with a change that means it to. Counted by
-    # a build with the GIL counter (feature `count-gil`), as the gate builds.
+_SLOTS = {
+    "llm_provider": "InMemoryLLMProvider",
+    "tool_registry": "InMemoryToolRegistry",
+    "event_stream": "InMemoryEventStream",
+    "hook_manager": "InMemoryHookManager",
+    "skill_store": "InMemorySkillStore",
+    "blob_store": "InMemoryBlobStore",
+}
+
+
+def _engine_of(python_slots: frozenset[str] = frozenset()) -> tuple[QueryEngine, object]:
+    """An engine on the extension's native twins of the adapters
+    (``protocore._rs._testing``), except the slots named, which get the pin's
+    Python adapters of ``protocore.tests_support.adapters``."""
+    import protocore._rs._testing as twins
+    import protocore.tests_support.adapters as pin
+
+    ports = {slot: getattr(pin if slot in python_slots else twins, name)() for slot, name in _SLOTS.items()}
+    engine = QueryEngine(
+        config=QueryEngineConfig(run_id="r", tenant_id="t", account_id="a", session_id="s", model_name="m",
+                                 tool_rules_mark_key="bench-key", rc=LoopConstants()),
+        **ports,
+    )
+    return engine, ports["llm_provider"]
+
+
+async def _inline_calls(python_slots: frozenset[str] = frozenset()) -> dict[str, int]:
     before = rs.runtime_info()
     if "py_enter_on_workers" not in before:
         pytest.skip("a build without the GIL counter")
-    engine, llm = _engine()
+    engine, llm = _engine_of(python_slots)
     llm.queue_response(text="hi there")
     async for _ in engine.run(_user("hello")):
         pass
     after = rs.runtime_info()
-    moved = {
+    return {
         key: after[key] - before[key]
         for key in ("drives_native", "inline_host_calls", "branch_host_tasks", "py_enter_on_workers")
     }
-    assert moved == {
+
+
+async def test_a_text_turn_makes_fourteen_calls_into_the_host_inline() -> None:
+    # What a plain text turn asks of the host: each a call the consumer makes
+    # in its own task. A new one on this path is a step into Python on every
+    # turn; the number moves only with a change that means it to. Counted by
+    # a build with the GIL counter (feature `count-gil`), as the gate builds,
+    # on the native twins of the adapters: the engine's own calls, without a
+    # Python test double's.
+    assert await _inline_calls() == {
         "drives_native": 1,
         "inline_host_calls": 14,
         "branch_host_tasks": 0,
         "py_enter_on_workers": 0,
     }
+
+
+async def test_the_pins_python_adapters_add_only_their_own_calls_to_the_fourteen() -> None:
+    # protocore.tests_support is the pin's Python: its provider is stepped
+    # from the consumer (the call and one step per event of "hi there"), its
+    # event stream's emit is called for each of the turn's two stream events,
+    # and the other four are called as the twins are. One pin adapter at a
+    # time, then all six: the engine's fourteen stay, the rest is the doubles'.
+    own = {"llm_provider": 6, "event_stream": 2}
+    for slot in _SLOTS:
+        moved = await _inline_calls(frozenset({slot}))
+        assert moved["inline_host_calls"] == 14 + own.get(slot, 0), slot
+        assert (moved["drives_native"], moved["py_enter_on_workers"]) == (1, 0), slot
+    assert await _inline_calls(frozenset(_SLOTS)) == {
+        "drives_native": 1,
+        "inline_host_calls": 22,
+        "branch_host_tasks": 0,
+        "py_enter_on_workers": 0,
+    }
+
+
+async def test_the_pins_provider_and_stream_make_exactly_their_own_calls() -> None:
+    # The six and the two counted from inside the doubles themselves.
+    import protocore.tests_support.adapters as pin
+
+    steps: list[str] = []
+
+    class Provider(pin.InMemoryLLMProvider):
+        async def stream_with_tools(self, request):  # type: ignore[override]
+            steps.append("call")
+            async for event in super().stream_with_tools(request):
+                steps.append(event.name)
+                yield event
+
+    class Events(pin.InMemoryEventStream):
+        async def emit(self, event):  # type: ignore[override]
+            steps.append("emit")
+            await super().emit(event)
+
+    before = rs.runtime_info()
+    if "py_enter_on_workers" not in before:
+        pytest.skip("a build without the GIL counter")
+    llm = Provider()
+    engine = QueryEngine(
+        config=QueryEngineConfig(run_id="r", tenant_id="t", account_id="a", session_id="s", model_name="m",
+                                 tool_rules_mark_key="bench-key", rc=LoopConstants()),
+        llm_provider=llm, tool_registry=pin.InMemoryToolRegistry(), event_stream=Events(),
+        hook_manager=pin.InMemoryHookManager(), skill_store=pin.InMemorySkillStore(),
+        blob_store=pin.InMemoryBlobStore(),
+    )
+    llm.queue_response(text="hi there")
+    async for _ in engine.run(_user("hello")):
+        pass
+    moved = rs.runtime_info()["inline_host_calls"] - before["inline_host_calls"]
+    assert steps.count("emit") == 2
+    assert len(steps) - steps.count("emit") == 6
+    assert moved == 14 + len(steps)
+
