@@ -915,7 +915,7 @@ impl QueryEngineCore {
                 let now = class_lookup(&cls, name)?;
                 if !now.is_some_and(|value| value.is(original)) {
                     return Err(UnbuiltError::new_err(format!(
-                        "protocore.tests_support.adapters.{}.{name} replaced on the class is not \
+                        "protocore._rs._testing.{}.{name} replaced on the class is not \
                          built yet: the engine calls the native adapter, not the replacement",
                         cls.name()?
                     )));

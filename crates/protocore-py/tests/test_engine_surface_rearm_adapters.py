@@ -8,6 +8,8 @@ from __future__ import annotations
 import pytest
 
 import protocore._rs as rs
+import protocore._rs._testing as twins
+import protocore.tests_support.adapters as pin
 from protocore.contracts.runtime_constants import LoopConstants
 from protocore.contracts.types import Message, MessageRole, TextBlock
 from protocore.runtime.loop_state import InvalidStateTransitionError, LoopState
@@ -22,9 +24,9 @@ from protocore.tests_support.adapters import (
 )
 
 
-def _engine() -> tuple[QueryEngine, InMemoryLLMProvider, InMemoryHookManager]:
-    llm = InMemoryLLMProvider()
-    hooks = InMemoryHookManager()
+def _engine(adapters=pin) -> tuple[QueryEngine, InMemoryLLMProvider, InMemoryHookManager]:
+    llm = adapters.InMemoryLLMProvider()
+    hooks = adapters.InMemoryHookManager()
     engine = QueryEngine(
         config=QueryEngineConfig(
             run_id="r",
@@ -36,11 +38,11 @@ def _engine() -> tuple[QueryEngine, InMemoryLLMProvider, InMemoryHookManager]:
             rc=LoopConstants(),
         ),
         llm_provider=llm,
-        tool_registry=InMemoryToolRegistry(),
-        event_stream=InMemoryEventStream(),
+        tool_registry=adapters.InMemoryToolRegistry(),
+        event_stream=adapters.InMemoryEventStream(),
         hook_manager=hooks,
-        skill_store=InMemorySkillStore(),
-        blob_store=InMemoryBlobStore(),
+        skill_store=adapters.InMemorySkillStore(),
+        blob_store=adapters.InMemoryBlobStore(),
     )
     return engine, llm, hooks
 
@@ -75,19 +77,46 @@ async def test_a_list_put_on_the_manager_is_the_one_invocations_go_to() -> None:
 @pytest.mark.parametrize(
     ("cls", "name"),
     [
-        (InMemoryBlobStore, "get"),
-        (InMemoryEventStream, "emit"),
-        (InMemoryLLMProvider, "stream_with_tools"),
+        (twins.InMemoryBlobStore, "get"),
+        (twins.InMemoryEventStream, "emit"),
+        (twins.InMemoryLLMProvider, "stream_with_tools"),
     ],
 )
-async def test_a_method_replaced_on_an_adapter_class_refuses_the_turn(
+async def test_a_method_replaced_on_a_native_twin_class_refuses_the_turn(
     monkeypatch: pytest.MonkeyPatch, cls: type, name: str
 ) -> None:
-    engine, llm, _ = _engine()
+    # The extension's native twins are the engine's native ports: a method
+    # replaced on their class is one the native port would not call.
+    engine, llm, _ = _engine(twins)
     original = cls.__dict__[name]
     monkeypatch.setattr(cls, name, lambda self, *a, **k: original(self, *a, **k))
     with pytest.raises(rs.UnbuiltError, match=f"{cls.__name__}.{name} replaced on the class"):
         await _turn(engine, llm)
+
+
+async def test_a_method_replaced_on_a_pin_adapter_class_is_the_one_the_turn_calls(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # protocore.tests_support is the pin's Python: as on the pin, the turn
+    # calls what the class holds when it calls it.
+    engine, llm, _ = _engine()
+    emitted: list[str] = []
+    original_emit = InMemoryEventStream.emit
+    original_stream = InMemoryLLMProvider.stream_with_tools
+
+    async def emit(self, event):  # type: ignore[no-untyped-def]
+        emitted.append(event.name)
+        await original_emit(self, event)
+
+    def stream_with_tools(self, request):  # type: ignore[no-untyped-def]
+        emitted.append("stream")
+        return original_stream(self, request)
+
+    monkeypatch.setattr(InMemoryEventStream, "emit", emit)
+    monkeypatch.setattr(InMemoryLLMProvider, "stream_with_tools", stream_with_tools)
+    await _turn(engine, llm)
+    assert emitted.count("stream") == 1
+    assert len(emitted) > 1
 
 
 async def test_the_engine_class_own_snapshot_writer_is_not_a_host_override() -> None:
