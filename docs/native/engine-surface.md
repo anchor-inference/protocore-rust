@@ -583,7 +583,23 @@ state's values. A list operation whose
 result holds an item of another type makes that list the attribute's held
 value (above).
 
-A builtin `list` assigned to one of these attributes, a builtin `dict` put
+A builtin `list` assigned to `_steer_queue` or `_follow_up_queue` is the
+queue, as on the pin: the attribute reads that list (`engine._steer_queue is
+q`), and its items are put into the engine state before every native read of
+the queues - the crate's look before a read (`QueryEngine::fresh`, which the
+queue readers and `replace_live_queues` make), after code of the host ran -
+and before the attribute is read or assigned
+(`state_list::QueueWatch`, `QueryEngineCore::settle_queues`). So what the
+host appends to `q`, between turns or while a turn runs, is what the turn
+places. When the turn or a live-control function assigns the queue afresh
+(the epoch of `replaced_lists` moves on) or a resume restores it, `q` is let
+go of with the items it holds, as the pin's old list, and the attribute reads
+the engine's new queue. An item the state cannot hold makes `q` the held
+value the turn refuses, as for any list. A snapshot and a re-arm read the
+state the look brought up to date; a re-arm keeps `q` as the attribute
+(`test_engine_surface_queue_alias.py`, against the pin).
+
+A builtin `list` assigned to another of these attributes, a builtin `dict` put
 into `profile_audit` and a builtin `dict` assigned to
 `_last_request_manifest` are copied into the state: the pin's attribute
 would be that object, so a change the host made to it afterwards would be the

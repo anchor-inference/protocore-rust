@@ -2214,7 +2214,9 @@ pub(crate) fn holds_assigned(field: ListField, value: &Bound<'_, PyAny>) -> bool
 /// `field` from now on.
 pub(crate) fn attach_queue(watch: &QueueWatch, engine: &QueryEngine, field: ListField) {
     let last = with_queue!(field, S => S::load(engine));
-    let epoch = queue_epoch(engine, field);
+    // Watched from now on: the turn's next assignment of the queue moves
+    // its epoch on.
+    let epoch = replaced_epoch(engine, field).unwrap_or(0);
     watch.set(field, Some(QueueHeld { last, epoch }));
 }
 
@@ -2255,6 +2257,12 @@ pub(crate) fn settle_attached(
     with_queue!(field, S => {
         let now = S::load(engine);
         if queue_epoch(engine, field) != attached.epoch || now != attached.last {
+            // What the queue held when the turn assigned it afresh is the
+            // list's, which keeps it: nobody else stands for the old list.
+            engine.replaced_lists(|r| match field {
+                ListField::SteerQueue => r.steer_queue.before = None,
+                _ => r.follow_up_queue.before = None,
+            });
             detach_queue(watch, field);
             return Ok(Settled::Replaced);
         }
