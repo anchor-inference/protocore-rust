@@ -605,10 +605,16 @@ depends on the pin's behaviour here gets the wheel's without a word.
    (`QueryEngine.run`, `_query_raw`, `_stream_one_assistant_message`,
    `_drive_one_stream`, `resume`, ...) are real ones and answer `athrow` and
    `aclose` at each event as the pin's do (`test_query_b_throw_parity.py`). The branches of a `gather` are one host task per call,
-   so `current_task()` differs between two calls of one branch, and the host
-   sees the calls of different branches in a different order (`rec0 rec1
-   rec2 start0 start1 start2` where the pin shows `rec0 start0 rec1 start1
-   rec2 start2`). A store's arguments are read when its coroutine runs, not
+   so `current_task()` differs between two calls of one branch. A turn its
+   consumer polls makes a branch's calls in the pin's order (`rec0 start0
+   rec1 start1 rec2 start2`) up to the first call that really suspends; after
+   it, and on a turn on the runtime alone, the host sees the calls of
+   different branches in a different order (`rec0 rec1 rec2 start0 start1
+   start2`), and branches that make different numbers of calls before their
+   long one can run that one narrower than the batch: a tier-2 batch over a
+   Python blob store on a history past `PROTOCORE_RT_INLINE_MAX_HISTORY`
+   may call the summariser one unit at a time
+   ([`native/bridge.md`](native/bridge.md), "Where it stopped"). A store's arguments are read when its coroutine runs, not
    at the call, in the places the area pages name. A sync method of an
    object marked `protocore.native.thread_safe` is called on the thread that
    polls the turn, in a copy of the consumer's context: a worker of the

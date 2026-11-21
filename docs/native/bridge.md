@@ -494,22 +494,33 @@ that grew, was cut, rebuilt or changed in the middle
   between two calls of one branch, and a nested branch copies the consumer's
   context, not its parent branch's. A sync call of a branch still runs in the
   consumer's task.
-- The order in which the host sees the calls of the branches differs too.
-  When each branch makes two calls in a row (tier 2 of compaction with a
-  `record_request`: the record, then `complete_text`), the pin's `gather` runs
-  a branch's two calls in one step of its task: `rec0 start0 rec1 start1 rec2
-  start2`. Here a branch's next call is started when the native code has
-  seen the end of the previous one, on the next round of polling the
-  branches, so all the first calls of a round start in one step of the loop
-  and the second calls in a later one: `rec0 rec1 rec2 start0 start1 start2`.
-  Each branch still makes its own calls in its own order, in its own
-  context, and as many branches wait on the host at once. The pin's order is
-  not kept on purpose: it would take the native code deciding a branch's next
-  call inside the step of the loop that ends the previous one, so either the
-  loop's thread waits there for a worker (a hold of the loop each call) or
-  the other branches' first calls wait until each branch has started its
-  next one (the branches one after another, which the batch width and the
-  shared deadline of the summariser rule out).
+- The order in which the host sees the calls of the branches. The pin's
+  `gather` runs each branch as a task, and a task awaits a coroutine of the
+  host that does not suspend (an in-memory store's `get`, a `record_request`)
+  without giving the loop back: a branch runs all its calls up to its first
+  real suspension before the next branch runs, `rec0 start0 rec1 start1 rec2
+  start2`. A turn its consumer polls keeps that order: a call a branch makes
+  in the consumer's poll is a task started right there, eagerly
+  (`asyncio.Task(..., eager_start=True)`, `DriveShared::start_eagerly`), and
+  a call that ends without suspending is answered within the same poll, so
+  the branch makes its next call before the next branch is polled. A loop
+  with a task factory of its own gets its tasks from the factory, started on
+  its next round. Once a call really suspends the turn goes to the runner,
+  and from then on - and for the whole of a turn on the runtime alone - a
+  branch's next call is started when the native code has seen the end of the
+  previous one, on the next round of polling the branches, so all the calls
+  of a round start in one step of the loop: `rec0 rec1 rec2 start0 start1
+  start2`. Branches that make different numbers of calls before their long
+  one fall out of step there: a tier-2 batch over a Python blob store whose
+  units read the store a different number of times can run its summariser
+  calls one after another instead of side by side. Keeping the pin's order on
+  the runtime would take the native code deciding a branch's next call inside
+  the step of the loop that ends the previous one, so either the loop's
+  thread waits there for a worker (a hold of the loop each call, which is
+  what a turn on the runtime alone exists to avoid) or the other branches'
+  first calls wait until each branch has started its next one (the branches
+  one after another, which the batch width and the shared deadline of the
+  summariser rule out). Test: `test_bridge_branch_eager.py`.
 - The loop's thread never wakes a task of the runtime itself (`rt/handoff.rs`):
   a wake of the turn's own waker is lock-free and made where the answer is
   sent, and when it has to reach the runner, as any wake of another task of
