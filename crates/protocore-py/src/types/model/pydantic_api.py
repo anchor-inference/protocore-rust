@@ -177,3 +177,19 @@ def model_computed_fields(model: str) -> Any:
             return found
 
     return deprecated_instance_property(classmethod(model_computed_fields))
+
+
+def init_private_attributes(self: Any, context: Any, /) -> None:
+    """This function is meant to behave like a BaseModel method to initialise private attributes.
+
+    It takes context as an argument since that's what pydantic-core passes when calling it.
+
+    Args:
+        self: The BaseModel instance.
+        context: The context.
+    """
+    # The ``model_post_init`` Pydantic gives a model with private attributes.
+    # It initialises them only when the instance has none yet; a native model
+    # initialises its own when it is made, so there is nothing left to do,
+    # as on a model the pin's validation made.
+    return None

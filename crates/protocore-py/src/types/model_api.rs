@@ -145,7 +145,7 @@ pub(crate) fn refuse_rebuilt_defaults_filter(
     };
     crate::surface::unbuilt::note_unbuilt_hit();
     Err(crate::surface::unbuilt::UnbuiltError::new_err(format!(
-        "a dump with exclude_defaults=True of {} after model_rebuild(force=True) changed the default of {}          is not built: the native dump measures a field against the default the catalog declares (area types)",
+        "a dump with exclude_defaults=True of {} after model_rebuild(force=True) changed the default of {} is not built: the native dump measures a field against the default the catalog declares (area types)",
         cls.name()?,
         defaults
             .iter()
@@ -298,6 +298,20 @@ pub(crate) fn api_module(py: Python<'_>) -> PyResult<Bound<'_, PyModule>> {
         Ok(module.unbind())
     })?;
     Ok(module.bind(py).clone())
+}
+
+/// The models of the pin whose class declares private attributes: Pydantic
+/// gives each `init_private_attributes` as its `model_post_init`.
+const WITH_PRIVATE_ATTRIBUTES: &[&str] = &["AttemptLedger"];
+
+/// `model_post_init` of `model`: Pydantic's own (it does nothing), or for a
+/// model with private attributes the initialiser Pydantic puts there, which
+/// finds them initialised already (`model/pydantic_api.py`).
+pub(crate) fn post_init(py: Python<'_>, model: &str) -> PyResult<Py<PyAny>> {
+    if WITH_PRIVATE_ATTRIBUTES.contains(&model) {
+        return written(py, "init_private_attributes");
+    }
+    borrowed(py, "model_post_init")
 }
 
 /// A name of `model/pydantic_api.py`, for the class to hold.

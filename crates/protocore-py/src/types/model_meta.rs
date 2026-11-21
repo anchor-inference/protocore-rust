@@ -1861,11 +1861,11 @@ macro_rules! model_class_schema {
                 $crate::types::model_api::computed_fields_attribute(py, $pyname)
             }
 
-            /// Pydantic's own `model_post_init` (it does nothing).
+            /// The `model_post_init` Pydantic gives the pin's class.
             #[classattr]
             #[pyo3(name = "model_post_init")]
             fn pydantic_model_post_init(py: pyo3::Python<'_>) -> pyo3::PyResult<pyo3::Py<pyo3::PyAny>> {
-                $crate::types::model_api::borrowed(py, "model_post_init")
+                $crate::types::model_api::post_init(py, $pyname)
             }
 
             /// `model_validate_strings` (`model/pydantic_api.py`).

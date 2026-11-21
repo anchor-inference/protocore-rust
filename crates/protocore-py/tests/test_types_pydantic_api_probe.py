@@ -76,6 +76,21 @@ def ask() -> dict:
     out["ConstantGroup answers v2"] = [name for name in ("model_construct", "model_extra", "model_fields_set")
                                        if hasattr(ConstantGroup, name)]
 
+    group = ConstantGroup(key="k", owner="o")
+    out["ConstantGroup fields set"] = sorted(group.model_fields_set)
+    out["ConstantGroup extra"] = group.model_extra
+    out["ConstantGroup copy fields set"] = sorted(group.model_copy(update={"description": "d"}).model_fields_set)
+    out["ConstantGroup validate fields set"] = sorted(
+        ConstantGroup.model_validate({"key": "k", "owner": "o", "provisional": True}).model_fields_set)
+    out["ConstantGroup validate_json fields set"] = sorted(
+        ConstantGroup.model_validate_json('{"key": "k", "owner": "o"}').model_fields_set)
+    out["ConstantGroup construct"] = call(lambda: [repr(ConstantGroup.model_construct(key="k", owner="o", bogus=1)),
+                                                   sorted(ConstantGroup.model_construct(key="k", owner="o").model_fields_set)])
+    out["ConstantGroup construct _fields_set"] = call(
+        lambda: sorted(ConstantGroup.model_construct({"key"}, key="k", owner="o").model_fields_set))
+    out["ConstantGroup construct equal"] = call(
+        lambda: ConstantGroup.model_construct(key="k", owner="o") == group)
+
     result = HookResult(action="deny", reason="r")
     out["model_rebuild()"] = call(lambda: HookResult.model_rebuild())
     out["model_rebuild(force=True)"] = call(lambda: HookResult.model_rebuild(force=True))
