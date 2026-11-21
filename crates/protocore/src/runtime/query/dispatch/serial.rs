@@ -2121,7 +2121,10 @@ mod tests {
     #[test]
     fn an_expiry_past_64_bits_is_refused_and_one_within_is_the_sum() {
         assert_eq!(super::interrupt_expiry_ms(1000, 0).ok(), Some(None));
-        assert_eq!(super::interrupt_expiry_ms(1000, 30).ok(), Some(Some(31_000)));
+        assert_eq!(
+            super::interrupt_expiry_ms(1000, 30).ok(),
+            Some(Some(31_000))
+        );
         assert!(matches!(
             super::interrupt_expiry_ms(1000, i64::MAX),
             Err(crate::runtime::query_engine::TurnError::Unbuilt { .. })
