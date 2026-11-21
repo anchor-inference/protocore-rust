@@ -2,15 +2,19 @@
 // License, v. 2.0. If a copy of the MPL was not distributed with this
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
-//! `protocore.contracts.snapshot`: the schema version, the upcaster chain
-//! and `migrate_snapshot`, on the crate's chain over the host's own objects.
+//! `protocore._rs.contracts.snapshot`: the crate's upcaster chain over the
+//! host's own objects, beside the facade's `protocore.contracts.snapshot`.
 //!
-//! `SnapshotSchemaError` is the facade's class (copied from the pin); a
-//! refusal raises it with the reference's message. `UpcasterRegistry` is a
-//! native class whose steps are the crate's built-in steps or any Python
-//! callable; `UPCASTERS` is one with the built-in chain. `migrate_snapshot`
-//! reads the facade module's `UPCASTERS` when it is called, as the
-//! reference's global lookup does.
+//! The facade module is the pin's file as it is (a host loads that file on
+//! its own, outside the package), so every name of it is the pin's Python and
+//! the engine's resume migrates through it. This namespace is the native
+//! chain, checked against that module case by case on the golden corpus: the
+//! same constants, a native `UpcasterRegistry` whose steps are the crate's
+//! built-in steps or any Python callable, `UPCASTERS` (one with the built-in
+//! chain), the ten steps, `read_schema_version`, `_open_intent_for` and
+//! `migrate_snapshot`, which reads this namespace's `UPCASTERS` when it is
+//! called. Every refusal of the schema raises the facade's
+//! `SnapshotSchemaError`, the class a host catches.
 
 mod payload;
 
@@ -24,9 +28,17 @@ use pyo3::prelude::*;
 use pyo3::types::{PyDict, PyInt, PyModule};
 
 use self::payload::{ChainError, PyPayload};
-use super::leaves::{add_function, facade_attr};
+use super::leaves::add_function;
 
+/// The facade module: its `SnapshotSchemaError` is the class a refusal raises.
 const MODULE: &str = "protocore.contracts.snapshot";
+/// This namespace: the native chain's own names.
+const NATIVE_MODULE: &str = "protocore._rs.contracts.snapshot";
+
+/// A name of this namespace.
+fn native_attr<'py>(py: Python<'py>, name: &str) -> PyResult<Bound<'py, PyAny>> {
+    py.import(NATIVE_MODULE)?.getattr(name)
+}
 
 /// One step of a registry: the crate's, or a host's callable.
 enum Step {
@@ -54,14 +66,14 @@ impl Step {
 
     fn as_py(&self, py: Python<'_>) -> PyResult<Py<PyAny>> {
         match self {
-            Self::Builtin(step) => Ok(facade_attr(py, MODULE, step.name())?.unbind()),
+            Self::Builtin(step) => Ok(native_attr(py, step.name())?.unbind()),
             Self::Host(step) => Ok(step.clone_ref(py)),
         }
     }
 }
 
 /// The chain that brings an older payload forward, one version at a time.
-#[pyclass(name = "UpcasterRegistry", module = "protocore.contracts.snapshot")]
+#[pyclass(name = "UpcasterRegistry", module = "protocore._rs.contracts.snapshot")]
 pub(crate) struct PyUpcasterRegistry {
     inner: UpcasterRegistry<Step>,
 }
@@ -150,8 +162,8 @@ impl PyUpcasterRegistry {
         self.inner.current_version()
     }
 
-    /// A copy of the table: version → step (the module's `_vN_to_vM` for a
-    /// built-in step).
+    /// A copy of the table: version → step (this namespace's `_vN_to_vM` for
+    /// a built-in step).
     #[getter]
     fn _steps<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyDict>> {
         let table = PyDict::new(py);
@@ -225,7 +237,7 @@ fn migrate_snapshot<'py>(
     let py = snapshot.py();
     let chosen = match registry {
         Some(registry) if registry.is_truthy()? => registry.clone(),
-        _ => facade_attr(py, MODULE, "UPCASTERS")?,
+        _ => native_attr(py, "UPCASTERS")?,
     };
     match chosen.cast::<PyUpcasterRegistry>() {
         Ok(native) => upgrade_native(native, snapshot),
@@ -247,7 +259,7 @@ macro_rules! builtin_steps {
         )*
 
         fn add_builtin_steps(ns: &Bound<'_, PyModule>) -> PyResult<()> {
-            $(add_function(ns, MODULE, wrap_pyfunction!($name, ns)?)?;)*
+            $(add_function(ns, NATIVE_MODULE, wrap_pyfunction!($name, ns)?)?;)*
             Ok(())
         }
     };
@@ -282,8 +294,12 @@ pub(crate) fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
     ns.add("_V5_PENDING_APPROVAL_STATE", V5_PENDING_APPROVAL_STATE)?;
     ns.add_class::<PyUpcasterRegistry>()?;
     ns.add("UPCASTERS", Py::new(py, PyUpcasterRegistry::builtin())?)?;
-    add_function(&ns, MODULE, wrap_pyfunction!(read_schema_version, &ns)?)?;
-    add_function(&ns, MODULE, wrap_pyfunction!(_open_intent_for, &ns)?)?;
-    add_function(&ns, MODULE, wrap_pyfunction!(migrate_snapshot, &ns)?)?;
+    add_function(
+        &ns,
+        NATIVE_MODULE,
+        wrap_pyfunction!(read_schema_version, &ns)?,
+    )?;
+    add_function(&ns, NATIVE_MODULE, wrap_pyfunction!(_open_intent_for, &ns)?)?;
+    add_function(&ns, NATIVE_MODULE, wrap_pyfunction!(migrate_snapshot, &ns)?)?;
     add_builtin_steps(&ns)
 }

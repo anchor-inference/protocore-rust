@@ -326,4 +326,5 @@ def test_the_modules_names_are_the_pins_python() -> None:
     assert wheel.migrate_snapshot.__module__ == "protocore.contracts.snapshot"
     assert wheel.UpcasterRegistry.__module__ == "protocore.contracts.snapshot"
     assert type(wheel.UPCASTERS) is wheel.UpcasterRegistry
+    assert native.UpcasterRegistry.__module__ == "protocore._rs.contracts.snapshot"
     assert Path(wheel.__file__).read_bytes() == (_pinned_tree() / "protocore" / "contracts" / "snapshot.py").read_bytes()
