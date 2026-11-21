@@ -455,7 +455,7 @@ def _queue_rows(repeat: int) -> list[dict]:
     for size in QUEUE_SIZES:
         for name, tool in ((f"turn text h={size} live queues", False),
                            (f"turn one tool call h={size} live queues", True)):
-            def turn(size=size, tool=tool) -> None:
+            def turn(size=size, tool=tool) -> float:
                 tools = [turn_bench._tool_class(api, 0.0)("Noop")] if tool else None
                 engine, llm = turn_bench._engine(api, size, tools)
                 engine._steer_queue = []
@@ -463,9 +463,20 @@ def _queue_rows(repeat: int) -> list[dict]:
                 if tool:
                     llm.queue_tool_call_response(tool_call_id="toolu_bench", tool_name="Noop", tool_input={})
                 llm.queue_scripted_stream(turn_bench._text_stream(api, turn_bench.TEXT_DELTAS))
-                asyncio.run(turn_bench._drain(engine, turn_bench._user(api)))
+                seconds, _ = asyncio.run(turn_bench._drain(engine, turn_bench._user(api)))
+                return seconds * 1e3
 
-            rows.append(_measure(name, repeat, turn))
+            # Timed as turn_bench times the rows of the same name: the turn
+            # alone, a full collection before each sample and outside it.
+            measured = turn_bench._measure(name, "ms", repeat, turn)
+            row: dict[str, Any] = {"name": name, "unit": "ms"}
+            if measured.unavailable:
+                row["unavailable"] = measured.unavailable
+            else:
+                samples = sorted(measured.samples)
+                row.update(median=statistics.median(samples),
+                           p95=samples[max(0, round(0.95 * len(samples)) - 1)], n=len(samples))
+            rows.append(row)
     return rows
 
 
