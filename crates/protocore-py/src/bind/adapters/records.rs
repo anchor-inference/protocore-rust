@@ -83,7 +83,10 @@ macro_rules! store_class {
 
         // The records the store keeps are the host's objects, which may
         // refer back to the store.
-        crate::gc::gc_class!($rust { traverse: [state], clear_shared: [state] });
+        crate::gc::gc_class!($rust {
+            traverse: [state],
+            clear_shared: [state]
+        });
     };
 }
 
