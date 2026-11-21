@@ -338,6 +338,27 @@ impl TurnBody for EngineTurn {
         }))
     }
 
+    /// Before code of the host: the objects of the messages a write of the
+    /// turn left out of the history (a compaction, a rewrite) are let go
+    /// of, so that code finds them freed, as the reference's list dropped
+    /// them (`EngineHistory::forget_dropped`). A read of the engine's state
+    /// while the turn only appended.
+    fn before_host(&self, py: Python<'_>) -> Option<crate::rt::drive::BeforeHost> {
+        let weak = self.weak.clone_ref(py);
+        Some(Box::new(move |py| {
+            let Ok(engine) = weak.bind(py).call0() else {
+                return;
+            };
+            if let Ok(core) = engine.cast::<QueryEngineCore>()
+                && let Ok(Some(history)) = core.get().history_object(py)
+            {
+                // Nothing of the host to raise to here: what is not let go
+                // of now is at the next place.
+                let _ = history.borrow().forget_dropped(py);
+            }
+        }))
+    }
+
     fn history_len(&self) -> usize {
         // The length only: no look at the messages for it.
         self.engine.history_len()

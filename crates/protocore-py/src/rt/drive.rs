@@ -129,6 +129,13 @@ impl IntoPy for Py<PyAny> {
 /// note that the code ran, not the work of taking the changes in.
 pub(crate) type AfterHost = Box<dyn Fn(Python<'_>) + Send + Sync>;
 
+/// What a drive runs with the GIL right before it hands the host something
+/// that lets code of the host run - an event, a call, the turn's end, the
+/// loop - after native code of the turn ran: the body's way to put what
+/// that code changed where the host can see it ([`TurnBody::before_host`]).
+/// It is run at every such place, so it costs a read when nothing changed.
+pub(crate) type BeforeHost = Box<dyn Fn(Python<'_>) + Send + Sync>;
+
 /// How a drive makes its [`TurnEvent`]s Python objects.
 pub(crate) type EventToPy = fn(Python<'_>, TurnEvent) -> PyResult<Py<PyAny>>;
 
@@ -471,6 +478,8 @@ pub(crate) struct DriveShared {
     task: OnceLock<Arc<TurnTask>>,
     /// The body's [`AfterHost`], when it has one.
     after_host: OnceLock<AfterHost>,
+    /// The body's [`BeforeHost`], when it has one.
+    before_host: OnceLock<BeforeHost>,
     /// The stopwatch of the turn's side of the handshake.
     pub(crate) turn_clock: Clock,
     /// The stopwatch of the consumer's side.
@@ -510,6 +519,7 @@ pub(crate) fn new_drive(queue: Arc<QueueCore>, events: EventToPy) -> Drive {
         keeping: AtomicBool::new(false),
         task: OnceLock::new(),
         after_host: OnceLock::new(),
+        before_host: OnceLock::new(),
         turn_clock: Clock::new(),
         step_clock: Clock::new(),
     })
@@ -1030,6 +1040,17 @@ impl DriveShared {
         }
     }
 
+    /// Code of the host is about to run on this thread, after native code
+    /// of the turn: the body puts what that code changed where the host
+    /// sees it ([`BeforeHost`]). Called where the turn hands over to such
+    /// code - a request the consumer takes, a call made right in the turn's
+    /// poll, the step that gives the loop back.
+    pub(crate) fn before_host(&self, py: Python<'_>) {
+        if let Some(hook) = self.before_host.get() {
+            hook(py);
+        }
+    }
+
     /// Run what the turn queued for the loop, when the consumer of that
     /// loop is polling the turn on this thread: before a call the turn
     /// makes right here, as the loop would have run it before the request.
@@ -1431,6 +1452,7 @@ impl DriveShared {
             self.turn_clock.lap_work(|| String::from("sync call"));
             let out = py_try_enter(|py| {
                 self.settle(py);
+                self.before_host(py);
                 let made = make(py);
                 self.after_host(py);
                 match made {
@@ -1569,6 +1591,14 @@ pub(crate) trait TurnBody: Send + 'static {
         None
     }
 
+    /// What the drive runs before code of the host, after native code of
+    /// the turn ([`BeforeHost`]); asked once, on the loop's thread, when the
+    /// turn is launched. `None`: nothing the turn does natively is kept
+    /// where the host can see it.
+    fn before_host(&self, _py: Python<'_>) -> Option<BeforeHost> {
+        None
+    }
+
     /// How many messages the history the turn works on holds, read after
     /// admission: what decides whether the consumer polls the turn itself
     /// ([`turn_task::inline_max_history`]). 0 for a body without one.
@@ -1615,6 +1645,9 @@ pub(crate) fn launch(py: Python<'_>, body: Box<dyn TurnBody>, drive: Drive) -> P
     let is_turn = body.is_turn();
     if let Some(hook) = body.after_host(py) {
         let _ = drive.after_host.set(hook);
+    }
+    if let Some(hook) = body.before_host(py) {
+        let _ = drive.before_host.set(hook);
     }
     // The consumer polls the turn on this thread, the loop's: not a turn
     // whose history is long, nor one launched where the stack is short.

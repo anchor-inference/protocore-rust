@@ -18,9 +18,10 @@ Written by this area only (`export/owners.d/snapshot.toml`); the shared index is
   `SnapshotSchemaError`, `UpcasterRegistry`, `UPCASTERS`, the steps,
   `read_schema_version`, `migrate_snapshot` - is the pin's Python, a
   `UpcasterRegistry` a host makes is the pin's class, and
-  `QueryEngine.resume_from_snapshot` migrates through the module's
-  `migrate_snapshot` (the binding looks it up on the module when the
-  coroutine is made). A native chain in the resume would buy nothing: on
+  `QueryEngine.resume_from_snapshot` migrates through
+  `protocore.runtime.query_engine.migrate_snapshot`, the name the pin's
+  `query_engine` imports, read at the coroutine's first step as the pin's
+  body reads its global. A native chain in the resume would buy nothing: on
   3 000 messages it measured 1.15 ms against the pin's 1.18 ms for a
   version-10 payload and 0.001 ms on both for a current one (below), and it
   would answer differently from the pin wherever a host patches the module.

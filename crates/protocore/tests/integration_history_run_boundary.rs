@@ -757,6 +757,12 @@ const REGISTRY: &[Declaration] = &[
         &[],
     ),
     entry(
+        "runtime/query_engine/mod.rs::history_dropped",
+        Claim::Accessor,
+        "which replacement of the transcript last left a message out: no message is read",
+        &[],
+    ),
+    entry(
         "runtime/query_engine/mod.rs::history_len",
         Claim::Accessor,
         "the length of the transcript",

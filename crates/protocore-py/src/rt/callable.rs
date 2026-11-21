@@ -139,6 +139,9 @@ impl HostFn {
                 .and_then(|cx| drive_of(cx).map(DriveShared::me))
                 .or_else(current_drive);
             return py_try_enter(|py| {
+                if let Some(drive) = &drive {
+                    drive.before_host(py);
+                }
                 let made = make(py);
                 if let Some(drive) = &drive {
                     drive.after_host(py);
@@ -221,6 +224,7 @@ fn call_direct<T: Send + 'static>(
     let context = drive.consumer_context()?;
     SYNC_DIRECT_CALLS.bump();
     py_try_enter(move |py| {
+        drive.before_host(py);
         let run = || -> PyResult<Py<PyAny>> {
             // A copy per call: two branches calling at once would otherwise
             // enter one context from two threads.

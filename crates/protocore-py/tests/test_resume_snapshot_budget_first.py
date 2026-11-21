@@ -50,11 +50,14 @@ def _kib(name):
     raise AssertionError(name)
 
 def refused_growth(engine, snapshot):
+    # The coroutine reads the snapshot at its first step, as the pin's does:
+    # the loop that steps it is made before the measurement.
+    loop = asyncio.new_event_loop()
     with open("/proc/self/clear_refs", "w") as refs:
         refs.write("5")
     before = _kib("VmRSS")
     try:
-        engine.resume_from_snapshot(snapshot).close()
+        loop.run_until_complete(engine.resume_from_snapshot(snapshot))
     except ValueError as exc:
         print("refused", exc)
     else:
@@ -235,7 +238,7 @@ def test_an_engine_is_built_runs_a_turn_and_snapshots_on_a_small_host_thread(
 def test_the_depth_limit_may_be_lowered_and_not_raised(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("PROTOCORE_SNAPSHOT_MAX_DEPTH", "100000")
     with pytest.raises(ValueError, match="PROTOCORE_SNAPSHOT_MAX_DEPTH=100000 is past 256"):
-        probe._engine().resume_from_snapshot(probe._base())
+        asyncio.run(probe._engine().resume_from_snapshot(probe._base()))
 
 
 @dataclasses.dataclass

@@ -482,3 +482,47 @@ def test_the_snapshot_rows_count_collections_and_hold_the_collector_off_in_a_ser
     assert len(rows["snapshot repeated without collection h=3000"].samples) == 3
     # first: warm-up + 3; repeated: warm-up + 3, collector on; without collection: warm-up + 3, off.
     assert seen == [True] * 8 + [False] * 4
+
+
+def test_a_wheel_without_its_native_twins_is_refused_by_the_native_lane(monkeypatch):
+    # The native lane's targets judge the turn on the extension's twins of
+    # the adapters: a wheel that lacks them is a loud refusal, not a silent
+    # turn over the pin's Python doubles.
+    import builtins
+
+    turn_bench = _turn_bench()
+    real_import = builtins.__import__
+
+    def without_twins(name, *args, **kwargs):
+        if name == "protocore._rs._testing":
+            raise ImportError("no twins in this wheel")
+        return real_import(name, *args, **kwargs)
+
+    monkeypatch.delitem(sys.modules, "protocore._rs._testing", raising=False)
+    monkeypatch.setattr(builtins, "__import__", without_twins)
+    with pytest.raises(RuntimeError, match="native twins"):
+        turn_bench.adapters("native")
+    import protocore.tests_support.adapters as python
+
+    assert turn_bench.adapters("compat") is python
+
+
+def test_the_components_measure_a_turn_with_the_queues_held_as_the_hosts_lists(monkeypatch):
+    sys.path.insert(0, str(ROOT / "bench"))
+    spec = importlib.util.spec_from_file_location("_components_for_tests", ROOT / "bench" / "components.py")
+    components = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(components)
+    monkeypatch.setattr(components, "QUEUE_SIZES", (10,))
+    assigned: list = []
+    made = components.turn_bench._engine
+
+    def engine(api, size, tools=None):
+        e, llm = made(api, size, tools)
+        assigned.append(e)
+        return e, llm
+
+    monkeypatch.setattr(components.turn_bench, "_engine", engine)
+    rows = components._queue_rows(1)
+    assert [r["name"] for r in rows] == ["turn text h=10 live queues", "turn one tool call h=10 live queues"]
+    assert all("unavailable" not in r and r["median"] > 0 for r in rows), rows
+    assert assigned and all(type(e._steer_queue) is list and type(e._follow_up_queue) is list for e in assigned)

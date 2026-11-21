@@ -742,8 +742,12 @@ pub fn restored_queue_text<'a>(texts: impl IntoIterator<Item = &'a str>) -> Stri
 /// steer and follow-up queues drained, each item whole, steers first;
 /// `_restored_queue_text(items)` (`query.py:1601`) beside them.
 pub fn restore_queued_items(engine: &QueryEngine) -> Result<RestoredQueue, TurnError> {
-    // `engine._steer_queue = []; engine._follow_up_queue = []`.
-    let items = engine.replace_live_queues(|_| true, |q| q.restore());
+    // `engine._steer_queue = []; engine._follow_up_queue = []`, where a
+    // list the host holds as a queue can no longer change under it.
+    let items = engine.read_queues({
+        let engine = engine.clone();
+        move || engine.replace_live_queues(|_| true, |q| q.restore())
+    });
     let text = restored_queue_text(items.iter().map(|item| item.text.as_str()));
     Ok(RestoredQueue {
         text,
@@ -786,21 +790,21 @@ pub async fn persist_live_control(engine: &QueryEngine, cx: &mut CallCx) -> Resu
 /// left, and the queue as it was before (assigned afresh).
 type Placed = (Vec<QueuedPrompt>, usize, Vec<QueueEntry>);
 
-/// `_inject_queue_into_history(engine, kind=..., raw_queue=..., mode=...)`
-/// (`query.py:1604-1632`): the front of the queue placed as one user
-/// message, the rest left queued: the steer queue for `kind` `"steer"`,
-/// the follow-up queue for any other.
-pub fn inject_queue_into_history(
+/// What a placement took out of a queue: the items placed and how many are
+/// left.
+type Taken = (Vec<QueuedPrompt>, usize);
+
+/// The placement of [`inject_queue_into_history`] on the state: the front of
+/// the steer queue (`steer`) or the follow-up queue placed into the history,
+/// the rest assigned as the queue afresh.
+fn take_placed(
     engine: &QueryEngine,
-    kind: &str,
+    steer: bool,
+    enabled: bool,
     mode: crate::contracts::runtime_constants::QueueDrainMode,
-) -> Result<Option<TurnEvent>, TurnError> {
-    let rc = engine.rc();
-    let enabled = rc.steer_follow_up_enabled;
-    // The host may hold the queue as a list of its own: looked at first.
-    let _ = engine.fresh();
+) -> Result<Option<Taken>, TurnError> {
     let placed = engine.with_state_host(|s| -> Result<Option<Placed>, TurnError> {
-        let queue = if kind == KIND_STEER {
+        let queue = if steer {
             &mut s.live_queues.steer
         } else {
             &mut s.live_queues.follow_up
@@ -842,12 +846,37 @@ pub fn inject_queue_into_history(
         return Ok(None);
     };
     engine.replaced_lists(|r| {
-        if kind == KIND_STEER {
+        if steer {
             r.steer_queue.note(|| old);
         } else {
             r.follow_up_queue.note(|| old);
         }
     });
+    Ok(Some((placed, remaining)))
+}
+
+/// `_inject_queue_into_history(engine, kind=..., raw_queue=..., mode=...)`
+/// (`query.py:1604-1632`): the front of the queue placed as one user
+/// message, the rest left queued: the steer queue for `kind` `"steer"`,
+/// the follow-up queue for any other.
+pub fn inject_queue_into_history(
+    engine: &QueryEngine,
+    kind: &str,
+    mode: crate::contracts::runtime_constants::QueueDrainMode,
+) -> Result<Option<TurnEvent>, TurnError> {
+    let enabled = engine.rc().steer_follow_up_enabled;
+    let steer = kind == KIND_STEER;
+    // The host may hold the queue as a list of its own: read where it can no
+    // longer change until the rest is assigned, as the reference reads
+    // `engine._steer_queue` right here (the placement appends to the history
+    // and reads none of it).
+    let placed = engine.read_queues({
+        let engine = engine.clone();
+        move || take_placed(&engine, steer, enabled, mode)
+    })?;
+    let Some((placed, remaining)) = placed else {
+        return Ok(None);
+    };
     let mut payload = Map::new();
     payload.insert(
         "placed".into(),

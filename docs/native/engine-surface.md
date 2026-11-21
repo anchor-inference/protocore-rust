@@ -600,6 +600,44 @@ value the turn refuses, as for any list. A snapshot and a re-arm read the
 state the look brought up to date; a re-arm keeps `q` as the attribute
 (`test_engine_surface_queue_alias.py`, against the pin).
 
+The turn's placements out of the queues (`_inject_queue_into_history`,
+`restore_queued_items`) read `q` again whether or not code of the host ran
+since the last look, and place from it in the same hold of the GIL
+(`QueryEngine::read_queues`, `state_list::read_queues`; on a worker of the
+runtime the loop runs both): an item another OS thread of the host appended
+before the placement read the queue is placed or left queued, as on the pin,
+where the turn reads `engine._steer_queue` there
+(`test_engine_surface_queue_threads.py`, against the pin, both turn paths).
+The look after code of the host takes the lists in together with the
+history's messages, in one hand-over to the loop (`history::look`). With
+lists held, `inline_host_calls` is the plain turn's 14; on the
+consumer-polled path a turn costs what it costs without them, on the
+runtime's path it pays the loop's hand-overs of the looks (`turn ... live
+queues` rows of `bench/components.py`).
+
+**Objects of messages a turn took out.** `engine.history` keeps one Python
+object per message it handed out (`EngineHistory`, keyed by allocation).
+When a write of the history leaves a message out - a compaction, a rewrite
+of the turn's, a resume, a write from Python - the history's `dropped`
+number moves (`LiveHistory::dropped`, one compare of the shared prefix per
+write), and the objects of messages no longer held are let go of: after a
+write from Python at once, after one of the turn's before code of the host
+runs next (the drive's `before_host`: a request the consumer takes, a call
+made in the turn's poll, the step that gives the loop back) and after a
+resume. A `weakref` to a message the compaction took out is dead after the
+turn and `gc.collect()`, and so are the persisted marker's references to it,
+as on the pin (`test_engine_surface_history_release.py`).
+
+**A hand-over with nothing new.** `persist_history` compares the persisted
+marker with the history without handing the host any message when the
+engine's class reads both through the engine's own descriptors
+(`EngineHistory::object_kept`, `history_marker::marker_object`), so a round
+with nothing to hand over keeps every message nothing of the host reaches
+passed by (a sealed message). A round that hands the store the history hands
+it every message, as the pin does, and the next look reads each of them
+again: the store may change any in place, and what it changes reaches the
+engine (`test_engine_surface_stamped_history.py`).
+
 A builtin `list` assigned to another of these attributes, a builtin `dict` put
 into `profile_audit` and a builtin `dict` assigned to
 `_last_request_manifest` are copied into the state: the pin's attribute
