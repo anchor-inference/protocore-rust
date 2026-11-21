@@ -152,13 +152,14 @@ def computed_fields(cls: type, returns: dict[str, Any]) -> dict[str, Any]:
     return out
 
 
-def model_computed_fields(model: str) -> Any:
-    """The class attribute ``model_computed_fields`` of the native model
-    ``model``: Pydantic's own descriptor (read off an instance it warns, as
-    Pydantic's does) over the mapping ``computed_fields`` makes, once per
-    class, the first time it is read - the return types name other modules of
-    the package, which are not imported yet when the extension makes its
-    classes."""
+def _model_computed_fields() -> Any:
+    """The class attribute ``model_computed_fields`` every native model holds,
+    one object for all of them: Pydantic's own descriptor (read off an
+    instance it warns, as Pydantic's does) over the mapping ``computed_fields``
+    makes, once per class, the first time it is read - the return types name
+    other modules of the package, which are not imported yet when the
+    extension makes its classes. A class answers for the first native model
+    of its MRO that declares computed fields."""
     from pydantic._internal._utils import deprecated_instance_property
 
     made: dict[type, dict[str, Any]] = {}
@@ -173,10 +174,42 @@ def model_computed_fields(model: str) -> Any:
         try:
             return made[cls]
         except KeyError:
-            found = made[cls] = computed_fields(cls, computed_returns(model))
-            return found
+            pass
+        returns: dict[str, Any] = {}
+        for klass in cls.__mro__:
+            if klass.__module__.startswith("protocore"):
+                returns = computed_returns(klass.__name__)
+                if returns:
+                    break
+        found = made[cls] = computed_fields(cls, returns)
+        return found
 
     return deprecated_instance_property(classmethod(model_computed_fields))
+
+
+#: Made on first use (``model_api.rs``), after ``install``.
+model_computed_fields: Any = None
+
+
+def made_model_computed_fields() -> Any:
+    global model_computed_fields
+    if model_computed_fields is None:
+        model_computed_fields = _model_computed_fields()
+    return model_computed_fields
+
+
+def _validate_strings_method() -> Any:
+    return classmethod(model_validate_strings)
+
+
+validate_strings_method: Any = None
+
+
+def made_validate_strings_method() -> Any:
+    global validate_strings_method
+    if validate_strings_method is None:
+        validate_strings_method = _validate_strings_method()
+    return validate_strings_method
 
 
 def init_private_attributes(self: Any, context: Any, /) -> None:

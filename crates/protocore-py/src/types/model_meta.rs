@@ -1858,7 +1858,7 @@ macro_rules! model_class_schema {
             /// Pydantic's `model_computed_fields`.
             #[classattr]
             fn model_computed_fields(py: pyo3::Python<'_>) -> pyo3::PyResult<pyo3::Py<pyo3::PyAny>> {
-                $crate::types::model_api::computed_fields_attribute(py, $pyname)
+                $crate::types::model_api::computed_fields_attribute(py)
             }
 
             /// The `model_post_init` Pydantic gives the pin's class.
@@ -1872,8 +1872,7 @@ macro_rules! model_class_schema {
             #[classattr]
             #[pyo3(name = "model_validate_strings")]
             fn pydantic_model_validate_strings(py: pyo3::Python<'_>) -> pyo3::PyResult<pyo3::Py<pyo3::PyAny>> {
-                let made = $crate::types::model_api::written(py, "model_validate_strings")?;
-                Ok(py.import("builtins")?.getattr("classmethod")?.call1((made,))?.unbind())
+                $crate::types::model_api::validate_strings_method(py)
             }
 
             /// The version 1 `copy` (`model/pydantic_api.py`).

@@ -319,10 +319,18 @@ pub(crate) fn written(py: Python<'_>, name: &str) -> PyResult<Py<PyAny>> {
     Ok(api_module(py)?.getattr(name)?.unbind())
 }
 
-/// `model_computed_fields` of the native model `model`.
-pub(crate) fn computed_fields_attribute(py: Python<'_>, model: &str) -> PyResult<Py<PyAny>> {
+/// `model_computed_fields` of the native models: one descriptor for all of
+/// them (an object per class would be kept by the collector for every model).
+pub(crate) fn computed_fields_attribute(py: Python<'_>) -> PyResult<Py<PyAny>> {
     Ok(api_module(py)?
-        .call_method1("model_computed_fields", (model,))?
+        .call_method0("made_model_computed_fields")?
+        .unbind())
+}
+
+/// `model_validate_strings` of the native models, one classmethod for all.
+pub(crate) fn validate_strings_method(py: Python<'_>) -> PyResult<Py<PyAny>> {
+    Ok(api_module(py)?
+        .call_method0("made_validate_strings_method")?
         .unbind())
 }
 
