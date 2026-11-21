@@ -915,17 +915,18 @@ impl QueryEngineCore {
     /// The same holds for the in-memory provider, blob store and event
     /// stream the engine calls natively (`refuse_replaced_adapter_methods`).
     pub(crate) fn refuse_replaced_manager_methods(&self, py: Python<'_>) -> PyResult<()> {
-        let cls = match self.objects.bind(py).get_item(CONTEXT_MANAGER)? {
+        let manager = self.objects.bind(py).get_item(CONTEXT_MANAGER)?;
+        let cls = match &manager {
             Some(manager) => manager.get_type(),
             None => py.get_type::<PyContextManager>(),
         };
-        PyContextManager::refuse_replaced_on_class(&cls)?;
-        let manager = self.objects.bind(py).get_item(CONTEXT_MANAGER)?;
-        let hosted = PyContextManager::hosted_pass(manager.as_ref(), &cls)?
-            || crate::bind::context_manager::replaced::tiers_replaced(py)?;
+        let hosting = PyContextManager::settle_for_turn(manager.as_ref(), &cls)?;
+        let hosted =
+            hosting.compaction || crate::bind::context_manager::replaced::tiers_replaced(py)?;
         self.cell.host_manager.store(hosted, Ordering::Release);
-        let built = PyContextManager::hosted_build_context(manager.as_ref(), &cls)?;
-        self.cell.host_build_context.store(built, Ordering::Release);
+        self.cell
+            .host_build_context
+            .store(hosting.build_context, Ordering::Release);
         let lifecycle = !py
             .import("protocore.runtime.correctness_bind")?
             .getattr("fire_lifecycle")?
