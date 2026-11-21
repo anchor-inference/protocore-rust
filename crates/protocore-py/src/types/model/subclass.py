@@ -185,11 +185,7 @@ def install(cls: type, native: type) -> None:
     from pydantic.fields import FieldInfo
 
     _merge_config(cls)
-    inherited = dict(native.model_fields)
-    for base in reversed(cls.__mro__[1:]):
-        shadow = base.__dict__.get("__protocore_fields__")
-        if shadow is not None:
-            inherited.update(shadow.model_fields)
+    inherited = _inherited_fields(cls, native)
     stated = _own_annotations(cls)
     own = {name: hint for name, hint in stated.items()
            if name not in native.model_fields and not name.startswith("_")
@@ -199,6 +195,7 @@ def install(cls: type, native: type) -> None:
     decorators = _decorators_of(cls, native, own)
     post_init = _defines_post_init(cls, native)
     if not own and not parents and decorators is None:
+        cls.model_fields = inherited
         _naming_constructor(cls, native, post_init)
         return
     module = __import__(cls.__module__, fromlist=["_"])
@@ -226,7 +223,23 @@ def install(cls: type, native: type) -> None:
         _DEFERRED[shadow] = namespace
         shadow.model_rebuild(_types_namespace=namespace, raise_errors=False)
     cls.__protocore_fields__ = shadow
-    _wire(cls, native, shadow, decorators, post_init)
+    _wire(cls, native, shadow, decorators, post_init, inherited)
+
+
+def _inherited_fields(cls: type, native: type) -> dict[str, Any]:
+    """The native fields of ``cls``: a copy of each ``FieldInfo`` its bases state
+    now, as Pydantic gives a subclass a copy of its parent's (the last base
+    first, so the first base wins), so a default a rebuild changed on the
+    parent before the class was made is the class's, and one changed on it
+    afterwards is not. The extension makes the defaults these copies state
+    the class's when it is made (``model_api::inherit``)."""
+    import copy
+
+    stated: dict[str, Any] = {}
+    for base in reversed(cls.__bases__):
+        if isinstance(base, type) and issubclass(base, native):
+            stated.update(base.model_fields)
+    return {name: copy.copy(stated.get(name, info)) for name, info in native.model_fields.items()}
 
 
 def _split(shadow: type, data: Any) -> tuple[dict, dict]:
@@ -464,8 +477,10 @@ def _decorated(infos: Any, cls: type, native: type, shadow: type) -> tuple[Any, 
             field_types[key] = validate
         return field_types[key]
 
-    def default_of(name: str, found: dict) -> Any:
-        info = native.model_fields.get(name) or shadow.model_fields[name]
+    def default_of(kind: type, name: str, found: dict) -> Any:
+        # The class's own copy of the field: a default it inherited changed
+        # is the one it fills in.
+        info = kind.model_fields.get(name) or shadow.model_fields[name]
         if info.is_required():
             return _MISSING
         return info.get_default(call_default_factory=True, validated_data=found)
@@ -505,7 +520,7 @@ def _decorated(infos: Any, cls: type, native: type, shadow: type) -> tuple[Any, 
                         except pydantic_core.ValidationError:
                             continue
                     else:
-                        default = default_of(name, found)
+                        default = default_of(kind, name, found)
                         if default is not _MISSING:
                             found[name] = default
                 return found
@@ -665,7 +680,9 @@ def _decorated(infos: Any, cls: type, native: type, shadow: type) -> tuple[Any, 
         include, exclude = options.get("include"), options.get("exclude")
         given = self.model_fields_set
         out: dict[str, Any] = {}
+        stated = type(self).model_fields
         for name, info in native.model_fields.items():
+            info = stated.get(name, info)
             if name in fields:
                 out[name] = fields[name]
                 continue
@@ -761,7 +778,8 @@ def _validation_options(kind: type, native: type, method: str, known: tuple[str,
         )
 
 
-def _wire(cls: type, native: type, shadow: type, infos: Any = None, post_init: bool = False) -> None:
+def _wire(cls: type, native: type, shadow: type, infos: Any = None, post_init: bool = False,
+          inherited: dict | None = None) -> None:
     import json as _json
 
     import pydantic_core
@@ -914,4 +932,4 @@ def _wire(cls: type, native: type, shadow: type, infos: Any = None, post_init: b
     cls.model_dump_json = model_dump_json
     cls.model_json_schema = classmethod(model_json_schema)
     cls.model_construct = classmethod(model_construct)
-    cls.model_fields = {**native.model_fields, **shadow.model_fields}
+    cls.model_fields = {**(inherited if inherited is not None else native.model_fields), **shadow.model_fields}

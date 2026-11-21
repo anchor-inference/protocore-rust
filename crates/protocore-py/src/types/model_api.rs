@@ -191,6 +191,37 @@ pub(crate) fn rebuild(
     if !force {
         return Ok(py.None());
     }
+    adopt(cls, model)?;
+    REBUILDS.fetch_add(1, Ordering::AcqRel);
+    Ok(pyo3::types::PyBool::new(py, true)
+        .to_owned()
+        .into_any()
+        .unbind())
+}
+
+/// A Python subclass of `model` was made: the defaults the copies of its
+/// parent's fields state (`cls.model_fields`, made by `model/subclass.py`)
+/// are the class's from the start, as Pydantic builds a subclass from its
+/// parent's `FieldInfo` as it stands then - a default a rebuild changed
+/// before the subclass was made, or one assigned and not rebuilt yet.
+pub(crate) fn inherit(cls: &Bound<'_, PyType>, model: &str) -> PyResult<()> {
+    adopt(cls, model)
+}
+
+/// How many times a class was rebuilt with `force=True`.
+static REBUILDS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+/// `model_rebuild(force=True)` calls so far: a Pydantic model kept beside a
+/// native class (`LoopConstants`'s) is made again when it moved.
+pub(crate) fn rebuilds() -> u64 {
+    REBUILDS.load(Ordering::Acquire)
+}
+
+/// The defaults `cls.model_fields` states now, other than the catalog's,
+/// made the class's: what its constructors put in (`merged`), its schema
+/// states and its dumps measure against.
+fn adopt(cls: &Bound<'_, PyType>, model: &str) -> PyResult<()> {
+    let py = cls.py();
     let fields = cls.getattr(pyo3::intern!(py, "model_fields"))?;
     let mut changed = Vec::new();
     for (name, _, _) in crate::types::model_meta::declared(model) {
@@ -235,10 +266,7 @@ pub(crate) fn rebuild(
         replaced
     });
     drop(replaced);
-    Ok(pyo3::types::PyBool::new(py, true)
-        .to_owned()
-        .into_any()
-        .unbind())
+    Ok(())
 }
 
 /// The JSON schema of `cls` with the changed defaults of its rebuild stated.

@@ -2269,10 +2269,10 @@ pub trait ModelHooks<T: pyo3::PyClass> {
         model: &str,
         kwargs: Option<&Bound<'_, PyDict>>,
     ) -> PyResult<()> {
-        let _ = (kwargs, model);
+        let _ = kwargs;
         let native = cls.py().get_type::<T>();
         subclass_module(cls.py())?.call_method1("install", (cls, native))?;
-        Ok(())
+        crate::types::model_api::inherit(cls, model)
     }
 }
 
