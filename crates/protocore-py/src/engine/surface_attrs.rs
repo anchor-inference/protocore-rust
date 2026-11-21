@@ -179,6 +179,14 @@ impl QueryEngineCore {
             return Ok(held);
         }
         let engine = self.engine_unheld(name)?;
+        // A plain list of the host's a queue holds is the attribute's value
+        // until the turn assigns the queue afresh.
+        if let Some(watch) = self.queue_watch() {
+            self.settle_queue(py, &watch, engine, field)?;
+            if let Some(held) = self.held_value(py, name)? {
+                return Ok(held);
+            }
+        }
         let objects = self.objects.bind(py);
         if let Some(made) = objects.get_item(name)? {
             // A sequence over a list the turn has since assigned afresh is
@@ -213,25 +221,47 @@ impl QueryEngineCore {
         // Read before anything here takes a reference to `value`.
         let copied = state_list::copied_on_assignment(field, value)?;
         let engine = self.engine_unheld(name)?;
+        let watch = self.queue_watch();
+        if let Some(watch) = &watch {
+            self.settle_queue(py, watch, engine, field)?;
+        }
         // The sequence handed out so far: the attribute's list until now.
         let objects = self.objects.bind(py);
-        let sequence = match objects.get_item(name)? {
-            Some(made) => Some(made.cast_into::<EngineStateList>()?),
-            None => None,
-        };
-        if sequence.as_ref().is_some_and(|s| s.as_any().is(value)) {
+        let current = objects.get_item(name)?;
+        if current.as_ref().is_some_and(|c| c.is(value)) {
             // The list assigned back to itself: it stays the attribute's.
             return Ok(());
         }
+        let sequence = match current {
+            Some(made) => match made.cast_into::<EngineStateList>() {
+                Ok(sequence) => Some(sequence),
+                // A plain list of the host's the queue held: it keeps its
+                // items, and is the engine's no more.
+                Err(_) => {
+                    if let Some(watch) = &watch {
+                        state_list::detach_queue(watch, field);
+                    }
+                    objects.del_item(name)?;
+                    None
+                }
+            },
+            None => None,
+        };
         let before = match &sequence {
             Some(sequence) => Some(sequence.get().content(py)?),
             None => None,
         };
         self.unhold(py, name)?;
+        let mut attach = false;
         if state_list::assign(engine, field, value)? {
             // The snapshot carries the state's list.
             self.cell.note_record_state(name, false);
-            if let Some(copied) = copied {
+            if watch.is_some() && state_list::holds_assigned(field, value) {
+                // A plain list assigned to a queue is the queue, as on the
+                // pin: the attribute reads it, and what the host puts in it
+                // reaches the turn.
+                attach = true;
+            } else if let Some(copied) = copied {
                 copied.warn(py, name)?;
             }
         } else {
@@ -242,6 +272,10 @@ impl QueryEngineCore {
         if let (Some(sequence), Some(before)) = (sequence, before) {
             sequence.get().let_go(py, before);
             objects.del_item(name)?;
+        }
+        if attach && let Some(watch) = &watch {
+            objects.set_item(name, value)?;
+            state_list::attach_queue(watch, engine, field);
         }
         Ok(())
     }
