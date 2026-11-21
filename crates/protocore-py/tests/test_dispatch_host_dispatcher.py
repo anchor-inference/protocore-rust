@@ -218,9 +218,17 @@ async def test_every_call_of_a_fanned_out_batch_goes_through_the_hosts_dispatche
     assert sorted(dispatcher.calls) == ["c-1", "c-2"]
     # `_mark_in_flight` of the drain: every call's record is in flight.
     assert sorted(dispatcher.started) == ["c-1", "c-2"]
-    # The batch was made durable first (both reserved); each start moves its
-    # own record on.
-    assert dispatcher.intent_states == [["DISPATCHED", "RESERVED"], ["DISPATCHED", "DISPATCHED"]]
+    # Reads are safe to repeat, so the batch records nothing up front: each
+    # branch records its own call and its start moves that record on. The
+    # first branch runs to its first suspension before the second one starts
+    # (the pin's gather of tasks), so its start sees its own record alone.
+    # Whether the first record is gone by the second start depends on where
+    # the first branch waits next: on the pin nowhere, so it is gone
+    # (`[["DISPATCHED"], ["DISPATCHED"]]`); here its end is native work the
+    # branch is polled again for.
+    assert dispatcher.intent_states[0] == ["DISPATCHED"]
+    assert len(dispatcher.intent_states) == 2
+    assert dispatcher.intent_states[1][-1] == "DISPATCHED"
     assert _results(engine) == [("c-1", "host a"), ("c-2", "host b")]
     assert engine.open_intents == []
 
