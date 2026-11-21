@@ -146,10 +146,13 @@ inner-loop hot path:
   with (`test_token_counting_parity.py`); the crate translates the module as
   well, for the native modules that call it.
 
-In-memory adapters (`tests_support/adapters.py`, `runtime.py`,
-`testing.py`) are **native**, exported as PyO3 classes with the upstream
-method names. Leaving them as Python objects would put the GIL back on
-every test turn.
+The test support (`tests_support/__init__.py`, `adapters.py`, `runtime.py`)
+is the pin's Python, byte for byte (`pin_python_modules` of the providers
+fragment): a host subclasses the in-memory adapters and reaches into their
+state, which only the pin's own classes hold as the pin does. The crate
+translates them all the same, for its own tests and for the extension's
+private native twins (`protocore._rs._testing`) on which the engine's tests
+and the benchmark run the native turn.
 
 Generated, on purpose:
 

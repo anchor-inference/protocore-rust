@@ -85,7 +85,7 @@ fn hook_event_to_py(py: Python<'_>, event: HookEvent) -> PyResult<Bound<'_, PyAn
 
 /// `InMemoryBlobStore` (`tests_support/adapters.py:430`).
 #[pyclass(
-    module = "protocore.tests_support.adapters",
+    module = "protocore._rs._testing",
     name = "InMemoryBlobStore",
     subclass,
     dict,
@@ -331,7 +331,7 @@ fn blob_get_stream(instance: &Bound<'_, PyAny>, a: &Bound<'_, PyDict>) -> PyResu
 
 /// `InMemoryEventStream` (`:1977`).
 #[pyclass(
-    module = "protocore.tests_support.adapters",
+    module = "protocore._rs._testing",
     name = "InMemoryEventStream",
     subclass,
     dict,
@@ -570,7 +570,7 @@ fn events_subscribe(instance: &Bound<'_, PyAny>, a: &Bound<'_, PyDict>) -> PyRes
 
 /// `InMemoryHookManager` (`:2039`).
 #[pyclass(
-    module = "protocore.tests_support.adapters",
+    module = "protocore._rs._testing",
     name = "InMemoryHookManager",
     subclass,
     dict,

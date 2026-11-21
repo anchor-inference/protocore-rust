@@ -29,7 +29,7 @@ struct Registry {
 crate::gc::trace_fields!(Registry { tools, groups });
 
 #[pyclass(
-    module = "protocore.tests_support.adapters",
+    module = "protocore._rs._testing",
     name = "InMemoryToolRegistry",
     subclass,
     dict,

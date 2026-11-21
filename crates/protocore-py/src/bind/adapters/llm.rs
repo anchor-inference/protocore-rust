@@ -32,7 +32,7 @@ use crate::bind::leaves::coro::{NativeCoroutine, Ready};
 use crate::compat::native::OverrideWatch;
 use crate::types::pydantic::{json_from_py, pydantic_validation_error, read_model, wrap_model};
 
-pub(crate) const MODULE: &str = "protocore.tests_support.adapters";
+pub(crate) const MODULE: &str = "protocore._testing";
 const LLM_MODULE: &str = "protocore.contracts.llm";
 
 /// A stream event as the facade's `LLMStreamEvent`.
@@ -95,7 +95,7 @@ fn host_call(request: &Bound<'_, PyAny>) -> RecordedCall {
 
 /// `InMemoryLLMProvider` (`tests_support/adapters.py:130`).
 #[pyclass(
-    module = "protocore.tests_support.adapters",
+    module = "protocore._rs._testing",
     name = "InMemoryLLMProvider",
     subclass,
     dict,
@@ -129,7 +129,7 @@ crate::gc::gc_class!(PyInMemoryLLMProvider {
 pub(crate) fn missing_attr(class: &str, private: &[&str], name: &str) -> PyErr {
     if private.contains(&name) {
         crate::surface::unbuilt::UnbuiltError::new_err(format!(
-            "protocore.tests_support.adapters.{class}.{name} is not built yet: the native \
+            "protocore._rs._testing.{class}.{name} is not built yet: the native \
              adapter keeps this state of the reference natively and has no Python object for it"
         ))
     } else {

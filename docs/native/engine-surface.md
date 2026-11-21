@@ -28,12 +28,13 @@ Written by this area only (`export/owners.d/engine-surface.toml`); the shared in
   pin's events payload for payload, less `tool_surface_advertised` (the
   stream area's) — `crates/protocore-py/tests/test_engine_surface_turn.py`
   runs the same turn on the pin and on the wheel and compares.
-- The in-memory provider, blob store, event stream and hook manager of
-  `tests_support.adapters` are taken as their native ports when the object is
-  exactly that class with nothing set on the instance; anything else (a
-  subclass, a method replaced on the instance, a host's own object) goes
-  through the compat lane. Without that a 3 000-message request was converted
-  to Python on every model call.
+- The extension's native twins of the in-memory provider, blob store and
+  event stream (`protocore._rs._testing`, private) are taken as their native
+  ports when the object is exactly that class with nothing set on the
+  instance; anything else (a subclass, a method replaced on the instance, a
+  host's own object, the pin's Python adapters of `protocore.tests_support`)
+  goes through the compat lane. The engine's tests and the benchmark build
+  the native turn on the twins.
 - Events reach Python as the leaves area's native `TurnEvent` holding the
   crate's event (`bind::leaves::events::turn_event_to_py`), without JSON.
 

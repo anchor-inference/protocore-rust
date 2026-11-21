@@ -7,11 +7,27 @@ Written by this area only (`export/owners.d/providers.toml`); the shared index i
 
 ## Current state
 
-Every name of `protocore.providers.{chain,context_window,spend,text_tool_calls}` and
-`protocore.tests_support.{adapters,runtime}` is built by the extension
-(`export/facade/native.d/providers.toml`); the facade keeps the pin's Protocols, enums,
-exceptions and the field-only dataclasses `FoundWindow`, `ResolvedWindow`, `SpendEstimate`,
-`SpendSettlement`, `ParsedText` (`dataclass_python`).
+Every name of `protocore.providers.{chain,context_window,spend,text_tool_calls}` is built by
+the extension (`export/facade/native.d/providers.toml`); the facade keeps the pin's Protocols,
+enums, exceptions and the field-only dataclasses `FoundWindow`, `ResolvedWindow`,
+`SpendEstimate`, `SpendSettlement`, `ParsedText` (`dataclass_python`).
+
+`protocore.tests_support` (`__init__`, `adapters`, `runtime`) is the pin's three files, byte for
+byte (`pin_python_modules` of the fragment): a host builds its durable memory and workspace over
+`InMemoryMemory` and `InMemoryWorkspace` and writes `self._store` and `self._counter`, and a
+scripted provider appends to `self._calls`, so every adapter, its private state and its
+subclassing are the pin's own. `test_providers_tests_support_parity.py` plays such a host's
+memory and workspace and `vars()` of every adapter on the pin and on the wheel.
+
+The engine does not accelerate these Python doubles: a turn on them calls their methods as it
+calls any host's (the text turn of `test_integration_text_turn.py`: 14 inline calls of the
+engine, plus 6 provider steps and 2 emits of the pin's adapters). The extension keeps native
+twins of six of them in the private namespace `protocore._rs._testing` -
+`InMemoryLLMProvider`, `InMemoryBlobStore`, `InMemoryEventStream` (the engine takes these three
+as its native ports when the object is exactly that class with nothing set on the instance),
+`InMemoryHookManager`, `InMemorySkillStore`, `InMemoryToolRegistry` - for the engine's own tests
+and the benchmark's native lane. They are not part of the package's surface, the facade or the
+member parity check.
 
 ### The crate (`crates/protocore/src/providers`, `src/tests_support`)
 
@@ -46,39 +62,23 @@ exceptions and the field-only dataclasses `FoundWindow`, `ResolvedWindow`, `Spen
   conformance suites check exactly that.
 - `adapters/then.rs`: a native coroutine written as steps that await host awaitables
   (delegating to `__await__`, so cancellation reaches the awaitable being waited on).
-- LLM, blob, event and hook adapters wrap the crate's stores; model values cross through
-  `types::pydantic::{read_model, wrap_model}`.
-- Sessions, runs, todos, search, skills, the tool registry, the work pool and handle, agent
-  dispatch, memory, workspace, the request-manifest sink and the replay provider keep the
-  host's contract objects as given (identity and `model_copy` as in the reference), in native
-  maps; their keys, filters, gates, rankings, quotas and orders are native.
+- `adapters/{llm,stores,records,registry}.rs`: the native twins of `protocore._rs._testing`.
+  The LLM, blob, event and hook twins wrap the crate's stores; the skill store and the tool
+  registry keep the host's contract objects as given, in native maps. Model values cross
+  through `types::pydantic::{read_model, wrap_model}`.
 - `ListProviderChain.advance` and `ContextWindowResolver.resolve` are native coroutines over
   the crate's state that wait for an `asyncio.Lock` and await the host's factory / probe.
-- `InMemoryHookManager.invocations` is one Python list for the life of the manager, as the
-  reference's attribute is: what a host appends to it (a replaced `invoke` recording its call)
-  stays, and the invocations the native manager recorded since the last read are appended to
-  it, in order, whenever it is read. An assignment replaces the list. The LLM provider's
-  `_calls` is such a list too, and `calls` is `tuple(self._calls)`, so a subclass whose
-  `stream_with_tools` appends to it is what `calls` reads.
-- The reference's private state of the in-memory LLM provider, blob store, event stream and
-  hook manager (`_queue`, `_store`, `_streams`, `_specs`, … as their `__init__`
-  sets it, `tests_support/adapters.py`) is the native adapter's; reading one of those names is
-  `UnbuiltError` naming it (`adapters::llm::missing_attr`), any other missing name the
-  ordinary `AttributeError`.
+- The twins' state is native: reading a private name of the pin's class on a twin
+  (`_queue`, `_store`, ...) is `UnbuiltError` naming it (`adapters::llm::missing_attr`); the
+  twins are the engine's test doubles, not the pin's adapters.
 
 ## Where it stops
 
 - Every contract value (`LLMStreamEvent`, `LLMRequest`, `BlobMetadata`, `Event`, `HookSpec`,
   `Session`, `Run`, `MemoryRecord`, `WorkspaceUnit`, `TaskRecord`, ...) is the types area's
   Python object; until it is built, a call that makes or reads one meets its stand-in.
-- Ports in the crate exist for LLM, blob, events, hooks and the chain only. Session, run,
-  todo, search, skill, tool-registry, agent-dispatch, memory and workspace doubles live in
-  the binding over Python objects: a Rust host has no native double of them yet.
-- `InMemoryWorkspace.write`'s `lifecycle` defaults to `None` in its declared signature and
-  is read as `DEFAULT_WORKSPACE_LIFECYCLE` at the call (the contract module imports the
-  extension, so the declaration cannot name it while the extension loads).
-- `IBlobStore` is an `ABC`: the native blob store is registered as its virtual subclass the
-  first time one is made.
+- Ports in the crate exist for LLM, blob, events, hooks and the chain only; a Rust host has
+  no native double of the other stores.
 
 ## Checks
 

@@ -9,7 +9,7 @@
 upstream_commit = "0e80b0cfddc075a42f301fc2ac6400a15a2264b1"
 upstream_path = "../protocore"
 file_count = 194
-# kinds: asset=24, barrel=10, generated=1, hybrid=53, native=81, shim=25
+# kinds: asset=24, barrel=9, generated=1, hybrid=52, native=80, shim=28
 
 [[files]]
 src = "protocore/__init__.py"
@@ -1358,7 +1358,7 @@ area = "facade"
 
 [[files]]
 src = "protocore/tests_support/__init__.py"
-kind = "barrel"
+kind = "shim"
 rust = "crates/protocore/src/tests_support/mod.rs"
 py = "python/protocore/tests_support/__init__.py"
 bind = "crates/protocore-py/src/bind/providers.rs"
@@ -1366,7 +1366,7 @@ area = "providers"
 
 [[files]]
 src = "protocore/tests_support/adapters.py"
-kind = "hybrid"
+kind = "shim"
 rust = "crates/protocore/src/tests_support/adapters.rs"
 py = "python/protocore/tests_support/adapters.py"
 bind = "crates/protocore-py/src/bind/providers.rs"
@@ -1374,7 +1374,7 @@ area = "providers"
 
 [[files]]
 src = "protocore/tests_support/runtime.py"
-kind = "native"
+kind = "shim"
 rust = "crates/protocore/src/tests_support/runtime.rs"
 py = "python/protocore/tests_support/runtime.py"
 bind = "crates/protocore-py/src/bind/providers.rs"

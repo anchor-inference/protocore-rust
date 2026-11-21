@@ -1,4 +1,4 @@
 # sha256 of the facade generator and its overrides; written by gen_facade.py --stamp.
 # Changing either re-renders modules of every area: it lands on its own, with a full --write.
-20d39c8c57b4f3021bfc0f2947c04cc2033e919dac62325755f324d6e6ebf81d  export/scripts/gen_facade.py
+fd5c30b17fd710efa7253164f84666e2dec209c8c7852c329ad251fead577d48  export/scripts/gen_facade.py
 5792194d673fd6384e4e3da9372c423abd11b5b13dc4fd0a678dd6ad3cd3ba9f  export/facade/overrides.toml

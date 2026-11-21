@@ -257,9 +257,12 @@ def _host_turn_rows(repeat: int) -> list[dict]:
     from protocore.contracts.runtime_constants import LoopConstants  # noqa: PLC0415
     from protocore.contracts.types import Message, MessageRole, TextBlock  # noqa: PLC0415
     from protocore.runtime.query_engine import QueryEngine, QueryEngineConfig  # noqa: PLC0415
-    from protocore.tests_support.adapters import (InMemoryBlobStore, InMemoryEventStream,  # noqa: PLC0415
-                                                  InMemoryHookManager, InMemorySkillStore,
-                                                  InMemoryToolRegistry)
+    found = turn_bench.adapters()
+    InMemoryBlobStore = found.InMemoryBlobStore
+    InMemoryEventStream = found.InMemoryEventStream
+    InMemoryHookManager = found.InMemoryHookManager
+    InMemorySkillStore = found.InMemorySkillStore
+    InMemoryToolRegistry = found.InMemoryToolRegistry
 
     class Provider(ILLMProvider):
         def __init__(self, rounds: int, chars: int) -> None:
@@ -378,7 +381,8 @@ def _stamped_rows(repeat: int) -> list[dict]:
     import asyncio  # noqa: PLC0415
 
     from protocore.contracts.types import Message, MessageRole, TextBlock  # noqa: PLC0415
-    from protocore.tests_support.adapters import InMemoryLLMProvider  # noqa: PLC0415
+    found = turn_bench.adapters()
+    InMemoryLLMProvider = found.InMemoryLLMProvider
 
     def texts(size: int) -> list:
         return [Message(role=MessageRole.user if i % 2 == 0 else MessageRole.assistant,
@@ -429,9 +433,13 @@ def _stamped_rows(repeat: int) -> list[dict]:
 def _bench_engine(llm=None, window: int = 200_000):
     from protocore.contracts.runtime_constants import LoopConstants  # noqa: PLC0415
     from protocore.runtime.query_engine import QueryEngine, QueryEngineConfig  # noqa: PLC0415
-    from protocore.tests_support.adapters import (InMemoryBlobStore, InMemoryEventStream,  # noqa: PLC0415
-                                                  InMemoryHookManager, InMemoryLLMProvider,
-                                                  InMemorySkillStore, InMemoryToolRegistry)
+    found = turn_bench.adapters()
+    InMemoryBlobStore = found.InMemoryBlobStore
+    InMemoryEventStream = found.InMemoryEventStream
+    InMemoryHookManager = found.InMemoryHookManager
+    InMemoryLLMProvider = found.InMemoryLLMProvider
+    InMemorySkillStore = found.InMemorySkillStore
+    InMemoryToolRegistry = found.InMemoryToolRegistry
 
     return QueryEngine(
         config=QueryEngineConfig(run_id="bench", tenant_id="t", session_id="s", model_name="bench-model",

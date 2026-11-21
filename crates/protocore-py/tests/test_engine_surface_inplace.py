@@ -241,8 +241,13 @@ async def test_after_the_turn_the_engine_holds_what_the_consumer_changed_during_
 
 async def test_the_request_the_turn_sends_reads_a_change_made_during_the_turn() -> None:
     """What the turn itself reads while it works, not what is read after it:
-    a change the consumer makes between two events is in the next request."""
-    llm = InMemoryLLMProvider()
+    a change the consumer makes between two events is in the next request.
+    On the extension's native twin of the provider, which records each
+    request as it was sent (the pin's Python provider keeps the request
+    object, whose messages are the history's own)."""
+    from protocore._rs._testing import InMemoryLLMProvider as NativeProvider
+
+    llm = NativeProvider()
     engine = _engine(llm)
     first = _user("one", k="before")
     engine.history.append(first)
