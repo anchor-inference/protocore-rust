@@ -628,6 +628,13 @@ impl PyCompactionState {
         Ok(PyTuple::new(py, STATE_FIELDS)?.unbind())
     }
 
+    /// The value of the field `name`, which the class's field descriptors
+    /// read (`types::dataclass`): `CompactionState.retry_count` is the
+    /// slot's descriptor, as on the pin's `slots=True` dataclass.
+    fn __protocore_field__(slf: &Bound<'_, Self>, name: &str) -> PyResult<Py<PyAny>> {
+        Self::__getattr__(slf, name)
+    }
+
     fn __getattr__(slf: &Bound<'_, Self>, name: &str) -> PyResult<Py<PyAny>> {
         match Self::index(name) {
             Some(i) => Self::field(slf, i),

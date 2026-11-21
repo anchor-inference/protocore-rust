@@ -42,6 +42,7 @@ files = [
     "dist-data/**",
     "export/gate/make_golden.py",
     "export/gate/monkeypatch.toml",
+    "export/gate/member_parity.toml",
     "export/gate/capture_traces.py",
     "export/gate/differential.py",
     "export/gate/traces/**",

@@ -264,14 +264,11 @@ async def test_a_rearm_drops_the_hosts_dispatcher() -> None:
 
 
 def test_a_dispatcher_whose_class_has_its_own_cap_is_refused() -> None:
-    class _OwnCap(_RecordingDispatcher):
-        def _apply_consecutive_error_cap(self, *args, **kwargs):  # type: ignore[no-untyped-def]
-            raise AssertionError("never called")
-
-    engine = _engine(_ScriptedLLM([_prose("done")]), _ReadTool())
+    # Refused where the class is made, before an engine could take it.
     with pytest.raises(UnbuiltError, match=r"_apply_consecutive_error_cap"):
-        engine._tool_dispatcher = _OwnCap()
-    assert not hasattr(engine, "_tool_dispatcher")
+        class _OwnCap(_RecordingDispatcher):
+            def _apply_consecutive_error_cap(self, *args, **kwargs):  # type: ignore[no-untyped-def]
+                raise AssertionError("never called")
 
 
 # ---- what the cap reads off the dispatcher, at every application -------------------
@@ -377,9 +374,12 @@ async def test_a_cap_defined_on_the_dispatcher_after_the_assignment_refuses_the_
         raise AssertionError("the native turn does not call it")
 
     if where == "instance":
-        dispatcher._apply_consecutive_error_cap = own_cap  # type: ignore[method-assign]
-    else:
-        _Later._apply_consecutive_error_cap = own_cap  # type: ignore[method-assign,assignment]
+        # Refused at the assignment: the instance never holds it.
+        with pytest.raises(UnbuiltError, match=r"_apply_consecutive_error_cap"):
+            dispatcher._apply_consecutive_error_cap = own_cap  # type: ignore[method-assign]
+        assert "_apply_consecutive_error_cap" not in vars(dispatcher)
+        return
+    _Later._apply_consecutive_error_cap = own_cap  # type: ignore[method-assign,assignment]
     with pytest.raises(UnbuiltError, match=r"_apply_consecutive_error_cap"):
         await _run(engine, "read a and b")
 

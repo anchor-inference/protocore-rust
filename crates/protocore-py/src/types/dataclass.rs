@@ -72,6 +72,9 @@ pub(crate) fn emulate(class: &Bound<'_, PyType>, module: &str, name: &str) -> Py
         .call_method1("is_dataclass", (class,))?
         .is_truthy()?
     {
+        // A class whose area declared the dataclass itself still answers
+        // for its fields on the class as the pin's does.
+        describe_fields(class, spec)?;
         return Ok(false);
     }
     // The parameters as this Python's `dataclasses` writes them: taken off a
