@@ -291,8 +291,13 @@ fn adopt(cls: &Bound<'_, PyType>, model: &str) -> PyResult<()> {
             .getattr(pyo3::intern!(py, "__module__"))?
             .extract::<String>()?
             .starts_with("protocore.");
-    let entry = (!changed.is_empty())
-        .then(|| (cls.clone().unbind(), Arc::new(changed), native.then(|| model.to_string())));
+    let entry = (!changed.is_empty()).then(|| {
+        (
+            cls.clone().unbind(),
+            Arc::new(changed),
+            native.then(|| model.to_string()),
+        )
+    });
     // What the table held before is let go of after the lock: dropping a
     // Python object may run Python code.
     let replaced = CHANGED.with(|held| {

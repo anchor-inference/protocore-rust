@@ -2220,7 +2220,10 @@ thread_local! {
 
 /// Run `dump` with `defaults` (field, the default's JSON) as the defaults the
 /// top level of its `exclude_defaults` is measured against.
-pub fn with_rebuilt_defaults<R>(defaults: Option<Vec<(String, Value)>>, dump: impl FnOnce() -> R) -> R {
+pub fn with_rebuilt_defaults<R>(
+    defaults: Option<Vec<(String, Value)>>,
+    dump: impl FnOnce() -> R,
+) -> R {
     struct Reset;
     impl Drop for Reset {
         fn drop(&mut self) {
@@ -2316,7 +2319,10 @@ impl<T: Serialize + DeserializeOwned> DefaultProbe<T> {
         };
         Ok(names
             .iter()
-            .filter_map(|name| read.get(*name).map(|value| ((*name).to_string(), value.clone())))
+            .filter_map(|name| {
+                read.get(*name)
+                    .map(|value| ((*name).to_string(), value.clone()))
+            })
             .collect())
     }
 
