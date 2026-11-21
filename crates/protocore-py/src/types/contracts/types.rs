@@ -577,7 +577,22 @@ crate::model_pydantic_schema!(PySubagentTask);
 
 #[pymethods]
 impl PyMessage {
-    /// Where this message came from, derived from its tags.
+    /// Whose message this is: the conversation's, compaction's, or the loop's own scaffolding.
+    ///
+    /// Derived from the tags compaction puts on every record it writes
+    /// (:data:`COMPACTION_SUMMARY_METADATA_KEY` on turn and fold summaries and
+    /// on the floor digest, :data:`COMPACTION_LEDGER_METADATA_KEY` on the
+    /// ledger), then from :data:`ORIGIN_METADATA_KEY`, then from the
+    /// :data:`SYNTHETIC_RECOVERY_METADATA_KEY` every injection site of the loop
+    /// sets (see :func:`synthetic_recovery_origin`), so it cannot drift from
+    /// them and a history saved before the field existed reads the same. Serialised with the message — a snapshot's
+    /// history carries ``"origin"`` on every entry — and ignored on the way
+    /// back in. Never sent to a provider.
+    ///
+    /// It cannot be set: ``Message(origin=...)`` validates with the argument
+    /// silently ignored. To mark a message as compaction's, set the tag
+    /// (:data:`COMPACTION_SUMMARY_METADATA_KEY` ``= True``) in its
+    /// ``metadata`` instead.
     #[getter]
     fn origin<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyAny>> {
         facade_attr(py, MODULE, "MessageOrigin")?.call1((self.inner.origin().as_str(),))

@@ -235,8 +235,11 @@ page of the area that has them under "Known differences".
      the typed state, and the copy is announced: the assignment raises a
      `protocore._rs.CopiedContainerWarning` naming the attribute. On the pin
      the attribute would be that very object, so `rows.append(x)` afterwards
-     would be the engine's; here it is not. A temporary - `engine._steer_queue
-     = [*queue, item]`, `engine.x = list(...)`, a row written in the call
+     would be the engine's; here it is not. The live-control queues are not
+     concerned: a list assigned to `engine._steer_queue` or
+     `engine._follow_up_queue` is the queue, as on the pin (deviation 7 of
+     the next section is gone for them). A temporary - `engine.open_intents
+     = [*intents, item]`, `engine.x = list(...)`, a row written in the call
      that hands it over - is taken silently, since nothing can change it
      afterwards: the warning is decided by the container's reference count at
      the assignment, and from 3.14 on, where the interpreter may borrow a
@@ -483,6 +486,25 @@ page of the area that has them under "Known differences".
     `member_parity` holds every pin name not built to this list, and fails
     on a new one.
 
+22. **What Pydantic's class-level names cannot do on a native model.** Every
+    native model answers `model_rebuild`, `model_computed_fields`,
+    `model_post_init`, `model_validate_strings`, `model_parametrized_name`
+    and the version 1 names (`dict`, `json`, `copy`, `parse_obj`,
+    `parse_raw`, `parse_file`, `from_orm`, `construct`, `schema`,
+    `schema_json`, `validate`, `update_forward_refs`) as the installed
+    Pydantic does, with its deprecation warnings
+    ([`native/types.md`](native/types.md)). Refused with `UnbuiltError`: a
+    dump with `exclude_defaults=True` of a class a `model_rebuild(force=True)`
+    gave another default (the dump measures against the catalog's default);
+    `copy(include=..., exclude=...)` (Pydantic's copy leaves a declared field
+    out of the instance, which a native model cannot); `model_validate_strings`
+    with `strict`, `extra` or `context`; a `model_rebuild(force=True)` that
+    changes a default of a model whose constructor is not the model base's
+    (`ConstantGroup`); `ConstantGroup.model_construct` of a value of another
+    type or without a required field (the pin's holds it unvalidated). Why
+    not removed: each needs a native model to hold what its typed value has
+    no place for.
+
 No longer a deviation, so as not to be looked for here: a `ToolDispatcher`
 the host puts at `engine._tool_dispatcher` is the one the turn dispatches
 through ([`native/dispatch.md`](native/dispatch.md)); a replaced reactive
@@ -663,6 +685,16 @@ depends on the pin's behaviour here gets the wheel's without a word.
     only at the pin's await would need the consumer to hold it back across
     a wait the host's task really makes.
 
+18. **A `Literal` field left at a default that is text.** On the pin a
+    default written in the class body (`steer_default_mode =
+    "one-at-a-time"`) is that body's constant, equal to the literal's
+    argument but another object when the text is not a name; the wheel reads
+    every `Literal` field back as the literal's own argument, given or left
+    out (`test_types_literal_identity.py`). `==` is the same; only `is`
+    against the argument differs, and only for those two fields of
+    `LoopConstants`. Why not removed: holding the class body's object for a
+    default would put one more per-field decision on every read.
+
 Nothing is open beside them: every `source_shape` node has a substitute test
 and no node reaches a stand-in (counted at the top of this page). The benchmark targets and the node counts are
 reported by the gate on every run ([`native/gate.md`](native/gate.md)).
@@ -680,6 +712,29 @@ The benchmark and the engine's own tests build the native turn on private
 native twins of six adapters, `protocore._rs._testing`, which are not part
 of the package. Tests: `test_providers_tests_support_parity.py`,
 `test_integration_text_turn.py`.
+
+### Fixed since `44b8bd16`
+
+Each was a difference a host met; each now behaves as the pin, with a test
+that fails on `44b8bd16` and passes on the pin's.
+
+- **A `Literal` field read back as a new string** (`HookResult.action`):
+  `result.action is HookActionKind.DENY` was False. Every field typed
+  `Literal[...]` (or a name bound to one, `HookActionLiteral`) reads back,
+  dumps and copies as the literal's own argument, and the text constants
+  of the package's classes (`HookActionKind.*`, the `name` of every turn
+  policy, `DsmlGrammar.name`) are interned, as a class body's are. Test:
+  `test_types_literal_identity.py`.
+- **Pydantic's class-level names missing on the native models**: 17 names
+  on 109 models, and `model_construct`, `model_extra`, `model_fields_set`
+  on `ConstantGroup`. `LoopConstants.model_fields[f].default = x` then
+  `LoopConstants.model_rebuild(force=True)` gives every new instance the
+  default `x`, and setting it back and rebuilding gives the old one. The
+  gate check `member_parity` has no rule for these names any more. Tests:
+  `test_types_pydantic_api.py`, `test_gate_member_parity.py`.
+- **A list assigned to `engine._steer_queue` / `_follow_up_queue` copied,
+  with a `CopiedContainerWarning` every round**: the list is the queue
+  (`test_engine_surface_queue_alias.py`).
 
 ### Fixed since `33f8970a`
 

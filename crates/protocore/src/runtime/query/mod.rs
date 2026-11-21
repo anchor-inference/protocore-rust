@@ -184,7 +184,9 @@ pub fn stamp_run_outcome(
             serde_json::to_value(c).unwrap_or(Value::Null)
         }),
     );
-    // `leftover_queued_ids(self)`.
+    // `leftover_queued_ids(self)`, after a look at a queue the host holds
+    // as a list of its own.
+    let _ = engine.fresh();
     let leftover = engine.with_state_host(|s| s.live_queues.leftover_ids());
     payload.insert(
         "leftover_queued".into(),

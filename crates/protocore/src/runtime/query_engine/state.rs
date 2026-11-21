@@ -619,7 +619,8 @@ impl StateCell {
     /// put the messages it changed in place into the engine's list. Set
     /// once, when the engine is built; `look` is called with no lock of
     /// this crate held, on the thread that reads, and may write the
-    /// history.
+    /// history (and the live-control queues, which their readers look
+    /// before too: a host may hold a queue as a list of its own).
     pub fn look_before_history(&self, look: Arc<dyn Fn() + Send + Sync>) {
         let _ = self.look.set(look);
     }

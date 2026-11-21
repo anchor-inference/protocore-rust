@@ -368,9 +368,10 @@ impl PyDsmlGrammar {
         Self
     }
 
+    /// Interned, as the pin's class constant is.
     #[classattr]
-    fn name() -> &'static str {
-        DSML_NAME
+    fn name(py: Python<'_>) -> Py<pyo3::types::PyString> {
+        pyo3::types::PyString::intern(py, DSML_NAME).unbind()
     }
 
     #[classattr]

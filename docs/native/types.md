@@ -446,6 +446,45 @@ Where the base answers otherwise, quietly, and the matrix does not ask:
   estimated is a new allocation to the native estimator and is estimated
   again, where the pin's cached entry answers the old number.
 
+## Pydantic's class-level names and the identity of a literal
+
+`types/model_api.rs` and `types/model/pydantic_api.py` put on every native
+model the names of `pydantic.BaseModel` the model base does not build:
+`model_rebuild`, `model_computed_fields`, `model_post_init`,
+`model_validate_strings`, `model_parametrized_name` and the version 1 names.
+Where Pydantic's function only calls version 2 names (`dict`, `json`,
+`parse_obj`, `parse_raw`, `parse_file`, `from_orm`, `construct`, `schema`,
+`schema_json`, `validate`, `update_forward_refs`, `model_parametrized_name`,
+`model_post_init`) the class holds that function itself, so the signature,
+the `PydanticDeprecatedSince20` warning and its words are the installed
+Pydantic's. `copy`, `model_validate_strings` and the `model_post_init` of a
+model with private attributes (`AttemptLedger`: Pydantic's
+`init_private_attributes`) are written in `pydantic_api.py`.
+`model_computed_fields` is Pydantic's descriptor over one `ComputedFieldInfo`
+per computed field (`Message.origin`), made once per class.
+
+`model_rebuild()` answers `None` (a native class is complete);
+`model_rebuild(force=True)` answers `True` and reads the class's
+`model_fields` again: a `FieldInfo` whose `default` or `default_factory` a
+caller assigned states another default than the catalog's, and that default
+is put in for the field by every constructor of exactly that class
+(`__init__`, `model_validate`, `model_validate_json`, `model_construct`) and
+stated in its JSON schema, while `model_fields_set` stays what the caller
+gave. A constructor of a class with no changed default pays one atomic read.
+Setting the default back and rebuilding again takes the catalog's back.
+Refused (accepted deviation 22): a dump with `exclude_defaults=True` while a
+default is changed, `copy(include=, exclude=)`, `model_validate_strings`
+with `strict`/`extra`/`context`.
+
+A field typed `Literal[...]`, or by a name the module binds to one
+(`HookActionLiteral`), reads back as the literal's own argument
+(`model_meta::literal_choice`): `FieldInfo.annotation` is one object per
+annotation for the process (`resolved_annotation`), and the read takes the
+argument equal to the text out of it, so `HookResult(action="deny").action
+is HookActionKind.DENY`. The arguments are found once per annotation; a read
+costs a dictionary hit and a comparison of the few arguments. Tests:
+`test_types_literal_identity.py`, `test_types_pydantic_api.py`.
+
 ## Files
 
 Every file this area owns matches a pattern of `export/owners.d/types.toml`, where the area

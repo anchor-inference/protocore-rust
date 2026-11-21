@@ -32,8 +32,7 @@ def _module():
 def _exceptions(**over) -> dict:
     base = {
         "expect": 1,
-        "rule": [{"id": "abc", "names": ["_abc_impl"], "expect": 1, "reason": "r"},
-                 {"id": "pydantic", "expect": 1, "reason": "r"}],
+        "rule": [{"id": "abc", "names": ["_abc_impl"], "expect": 1, "reason": "r"}],
         "class": [{"name": "m.C", "names": ["_step"], "loud": "refused", "reason": "why"}],
     }
     base.update(over)
@@ -50,28 +49,42 @@ _INVENTORY = {"classes": {"m.C": ["_step", "_abc_impl", "json", "x"]}, "objects"
 
 
 def test_every_gap_excepted_passes() -> None:
-    gaps = {"m.C": {"_step": "AttributeError", "_abc_impl": "AttributeError", "json": "AttributeError"}}
+    gaps = {"m.C": {"_step": "AttributeError", "_abc_impl": "AttributeError"}}
     problems, covered = _module().judge(_INVENTORY, _looked(gaps), _exceptions())
     assert problems == []
-    assert covered == {"abc": 1, "pydantic": 1, "named": 1, "new": 0}
+    assert covered == {"abc": 1, "named": 1, "new": 0}
+
+
+def test_a_name_a_model_takes_from_pydantic_is_no_exception() -> None:
+    # Every native model answers the names of pydantic.BaseModel: one that
+    # does not is a new gap like any other.
+    gaps = {"m.C": {"_step": "e", "_abc_impl": "e", "json": "AttributeError"}}
+    problems, covered = _module().judge(_INVENTORY, _looked(gaps), _exceptions())
+    assert covered["new"] == 1
+    assert any(p.startswith("new gap: class m.C.json") for p in problems)
+
+
+def test_the_exceptions_file_has_no_rule_for_pydantic_names() -> None:
+    exceptions = tomllib.loads((ROOT / "export" / "gate" / "member_parity.toml").read_text(encoding="utf-8"))
+    assert [rule["id"] for rule in exceptions["rule"]] == ["abc"]
 
 
 def test_a_new_gap_fails() -> None:
-    gaps = {"m.C": {"_step": "e", "_abc_impl": "e", "json": "e", "x": "UnbuiltError: x"}}
+    gaps = {"m.C": {"_step": "e", "_abc_impl": "e", "x": "UnbuiltError: x"}}
     problems, covered = _module().judge(_INVENTORY, _looked(gaps), _exceptions())
     assert covered["new"] == 1
     assert any(p.startswith("new gap: class m.C.x") for p in problems)
 
 
 def test_a_stale_exception_fails_and_so_does_a_wrong_expect() -> None:
-    gaps = {"m.C": {"_abc_impl": "e", "json": "e"}}
+    gaps = {"m.C": {"_abc_impl": "e"}}
     problems, _ = _module().judge(_INVENTORY, _looked(gaps), _exceptions())
     assert any("stale exception: class m.C._step" in p for p in problems)
     assert any("exceptions by name: cover 0 gaps, expect = 1" in p for p in problems)
 
 
 def test_an_exception_the_wheel_does_not_refuse_fails() -> None:
-    gaps = {"m.C": {"_step": "e", "_abc_impl": "e", "json": "e"}}
+    gaps = {"m.C": {"_step": "e", "_abc_impl": "e"}}
     problems, _ = _module().judge(_INVENTORY, _looked(gaps, steps={}), _exceptions())
     assert any("unbuilt_steps() does not list m.C._step" in p for p in problems)
 

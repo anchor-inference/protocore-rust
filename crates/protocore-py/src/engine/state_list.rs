@@ -2098,3 +2098,247 @@ fn queue_entry(item: &Bound<'_, PyAny>, list: &str) -> PyResult<QueueEntry> {
 
 state_field_queue!(SteerQueue, steer, "_steer_queue");
 state_field_queue!(FollowUpQueue, follow_up, "_follow_up_queue");
+
+// --- a plain list assigned to a live-control queue ----------------------------
+//
+// On the pin `engine._steer_queue = q` makes `q` the queue: the host keeps
+// appending to `q` and the turn reads what it appended, until the turn
+// assigns the queue afresh (`engine._steer_queue = remaining`, every write
+// of the reference's live control) and `q` is the engine's no more. Here the
+// queue is the engine state's, so a plain list the host assigns is held as
+// the attribute's value (the attribute reads `q` itself) and put into the
+// state before every native read of the queues: the look the crate makes
+// before it reads its history ([`look_queues`]), which a reader of the
+// queues makes too. Once the turn has assigned the queue afresh - or a
+// resume has - the list is let go of, as the pin's old list is.
+
+/// The two queues: which holds a list the host assigned, and what the state
+/// held when it was last put in.
+pub(crate) struct QueueWatch {
+    /// A list is held for one of the queues: read without the lock.
+    attached: std::sync::atomic::AtomicBool,
+    /// Code of the host ran since the lists were last looked at.
+    host_ran: std::sync::atomic::AtomicBool,
+    held: LevelLock<[Option<QueueHeld>; 2]>,
+}
+
+/// A list held for a queue: what the state held when it was put in, and the
+/// epoch of the queue then (`QueryEngine::replaced_lists`).
+#[derive(Clone)]
+struct QueueHeld {
+    last: Vec<QueueEntry>,
+    epoch: u64,
+}
+
+fn queue_slot(field: ListField) -> Option<usize> {
+    match field {
+        ListField::SteerQueue => Some(0),
+        ListField::FollowUpQueue => Some(1),
+        _ => None,
+    }
+}
+
+const QUEUES: [ListField; 2] = [ListField::SteerQueue, ListField::FollowUpQueue];
+
+/// `$body` with `$spec` the [`ListSpec`] of the queue `$field` (the
+/// follow-up queue's for any field but the steer queue).
+macro_rules! with_queue {
+    ($field:expr, $spec:ident => $body:expr) => {
+        match $field {
+            ListField::SteerQueue => {
+                type $spec = SteerQueue;
+                $body
+            }
+            _ => {
+                type $spec = FollowUpQueue;
+                $body
+            }
+        }
+    };
+}
+
+impl QueueWatch {
+    pub(crate) fn new() -> Arc<Self> {
+        Arc::new(Self {
+            attached: std::sync::atomic::AtomicBool::new(false),
+            host_ran: std::sync::atomic::AtomicBool::new(false),
+            held: LevelLock::new(Level::Cell, [None, None]),
+        })
+    }
+
+    /// Code of the host ran (or may have): the next look puts the held lists
+    /// in.
+    pub(crate) fn mark(&self) {
+        self.host_ran
+            .store(true, std::sync::atomic::Ordering::Release);
+    }
+
+    fn take_host_ran(&self) -> bool {
+        use std::sync::atomic::Ordering;
+        self.host_ran.load(Ordering::Acquire) && self.host_ran.swap(false, Ordering::AcqRel)
+    }
+
+    fn set(&self, field: ListField, attached: Option<QueueHeld>) {
+        let Some(slot) = queue_slot(field) else {
+            return;
+        };
+        let any = self.held.with(|held| {
+            held[slot] = attached;
+            held.iter().any(Option::is_some)
+        });
+        self.attached
+            .store(any, std::sync::atomic::Ordering::Release);
+    }
+
+    fn get(&self, field: ListField) -> Option<QueueHeld> {
+        let slot = queue_slot(field)?;
+        self.held.with(|held| held[slot].clone())
+    }
+}
+
+/// The epoch of a queue now: how many times the turn assigned it afresh.
+fn queue_epoch(engine: &QueryEngine, field: ListField) -> u64 {
+    engine.replaced_lists(|r| match field {
+        ListField::SteerQueue => r.steer_queue.epoch,
+        _ => r.follow_up_queue.epoch,
+    })
+}
+
+/// Whether `engine.<field> = value` holds `value` as the queue itself: a
+/// plain list of a live-control queue.
+pub(crate) fn holds_assigned(field: ListField, value: &Bound<'_, PyAny>) -> bool {
+    queue_slot(field).is_some() && value.is_exact_instance_of::<PyList>()
+}
+
+/// `value`, a plain list the state now holds the items of, is the queue
+/// `field` from now on.
+pub(crate) fn attach_queue(watch: &QueueWatch, engine: &QueryEngine, field: ListField) {
+    let last = with_queue!(field, S => S::load(engine));
+    // Watched from now on: the turn's next assignment of the queue moves
+    // its epoch on.
+    let epoch = replaced_epoch(engine, field).unwrap_or(0);
+    watch.set(field, Some(QueueHeld { last, epoch }));
+}
+
+/// The queue `field` holds no list of the host's any more.
+pub(crate) fn detach_queue(watch: &QueueWatch, field: ListField) {
+    watch.set(field, None);
+}
+
+/// Whether a list is held for `field`.
+pub(crate) fn is_attached(watch: &QueueWatch, field: ListField) -> bool {
+    queue_slot(field).is_some()
+        && watch.attached.load(std::sync::atomic::Ordering::Acquire)
+        && watch.get(field).is_some()
+}
+
+/// What putting a held list in came to.
+pub(crate) enum Settled {
+    /// The state is the list's items now (or was already).
+    Kept,
+    /// The turn assigned the queue afresh: the list is the engine's no more.
+    Replaced,
+    /// The list holds an item the state cannot hold: the list is to be held
+    /// as the attribute's value, which the turn refuses.
+    Foreign,
+}
+
+/// Put the items of `list`, the list held for `field`, into the state.
+pub(crate) fn settle_attached(
+    watch: &QueueWatch,
+    engine: &QueryEngine,
+    field: ListField,
+    list: &Bound<'_, PyList>,
+) -> PyResult<Settled> {
+    let Some(attached) = watch.get(field) else {
+        return Ok(Settled::Replaced);
+    };
+    let py = list.py();
+    with_queue!(field, S => {
+        let now = S::load(engine);
+        if queue_epoch(engine, field) != attached.epoch || now != attached.last {
+            // What the queue held when the turn assigned it afresh is the
+            // list's, which keeps it: nobody else stands for the old list.
+            engine.replaced_lists(|r| match field {
+                ListField::SteerQueue => r.steer_queue.before = None,
+                _ => r.follow_up_queue.before = None,
+            });
+            detach_queue(watch, field);
+            return Ok(Settled::Replaced);
+        }
+        let items = match items_of::<S>(list.as_any()) {
+            Ok((_, items)) => items,
+            Err(error) if cannot_hold_item(py, &error) => {
+                detach_queue(watch, field);
+                return Ok(Settled::Foreign);
+            }
+            Err(error) => return Err(error),
+        };
+        if items == attached.last {
+            return Ok(Settled::Kept);
+        }
+        if !S::store_if(engine, &attached.last, items.clone()) {
+            detach_queue(watch, field);
+            return Ok(Settled::Replaced);
+        }
+        watch.set(field, Some(QueueHeld { last: items, epoch: attached.epoch }));
+        Ok(Settled::Kept)
+    })
+}
+
+/// The engine's look before a native read (`QueryEngine::look_before_history`)
+/// for the queues: when a list of the host's is held for one and code of the
+/// host ran since the last look, the lists are put into the state
+/// (`QueryEngineCore::settle_queues`) of the engine `weak` refers to. Taken
+/// the way the history's look takes the GIL (`history::look`).
+pub(crate) fn look_queues(watch: &Arc<QueueWatch>, weak: &Arc<Py<PyAny>>) {
+    if !watch.attached.load(std::sync::atomic::Ordering::Acquire) {
+        return;
+    }
+    if !watch.take_host_ran() {
+        return;
+    }
+    let settle = {
+        let weak = weak.clone();
+        move |py: Python<'_>| {
+            let Ok(engine) = weak.bind(py).call0() else {
+                return;
+            };
+            let Ok(core) = engine.cast::<super::core::QueryEngineCore>() else {
+                return;
+            };
+            // No caller to raise to from inside a read: an error leaves the
+            // state as it was, and the next look tries again.
+            if core.get().settle_queues(py).is_err()
+                && let Some(watch) = core.get().queue_watch()
+            {
+                watch.mark();
+            }
+        }
+    };
+    if crate::rt::runtime::on_runtime_thread() {
+        match crate::rt::drive::current_drive() {
+            Some(drive) => {
+                let looked = drive.on_loop_blocking(move |py| {
+                    settle(py);
+                    Some(())
+                });
+                if looked.is_none() {
+                    watch.mark();
+                }
+            }
+            None => watch.mark(),
+        }
+    } else if protocore::exec::lock::locks_held() == 0 {
+        if crate::rt::gil::py_try_enter(settle).is_err() {
+            watch.mark();
+        }
+    } else {
+        watch.mark();
+    }
+}
+
+/// Both live-control queues.
+pub(crate) fn queue_fields() -> [ListField; 2] {
+    QUEUES
+}

@@ -159,9 +159,9 @@ def _kept_manifest(engine: QueryEngine) -> dict:
 
 
 def _kept_list_by_setattr(engine: QueryEngine) -> list:
-    queue: list = []
-    setattr(engine, "_steer_queue", queue)
-    return queue
+    paths: list = []
+    setattr(engine, "active_rule_paths", paths)
+    return paths
 
 
 @pytest.mark.parametrize(
@@ -172,7 +172,7 @@ def _kept_list_by_setattr(engine: QueryEngine) -> list:
         (_kept_row_in_a_temporary_list, r"engine\.profile_audit"),
         (_kept_rows_extended, r"engine\.profile_audit"),
         (_kept_manifest, r"_last_request_manifest"),
-        (_kept_list_by_setattr, r"engine\._steer_queue"),
+        (_kept_list_by_setattr, r"engine\.active_rule_paths"),
     ],
 )
 def test_a_container_the_caller_keeps_is_announced_once(write, names) -> None:
@@ -183,3 +183,15 @@ def test_a_container_the_caller_keeps_is_announced_once(write, names) -> None:
     copied = [w for w in caught if issubclass(w.category, CopiedContainerWarning)]
     assert len(copied) == 1, [str(w.message) for w in copied]
     assert re.search(names, str(copied[0].message))
+
+
+@pytest.mark.parametrize("name", ["_steer_queue", "_follow_up_queue"])
+def test_a_list_kept_after_assigning_it_to_a_queue_is_the_queue(name: str) -> None:
+    # As on the pin the list is the queue itself: nothing is copied, so
+    # nothing is announced.
+    engine = _engine()
+    queue: list = []
+    _silently(lambda: setattr(engine, name, queue))
+    queue.append({"text": "look left"})
+    assert getattr(engine, name) is queue
+    assert list(getattr(engine, name)) == [{"text": "look left"}]

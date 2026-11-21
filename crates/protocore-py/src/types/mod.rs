@@ -18,6 +18,7 @@ pub mod interpreter;
 // then most of it has no caller in this crate.
 #[allow(dead_code)]
 pub mod model;
+pub mod model_api;
 #[allow(dead_code)]
 pub mod model_catalog;
 pub mod model_datetime;

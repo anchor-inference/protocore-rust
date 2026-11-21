@@ -163,9 +163,10 @@ macro_rules! policy_class {
                 Ok(())
             }
 
+            /// Interned, as the pin's class constant is.
             #[classattr]
-            fn name() -> &'static str {
-                $name
+            fn name(py: Python<'_>) -> Py<pyo3::types::PyString> {
+                pyo3::types::PyString::intern(py, $name).unbind()
             }
 
             /// `async for event in policy.apply(turn)`.

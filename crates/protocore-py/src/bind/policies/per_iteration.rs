@@ -219,9 +219,10 @@ impl PyPerIterationCompactionPolicy {
         }
     }
 
+    /// Interned, as the pin's class constant is.
     #[classattr]
-    fn name() -> &'static str {
-        Policy::NAME
+    fn name(py: Python<'_>) -> Py<pyo3::types::PyString> {
+        pyo3::types::PyString::intern(py, Policy::NAME).unbind()
     }
 
     /// `async for event in policy.apply(turn)`.

@@ -721,6 +721,9 @@ impl QueryEngine {
         both: impl FnOnce(&R) -> bool,
         f: impl FnOnce(&mut crate::runtime::live_control::LiveQueues) -> R,
     ) -> R {
+        // The host may hold a queue as a list of its own: looked at first
+        // (`look_before_history`).
+        let _ = self.fresh();
         let (out, steer, follow_up) = self.with_state_host(|s| {
             let (steer, follow_up) = (s.live_queues.steer.clone(), s.live_queues.follow_up.clone());
             let out = f(&mut s.live_queues);

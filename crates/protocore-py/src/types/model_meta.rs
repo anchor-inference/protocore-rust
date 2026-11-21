@@ -514,6 +514,10 @@ fn build_declared_fields(py: Python<'_>, name: &str) -> PyResult<Py<PyDict>> {
                     rebuilt: OnceLock::new(),
                     fallback: OnceLock::new(),
                     made_by: OnceLock::new(),
+                    assigned: protocore::exec::lock::LevelLock::new(
+                        protocore::exec::lock::Level::Cell,
+                        Assigned::default(),
+                    ),
                 },
             )?,
         )?;
@@ -566,6 +570,87 @@ pub(crate) struct PyFieldInfo {
     rebuilt: OnceLock<Py<PyAny>>,
     fallback: OnceLock<Py<PyAny>>,
     made_by: OnceLock<Py<PyAny>>,
+    /// A default (or default factory) a caller assigned in place of the
+    /// catalog's (`model_fields[name].default = value`), which
+    /// `model_rebuild(force=True)` makes the class's (`model_api`).
+    assigned: protocore::exec::lock::LevelLock<Assigned>,
+}
+
+/// What a caller assigned to a field's `default` and `default_factory`.
+#[derive(Default)]
+struct Assigned {
+    default: Option<Py<PyAny>>,
+    factory: Option<Py<PyAny>>,
+}
+
+/// A default a field's `FieldInfo` states other than the one the catalog
+/// declares.
+pub(crate) enum ChangedDefault {
+    Value(Py<PyAny>),
+    Factory(Py<PyAny>),
+}
+
+/// The default `info` (the `FieldInfo` the class's `model_fields` holds for
+/// `field` of `model`) states, where it is not the catalog's: another
+/// factory, or a value of another type or another value.
+pub(crate) fn changed_default(
+    py: Python<'_>,
+    model: &str,
+    field: &str,
+    info: &Bound<'_, PyAny>,
+) -> PyResult<Option<ChangedDefault>> {
+    let declared = declared_fields(py, model)?;
+    let catalog = declared
+        .bind(py)
+        .get_item(field)?
+        .and_then(|found| found.cast_into::<PyFieldInfo>().ok());
+    let (default, factory) = match &catalog {
+        Some(catalog) => (
+            catalog.get().catalog_default(py)?,
+            catalog.get().catalog_factory(py)?,
+        ),
+        None => (None, None),
+    };
+    let stated_factory = info.getattr("default_factory")?;
+    if !stated_factory.is_none() {
+        return Ok(match factory {
+            Some(factory) if factory.bind(py).is(&stated_factory) => None,
+            _ => Some(ChangedDefault::Factory(stated_factory.unbind())),
+        });
+    }
+    let stated = info.getattr("default")?;
+    let undefined = py.import("pydantic_core")?.getattr("PydanticUndefined")?;
+    if stated.is(&undefined) {
+        return Ok(None);
+    }
+    Ok(match default {
+        Some(default)
+            if factory.is_none()
+                && default.bind(py).get_type().is(stated.get_type())
+                && default.bind(py).eq(&stated)? =>
+        {
+            None
+        }
+        _ => Some(ChangedDefault::Value(stated.unbind())),
+    })
+}
+
+/// The return type of the computed field `field` of `model`.
+pub(crate) fn computed_return<'py>(
+    py: Python<'py>,
+    model: &str,
+    field: &str,
+) -> PyResult<Bound<'py, PyAny>> {
+    match COMPUTED_MEMBERS
+        .iter()
+        .find(|(owner, name, _)| *owner == model && *name == field)
+    {
+        Some((_, _, enumeration)) => {
+            let module = model_spec_module(model).unwrap_or_default();
+            self::enumeration(py, enumeration, module)
+        }
+        None => Ok(py.import("typing")?.getattr("Any")?),
+    }
 }
 
 /// Whether `factory` takes the validated data, as the installed Pydantic
@@ -655,6 +740,53 @@ pub(crate) fn evaluate(
     Ok(py.eval(code.as_c_str(), Some(ns), None)?.unbind())
 }
 
+impl PyFieldInfo {
+    /// Run `f` on what a caller assigned.
+    fn assigned<R>(&self, f: impl FnOnce(&mut Assigned) -> R) -> R {
+        self.assigned.with(f)
+    }
+
+    /// The default the catalog declares, read in the namespace the
+    /// annotation is (a member of an enumeration comes back as that member,
+    /// a tuple as a tuple); `None` for a field that states none.
+    pub(crate) fn catalog_default(&self, py: Python<'_>) -> PyResult<Option<Py<PyAny>>> {
+        let Some(expression) = &self.default else {
+            return Ok(None);
+        };
+        if let Some(cached) = self.fallback.get() {
+            return Ok(Some(cached.clone_ref(py)));
+        }
+        let ns = namespace(py, &self.module)?;
+        let value = evaluate(py, &ns, expression)?;
+        let _ = self.fallback.set(value.clone_ref(py));
+        Ok(Some(value))
+    }
+
+    /// The default factory the catalog declares, if it declares one.
+    pub(crate) fn catalog_factory(&self, py: Python<'_>) -> PyResult<Option<Py<PyAny>>> {
+        let Some(expression) = &self.factory else {
+            return Ok(None);
+        };
+        if let Some(cached) = self.made_by.get() {
+            return Ok(Some(cached.clone_ref(py)));
+        }
+        let ns = factory_namespace(py, &self.module)?;
+        let value = evaluate(py, &ns, expression)?;
+        let _ = self.made_by.set(value.clone_ref(py));
+        Ok(Some(value))
+    }
+
+    /// Whether the field has no default, as it states it now (a default
+    /// or factory a caller assigned counts), as `FieldInfo.is_required`.
+    fn stated_required(&self, py: Python<'_>) -> PyResult<bool> {
+        if !self.default_factory(py)?.is_none(py) {
+            return Ok(false);
+        }
+        let undefined = py.import("pydantic_core")?.getattr("PydanticUndefined")?;
+        Ok(self.default_value(py)?.bind(py).is(&undefined))
+    }
+}
+
 #[pymethods]
 impl PyFieldInfo {
     /// The annotation as the type itself.
@@ -668,8 +800,7 @@ impl PyFieldInfo {
         if let Some(cached) = self.resolved.get() {
             return Ok(cached.clone_ref(py));
         }
-        let ns = namespace(py, &self.module)?;
-        let value = evaluate(py, &ns, &self.annotation)?;
+        let value = resolved_annotation(py, &self.module, &self.annotation)?;
         let _ = self.resolved.set(value.clone_ref(py));
         Ok(value)
     }
@@ -718,35 +849,57 @@ impl PyFieldInfo {
     /// with the same sentinel the reference reports.
     #[getter(default)]
     fn default_value(&self, py: Python<'_>) -> PyResult<Py<PyAny>> {
-        let Some(expression) = &self.default else {
-            return Ok(py
+        if let Some(assigned) = self.assigned(|a| a.default.as_ref().map(|d| d.clone_ref(py))) {
+            return Ok(assigned);
+        }
+        match self.catalog_default(py)? {
+            Some(value) => Ok(value),
+            None => Ok(py
                 .import("pydantic_core")?
                 .getattr("PydanticUndefined")?
-                .unbind());
-        };
-        if let Some(cached) = self.fallback.get() {
-            return Ok(cached.clone_ref(py));
+                .unbind()),
         }
-        let ns = namespace(py, &self.module)?;
-        let value = evaluate(py, &ns, expression)?;
-        let _ = self.fallback.set(value.clone_ref(py));
-        Ok(value)
+    }
+
+    /// `info.default = value`: the field states another default, which
+    /// `model_rebuild(force=True)` makes the class's.
+    #[setter(default)]
+    fn set_default_value(&self, value: Option<Bound<'_, PyAny>>) -> PyResult<()> {
+        let Some(value) = value else {
+            return Err(pyo3::exceptions::PyAttributeError::new_err(
+                "cannot delete the default of a field",
+            ));
+        };
+        // The default it replaces is let go of after the lock.
+        let replaced = self.assigned(|a| a.default.replace(value.unbind()));
+        drop(replaced);
+        Ok(())
+    }
+
+    /// `info.default_factory = factory` (`None` for none).
+    #[setter(default_factory)]
+    fn set_default_factory(&self, value: Option<Bound<'_, PyAny>>) -> PyResult<()> {
+        let Some(value) = value else {
+            return Err(pyo3::exceptions::PyAttributeError::new_err(
+                "cannot delete the default factory of a field",
+            ));
+        };
+        let py = value.py();
+        let replaced = self.assigned(|a| a.factory.replace(value.unbind()));
+        drop(replaced);
+        // A factory set to `None` leaves the default to say what is left out.
+        let _ = py;
+        Ok(())
     }
 
     /// The callable that builds the value of a caller who leaves the field
     /// out, where the field builds one per value; `None` otherwise.
     #[getter]
     fn default_factory(&self, py: Python<'_>) -> PyResult<Py<PyAny>> {
-        let Some(expression) = &self.factory else {
-            return Ok(py.None());
-        };
-        if let Some(cached) = self.made_by.get() {
-            return Ok(cached.clone_ref(py));
+        if let Some(assigned) = self.assigned(|a| a.factory.as_ref().map(|f| f.clone_ref(py))) {
+            return Ok(assigned);
         }
-        let ns = factory_namespace(py, &self.module)?;
-        let value = evaluate(py, &ns, expression)?;
-        let _ = self.made_by.set(value.clone_ref(py));
-        Ok(value)
+        Ok(self.catalog_factory(py)?.unwrap_or_else(|| py.None()))
     }
 
     /// The value a caller who leaves the field out gets, as Pydantic's
@@ -760,7 +913,7 @@ impl PyFieldInfo {
         call_default_factory: bool,
         validated_data: Option<Bound<'_, PyAny>>,
     ) -> PyResult<Py<PyAny>> {
-        if self.factory.is_none() {
+        if self.default_factory(py)?.is_none(py) {
             let default = self.default_value(py)?;
             return Ok(py
                 .import("pydantic._internal._utils")?
@@ -788,8 +941,11 @@ impl PyFieldInfo {
         Ok(factory.call0()?.unbind())
     }
 
-    fn is_required(&self) -> bool {
-        self.required
+    fn is_required(&self, py: Python<'_>) -> PyResult<bool> {
+        if self.assigned(|a| a.default.is_none() && a.factory.is_none()) {
+            return Ok(self.required);
+        }
+        self.stated_required(py)
     }
 
     fn __repr__(&self) -> String {
@@ -1043,7 +1199,7 @@ fn as_annotated(
             // enumeration's member, and reads back as one.
             "Literal" => match args.first().and_then(|first| first.split_once('.')) {
                 Some((owner, _)) => as_annotated(py, value, owner, module),
-                None => Ok(None),
+                None => literal_choice(py, value, text, module),
             },
             _ => Ok(None),
         };
@@ -1174,11 +1330,119 @@ fn as_annotated(
             }
         }
     }
+    // A name the module binds to a `Literal` (`HookActionLiteral`).
+    if value.is_instance_of::<PyString>()
+        && text.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')
+        && let Some(choice) = literal_choice(py, value, text, module)?
+    {
+        return Ok(Some(choice));
+    }
     if is_enum(py, text) {
         let Ok(member) = value.cast::<PyString>() else {
             return Ok(None);
         };
         return Ok(Some(enum_member(py, text, module, member)?.unbind()));
+    }
+    Ok(None)
+}
+
+/// The annotation `text` of `module` as the type itself, evaluated once per
+/// pair for the process: `FieldInfo.annotation` hands out this object, and
+/// a field of a `Literal` reads back as one of its arguments
+/// ([`literal_choice`]), so the two are the same objects.
+pub(crate) fn resolved_annotation(py: Python<'_>, module: &str, text: &str) -> PyResult<Py<PyAny>> {
+    static KNOWN: pyo3::sync::PyOnceLock<Py<PyDict>> = pyo3::sync::PyOnceLock::new();
+    let known = KNOWN.get_or_init(py, || PyDict::new(py).unbind()).bind(py);
+    if let Some(found) = known.get_item((module, text))? {
+        return Ok(found.unbind());
+    }
+    let ns = namespace(py, module)?;
+    let value = evaluate(py, &ns, text)?;
+    // Two threads evaluating at once keep the first object.
+    if let Some(found) = known.get_item((module, text))? {
+        return Ok(found.unbind());
+    }
+    known.set_item((module, text), &value)?;
+    Ok(value)
+}
+
+/// The arguments of the `Literal` the annotation `text` of `module` is
+/// (written out, or a name the module binds to one); `None` for any other
+/// annotation. Found once per pair.
+fn literal_arguments(py: Python<'_>, text: &str, module: &str) -> PyResult<Option<Py<PyTuple>>> {
+    static KNOWN: pyo3::sync::PyOnceLock<Py<PyDict>> = pyo3::sync::PyOnceLock::new();
+    let known = KNOWN.get_or_init(py, || PyDict::new(py).unbind()).bind(py);
+    if let Some(found) = known.get_item((module, text))? {
+        return Ok(found.cast_into::<PyTuple>().ok().map(Bound::unbind));
+    }
+    let resolved = if text.starts_with("Literal[") {
+        resolved_annotation(py, module, text).map(|value| value.into_bound(py))
+    } else {
+        facade_name(py, module, text)
+    };
+    // A name the module does not bind yet (still importing) is asked again;
+    // one a module that finished importing does not bind is no literal.
+    let Ok(resolved) = resolved else {
+        if !module_initializing(py, module) {
+            known.set_item((module, text), py.None())?;
+        }
+        return Ok(None);
+    };
+    let typing = py.import("typing")?;
+    let origin = typing.call_method1("get_origin", (&resolved,))?;
+    let found = match origin.is(&typing.getattr("Literal")?) {
+        true => Some(
+            typing
+                .call_method1("get_args", (&resolved,))?
+                .cast_into::<PyTuple>()?,
+        ),
+        false => None,
+    };
+    match &found {
+        Some(args) => known.set_item((module, text), args)?,
+        None => known.set_item((module, text), py.None())?,
+    }
+    Ok(found.map(Bound::unbind))
+}
+
+/// Whether `module` is not imported yet or still importing.
+fn module_initializing(py: Python<'_>, module: &str) -> bool {
+    let Ok(modules) = py.import("sys").and_then(|sys| sys.getattr("modules")) else {
+        return true;
+    };
+    let Ok(found) = modules.get_item(module) else {
+        return true;
+    };
+    found
+        .getattr("__spec__")
+        .and_then(|spec| spec.getattr("_initializing"))
+        .and_then(|flag| flag.is_truthy())
+        .unwrap_or(false)
+}
+
+/// The argument of the `Literal` annotation `text` that text `value` equals,
+/// itself: Pydantic hands back the literal's own object, so the value of a
+/// field is the constant it was declared with (`result.action is
+/// HookActionKind.DENY`), not a new string equal to it.
+fn literal_choice(
+    py: Python<'_>,
+    value: &Bound<'_, PyAny>,
+    text: &str,
+    module: &str,
+) -> PyResult<Option<Py<PyAny>>> {
+    let Ok(given) = value.cast::<PyString>() else {
+        return Ok(None);
+    };
+    let Some(args) = literal_arguments(py, text, module)? else {
+        return Ok(None);
+    };
+    let given = given.to_str()?;
+    for arg in args.bind(py).iter() {
+        if let Ok(choice) = arg.cast_exact::<PyString>()
+            && choice.to_str()? == given
+        {
+            return Ok(Some(arg.unbind()));
+        }
     }
     Ok(None)
 }
@@ -1568,7 +1832,136 @@ macro_rules! model_class_schema {
                 kwargs: Option<&pyo3::Bound<'_, pyo3::types::PyDict>>,
             ) -> pyo3::PyResult<pyo3::Py<pyo3::PyAny>> {
                 let request = $crate::types::model_meta::SchemaRequest::read(args, kwargs)?;
-                $crate::types::model_meta::json_schema_for(cls.py(), $pyname, &request)
+                let schema = $crate::types::model_meta::json_schema_for(cls.py(), $pyname, &request)?;
+                $crate::types::model_api::rebuilt_schema(cls, schema)
+            }
+
+            /// Pydantic's `model_rebuild`: `None` for a class that is
+            /// complete, as every native class is; with `force=True` the
+            /// defaults its `model_fields` state now become the class's
+            /// (`model_api`), and the answer is `True`.
+            #[classmethod]
+            #[pyo3(signature = (*, force=false, raise_errors=true, _parent_namespace_depth=2, _types_namespace=None))]
+            fn model_rebuild(
+                cls: &pyo3::Bound<'_, pyo3::types::PyType>,
+                force: bool,
+                raise_errors: bool,
+                _parent_namespace_depth: i64,
+                _types_namespace: Option<pyo3::Bound<'_, pyo3::PyAny>>,
+            ) -> pyo3::PyResult<pyo3::Py<pyo3::PyAny>> {
+                let _ = _parent_namespace_depth;
+                $crate::types::model_api::rebuild(cls, $pyname, force, raise_errors, _types_namespace.as_ref())
+            }
+
+            /// Pydantic's `model_computed_fields`.
+            #[classattr]
+            fn model_computed_fields(py: pyo3::Python<'_>) -> pyo3::PyResult<pyo3::Py<pyo3::PyAny>> {
+                $crate::types::model_api::computed_fields_attribute(py)
+            }
+
+            /// The `model_post_init` Pydantic gives the pin's class.
+            #[classattr]
+            #[pyo3(name = "model_post_init")]
+            fn pydantic_model_post_init(py: pyo3::Python<'_>) -> pyo3::PyResult<pyo3::Py<pyo3::PyAny>> {
+                $crate::types::model_api::post_init(py, $pyname)
+            }
+
+            /// `model_validate_strings` (`model/pydantic_api.py`).
+            #[classattr]
+            #[pyo3(name = "model_validate_strings")]
+            fn pydantic_model_validate_strings(py: pyo3::Python<'_>) -> pyo3::PyResult<pyo3::Py<pyo3::PyAny>> {
+                $crate::types::model_api::validate_strings_method(py)
+            }
+
+            /// The version 1 `copy` (`model/pydantic_api.py`).
+            #[classattr]
+            #[pyo3(name = "copy")]
+            fn pydantic_copy(py: pyo3::Python<'_>) -> pyo3::PyResult<pyo3::Py<pyo3::PyAny>> {
+                $crate::types::model_api::written(py, "copy")
+            }
+
+            /// Pydantic's own `model_parametrized_name`.
+            #[classattr]
+            #[pyo3(name = "model_parametrized_name")]
+            fn pydantic_model_parametrized_name(py: pyo3::Python<'_>) -> pyo3::PyResult<pyo3::Py<pyo3::PyAny>> {
+                $crate::types::model_api::borrowed(py, "model_parametrized_name")
+            }
+
+            /// Pydantic's own version 1 `dict`.
+            #[classattr]
+            #[pyo3(name = "dict")]
+            fn pydantic_dict(py: pyo3::Python<'_>) -> pyo3::PyResult<pyo3::Py<pyo3::PyAny>> {
+                $crate::types::model_api::borrowed(py, "dict")
+            }
+
+            /// Pydantic's own version 1 `json`.
+            #[classattr]
+            #[pyo3(name = "json")]
+            fn pydantic_json(py: pyo3::Python<'_>) -> pyo3::PyResult<pyo3::Py<pyo3::PyAny>> {
+                $crate::types::model_api::borrowed(py, "json")
+            }
+
+            /// Pydantic's own version 1 `parse_obj`.
+            #[classattr]
+            #[pyo3(name = "parse_obj")]
+            fn pydantic_parse_obj(py: pyo3::Python<'_>) -> pyo3::PyResult<pyo3::Py<pyo3::PyAny>> {
+                $crate::types::model_api::borrowed(py, "parse_obj")
+            }
+
+            /// Pydantic's own version 1 `parse_raw`.
+            #[classattr]
+            #[pyo3(name = "parse_raw")]
+            fn pydantic_parse_raw(py: pyo3::Python<'_>) -> pyo3::PyResult<pyo3::Py<pyo3::PyAny>> {
+                $crate::types::model_api::borrowed(py, "parse_raw")
+            }
+
+            /// Pydantic's own version 1 `parse_file`.
+            #[classattr]
+            #[pyo3(name = "parse_file")]
+            fn pydantic_parse_file(py: pyo3::Python<'_>) -> pyo3::PyResult<pyo3::Py<pyo3::PyAny>> {
+                $crate::types::model_api::borrowed(py, "parse_file")
+            }
+
+            /// Pydantic's own version 1 `from_orm`.
+            #[classattr]
+            #[pyo3(name = "from_orm")]
+            fn pydantic_from_orm(py: pyo3::Python<'_>) -> pyo3::PyResult<pyo3::Py<pyo3::PyAny>> {
+                $crate::types::model_api::borrowed(py, "from_orm")
+            }
+
+            /// Pydantic's own version 1 `construct`.
+            #[classattr]
+            #[pyo3(name = "construct")]
+            fn pydantic_construct(py: pyo3::Python<'_>) -> pyo3::PyResult<pyo3::Py<pyo3::PyAny>> {
+                $crate::types::model_api::borrowed(py, "construct")
+            }
+
+            /// Pydantic's own version 1 `schema`.
+            #[classattr]
+            #[pyo3(name = "schema")]
+            fn pydantic_schema(py: pyo3::Python<'_>) -> pyo3::PyResult<pyo3::Py<pyo3::PyAny>> {
+                $crate::types::model_api::borrowed(py, "schema")
+            }
+
+            /// Pydantic's own version 1 `schema_json`.
+            #[classattr]
+            #[pyo3(name = "schema_json")]
+            fn pydantic_schema_json(py: pyo3::Python<'_>) -> pyo3::PyResult<pyo3::Py<pyo3::PyAny>> {
+                $crate::types::model_api::borrowed(py, "schema_json")
+            }
+
+            /// Pydantic's own version 1 `validate`.
+            #[classattr]
+            #[pyo3(name = "validate")]
+            fn pydantic_validate(py: pyo3::Python<'_>) -> pyo3::PyResult<pyo3::Py<pyo3::PyAny>> {
+                $crate::types::model_api::borrowed(py, "validate")
+            }
+
+            /// Pydantic's own version 1 `update_forward_refs`.
+            #[classattr]
+            #[pyo3(name = "update_forward_refs")]
+            fn pydantic_update_forward_refs(py: pyo3::Python<'_>) -> pyo3::PyResult<pyo3::Py<pyo3::PyAny>> {
+                $crate::types::model_api::borrowed(py, "update_forward_refs")
             }
 
             /// The same schema with every reference written out, for a host

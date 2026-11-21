@@ -329,8 +329,13 @@ impl TurnBody for EngineTurn {
     /// looks at the messages that code may have changed in place
     /// (`history::look`), so that read is what the reference's would be.
     fn after_host(&self, py: Python<'_>) -> Option<AfterHost> {
-        let watch = self.core(py)?.get().history_watch()?;
-        Some(Box::new(move |_py| watch.mark()))
+        let core = self.core(py)?;
+        let watch = core.get().history_watch()?;
+        let queues = core.get().queue_watch()?;
+        Some(Box::new(move |_py| {
+            watch.mark();
+            queues.mark();
+        }))
     }
 
     fn history_len(&self) -> usize {

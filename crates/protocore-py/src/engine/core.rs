@@ -525,6 +525,10 @@ struct Built {
     /// What `engine.history` watches: the messages Python can change in
     /// place.
     watch: Arc<super::history::Watch>,
+    /// What the live-control queues hold of the host's: a plain list it
+    /// assigned, put into the state before the crate reads the queues
+    /// (`state_list::look_queues`).
+    queues: Arc<super::state_list::QueueWatch>,
     stop_event: Py<StopEvent>,
     /// `weakref.ref(self)`: the object as native callbacks hand it to the
     /// host, without a cycle through the crate's engine.
@@ -718,8 +722,10 @@ impl QueryEngineCore {
         let built = self.built.get().ok_or_else(|| not_built(name))?;
         // Code of the host ran before this call: what it reads of the
         // history natively is read after a look at the messages that may
-        // have been changed in place (`history::look`).
+        // have been changed in place (`history::look`), and of the queues
+        // after the lists of the host's they hold are put in.
         built.watch.mark();
+        built.queues.mark();
         // A look before this one could not read a message of the history:
         // looked at again now, and raised while it still cannot be read.
         if built.watch.failure().is_some() {
@@ -795,6 +801,60 @@ impl QueryEngineCore {
 
     pub(crate) fn history_watch(&self) -> Option<Arc<super::history::Watch>> {
         self.built.get().map(|b| b.watch.clone())
+    }
+
+    /// What the live-control queues hold of the host's.
+    pub(crate) fn queue_watch(&self) -> Option<Arc<super::state_list::QueueWatch>> {
+        self.built.get().map(|b| b.queues.clone())
+    }
+
+    /// Put the plain lists the host assigned to the live-control queues into
+    /// the state; a list the turn has since assigned afresh is let go of (the
+    /// attribute reads the engine's new queue), one holding an item the state
+    /// cannot hold is held as the attribute's value.
+    pub(crate) fn settle_queues(&self, py: Python<'_>) -> PyResult<()> {
+        let Some(built) = self.built.get() else {
+            return Ok(());
+        };
+        for field in super::state_list::queue_fields() {
+            self.settle_queue(py, &built.queues, &built.engine, field)?;
+        }
+        Ok(())
+    }
+
+    /// [`Self::settle_queues`] for one queue.
+    pub(crate) fn settle_queue(
+        &self,
+        py: Python<'_>,
+        watch: &super::state_list::QueueWatch,
+        engine: &QueryEngine,
+        field: super::state_list::ListField,
+    ) -> PyResult<()> {
+        use super::state_list::Settled;
+        if !super::state_list::is_attached(watch, field) {
+            return Ok(());
+        }
+        let name = field.name();
+        let objects = self.objects.bind(py);
+        let Some(list) = objects
+            .get_item(name)?
+            .and_then(|held| held.cast_into_exact::<pyo3::types::PyList>().ok())
+        else {
+            super::state_list::detach_queue(watch, field);
+            return Ok(());
+        };
+        match super::state_list::settle_attached(watch, engine, field, &list)? {
+            Settled::Kept => {}
+            Settled::Replaced => {
+                objects.del_item(name)?;
+            }
+            Settled::Foreign => {
+                objects.del_item(name)?;
+                self.hold(py, name, list.as_any())?;
+                self.cell.note_record_state(name, true);
+            }
+        }
+        Ok(())
     }
 
     /// The crate's config of the Python config `cfg` for this engine (the
@@ -1219,6 +1279,7 @@ impl QueryEngineCore {
             let _ = built.set(Built {
                 engine: b.engine.clone(),
                 watch: b.watch.clone(),
+                queues: b.queues.clone(),
                 stop_event: b.stop_event.clone_ref(py),
                 weak: b.weak.clone_ref(py),
             });
@@ -1349,16 +1410,25 @@ impl QueryEngineCore {
                 .unbind();
             // Before the crate reads its history, the messages Python may have
             // changed in place are looked at (`history::look`).
+            // So are the lists of the host's the live-control queues hold
+            // (`state_list::look_queues`): every reader of the queues looks
+            // first too.
             let watch = super::history::Watch::new();
+            let queues = super::state_list::QueueWatch::new();
             native.look_before_history({
                 let watch = watch.clone();
+                let queues = queues.clone();
                 let weak = Arc::new(weak.clone_ref(py));
-                Arc::new(move || super::history::look(&watch, &weak))
+                Arc::new(move || {
+                    super::history::look(&watch, &weak);
+                    super::state_list::look_queues(&queues, &weak);
+                })
             });
             let built = Built {
                 stop_event: Py::new(py, StopEvent::new(py, native.clone()))?,
                 engine: native,
                 watch,
+                queues,
                 weak,
             };
             if engine.built.set(built).is_err() {

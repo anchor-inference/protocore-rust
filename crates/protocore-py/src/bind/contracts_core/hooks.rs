@@ -53,18 +53,29 @@ frozen_py_model!(
 crate::model_class_meta!(PyHookInvocation, "HookInvocation");
 crate::model_pydantic_schema!(PyHookInvocation);
 
-/// Hook action constants: the return shape of a hook execution.
+/// Hook action constants: the return shape of a hook execution. Each is the
+/// interned text, as the pin's class constants are, so it is the very object
+/// `HookResult.action` holds (`result.action is HookActionKind.DENY`).
 #[pyclass(name = "HookActionKind", module = "protocore.contracts.hooks")]
 struct PyHookActionKind;
 
 #[pymethods]
 impl PyHookActionKind {
     #[classattr]
-    const ALLOW: &'static str = "allow";
+    #[pyo3(name = "ALLOW")]
+    fn allow(py: Python<'_>) -> Py<pyo3::types::PyString> {
+        pyo3::types::PyString::intern(py, "allow").unbind()
+    }
     #[classattr]
-    const DENY: &'static str = "deny";
+    #[pyo3(name = "DENY")]
+    fn deny(py: Python<'_>) -> Py<pyo3::types::PyString> {
+        pyo3::types::PyString::intern(py, "deny").unbind()
+    }
     #[classattr]
-    const MODIFY: &'static str = "modify";
+    #[pyo3(name = "MODIFY")]
+    fn modify(py: Python<'_>) -> Py<pyo3::types::PyString> {
+        pyo3::types::PyString::intern(py, "modify").unbind()
+    }
 }
 
 pub(crate) fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
