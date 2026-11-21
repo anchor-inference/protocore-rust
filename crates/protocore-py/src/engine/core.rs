@@ -1516,10 +1516,23 @@ impl QueryEngineCore {
             return Ok(found.unbind());
         }
         let config = self.object(py, CONFIG)?.into_bound(py);
+        // The object's `rc` is the manager's own (`self._rc`, the config's
+        // when the engine made it): a config replaced since does not move it.
+        let rc = config.getattr("rc")?;
+        let held = core.rc();
+        let rc = match crate::types::runtime_constants::snapshot_of(&rc) {
+            Ok(given) if Arc::ptr_eq(&given, &held) || *given == *held => rc,
+            _ => crate::compat::convert::model_to_host(
+                py,
+                "protocore.contracts.runtime_constants.LoopConstants",
+                &*held,
+            )?
+            .into_bound(py),
+        };
         let made = PyContextManager::from_native(
             py,
             core,
-            config.getattr("rc")?,
+            rc,
             self.object(py, BLOBS)?.into_bound(py),
             self.object(py, COMPACTION_LLM)?.into_bound(py),
             config.getattr("prompt_provider")?,
