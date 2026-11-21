@@ -3725,8 +3725,13 @@ macro_rules! frozen_py_model {
                 Ok(())
             }
 
+            /// `context` is taken and goes nowhere: no validator of a native
+            /// model reads one (a subclass's validators and `model_post_init`
+            /// are handed it by `model/subclass.py`).
             #[classmethod]
-            fn model_validate(cls: &Bound<'_, pyo3::types::PyType>, obj: Bound<'_, PyAny>) -> PyResult<Py<Self>> {
+            #[pyo3(signature = (obj, *, context=None))]
+            fn model_validate(cls: &Bound<'_, pyo3::types::PyType>, obj: Bound<'_, PyAny>, context: Option<Bound<'_, PyAny>>) -> PyResult<Py<Self>> {
+                let _ = context;
                 type Hooks = $crate::frozen_py_model!(@hooks $($hooks)?);
                 if let Ok(own) = obj.cast::<Self>()
                     && (obj.get_type().is(cls) || obj.is_instance(cls)?)
@@ -3768,7 +3773,9 @@ macro_rules! frozen_py_model {
 
             /// Read one of these back out of the text it was written as.
             #[classmethod]
-            fn model_validate_json(cls: &Bound<'_, pyo3::types::PyType>, text: &str) -> PyResult<Py<Self>> {
+            #[pyo3(signature = (text, *, context=None))]
+            fn model_validate_json(cls: &Bound<'_, pyo3::types::PyType>, text: &str, context: Option<Bound<'_, PyAny>>) -> PyResult<Py<Self>> {
+                let _ = context;
                 type Hooks = $crate::frozen_py_model!(@hooks $($hooks)?);
                 let py = cls.py();
                 let built = (|| -> PyResult<Self> {
