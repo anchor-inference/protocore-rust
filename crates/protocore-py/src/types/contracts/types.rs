@@ -856,19 +856,49 @@ fn blocks_reached_through_alone(blocks: &Bound<'_, PyAny>) -> PyResult<bool> {
 /// The caller has just found that the message stands for `known`, its
 /// Rust value ([`message_standing`]); nothing of the host runs in between.
 pub(crate) fn rest_message(message: &Bound<'_, PyAny>) -> PyResult<bool> {
+    let Some((dict, taken)) = held_alone(message)? else {
+        return Ok(false);
+    };
+    if taken.is_empty() {
+        return Ok(false);
+    }
+    for name in taken {
+        dict.del_item(name)?;
+    }
+    Ok(true)
+}
+
+/// Whether nothing but `message` itself reaches what it handed out, proved
+/// as [`rest_message`] proves it, without taking anything back: a holder that
+/// also knows nothing of the host holds `message` itself can then tell that
+/// nothing changes it in place until it hands `message` out again.
+pub(crate) fn message_held_alone(message: &Bound<'_, PyAny>) -> PyResult<bool> {
+    Ok(held_alone(message)?.is_some())
+}
+
+/// What [`held_alone`] found: the instance dictionary and the names of the
+/// fields it holds that nothing else reaches.
+type HeldAlone<'py> = Option<(
+    Bound<'py, pyo3::types::PyDict>,
+    Vec<&'py Bound<'py, pyo3::types::PyString>>,
+)>;
+
+/// The proof of [`rest_message`]: the instance dictionary and the fields it
+/// would take back, when nothing but the message reaches any of them.
+fn held_alone<'py>(message: &Bound<'py, PyAny>) -> PyResult<HeldAlone<'py>> {
     static OFFSET: pyo3::sync::PyOnceLock<isize> = pyo3::sync::PyOnceLock::new();
     if !message.is_exact_instance_of::<PyMessage>() {
-        return Ok(false);
+        return Ok(None);
     }
     let native = message.cast::<PyMessage>()?;
     let Some(dict) = crate::types::model::existing_instance_dict::<PyMessage>(message, &OFFSET)?
     else {
-        return Ok(false);
+        return Ok(None);
     };
     let py = message.py();
     // The object's slot and `dict` here.
     if crate::rt::pyobj::refcnt(dict.as_any()) != 2 {
-        return Ok(false);
+        return Ok(None);
     }
     let host = &native.get().host;
     let mut taken = Vec::new();
@@ -899,10 +929,10 @@ pub(crate) fn rest_message(message: &Bound<'_, PyAny>) -> PyResult<bool> {
             (field, pyo3::ffi::Py_REFCNT(field))
         };
         let Some(own) = host.refs_to(field) else {
-            return Ok(false);
+            return Ok(None);
         };
         if usize::try_from(held).ok() != Some(1 + own) {
-            return Ok(false);
+            return Ok(None);
         }
         let alone = if name.to_str()? == "content_blocks" {
             // SAFETY: `field` is held by `dict` for the whole call.
@@ -912,28 +942,22 @@ pub(crate) fn rest_message(message: &Bound<'_, PyAny>) -> PyResult<bool> {
             unsafe { reached_through_alone(field, 0) }
         };
         if !alone {
-            return Ok(false);
+            return Ok(None);
         }
         taken.push(name);
-    }
-    if taken.is_empty() {
-        return Ok(false);
     }
     // Last, as the dearest: a key that is not a declared field (a write
     // past the model) may hold anything.
     let declared = &crate::types::model_fields::layout(py, "Message").names;
     for key in dict.keys() {
         let Ok(key) = key.cast_exact::<pyo3::types::PyString>() else {
-            return Ok(false);
+            return Ok(None);
         };
         if !declared.contains(&key.to_str()?) {
-            return Ok(false);
+            return Ok(None);
         }
     }
-    for name in taken {
-        dict.del_item(name)?;
-    }
-    Ok(true)
+    Ok(Some((dict, taken)))
 }
 
 /// The allocation a native message was made over, whatever Python has done
@@ -963,6 +987,31 @@ pub(crate) enum Standing {
 pub(crate) fn message_standing(
     message: &Bound<'_, PyAny>,
     known: &std::sync::Arc<core::Message>,
+) -> PyResult<Standing> {
+    message_standing_knowing(message, known, &mut None)
+}
+
+/// How many times [`message_standing_knowing`] compared a message's blocks
+/// and reasoning items with its own allocation's, for the binding's tests.
+#[cfg(feature = "rt-testing")]
+static REST_COMPARES: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+/// See [`REST_COMPARES`].
+#[cfg(feature = "rt-testing")]
+pub(crate) fn rest_compares() -> u64 {
+    REST_COMPARES.load(std::sync::atomic::Ordering::Relaxed)
+}
+
+/// [`message_standing`] for a holder that asks again and again about the
+/// same message against the same `known`: `rest_known` keeps whether
+/// `known`'s blocks and reasoning items are the Rust value's, which the
+/// first answer that needs it compares and every later one reads. The
+/// holder empties it when it takes another `known` for the message (a
+/// message's own Rust value never changes).
+pub(crate) fn message_standing_knowing(
+    message: &Bound<'_, PyAny>,
+    known: &std::sync::Arc<core::Message>,
+    rest_known: &mut Option<bool>,
 ) -> PyResult<Standing> {
     static OFFSET: pyo3::sync::PyOnceLock<isize> = pyo3::sync::PyOnceLock::new();
     let Ok(native) = message.cast::<PyMessage>() else {
@@ -1040,8 +1089,12 @@ pub(crate) fn message_standing(
         // found a change: its blocks and reasoning items are compared only
         // then.
         let rest_is_known = std::sync::Arc::ptr_eq(inner, known)
-            || (known.content_blocks == inner.content_blocks
-                && known.reasoning_items == inner.reasoning_items);
+            || *rest_known.get_or_insert_with(|| {
+                #[cfg(feature = "rt-testing")]
+                REST_COMPARES.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                known.content_blocks == inner.content_blocks
+                    && known.reasoning_items == inner.reasoning_items
+            });
         if rest_is_known && metadata_of(known) {
             return Ok(Standing::Same);
         }

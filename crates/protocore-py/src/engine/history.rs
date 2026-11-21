@@ -52,6 +52,8 @@
 //! engine, not to one list).
 
 use std::collections::{HashMap, HashSet, VecDeque};
+
+use indexmap::IndexMap;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 
@@ -66,7 +68,8 @@ use protocore::runtime::query_engine::QueryEngine;
 
 use crate::compat::convert::{model_from_host, model_to_host};
 use crate::types::contracts::types::{
-    Standing, message_allocation, message_standing, rest_message, shared_message,
+    Standing, message_allocation, message_held_alone, message_standing, message_standing_knowing,
+    rest_message, shared_message,
 };
 
 const MESSAGE: &str = "protocore.contracts.types.Message";
@@ -82,9 +85,10 @@ pub(crate) struct EngineHistory {
     objects: Py<PyDict>,
     /// The messages that can change in place.
     watch: Arc<Watch>,
-    /// The watched messages: the Python object and the allocation the
+    /// The watched messages, by the address of their Python object, in the
+    /// order they were first watched: the object and the allocation the
     /// history holds for it.
-    open: LevelLock<Vec<Open>>,
+    open: LevelLock<Open>,
     /// A sync is running (a finaliser it sets off does not start another).
     syncing: AtomicBool,
 }
@@ -94,8 +98,11 @@ crate::gc::gc_class!(EngineHistory {
     clear: [open]
 });
 
+/// The watched messages of a history, by the address of the Python object.
+type Open = IndexMap<usize, Opened>;
+
 /// A message of a history that has handed out something that can change.
-struct Open {
+struct Opened {
     object: Py<PyAny>,
     held: Arc<Message>,
     /// Looks left before the next try to let the message rest
@@ -105,9 +112,19 @@ struct Open {
     /// out only keeps a message watched.
     rest_in: u16,
     failed_rests: u8,
+    /// Whether `held`'s blocks and reasoning items are those of the
+    /// allocation the object was made over, once a look compared them
+    /// (`types::message_standing_knowing`); emptied when `held` changes.
+    rest_known: Option<bool>,
+    /// Nothing of the host can reach the message: the history's own
+    /// references are all it has, no weak reference but the persisted
+    /// marker's names it, and nothing but the message reaches what it handed
+    /// out (`EngineHistory::seals`). A look passes it by until the history
+    /// hands the object out again (`object_of`, the marker read).
+    sealed: bool,
 }
 
-crate::gc::trace_fields!(Open { object });
+crate::gc::trace_fields!(Opened { object });
 
 /// The most looks between two tries to let a message rest.
 const REST_BACKOFF_MAX: u8 = 6;
@@ -312,7 +329,7 @@ impl EngineHistory {
             engine,
             objects: PyDict::new(py).unbind(),
             watch,
-            open: LevelLock::new(Level::Cell, Vec::new()),
+            open: LevelLock::new(Level::Cell, IndexMap::new()),
             syncing: AtomicBool::new(false),
         }
     }
@@ -320,19 +337,21 @@ impl EngineHistory {
     /// Watch `object`, the object of `held` in this history, unless it is
     /// watched already.
     fn watch(&self, object: &Bound<'_, PyAny>, held: &Arc<Message>) {
-        let entry = Open {
+        let entry = Opened {
             object: object.clone().unbind(),
             held: held.clone(),
             rest_in: 0,
             failed_rests: 0,
+            rest_known: None,
+            sealed: false,
         };
         let at = object.as_ptr() as usize;
         // Not added twice; the entry not added is released after the lock.
         let spare = self.open.with(|open| {
-            if open.iter().any(|o| o.object.as_ptr() as usize == at) {
+            if open.contains_key(&at) {
                 Some(entry)
             } else {
-                open.push(entry);
+                open.insert(at, entry);
                 self.watch.open.store(open.len(), Ordering::Release);
                 None
             }
@@ -342,7 +361,11 @@ impl EngineHistory {
 
     /// Put the messages Python changed in place into the engine's history
     /// as they stand now. See the module's notes.
-    pub(crate) fn sync(&self, py: Python<'_>) -> PyResult<()> {
+    ///
+    /// `noted` is the persisted marker's tuple of weak references
+    /// (`bind/resume/history_marker.rs`), when the engine keeps one: the
+    /// only weak references a sealed message may have.
+    pub(crate) fn sync(&self, py: Python<'_>, noted: Option<&Bound<'_, PyAny>>) -> PyResult<()> {
         if !self.watch.may_have_changed() {
             // Nothing watched: nothing that fails to read either.
             self.watch.clear_failure();
@@ -366,32 +389,53 @@ impl EngineHistory {
         // Taken out of the lock while Python is read.
         let mut open = self.open.with(std::mem::take);
         let mut swaps: HashMap<usize, Arc<Message>> = HashMap::new();
-        let mut kept = Vec::with_capacity(open.len());
         let mut failed = None;
-        for mut entry in open.drain(..) {
-            match message_standing(entry.object.bind(py), &entry.held) {
-                Ok(Standing::Fixed) => drop(entry),
+        let mut noted_refs: Option<HashSet<usize>> = None;
+        let mut gone_entries = Vec::new();
+        let mut kept = std::mem::take(&mut open);
+        let mut index = 0;
+        while index < kept.len() {
+            let entry = &mut kept[index];
+            if entry.sealed {
+                index += 1;
+                continue;
+            }
+            match message_standing_knowing(
+                entry.object.bind(py),
+                &entry.held,
+                &mut entry.rest_known,
+            ) {
+                Ok(Standing::Fixed) => {
+                    gone_entries.push(kept.swap_remove_index(index));
+                    continue;
+                }
                 // Nothing but the message holds what it handed out: taken
                 // back, it stands for its own allocation until it hands
                 // something out again, which the log then tells.
-                Ok(Standing::Same) if self.rests(py, &mut entry)? => drop(entry),
-                Ok(Standing::Same) => kept.push(entry),
+                Ok(Standing::Same) if self.rests(py, entry)? => {
+                    gone_entries.push(kept.swap_remove_index(index));
+                    continue;
+                }
+                Ok(Standing::Same) => {
+                    entry.sealed = Self::seals(py, entry, noted, &mut noted_refs)?;
+                }
                 Ok(Standing::Changed(now)) => {
                     swaps.insert(key(&entry.held), now.clone());
                     entry.held = now;
-                    kept.push(entry);
+                    entry.rest_known = None;
                 }
                 Err(err) => {
                     // What Python put there is not a message any more: it
                     // stays watched, the others are still looked at, and
                     // the first such error is what the host is told.
-                    kept.push(entry);
                     if failed.is_none() {
                         failed = Some(err);
                     }
                 }
             }
+            index += 1;
         }
+        drop(gone_entries);
         if !swaps.is_empty() {
             let found = self.swap(&swaps);
             let objects = self.objects.bind(py);
@@ -399,7 +443,7 @@ impl EngineHistory {
             let mut gone = Vec::new();
             let old_of: HashMap<usize, usize> =
                 swaps.iter().map(|(old, new)| (key(new), *old)).collect();
-            kept.retain(|entry| {
+            kept.retain(|_, entry| {
                 let now = key(&entry.held);
                 let Some(old) = old_of.get(&now) else {
                     return true;
@@ -419,12 +463,11 @@ impl EngineHistory {
         let displaced = self.open.with(|open| {
             let added = std::mem::replace(open, kept);
             let mut twice = Vec::new();
-            for entry in added {
-                let at = entry.object.as_ptr();
-                if open.iter().any(|o| o.object.as_ptr() == at) {
+            for (at, entry) in added {
+                if open.contains_key(&at) {
                     twice.push(entry);
                 } else {
-                    open.push(entry);
+                    open.insert(at, entry);
                 }
             }
             self.watch.open.store(open.len(), Ordering::Release);
@@ -444,11 +487,77 @@ impl EngineHistory {
         }
     }
 
+    /// Whether nothing of the host can reach `entry`'s message, which was
+    /// just found to stand for what the history holds for it: its object is
+    /// referenced by the history alone (its object map and its watch); no
+    /// weak reference names it but one the persisted marker `noted` holds,
+    /// itself held by nothing else; and nothing but the message reaches what
+    /// it handed out (`types::message_held_alone`). Then nothing changes it
+    /// in place until the history hands it out again, and a look passes it
+    /// by. A doubt is a `false`: the message is looked at as before.
+    fn seals(
+        py: Python<'_>,
+        entry: &Opened,
+        noted: Option<&Bound<'_, PyAny>>,
+        noted_refs: &mut Option<HashSet<usize>>,
+    ) -> PyResult<bool> {
+        static GETWEAKREFS: pyo3::sync::PyOnceLock<Py<PyAny>> = pyo3::sync::PyOnceLock::new();
+        let object = entry.object.bind(py);
+        // The history's object map and its watch.
+        if crate::rt::pyobj::refcnt(object) != 2 {
+            return Ok(false);
+        }
+        let refs = GETWEAKREFS
+            .get_or_try_init(py, || -> PyResult<Py<PyAny>> {
+                Ok(py.import("weakref")?.getattr("getweakrefs")?.unbind())
+            })?
+            .bind(py)
+            .call1((object,))?;
+        let refs = refs.cast_into::<PyList>()?;
+        match refs.len() {
+            0 => {}
+            1 => {
+                let Some(noted) = noted else {
+                    return Ok(false);
+                };
+                // The marker's tuple is the engine's alone: the engine's
+                // objects hold it, and the read that handed it here.
+                if crate::rt::pyobj::refcnt(noted) != 2 {
+                    return Ok(false);
+                }
+                let members = match noted_refs {
+                    Some(members) => members,
+                    None => {
+                        let tuple = noted.cast::<pyo3::types::PyTuple>()?;
+                        noted_refs.insert(tuple.iter().map(|r| r.as_ptr() as usize).collect())
+                    }
+                };
+                let weak = refs.get_item(0)?;
+                // The marker's tuple, the list and `weak` here.
+                if !members.contains(&(weak.as_ptr() as usize))
+                    || crate::rt::pyobj::refcnt(&weak) != 3
+                {
+                    return Ok(false);
+                }
+            }
+            _ => return Ok(false),
+        }
+        drop(refs);
+        message_held_alone(object)
+    }
+
+    /// Every watched message may be reached by the host again: the engine
+    /// handed out the marker's weak references to them.
+    pub(crate) fn unseal_all(&self) {
+        self.open
+            .with(|open| open.values_mut().for_each(|entry| entry.sealed = false));
+    }
+
     /// Whether `entry`'s message, which stands for what the history holds
     /// for it, took back what it handed out (`types::rest_message`). Only
     /// a message that stands for its own allocation: one changed in place
     /// before stands for a value its allocation does not hold.
-    fn rests(&self, py: Python<'_>, entry: &mut Open) -> PyResult<bool> {
+    fn rests(&self, py: Python<'_>, entry: &mut Opened) -> PyResult<bool> {
         if entry.rest_in > 0 {
             entry.rest_in -= 1;
             return Ok(false);
@@ -548,6 +657,15 @@ impl EngineHistory {
     pub(crate) fn object_of(&self, py: Python<'_>, message: &Arc<Message>) -> PyResult<Py<PyAny>> {
         let objects = self.objects.bind(py);
         if let Some(found) = objects.get_item(key(message))? {
+            // Handed out: the host can reach it from here on.
+            if self.watch.open.load(Ordering::Acquire) > 0 {
+                let at = found.as_ptr() as usize;
+                self.open.with(|open| {
+                    if let Some(entry) = open.get_mut(&at) {
+                        entry.sealed = false;
+                    }
+                });
+            }
             return Ok(found.unbind());
         }
         let made = model_to_host(py, MESSAGE, &**message)?;
@@ -583,7 +701,39 @@ impl EngineHistory {
     }
 
     /// The crate's message of a Python one, remembered as its object.
+    ///
+    /// An object the history watches is first held against what the history
+    /// holds for it: when it still stands for that, that allocation is the
+    /// message, and nothing is read back from Python (a history assigned its
+    /// own objects again shares every message it had).
     pub(crate) fn message_of(&self, obj: &Bound<'_, PyAny>) -> PyResult<Arc<Message>> {
+        let at = obj.as_ptr() as usize;
+        if let Some((held, known)) = self.open.with(|open| {
+            open.get_mut(&at).map(|e| {
+                e.sealed = false;
+                (e.held.clone(), e.rest_known)
+            })
+        }) {
+            let mut rest_known = known;
+            let same = matches!(
+                message_standing_knowing(obj, &held, &mut rest_known)?,
+                Standing::Same
+            );
+            if known.is_none() && rest_known.is_some() {
+                self.open.with(|open| {
+                    if let Some(entry) = open.get_mut(&at)
+                        && Arc::ptr_eq(&entry.held, &held)
+                    {
+                        entry.rest_known = rest_known;
+                    }
+                });
+            }
+            // A watched object is the object map's for what the history
+            // holds for it (`watch`, `swap` and `store` keep it so).
+            if same {
+                return Ok(held);
+            }
+        }
         let message = match shared_message(obj) {
             Some(shared) => shared,
             None => Arc::new(model_from_host::<Message>(obj, MESSAGE)?),
@@ -628,16 +778,13 @@ impl EngineHistory {
             }
             let mut gone = Vec::new();
             self.open.with(|open| {
-                let mut at = 0;
-                while at < open.len() {
-                    let still = alive.get(&key(&open[at].held)).copied()
-                        == Some(open[at].object.as_ptr() as usize);
-                    if still {
-                        at += 1;
-                    } else {
-                        gone.push(open.swap_remove(at));
+                open.retain(|at, entry| {
+                    let still = alive.get(&key(&entry.held)).copied() == Some(*at);
+                    if !still {
+                        gone.push(entry.object.clone_ref(py));
                     }
-                }
+                    still
+                });
                 self.watch.open.store(open.len(), Ordering::Release);
             });
             drop(gone);
@@ -858,5 +1005,23 @@ impl EngineHistory {
 impl EngineHistory {
     fn _watched(&self) -> usize {
         self.watch.open.load(Ordering::Acquire)
+    }
+
+    /// How many watched messages a look passes by (`Opened::sealed`).
+    fn _sealed(&self) -> usize {
+        self.open
+            .with(|open| open.values().filter(|entry| entry.sealed).count())
+    }
+
+    /// The address of the allocation the engine's history holds at each
+    /// place, in order.
+    fn _allocations(&self) -> Vec<usize> {
+        shared(&self.snapshot()).map(key).collect()
+    }
+
+    /// How many times a look compared a changed message's blocks and
+    /// reasoning items with those of the allocation it was made over.
+    fn _rest_compares(&self) -> u64 {
+        crate::types::contracts::types::rest_compares()
     }
 }

@@ -6,103 +6,45 @@
 //! (`query_engine.py:4647-4715`): the persisted-history marker, its epoch and
 //! the session-state notice, a `#[pymethods]` block of its own on the engine.
 //!
-//! The marker is the crate's (`EngineState::persisted_history`, weak
-//! pointers to the messages handed over, kept across a re-arm); from Python
-//! it reads as the reference's tuple of `weakref.ref` to the history's
-//! message objects. A message the marker names that the history no longer
-//! holds reads as a dead reference, which is what the comparison concludes
-//! anyway (a rewrite); `note_history_persisted` records a message that is not
-//! in the engine's history as one that matches nothing.
+//! The marker is the reference's own value, `tuple(weakref.ref(m) for m in
+//! history)`, kept among the engine's objects by `note_history_persisted`
+//! (a copy of the engine shares them). Whether there is one is the crate's
+//! to say (`EngineState::persisted_history`, kept across a re-arm, cleared by
+//! `forget_persisted_history`, a resume and the host writing
+//! `_persisted_history = None`): the crate holds a marker of the noted
+//! length and `persisted_history_marker` reads as the noted tuple while it
+//! does, `None` when it does not.
+//!
+//! A message is the object it was, as on the pin, whatever happened to it in
+//! place. A store that stamps a message's metadata after the hand-over
+//! (`message.metadata.setdefault(...)`) makes the history put a new
+//! allocation in its place (`engine/history.rs`, the look), and an
+//! assignment of the same objects builds another one, so a marker over the
+//! history's allocations would call every later round a rewrite; and two
+//! objects over one allocation (`model_copy()` of an unchanged message) are
+//! still two. The crate's marker names nothing (each pointer is
+//! `Weak::new()`): noting it reads no message, so a hand-over pays no look
+//! of the history it was given. A crate marker without a noted tuple of its
+//! length (none is made that way) reads as references that are all dead,
+//! which the comparison takes for a rewrite.
 
-use std::collections::HashMap;
-use std::sync::{Arc, Weak};
+use std::sync::Weak;
 
-use protocore::contracts::types::Message;
 use protocore::runtime::history_persist::PersistMarker;
 use protocore::runtime::query_engine::QueryEngine;
 use protocore::runtime::query_engine::live::SessionStateNotice;
 use pyo3::prelude::*;
-use pyo3::types::{PyList, PyTuple};
+use pyo3::types::{PyTuple, PyWeakrefReference};
 
 use crate::engine::core::QueryEngineCore;
-use crate::engine::history::EngineHistory;
 
-/// The engine's history and the Python object of each of its messages, in
-/// order.
-fn history_objects<'py>(
-    slf: &Bound<'py, QueryEngineCore>,
-    engine: &QueryEngine,
-) -> PyResult<(Vec<Arc<Message>>, Bound<'py, PyList>)> {
-    let py = slf.py();
-    let history = slf.as_any().getattr("history")?;
-    let history = history.cast::<EngineHistory>()?.borrow();
-    loop {
-        let snapshot = engine.history();
-        let objects = history.to_list(py)?;
-        let messages: Vec<Arc<Message>> = (0..snapshot.len())
-            .filter_map(|i| snapshot.get_shared(i).cloned())
-            .collect();
-        // A turn on another thread may have moved the history between the two
-        // reads; they are taken again until they agree.
-        if messages.len() == objects.len() && engine.history().len() == messages.len() {
-            return Ok((messages, objects));
-        }
-    }
-}
+/// The key of the engine's objects under which the noted marker is kept.
+pub(crate) const NOTED: &str = "\0persisted_history";
 
 /// `weakref.ref(x)` of an object that is already gone.
 fn dead_ref(py: Python<'_>) -> PyResult<Bound<'_, PyAny>> {
     let weakref = py.import("weakref")?.getattr("ref")?;
     weakref.call1((pyo3::types::PySet::empty(py)?,))
-}
-
-/// The marker as the reference's tuple of weak references.
-fn marker_to_host(slf: &Bound<'_, QueryEngineCore>) -> PyResult<Py<PyAny>> {
-    let py = slf.py();
-    let engine = slf.get().engine("persisted_history_marker")?;
-    let Some(marker) = engine.with_state_host(|s| s.persisted_history.clone()) else {
-        return Ok(py.None());
-    };
-    let (messages, objects) = history_objects(slf, engine)?;
-    let position: HashMap<*const Message, usize> = messages
-        .iter()
-        .enumerate()
-        .map(|(i, m)| (Arc::as_ptr(m), i))
-        .collect();
-    let weakref = py.import("weakref")?.getattr("ref")?;
-    let mut refs = Vec::with_capacity(marker.len());
-    for weak in marker.iter() {
-        let live = weak
-            .upgrade()
-            .and_then(|m| position.get(&Arc::as_ptr(&m)).copied());
-        refs.push(match live {
-            Some(index) => weakref.call1((objects.get_item(index)?,))?,
-            None => dead_ref(py)?,
-        });
-    }
-    Ok(PyTuple::new(py, refs)?.into_any().unbind())
-}
-
-/// The marker of `messages` (Python message objects): each one's message in
-/// the engine's history, by identity.
-fn marker_of_host(
-    slf: &Bound<'_, QueryEngineCore>,
-    engine: &QueryEngine,
-    messages: &[Bound<'_, PyAny>],
-) -> PyResult<PersistMarker> {
-    let (shared, objects) = history_objects(slf, engine)?;
-    let position: HashMap<usize, usize> = objects
-        .iter()
-        .enumerate()
-        .map(|(i, obj)| (obj.as_ptr() as usize, i))
-        .collect();
-    Ok(messages
-        .iter()
-        .map(|obj| match position.get(&(obj.as_ptr() as usize)) {
-            Some(&index) => Arc::downgrade(&shared[index]),
-            None => Weak::new(),
-        })
-        .collect())
 }
 
 #[pymethods]
@@ -111,7 +53,26 @@ impl QueryEngineCore {
     /// the store has been handed, in order; `None` when its copy is unknown.
     #[getter]
     fn persisted_history_marker(slf: &Bound<'_, Self>) -> PyResult<Py<PyAny>> {
-        marker_to_host(slf)
+        let py = slf.py();
+        let engine = slf.get().engine("persisted_history_marker")?;
+        let Some(len) = engine.with_state_host(|s| s.persisted_history.as_ref().map(|m| m.len()))
+        else {
+            return Ok(py.None());
+        };
+        if let Some(noted) = slf.get().objects.bind(py).get_item(NOTED)?
+            && let Ok(noted) = noted.cast_into::<PyTuple>()
+            && noted.len() == len
+        {
+            // The host can reach every message the marker names from here on.
+            if let Some(history) = slf.get().history_object(py)? {
+                history.borrow().unseal_all();
+            }
+            return Ok(noted.into_any().unbind());
+        }
+        let dead = (0..len)
+            .map(|_| dead_ref(py))
+            .collect::<PyResult<Vec<_>>>()?;
+        Ok(PyTuple::new(py, dead)?.into_any().unbind())
     }
 
     /// `persisted_history_epoch` (`:4671`): bumped whenever the marker is
@@ -126,8 +87,16 @@ impl QueryEngineCore {
     /// `note_history_persisted(history)` (`:4675`).
     fn note_history_persisted(slf: &Bound<'_, Self>, history: Bound<'_, PyAny>) -> PyResult<()> {
         let engine = slf.get().engine("note_history_persisted")?;
-        let messages = history.try_iter()?.collect::<PyResult<Vec<_>>>()?;
-        let marker = marker_of_host(slf, engine, &messages)?;
+        let py = slf.py();
+        let refs = history
+            .try_iter()?
+            .map(|message| PyWeakrefReference::new(&message?))
+            .collect::<PyResult<Vec<_>>>()?;
+        let marker: PersistMarker = refs.iter().map(|_| Weak::new()).collect();
+        slf.get()
+            .objects
+            .bind(py)
+            .set_item(NOTED, PyTuple::new(py, refs)?)?;
         engine.with_state_host(|s| s.persisted_history = Some(marker));
         Ok(())
     }
