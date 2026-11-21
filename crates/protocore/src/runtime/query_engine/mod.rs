@@ -912,6 +912,12 @@ impl QueryEngine {
         self.with_state_host(|s| s.history.len())
     }
 
+    /// [`state::LiveHistory::dropped`] of the history now: moves when a
+    /// replacement left out a message the history held.
+    pub fn history_dropped(&self) -> u64 {
+        self.with_state_host(|s| s.history.dropped())
+    }
+
     /// The history as [`Self::history`] reads it, and how many times it
     /// was replaced by anything but a look ([`state::LiveHistory::replaced`]):
     /// what a reader that keeps the list across code of the host compares
@@ -955,6 +961,19 @@ impl QueryEngine {
     /// ([`state::StateCell::look_before_history`]).
     pub fn look_before_history(&self, look: Arc<dyn Fn() + Send + Sync>) {
         self.0.cell.look_before_history(look);
+    }
+
+    /// Have `read` run every placement out of the live-control queues
+    /// ([`state::StateCell::read_queues_with`]).
+    pub fn read_queues_with(&self, read: state::QueueRead) {
+        self.0.cell.read_queues_with(read);
+    }
+
+    /// Run `f`, a placement out of the live-control queues, where the
+    /// host's own lists of them can no longer change under it
+    /// ([`state::StateCell::read_queues`]).
+    pub fn read_queues<T: Send + 'static>(&self, f: impl FnOnce() -> T + Send + 'static) -> T {
+        self.0.cell.read_queues(f)
     }
 
     /// `engine.history = …`. The history is sized as it is set, so the

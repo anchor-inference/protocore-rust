@@ -53,6 +53,14 @@ use super::rearm::PerTurnState;
 /// every reader does.
 pub struct HistoryFresh(std::marker::PhantomData<*const ()>);
 
+/// What runs a placement out of the live-control queues for
+/// [`StateCell::read_queues`]: the job, once, before it returns, with every
+/// list the host holds as a queue put into the state first and unable to
+/// change until the job is done (the binding runs it under the GIL). A
+/// reader that cannot do that drops the job unrun, and the placement runs
+/// without it.
+pub type QueueRead = Arc<dyn Fn(Box<dyn FnOnce() + Send>) + Send + Sync>;
+
 /// The engine's history as the state holds it: appended to and replaced
 /// freely, read only with a [`HistoryFresh`].
 #[derive(Clone, Default)]
@@ -63,6 +71,16 @@ pub struct LiveHistory {
     /// they were, and the one in each place now is that message as the
     /// host changed it in place ([`Self::set_in_place`]).
     replaced: u64,
+    /// Which replacement last let go of a message the list held: a number
+    /// no other list of the process has had ([`Self::dropped`]).
+    dropped: u64,
+}
+
+/// The numbers [`LiveHistory::dropped`] takes, never twice in a process.
+static DROPS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+
+fn next_drop() -> u64 {
+    DROPS.fetch_add(1, Ordering::Relaxed)
 }
 
 impl LiveHistory {
@@ -88,6 +106,9 @@ impl LiveHistory {
 
     /// Replace the list.
     pub fn set(&mut self, history: HistorySnapshot) {
+        if history.shared_prefix_len(&self.list) < self.list.len() {
+            self.dropped = next_drop();
+        }
         self.list = history;
         self.replaced += 1;
     }
@@ -102,6 +123,14 @@ impl LiveHistory {
     /// that keeps a list across code of the host.
     pub fn replaced(&self) -> u64 {
         self.replaced
+    }
+
+    /// Changes whenever a replacement leaves out a message the list held
+    /// (anything but a list that extends this one), and only then: a holder
+    /// of objects for the messages lets go of those of the messages gone
+    /// once it sees this move, as the reference's list drops its own.
+    pub fn dropped(&self) -> u64 {
+        self.dropped
     }
 
     /// The list as it is held, without a look: for the look itself, which
@@ -119,6 +148,7 @@ impl From<HistorySnapshot> for LiveHistory {
         Self {
             list: history,
             replaced: 0,
+            dropped: next_drop(),
         }
     }
 }
@@ -579,6 +609,9 @@ pub struct StateCell {
     /// What looks at the messages the host may have changed in place,
     /// before the history is read ([`HistoryFresh`]).
     look: std::sync::OnceLock<Arc<dyn Fn() + Send + Sync>>,
+    /// What runs a placement from the live-control queues
+    /// ([`StateCell::read_queues`]).
+    queue_read: std::sync::OnceLock<QueueRead>,
     /// `_stop_requested`.
     pub stop: StopFlag,
     /// `_current_turn_task is not None`, as the crate sees it.
@@ -597,6 +630,7 @@ impl StateCell {
         Self {
             state: LevelLock::new(Level::Engine, state),
             look: std::sync::OnceLock::new(),
+            queue_read: std::sync::OnceLock::new(),
             stop: StopFlag::new(),
             drive_active: AtomicBool::new(false),
         }
@@ -623,6 +657,47 @@ impl StateCell {
     /// before too: a host may hold a queue as a list of its own).
     pub fn look_before_history(&self, look: Arc<dyn Fn() + Send + Sync>) {
         let _ = self.look.set(look);
+    }
+
+    /// Have `read` run every placement out of the live-control queues
+    /// ([`Self::read_queues`]). Set once, when the engine is built.
+    pub fn read_queues_with(&self, read: QueueRead) {
+        let _ = self.queue_read.set(read);
+    }
+
+    /// Run `f`, a placement out of the live-control queues (it takes what a
+    /// queue holds and assigns the rest), where the host's own list of a
+    /// queue can no longer change under it ([`QueueRead`]): on the
+    /// reference the turn reads `engine._steer_queue` at that moment, so an
+    /// item the host appended before - from any thread - is placed or kept.
+    /// Called with no lock of this crate held.
+    pub fn read_queues<T: Send + 'static>(&self, f: impl FnOnce() -> T + Send + 'static) -> T {
+        let Some(read) = self.queue_read.get() else {
+            return f();
+        };
+        let job = Arc::new(LevelLock::new(Level::Cell, Some(f)));
+        let (tx, rx) = std::sync::mpsc::channel();
+        read(Box::new({
+            let job = job.clone();
+            move || {
+                if let Some(f) = job.with(Option::take) {
+                    let _ = tx.send(f());
+                }
+            }
+        }));
+        if let Ok(out) = rx.try_recv() {
+            return out;
+        }
+        // The reader could not run it (no loop to run it on, no GIL to
+        // take): run here, as without a reader.
+        match job.with(Option::take) {
+            Some(f) => f(),
+            // Taken by the reader and still running elsewhere: its answer
+            // comes, unless it panicked there.
+            None => rx
+                .recv()
+                .expect("a placement the queue reader took panicked where it ran"),
+        }
     }
 
     /// Look at what the host may have changed, and the proof of it that a
