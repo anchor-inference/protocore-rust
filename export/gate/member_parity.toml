@@ -15,7 +15,7 @@
 #             dictionary.
 
 # Names a total of the exceptions by name below covers.
-expect = 187
+expect = 186
 
 [[rule]]
 id = "abc"
@@ -26,18 +26,9 @@ the extension, not by ABCMeta, so it has none; nothing of the package or of a ho
 and isinstance/issubclass against the class answer as the pin's."""
 expect = 130
 
-[[rule]]
-id = "pydantic"
-reason = """The methods and attributes a pydantic model takes from pydantic.BaseModel \
-(model_rebuild, model_construct, model_fields_set, model_extra, the v1 names dict, json, copy, \
-parse_obj, schema and the like). The native models emulate the validation, serialisation and \
-model_* surface the package uses; these are not emulated yet. Open: the next port of the \
-pydantic surface of the native models closes this rule."""
-expect = 1855
-
 [[class]]
 name = "protocore.contracts.attempt_ledger.AttemptLedger"
-names = ["_coerce_declarations", "model_post_init"]
+names = ["_coerce_declarations"]
 loud = "refused"
 reason = "validators and hooks of the pin's pydantic model: the native model validates in the crate, so the private methods the pin's class body declares do not exist on it"
 

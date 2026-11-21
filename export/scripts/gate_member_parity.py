@@ -22,8 +22,9 @@ list stayed empty. This check walks the classes instead:
    ``_gate_member_probe.py lookup`` asks each of those names again;
 3. every name that does not answer on the wheel must be one
    ``export/gate/member_parity.toml`` excepts - by a rule (``abc``, the
-   ``ABCMeta``/``Protocol`` bookkeeping; ``pydantic``, the names a model takes
-   from ``pydantic.BaseModel``) or by name for one class or object - and
+   ``ABCMeta``/``Protocol`` bookkeeping; the names a model takes from
+   ``pydantic.BaseModel`` are no rule: every native model answers them)
+   or by name for one class or object - and
    every exception must still be a gap (a name that resolves now is a stale
    exception, removed with the change that built it). Each rule states the
    number of gaps it covers (``expect``), and the exceptions by name state
@@ -123,21 +124,18 @@ def judge(inventory: dict, looked: dict, exceptions: dict) -> tuple[list[str], d
     problems: list[str] = []
     rules = {rule["id"]: rule for rule in exceptions.get("rule", [])}
     abc = set(rules["abc"]["names"])
-    pydantic_names = inventory.get("from_pydantic", {})
     by_class = {}
     for entry in exceptions.get("class", []):
         by_class.setdefault(("class", entry["name"]), []).append(entry)
     for entry in exceptions.get("object", []):
         by_class.setdefault(("object", entry["name"]), []).append(entry)
-    covered = {"abc": 0, "pydantic": 0, "named": 0, "new": 0}
+    covered = {"abc": 0, "named": 0, "new": 0}
     used: set[tuple[str, str, str]] = set()
     for scope, gaps in (("class", looked["classes"]), ("object", looked["objects"])):
         for owner, missing in sorted(gaps.items()):
             for name, why in sorted(missing.items()):
                 if name in abc:
                     covered["abc"] += 1
-                elif scope == "class" and name in pydantic_names.get(owner, ()):
-                    covered["pydantic"] += 1
                 elif any(name in entry["names"] for entry in by_class.get((scope, owner), [])):
                     covered["named"] += 1
                     used.add((scope, owner, name))
@@ -155,7 +153,7 @@ def judge(inventory: dict, looked: dict, exceptions: dict) -> tuple[list[str], d
                     problems.append(f"stale exception: {scope} {owner}.{name} resolves on the wheel now "
                                     f"(or is not a member of the pin's): remove it")
                 problems.extend(_loud_problems(scope, owner, name, entry, looked))
-    for rule_id in ("abc", "pydantic"):
+    for rule_id in ("abc",):
         if covered[rule_id] != rules[rule_id]["expect"]:
             problems.append(f"rule {rule_id}: covers {covered[rule_id]} gaps, expect = {rules[rule_id]['expect']}")
     if covered["named"] != exceptions["expect"]:
@@ -201,7 +199,7 @@ def main() -> int:
     print("== member_parity ==")
     print(f"pin         {len(inventory['classes'])} classes ({class_names} names), "
           f"{len(inventory['objects'])} objects ({object_names} names)")
-    print(f"excepted    abc {covered['abc']}, pydantic {covered['pydantic']}, by name {covered['named']} "
+    print(f"excepted    abc {covered['abc']}, by name {covered['named']} "
           f"(every one refused loudly when redefined)")
     print(f"new gaps    {covered['new']}")
     print(f"result      {'PASS' if not problems else 'FAIL'} ({len(problems)} problems)")
