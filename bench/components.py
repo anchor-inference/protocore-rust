@@ -37,6 +37,11 @@ median and p95 of ``--repeat`` runs after one warm-up):
   history whose every message the host changed in place
   (``metadata.setdefault``), assigned back with one new message, and a text
   turn over 10k short text messages without and with that change;
+* ``turn text h=N live queues`` / ``turn one tool call h=N live queues``:
+  ``turn_bench.py``'s turns of the same name without the suffix (the same
+  engine, history and scripted answers), with plain lists assigned to
+  ``engine._steer_queue`` and ``engine._follow_up_queue`` before the turn,
+  as a host that keeps the queues itself does; N in 1k / 3k;
 * ``host turn ...``: a whole short turn on the path a migration takes first -
   a provider written in Python (an async generator of ``LLMStreamEvent``s,
   a text delta every 7 characters with an ``await asyncio.sleep(0)`` between
@@ -430,6 +435,40 @@ def _stamped_rows(repeat: int) -> list[dict]:
     return rows
 
 
+#: The histories of the ``... live queues`` rows.
+QUEUE_SIZES = (1_000, 3_000)
+
+
+def _queue_rows(repeat: int) -> list[dict]:
+    """A turn with the live-control queues held as the host's own lists.
+
+    The host assigns a plain list to each queue (``engine._steer_queue =
+    []``, ``engine._follow_up_queue = []``) and keeps it as the queue; the
+    turns are ``turn_bench.py``'s text turn and turn with one tool call over
+    the same history, so each row reads beside the turn of the same name
+    without the queues.
+    """
+    import asyncio  # noqa: PLC0415
+
+    api = turn_bench._api()
+    rows = []
+    for size in QUEUE_SIZES:
+        for name, tool in ((f"turn text h={size} live queues", False),
+                           (f"turn one tool call h={size} live queues", True)):
+            def turn(size=size, tool=tool) -> None:
+                tools = [turn_bench._tool_class(api, 0.0)("Noop")] if tool else None
+                engine, llm = turn_bench._engine(api, size, tools)
+                engine._steer_queue = []
+                engine._follow_up_queue = []
+                if tool:
+                    llm.queue_tool_call_response(tool_call_id="toolu_bench", tool_name="Noop", tool_input={})
+                llm.queue_scripted_stream(turn_bench._text_stream(api, turn_bench.TEXT_DELTAS))
+                asyncio.run(turn_bench._drain(engine, turn_bench._user(api)))
+
+            rows.append(_measure(name, repeat, turn))
+    return rows
+
+
 def _bench_engine(llm=None, window: int = 200_000):
     from protocore.contracts.runtime_constants import LoopConstants  # noqa: PLC0415
     from protocore.runtime.query_engine import QueryEngine, QueryEngineConfig  # noqa: PLC0415
@@ -471,7 +510,7 @@ def run(repeat: int, quick: bool) -> list[dict]:
     for part in (lambda: _request_rows(repeat, sizes), lambda: _trim_rows(repeat, sizes),
                  lambda: _snapshot_rows(repeat), lambda: _model_rows(repeat), lambda: _prompt_rows(repeat),
                  lambda: _host_turn_rows(max(repeat, 9)), lambda: _persist_rows(repeat),
-                 lambda: _stamped_rows(repeat),
+                 lambda: _stamped_rows(repeat), lambda: _queue_rows(repeat),
                  lambda: _collector_rows(repeat)):
         started = time.perf_counter()
         try:

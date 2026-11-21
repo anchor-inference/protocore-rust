@@ -173,10 +173,19 @@ def adapters(lane: str | None = None) -> Any:
     """
     if (lane or LANE) == "native":
         try:
-            import protocore._rs._testing as native  # noqa: PLC0415
+            import protocore._rs  # noqa: F401, PLC0415
         except ImportError:
-            native = None
-        if native is not None:
+            pass  # the reference: its Python adapters are the turn's
+        else:
+            # A wheel without its twins would measure the Python doubles
+            # under the native lane's targets: refused, not swapped.
+            try:
+                import protocore._rs._testing as native  # noqa: PLC0415
+            except ImportError as exc:
+                raise RuntimeError(
+                    "the native lane needs the wheel's native twins of the adapters "
+                    "(protocore._rs._testing); this wheel has none: build it with the gate "
+                    "features, or run --lane compat") from exc
             return native
     import protocore.tests_support.adapters as python  # noqa: PLC0415
     return python
