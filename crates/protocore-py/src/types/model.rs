@@ -3108,13 +3108,15 @@ macro_rules! frozen_py_model {
         #[pymethods]
         impl $pystruct {
             #[new]
+            #[classmethod]
             #[pyo3(signature = (*args, **kwargs))]
             fn new(
-                py: Python<'_>,
+                cls: &Bound<'_, pyo3::types::PyType>,
                 args: &Bound<'_, pyo3::types::PyTuple>,
                 kwargs: Option<&Bound<'_, pyo3::types::PyDict>>,
             ) -> PyResult<pyo3::PyClassInitializer<Self>> {
                 type Hooks = $crate::frozen_py_model!(@hooks $($hooks)?);
+                let py = cls.py();
                 Self::register_native_read(py);
                 if let Some(prepared) = $crate::types::model::take_prepared_instance::<Self>() {
                     return prepared.initializer(py);
@@ -3128,18 +3130,25 @@ macro_rules! frozen_py_model {
                 if let Some(prepared) = <Hooks as $crate::types::model::ModelHooks<Self>>::prepared() {
                     return prepared.initializer(py);
                 }
+                // The defaults a `model_rebuild(force=True)` made the class's,
+                // put in for the fields the caller leaves out; what the
+                // caller supplied is still `kwargs` alone.
+                let supplied = kwargs;
+                let defaulted = $crate::types::model_api::merged(cls, kwargs.map(|k| k.as_any()))?;
+                let kwargs = defaulted.as_ref().or(supplied);
                 let built = (|| -> PyResult<Self> {
                     if let Some(given) = kwargs {
                         Self::with_checks(|checks| $crate::types::model_input::check_nested_in(py, Some(checks), $crate::types::model_input::Title::Name($pyname), $pyname, given.as_any(), false))?;
                         $crate::types::model_input::check_host_in(py, $pyname, Self::HOST, given.as_any(), false)?;
                     }
-                    if let Some(given) = kwargs
+                    if defaulted.is_none()
+                        && let Some(given) = kwargs
                         && let Some(made) = <Hooks as $crate::types::model::ModelHooks<Self>>::build(py, given)
                     {
                         return made;
                     }
                     let (document, host) = Self::with_checks(|checks| $crate::types::model::split_host_mirrored_in(py, Some(checks), $pyname, Self::HOST, Self::MIRROR, kwargs.map(|k| k.as_any())))?;
-                    let given = $crate::types::pydantic::GivenFields::from_kwargs(kwargs)?;
+                    let given = $crate::types::pydantic::GivenFields::from_kwargs(supplied)?;
                     Self::from_document(py, document, host, given, true)
                 })();
                 match built {
@@ -3163,6 +3172,8 @@ macro_rules! frozen_py_model {
             #[classattr]
             fn __protocore_serialized__() -> Vec<&'static str> {
                 $crate::types::pydantic::register_serialized($pyname, Self::SERIALIZED);
+                // Its constructors put in the defaults a rebuild changes.
+                $crate::types::model_api::note_reader($pyname);
                 Self::SERIALIZED.to_vec()
             }
 
@@ -3291,6 +3302,7 @@ macro_rules! frozen_py_model {
                     None => kwargs,
                 };
                 let bound = (&slf).into_pyobject(py)?.to_owned();
+                $crate::types::model_api::refuse_rebuilt_defaults_filter(&bound.get_type(), kwargs)?;
                 // Nothing asked of the dump, and nothing in it that the
                 // model's serialisation writes otherwise than its fields
                 // hold: the fields, their containers copied.
@@ -3336,6 +3348,7 @@ macro_rules! frozen_py_model {
                 kwargs: Option<&Bound<'_, pyo3::types::PyDict>>,
             ) -> PyResult<String> {
                 type Hooks = $crate::frozen_py_model!(@hooks $($hooks)?);
+                $crate::types::model_api::refuse_rebuilt_defaults_filter(&(&slf).into_pyobject(slf.py())?.get_type(), kwargs)?;
                 if let Some(text) = <Hooks as $crate::types::model::ModelHooks<Self>>::dump_json((&slf).into_pyobject(slf.py())?.as_any(), kwargs) {
                     return text;
                 }
@@ -3461,8 +3474,10 @@ macro_rules! frozen_py_model {
                         own.set_item(key, value)?;
                     }
                 }
+                let defaulted = $crate::types::model_api::merged(cls, Some(own.as_any()))?;
                 let built = (|| -> PyResult<Self> {
-                    let (document, host) = Self::with_checks(|checks| $crate::types::model::split_host_mirrored_in(py, Some(checks), $pyname, Self::HOST, Self::MIRROR, Some(own.as_any())))?;
+                    let read = defaulted.as_ref().unwrap_or(&own);
+                    let (document, host) = Self::with_checks(|checks| $crate::types::model::split_host_mirrored_in(py, Some(checks), $pyname, Self::HOST, Self::MIRROR, Some(read.as_any())))?;
                     let given = $crate::types::model::constructed_given(&own, _fields_set.as_ref())?;
                     Self::from_document(py, document, host, given, false)
                 })()
@@ -3729,14 +3744,20 @@ macro_rules! frozen_py_model {
                 if let Err(err) = admitted {
                     return <Hooks as $crate::types::model::ModelHooks<Self>>::refused(py, input, err).map_err(reworded);
                 }
-                if let Ok(mapping) = obj.cast::<pyo3::types::PyDict>()
+                let defaulted = $crate::types::model_api::merged(cls, Some(&obj))?;
+                if defaulted.is_none()
+                    && let Ok(mapping) = obj.cast::<pyo3::types::PyDict>()
                     && let Some(made) = <Hooks as $crate::types::model::ModelHooks<Self>>::build(py, mapping)
                 {
                     return Self::instantiate_as(cls, made.map_err(reworded)?);
                 }
+                let read = defaulted.as_ref().map(|d| d.as_any().clone()).unwrap_or_else(|| obj.clone());
                 let built = (|| -> PyResult<Self> {
-                    let (document, host) = { let _title = $crate::types::model_input::TitleGuard::class(cls); Self::with_checks(|checks| $crate::types::model::split_host_mirrored_in(py, Some(checks), $pyname, Self::HOST, Self::MIRROR, Some(&obj)))? };
-                    let given = $crate::types::model::given_of(&obj, &document)?;
+                    let (document, host) = { let _title = $crate::types::model_input::TitleGuard::class(cls); Self::with_checks(|checks| $crate::types::model::split_host_mirrored_in(py, Some(checks), $pyname, Self::HOST, Self::MIRROR, Some(&read)))? };
+                    let mut given = $crate::types::model::given_of(&read, &document)?;
+                    if defaulted.is_some() {
+                        given = $crate::types::pydantic::GivenFields::from_py(&obj)?;
+                    }
                     Self::from_document(py, document, host, given, true)
                 })();
                 match built {
@@ -3757,7 +3778,11 @@ macro_rules! frozen_py_model {
                     $crate::types::model_input::check_host_in(py, $pyname, Self::HOST, mapping.bind(py), true)?;
                     <Hooks as $crate::types::model::ModelHooks<Self>>::check_json(py, mapping.bind(py))?;
                     let given = $crate::types::pydantic::GivenFields::from_py(mapping.bind(py))?;
-                    let (document, host) = { let _title = $crate::types::model_input::TitleGuard::class(cls); Self::with_checks(|checks| $crate::types::model::split_host_mirrored_in(py, Some(checks), $pyname, Self::HOST, Self::MIRROR, Some(mapping.bind(py))))? };
+                    let read = match $crate::types::model_api::merged(cls, Some(mapping.bind(py)))? {
+                        Some(defaulted) => defaulted.into_any(),
+                        None => mapping.bind(py).clone(),
+                    };
+                    let (document, host) = { let _title = $crate::types::model_input::TitleGuard::class(cls); Self::with_checks(|checks| $crate::types::model::split_host_mirrored_in(py, Some(checks), $pyname, Self::HOST, Self::MIRROR, Some(&read)))? };
                     Self::from_document(py, document, host, given, true)
                 })();
                 match built {

@@ -20,6 +20,7 @@ pub mod interpreter;
 pub mod model;
 #[allow(dead_code)]
 pub mod model_catalog;
+pub mod model_api;
 pub mod model_datetime;
 pub mod model_fields;
 pub mod model_input;
