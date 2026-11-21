@@ -201,3 +201,67 @@ def test_a_fragment_cannot_name_an_unknown_module_area(
     with pytest.raises(SystemExit):
         gen_facade.load_fragments(modules)
     assert "is not an area of export/owners.d/" in capsys.readouterr().err
+
+
+# ---- pin_modules: a module kept as the pin's file ---------------------------
+
+PURE_MODULE = "protocore.contracts.snapshot"
+
+
+def _pin_modules(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, area: str, *qualnames: str, names: str = "") -> None:
+    listed = ", ".join(f'"{q}"' for q in qualnames)
+    body = f'area = "{area}"\npin_modules = [{listed}]\n' + (f'names = ["{names}"]\n' if names else "")
+    (tmp_path / f"{area}.toml").write_text(body, encoding="utf-8")
+    monkeypatch.setattr(gen_facade, "NATIVE_FRAGMENTS", tmp_path)
+
+
+def test_a_listed_module_is_kept_as_the_pins_file(
+    modules: dict[str, gen_facade.Module], tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    area = load_owners().owner_of("python/protocore/contracts/snapshot.py")
+    _pin_modules(tmp_path, monkeypatch, area, PURE_MODULE)
+    assert gen_facade.load_pin_modules(modules) == {"contracts/snapshot": area}
+
+
+@pytest.mark.parametrize(
+    ("qualname", "why"),
+    [
+        ("protocore.contracts.no_such_module", "the pin has no module"),
+        ("protocore.runtime.token_counting", "is a shim of the generator already"),
+        ("protocore.contracts.session", "imports from the package"),
+    ],
+)
+def test_a_module_that_cannot_load_on_its_own_or_is_not_the_areas_is_refused(
+    modules: dict[str, gen_facade.Module], tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str], qualname: str, why: str,
+) -> None:
+    module = qualname[len("protocore."):].replace(".", "/")
+    area = load_owners().owner_of(f"python/protocore/{module}.py") or "snapshot"
+    _pin_modules(tmp_path, monkeypatch, area, qualname)
+    with pytest.raises(SystemExit):
+        gen_facade.load_pin_modules(modules)
+    assert why in capsys.readouterr().err
+
+
+def test_a_module_of_another_area_is_refused(
+    modules: dict[str, gen_facade.Module], tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    _pin_modules(tmp_path, monkeypatch, "gate", PURE_MODULE)
+    with pytest.raises(SystemExit):
+        gen_facade.load_pin_modules(modules)
+    assert "belongs to area snapshot, not gate" in capsys.readouterr().err
+
+
+def test_a_kept_module_cannot_also_take_names_from_the_extension(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    _pin_modules(tmp_path, monkeypatch, "snapshot", PURE_MODULE, names=f"{PURE_MODULE}.migrate_snapshot")
+    if os.environ.get("PROTOCORE_PINNED_TREE"):
+        root = Path(os.environ["PROTOCORE_PINNED_TREE"])
+    else:
+        from _upstream import pinned_tree
+
+        root = pinned_tree()
+    with pytest.raises(SystemExit, match="keeps as the pin's file"):
+        gen_facade.build(root)

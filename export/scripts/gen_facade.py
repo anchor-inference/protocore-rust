@@ -35,6 +35,11 @@ order the pin binds them:
 
 Modules the crate does not translate (:data:`SHIM_PREFIXES`,
 :data:`SHIM_MODULES`) are copied byte for byte, and so is the package data.
+A module an area's fragment lists under ``pin_modules`` is copied byte for
+byte as well (kind ``shim``), although the crate translates it: a host reads
+that file on its own, outside the package, so the facade keeps the pin's
+file, which imports nothing of the package, and the area checks its
+translation against it (:func:`load_pin_modules`).
 ``export/facade/overrides.toml`` names declarations that would otherwise be
 copied but cannot be at import time, each with its reason.
 
@@ -577,17 +582,83 @@ def load_fragments(modules: dict[str, Module]) -> tuple[dict[str, set[str]], dic
     return built, copied
 
 
+def load_pin_modules(modules: dict[str, Module]) -> dict[str, str]:
+    """Modules the facade keeps as the pin's file, by module path, with the fragment that lists them.
+
+    A fragment lists them as ``pin_modules = ["protocore.<module>", ...]``.
+    Merging refuses a module the pin does not have, one listed twice, one the
+    generator copies as a shim already, one whose facade file the fragment's
+    area (or its ``module_area``) does not own, and one whose pin file
+    imports anything of the package: the point of keeping the file is that it
+    loads on its own, without the package. That a fragment lists no names of
+    such a module is checked when the facade is built (:func:`build`).
+    """
+    owners = load_owners()
+    listed: dict[str, str] = {}
+    problems: list[str] = []
+    for fragment in sorted(NATIVE_FRAGMENTS.glob("*.toml")) if NATIVE_FRAGMENTS.is_dir() else []:
+        rel = _shown(fragment)
+        data = tomllib.loads(fragment.read_text(encoding="utf-8"))
+        module_area = data.get("module_area", fragment.stem)
+        for qualname in data.get("pin_modules", []):
+            path = module_path(qualname)
+            mod = modules.get(path or "") or modules.get(f"{path}/__init__")
+            if mod is None:
+                problems.append(f"{rel}: pin_modules: the pin has no module {qualname}")
+                continue
+            if mod.path in listed:
+                problems.append(f"{qualname} is in pin_modules of both {listed[mod.path]} and {fragment.stem}")
+                continue
+            if is_shim(mod.path):
+                problems.append(f"{rel}: pin_modules: {qualname} is a shim of the generator already")
+                continue
+            facade_file = f"python/protocore/{mod.path}.py"
+            file_owner = owners.owner_of(facade_file)
+            if file_owner != module_area:
+                problems.append(f"{rel}: pin_modules: {facade_file} belongs to area {file_owner}, not {module_area} "
+                                "(export/owners.d/)")
+                continue
+            def of_package(name: str | None) -> bool:
+                return name is not None and (name == "protocore" or name.startswith("protocore."))
+
+            lines = sorted(
+                node.lineno for node in ast.walk(mod.tree)
+                if isinstance(node, ast.ImportFrom) and (node.level or of_package(node.module))
+                or isinstance(node, ast.Import) and any(of_package(a.name) for a in node.names)
+            )
+            if lines:
+                problems.append(f"{rel}: pin_modules: the pin's {mod.path}.py imports from the package "
+                                f"(line {', '.join(map(str, lines))}), so it does not load on its own")
+                continue
+            listed[mod.path] = fragment.stem
+    if problems:
+        for line in problems:
+            print(f"FAIL  {line}", file=sys.stderr)
+        raise SystemExit(f"the pin_modules of {_shown(NATIVE_FRAGMENTS)} do not merge: {len(problems)} problems")
+    return listed
+
+
 def build(root: Path) -> tuple[dict[Path, bytes], dict[str, Rendered]]:
     short = pin()[:7]
     forced = set(load_overrides())
     modules = load_modules(root)
     classifier = Classifier(modules, forced)
     built, copied = load_fragments(modules)
+    kept = load_pin_modules(modules)
     files: dict[Path, bytes] = {}
     rendered: dict[str, Rendered] = {}
     for path, mod in modules.items():
         rel = Path(path + ".py")
         source_file = root / "protocore" / rel
+        if path in kept:
+            if path in built or path in copied:
+                raise SystemExit(f"{_shown(NATIVE_FRAGMENTS)} names "
+                                 f"{sorted(built.get(path, set()) | copied.get(path, set()))} "
+                                 f"of {dotted(path)}, a module {kept[path]}.toml keeps as the pin's file "
+                                 "(pin_modules)")
+            files[rel] = source_file.read_bytes()
+            rendered[path] = Rendered("", "shim", [], [], [])
+            continue
         if is_shim(path):
             if path in built or path in copied:
                 raise SystemExit(f"{_shown(NATIVE_FRAGMENTS)} names "
