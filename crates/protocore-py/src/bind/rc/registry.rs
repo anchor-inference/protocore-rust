@@ -68,6 +68,20 @@ pub(crate) struct PyConstantGroup {
     specs: Py<PyTuple>,
     invariants: Py<PyTuple>,
     provisional: bool,
+    /// The fields the caller supplied (`model_fields_set`), in declaration
+    /// order.
+    fields_set: Vec<&'static str>,
+}
+
+/// The names of `FIELDS` that `mapping` holds.
+fn supplied(mapping: &Bound<'_, PyDict>) -> PyResult<Vec<&'static str>> {
+    let mut out = Vec::new();
+    for name in FIELDS {
+        if mapping.contains(name)? {
+            out.push(name);
+        }
+    }
+    Ok(out)
 }
 
 crate::gc::gc_class!(PyConstantGroup {
@@ -204,6 +218,7 @@ impl PyConstantGroup {
             specs: specs.unbind(),
             invariants: invariants.unbind(),
             provisional,
+            fields_set: supplied(mapping)?,
         })
     }
 
@@ -229,6 +244,7 @@ impl PyConstantGroup {
             specs: self.specs.clone_ref(py),
             invariants: self.invariants.clone_ref(py),
             provisional: self.provisional,
+            fields_set: self.fields_set.clone(),
         }
     }
 }
@@ -521,6 +537,11 @@ impl PyConstantGroup {
         let mut copy = self.copy(py);
         if let Some(update) = update {
             for (key, value) in update.iter() {
+                if let Some(name) = FIELDS.iter().find(|name| key.eq(**name).unwrap_or(false))
+                    && !copy.fields_set.contains(name)
+                {
+                    copy.fields_set.push(name);
+                }
                 match key.extract::<String>()?.as_str() {
                     "key" => copy.key = value.extract()?,
                     "owner" => copy.owner = value.extract()?,
@@ -551,6 +572,95 @@ impl PyConstantGroup {
         Err(crate::types::pydantic::frozen_error(
             py, TITLE, name, &value,
         ))
+    }
+
+    /// The fields the caller supplied, as Pydantic records them.
+    #[getter]
+    fn model_fields_set<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, pyo3::types::PySet>> {
+        pyo3::types::PySet::new(py, &self.fields_set)
+    }
+
+    /// The extra fields: none, as the class forbids them.
+    #[getter]
+    fn model_extra(&self, py: Python<'_>) -> Py<PyAny> {
+        py.None()
+    }
+
+    /// A group of `values` without validation, as Pydantic's
+    /// `model_construct` makes one: the defaults put in for what is left
+    /// out, a name that is no field dropped, and `_fields_set` (or the
+    /// names given) recorded as supplied. A value the group cannot hold
+    /// (a required field left out, a value of another type) is refused
+    /// with `UnbuiltError`, as the native group holds typed fields.
+    #[classmethod]
+    #[pyo3(signature = (_fields_set=None, **values))]
+    fn model_construct(
+        cls: &Bound<'_, PyType>,
+        _fields_set: Option<Bound<'_, PyAny>>,
+        values: Option<&Bound<'_, PyDict>>,
+    ) -> PyResult<Py<PyAny>> {
+        let py = cls.py();
+        let empty = PyDict::new(py);
+        let values = values.unwrap_or(&empty);
+        let unbuilt = |what: String| {
+            crate::surface::unbuilt::note_unbuilt_hit();
+            crate::surface::unbuilt::UnbuiltError::new_err(format!(
+                "ConstantGroup.model_construct with {what} is not built: the native group holds \
+                 typed fields (area rc)"
+            ))
+        };
+        let text = |name: &str| -> PyResult<Option<String>> {
+            match values.get_item(name)? {
+                Some(value) => value
+                    .extract::<String>()
+                    .map(Some)
+                    .map_err(|_| unbuilt(format!("{name} that is not text"))),
+                None => Ok(None),
+            }
+        };
+        let key = text("key")?.ok_or_else(|| unbuilt("key left out".into()))?;
+        let owner = text("owner")?.ok_or_else(|| unbuilt("owner left out".into()))?;
+        let description = text("description")?.unwrap_or_default();
+        let provisional = match values.get_item("provisional")? {
+            Some(value) => value
+                .extract::<bool>()
+                .map_err(|_| unbuilt("provisional that is not a bool".into()))?,
+            None => false,
+        };
+        let tuple = |name: &str| -> PyResult<Py<PyTuple>> {
+            match values.get_item(name)? {
+                Some(value) => match value.cast_into::<PyTuple>() {
+                    Ok(items) => Ok(items.unbind()),
+                    Err(_) => Err(unbuilt(format!("{name} that is not a tuple"))),
+                },
+                None => Ok(PyTuple::empty(py).unbind()),
+            }
+        };
+        let specs = tuple("specs")?;
+        let invariants = tuple("invariants")?;
+        let fields_set = match &_fields_set {
+            Some(names) => {
+                let mut out = Vec::new();
+                for name in FIELDS {
+                    if names.contains(name)? {
+                        out.push(name);
+                    }
+                }
+                out
+            }
+            None => supplied(values)?,
+        };
+        let made = Self {
+            key,
+            owner,
+            description,
+            specs,
+            invariants,
+            provisional,
+            fields_set,
+        };
+        // Made as `model_validate` makes one: an object of the group's class.
+        Ok(Py::new(py, made)?.into_any())
     }
 
     fn __eq__(&self, py: Python<'_>, other: &Bound<'_, PyAny>) -> PyResult<bool> {
