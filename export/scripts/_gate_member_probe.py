@@ -17,9 +17,12 @@ and slots, kept when ``getattr(obj, name)`` answers.
 
 ``lookup`` asks the same of the classes and objects of the package it
 imports and prints what does not answer, with the error; what
-``protocore._rs.unbuilt_steps()`` refuses; which classes cannot be
-subclassed (and whether their objects have no dictionary); and which built
-objects carry a dictionary.
+``protocore._rs.unbuilt_steps()`` refuses, and what each of those names
+does when it is tried (``refusals``): a class statement defining it on a
+subclass, and, for a row with ``instance``, a write of it onto an object
+built as a host builds one; which classes cannot be subclassed (and whether
+their objects have no dictionary); and which built objects carry a
+dictionary.
 """
 from __future__ import annotations
 
@@ -147,6 +150,46 @@ def inventory() -> dict:
     return {"classes": classes, "objects": objects, "from_pydantic": from_pydantic}
 
 
+def _tried(do) -> str:
+    """``refused`` when ``do()`` raised ``UnbuiltError``, ``taken`` when it
+    answered, else the error it raised."""
+    from protocore._rs import UnbuiltError
+
+    try:
+        do()
+    except UnbuiltError:
+        return "refused"
+    except BaseException as exc:  # noqa: BLE001 - what it raised is the answer
+        return f"{type(exc).__name__}: {str(exc).splitlines()[0][:200] if str(exc) else ''}"
+    return "taken"
+
+
+def _refusals(rows: list[dict]) -> dict:
+    """Each name of the table, tried: defined by a subclass's class statement,
+    and, for a row with ``instance``, written onto a fresh object of the class."""
+    subclass: dict[str, dict[str, str]] = {}
+    written: dict[str, dict[str, str]] = {}
+    built = _objects()
+    for row in rows:
+        module, _, name = row["class"].rpartition(".")
+        cls = getattr(importlib.import_module(module), name)
+        for step in row["names"]:
+            subclass.setdefault(row["class"], {})[step] = _tried(
+                lambda: type("_GateProbe", (cls,), {step: lambda self, *a, **k: None}))
+            if not row["instance"]:
+                continue
+            obj = built.get(name)
+            if obj is None:
+                written.setdefault(row["class"], {})[step] = "no object of the class is built"
+                continue
+            sentinel = object()
+            answer = _tried(lambda: setattr(obj, step, sentinel))
+            if answer == "refused" and (getattr(obj, "__dict__", None) or {}).get(step) is sentinel:
+                answer = "written into the dictionary despite the refusal"
+            written.setdefault(row["class"], {})[step] = answer
+    return {"subclass": subclass, "object": written}
+
+
 def lookup(pinned: dict) -> dict:
     classes: dict[str, dict[str, str]] = {}
     for qualname, names in pinned["classes"].items():
@@ -169,11 +212,14 @@ def lookup(pinned: dict) -> dict:
         from protocore._rs import unbuilt_steps
     except ImportError:
         steps: dict[str, dict[str, bool]] = {}
+        refusals: dict = {"subclass": {}, "object": {}}
     else:
         steps = {}
-        for row in unbuilt_steps():
+        rows = unbuilt_steps()
+        for row in rows:
             for name in row["names"]:
                 steps.setdefault(row["class"], {})[name] = row["instance"]
+        refusals = _refusals(rows)
     sealed = {}
     for qualname in pinned["classes"]:
         module, _, name = qualname.rpartition(".")
@@ -186,7 +232,7 @@ def lookup(pinned: dict) -> dict:
         except BaseException:  # noqa: BLE001, S110 - only a refused base counts here
             pass
     has_dict = {key: hasattr(obj, "__dict__") for key, obj in built.items()}
-    return {"classes": classes, "objects": objects, "steps": steps, "sealed": sealed,
+    return {"classes": classes, "objects": objects, "steps": steps, "refusals": refusals, "sealed": sealed,
             "has_dict": has_dict}
 
 

@@ -108,21 +108,23 @@ def model_validate_strings(cls: type, obj: Any, *, strict: bool | None = None, e
             'At least one of `by_alias` or `by_name` must be set to True.',
             code='validate-by-alias-and-name-false',
         )
-    asked = {name: value for name, value in (("strict", strict), ("extra", extra), ("context", context))
-             if value is not None}
+    asked = {name: value for name, value in (("strict", strict), ("extra", extra)) if value is not None}
     if asked:
         raise UnbuiltError(
             f"{cls.__name__}.model_validate_strings({', '.join(f'{name}=...' for name in asked)}) is not built: "
             "the native model validates as its own configuration says"
         )
+    # The context goes where Pydantic's goes: to a subclass's validators
+    # and model_post_init (no validator of a native model reads one).
+    passed = {"context": context} if context is not None else {}
     # Strings mode reads each value as the JSON mode reads its text: a
     # number, a moment, a member of an enumeration from the text that
     # spells it. The native model reads a JSON document the same way.
     try:
         text = _json.dumps(obj)
     except (TypeError, ValueError):
-        return cls.model_validate(obj)
-    return cls.model_validate_json(text)
+        return cls.model_validate(obj, **passed)
+    return cls.model_validate_json(text, **passed)
 
 
 def computed_fields(cls: type, returns: dict[str, Any]) -> dict[str, Any]:

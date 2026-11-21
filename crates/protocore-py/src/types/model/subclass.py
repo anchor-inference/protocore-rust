@@ -19,6 +19,16 @@ and ``@computed_field`` and ``@model_serializer`` shape its dumps (a
 ``@validator`` runs as a field validator; what has no such counterpart here
 (``@root_validator``, ``@validator(each_item=True)``) is refused when the
 class is made, never ignored.
+
+A ``model_post_init`` the subclass (or a Python base of it) defines is called
+as Pydantic calls it: on the instance each constructor, ``model_validate``,
+``model_validate_json``, ``model_validate_strings`` and ``model_construct``
+builds, after the fields (and their validators) and before the model's
+``after`` validators, with the ``context`` the call was given (``None`` from
+the constructor and ``model_construct``); not on an instance
+``model_validate`` hands back as it is, nor on a copy. Whether it is called
+is decided once, when the class is made: a subclass that defines none pays
+nothing.
 """
 from __future__ import annotations
 
@@ -110,20 +120,64 @@ def _retitled(error: Any, kind: type, input_type: str = "python") -> Any:
         return error
 
 
-def _naming_constructor(cls: type, native: type) -> None:
-    """The constructor of a subclass that adds nothing: the native one, its refusal
-    naming the subclass, as the reference's does."""
+def _defines_post_init(cls: type, native: type) -> bool:
+    """Whether a class of ``cls``'s MRO before ``native`` defines ``model_post_init``,
+    as Pydantic asks when it makes the class (``get_model_post_init``)."""
+    for klass in cls.__mro__:
+        if klass is native:
+            return False
+        if "model_post_init" in klass.__dict__:
+            return True
+    return False
+
+
+def _naming_constructor(cls: type, native: type, post_init: bool = False) -> None:
+    """The constructor of a subclass that adds no fields: the native one, its refusal
+    naming the subclass, as the reference's does; with ``post_init``, the
+    native constructors followed by the class's ``model_post_init``."""
     import pydantic_core
 
     make = native.__new__
 
     def __new__(kind, /, *args, **data):
         try:
-            return make(kind, *args, **data)
+            made = make(kind, *args, **data)
         except pydantic_core.ValidationError as error:
             raise _retitled(error, kind) from None
+        if post_init:
+            made.model_post_init(None)
+        return made
 
     cls.__new__ = __new__
+    if not post_init:
+        return
+    validate = native.__dict__["model_validate"]
+    validate_json = native.__dict__["model_validate_json"]
+    construct = native.__dict__["model_construct"]
+
+    def model_validate(kind, obj, *, context=None, **options):
+        _validation_options(kind, native, "model_validate", _VALIDATE_OPTIONS, options)
+        if isinstance(obj, kind):
+            # Handed back as it is, as Pydantic's (revalidation "never") does.
+            return obj
+        made = validate.__get__(None, kind)(obj)
+        made.model_post_init(context)
+        return made
+
+    def model_validate_json(kind, json_data, *, context=None, **options):
+        _validation_options(kind, native, "model_validate_json", _VALIDATE_JSON_OPTIONS, options)
+        made = validate_json.__get__(None, kind)(json_data)
+        made.model_post_init(context)
+        return made
+
+    def model_construct(kind, _fields_set=None, **values):
+        made = construct.__get__(None, kind)(_fields_set, **values)
+        made.model_post_init(None)
+        return made
+
+    cls.model_validate = classmethod(model_validate)
+    cls.model_validate_json = classmethod(model_validate_json)
+    cls.model_construct = classmethod(model_construct)
 
 
 def install(cls: type, native: type) -> None:
@@ -131,11 +185,7 @@ def install(cls: type, native: type) -> None:
     from pydantic.fields import FieldInfo
 
     _merge_config(cls)
-    inherited = dict(native.model_fields)
-    for base in reversed(cls.__mro__[1:]):
-        shadow = base.__dict__.get("__protocore_fields__")
-        if shadow is not None:
-            inherited.update(shadow.model_fields)
+    inherited = _inherited_fields(cls, native)
     stated = _own_annotations(cls)
     own = {name: hint for name, hint in stated.items()
            if name not in native.model_fields and not name.startswith("_")
@@ -143,8 +193,10 @@ def install(cls: type, native: type) -> None:
     parents = [base.__dict__["__protocore_fields__"] for base in cls.__mro__[1:]
                if "__protocore_fields__" in base.__dict__]
     decorators = _decorators_of(cls, native, own)
+    post_init = _defines_post_init(cls, native)
     if not own and not parents and decorators is None:
-        _naming_constructor(cls, native)
+        cls.model_fields = inherited
+        _naming_constructor(cls, native, post_init)
         return
     module = __import__(cls.__module__, fromlist=["_"])
     namespace = {**vars(module), **_defining_locals()}
@@ -171,7 +223,23 @@ def install(cls: type, native: type) -> None:
         _DEFERRED[shadow] = namespace
         shadow.model_rebuild(_types_namespace=namespace, raise_errors=False)
     cls.__protocore_fields__ = shadow
-    _wire(cls, native, shadow, decorators)
+    _wire(cls, native, shadow, decorators, post_init, inherited)
+
+
+def _inherited_fields(cls: type, native: type) -> dict[str, Any]:
+    """The native fields of ``cls``: a copy of each ``FieldInfo`` its bases state
+    now, as Pydantic gives a subclass a copy of its parent's (the last base
+    first, so the first base wins), so a default a rebuild changed on the
+    parent before the class was made is the class's, and one changed on it
+    afterwards is not. The extension makes the defaults these copies state
+    the class's when it is made (``model_api::inherit``)."""
+    import copy
+
+    stated: dict[str, Any] = {}
+    for base in reversed(cls.__bases__):
+        if isinstance(base, type) and issubclass(base, native):
+            stated.update(base.model_fields)
+    return {name: copy.copy(stated.get(name, info)) for name, info in native.model_fields.items()}
 
 
 def _split(shadow: type, data: Any) -> tuple[dict, dict]:
@@ -409,8 +477,10 @@ def _decorated(infos: Any, cls: type, native: type, shadow: type) -> tuple[Any, 
             field_types[key] = validate
         return field_types[key]
 
-    def default_of(name: str, found: dict) -> Any:
-        info = native.model_fields.get(name) or shadow.model_fields[name]
+    def default_of(kind: type, name: str, found: dict) -> Any:
+        # The class's own copy of the field: a default it inherited changed
+        # is the one it fills in.
+        info = kind.model_fields.get(name) or shadow.model_fields[name]
         if info.is_required():
             return _MISSING
         return info.get_default(call_default_factory=True, validated_data=found)
@@ -450,7 +520,7 @@ def _decorated(infos: Any, cls: type, native: type, shadow: type) -> tuple[Any, 
                         except pydantic_core.ValidationError:
                             continue
                     else:
-                        default = default_of(name, found)
+                        default = default_of(kind, name, found)
                         if default is not _MISSING:
                             found[name] = default
                 return found
@@ -507,9 +577,10 @@ def _decorated(infos: Any, cls: type, native: type, shadow: type) -> tuple[Any, 
         return data
 
     def after(kind: type, made: Any, mode: str, rebuild: Any, context: Any,
-              exact: dict | None = None, ran: set | None = None) -> Any:
+              exact: dict | None = None, ran: set | None = None, post_init: bool = False) -> Any:
         """The fields' ``after`` validators not run with the field's others
-        (``before``), then the model's."""
+        (``before``), then ``model_post_init`` (with ``post_init``), then the
+        model's, as Pydantic orders them."""
         config = _core_config(kind)
         values = {name: getattr(made, name) for name in names}
         changed: dict[str, Any] = {}
@@ -537,6 +608,13 @@ def _decorated(infos: Any, cls: type, native: type, shadow: type) -> tuple[Any, 
             raise pydantic_core.ValidationError.from_exception_data(kind.__name__, errors, input_type="python")
         if changed:
             made = rebuild(made, changed)
+        if post_init:
+            made.model_post_init(context)
+        return model_after(kind, made, mode, context)
+
+    def model_after(kind: type, made: Any, mode: str, context: Any) -> Any:
+        """The model's ``after`` validators."""
+        config = _core_config(kind)
         for decorator in model_validators:
             if decorator.info.mode != "after":
                 continue
@@ -602,7 +680,9 @@ def _decorated(infos: Any, cls: type, native: type, shadow: type) -> tuple[Any, 
         include, exclude = options.get("include"), options.get("exclude")
         given = self.model_fields_set
         out: dict[str, Any] = {}
+        stated = type(self).model_fields
         for name, info in native.model_fields.items():
+            info = stated.get(name, info)
             if name in fields:
                 out[name] = fields[name]
                 continue
@@ -658,7 +738,7 @@ def _decorated(infos: Any, cls: type, native: type, shadow: type) -> tuple[Any, 
             args += (SerializationInfo(options),)
         return any_serializer.to_python(func(*args), mode=mode)
 
-    return (before, after, wrapped), dump
+    return (before, after, wrapped, model_after), dump
 
 
 #: The keyword options of Pydantic's ``model_validate`` and ``model_validate_json``
@@ -698,7 +778,8 @@ def _validation_options(kind: type, native: type, method: str, known: tuple[str,
         )
 
 
-def _wire(cls: type, native: type, shadow: type, infos: Any = None) -> None:
+def _wire(cls: type, native: type, shadow: type, infos: Any = None, post_init: bool = False,
+          inherited: dict | None = None) -> None:
     import json as _json
 
     import pydantic_core
@@ -724,15 +805,24 @@ def _wire(cls: type, native: type, shadow: type, infos: Any = None) -> None:
     def make(kind: type, data: Any, mode: str = "python", context: Any = None) -> Any:
         try:
             if steps is None:
-                return build(kind, data)
-            before, after, wrapped = steps
+                made = build(kind, data)
+                if post_init:
+                    made.model_post_init(context)
+                return made
+            before, after, wrapped, model_after = steps
 
             def validated(item: Any) -> Any:
+                if isinstance(item, kind):
+                    # An instance passes through, as Pydantic's revalidation
+                    # "never" passes it: the model's wrap and after
+                    # validators see it, its fields' validators and
+                    # model_post_init do not.
+                    return model_after(kind, item, mode, context)
                 item = before(kind, item, mode, context)
                 if isinstance(item, kind):
                     return item
                 exact, ran = item.pop(_EXACT, ({}, set())) if isinstance(item, dict) else ({}, set())
-                return after(kind, build(kind, item), mode, rebuild, context, exact, ran)
+                return after(kind, build(kind, item), mode, rebuild, context, exact, ran, post_init)
 
             return wrapped(kind, data, mode, validated, context)
         except pydantic_core.ValidationError as error:
@@ -749,6 +839,8 @@ def _wire(cls: type, native: type, shadow: type, infos: Any = None) -> None:
         for name in shadow.model_fields:
             if name in mine or hasattr(extra, name):
                 held[name] = mine[name] if name in mine else getattr(extra, name)
+        if post_init:
+            made.model_post_init(None)
         return made
 
     def __new__(kind, /, **data):
@@ -765,7 +857,7 @@ def _wire(cls: type, native: type, shadow: type, infos: Any = None) -> None:
     def model_validate(kind, obj, *, context=None, **options):
         _validation_options(kind, native, "model_validate", _VALIDATE_OPTIONS, options)
         if isinstance(obj, kind):
-            return obj
+            return obj if steps is None else make(kind, obj, "python", context)
         if not isinstance(obj, collections.abc.Mapping):
             refuse(kind, obj, "python")
         return make(kind, obj, "python", context)
@@ -840,4 +932,4 @@ def _wire(cls: type, native: type, shadow: type, infos: Any = None) -> None:
     cls.model_dump_json = model_dump_json
     cls.model_json_schema = classmethod(model_json_schema)
     cls.model_construct = classmethod(model_construct)
-    cls.model_fields = {**native.model_fields, **shadow.model_fields}
+    cls.model_fields = {**(inherited if inherited is not None else native.model_fields), **shadow.model_fields}

@@ -20,9 +20,12 @@
 //! field whose `FieldInfo` now states another default (or default factory)
 //! than the catalog declares takes it from then on, for every constructor
 //! of exactly that class - Pydantic's rebuilt schema is the class's own -,
-//! and its JSON schema states it. Setting the default back and rebuilding
-//! again takes the catalog's default back. A constructor of a class with no
-//! changed default pays one atomic read ([`merged`]).
+//! and its JSON schema states it; a dump with `exclude_defaults=True`
+//! measures the class's fields against it ([`rebuilt_defaults_for_dump`]).
+//! Setting the default back and rebuilding again takes the catalog's default
+//! back. A Python subclass takes the defaults the copies of its parent's
+//! fields state when it is made ([`inherit`]). A constructor or a dump of a
+//! class with no changed default pays one atomic read ([`merged`]).
 
 use std::collections::HashMap;
 use std::ffi::CString;
@@ -46,8 +49,9 @@ type Defaults = Arc<Vec<(String, Changed)>>;
 
 /// The changed defaults of each rebuilt class, by the address of its type
 /// object, with the type itself (so the address names it while the entry
-/// lives).
-type Table = HashMap<usize, (Py<PyType>, Defaults)>;
+/// lives) and, for a native class itself (not a Python subclass), the name
+/// of its model.
+type Table = HashMap<usize, (Py<PyType>, Defaults, Option<String>)>;
 
 /// Whether any class was rebuilt with a changed default: read by every
 /// constructor first.
@@ -84,7 +88,7 @@ fn defaults_of(cls: &Bound<'_, PyType>) -> Option<Defaults> {
     CHANGED.with(|held| {
         held.as_ref()?
             .get(&key)
-            .map(|(_, defaults)| defaults.clone())
+            .map(|(_, defaults, _)| defaults.clone())
     })
 }
 
@@ -131,38 +135,67 @@ pub(crate) fn merged<'py>(
     Ok(Some(out))
 }
 
-/// A dump of an instance of `cls` asked `exclude_defaults` while a rebuild
-/// changed a default of `cls`: refused, as the dump measures a field against
-/// the catalog's default, not the one the rebuild made the class's.
-pub(crate) fn refuse_rebuilt_defaults_filter(
+/// The defaults a dump of an instance of `cls` asked `exclude_defaults`
+/// measures its fields against where a rebuild made one the class's: each
+/// changed field with its default as JSON (a factory's made now, as Pydantic
+/// calls it for the comparison), for `pydantic::with_rebuilt_defaults`;
+/// `None` when nothing is asked or nothing changed (one atomic read).
+pub(crate) fn rebuilt_defaults_for_dump(
     cls: &Bound<'_, PyType>,
     kwargs: Option<&Bound<'_, PyDict>>,
-) -> PyResult<()> {
+) -> PyResult<Option<Vec<(String, serde_json::Value)>>> {
     if !ANY.load(Ordering::Acquire) {
-        return Ok(());
+        return Ok(None);
     }
     let Some(asked) = kwargs
         .map(|k| k.get_item("exclude_defaults"))
         .transpose()?
         .flatten()
     else {
-        return Ok(());
+        return Ok(None);
     };
     if !asked.is_truthy()? {
-        return Ok(());
+        return Ok(None);
     }
     let Some(defaults) = defaults_of(cls) else {
-        return Ok(());
+        return Ok(None);
     };
+    let py = cls.py();
+    let mut out = Vec::with_capacity(defaults.len());
+    for (name, changed) in defaults.iter() {
+        let value = match changed {
+            Changed::Value(value) => value.bind(py).clone(),
+            Changed::Factory(factory) => factory.bind(py).call0()?,
+        };
+        out.push((name.clone(), crate::types::pydantic::json_from_py(&value)?));
+    }
+    Ok(Some(out))
+}
+
+/// A dump with `exclude_defaults=True` reached an instance of the native
+/// `model` nested in the model dumped, while a rebuild changed a default of
+/// `model`: refused, as the nested part of a dump is measured against the
+/// catalog's defaults, not the rebuilt ones (the dumped model's own fields
+/// are, `rebuilt_defaults_for_dump`). One atomic read without a rebuild.
+pub(crate) fn refuse_nested_rebuilt(model: &str) -> PyResult<()> {
+    if !ANY.load(Ordering::Acquire) {
+        return Ok(());
+    }
+    let rebuilt = CHANGED.with(|held| {
+        held.as_ref().is_some_and(|table| {
+            table
+                .values()
+                .any(|(_, _, native)| native.as_deref() == Some(model))
+        })
+    });
+    if !rebuilt {
+        return Ok(());
+    }
     crate::surface::unbuilt::note_unbuilt_hit();
     Err(crate::surface::unbuilt::UnbuiltError::new_err(format!(
-        "a dump with exclude_defaults=True of {} after model_rebuild(force=True) changed the default of {} is not built: the native dump measures a field against the default the catalog declares (area types)",
-        cls.name()?,
-        defaults
-            .iter()
-            .map(|(name, _)| name.as_str())
-            .collect::<Vec<_>>()
-            .join(", ")
+        "a dump with exclude_defaults=True of a model holding a {model} after model_rebuild(force=True) changed a \
+         default of {model} is not built: the nested {model} is measured against the defaults the catalog \
+         declares (area types)"
     )))
 }
 
@@ -191,6 +224,37 @@ pub(crate) fn rebuild(
     if !force {
         return Ok(py.None());
     }
+    adopt(cls, model)?;
+    REBUILDS.fetch_add(1, Ordering::AcqRel);
+    Ok(pyo3::types::PyBool::new(py, true)
+        .to_owned()
+        .into_any()
+        .unbind())
+}
+
+/// A Python subclass of `model` was made: the defaults the copies of its
+/// parent's fields state (`cls.model_fields`, made by `model/subclass.py`)
+/// are the class's from the start, as Pydantic builds a subclass from its
+/// parent's `FieldInfo` as it stands then - a default a rebuild changed
+/// before the subclass was made, or one assigned and not rebuilt yet.
+pub(crate) fn inherit(cls: &Bound<'_, PyType>, model: &str) -> PyResult<()> {
+    adopt(cls, model)
+}
+
+/// How many times a class was rebuilt with `force=True`.
+static REBUILDS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+/// `model_rebuild(force=True)` calls so far: a Pydantic model kept beside a
+/// native class (`LoopConstants`'s) is made again when it moved.
+pub(crate) fn rebuilds() -> u64 {
+    REBUILDS.load(Ordering::Acquire)
+}
+
+/// The defaults `cls.model_fields` states now, other than the catalog's,
+/// made the class's: what its constructors put in (`merged`), its schema
+/// states and its dumps measure against.
+fn adopt(cls: &Bound<'_, PyType>, model: &str) -> PyResult<()> {
+    let py = cls.py();
     let fields = cls.getattr(pyo3::intern!(py, "model_fields"))?;
     let mut changed = Vec::new();
     for (name, _, _) in crate::types::model_meta::declared(model) {
@@ -222,7 +286,18 @@ pub(crate) fn rebuild(
         )));
     }
     let key = cls.as_ptr() as usize;
-    let entry = (!changed.is_empty()).then(|| (cls.clone().unbind(), Arc::new(changed)));
+    let native = cls.qualname()? == model
+        && cls
+            .getattr(pyo3::intern!(py, "__module__"))?
+            .extract::<String>()?
+            .starts_with("protocore.");
+    let entry = (!changed.is_empty()).then(|| {
+        (
+            cls.clone().unbind(),
+            Arc::new(changed),
+            native.then(|| model.to_string()),
+        )
+    });
     // What the table held before is let go of after the lock: dropping a
     // Python object may run Python code.
     let replaced = CHANGED.with(|held| {
@@ -235,10 +310,7 @@ pub(crate) fn rebuild(
         replaced
     });
     drop(replaced);
-    Ok(pyo3::types::PyBool::new(py, true)
-        .to_owned()
-        .into_any()
-        .unbind())
+    Ok(())
 }
 
 /// The JSON schema of `cls` with the changed defaults of its rebuild stated.

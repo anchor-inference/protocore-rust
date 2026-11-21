@@ -272,6 +272,30 @@ impl PyListProviderChain {
 
 #[pymethods]
 impl PyListProviderChain {
+    /// `object.__setattr__`, except a private step or state of the pin's
+    /// chain that the native one never reads: the write is
+    /// `UnbuiltError` (`surface/unbuilt/overrides.rs`), not a value nothing
+    /// reads. Native, so an assignment costs no Python frame.
+    fn __setattr__(
+        slf: &Bound<'_, Self>,
+        name: &Bound<'_, PyAny>,
+        value: &Bound<'_, PyAny>,
+    ) -> PyResult<()> {
+        if let Ok(text) = name.extract::<&str>() {
+            crate::surface::unbuilt::overrides::refuse_assignment(
+                slf.as_any(),
+                "protocore.providers.chain",
+                "ListProviderChain",
+                text,
+            )?;
+        }
+        crate::rt::pyobj::generic_setattr(slf.as_any(), name, Some(value))
+    }
+
+    fn __delattr__(slf: &Bound<'_, Self>, name: &Bound<'_, PyAny>) -> PyResult<()> {
+        crate::rt::pyobj::generic_setattr(slf.as_any(), name, None)
+    }
+
     #[new]
     #[pyo3(signature = (rungs, *, prompt_tokens = None, resting = None, window_of = None))]
     fn new(

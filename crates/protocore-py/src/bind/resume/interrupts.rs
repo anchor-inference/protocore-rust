@@ -86,10 +86,17 @@ fn now_ms(py: Python<'_>) -> PyResult<i64> {
     Ok(ms)
 }
 
-/// `_interrupt_expiry_ms(created_at_ms)` (`:2850`).
-fn expiry_ms(engine: &QueryEngine, created_at_ms: i64) -> Option<i64> {
-    let seconds = engine.rc().pending_interrupt_ttl_seconds;
-    (seconds > 0).then(|| created_at_ms + seconds * 1000)
+/// `_interrupt_expiry_ms(created_at_ms)` (`:2850`): an expiry past 64 bits
+/// is refused loudly (`interrupt_expiry_ms`).
+fn expiry_ms(engine: &QueryEngine, created_at_ms: i64) -> PyResult<Option<i64>> {
+    protocore::runtime::query::dispatch::interrupt_expiry_ms(
+        created_at_ms,
+        engine.rc().pending_interrupt_ttl_seconds,
+    )
+    .map_err(|error| {
+        crate::surface::unbuilt::note_unbuilt_hit();
+        crate::surface::unbuilt::UnbuiltError::new_err(error.to_string())
+    })
 }
 
 /// `park_interrupt(interrupt)` (`:2833`): recorded, and returned as parked.
@@ -158,7 +165,7 @@ impl QueryEngineCore {
             tool_name: name_for(engine, tool_call_id, tool_name),
             payload: payload_of(payload.as_ref())?,
             created_at_ms: created,
-            expires_at_ms: expiry_ms(engine, created),
+            expires_at_ms: expiry_ms(engine, created)?,
         };
         to_host(py, &park(engine, interrupt, true))
     }
@@ -195,7 +202,7 @@ impl QueryEngineCore {
             tool_name: name_for(engine, tool_call_id, tool_name),
             payload: payload_of(payload.as_ref())?,
             created_at_ms: created,
-            expires_at_ms: expiry_ms(engine, created),
+            expires_at_ms: expiry_ms(engine, created)?,
         };
         to_host(py, &park(engine, interrupt, false))
     }

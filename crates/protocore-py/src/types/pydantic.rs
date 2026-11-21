@@ -2203,7 +2203,39 @@ impl DumpPlan {
 struct DefaultProbe<T> {
     full: Value,
     stated: Option<Value>,
+    /// The defaults a rebuild made the dumped class's, by field, as the
+    /// class's dump of each writes it: the top level is measured against
+    /// these, not against what serde's attributes fill in.
+    rebuilt: Option<serde_json::Map<String, Value>>,
     subject: std::marker::PhantomData<T>,
+}
+
+thread_local! {
+    /// The defaults a rebuild made the class's whose dump runs on this
+    /// thread now (`with_rebuilt_defaults`), taken by the first plan the dump
+    /// makes: its own top level, never a nested model's.
+    static REBUILT_DEFAULTS: std::cell::RefCell<Option<Vec<(String, Value)>>> =
+        const { std::cell::RefCell::new(None) };
+}
+
+/// Run `dump` with `defaults` (field, the default's JSON) as the defaults the
+/// top level of its `exclude_defaults` is measured against.
+pub fn with_rebuilt_defaults<R>(
+    defaults: Option<Vec<(String, Value)>>,
+    dump: impl FnOnce() -> R,
+) -> R {
+    struct Reset;
+    impl Drop for Reset {
+        fn drop(&mut self) {
+            REBUILT_DEFAULTS.with(|held| held.borrow_mut().take());
+        }
+    }
+    if defaults.is_none() {
+        return dump();
+    }
+    REBUILT_DEFAULTS.with(|held| *held.borrow_mut() = defaults);
+    let _reset = Reset;
+    dump()
 }
 
 fn entry_at<'a>(value: &'a Value, path: &[Seg]) -> Option<&'a Value> {
@@ -2245,12 +2277,53 @@ fn field_at<'a>(value: &'a Value, path: &[Seg], name: &str) -> Option<&'a Value>
 }
 
 impl<T: Serialize + DeserializeOwned> DefaultProbe<T> {
-    fn new(inner: &T, stated: Option<Value>) -> PyResult<Self> {
-        Ok(Self {
+    fn new(
+        inner: &T,
+        stated: Option<Value>,
+        rebuilt: Option<Vec<(String, Value)>>,
+    ) -> PyResult<Self> {
+        let mut probe = Self {
             full: dump_value(inner)?,
             stated,
+            rebuilt: None,
             subject: std::marker::PhantomData,
-        })
+        };
+        if let Some(rebuilt) = rebuilt {
+            probe.rebuilt = Some(probe.as_written(rebuilt)?);
+        }
+        Ok(probe)
+    }
+
+    /// Each rebuilt default as the model writes it: put in place of the
+    /// field's value and read back, so it is measured as the field's own
+    /// dump is written (a member of an enumeration as its value, a moment
+    /// as its text).
+    fn as_written(
+        &self,
+        rebuilt: Vec<(String, Value)>,
+    ) -> PyResult<serde_json::Map<String, Value>> {
+        let mut candidate = self.full.clone();
+        if let Value::Object(map) = &mut candidate {
+            for (name, value) in &rebuilt {
+                map.insert(name.clone(), value.clone());
+            }
+        }
+        let names: Vec<&str> = rebuilt.iter().map(|(name, _)| name.as_str()).collect();
+        let Some(Value::Object(read)) = self.read_back(&candidate) else {
+            crate::surface::unbuilt::note_unbuilt_hit();
+            return Err(crate::surface::unbuilt::UnbuiltError::new_err(format!(
+                "a dump with exclude_defaults=True measuring {} against the default a rebuild made the class's is not \
+                 built: the native model cannot hold that default (area types)",
+                names.join(", ")
+            )));
+        };
+        Ok(names
+            .iter()
+            .filter_map(|name| {
+                read.get(*name)
+                    .map(|value| ((*name).to_string(), value.clone()))
+            })
+            .collect())
     }
 
     fn read_back(&self, candidate: &Value) -> Option<Value> {
@@ -2262,9 +2335,22 @@ impl<T: Serialize + DeserializeOwned> DefaultProbe<T> {
     /// field has no default.
     fn defaults_at(&self, path: &[Seg], names: &[String]) -> HashMap<String, Option<Value>> {
         let mut out: HashMap<String, Option<Value>> = HashMap::new();
+        let mut names: Vec<String> = names.to_vec();
+        // The top level of a class a rebuild changed a default of is measured
+        // against that default.
+        if path.is_empty()
+            && let Some(rebuilt) = &self.rebuilt
+        {
+            names.retain(|name| match rebuilt.get(name) {
+                Some(value) => {
+                    out.insert(name.clone(), Some(value.clone()));
+                    false
+                }
+                None => true,
+            });
+        }
         // A model that states its own defaults is taken at its word; the probe
         // only answers for what it leaves unsaid.
-        let mut names: Vec<String> = names.to_vec();
         if let Some(stated) = &self.stated {
             names.retain(|name| match field_at(stated, path, name) {
                 Some(value) => {
@@ -2420,7 +2506,14 @@ fn build_plan<T: Serialize + DeserializeOwned>(
                     .filter(|key| !computed(key))
                     .collect();
                 let defaults = match (is_model, ctx.opts.exclude_defaults, &ctx.probe) {
-                    (true, true, Some(probe)) => Some(probe.defaults_at(path, &names)),
+                    (true, true, Some(probe)) => {
+                        if !path.is_empty()
+                            && let Some(model) = model
+                        {
+                            crate::types::model_api::refuse_nested_rebuilt(model)?;
+                        }
+                        Some(probe.defaults_at(path, &names))
+                    }
                     _ => None,
                 };
                 for (name, child) in entries {
@@ -3099,6 +3192,8 @@ fn dump_plan<T: Serialize + DeserializeOwned>(
     opts: &DumpOptions,
     respelled: &[String],
 ) -> PyResult<DumpPlan> {
+    // Only the first plan of a dump is its own top level.
+    let rebuilt = REBUILT_DEFAULTS.with(|held| held.borrow_mut().take());
     if !opts.filters() {
         return Ok(DumpPlan::default());
     }
@@ -3114,6 +3209,7 @@ fn dump_plan<T: Serialize + DeserializeOwned>(
                 Some(stated) => Some(dump_value(stated)?),
                 None => None,
             },
+            rebuilt,
         )?),
         false => None,
     };

@@ -207,6 +207,13 @@ def test_interrupt_expiry_ms_follows_the_time_to_live() -> None:
     assert _engine(ttl=30)._interrupt_expiry_ms(1000) == 31_000
 
 
+def test_interrupt_expiry_ms_is_python_arithmetic_past_64_bits() -> None:
+    # The pin's `created_at_ms + seconds * 1000` on Python ints: no overflow.
+    assert _engine(ttl=30)._interrupt_expiry_ms(2**70) == 2**70 + 30_000
+    assert _engine(ttl=2**62)._interrupt_expiry_ms(1) == 1 + 2**62 * 1000
+    assert _engine(ttl=30)._interrupt_expiry_ms(1.5) == 30_001.5
+
+
 def test_project_public_turn_event_passes_an_ungated_event_and_stamps_a_stop() -> None:
     engine = _engine()
     start = TurnEvent(type=EventType.MESSAGE_START, run_id="run-1", payload={})

@@ -57,11 +57,12 @@ pub use serial::{
     admit_fresh_result_changed, answer_with_group_rules_held, assert_pause_envelope_matches_intent,
     calls_over_cap, circuit_breaker_corrective_text, circuit_breaker_track_and_maybe_trip,
     dispatch_tool_preapproved, dispatch_tool_with, durable_dispatch_start_with,
-    history_tool_result_is_terminal, invocation_record, is_runtime_internal_metadata_key,
-    mark_awaiting_external_call, mark_pending_approval, park_pause_interrupt, pin_keep_flag,
-    record_chunk_write_success, record_outcome_finished, record_outcome_started, replay_metadata,
-    result_block_from_outcome, rewrite_tool_result_events, safe_finalization_reason_suffix,
-    tool_is_delegation, tool_result_content_with_finalization_hint,
+    history_tool_result_is_terminal, interrupt_expiry_ms, invocation_record,
+    is_runtime_internal_metadata_key, mark_awaiting_external_call, mark_pending_approval,
+    park_pause_interrupt, pin_keep_flag, record_chunk_write_success, record_outcome_finished,
+    record_outcome_started, replay_metadata, result_block_from_outcome, rewrite_tool_result_events,
+    safe_finalization_reason_suffix, tool_is_delegation,
+    tool_result_content_with_finalization_hint,
 };
 
 pub use serial::{AdvertisedStamp, advertised_stamp, refuse_call_over_cap};

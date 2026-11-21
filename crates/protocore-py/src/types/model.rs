@@ -2269,10 +2269,10 @@ pub trait ModelHooks<T: pyo3::PyClass> {
         model: &str,
         kwargs: Option<&Bound<'_, PyDict>>,
     ) -> PyResult<()> {
-        let _ = (kwargs, model);
+        let _ = kwargs;
         let native = cls.py().get_type::<T>();
         subclass_module(cls.py())?.call_method1("install", (cls, native))?;
-        Ok(())
+        crate::types::model_api::inherit(cls, model)
     }
 }
 
@@ -3302,7 +3302,7 @@ macro_rules! frozen_py_model {
                     None => kwargs,
                 };
                 let bound = (&slf).into_pyobject(py)?.to_owned();
-                $crate::types::model_api::refuse_rebuilt_defaults_filter(&bound.get_type(), kwargs)?;
+                let rebuilt = $crate::types::model_api::rebuilt_defaults_for_dump(&bound.get_type(), kwargs)?;
                 // Nothing asked of the dump, and nothing in it that the
                 // model's serialisation writes otherwise than its fields
                 // hold: the fields, their containers copied.
@@ -3321,14 +3321,14 @@ macro_rules! frozen_py_model {
                 let value = &current;
                 let host = value.host.without(py, Self::MIRROR);
                 let given = slf.given.clone();
-                let dumped = $crate::types::pydantic::model_dump(
+                let dumped = $crate::types::pydantic::with_rebuilt_defaults(rebuilt, || $crate::types::pydantic::model_dump(
                     py,
                     &*value.inner,
                     &slf.given,
                     $crate::types::pydantic::written_in_python(&slf),
                     args,
                     kwargs,
-                )?;
+                ))?;
                 let dumped = $crate::types::pydantic::respelled_dump(py, slf, dumped)?;
                 let dumped = $crate::types::model::host_dump(py, $pyname, dumped, &host, &given, kwargs)?;
                 let dumped = $crate::types::model::dump_beyond_data(py, $pyname, Self::mapping_mirrors(py), bound.as_any(), &current.host, dumped, kwargs)?;
@@ -3348,7 +3348,7 @@ macro_rules! frozen_py_model {
                 kwargs: Option<&Bound<'_, pyo3::types::PyDict>>,
             ) -> PyResult<String> {
                 type Hooks = $crate::frozen_py_model!(@hooks $($hooks)?);
-                $crate::types::model_api::refuse_rebuilt_defaults_filter(&(&slf).into_pyobject(slf.py())?.get_type(), kwargs)?;
+                let rebuilt = $crate::types::model_api::rebuilt_defaults_for_dump(&(&slf).into_pyobject(slf.py())?.get_type(), kwargs)?;
                 if let Some(text) = <Hooks as $crate::types::model::ModelHooks<Self>>::dump_json((&slf).into_pyobject(slf.py())?.as_any(), kwargs) {
                     return text;
                 }
@@ -3366,13 +3366,13 @@ macro_rules! frozen_py_model {
                 let value = &current;
                 let host = value.host.without(py, Self::MIRROR);
                 let given = slf.given.clone();
-                let dumped = $crate::types::pydantic::model_dump_json(
+                let dumped = $crate::types::pydantic::with_rebuilt_defaults(rebuilt, || $crate::types::pydantic::model_dump_json(
                     &*value.inner,
                     &slf.given,
                     $crate::types::pydantic::written_in_python(&slf),
                     args,
                     kwargs,
-                )?;
+                ))?;
                 let text = $crate::types::pydantic::respelled_document(py, slf, dumped)?;
                 let text = $crate::types::model::host_dump_json(py, $pyname, text, &host, &given, kwargs)?;
                 $crate::types::model::dump_json_beyond_data(py, $pyname, Self::mapping_mirrors(py), bound.as_any(), &current.host, text, kwargs)
@@ -3725,8 +3725,13 @@ macro_rules! frozen_py_model {
                 Ok(())
             }
 
+            /// `context` is taken and goes nowhere: no validator of a native
+            /// model reads one (a subclass's validators and `model_post_init`
+            /// are handed it by `model/subclass.py`).
             #[classmethod]
-            fn model_validate(cls: &Bound<'_, pyo3::types::PyType>, obj: Bound<'_, PyAny>) -> PyResult<Py<Self>> {
+            #[pyo3(signature = (obj, *, context=None))]
+            fn model_validate(cls: &Bound<'_, pyo3::types::PyType>, obj: Bound<'_, PyAny>, context: Option<Bound<'_, PyAny>>) -> PyResult<Py<Self>> {
+                let _ = context;
                 type Hooks = $crate::frozen_py_model!(@hooks $($hooks)?);
                 if let Ok(own) = obj.cast::<Self>()
                     && (obj.get_type().is(cls) || obj.is_instance(cls)?)
@@ -3768,7 +3773,9 @@ macro_rules! frozen_py_model {
 
             /// Read one of these back out of the text it was written as.
             #[classmethod]
-            fn model_validate_json(cls: &Bound<'_, pyo3::types::PyType>, text: &str) -> PyResult<Py<Self>> {
+            #[pyo3(signature = (text, *, context=None))]
+            fn model_validate_json(cls: &Bound<'_, pyo3::types::PyType>, text: &str, context: Option<Bound<'_, PyAny>>) -> PyResult<Py<Self>> {
+                let _ = context;
                 type Hooks = $crate::frozen_py_model!(@hooks $($hooks)?);
                 let py = cls.py();
                 let built = (|| -> PyResult<Self> {

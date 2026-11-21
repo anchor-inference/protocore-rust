@@ -160,6 +160,7 @@ fn subclass_module(py: Python<'_>) -> PyResult<Bound<'_, PyModule>> {
                 py.get_type::<PyLoopConstants>(),
                 wrap_pyfunction!(relationship_error, py)?,
                 wrap_pyfunction!(from_values, py)?,
+                wrap_pyfunction!(rebuilds, py)?,
             ),
         )?;
         Ok(module.unbind())
@@ -592,6 +593,13 @@ thread_local! {
 /// `values`, which Pydantic validated (or a `model_construct` / `model_copy`
 /// wrote): the crate's snapshot of the declared fields, every value in the
 /// instance dictionary, and `fields_set` as the record of what was supplied.
+/// `model_rebuild(force=True)` calls so far (`model_api::rebuilds`): the
+/// Pydantic model of the extension's class is made again when it moved.
+#[pyfunction]
+fn rebuilds() -> u64 {
+    crate::types::model_api::rebuilds()
+}
+
 #[pyfunction]
 fn from_values<'py>(
     cls: &Bound<'py, PyType>,

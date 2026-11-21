@@ -34,9 +34,11 @@ An exception by name says how the wheel refuses a redefinition of the name,
 so a host's override is never passed over in silence (``loud``):
 
 * ``refused`` - ``protocore._rs.unbuilt_steps()`` lists the name for the
-  class (a subclass defining it fails when its class statement runs, an
-  instance of a class with a dictionary when the name is assigned); checked
-  against the table;
+  class, and the wheel refuses it when it is tried: a subclass defining it
+  fails with ``UnbuiltError`` when its class statement runs, and on an
+  object of a class with a dictionary a write of the name fails the same way
+  and leaves the dictionary without it. Checked by doing both, not by the
+  table's flag;
 * ``sealed`` - the wheel's class cannot be subclassed and its objects carry
   no dictionary; checked.
 
@@ -47,6 +49,11 @@ reference's venv of the upstream step is used (``target/gate/venv-reference``,
 made when it is not this pin's); without ``--wheel-python`` the gate's wheel
 (given by ``GATE_WHEELS_FROM`` or built and kept by its key, as the upstream
 step takes it) is installed in ``target/gate/venv-member-parity``.
+
+Every row of the table is held to its word the same way, whether or not an
+exception names it: each name refused on a subclass, and each name of a row
+with ``instance`` refused when written onto an object of the class the probe
+builds (a row with ``instance`` for a class it builds no object of fails).
 
 Exit 0 when every gap is excepted and every exception holds; 1 otherwise.
 The last lines are the summary block.
@@ -153,6 +160,7 @@ def judge(inventory: dict, looked: dict, exceptions: dict) -> tuple[list[str], d
                     problems.append(f"stale exception: {scope} {owner}.{name} resolves on the wheel now "
                                     f"(or is not a member of the pin's): remove it")
                 problems.extend(_loud_problems(scope, owner, name, entry, looked))
+    problems.extend(_table_problems(looked))
     for rule_id in ("abc",):
         if covered[rule_id] != rules[rule_id]["expect"]:
             problems.append(f"rule {rule_id}: covers {covered[rule_id]} gaps, expect = {rules[rule_id]['expect']}")
@@ -168,13 +176,33 @@ def _loud_problems(scope: str, owner: str, name: str, entry: dict, looked: dict)
         steps = looked["steps"].get(cls, {})
         if name not in steps:
             return [f"loud = refused: unbuilt_steps() does not list {cls}.{name}"]
-        if scope == "object" and looked["has_dict"].get(owner) and not steps[name]:
-            return [f"loud = refused: {cls}.{name} is refused on a subclass only, and the object has a "
-                    f"dictionary it could be written into"]
+        tried = looked["refusals"]
+        if scope == "object" and looked["has_dict"].get(owner):
+            answer = tried["object"].get(cls, {}).get(name, "not tried")
+            if answer != "refused":
+                return [f"loud = refused: writing {cls}.{name} onto the object the probe built is not refused "
+                        f"({answer}), and the object has a dictionary it could be written into"]
     elif loud == "sealed":
         if looked["sealed"].get(cls) is not True:
             return [f"loud = sealed: {cls} can be subclassed or carries a dictionary on the wheel"]
     return []
+
+
+def _table_problems(looked: dict) -> list[str]:
+    """Every name of ``unbuilt_steps()`` refused when it is tried: on a
+    subclass, and on an object for a row with ``instance``."""
+    problems = []
+    tried = looked["refusals"]
+    for cls, names in sorted(looked["steps"].items()):
+        for name, instance in sorted(names.items()):
+            answer = tried["subclass"].get(cls, {}).get(name, "not tried")
+            if answer != "refused":
+                problems.append(f"refusal: a subclass of {cls} defining {name} is not refused ({answer})")
+            if instance:
+                answer = tried["object"].get(cls, {}).get(name, "not tried")
+                if answer != "refused":
+                    problems.append(f"refusal: writing {cls}.{name} onto an object is not refused ({answer})")
+    return problems
 
 
 def main() -> int:

@@ -36,6 +36,10 @@ from pydantic import BaseModel, ConfigDict, model_validator
 _NATIVE: Any = None
 _RELATIONSHIP_ERROR: Any = None
 _FROM_VALUES: Any = None
+#: ``model_rebuild(force=True)`` calls so far, and how many there had been
+#: when the extension's class's model was made: it is made again after one.
+_REBUILDS: Any = None
+_BASE_MADE_AT = -1
 
 #: A Python subclass's body as written (everything ``class`` put in its
 #: namespace), taken off the class when it is created.
@@ -60,9 +64,9 @@ _INSTALLED = ("__new__", "model_validate", "model_validate_json", "model_validat
               "__get_pydantic_json_schema__", "__repr_args__", "__rich_repr__", "__pretty__")
 
 
-def install(native: type, relationship_error: Any, from_values: Any) -> None:
-    global _NATIVE, _RELATIONSHIP_ERROR, _FROM_VALUES
-    _NATIVE, _RELATIONSHIP_ERROR, _FROM_VALUES = native, relationship_error, from_values
+def install(native: type, relationship_error: Any, from_values: Any, rebuilds: Any) -> None:
+    global _NATIVE, _RELATIONSHIP_ERROR, _FROM_VALUES, _REBUILDS
+    _NATIVE, _RELATIONSHIP_ERROR, _FROM_VALUES, _REBUILDS = native, relationship_error, from_values, rebuilds
 
 
 def _base_model() -> type[BaseModel]:
@@ -88,9 +92,35 @@ def _base_model() -> type[BaseModel]:
     return type(BaseModel)(_NATIVE.__name__, (BaseModel,), namespace)
 
 
+def _stated_defaults() -> tuple:
+    """What the extension's class's fields state as their defaults now: the
+    objects themselves, compared by identity."""
+    return tuple((info.default, info.default_factory) for info in _NATIVE.model_fields.values())
+
+
+#: ``_stated_defaults()`` when the extension's class's model was made.
+_BASE_STATED: tuple = ()
+
+
+def _base_of_a_subclass() -> type[BaseModel]:
+    """The model a subclass made now is built on: Pydantic copies the parent's
+    fields as they stand when the subclass's class statement runs, a default
+    assigned and not rebuilt yet included; the extension's class's own model
+    stays as its last rebuild made it."""
+    model = model_of(_NATIVE)
+    if all(a is b for pair_a, pair_b in zip(_stated_defaults(), _BASE_STATED, strict=True)
+           for a, b in zip(pair_a, pair_b, strict=True)):
+        return model
+    return _base_model()
+
+
 def model_of(cls: type) -> type[BaseModel]:
     """The Pydantic model that answers for ``cls`` (the extension's class or a subclass)."""
+    global _BASE_MADE_AT, _BASE_STATED
     with _LOCK:
+        if cls is _NATIVE and _BASE_MADE_AT != _REBUILDS():
+            # A rebuild changed what the class's fields are made with.
+            _MODELS.pop(cls, None)
         model = _MODELS.get(cls)
         if model is not None:
             if not model.__pydantic_complete__ and cls in _LOCALS:
@@ -103,9 +133,11 @@ def model_of(cls: type) -> type[BaseModel]:
                                     raise_errors=False)
             return model
         if cls is _NATIVE:
+            _BASE_MADE_AT, _BASE_STATED = _REBUILDS(), _stated_defaults()
             model = _base_model()
         else:
-            bases = tuple(model_of(base) if isinstance(base, type) and issubclass(base, _NATIVE) else base
+            bases = tuple((_base_of_a_subclass() if base is _NATIVE else model_of(base))
+                          if isinstance(base, type) and issubclass(base, _NATIVE) else base
                           for base in cls.__bases__)
             namespace = dict(_BODIES[cls])
             namespace["__module__"] = cls.__module__
@@ -256,6 +288,9 @@ def init_subclass(cls: type, **kwargs: Any) -> None:
     parent = next((base.__dict__["model_config"] for base in cls.__mro__[1:]
                    if "model_config" in base.__dict__), {})
     cls.model_config = {**parent, **(body.get("model_config") or {})}
+    # Made now, as Pydantic makes a model when its class statement runs: it
+    # takes its parent's fields as they stand at this moment.
+    model_of(cls)
 
 
 def _new(cls: type, /, **data: Any) -> Any:

@@ -941,6 +941,41 @@ impl PyFieldInfo {
         Ok(factory.call0()?.unbind())
     }
 
+    /// `copy.copy(info)`: a field of its own with what this one states now
+    /// (a default a caller assigned included), as Pydantic copies a parent's
+    /// `FieldInfo` into a subclass when the subclass is made; a default
+    /// assigned to one afterwards is not the other's.
+    fn __copy__(&self, py: Python<'_>) -> Self {
+        let once = |cell: &OnceLock<Py<PyAny>>| {
+            let out = OnceLock::new();
+            if let Some(value) = cell.get() {
+                let _ = out.set(value.clone_ref(py));
+            }
+            out
+        };
+        let assigned = self.assigned(|a| Assigned {
+            default: a.default.as_ref().map(|d| d.clone_ref(py)),
+            factory: a.factory.as_ref().map(|f| f.clone_ref(py)),
+        });
+        Self {
+            annotation: self.annotation.clone(),
+            module: self.module.clone(),
+            required: self.required,
+            description: self.description.clone(),
+            default: self.default.clone(),
+            factory: self.factory.clone(),
+            metadata: self.metadata.clone(),
+            resolved: once(&self.resolved),
+            rebuilt: once(&self.rebuilt),
+            fallback: once(&self.fallback),
+            made_by: once(&self.made_by),
+            assigned: protocore::exec::lock::LevelLock::new(
+                protocore::exec::lock::Level::Cell,
+                assigned,
+            ),
+        }
+    }
+
     fn is_required(&self, py: Python<'_>) -> PyResult<bool> {
         if self.assigned(|a| a.default.is_none() && a.factory.is_none()) {
             return Ok(self.required);

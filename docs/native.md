@@ -464,9 +464,15 @@ page of the area that has them under "Known differences".
     reason for each class, is `export/gate/member_parity.toml`, and the
     table the wheel enforces is `protocore._rs.unbuilt_steps()`): a subclass
     that defines one fails with `UnbuiltError` naming the step when its class
-    statement runs; an instance of a class whose objects carry a dictionary
-    (`ToolDispatcher`, `ContextManager`, `ListProviderChain`,
-    `ContextWindowResolver`) refuses it when it is assigned; the classes that
+    statement runs. That is when the class is defined, not when it is first
+    used: a host module that declares such a subclass at its top level fails
+    to import, with the `UnbuiltError` raised from the class statement, even
+    if nothing ever builds an instance of the class. An instance of a class
+    whose objects carry a dictionary (`ToolDispatcher`, `ContextManager`,
+    `ListProviderChain`, `ContextWindowResolver`) refuses every name of every
+    row of its class when it is assigned (the chain and the resolver have a
+    row of steps and a row of state; both refuse), in the class's own native
+    `__setattr__`, which costs an assignment no Python frame; the classes that
     cannot be subclassed and whose objects have no dictionary
     (`TokenEstimator`, `Ledger`, `TurnPolicyRegistry`, `TerminalNudgePolicy`,
     ...) refuse it as any such class does. The private state the pin's
@@ -475,8 +481,10 @@ page of the area that has them under "Known differences".
     on the class object itself (`ToolDispatcher._fail = f`) is not seen. Why
     not removed: calling into Python for each step would put a call into the
     interpreter on every tool call, hook and request; the gate check
-    `member_parity` holds every pin name not built to this list, and fails
-    on a new one.
+    `member_parity` holds every pin name not built to this list, fails on a
+    new one, and tries each refusal: a subclass defining every name of the
+    table, and a write of every name of a row for objects onto an object it
+    builds.
 
 22. **What Pydantic's class-level names cannot do on a native model.** Every
     native model answers `model_rebuild`, `model_computed_fields`,
@@ -485,17 +493,39 @@ page of the area that has them under "Known differences".
     `parse_raw`, `parse_file`, `from_orm`, `construct`, `schema`,
     `schema_json`, `validate`, `update_forward_refs`) as the installed
     Pydantic does, with its deprecation warnings
-    ([`native/types.md`](native/types.md)). Refused with `UnbuiltError`: a
-    dump with `exclude_defaults=True` of a class a `model_rebuild(force=True)`
-    gave another default (the dump measures against the catalog's default);
-    `copy(include=..., exclude=...)` (Pydantic's copy leaves a declared field
-    out of the instance, which a native model cannot); `model_validate_strings`
-    with `strict`, `extra` or `context`; a `model_rebuild(force=True)` that
-    changes a default of a model whose constructor is not the model base's
-    (`ConstantGroup`); `ConstantGroup.model_construct` of a value of another
-    type or without a required field (the pin's holds it unvalidated). Why
-    not removed: each needs a native model to hold what its typed value has
-    no place for.
+    ([`native/types.md`](native/types.md)). A default a
+    `model_rebuild(force=True)` made the class's is what its constructors
+    fill in, what its schema states, what a dump with `exclude_defaults=True`
+    measures the class's own fields against, and what a subclass made
+    afterwards inherits (a subclass made before keeps the default it was
+    made with), as on the pin. A `model_post_init` a subclass defines is
+    called where Pydantic calls it, with the call's `context`. Refused with
+    `UnbuiltError`: a dump with `exclude_defaults=True` that reaches a native
+    model nested in the dumped one while a rebuild changed a default of the
+    nested model's class (the nested part is measured against the catalog's
+    defaults); `copy(include=..., exclude=...)` (Pydantic's copy leaves a
+    declared field out of the instance, which a native model cannot);
+    `model_validate_strings` with `strict` or `extra`; a
+    `model_rebuild(force=True)` that changes a default of a model whose
+    constructor is not the model base's (`ConstantGroup`);
+    `ConstantGroup.model_construct` of a value of another type or without a
+    required field (the pin's holds it unvalidated); a subclass of
+    `ConstantGroup` that defines `model_post_init`, when its class statement
+    runs (the group's constructors are the crate's and call no
+    `model_post_init`). Why not removed: each needs a native model to hold
+    what its typed value has no place for, or a constructor the crate does
+    not route through Python.
+
+23. **A parked wait whose expiry does not fit in 64 bits.** The pin computes
+    `created_at_ms + pending_interrupt_ttl_seconds * 1000` on Python ints and
+    parks the interrupt with whatever that is. A parked interrupt of the
+    crate holds its expiry in 64 bits, so `mark_pending_approval`,
+    `mark_awaiting_answer` and a wait the turn parks refuse with
+    `UnbuiltError` when the sum does not fit, rather than wrap or clamp it;
+    `engine._interrupt_expiry_ms(created_at_ms)` itself answers as the pin's,
+    on Python ints. Why not removed: a time to live of more than 290 million
+    years has no use, and holding an unbounded integer in every interrupt
+    would cost each one a Python object.
 
 No longer a deviation, so as not to be looked for here: a bundle a host's
 `build_context` returns with budgets other than the engine's rc's sizes the
@@ -707,6 +737,31 @@ The benchmark and the engine's own tests build the native turn on private
 native twins of six adapters, `protocore._rs._testing`, which are not part
 of the package. Tests: `test_providers_tests_support_parity.py`,
 `test_integration_text_turn.py`.
+
+### Fixed since `4925f362`
+
+Each now behaves as the pin, with a test that fails on `4925f362`.
+
+- **`ListProviderChain` and `ContextWindowResolver` took their private
+  state on an object** (`chain._index = 0`, `resolver._resolved = {}`):
+  only the first row of a class's table was guarded. One refusal per
+  class knows every row, and the gate check `member_parity` tries every
+  name. Tests: `test_unbuilt_steps.py`, `test_gate_member_parity.py`.
+- **A subclass's `model_post_init` was never called.** It is now, on what
+  each constructor, `model_validate`, `model_validate_json`,
+  `model_validate_strings` and `model_construct` builds, with the call's
+  `context` (and not on a copy or an instance handed back as it is);
+  `model_validate` and `model_validate_json` of a native model take
+  `context`, as Pydantic's do. Test: `test_types_model_post_init.py`.
+- **A subclass made after a `model_rebuild` kept the catalog's default**,
+  and one made before took the rebuilt one: each subclass holds a copy of
+  its parent's fields as they stood when it was made. `QueryEngineConfig()`
+  builds its `rc` with the rebuilt default. A dump with
+  `exclude_defaults=True` after a rebuild measures against the rebuilt
+  default instead of refusing. Tests: `test_types_model_rebuild_subclass.py`,
+  `test_types_pydantic_api.py`.
+- **`_interrupt_expiry_ms` overflowed past 64 bits.** Test:
+  `test_engine_surface_members.py`.
 
 ### Fixed since `44b8bd16`
 

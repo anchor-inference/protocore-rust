@@ -11,6 +11,9 @@ runs, and an instance refuses the name when it is assigned
 """
 from __future__ import annotations
 
+import importlib
+import re
+
 import pytest
 
 from protocore._rs import UnbuiltError, unbuilt_steps
@@ -23,6 +26,8 @@ from protocore.runtime.tool_permission import ToolPermissionGate
 from protocore.runtime.tool_registry import ToolRegistry
 from protocore.runtime.turn_policies.provider_failure import ProviderFailurePolicy
 from protocore.contracts.tool_roles import EMPTY_TOOL_ROLE_MAP
+from protocore.providers.chain import ChainRung, ListProviderChain
+from protocore.providers.context_window import ContextWindowResolver
 from protocore.tests_support.adapters import InMemoryBlobStore, InMemoryLLMProvider
 
 
@@ -119,3 +124,70 @@ def test_the_table_names_every_refused_class() -> None:
     assert all(row["names"] and row["why"] for row in rows)
     dispatcher = next(r for r in rows if r["class"].endswith(".ToolDispatcher"))
     assert dispatcher["instance"] is True and "_post_tool_use" in dispatcher["names"]
+
+
+#: An object of every class whose table rows refuse names on its objects.
+_BUILT = {
+    "protocore.runtime.tool_dispatch.ToolDispatcher": _dispatcher,
+    "protocore.providers.chain.ListProviderChain":
+        lambda: ListProviderChain([ChainRung(name="a", model="m", provider=InMemoryLLMProvider())]),
+    "protocore.providers.context_window.ContextWindowResolver": ContextWindowResolver,
+    "protocore.runtime.context.manager.ContextManager":
+        lambda: ContextManager(rc=LoopConstants(model_context_window=4096), blob_store=InMemoryBlobStore(),
+                               compaction_llm=InMemoryLLMProvider()),
+}
+
+_ON_OBJECTS = [(row["class"], name) for row in unbuilt_steps() if row["instance"] for name in row["names"]]
+_EVERY = [(row["class"], name) for row in unbuilt_steps() for name in row["names"]]
+
+
+def _class(qualname: str) -> type:
+    module, _, name = qualname.rpartition(".")
+    return getattr(importlib.import_module(module), name)
+
+
+def test_every_class_refusing_names_on_its_objects_is_built_here() -> None:
+    assert {cls for cls, _ in _ON_OBJECTS} == set(_BUILT)
+
+
+def test_a_chain_refuses_its_state_on_an_object_and_not_only_its_steps() -> None:
+    # The chain has two rows, its steps and its state: both refuse.
+    chain = _BUILT["protocore.providers.chain.ListProviderChain"]()
+    with pytest.raises(UnbuiltError, match=r"ListProviderChain\._index is not built yet: ListProviderChain object"):
+        chain._index = 0
+    with pytest.raises(UnbuiltError, match=r"ListProviderChain\._providers is not built yet"):
+        chain._providers = []
+    with pytest.raises(UnbuiltError, match=r"ListProviderChain\._window is not built yet"):
+        chain._window = None
+    assert "_index" not in vars(chain) and "_providers" not in vars(chain)
+    chain.a_hosts_note = 1
+    assert chain.a_hosts_note == 1
+
+
+def test_a_window_resolver_refuses_its_state_on_an_object() -> None:
+    resolver = ContextWindowResolver()
+    with pytest.raises(UnbuiltError, match=r"ContextWindowResolver\._resolved is not built yet"):
+        resolver._resolved = {}
+    with pytest.raises(UnbuiltError, match=r"ContextWindowResolver\._ask is not built yet"):
+        resolver._ask = None
+    assert "_resolved" not in vars(resolver)
+    resolver.note = 2
+    del resolver.note
+    assert not hasattr(resolver, "note")
+
+
+@pytest.mark.parametrize(("qualname", "name"), _ON_OBJECTS, ids=[f"{c.rsplit('.', 1)[1]}.{n}" for c, n in _ON_OBJECTS])
+def test_every_name_of_every_row_is_refused_on_an_object(qualname: str, name: str) -> None:
+    obj = _BUILT[qualname]()
+    sentinel = object()
+    short = qualname.rsplit(".", 1)[1]
+    with pytest.raises(UnbuiltError, match=re.escape(f"{short}.{name} is not built yet: {short} object")):
+        setattr(obj, name, sentinel)
+    assert vars(obj).get(name) is not sentinel
+
+
+@pytest.mark.parametrize(("qualname", "name"), _EVERY, ids=[f"{c.rsplit('.', 1)[1]}.{n}" for c, n in _EVERY])
+def test_every_name_of_every_row_is_refused_on_a_subclass(qualname: str, name: str) -> None:
+    short = qualname.rsplit(".", 1)[1]
+    with pytest.raises(UnbuiltError, match=re.escape(f"{short}.{name} is not built yet: _Host defines it")):
+        type("_Host", (_class(qualname),), {name: lambda self, *a, **k: None})
