@@ -34,10 +34,21 @@ async def _nothing(_engine: Any) -> Any:
 
 
 async def test_a_replaced_private_step_is_refused() -> None:
-    class Mine(LongFileConvergencePolicy):
-        async def _converge(self, turn: Any) -> Any:  # pragma: no cover - never reached
-            yield None
+    # A subclass that redefines the step is refused where it is made.
+    with pytest.raises(UnbuiltError, match="_converge"):
+        class Mine(LongFileConvergencePolicy):
+            async def _converge(self, turn: Any) -> Any:  # pragma: no cover - never reached
+                yield None
 
+
+async def test_a_step_replaced_on_the_class_is_refused_when_applied() -> None:
+    class Mine(LongFileConvergencePolicy):
+        pass
+
+    async def _converge(self: Any, turn: Any) -> Any:  # pragma: no cover - never reached
+        yield None
+
+    Mine._converge = _converge  # type: ignore[attr-defined]
     policy = Mine(seal=_nothing, drive=_nothing)
     # ``apply`` is an async generator function, as the pin's: the refusal
     # comes with its first step.

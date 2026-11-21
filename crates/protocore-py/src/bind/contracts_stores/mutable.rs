@@ -159,6 +159,16 @@ macro_rules! mutable_dataclass {
                 Self::__getattr__(slf, name)
             }
 
+            /// The same read for the field descriptors `types::dataclass`
+            /// puts on the class (`IntentRecord.state` is the slot's
+            /// descriptor, as on the pin's `slots=True` dataclass).
+            fn __protocore_field__(
+                slf: &pyo3::Bound<'_, Self>,
+                name: &str,
+            ) -> pyo3::PyResult<pyo3::Py<pyo3::PyAny>> {
+                Self::__getattr__(slf, name)
+            }
+
             fn __getattr__(
                 slf: &pyo3::Bound<'_, Self>,
                 name: &str,

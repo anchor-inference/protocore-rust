@@ -1103,6 +1103,95 @@ fn first_unheld(snapshot: &Map<String, Value>) -> Option<String> {
     None
 }
 
+/// `await self._restore_provider_chain_position(snapshot)` (`:3555`): the
+/// run put back on the chain rung it had reached, by a walk relative to
+/// where the chain stands; the snapshot's model name is what the caller
+/// applies to the config, returned. A refusal changes nothing the caller
+/// has not been told of (the chain cursor is one-way, as in the reference).
+async fn seat_provider_chain(
+    engine: &QueryEngine,
+    cx: &CallCx,
+    snapshot: &Map<String, Value>,
+) -> Result<String, ResumeError> {
+    let persisted_model = match snapshot.get("model_name") {
+        Some(Value::String(name)) if !name.is_empty() => name.clone(),
+        _ => return Err(refused("snapshot is missing model_name")),
+    };
+    let advances = as_snapshot_count(snapshot.get("provider_chain_advances"));
+    let walked = engine.with_state_host(|s| s.provider_chain_advances);
+    match cx.ports().provider_chain.clone() {
+        None if advances > 0 => {
+            return Err(refused(
+                "snapshot records a demoted provider but this engine has no provider chain to \
+                 re-seat it on",
+            ));
+        }
+        None => {}
+        Some(chain) => {
+            if walked > advances {
+                return Err(refused(format!(
+                    "snapshot records position {advances} but this run has already advanced to \
+                     {walked}; the chain cursor does not rewind"
+                )));
+            }
+            if advances > 0 {
+                let rung = match snapshot.get("provider_chain_model_name") {
+                    Some(Value::String(name)) if !name.is_empty() => name.clone(),
+                    _ => return Err(refused("snapshot is missing provider_chain_model_name")),
+                };
+                let rung_repr = crate::contracts::config::python_str_repr(&rung);
+                let seated_on = chain.current_model_name(cx).map_err(TurnError::from)?;
+                // The walk is relative: forward by what is left between where
+                // the chain stands and where the snapshot says it should be.
+                for _ in walked..advances {
+                    if !chain
+                        .advance(cx, "snapshot_restore")
+                        .await
+                        .map_err(TurnError::from)?
+                    {
+                        return Err(refused(format!(
+                            "provider chain is exhausted before reaching the snapshot rung \
+                             {rung_repr}"
+                        )));
+                    }
+                }
+                if chain.current_model_name(cx).map_err(TurnError::from)? != rung {
+                    return Err(refused(format!(
+                        "provider chain does not contain the snapshot rung {rung_repr} at \
+                         position {advances}"
+                    )));
+                }
+                // `self.llm = chain.current()`: the whole provider moves.
+                let llm = chain.current(cx).map_err(TurnError::from)?;
+                engine.replace_llm(llm, None);
+                engine.with_state_host(|s| {
+                    s.provider_chain_advances = advances;
+                    if seated_on != rung {
+                        // Announced by the next drive (`_restored_model_change`).
+                        s.restored_model_change = Some((seated_on, rung));
+                    }
+                });
+            }
+        }
+    }
+    Ok(persisted_model)
+}
+
+/// `await engine._restore_provider_chain_position(snapshot)` on its own
+/// (`query_engine.py:3555`): the rung re-seated as the resume re-seats it,
+/// and the snapshot's `model_name` applied to the engine's config.
+pub async fn restore_provider_chain_position(
+    engine: &QueryEngine,
+    cx: &CallCx,
+    snapshot: &Map<String, Value>,
+) -> Result<String, ResumeError> {
+    let persisted_model = seat_provider_chain(engine, cx, snapshot).await?;
+    let mut config = (*engine.config()).clone();
+    config.model_name = persisted_model.clone();
+    engine.set_config(config);
+    Ok(persisted_model)
+}
+
 /// `await engine.resume_from_snapshot(snapshot)`, on a snapshot already at
 /// the current schema.
 pub async fn resume_from_snapshot(
@@ -1327,67 +1416,7 @@ async fn resume_pulled(
     }
 
     // `await self._restore_provider_chain_position(snapshot)` (`:3776`).
-    let persisted_model = match snapshot.get("model_name") {
-        Some(Value::String(name)) if !name.is_empty() => name.clone(),
-        _ => return Err(refused("snapshot is missing model_name")),
-    };
-    let advances = as_snapshot_count(snapshot.get("provider_chain_advances"));
-    let walked = engine.with_state_host(|s| s.provider_chain_advances);
-    match cx.ports().provider_chain.clone() {
-        None if advances > 0 => {
-            return Err(refused(
-                "snapshot records a demoted provider but this engine has no provider chain to \
-                 re-seat it on",
-            ));
-        }
-        None => {}
-        Some(chain) => {
-            if walked > advances {
-                return Err(refused(format!(
-                    "snapshot records position {advances} but this run has already advanced to \
-                     {walked}; the chain cursor does not rewind"
-                )));
-            }
-            if advances > 0 {
-                let rung = match snapshot.get("provider_chain_model_name") {
-                    Some(Value::String(name)) if !name.is_empty() => name.clone(),
-                    _ => return Err(refused("snapshot is missing provider_chain_model_name")),
-                };
-                let rung_repr = crate::contracts::config::python_str_repr(&rung);
-                let seated_on = chain.current_model_name(cx).map_err(TurnError::from)?;
-                // The walk is relative: forward by what is left between where
-                // the chain stands and where the snapshot says it should be.
-                for _ in walked..advances {
-                    if !chain
-                        .advance(cx, "snapshot_restore")
-                        .await
-                        .map_err(TurnError::from)?
-                    {
-                        return Err(refused(format!(
-                            "provider chain is exhausted before reaching the snapshot rung \
-                             {rung_repr}"
-                        )));
-                    }
-                }
-                if chain.current_model_name(cx).map_err(TurnError::from)? != rung {
-                    return Err(refused(format!(
-                        "provider chain does not contain the snapshot rung {rung_repr} at \
-                         position {advances}"
-                    )));
-                }
-                // `self.llm = chain.current()`: the whole provider moves.
-                let llm = chain.current(cx).map_err(TurnError::from)?;
-                engine.replace_llm(llm, None);
-                engine.with_state_host(|s| {
-                    s.provider_chain_advances = advances;
-                    if seated_on != rung {
-                        // Announced by the next drive (`_restored_model_change`).
-                        s.restored_model_change = Some((seated_on, rung));
-                    }
-                });
-            }
-        }
-    }
+    let persisted_model = seat_provider_chain(engine, cx, snapshot).await?;
     let mut new_config = (*config).clone();
     new_config.model_name = persisted_model;
     engine.set_config(new_config);

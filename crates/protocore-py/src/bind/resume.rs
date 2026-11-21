@@ -30,7 +30,7 @@ mod awaiting;
 mod background;
 mod catalog;
 mod dataclass;
-mod engine_methods;
+pub(crate) mod engine_methods;
 mod entry;
 pub(crate) mod history_marker;
 mod interrupts;
