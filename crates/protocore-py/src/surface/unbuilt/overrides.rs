@@ -19,8 +19,12 @@
 //!   why the native class does not call it (the class's own
 //!   `__init_subclass__`, when it had one, runs first);
 //! * on an instance (`instance`), for a class whose objects carry a
-//!   dictionary: the class's `__setattr__` refuses the name the same way
-//!   and passes every other one to the `__setattr__` it had.
+//!   dictionary: the class's own native `__setattr__` asks
+//!   [`refuse_assignment`], which refuses the name the same way, and writes
+//!   every other one as `object.__setattr__` does.
+//!
+//! A class has one hook for all of its rows (`ListProviderChain` has a row
+//! of steps and a row of state), so every name of every row is refused.
 //!
 //! Nothing is added to a call of the class or to any method the turn runs.
 //! `unbuilt_steps()` lists the table for the gate (`member_parity`), which
@@ -175,37 +179,60 @@ fn refusal(steps: &Steps, owner: &str, name: &str) -> PyErr {
     ))
 }
 
+/// The rows of [`STEPS`] for one class, in table order.
+fn rows_of(module: &str, class: &str) -> impl Iterator<Item = &'static Steps> {
+    STEPS
+        .iter()
+        .filter(move |steps| steps.class == class && steps.module == module)
+}
+
 /// The first class of `sub`'s MRO above `native` whose own dictionary
-/// defines a step of `steps`.
+/// defines a step of any row of `native`'s.
 fn refuse_subclass(
     sub: &Bound<'_, PyType>,
     native: &Bound<'_, PyType>,
-    steps: &'static Steps,
+    rows: &[&'static Steps],
 ) -> PyResult<()> {
     for klass in sub.mro().iter() {
         if klass.is(native) {
             break;
         }
         let own = klass.getattr("__dict__")?;
-        for name in steps.names {
-            if own.contains(*name)? {
-                return Err(refusal(
-                    steps,
-                    &klass.getattr("__qualname__")?.extract::<String>()?,
-                    name,
-                ));
+        for steps in rows {
+            for name in steps.names {
+                if own.contains(*name)? {
+                    return Err(refusal(
+                        steps,
+                        &klass.getattr("__qualname__")?.extract::<String>()?,
+                        name,
+                    ));
+                }
             }
         }
     }
     Ok(())
 }
 
-fn install_one(py: Python<'_>, class: &Bound<'_, PyType>, steps: &'static Steps) -> PyResult<()> {
+/// One `__init_subclass__` for the class, knowing every row of it.
+fn install_class(
+    py: Python<'_>,
+    class: &Bound<'_, PyType>,
+    rows: Vec<&'static Steps>,
+) -> PyResult<()> {
     let builtins = py.import("builtins")?;
     let classmethod = builtins.getattr("classmethod")?;
     // What a subclass's creation called on this class before: the class's
     // own hook (a model's), else whatever its bases answer.
     let own = class.getattr("__dict__")?;
+    // An object with a dictionary refuses the steps of an `instance` row in
+    // the class's own native `__setattr__`, through [`refuse_assignment`]:
+    // a class without one would take the names in silence.
+    if rows.iter().any(|steps| steps.instance) && !own.contains("__setattr__")? {
+        return Err(pyo3::exceptions::PyRuntimeError::new_err(format!(
+            "{}.{} refuses steps on its objects but defines no __setattr__ of its own to refuse them in",
+            rows[0].module, rows[0].class
+        )));
+    }
     let previous = own.get_item("__init_subclass__").ok().map(Bound::unbind);
     let native = class.clone().unbind();
     let hook = pyo3::types::PyCFunction::new_closure(
@@ -231,54 +258,25 @@ fn install_one(py: Python<'_>, class: &Bound<'_, PyType>, steps: &'static Steps)
                         .call((), kwargs)?;
                 }
             }
-            refuse_subclass(&sub, native, steps)
+            refuse_subclass(&sub, native, &rows)
         },
     )?;
     class.setattr("__init_subclass__", classmethod.call1((hook,))?)?;
-    // A class with an assignment of its own (`ContextManager`) refuses the
-    // steps there ([`refuse_assignment`]): its slot cannot be wrapped from
-    // Python on every interpreter (3.12 refuses to apply the native slot
-    // through a wrapper of another type).
-    if steps.instance && !own.contains("__setattr__")? {
-        let setattr = class.getattr("__setattr__")?.unbind();
-        let guard = pyo3::types::PyCFunction::new_closure(
-            py,
-            None,
-            None,
-            move |args: &Bound<'_, PyTuple>, _kwargs: Option<&Bound<'_, PyDict>>| -> PyResult<()> {
-                let py = args.py();
-                let name = args.get_item(1)?;
-                if let Ok(text) = name.extract::<&str>()
-                    && steps.names.contains(&text)
-                {
-                    let owner = format!("{} object", args.get_item(0)?.get_type().qualname()?);
-                    return Err(refusal(steps, &owner, text));
-                }
-                setattr.bind(py).call1(args)?;
-                Ok(())
-            },
-        )?;
-        let method = bound_setattr(py, guard.into_any())?;
-        class.setattr("__setattr__", method)?;
-    }
     Ok(())
 }
 
 /// The refusal of an assignment of `name` to an object of the class
-/// `module.class`, for a class whose own `__setattr__` asks it (one of
-/// [`STEPS`] with `instance`); `Ok` for any other name.
+/// `module.class`, asked by the class's own `__setattr__` (every class with
+/// an `instance` row of [`STEPS`] has one); `Ok` for any other name. Every
+/// `instance` row of the class counts.
 pub(crate) fn refuse_assignment(
     obj: &Bound<'_, PyAny>,
     module: &str,
     class: &str,
     name: &str,
 ) -> PyResult<()> {
-    for steps in STEPS {
-        if steps.instance
-            && steps.class == class
-            && steps.module == module
-            && steps.names.contains(&name)
-        {
+    for steps in rows_of(module, class) {
+        if steps.instance && steps.names.contains(&name) {
             let owner = format!("{} object", obj.get_type().qualname()?);
             return Err(refusal(steps, &owner, name));
         }
@@ -286,29 +284,20 @@ pub(crate) fn refuse_assignment(
     Ok(())
 }
 
-/// `guard` as a function that binds to an instance (a builtin closure does
-/// not), so it can stand as a class's `__setattr__`.
-fn bound_setattr<'py>(py: Python<'py>, guard: Bound<'py, PyAny>) -> PyResult<Bound<'py, PyAny>> {
-    let ns = PyDict::new(py);
-    ns.set_item("guard", guard)?;
-    py.run(
-        c"def __setattr__(self, name, value):\n    guard(self, name, value)\n",
-        Some(&ns),
-        None,
-    )?;
-    ns.get_item("__setattr__")?
-        .ok_or_else(|| pyo3::exceptions::PyRuntimeError::new_err("__setattr__ was not defined"))
-}
-
-/// Put the refusals on every class of [`STEPS`]; run once every class is
-/// registered.
+/// Put the refusals on every class of [`STEPS`], one hook per class with all
+/// of its rows; run once every class is registered.
 pub(crate) fn install(m: &Bound<'_, PyModule>) -> PyResult<()> {
     let py = m.py();
+    let mut done: Vec<(&str, &str)> = Vec::new();
     for steps in STEPS {
+        if done.contains(&(steps.module, steps.class)) {
+            continue;
+        }
+        done.push((steps.module, steps.class));
         let class = namespace::module(m, steps.module)?
             .getattr(steps.class)?
             .cast_into::<PyType>()?;
-        install_one(py, &class, steps)?;
+        install_class(py, &class, rows_of(steps.module, steps.class).collect())?;
     }
     Ok(())
 }
