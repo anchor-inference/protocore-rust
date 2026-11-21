@@ -287,7 +287,7 @@ fn park_wait(
 ) -> Result<PendingInterrupt, TurnError> {
     // `int(time.time() * 1000)` on the engine's clock.
     let created = (engine.clock().time() * 1000.0) as i64;
-    let ttl = engine.rc().pending_interrupt_ttl_seconds;
+    let expires_at_ms = interrupt_expiry_ms(created, engine.rc().pending_interrupt_ttl_seconds)?;
     let name = if tool_name.is_empty() {
         tool_name_for(engine, tool_call_id)
     } else {
@@ -300,7 +300,7 @@ fn park_wait(
         tool_name: name,
         payload,
         created_at_ms: created,
-        expires_at_ms: (ttl > 0).then(|| created + ttl * 1000),
+        expires_at_ms,
     };
     engine.with_state_host(|s| {
         s.pending_interrupts = park_interrupt(&s.pending_interrupts, interrupt);
@@ -318,6 +318,29 @@ fn park_wait(
                 ))
             })
     })
+}
+
+/// `_interrupt_expiry_ms(created_at_ms)` (`query_engine.py:2862`): when a
+/// wait parked at `created_at_ms` expires, `None` without a time to live.
+/// The pin's arithmetic is Python's; an expiry past 64 bits, which a parked
+/// interrupt cannot hold, is refused rather than wrapped or clamped.
+pub fn interrupt_expiry_ms(created_at_ms: i64, ttl_seconds: i64) -> Result<Option<i64>, TurnError> {
+    if ttl_seconds <= 0 {
+        return Ok(None);
+    }
+    ttl_seconds
+        .checked_mul(1000)
+        .and_then(|ttl_ms| created_at_ms.checked_add(ttl_ms))
+        .map(Some)
+        .ok_or_else(|| {
+            TurnError::unbuilt(
+                super::AREA,
+                format!(
+                    "an interrupt parked at {created_at_ms} ms with pending_interrupt_ttl_seconds={ttl_seconds} \
+                     expires past 64 bits, which a parked interrupt cannot hold"
+                ),
+            )
+        })
 }
 
 /// `_park_pause_interrupt(engine, tool_call_id, event=, tool_name=)`
@@ -2095,6 +2118,17 @@ pub async fn settle_interrupted_tool_intents(
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn an_expiry_past_64_bits_is_refused_and_one_within_is_the_sum() {
+        assert_eq!(super::interrupt_expiry_ms(1000, 0).ok(), Some(None));
+        assert_eq!(super::interrupt_expiry_ms(1000, 30).ok(), Some(Some(31_000)));
+        assert!(matches!(
+            super::interrupt_expiry_ms(1000, i64::MAX),
+            Err(crate::runtime::query_engine::TurnError::Unbuilt { .. })
+        ));
+        assert!(super::interrupt_expiry_ms(i64::MAX - 10, 1).is_err());
+    }
+
     use super::*;
     use crate::runtime::tool_dispatch::DispatchErrorKind;
 
