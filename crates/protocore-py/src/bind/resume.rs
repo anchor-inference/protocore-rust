@@ -32,7 +32,7 @@ mod catalog;
 mod dataclass;
 pub(crate) mod engine_methods;
 mod entry;
-mod history_marker;
+pub(crate) mod history_marker;
 mod interrupts;
 mod live_control;
 mod round;
