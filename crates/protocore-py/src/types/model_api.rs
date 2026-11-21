@@ -20,9 +20,12 @@
 //! field whose `FieldInfo` now states another default (or default factory)
 //! than the catalog declares takes it from then on, for every constructor
 //! of exactly that class - Pydantic's rebuilt schema is the class's own -,
-//! and its JSON schema states it. Setting the default back and rebuilding
-//! again takes the catalog's default back. A constructor of a class with no
-//! changed default pays one atomic read ([`merged`]).
+//! and its JSON schema states it; a dump with `exclude_defaults=True`
+//! measures the class's fields against it ([`rebuilt_defaults_for_dump`]).
+//! Setting the default back and rebuilding again takes the catalog's default
+//! back. A Python subclass takes the defaults the copies of its parent's
+//! fields state when it is made ([`inherit`]). A constructor or a dump of a
+//! class with no changed default pays one atomic read ([`merged`]).
 
 use std::collections::HashMap;
 use std::ffi::CString;

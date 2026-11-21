@@ -472,9 +472,39 @@ is put in for the field by every constructor of exactly that class
 stated in its JSON schema, while `model_fields_set` stays what the caller
 gave. A constructor of a class with no changed default pays one atomic read.
 Setting the default back and rebuilding again takes the catalog's back.
-Refused (accepted deviation 22): a dump with `exclude_defaults=True` while a
-default is changed, `copy(include=, exclude=)`, `model_validate_strings`
-with `strict`/`extra`/`context`.
+A dump with `exclude_defaults=True` measures the class's own fields against
+the rebuilt defaults (`model_api::rebuilt_defaults_for_dump`: each default
+written into the instance's document and read back, so it is compared as
+the field's dump writes it; `pydantic::with_rebuilt_defaults` hands them to
+the top level of the dump's plan alone).
+
+A Python subclass holds a copy of each `FieldInfo` of its parent as it
+stands when the class statement runs (`FieldInfo.__copy__`,
+`model/subclass.py::_inherited_fields`), and the defaults those copies state
+are the class's from then on (`model_api::inherit`): a subclass made after a
+rebuild (or after an assignment not rebuilt yet) takes the new default, one
+made before keeps the old one, and setting the parent back does not reach
+either, as with Pydantic. A subclass of `LoopConstants` is a Pydantic model
+made when its class statement runs, from its parent's fields as they stand
+then; the extension class's own Pydantic model is made again after a
+rebuild.
+
+A `model_post_init` that a subclass, or a Python base of it, defines is
+called as Pydantic calls it (`model/subclass.py`): on the instance the
+constructor, `model_validate`, `model_validate_json`,
+`model_validate_strings` and `model_construct` build, after the fields and
+their validators and before the model's `after` validators, with the call's
+`context` (`None` from the constructor and `model_construct`); not on an
+instance `model_validate` hands back, nor on a copy or an unpickled
+instance. Whether the class needs it is decided when it is made; a subclass
+that defines none keeps the native constructors. `model_validate` and
+`model_validate_json` of a native model take `context` and pass it nowhere:
+no validator of a native model reads one. A subclass of `ConstantGroup`
+that defines `model_post_init` is refused when it is made.
+
+Refused (accepted deviation 22): a dump with `exclude_defaults=True` that
+reaches a nested native model whose class a rebuild changed,
+`copy(include=, exclude=)`, `model_validate_strings` with `strict`/`extra`.
 
 A field typed `Literal[...]`, or by a name the module binds to one
 (`HookActionLiteral`), reads back as the literal's own argument
