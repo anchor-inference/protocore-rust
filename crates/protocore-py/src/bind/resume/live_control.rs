@@ -13,9 +13,8 @@
 //! object is read and written back through its attributes
 //! (`_steer_queue`, `_follow_up_queue`, `_queue_sync`), as the reference
 //! does. The engine's three private attributes are slots over that state
-//! ([`register_slots`]): a read hands out new lists, so an in-place change of
-//! a list read off the native engine (`engine._steer_queue.append(x)`) does
-//! not reach the engine, an assignment does.
+//! ([`register_slots`]); a list a host assigns to a queue is the queue
+//! (`engine::state_list`, "a plain list assigned to a live-control queue").
 
 use protocore::contracts::runtime_constants::QueueDrainMode;
 use protocore::contracts::types::{IMAGE_REFS_METADATA_KEY, QUEUED_ITEMS_METADATA_KEY};
