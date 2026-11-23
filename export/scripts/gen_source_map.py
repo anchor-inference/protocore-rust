@@ -24,7 +24,8 @@ Kinds:
                  native modules call while the facade keeps the pin's own, and a module
                  an area's fragment lists under ``pin_modules`` (``gen_facade.py``): a
                  host reads that file on its own, and the area's translation is checked
-                 against it;
+                 against it; a module listed under ``pin_python_modules`` has a
+                 translation only when :data:`UNTRANSLATED` does not name it;
 * ``barrel``     imports and ``__all__`` only;
 * ``alias-only`` typing aliases and imports only;
 * ``generated``  the crate's translation is generated from a catalog of the pin;
@@ -50,6 +51,11 @@ GENERATED = {"contracts/runtime_constants"}
 # translation, and the facade keeps the pin's file, whose Python estimator is
 # the specification the native estimator (protocore._native) is checked against.
 TRANSLATED_SHIMS = {"runtime/token_counting"}
+
+# Modules an area keeps as the pin's Python (pin_python_modules in
+# export/facade/native.d/) that the crate does not translate: library code a
+# host calls, which the turn never reaches. The map names no Rust file for them.
+UNTRANSLATED = {"runtime/context/session_memory", "runtime/context/session_seed"}
 
 # Modules a26 splits into a directory of the crate.
 SPLIT = {"runtime/query": "runtime/query/", "runtime/query_engine": "runtime/query_engine/"}
@@ -90,7 +96,7 @@ AREAS: dict[str, list[str]] = {
     "hooks": ["hooks/__init__", "hooks/manager", "safety/__init__", "safety/shell", "ingress"],
     "providers": [*_many("providers/", "__init__ chain context_window spend text_tool_calls"),
                   *_many("tests_support/", "__init__ adapters runtime")],
-    "context-manager": _many(_R + "context/", "__init__ manager session_compaction session_memory"),
+    "context-manager": _many(_R + "context/", "__init__ manager session_compaction session_memory session_seed"),
     "integration": ["__init__", _C + "__init__", _R + "__init__"],
     # The turn's Python surface: the area that builds QueryEngine as a Python
     # object answers for the stand-ins of both modules (their Rust is split
@@ -120,7 +126,7 @@ def area_of(module: str) -> str:
 
 
 def rust_dest(module: str) -> str | None:
-    if is_shim(module) and module not in TRANSLATED_SHIMS:
+    if is_shim(module) and module not in TRANSLATED_SHIMS or module in UNTRANSLATED:
         return None
     if module in SPLIT:
         return "crates/protocore/src/" + SPLIT[module]
