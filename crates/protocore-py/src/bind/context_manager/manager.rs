@@ -30,8 +30,8 @@ use protocore::runtime::context::compaction::{
     CompactionAttempt, CompactionState, FloorResult, Tier1Result, Tier2Result, Tier3Result,
 };
 use protocore::runtime::context::compaction::{
-    CompactionError, CompactionHistory, CompactionModel, FloorOptions, FoldOptions, Tier1Options,
-    Tier2Options,
+    CompactionError, CompactionHistory, CompactionModel, FloorOptions, FoldOptions,
+    MaskedFormError, Tier1Options, Tier2Options,
 };
 use protocore::runtime::context::ledger::Ledger;
 use protocore::runtime::context::manager::{
@@ -1246,7 +1246,16 @@ impl TurnBody for PassCall {
             let outcome = match result {
                 Ok(attempt) => Ok(attempt),
                 Err(PassError::Exhausted { message, cause }) => Err((message, cause)),
-                Err(PassError::Port(error)) => return Err(TurnFailure::Port(error)),
+                Err(PassError::Port(error)) => {
+                    // A seed's masked form the model refuses: the model's own
+                    // error, as the reference's re-mask raises it.
+                    if let Some(masked) = MaskedFormError::of(&error).cloned() {
+                        return Err(TurnFailure::Raise(Box::new(move |py| {
+                            crate::bind::context::tiers::masked_form_raise(py, &masked)
+                        })));
+                    }
+                    return Err(TurnFailure::Port(error));
+                }
             };
             Ok(Some(Box::new(PassDone {
                 history_obj: args.history,

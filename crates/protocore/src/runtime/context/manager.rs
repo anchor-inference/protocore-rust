@@ -975,13 +975,19 @@ impl ContextManager {
                 compact_seeded_history,
             },
         );
-        let fixed = overhead
-            + history
-                .iter()
-                .enumerate()
-                .filter(|(idx, _)| !removable.contains(idx))
-                .map(|(_, m)| estimator.estimate_message(m, &rc))
-                .sum::<i64>();
+        // The seed's unmasked newest turn is protected seeded history, but it
+        // gives its full-minus-masked size back first (remask_seeded_turns):
+        // that part is not fixed.
+        let mut fixed = overhead;
+        for (idx, message) in history.iter().enumerate() {
+            if removable.contains(&idx) {
+                continue;
+            }
+            fixed += estimator.estimate_message(message, &rc);
+            if cp::is_seeded_full(message) {
+                fixed -= cp::remask_surplus_tokens([message], &rc).map_err(masked_form_error)?;
+            }
+        }
         let ceiling = trigger.min(tokens_before + overhead);
         let target = 1i64
             .max(fixed + ((0i64.max(ceiling - fixed)) as f64 * rc.compaction_target_ratio) as i64);
@@ -1029,6 +1035,13 @@ impl ContextManager {
             roles: &self.tool_roles,
         };
         let mut tier_error: Option<TierFailure> = None;
+        // The seed's unmasked newest turn gives way before anything else, as
+        // far as the pass needs and oldest first. It lies before the run's
+        // own messages, so the protected tail index moves up by what it
+        // removed, for every tier after it.
+        let remask = cp::remask_seeded_turns(history, &rc, Some(0i64.max(need(history, &ledger))))
+            .map_err(masked_form_error)?;
+        let protect = protect.map(|index| 0i64.max(index - remask.messages_removed));
 
         let tier1_options = Tier1Options {
             keep_recent_turns: keep,
@@ -1046,10 +1059,12 @@ impl ContextManager {
             )
             .await
         {
-            Ok(result) => {
+            Ok(mut result) => {
                 state
                     .blob_refs_created
                     .extend(result.blob_refs_created.iter().cloned());
+                result.tokens_freed += remask.tokens_freed;
+                result.messages_modified += remask.messages_modified;
                 attempt.tier1 = Some(result);
             }
             Err(error) => {
@@ -1201,6 +1216,12 @@ impl ContextManager {
             }
         }
     }
+}
+
+/// A seed's masked form `Message.model_validate` refuses, raised out of the
+/// pass as the reference's `remask_seeded_turns` call lets it through.
+fn masked_form_error(error: cp::MaskedFormError) -> PassError {
+    PassError::Port(error.into_port_error())
 }
 
 /// `str(exc)`: the message alone.
