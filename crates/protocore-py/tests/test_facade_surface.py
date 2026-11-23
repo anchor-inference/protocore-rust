@@ -66,7 +66,7 @@ def test_every_module_holds_only_what_its_kind_allows() -> None:
 def test_every_module_imports_with_the_pins_all_and_names() -> None:
     out = _run("check_surface.py", "--surface")
     _assert_ok(out)
-    assert "170 modules" in out.stdout
+    assert "171 modules" in out.stdout
 
 
 def test_mypy_strict_reads_every_public_name_through_the_stubs() -> None:
