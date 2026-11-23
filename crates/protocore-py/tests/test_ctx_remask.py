@@ -12,7 +12,8 @@ does not validate: the class and the text of the error, the history it
 leaves behind, also inside a turn's own compaction pass. Every answer must be
 the pin's. Then what the facade exports: the names of
 ``protocore.runtime.context.compaction`` are the extension's, and
-``RemaskResult`` is the pin's dataclass.
+``RemaskResult`` is the pin's dataclass; and a native message is looked at
+without a dump.
 """
 from __future__ import annotations
 
@@ -98,3 +99,35 @@ def test_the_facade_exports_the_extensions_names() -> None:
         "tokens_freed", "messages_removed", "tagged_left", "messages_modified",
     ]
     assert protocore._rs is not None
+
+
+def test_a_native_message_is_looked_at_without_a_dump() -> None:
+    # `is_seeded_full` reads one metadata key and `_masked_form` one entry:
+    # a native message is handed over as it is, not dumped to JSON and read
+    # back, whatever its size.
+    from protocore.contracts.types import SESSION_SEED_MASKED_FORM_METADATA_KEY, Message, MessageRole, TextBlock
+    from protocore.runtime.context import compaction
+
+    dumps: list[str] = []
+
+    class Counted(Message):
+        def model_dump(self, *args: object, **kwargs: object) -> dict:
+            dumps.append(type(self).__name__)
+            return super().model_dump(*args, **kwargs)
+
+    form = Message(role=MessageRole.user, content_blocks=[TextBlock(text="question")]).model_dump(
+        mode="json", exclude={"metadata", "created_at"}
+    )
+    tagged = Counted(
+        role=MessageRole.user,
+        content_blocks=[TextBlock(text="question " * 20_000)],
+        metadata={SESSION_SEED_MASKED_FORM_METADATA_KEY: {"drop": False, "message": form}, "kept": 1},
+    )
+    plain = Counted(role=MessageRole.user, content_blocks=[TextBlock(text="plain")])
+    assert compaction.is_seeded_full(tagged)
+    assert not compaction.is_seeded_full(plain)
+    masked = compaction._masked_form(tagged)
+    assert [b.text for b in masked.content_blocks] == ["question"]
+    assert masked.metadata == {"kept": 1}
+    assert masked.created_at == tagged.created_at
+    assert dumps == []
