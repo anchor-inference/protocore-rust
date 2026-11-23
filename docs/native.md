@@ -526,19 +526,10 @@ page of the area that has them under "Known differences".
     on Python ints. Why not removed: a time to live of more than 290 million
     years has no use, and holding an unbounded integer in every interrupt
     would cost each one a Python object.
-24. **A seed's masked form that does not validate, met inside a native
-    turn.** The pin's in-run pass raises the `ValidationError` of
-    `Message.model_validate` for a `SESSION_SEED_MASKED_FORM_METADATA_KEY`
-    entry whose `message` is not a message. The binding's
-    `remask_seeded_turns`, `_masked_form`, `remask_surplus_tokens`, tier 1 and
-    a host manager's pass raise that same error (built by the facade's
-    `Message.model_validate` on the same document); a pass inside a native
-    turn ends the turn with a `ValueError` of the same text instead
-    ([`native/context.md`](native/context.md), "The seeded-turn re-mask").
-    Why not removed: the turn runs without the interpreter, a
-    `ValidationError` cannot be built from a message alone, and the entry is
-    written only by the pin's own seed builder, which writes a dumped
-    message; a host that writes another one by hand is told at the pass.
+24. *Removed* (a seed's masked form that does not validate, met inside a
+    native turn): the turn raises `Message.model_validate`'s own
+    `ValidationError` with the pin's text, as the binding's functions, tier 1
+    and a host manager's pass do. Nothing refuses at the call for it.
 
 No longer a deviation, so as not to be looked for here: a bundle a host's
 `build_context` returns with budgets other than the engine's rc's sizes the
