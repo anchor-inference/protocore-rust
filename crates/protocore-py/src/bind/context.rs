@@ -18,7 +18,7 @@ mod history;
 mod ledger;
 pub(crate) mod models;
 mod private;
-mod tiers;
+pub(crate) mod tiers;
 
 use pyo3::prelude::*;
 use pyo3::types::{PyFrozenSet, PyList, PyTuple};

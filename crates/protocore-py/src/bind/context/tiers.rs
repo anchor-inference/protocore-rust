@@ -46,7 +46,7 @@ use protocore::runtime::context::ledger::Ledger;
 use protocore::runtime::query_engine::QueryEngine;
 
 use super::ledger::PyLedger;
-use super::models::{History, py_model};
+use super::models::{History, py_model, py_of};
 use crate::bind::leaves::{add_function, facade_attr};
 use crate::compat::detect;
 use crate::compat::host::drive_of;
@@ -861,6 +861,9 @@ fn result_class<'py>(py: Python<'py>, name: &str) -> PyResult<Bound<'py, PyAny>>
 }
 
 enum Outcome {
+    /// Tier 1 met a seed's masked form the model refuses: the history keeps
+    /// what the re-mask replaced before it, and the model's error is raised.
+    MaskedForm(cp::MaskedFormError),
     Tier1(cp::Tier1Result),
     Tier2(cp::Tier2Result),
     Tier3(cp::Tier3Result),
@@ -871,6 +874,7 @@ impl Outcome {
     fn to_py(&self, py: Python<'_>) -> PyResult<Py<PyAny>> {
         let kwargs = PyDict::new(py);
         let class = match self {
+            Outcome::MaskedForm(error) => return Err(masked_form_raise(py, error)),
             Outcome::Tier1(r) => {
                 kwargs.set_item("tokens_freed", r.tokens_freed)?;
                 kwargs.set_item("blob_refs_created", PyTuple::new(py, &r.blob_refs_created)?)?;
@@ -992,7 +996,10 @@ impl Detach for OnRuntime {
 
 pub(crate) fn tier_error(error: CompactionError) -> TurnFailure {
     match error {
-        CompactionError::Port(e) => TurnFailure::Port(e),
+        CompactionError::Port(e) => match cp::MaskedFormError::of(&e).cloned() {
+            Some(error) => TurnFailure::Raise(Box::new(move |py| masked_form_raise(py, &error))),
+            None => TurnFailure::Port(e),
+        },
         CompactionError::Value(message) => {
             TurnFailure::Raise(Box::new(move |_py| PyValueError::new_err(message)))
         }
@@ -1270,9 +1277,19 @@ impl TurnBody for TierCall {
                         ledger.as_mut(),
                         read.names.clone(),
                     )
-                    .await
-                    .map_err(tier_error)?;
-                    (Outcome::Tier1(r), StateWrite::None)
+                    .await;
+                    match r {
+                        Ok(r) => (Outcome::Tier1(r), StateWrite::None),
+                        // The pin's re-mask rewrites the list in place before
+                        // the model raises: the history goes back as it is.
+                        Err(CompactionError::Port(error))
+                            if cp::MaskedFormError::of(&error).is_some() =>
+                        {
+                            let masked = cp::MaskedFormError::of(&error).cloned().expect("checked");
+                            (Outcome::MaskedForm(masked), StateWrite::None)
+                        }
+                        Err(error) => return Err(tier_error(error)),
+                    }
                 }
                 Tier::Two => {
                     let r = cp::run_tier2_summarisation(
@@ -1713,6 +1730,91 @@ fn place_ledger(
     Ok(tokens)
 }
 
+// ---- the seeded-turn re-mask -------------------------------------------------
+
+/// What `Message.model_validate` raises for a masked form the crate refused:
+/// the facade's own error, or a `ValueError` with the crate's text if the
+/// facade's model takes the form after all.
+pub(crate) fn masked_form_raise(py: Python<'_>, error: &cp::MaskedFormError) -> PyErr {
+    let raised = facade_attr(py, "protocore.contracts.types", "Message").and_then(|class| {
+        let document = json_to_py(py, &error.document)?;
+        class.call_method1("model_validate", (document,))
+    });
+    match raised {
+        Err(raised) => raised,
+        Ok(_) => PyValueError::new_err(error.message.clone()),
+    }
+}
+
+/// The message of a single facade `Message` object.
+fn one_message(message: &Bound<'_, PyAny>) -> PyResult<Message> {
+    super::models::core_of::<Message>(message, "Message")
+}
+
+/// `is_seeded_full(message)`.
+#[pyfunction]
+fn is_seeded_full(message: &Bound<'_, PyAny>) -> PyResult<bool> {
+    Ok(cp::is_seeded_full(&one_message(message)?))
+}
+
+/// `_masked_form(message)`: the form a seed tagged `message` with, `None`
+/// when that form leaves it out.
+#[pyfunction]
+fn _masked_form(py: Python<'_>, message: &Bound<'_, PyAny>) -> PyResult<Py<PyAny>> {
+    match cp::masked_form(&one_message(message)?) {
+        Ok(Some(masked)) => py_of(py, "Message", &masked),
+        Ok(None) => Ok(py.None()),
+        Err(error) => Err(masked_form_raise(py, &error)),
+    }
+}
+
+/// `remask_surplus_tokens(history, rc)`.
+#[pyfunction]
+fn remask_surplus_tokens(
+    py: Python<'_>,
+    history: &Bound<'_, PyAny>,
+    rc: &Bound<'_, PyAny>,
+) -> PyResult<i64> {
+    let rc = snapshot_of(rc)?;
+    cp::remask_surplus_tokens(&messages(history)?, &rc).map_err(|e| masked_form_raise(py, &e))
+}
+
+/// `remask_seeded_turns(history, rc, *, free_target_tokens=None)`: the
+/// history list is rewritten in place, the caller's own objects kept for the
+/// messages left alone. A form that does not validate raises after the
+/// messages before it were replaced, as the reference's loop leaves them.
+#[pyfunction]
+#[pyo3(signature = (history, rc, *, free_target_tokens=None))]
+fn remask_seeded_turns(
+    py: Python<'_>,
+    history: &Bound<'_, PyAny>,
+    rc: &Bound<'_, PyAny>,
+    free_target_tokens: Option<i64>,
+) -> PyResult<Py<PyAny>> {
+    let rc = snapshot_of(rc)?;
+    let read = History::read(history)?;
+    let mut view = read.messages.clone();
+    let outcome = cp::remask_seeded_turns(&mut view, &rc, free_target_tokens);
+    let changed = view.len() != read.messages.len()
+        || view
+            .iter()
+            .zip(&read.messages)
+            .any(|(a, b)| !Arc::ptr_eq(a, b));
+    if changed {
+        let items = read.answer(py, &view)?;
+        history.set_item(pyo3::types::PySlice::full(py), PyList::new(py, items)?)?;
+    }
+    let result = outcome.map_err(|e| masked_form_raise(py, &e))?;
+    let kwargs = PyDict::new(py);
+    kwargs.set_item("tokens_freed", result.tokens_freed)?;
+    kwargs.set_item("messages_removed", result.messages_removed)?;
+    kwargs.set_item("tagged_left", result.tagged_left)?;
+    kwargs.set_item("messages_modified", result.messages_modified)?;
+    Ok(result_class(py, "RemaskResult")?
+        .call((), Some(&kwargs))?
+        .unbind())
+}
+
 /// `current_tool_batch_protect_index(history)`.
 #[pyfunction]
 fn current_tool_batch_protect_index(history: &Bound<'_, PyAny>) -> PyResult<Option<usize>> {
@@ -2008,6 +2110,10 @@ pub(crate) fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
         wrap_pyfunction!(removable_indices, &ns)?,
         wrap_pyfunction!(place_ledger, &ns)?,
         wrap_pyfunction!(current_tool_batch_protect_index, &ns)?,
+        wrap_pyfunction!(is_seeded_full, &ns)?,
+        wrap_pyfunction!(_masked_form, &ns)?,
+        wrap_pyfunction!(remask_surplus_tokens, &ns)?,
+        wrap_pyfunction!(remask_seeded_turns, &ns)?,
         wrap_pyfunction!(compaction_event_payload, &ns)?,
         wrap_pyfunction!(is_compaction_summary, &ns)?,
         wrap_pyfunction!(first_user_turn_index, &ns)?,

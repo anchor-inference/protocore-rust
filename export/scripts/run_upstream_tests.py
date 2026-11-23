@@ -12,7 +12,7 @@ pinned package installed from the checkout, the wheel's with the wheel built
 from this tree and nothing else of protocore.
 
 1. **Reference.** The pinned package must reproduce the upstream result: on
-   the whole suite 4 813 passed, 139 skipped, 0 failed, 0 errors (4 952
+   the whole suite 4 981 passed, 139 skipped, 0 failed, 0 errors (5 120
    nodes); on part of it, no failure and no error. Otherwise the run stops:
    a wheel is not compared with a reference that does not hold.
 2. **Wheel.** ``maturin build``, a fresh venv, then checks on what was
@@ -138,7 +138,7 @@ LOCK = REPO_ROOT / "export" / "gate" / "requirements.lock"
 SOURCE_MAP = REPO_ROOT / "export" / "SOURCE_MAP.toml"
 BINDING_TESTS = REPO_ROOT / "crates" / "protocore-py" / "tests"
 # What the whole suite gives at the pin in the reference environment.
-EXPECTED_REFERENCE = {"nodes": 4952, "passed": 4813, "skipped": 139, "failed": 0, "error": 0}
+EXPECTED_REFERENCE = {"nodes": 5120, "passed": 4981, "skipped": 139, "failed": 0, "error": 0}
 # The nodes the reference skips because the native extension is not installed.
 MUST_RUN_FILE = "tests/unit/runtime/test_token_counting_parity.py"
 
