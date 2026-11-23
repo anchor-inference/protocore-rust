@@ -7,7 +7,7 @@
 # host-attribute mask (host, lazy and seam names). `absent` is what the reader
 # takes when the attribute is missing (the getattr default as written);
 # `writes` are the setattr calls of the package that put it on the engine.
-pin = "0e80b0cfddc075a42f301fc2ac6400a15a2264b1"
+pin = "d17adf3ad0ed1ab29dbf60acdd10ca4377073c34"
 
 [[attr]]
 name = "_deep_plan_reasoning"

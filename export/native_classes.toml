@@ -17,7 +17,7 @@
 # is_dataclass, the field names in order, frozen, and replace() of a
 # default instance.
 #
-# 97 classes, 70 frozen, 52 field-only.
+# 108 classes, 81 frozen, 58 field-only.
 
 [[class]]
 name = "protocore.contracts.background.AgentRef"
@@ -339,6 +339,12 @@ fields = ["retry_count", "reactive_retry_count", "summarised_turn_ids", "blob_re
 field_only = false
 
 [[class]]
+name = "protocore.runtime.context.compaction.RemaskResult"
+frozen = true
+fields = ["tokens_freed", "messages_removed", "tagged_left", "messages_modified"]
+field_only = true
+
+[[class]]
 name = "protocore.runtime.context.ledger.OperatorQuote"
 frozen = true
 fields = ["text", "source", "label"]
@@ -405,6 +411,42 @@ fields = ["growth_ratio", "retry_seconds", "retry_max_seconds", "min_freed_ratio
 field_only = false
 
 [[class]]
+name = "protocore.runtime.context.session_memory.SummarySection"
+frozen = true
+fields = ["heading", "merge", "shed_rank", "keep_first"]
+field_only = true
+
+[[class]]
+name = "protocore.runtime.context.session_memory.Coverage"
+frozen = true
+fields = ["first", "last"]
+field_only = false
+
+[[class]]
+name = "protocore.runtime.context.session_memory.CoverageStep"
+frozen = true
+fields = ["base", "after", "turns", "user_turns", "pin", "pinned", "spans", "unpin"]
+field_only = false
+
+[[class]]
+name = "protocore.runtime.context.session_memory.SessionSummary"
+frozen = true
+fields = ["entries", "shed", "coverage", "pinned"]
+field_only = false
+
+[[class]]
+name = "protocore.runtime.context.session_memory.SummaryDelta"
+frozen = true
+fields = ["entries", "cleared", "closed", "unattributed_lines", "truncated", "nothing_new"]
+field_only = false
+
+[[class]]
+name = "protocore.runtime.context.session_memory.MergeReport"
+frozen = true
+fields = ["added", "duplicates", "cleared_sections", "closed_items", "unmatched_done", "ambiguous_done", "pending_dropped", "kept_on_truncation", "shed", "clipped", "nothing_new", "nothing_new_with_user_turns", "already_applied", "stale_plan", "coverage_held", "pinned"]
+field_only = true
+
+[[class]]
 name = "protocore.runtime.context.session_memory.ArtifactLedger"
 frozen = false
 fields = ["files", "content"]
@@ -413,14 +455,38 @@ field_only = false
 [[class]]
 name = "protocore.runtime.context.session_memory.SessionMemory"
 frozen = false
-fields = ["running_summary", "ledger", "turn_index", "cumulative_raw_tokens", "stale_fold_count"]
+fields = ["summary", "ledger", "turn_index", "stale_fold_count", "cut_turn", "cut_count", "pin_basis", "pinned_at_run"]
 field_only = false
 
 [[class]]
 name = "protocore.runtime.context.session_memory.FoldResult"
 frozen = false
-fields = ["memory", "summary_updated", "notes"]
+fields = ["memory", "summary_updated", "report", "notes"]
 field_only = true
+
+[[class]]
+name = "protocore.runtime.context.session_seed.MaskingRule"
+frozen = true
+fields = ["kept_lines", "keep_whole", "key"]
+field_only = true
+
+[[class]]
+name = "protocore.runtime.context.session_seed.SeedBudget"
+frozen = true
+fields = ["seed_tokens", "run_reserve_tokens", "trigger_tokens", "overhead_tokens", "floor_tokens"]
+field_only = true
+
+[[class]]
+name = "protocore.runtime.context.session_seed.SessionSeed"
+frozen = true
+fields = ["messages", "tokens", "head_turns", "summarized_turns", "pinned_turns", "window_turns", "full_turns", "trimmed_turns", "masked_turns", "words_only_turns", "dropped_turns", "registry_reduced", "dropped_summary", "dropped_registry", "repaired_blocks", "fragment_messages", "reclaimable_tokens", "over_budget_tokens"]
+field_only = true
+
+[[class]]
+name = "protocore.runtime.context.session_seed.FoldPlan"
+frozen = true
+fields = ["turns", "source", "step", "needed", "pin", "projected_tokens", "remaining_tokens", "fresh_tokens", "newest_counted_full", "trigger_tokens", "goal_tokens", "batch_limit", "deferred_turns", "backlog_turns", "coverage_conflict"]
+field_only = false
 
 [[class]]
 name = "protocore.runtime.history_persist.HistoryDelta"

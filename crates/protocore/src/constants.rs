@@ -4,7 +4,7 @@
 
 //! Memory-safety caps and protocol-level constants — not runtime-tunable.
 //!
-//! Translation of protocore/constants.py @ 0e80b0c. These values bound
+//! Translation of protocore/constants.py @ d17adf3. These values bound
 //! memory growth in pathological cases (a ten-megabyte tool argument); they
 //! are compile-time invariants, not settings. What an operator tunes lives in
 //! `LoopConstants`.

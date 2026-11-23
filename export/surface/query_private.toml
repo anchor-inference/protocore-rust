@@ -5,7 +5,7 @@
 # `missing` when the module does not define the name (the test reaches a
 # name that is gone). `line` is the definition's line at the pin, `tests`
 # the number of test files that reach it.
-pin = "0e80b0cfddc075a42f301fc2ac6400a15a2264b1"
+pin = "d17adf3ad0ed1ab29dbf60acdd10ca4377073c34"
 
 [[name]]
 name = "_CORE_TURN_POLICIES"

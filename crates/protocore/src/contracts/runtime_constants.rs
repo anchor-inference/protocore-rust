@@ -2,7 +2,7 @@
 // License, v. 2.0. If a copy of the MPL was not distributed with this
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
-//! Translation of protocore/contracts/runtime_constants.py @ 0e80b0c.
+//! Translation of protocore/contracts/runtime_constants.py @ d17adf3.
 //!
 //! `LoopConstants` is the frozen snapshot of every runtime-tunable threshold,
 //! the only configuration surface between the core and the host. Its fields,
