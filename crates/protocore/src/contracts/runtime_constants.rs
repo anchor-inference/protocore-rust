@@ -172,6 +172,22 @@ impl LoopConstants {
         } else {
             0.0
         };
+        // The fold planner's target sits below its trigger (the hysteresis).
+        if self.session_seed_fold_target_ratio >= self.session_seed_fold_trigger_ratio {
+            return Some(
+                "session_seed_fold_target_ratio must be < session_seed_fold_trigger_ratio",
+            );
+        }
+        // A fold's output bound fits the summary cap it is merged under.
+        if self.session_memory_running_summary_token_cap > 0
+            && self.session_memory_fold_max_output_tokens
+                > self.session_memory_running_summary_token_cap
+        {
+            return Some(
+                "session_memory_fold_max_output_tokens must be <= \
+                 session_memory_running_summary_token_cap when the cap is set",
+            );
+        }
         if self.compaction_ledger_min_tokens > self.compaction_ledger_max_tokens {
             return Some("compaction_ledger_min_tokens must be <= compaction_ledger_max_tokens");
         }

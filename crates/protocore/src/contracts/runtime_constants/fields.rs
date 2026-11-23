@@ -310,14 +310,48 @@ pub struct LoopConstants {
     pub compaction_ledger_max_tokens: i64,
     /// Max characters of a head/tail preview of the original content embedded in a compacted tool-result placeholder so the model knows what was shed and how to re-fetch it (the originating tool name is also embedded). 0 disables the preview (blob ref + sha + token count only). The full content remains in the blob store; v2 has no recall tool yet (deferred), so the preview + tool name are the recovery breadcrumb.
     pub compaction_placeholder_preview_chars: i64,
-    /// Drift control on the carried running summary. When the accumulated running summary grows past this ESTIMATED-token cap, the assembly truncates it (the next fold is still delta-only — the summary is NEVER recomputed from raw, which would reintroduce O(K²) cost + non-monotonic fidelity). Keeps the carried artifact compact so a long session's summary block cannot itself overflow the window. Measured in a DIFFERENT unit from ``session_memory_summary_max_tokens`` (the per-fold output budget): this cap is an estimate over stored characters, that budget is a hard provider-side token bound, and the writer must be able to re-emit everything this cap admits — on digest-dense content that costs up to ~3.4x this number in real tokens. THIS is the side of the pair that gives: the budget is pinned by how long a fold may take, so the cap follows from ``cap x 3.4 <= 0.80 x budget`` and comes DOWN when the worst measured ratio rises. Raising it without raising the budget starves the fold's delta allowance and stalls the summary. See that field for the measured ratios. Note that a session whose summary sits AT this cap has stopped absorbing new facts: the fold still succeeds, but every addition displaces something. 0 disables the cap.
+    /// Ceiling, in estimated tokens, on the running summary of a session (the record of the turns that have left the seed's raw window). A fold appends what the summariser found new; when the merged summary is over this cap, whole entries are shed oldest first, section by section in a fixed order (ARTIFACTS, then later REQUESTS, then KEY FACTS & IDENTIFIERS, then CONSTRAINTS & DECISIONS, PENDING / NEXT last), and each section says how many of its entries it no longer carries. Nothing is cut from the end by characters, so no section is lost whole. The seed's fold planner reserves this much of the seed budget for the summary. 0 disables the cap.
     pub session_memory_running_summary_token_cap: i64,
-    /// Fraction of the seed token budget reserved for the recent RAW tail (verbatim, tool-pair-safe) in :func:`protocore.runtime.context.session_memory.build_seed`. The remaining budget carries the head + running summary + ledger. A larger tail keeps more recent turns verbatim (higher fidelity, more tokens); a smaller tail leans harder on the summary.
-    pub session_memory_tail_budget_fraction: f64,
-    /// Number of leading messages of the FIRST run kept VERBATIM at the head of every seed (the original system + first user task + first assistant turn), never routed through summarisation. Anchors the original ask/constraints across the whole session (head-protection — anti lost-in-the-middle). 0 disables head protection.
-    pub session_memory_head_protect_messages: i64,
-    /// Lazy-fold gate. The post-run structured-memory UPDATE skips the LLM running-summary call ENTIRELY (ledger-only, ZERO LLM cost) while the whole prior session still fits in the SEED's raw tail (``compaction_trigger_tokens * session_memory_tail_budget_fraction``) — the running summary would never be read, so summarising it is wasted load. The fold only summarises once the cumulative session tokens EXCEED this threshold. 0 (default) DERIVES the threshold from the tail budget so the lazy gate and :func:`~protocore.runtime.context.session_memory.build_seed` agree by construction; a positive value overrides it with an explicit per-tenant token threshold. The deterministic artifact ledger is ALWAYS updated (it is free, no LLM), regardless of this gate.
-    pub session_memory_fold_min_tokens: i64,
+    /// Output bound, in the provider's tokens, for one summary fold. A fold writes only the facts the turns leaving the raw window add (a few hundred tokens in a tool-heavy chat), never the whole summary again, so the bound is sized on that delta: it stops a runaway reply early instead of decoding thousands of tokens the summary cap would shed at once. Validated to be at most session_memory_running_summary_token_cap when that cap is set. The comparison is approximate: the cap is the core's estimate, calibrated to the provider's count by token_estimate_calibration, and this bound is the provider's own count; it guards against a bound far past what can be stored, not against a few tokens either way. Send the fold with thinking off, or a reasoning model can spend the bound before it writes.
+    pub session_memory_fold_max_output_tokens: i64,
+    /// Most open items PENDING / NEXT keeps. A chat assistant ends most answers with an offer, and few of them are ever marked done, so the list would otherwise only grow and crowd the facts out of the summary; past this count the oldest open items are dropped first, and the merge report says how many.
+    pub session_memory_pending_max_items: i64,
+    /// Ceiling, in estimated tokens, on the artifact registry block a seed carries (the files the session wrote, with their last content). Over it, snapshots give way oldest file first: to the path, the size and a short head, then to the path alone, then the oldest paths are counted instead of listed. The fold planner reserves this much of the seed budget for the registry, so it is also what keeps a coding session's files from making every run fold. 0 carries no registry.
+    pub session_memory_registry_max_tokens: i64,
+    /// Characters of a file's content the registry keeps when the snapshot no longer fits session_memory_registry_max_tokens.
+    pub session_memory_registry_head_chars: i64,
+    /// How many leading TURNS of a session the seed always carries raw, ahead of the summary — the user's first request, the answer and its tool calls (results masked like any older turn). Counted in turns, not messages: a first turn that calls a tool is four messages or more and a message count never protected it. These turns are never folded into the summary. 0 disables head protection.
+    pub session_memory_head_protect_turns: i64,
+    /// Largest masked size, in estimated tokens, of the protected head. Leading turns are protected only while their masked size stays within this; a turn past it is folded like any other. An absolute number rather than a share of the seed budget, because the budget changes with each run's message and the head must not come and go with it.
+    pub session_memory_head_max_tokens: i64,
+    /// How many of the newest prior turns the seed carries with their tool exchanges in full. Older turns keep every user and assistant word and every tool call; their long tool results become a short placeholder (tool, size, the lines the masking rule keeps, a head), their images and reasoning are dropped and long call arguments are cut to a head. The fold planner keeps room for the full turns: it folds older turns early rather than cut them, as long as the budget can hold them at all.
+    pub session_seed_full_turns: i64,
+    /// How many turns cross the masking boundary at once. The seed carries between session_seed_full_turns and that plus this minus one turns in full, and masks the older ones in steps of this many, so the bytes of a turn change form once per step instead of on every run. The boundary sits at the end of the seed, so a move costs only the re-read of those turns; 1 suits a window where two full tool-heavy turns do not fit the seed anyway.
+    pub session_seed_mask_batch_turns: i64,
+    /// Tool results shorter than this many characters are carried whole in masked turns (their images still go): the placeholder would cost about what it saves. A placeholder is also never used when it would be longer than the result it replaces.
+    pub session_seed_mask_min_chars: i64,
+    /// Characters of a masked tool result's head kept in its placeholder, after the lines the masking rule keeps. 0 keeps no head.
+    pub session_seed_mask_preview_chars: i64,
+    /// In masked turns, a string argument (or key) of a tool call longer than this is cut to its head and the number of characters not carried, and a list whose JSON is longer keeps its leading items and a count of the rest; shorter values (paths, ids) stay whole and the arguments stay valid JSON. A file a call wrote is still in the artifact registry, which is built from the run as it happened.
+    pub session_seed_mask_arg_max_chars: i64,
+    /// Head of a cut tool-call argument kept in a masked turn.
+    pub session_seed_mask_arg_preview_chars: i64,
+    /// How many lines carrying an identifier of recognisable shape (a URL, a UUID, an absolute path, a host:port, a version) the default masking rule keeps from a masked tool result, on top of every line that starts with one of tool_result_stale_trim_protected_prefixes. 0 keeps only the prefixed lines.
+    pub session_seed_mask_identifier_lines: i64,
+    /// Share of the seed budget at which a fold is planned. After a run, the planner measures what the next seed would carry — the head, the summary at its cap, the artifact registry, every older turn after the summary in masked form, and the newest full turns at their full size when the budget can hold them — and plans a fold only when that exceeds this share. Below it no summariser call is made.
+    pub session_seed_fold_trigger_ratio: f64,
+    /// Runs a fold must leave before the next one, counted in turns of the newest turn's masked size. The planner counts the newest turn at its full size — folding older turns early so that the previous turn's tool results reach the next run uncut — only while the head, the summary at its cap, the registry and that turn leave room below the trigger for this many more masked turns; each run turns the newest turn into one of them. A newest turn too large for that would make every run fold, so it is counted masked instead and the seed cuts it when the window has grown. 1 keeps the newest turn uncut whenever that costs at most a fold every second run; larger values fold less often and cut large newest turns more often.
+    pub session_seed_fold_min_turns_between: i64,
+    /// Consecutive folds of one single turn that may come back cut off at the output bound before that turn is pinned: recorded in the summary's range as not summarised and carried masked from then on, with no further summariser call for it. The planner halves its batch for every consecutive fold that did not land, so a summariser that keeps being cut reaches one turn per fold first.
+    pub session_seed_fold_cuts_before_pin: i64,
+    /// Runs after which a pinned turn — one the summariser was cut off on repeatedly, carried masked instead of summarised — is folded again. A pin is also released at once when the summary cap, the fold output bound or the host's summariser changes, since the cut-off may not happen again.
+    pub session_seed_pin_release_runs: i64,
+    /// Share of the room between the run's fixed overhead (system prompt, tools, preludes, the new task) and the compaction trigger that recommend_seed_budget gives the seed. The rest is the run's own room. The seed's newest full turns are tagged so that in-run compaction re-masks them first, to exactly the form the next seed would carry, which hands the run their full minus masked size back before it touches the run's own work; so the seed can carry the previous turn uncut without starving a run that does new tool work.
+    pub session_seed_budget_ratio: f64,
+    /// Least room, in estimated tokens, that recommend_seed_budget leaves between the seed and the compaction trigger for the run's own work, before what re-masking the seeded newest turn hands back.
+    pub session_seed_run_reserve_min_tokens: i64,
+    /// Share of the seed budget a planned fold brings the next seed down to: the oldest turns the summary does not record are folded until the rest fits this share (or, while the newest turn is counted in full, what the head, summary, registry and newest turn need). The gap to session_seed_fold_trigger_ratio is the hysteresis: the seed then grows by appending for several turns before the next fold moves its front, which is what lets a provider's prefix cache serve it. Must be below the trigger.
+    pub session_seed_fold_target_ratio: f64,
     /// Hard cap on assistant turns within one run.
     pub max_turns_per_run: i64,
     /// Cumulative output-token budget for one run. When the running total of model output tokens (``engine.total_usage.output_tokens``) exceeds this, the run is terminated FAILED with ``reason='run_output_token_budget_exhausted'`` BEFORE it can keep spiralling into the provider context-length ceiling. This is a resource bound orthogonal to ``max_turns_per_run`` (a turn cap): a spiral that re-emits a large truncated Write burns output tokens every round, so the token budget trips faster than the turn cap on exactly the runaway-output failure mode. Default 200k output tokens is generous for any legitimate single run (≈50 full ~4k-token turns) yet bounds a runaway loop. Set to ``0`` to disable the budget entirely (turn cap + recovery budgets still bound the run). Per-tenant overridable.
@@ -666,7 +700,7 @@ pub struct LoopConstants {
     pub tool_result_image_evict_batch: i64,
     /// The smallest share of the request view a stale-trim must save. A cache hit is found only at a breakpoint or a few blocks short of one, and with breakpoints on the system prompt and the last messages a cut further back loses the whole conversation: the provider writes it into its cache again at about 1.25 times the input price instead of reading it at about 0.1. So the batch's saved characters must be at least this fraction of every character the view carries. At 0.25 a trim is repaid within about fifty calls; a few pages cut in a long context, which would take hundreds, never happen. 0 turns the rule off and leaves only the batch threshold.
     pub tool_result_stale_trim_min_share: f64,
-    /// Comma-separated line prefixes stale-trimming carries over verbatim from the part of a result it cuts. A result that tells the model how to cite what it read loses that line with the body otherwise, and a citation the model cannot see is one it invents. Empty turns the carry-over off.
+    /// Comma-separated line prefixes stale-trimming carries over verbatim from the part of a result it cuts. A result that tells the model how to cite what it read loses that line with the body otherwise, and a citation the model cannot see is one it invents. The session seed's default masking rule keeps the same lines from the tool results of older turns. Empty turns the carry-over off.
     pub tool_result_stale_trim_protected_prefixes: String,
     /// When true, every request the loop builds for a model step is preceded by a step_settings event carrying the settings it was built with (model, provider rung, thinking and effort, tool surface and policy digests, rules mark, limits) and the names of those that changed since the step before. The record is kept on the engine and in the snapshot either way; this only puts it on the event stream. Off by default, so a reader that does not know the event is never sent one.
     pub step_settings_event_enabled: bool,
@@ -770,9 +804,26 @@ impl Default for LoopConstants {
             compaction_ledger_max_tokens: 6000,
             compaction_placeholder_preview_chars: 240,
             session_memory_running_summary_token_cap: 1900,
-            session_memory_tail_budget_fraction: 0.3,
-            session_memory_head_protect_messages: 3,
-            session_memory_fold_min_tokens: 0,
+            session_memory_fold_max_output_tokens: 1000,
+            session_memory_pending_max_items: 10,
+            session_memory_registry_max_tokens: 2000,
+            session_memory_registry_head_chars: 240,
+            session_memory_head_protect_turns: 1,
+            session_memory_head_max_tokens: 3000,
+            session_seed_full_turns: 1,
+            session_seed_mask_batch_turns: 1,
+            session_seed_mask_min_chars: 600,
+            session_seed_mask_preview_chars: 300,
+            session_seed_mask_arg_max_chars: 400,
+            session_seed_mask_arg_preview_chars: 120,
+            session_seed_mask_identifier_lines: 8,
+            session_seed_fold_trigger_ratio: 0.9,
+            session_seed_fold_min_turns_between: 1,
+            session_seed_fold_cuts_before_pin: 2,
+            session_seed_pin_release_runs: 20,
+            session_seed_budget_ratio: 0.75,
+            session_seed_run_reserve_min_tokens: 6000,
+            session_seed_fold_target_ratio: 0.6,
             max_turns_per_run: 200,
             run_max_output_tokens_budget: 200000,
             max_data_nesting_depth: 200,
@@ -960,7 +1011,7 @@ impl Default for LoopConstants {
 }
 
 /// The name of every field, in declaration order.
-pub const FIELD_NAMES: [&str; 264] = [
+pub const FIELD_NAMES: [&str; 281] = [
     "model_context_window",
     "compaction_trigger_ratio",
     "provider_reserves_output_in_context_window",
@@ -1040,9 +1091,26 @@ pub const FIELD_NAMES: [&str; 264] = [
     "compaction_ledger_max_tokens",
     "compaction_placeholder_preview_chars",
     "session_memory_running_summary_token_cap",
-    "session_memory_tail_budget_fraction",
-    "session_memory_head_protect_messages",
-    "session_memory_fold_min_tokens",
+    "session_memory_fold_max_output_tokens",
+    "session_memory_pending_max_items",
+    "session_memory_registry_max_tokens",
+    "session_memory_registry_head_chars",
+    "session_memory_head_protect_turns",
+    "session_memory_head_max_tokens",
+    "session_seed_full_turns",
+    "session_seed_mask_batch_turns",
+    "session_seed_mask_min_chars",
+    "session_seed_mask_preview_chars",
+    "session_seed_mask_arg_max_chars",
+    "session_seed_mask_arg_preview_chars",
+    "session_seed_mask_identifier_lines",
+    "session_seed_fold_trigger_ratio",
+    "session_seed_fold_min_turns_between",
+    "session_seed_fold_cuts_before_pin",
+    "session_seed_pin_release_runs",
+    "session_seed_budget_ratio",
+    "session_seed_run_reserve_min_tokens",
+    "session_seed_fold_target_ratio",
     "max_turns_per_run",
     "run_max_output_tokens_budget",
     "max_data_nesting_depth",
@@ -1517,17 +1585,83 @@ impl LoopConstants {
                 "session_memory_running_summary_token_cap",
                 defaults.session_memory_running_summary_token_cap,
             ),
-            session_memory_tail_budget_fraction: reader.float(
-                "session_memory_tail_budget_fraction",
-                defaults.session_memory_tail_budget_fraction,
+            session_memory_fold_max_output_tokens: reader.int(
+                "session_memory_fold_max_output_tokens",
+                defaults.session_memory_fold_max_output_tokens,
             ),
-            session_memory_head_protect_messages: reader.int(
-                "session_memory_head_protect_messages",
-                defaults.session_memory_head_protect_messages,
+            session_memory_pending_max_items: reader.int(
+                "session_memory_pending_max_items",
+                defaults.session_memory_pending_max_items,
             ),
-            session_memory_fold_min_tokens: reader.int(
-                "session_memory_fold_min_tokens",
-                defaults.session_memory_fold_min_tokens,
+            session_memory_registry_max_tokens: reader.int(
+                "session_memory_registry_max_tokens",
+                defaults.session_memory_registry_max_tokens,
+            ),
+            session_memory_registry_head_chars: reader.int(
+                "session_memory_registry_head_chars",
+                defaults.session_memory_registry_head_chars,
+            ),
+            session_memory_head_protect_turns: reader.int(
+                "session_memory_head_protect_turns",
+                defaults.session_memory_head_protect_turns,
+            ),
+            session_memory_head_max_tokens: reader.int(
+                "session_memory_head_max_tokens",
+                defaults.session_memory_head_max_tokens,
+            ),
+            session_seed_full_turns: reader
+                .int("session_seed_full_turns", defaults.session_seed_full_turns),
+            session_seed_mask_batch_turns: reader.int(
+                "session_seed_mask_batch_turns",
+                defaults.session_seed_mask_batch_turns,
+            ),
+            session_seed_mask_min_chars: reader.int(
+                "session_seed_mask_min_chars",
+                defaults.session_seed_mask_min_chars,
+            ),
+            session_seed_mask_preview_chars: reader.int(
+                "session_seed_mask_preview_chars",
+                defaults.session_seed_mask_preview_chars,
+            ),
+            session_seed_mask_arg_max_chars: reader.int(
+                "session_seed_mask_arg_max_chars",
+                defaults.session_seed_mask_arg_max_chars,
+            ),
+            session_seed_mask_arg_preview_chars: reader.int(
+                "session_seed_mask_arg_preview_chars",
+                defaults.session_seed_mask_arg_preview_chars,
+            ),
+            session_seed_mask_identifier_lines: reader.int(
+                "session_seed_mask_identifier_lines",
+                defaults.session_seed_mask_identifier_lines,
+            ),
+            session_seed_fold_trigger_ratio: reader.float(
+                "session_seed_fold_trigger_ratio",
+                defaults.session_seed_fold_trigger_ratio,
+            ),
+            session_seed_fold_min_turns_between: reader.int(
+                "session_seed_fold_min_turns_between",
+                defaults.session_seed_fold_min_turns_between,
+            ),
+            session_seed_fold_cuts_before_pin: reader.int(
+                "session_seed_fold_cuts_before_pin",
+                defaults.session_seed_fold_cuts_before_pin,
+            ),
+            session_seed_pin_release_runs: reader.int(
+                "session_seed_pin_release_runs",
+                defaults.session_seed_pin_release_runs,
+            ),
+            session_seed_budget_ratio: reader.float(
+                "session_seed_budget_ratio",
+                defaults.session_seed_budget_ratio,
+            ),
+            session_seed_run_reserve_min_tokens: reader.int(
+                "session_seed_run_reserve_min_tokens",
+                defaults.session_seed_run_reserve_min_tokens,
+            ),
+            session_seed_fold_target_ratio: reader.float(
+                "session_seed_fold_target_ratio",
+                defaults.session_seed_fold_target_ratio,
             ),
             max_turns_per_run: reader.int("max_turns_per_run", defaults.max_turns_per_run),
             run_max_output_tokens_budget: reader.int(
@@ -2439,17 +2573,81 @@ impl LoopConstants {
                 "session_memory_running_summary_token_cap",
                 base.session_memory_running_summary_token_cap,
             ),
-            session_memory_tail_budget_fraction: reader.float(
-                "session_memory_tail_budget_fraction",
-                base.session_memory_tail_budget_fraction,
+            session_memory_fold_max_output_tokens: reader.int(
+                "session_memory_fold_max_output_tokens",
+                base.session_memory_fold_max_output_tokens,
             ),
-            session_memory_head_protect_messages: reader.int(
-                "session_memory_head_protect_messages",
-                base.session_memory_head_protect_messages,
+            session_memory_pending_max_items: reader.int(
+                "session_memory_pending_max_items",
+                base.session_memory_pending_max_items,
             ),
-            session_memory_fold_min_tokens: reader.int(
-                "session_memory_fold_min_tokens",
-                base.session_memory_fold_min_tokens,
+            session_memory_registry_max_tokens: reader.int(
+                "session_memory_registry_max_tokens",
+                base.session_memory_registry_max_tokens,
+            ),
+            session_memory_registry_head_chars: reader.int(
+                "session_memory_registry_head_chars",
+                base.session_memory_registry_head_chars,
+            ),
+            session_memory_head_protect_turns: reader.int(
+                "session_memory_head_protect_turns",
+                base.session_memory_head_protect_turns,
+            ),
+            session_memory_head_max_tokens: reader.int(
+                "session_memory_head_max_tokens",
+                base.session_memory_head_max_tokens,
+            ),
+            session_seed_full_turns: reader
+                .int("session_seed_full_turns", base.session_seed_full_turns),
+            session_seed_mask_batch_turns: reader.int(
+                "session_seed_mask_batch_turns",
+                base.session_seed_mask_batch_turns,
+            ),
+            session_seed_mask_min_chars: reader.int(
+                "session_seed_mask_min_chars",
+                base.session_seed_mask_min_chars,
+            ),
+            session_seed_mask_preview_chars: reader.int(
+                "session_seed_mask_preview_chars",
+                base.session_seed_mask_preview_chars,
+            ),
+            session_seed_mask_arg_max_chars: reader.int(
+                "session_seed_mask_arg_max_chars",
+                base.session_seed_mask_arg_max_chars,
+            ),
+            session_seed_mask_arg_preview_chars: reader.int(
+                "session_seed_mask_arg_preview_chars",
+                base.session_seed_mask_arg_preview_chars,
+            ),
+            session_seed_mask_identifier_lines: reader.int(
+                "session_seed_mask_identifier_lines",
+                base.session_seed_mask_identifier_lines,
+            ),
+            session_seed_fold_trigger_ratio: reader.float(
+                "session_seed_fold_trigger_ratio",
+                base.session_seed_fold_trigger_ratio,
+            ),
+            session_seed_fold_min_turns_between: reader.int(
+                "session_seed_fold_min_turns_between",
+                base.session_seed_fold_min_turns_between,
+            ),
+            session_seed_fold_cuts_before_pin: reader.int(
+                "session_seed_fold_cuts_before_pin",
+                base.session_seed_fold_cuts_before_pin,
+            ),
+            session_seed_pin_release_runs: reader.int(
+                "session_seed_pin_release_runs",
+                base.session_seed_pin_release_runs,
+            ),
+            session_seed_budget_ratio: reader
+                .float("session_seed_budget_ratio", base.session_seed_budget_ratio),
+            session_seed_run_reserve_min_tokens: reader.int(
+                "session_seed_run_reserve_min_tokens",
+                base.session_seed_run_reserve_min_tokens,
+            ),
+            session_seed_fold_target_ratio: reader.float(
+                "session_seed_fold_target_ratio",
+                base.session_seed_fold_target_ratio,
             ),
             max_turns_per_run: reader.int("max_turns_per_run", base.max_turns_per_run),
             run_max_output_tokens_budget: reader.int(
@@ -3288,14 +3486,65 @@ impl LoopConstants {
             "session_memory_running_summary_token_cap" => {
                 reader.int("session_memory_running_summary_token_cap", 0);
             }
-            "session_memory_tail_budget_fraction" => {
-                reader.float("session_memory_tail_budget_fraction", 0.0);
+            "session_memory_fold_max_output_tokens" => {
+                reader.int("session_memory_fold_max_output_tokens", 0);
             }
-            "session_memory_head_protect_messages" => {
-                reader.int("session_memory_head_protect_messages", 0);
+            "session_memory_pending_max_items" => {
+                reader.int("session_memory_pending_max_items", 0);
             }
-            "session_memory_fold_min_tokens" => {
-                reader.int("session_memory_fold_min_tokens", 0);
+            "session_memory_registry_max_tokens" => {
+                reader.int("session_memory_registry_max_tokens", 0);
+            }
+            "session_memory_registry_head_chars" => {
+                reader.int("session_memory_registry_head_chars", 0);
+            }
+            "session_memory_head_protect_turns" => {
+                reader.int("session_memory_head_protect_turns", 0);
+            }
+            "session_memory_head_max_tokens" => {
+                reader.int("session_memory_head_max_tokens", 0);
+            }
+            "session_seed_full_turns" => {
+                reader.int("session_seed_full_turns", 0);
+            }
+            "session_seed_mask_batch_turns" => {
+                reader.int("session_seed_mask_batch_turns", 0);
+            }
+            "session_seed_mask_min_chars" => {
+                reader.int("session_seed_mask_min_chars", 0);
+            }
+            "session_seed_mask_preview_chars" => {
+                reader.int("session_seed_mask_preview_chars", 0);
+            }
+            "session_seed_mask_arg_max_chars" => {
+                reader.int("session_seed_mask_arg_max_chars", 0);
+            }
+            "session_seed_mask_arg_preview_chars" => {
+                reader.int("session_seed_mask_arg_preview_chars", 0);
+            }
+            "session_seed_mask_identifier_lines" => {
+                reader.int("session_seed_mask_identifier_lines", 0);
+            }
+            "session_seed_fold_trigger_ratio" => {
+                reader.float("session_seed_fold_trigger_ratio", 0.0);
+            }
+            "session_seed_fold_min_turns_between" => {
+                reader.int("session_seed_fold_min_turns_between", 0);
+            }
+            "session_seed_fold_cuts_before_pin" => {
+                reader.int("session_seed_fold_cuts_before_pin", 0);
+            }
+            "session_seed_pin_release_runs" => {
+                reader.int("session_seed_pin_release_runs", 0);
+            }
+            "session_seed_budget_ratio" => {
+                reader.float("session_seed_budget_ratio", 0.0);
+            }
+            "session_seed_run_reserve_min_tokens" => {
+                reader.int("session_seed_run_reserve_min_tokens", 0);
+            }
+            "session_seed_fold_target_ratio" => {
+                reader.float("session_seed_fold_target_ratio", 0.0);
             }
             "max_turns_per_run" => {
                 reader.int("max_turns_per_run", 0);
@@ -4258,21 +4507,123 @@ impl LoopConstants {
         );
         check_bounds(
             errors,
-            "session_memory_tail_budget_fraction",
-            self.session_memory_tail_budget_fraction,
-            &[Bound::Ge(0.0, "0"), Bound::Le(1.0, "1")],
+            "session_memory_fold_max_output_tokens",
+            self.session_memory_fold_max_output_tokens,
+            &[Bound::Gt(0, "0")],
         );
         check_bounds(
             errors,
-            "session_memory_head_protect_messages",
-            self.session_memory_head_protect_messages,
+            "session_memory_pending_max_items",
+            self.session_memory_pending_max_items,
+            &[Bound::Ge(1, "1")],
+        );
+        check_bounds(
+            errors,
+            "session_memory_registry_max_tokens",
+            self.session_memory_registry_max_tokens,
             &[Bound::Ge(0, "0")],
         );
         check_bounds(
             errors,
-            "session_memory_fold_min_tokens",
-            self.session_memory_fold_min_tokens,
+            "session_memory_registry_head_chars",
+            self.session_memory_registry_head_chars,
             &[Bound::Ge(0, "0")],
+        );
+        check_bounds(
+            errors,
+            "session_memory_head_protect_turns",
+            self.session_memory_head_protect_turns,
+            &[Bound::Ge(0, "0")],
+        );
+        check_bounds(
+            errors,
+            "session_memory_head_max_tokens",
+            self.session_memory_head_max_tokens,
+            &[Bound::Ge(0, "0")],
+        );
+        check_bounds(
+            errors,
+            "session_seed_full_turns",
+            self.session_seed_full_turns,
+            &[Bound::Ge(0, "0")],
+        );
+        check_bounds(
+            errors,
+            "session_seed_mask_batch_turns",
+            self.session_seed_mask_batch_turns,
+            &[Bound::Ge(1, "1")],
+        );
+        check_bounds(
+            errors,
+            "session_seed_mask_min_chars",
+            self.session_seed_mask_min_chars,
+            &[Bound::Ge(0, "0")],
+        );
+        check_bounds(
+            errors,
+            "session_seed_mask_preview_chars",
+            self.session_seed_mask_preview_chars,
+            &[Bound::Ge(0, "0")],
+        );
+        check_bounds(
+            errors,
+            "session_seed_mask_arg_max_chars",
+            self.session_seed_mask_arg_max_chars,
+            &[Bound::Gt(0, "0")],
+        );
+        check_bounds(
+            errors,
+            "session_seed_mask_arg_preview_chars",
+            self.session_seed_mask_arg_preview_chars,
+            &[Bound::Ge(0, "0")],
+        );
+        check_bounds(
+            errors,
+            "session_seed_mask_identifier_lines",
+            self.session_seed_mask_identifier_lines,
+            &[Bound::Ge(0, "0")],
+        );
+        check_bounds(
+            errors,
+            "session_seed_fold_trigger_ratio",
+            self.session_seed_fold_trigger_ratio,
+            &[Bound::Gt(0.0, "0"), Bound::Le(1.0, "1")],
+        );
+        check_bounds(
+            errors,
+            "session_seed_fold_min_turns_between",
+            self.session_seed_fold_min_turns_between,
+            &[Bound::Ge(0, "0")],
+        );
+        check_bounds(
+            errors,
+            "session_seed_fold_cuts_before_pin",
+            self.session_seed_fold_cuts_before_pin,
+            &[Bound::Ge(1, "1")],
+        );
+        check_bounds(
+            errors,
+            "session_seed_pin_release_runs",
+            self.session_seed_pin_release_runs,
+            &[Bound::Ge(1, "1")],
+        );
+        check_bounds(
+            errors,
+            "session_seed_budget_ratio",
+            self.session_seed_budget_ratio,
+            &[Bound::Gt(0.0, "0"), Bound::Le(1.0, "1")],
+        );
+        check_bounds(
+            errors,
+            "session_seed_run_reserve_min_tokens",
+            self.session_seed_run_reserve_min_tokens,
+            &[Bound::Ge(0, "0")],
+        );
+        check_bounds(
+            errors,
+            "session_seed_fold_target_ratio",
+            self.session_seed_fold_target_ratio,
+            &[Bound::Ge(0.0, "0"), Bound::Lt(1.0, "1")],
         );
         check_bounds(
             errors,
@@ -4935,7 +5286,7 @@ pub const DECLARED_EXTRAS: [(&str, &str); 3] = [
 
 /// Every constraint a field declares (`Field(gt=...)` and the like), as
 /// the field, the keyword and the value as the declaration writes it.
-pub const DECLARED_CONSTRAINTS: [(&str, &str, &str); 213] = [
+pub const DECLARED_CONSTRAINTS: [(&str, &str, &str); 232] = [
     ("model_context_window", "gt", "0"),
     ("compaction_trigger_ratio", "gt", "0.0"),
     ("compaction_trigger_ratio", "le", "1.0"),
@@ -5027,10 +5378,29 @@ pub const DECLARED_CONSTRAINTS: [(&str, &str, &str); 213] = [
     ("compaction_ledger_max_tokens", "gt", "0"),
     ("compaction_placeholder_preview_chars", "ge", "0"),
     ("session_memory_running_summary_token_cap", "ge", "0"),
-    ("session_memory_tail_budget_fraction", "ge", "0.0"),
-    ("session_memory_tail_budget_fraction", "le", "1.0"),
-    ("session_memory_head_protect_messages", "ge", "0"),
-    ("session_memory_fold_min_tokens", "ge", "0"),
+    ("session_memory_fold_max_output_tokens", "gt", "0"),
+    ("session_memory_pending_max_items", "ge", "1"),
+    ("session_memory_registry_max_tokens", "ge", "0"),
+    ("session_memory_registry_head_chars", "ge", "0"),
+    ("session_memory_head_protect_turns", "ge", "0"),
+    ("session_memory_head_max_tokens", "ge", "0"),
+    ("session_seed_full_turns", "ge", "0"),
+    ("session_seed_mask_batch_turns", "ge", "1"),
+    ("session_seed_mask_min_chars", "ge", "0"),
+    ("session_seed_mask_preview_chars", "ge", "0"),
+    ("session_seed_mask_arg_max_chars", "gt", "0"),
+    ("session_seed_mask_arg_preview_chars", "ge", "0"),
+    ("session_seed_mask_identifier_lines", "ge", "0"),
+    ("session_seed_fold_trigger_ratio", "gt", "0.0"),
+    ("session_seed_fold_trigger_ratio", "le", "1.0"),
+    ("session_seed_fold_min_turns_between", "ge", "0"),
+    ("session_seed_fold_cuts_before_pin", "ge", "1"),
+    ("session_seed_pin_release_runs", "ge", "1"),
+    ("session_seed_budget_ratio", "gt", "0.0"),
+    ("session_seed_budget_ratio", "le", "1.0"),
+    ("session_seed_run_reserve_min_tokens", "ge", "0"),
+    ("session_seed_fold_target_ratio", "ge", "0.0"),
+    ("session_seed_fold_target_ratio", "lt", "1.0"),
     ("max_turns_per_run", "gt", "0"),
     ("run_max_output_tokens_budget", "ge", "0"),
     ("max_data_nesting_depth", "gt", "0"),
