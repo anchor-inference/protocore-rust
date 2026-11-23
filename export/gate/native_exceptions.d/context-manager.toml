@@ -8,3 +8,12 @@
 #   native_substitute = "the crate or binding test that asserts the same property"
 
 area = "context-manager"
+
+[[exceptions]]
+tests = [
+    "tests/unit/runtime/test_session_seed.py::test_every_seed_encodes_whatever_the_input_holds",
+    "tests/unit/runtime/test_session_memory.py::test_the_fold_request_and_parsed_entries_always_encode",
+]
+reason = "both build their input messages with unpaired surrogates in TextBlock / ToolResultBlock text (\\ud83d, \\udc00); a message of the wheel refuses such a string where it is built, the accepted unpaired-surrogate deviation of docs/substitution.md, so the nodes stop in the test's own message builder before session memory is called. The substitute checks the refusal and the rest of the property: seeds, fold plans, the fold request and parsed entries encode for every other text of these tests (astral characters, Cyrillic, an escaped surrogate written as text, line ends), with an unpaired surrogate still in the summary entries, which are the pin's own Python dataclass"
+native_substitute = "crates/protocore-py/tests/test_context_manager_session_seed_encodes.py::test_every_seed_and_fold_plan_encodes_whatever_the_wheels_messages_hold"
+expect = "surrogates not allowed"
