@@ -9,7 +9,7 @@
 upstream_commit = "d17adf3ad0ed1ab29dbf60acdd10ca4377073c34"
 upstream_path = "../protocore"
 file_count = 195
-# kinds: asset=24, barrel=9, generated=1, hybrid=53, native=79, shim=29
+# kinds: asset=24, barrel=9, generated=1, hybrid=52, native=79, shim=30
 
 [[files]]
 src = "protocore/__init__.py"
@@ -795,7 +795,7 @@ area = "context-manager"
 
 [[files]]
 src = "protocore/runtime/context/session_seed.py"
-kind = "hybrid"
+kind = "shim"
 py = "python/protocore/runtime/context/session_seed.py"
 area = "context-manager"
 
