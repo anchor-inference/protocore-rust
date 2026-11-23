@@ -4,12 +4,13 @@
 # instead of binding a stand-in.
 
 area = "context-manager"
-# protocore.runtime.context.session_memory is kept as the pin's file
-# (pin_python_modules): it is library code a host calls between runs, to
-# build and fold a session's memory; the turn never calls it, and the crate
-# does not translate it.
+# protocore.runtime.context.session_memory and session_seed are kept as the
+# pin's files (pin_python_modules): they are library code a host calls
+# between runs, to seed a session's next run and fold what it no longer
+# carries; the turn never calls them, and the crate does not translate them.
 pin_python_modules = [
     "protocore.runtime.context.session_memory",
+    "protocore.runtime.context.session_seed",
 ]
 names = [
     "protocore.runtime.context.manager.ContextBundle",
