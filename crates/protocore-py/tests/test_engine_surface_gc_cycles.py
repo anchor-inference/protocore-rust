@@ -211,17 +211,17 @@ def test_the_in_memory_registry_shows_its_tools_to_the_collector() -> None:
 
 
 def test_a_native_value_object_shows_what_it_holds_to_the_collector() -> None:
-    from protocore.runtime.context.session_memory import ArtifactLedger
+    from protocore.runtime.context.compaction import CompactionState
 
     class _Sentinel:
         pass
 
-    files: list[Any] = []
-    ledger = ArtifactLedger(files=files, content={})
-    assert any(r is ledger.files for r in gc.get_referents(ledger))
+    refs: list[Any] = []
+    state = CompactionState(blob_refs_created=refs)
+    assert any(r is state.blob_refs_created for r in gc.get_referents(state))
     sentinel = _Sentinel()
-    ledger.files.append({"ledger": ledger, "sentinel": sentinel})
+    state.blob_refs_created.append({"state": state, "sentinel": sentinel})
     ref = weakref.ref(sentinel)
-    del ledger, files, sentinel
+    del state, refs, sentinel
     gc.collect()
     assert ref() is None
