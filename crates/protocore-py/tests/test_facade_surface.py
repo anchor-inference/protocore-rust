@@ -66,7 +66,9 @@ def test_every_module_holds_only_what_its_kind_allows() -> None:
 def test_every_module_imports_with_the_pins_all_and_names() -> None:
     out = _run("check_surface.py", "--surface")
     _assert_ok(out)
-    assert "171 modules" in out.stdout
+    # Every module of the pin's package, counted in the pinned checkout.
+    modules = sum(1 for _ in (_pinned() / "protocore").rglob("*.py"))
+    assert f"{modules} modules" in out.stdout
 
 
 def test_mypy_strict_reads_every_public_name_through_the_stubs() -> None:
