@@ -405,6 +405,19 @@ pub const COMPACTION_REFERENCE_METADATA_KEY: &str = "protocore.compaction_refere
 /// same session, BEFORE the new task's user turn.
 pub const SESSION_HISTORY_SEED_METADATA_KEY: &str = "protocore.session_history_seed";
 
+/// `Message.metadata` entry on a message of a seed's newest, unmasked turns:
+/// the masked form the next seed would carry for that message, as
+/// `{"drop": bool, "message": <Message dumped in JSON mode, without metadata
+/// and timestamp> | None}` (`drop` when the masked turn leaves the message
+/// out, which it does for a message that is only reasoning).
+///
+/// In-run compaction reads it before anything else
+/// (`runtime::context::compaction::remask_seeded_turns`): the seeded previous
+/// turn is carried uncut so the follow-up can read it, and when the run's own
+/// work needs room, that turn gives way first, to exactly the bytes the next
+/// seed will carry it in.
+pub const SESSION_SEED_MASKED_FORM_METADATA_KEY: &str = "protocore.session_seed_masked_form";
+
 /// The origin each known recovery kind stands for (`_ORIGIN_BY_RECOVERY_KIND`).
 pub const ORIGIN_BY_RECOVERY_KIND: &[(&str, MessageOrigin)] = &[
     (SYNTHETIC_RECOVERY_SOFT_STOP, MessageOrigin::WindDown),
