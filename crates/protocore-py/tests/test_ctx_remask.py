@@ -8,9 +8,10 @@ on the reference interpreter, and of the wheel: ``is_seeded_full``,
 ``_masked_form``, ``remask_surplus_tokens``, ``remask_seeded_turns`` at
 several targets, the tier-1 gate and tier 1, and a manager's pass over a
 history that starts with a seed's newest full turn, plus a masked form that
-does not validate. Every answer must be the pin's. Then what the facade
-exports: the names of ``protocore.runtime.context.compaction`` are the
-extension's, and ``RemaskResult`` is the pin's dataclass.
+does not validate: the class and the text of the error. Every answer must be
+the pin's. Then what the facade exports: the names of
+``protocore.runtime.context.compaction`` are the extension's, and
+``RemaskResult`` is the pin's dataclass.
 """
 from __future__ import annotations
 
@@ -69,6 +70,8 @@ def test_the_cases_exercise_the_remask(answers: tuple[dict, dict]) -> None:
     assert 0 < pin["remask[500]"]["result"]["tagged_left"] < 5
     assert pin["pass[8000]"]["tier1"][1] > 0
     assert pin["invalid[remask]"]["answer"] != "returned"
+    for name in ("masked_form", "surplus", "remask", "tier1"):
+        assert pin[f"invalid[{name}]"]["answer"]["text"].startswith("1 validation error for Message"), name
 
 
 def test_the_facade_exports_the_extensions_names() -> None:

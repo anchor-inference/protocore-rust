@@ -100,7 +100,10 @@ def _cases() -> dict[str, Any]:
         }
 
     def error(exc: BaseException) -> dict[str, Any]:
-        return {"raised": [c.__name__ for c in type(exc).__mro__ if c.__name__ in {"ValidationError", "ValueError"}]}
+        return {
+            "raised": [c.__name__ for c in type(exc).__mro__ if c.__name__ in {"ValidationError", "ValueError"}],
+            "text": str(exc),
+        }
 
     rc = LoopConstants(model_context_window=16_384)
     out: dict[str, Any] = {}
@@ -188,7 +191,7 @@ def _cases() -> dict[str, Any]:
         try:
             call_it(work)
             answer: Any = "returned"
-        except Exception as exc:  # noqa: BLE001 - the class is the answer
+        except Exception as exc:  # noqa: BLE001 - the class and the text are the answer
             answer = error(exc)
         out[f"invalid[{name}]"] = {"answer": answer, "first_masked": not cp.is_seeded_full(work[0])}
     return out
