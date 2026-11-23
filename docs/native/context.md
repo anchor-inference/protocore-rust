@@ -161,6 +161,31 @@ every message it evicted (least recently used first: a walk from the oldest mess
 at 5k messages costs ~17 ms and at 8k ~33 ms, against ~2.6 ms at 3k; the
 tiers' planning (`tier2_has_work`) pays the same.
 
+## The seeded-turn re-mask
+
+A session seed carries its newest earlier turns uncut and tags every message
+of them with the form the next seed carries it in
+(`SESSION_SEED_MASKED_FORM_METADATA_KEY`). `compaction/remask.rs` is the pin's
+`_masked_form`, `is_seeded_full`, `remask_surplus_tokens` and
+`remask_seeded_turns`; tier 1 re-masks first (`run_tier1_named`), its gate
+(`tier1_has_work`) answers yes for any tagged message, and the manager's pass
+takes the tag's surplus out of the fixed part, re-masks before tier 1 and moves
+the protected tail up by the messages the re-mask removed
+(`manager.rs::run_pass`).
+
+Cost for a history without the tag: one look at each message's metadata where
+the pin looks (an empty map answers at once), only inside a compaction pass
+and its gate, never on a round that does not compact. The turn's
+`inline_host_calls` do not change.
+
+A masked form `Message` refuses is raised as the pin raises it: the binding's
+functions and the host manager's pass raise the facade model's own
+`ValidationError` for the same document (the crate's error carries it,
+`MaskedFormError::of`). A pass inside a native turn raises it through the
+turn's port error, whose class chain is `ValidationError`, `ValueError`: the
+host sees a `ValueError` with the same text there, since a pydantic
+`ValidationError` cannot be built from a message alone.
+
 ## A replaced `tool_names_by_call_id`
 
 The pin's eviction and tier 1 look `tool_names_by_call_id` up in their module when they
