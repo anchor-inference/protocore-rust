@@ -861,6 +861,9 @@ fn result_class<'py>(py: Python<'py>, name: &str) -> PyResult<Bound<'py, PyAny>>
 }
 
 enum Outcome {
+    /// Tier 1 met a seed's masked form the model refuses: the history keeps
+    /// what the re-mask replaced before it, and the model's error is raised.
+    MaskedForm(cp::MaskedFormError),
     Tier1(cp::Tier1Result),
     Tier2(cp::Tier2Result),
     Tier3(cp::Tier3Result),
@@ -871,6 +874,7 @@ impl Outcome {
     fn to_py(&self, py: Python<'_>) -> PyResult<Py<PyAny>> {
         let kwargs = PyDict::new(py);
         let class = match self {
+            Outcome::MaskedForm(error) => return Err(masked_form_raise(py, error)),
             Outcome::Tier1(r) => {
                 kwargs.set_item("tokens_freed", r.tokens_freed)?;
                 kwargs.set_item("blob_refs_created", PyTuple::new(py, &r.blob_refs_created)?)?;
@@ -1273,9 +1277,19 @@ impl TurnBody for TierCall {
                         ledger.as_mut(),
                         read.names.clone(),
                     )
-                    .await
-                    .map_err(tier_error)?;
-                    (Outcome::Tier1(r), StateWrite::None)
+                    .await;
+                    match r {
+                        Ok(r) => (Outcome::Tier1(r), StateWrite::None),
+                        // The pin's re-mask rewrites the list in place before
+                        // the model raises: the history goes back as it is.
+                        Err(CompactionError::Port(error))
+                            if cp::MaskedFormError::of(&error).is_some() =>
+                        {
+                            let masked = cp::MaskedFormError::of(&error).cloned().expect("checked");
+                            (Outcome::MaskedForm(masked), StateWrite::None)
+                        }
+                        Err(error) => return Err(tier_error(error)),
+                    }
                 }
                 Tier::Two => {
                     let r = cp::run_tier2_summarisation(
