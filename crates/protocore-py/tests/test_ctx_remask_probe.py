@@ -194,6 +194,52 @@ def _cases() -> dict[str, Any]:
         except Exception as exc:  # noqa: BLE001 - the class and the text are the answer
             answer = error(exc)
         out[f"invalid[{name}]"] = {"answer": answer, "first_masked": not cp.is_seeded_full(work[0])}
+
+    # A seeded full turn the re-mask replaces first, then a removable message
+    # whose form does not validate, then rounds that put the history over the
+    # trigger: the pass raises after it replaced the first one.
+    def over_trigger() -> list[Message]:
+        seeded = tag(text(MessageRole.assistant, "previous answer " * 400), text(MessageRole.assistant, "previous answer"))
+        refused = text(MessageRole.assistant, "bad " * 50).model_copy(update={"metadata": dict(bad.metadata)})
+        history = [seeded, text(MessageRole.user, "first question"), refused]
+        for i in range(6):
+            history += [text(MessageRole.user, f"q{i} " * 1_100), text(MessageRole.assistant, f"a{i} " * 1_100)]
+        return history
+
+    from protocore.runtime.query_engine import QueryEngine, QueryEngineConfig
+    from protocore.tests_support.adapters import (
+        InMemoryEventStream,
+        InMemoryHookManager,
+        InMemoryLLMProvider,
+        InMemorySkillStore,
+        InMemoryToolRegistry,
+    )
+
+    engine = QueryEngine(
+        config=QueryEngineConfig(run_id="r", tenant_id="t", account_id="a", session_id="s", model_name="m", rc=rc),
+        llm_provider=InMemoryLLMProvider(),
+        tool_registry=InMemoryToolRegistry(),
+        event_stream=InMemoryEventStream(),
+        hook_manager=InMemoryHookManager(),
+        skill_store=InMemorySkillStore(),
+        blob_store=InMemoryBlobStore(),
+    )
+    engine.history.extend(over_trigger())
+
+    async def drive() -> None:
+        async for _ in engine.run(text(MessageRole.user, "task")):
+            pass
+
+    try:
+        asyncio.run(drive())
+        answer = "returned"
+    except Exception as exc:  # noqa: BLE001 - the class and the text are the answer
+        answer = error(exc)
+    out["invalid[engine]"] = {
+        "answer": answer,
+        "first_masked": not cp.is_seeded_full(engine.history[0]),
+        "messages": len(engine.history),
+    }
     return out
 
 

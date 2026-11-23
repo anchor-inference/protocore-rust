@@ -179,12 +179,10 @@ and its gate, never on a round that does not compact. The turn's
 `inline_host_calls` do not change.
 
 A masked form `Message` refuses is raised as the pin raises it: the binding's
-functions and the host manager's pass raise the facade model's own
-`ValidationError` for the same document (the crate's error carries it,
-`MaskedFormError::of`). A pass inside a native turn raises it through the
-turn's port error, whose class chain is `ValidationError`, `ValueError`: the
-host sees a `ValueError` with the same text there, since a pydantic
-`ValidationError` cannot be built from a message alone.
+functions, tier 1, the host manager's pass and a pass inside a native turn
+raise the facade model's own `ValidationError` for the same document (the
+crate's error carries it, `MaskedFormError::of`; a native turn turns it into
+the exception in `engine/turn.rs::failure`).
 
 ## A replaced `tool_names_by_call_id`
 
