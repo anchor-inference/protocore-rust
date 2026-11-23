@@ -61,6 +61,10 @@ pub const DEFAULT_MODEL: &str = "qwen3.6-35b-a3b";
 /// How many per-message token estimates one estimator remembers.
 pub const MAX_TOKEN_ESTIMATE_CACHE_ENTRIES: usize = 4096;
 
+/// How many prepared turns one session's seed cache keeps (each holds a
+/// turn's full and masked messages).
+pub const MAX_SESSION_SEED_CACHE_ENTRIES: usize = 1024;
+
 /// How many distinct tool surfaces one process remembers.
 pub const MAX_TOOL_SURFACE_CACHE_ENTRIES: usize = 8;
 
@@ -73,7 +77,7 @@ pub const PROTOCOL_VERSION: &str = "2.0.0";
 
 /// An integer constant of the module with its name, for a binding that
 /// publishes every one of them.
-pub const INTEGER_CONSTANTS: [(&str, usize); 16] = [
+pub const INTEGER_CONSTANTS: [(&str, usize); 17] = [
     ("MAX_TOOL_CALL_ARGUMENT_BYTES", MAX_TOOL_CALL_ARGUMENT_BYTES),
     ("MAX_ENVELOPE_PAYLOAD_CHARS", MAX_ENVELOPE_PAYLOAD_CHARS),
     ("MAX_DELEGATE_TASK_CHARS", MAX_DELEGATE_TASK_CHARS),
@@ -90,6 +94,10 @@ pub const INTEGER_CONSTANTS: [(&str, usize); 16] = [
     (
         "MAX_TOKEN_ESTIMATE_CACHE_ENTRIES",
         MAX_TOKEN_ESTIMATE_CACHE_ENTRIES,
+    ),
+    (
+        "MAX_SESSION_SEED_CACHE_ENTRIES",
+        MAX_SESSION_SEED_CACHE_ENTRIES,
     ),
     (
         "MAX_TOOL_SURFACE_CACHE_ENTRIES",
@@ -128,6 +136,7 @@ mod tests {
         assert_eq!(MAX_INLINE_TOOL_IMAGE_BYTES, 20_971_520);
         assert_eq!(MAX_TOOL_RESULT_IMAGES, 16);
         assert_eq!(MAX_TOKEN_ESTIMATE_CACHE_ENTRIES, 4096);
+        assert_eq!(MAX_SESSION_SEED_CACHE_ENTRIES, 1024);
         assert_eq!(MAX_TOOL_SURFACE_CACHE_ENTRIES, 8);
         assert_eq!(MAX_TOOL_SURFACE_AUDIENCES, 4096);
         assert_eq!(PROTOCOL_VERSION, "2.0.0");
@@ -147,6 +156,6 @@ mod tests {
             .collect();
         names.sort_unstable();
         names.dedup();
-        assert_eq!(names.len(), 19);
+        assert_eq!(names.len(), 20);
     }
 }
