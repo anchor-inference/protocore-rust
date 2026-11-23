@@ -132,6 +132,23 @@ MIN_RC_READ_FIELDS = 100
 # `constants.x`, `runtime_constants.x`, `defaults.x`, `rc().x`, `.rc().x`.
 RC_READ = re.compile(r"(?:\b(?:rc|_rc|[a-z0-9_]+_rc|constants|runtime_constants|defaults)\b|\brc\(\))\s*\.\s*([a-z_][a-z0-9_]*)\b")
 RUST_STRING = re.compile(r'"([a-z][a-z0-9_]*)"')
+PY_STRING = re.compile(r"""["']([a-z][a-z0-9_]*)["']""")
+NATIVE_FRAGMENTS = REPO_ROOT / "export" / "facade" / "native.d"
+FACADE = REPO_ROOT / "python"
+
+
+def _pin_python_files() -> list[Path]:
+    """The facade's files of the modules an area keeps as the pin's Python (``pin_python_modules``).
+
+    The wheel ships them as they are, so the code that reads a constant there
+    is the wheel's own, as the crate's is.
+    """
+    files: list[Path] = []
+    for fragment in sorted(NATIVE_FRAGMENTS.glob("*.toml")):
+        for qualname in tomllib.loads(fragment.read_text(encoding="utf-8")).get("pin_python_modules", []):
+            base = FACADE.joinpath(*qualname.split("."))
+            files.extend(f for f in (base.with_suffix(".py"), base / "__init__.py") if f.is_file())
+    return files
 
 pending: list[str] = []
 # The pending notes that wait for other areas' ports, not the entry's own area.
@@ -199,7 +216,8 @@ def check_rc_readers() -> None:
     crate's ``LoopConstants`` is read in ``crates/protocore/src`` outside the
     module that declares it - an access through the constants object
     (``RC_READ``) or the field's name as a string literal (a document key, a
-    metadata key) - except the fields of the pin's own ledger of host-owned
+    metadata key) - or in a module the wheel ships as the pin's Python
+    (``pin_python_modules``, :func:`_pin_python_files`), except the fields of the pin's own ledger of host-owned
     constants (``tests/host_owned_constants.txt``), which the crate must not
     read either. The floors are the pin's. A field without a reader is
     pending while the modules that read it on the pin are not ported; it is
@@ -225,6 +243,13 @@ def check_rc_readers() -> None:
         text = file.read_text(encoding="utf-8")
         rel = "crates/protocore/src/" + file.relative_to(CRATE_SRC).as_posix()
         for pattern in (RC_READ, RUST_STRING):
+            for match in pattern.finditer(text):
+                if match.group(1) in declared:
+                    read.setdefault(match.group(1), f"{rel}:{text.count(chr(10), 0, match.start()) + 1}")
+    for file in _pin_python_files():
+        text = file.read_text(encoding="utf-8")
+        rel = file.relative_to(REPO_ROOT).as_posix()
+        for pattern in (RC_READ, PY_STRING):
             for match in pattern.finditer(text):
                 if match.group(1) in declared:
                     read.setdefault(match.group(1), f"{rel}:{text.count(chr(10), 0, match.start()) + 1}")

@@ -1,9 +1,16 @@
 # Names of the pin that the extension builds, for the context-manager area
-# (the context manager, session compaction, session memory). The facade
-# generator (export/scripts/gen_facade.py) imports each of them from
-# protocore._rs instead of binding a stand-in.
+# (the context manager, session compaction). The facade generator
+# (export/scripts/gen_facade.py) imports each of them from protocore._rs
+# instead of binding a stand-in.
 
 area = "context-manager"
+# protocore.runtime.context.session_memory is kept as the pin's file
+# (pin_python_modules): it is library code a host calls between runs, to
+# build and fold a session's memory; the turn never calls it, and the crate
+# does not translate it.
+pin_python_modules = [
+    "protocore.runtime.context.session_memory",
+]
 names = [
     "protocore.runtime.context.manager.ContextBundle",
     "protocore.runtime.context.manager.ContextManager",
@@ -39,34 +46,7 @@ names = [
     "protocore.runtime.context.session_compaction.commit_session_compaction",
     "protocore.runtime.context.session_compaction.SummariserLadder",
     "protocore.runtime.context.session_compaction._weak_fallback",
-    "protocore.runtime.context.session_memory.ArtifactLedger",
-    "protocore.runtime.context.session_memory.END_OF_SUMMARY_MARKER",
-    "protocore.runtime.context.session_memory.FoldResult",
-    "protocore.runtime.context.session_memory.SUMMARY_SYSTEM",
-    "protocore.runtime.context.session_memory.SessionMemory",
-    "protocore.runtime.context.session_memory._CONTENT_SNAPSHOT_MAX_CHARS",
-    "protocore.runtime.context.session_memory._MAX_FILES",
-    "protocore.runtime.context.session_memory._SERIALIZE_TOOL_ARGS_MAX_CHARS",
-    "protocore.runtime.context.session_memory._SERIALIZE_TOOL_RESULT_MAX_CHARS",
-    "protocore.runtime.context.session_memory.bound_catchup_source",
-    "protocore.runtime.context.session_memory.build_seed",
-    "protocore.runtime.context.session_memory.build_summary_user_message",
-    "protocore.runtime.context.session_memory.extract_artifacts",
-    "protocore.runtime.context.session_memory.fold_run",
-    "protocore.runtime.context.session_memory.render_ledger",
-    "protocore.runtime.context.session_memory.running_summary_needed",
-    "protocore.runtime.context.session_memory.summary_fold_threshold_tokens",
     "protocore.runtime.context.manager._logger",
-    "protocore.runtime.context.session_memory._cap_running_summary",
-    "protocore.runtime.context.session_memory._is_file_write_tool",
-    "protocore.runtime.context.session_memory._ledger_message",
-    "protocore.runtime.context.session_memory._parse_args",
-    "protocore.runtime.context.session_memory._serialize_message",
-    "protocore.runtime.context.session_memory._serialize_turns",
-    "protocore.runtime.context.session_memory._summary_message",
-    "protocore.runtime.context.session_memory._tag_seeded",
-    "protocore.runtime.context.session_memory._tag_seeded_reference",
-    "protocore.runtime.context.session_memory._tail_by_budget",
     "protocore.runtime.context.session_compaction._guard",
     "protocore.runtime.context.session_compaction._Run",
 ]

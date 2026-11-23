@@ -1007,10 +1007,6 @@ const SEED_KEY_DERIVED_ELSEWHERE: &[(&str, &str)] = &[
         "the summary of seeded turns is itself tagged as seeded, and so writes the key",
     ),
     (
-        "runtime/context/session_memory.rs::<module>",
-        "the session-memory taggers are what put the tag on in the first place",
-    ),
-    (
         "runtime/soft_stop.rs::<module>",
         "the kept notice count tells a seeded notice from this run's while the history grows, a fact a filtered copy is not kept as",
     ),

@@ -9,7 +9,7 @@
 upstream_commit = "0e80b0cfddc075a42f301fc2ac6400a15a2264b1"
 upstream_path = "../protocore"
 file_count = 194
-# kinds: asset=24, barrel=9, generated=1, hybrid=52, native=80, shim=28
+# kinds: asset=24, barrel=9, generated=1, hybrid=52, native=79, shim=29
 
 [[files]]
 src = "protocore/__init__.py"
@@ -789,8 +789,7 @@ area = "context-manager"
 
 [[files]]
 src = "protocore/runtime/context/session_memory.py"
-kind = "native"
-rust = "crates/protocore/src/runtime/context/session_memory.rs"
+kind = "shim"
 py = "python/protocore/runtime/context/session_memory.py"
 area = "context-manager"
 
