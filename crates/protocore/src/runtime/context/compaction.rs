@@ -19,6 +19,7 @@
 pub mod estimate;
 pub mod floor;
 pub mod fold;
+pub mod remask;
 pub mod summariser;
 pub mod tier2;
 pub mod units;
@@ -60,6 +61,10 @@ pub use floor::{
 pub use fold::{
     COMPACTION_FOLD_METADATA_KEY, FoldOptions, fold_anchor_key, fold_item_text, fold_spans,
     foldable_indices, run_tier3_fold, tier3_has_work,
+};
+pub use remask::{
+    MaskedFormError, RemaskResult, has_seeded_full, is_seeded_full, masked_form,
+    remask_seeded_turns, remask_surplus_tokens,
 };
 pub use summariser::{
     CompactionModel, CompactionStore, DeadlineFor, RequestRecorder, SummaryOutcome, budget_words,
@@ -593,6 +598,9 @@ pub fn tier1_has_work(
     if history.is_empty() {
         return Ok(false);
     }
+    if has_seeded_full(history) {
+        return Ok(true);
+    }
     let keep = keep_recent_turns.unwrap_or(rc.compaction_keep_recent_turns);
     let eligible_upper = effective_eligible_upper(history, keep, protect_tail_from_index, rc);
     for message in &history[..eligible_upper] {
@@ -847,11 +855,19 @@ pub async fn run_tier1_named(
     if history.is_empty() {
         return Ok(Tier1Result::default());
     }
+    // The seeded previous turn, carried uncut for the follow-up, gives way
+    // first: to exactly the form the next seed will carry it in, and only as
+    // far as the pass needs. A message it removes lies before the run's own,
+    // so the protected tail moves up with it.
+    let remask = remask_seeded_turns(history, rc, options.free_target_tokens)
+        .map_err(MaskedFormError::into_port_error)?;
+    let protect_tail_from_index = options
+        .protect_tail_from_index
+        .map(|index| 0i64.max(index - remask.messages_removed));
     let keep = options
         .keep_recent_turns
         .unwrap_or(rc.compaction_keep_recent_turns);
-    let eligible_upper =
-        effective_eligible_upper(history, keep, options.protect_tail_from_index, rc);
+    let eligible_upper = effective_eligible_upper(history, keep, protect_tail_from_index, rc);
     let preview_cap = rc.compaction_placeholder_preview_chars;
     let tool_names = names.unwrap_or_else(|| {
         tool_names_by_call_id(history.iter().map(|m| m.as_ref()))
@@ -865,7 +881,7 @@ pub async fn run_tier1_named(
         refs_created: Vec::new(),
         modified: HashSet::new(),
     };
-    let mut tokens_freed: i64 = 0;
+    let mut tokens_freed: i64 = remask.tokens_freed;
     for idx in 0..eligible_upper {
         let mut message = history[idx].clone();
         if tier1_sheds_reasoning(&message, rc) {
