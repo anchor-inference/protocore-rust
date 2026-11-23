@@ -9,22 +9,11 @@
 # other (c) - nothing of the turn.
 
 total_nodes = 5120
-native_nodes = 1
+native_nodes = 0
 host_nodes = 0
 refused_nodes = 0
 exception_ceiling = 51
-sites = { port = 44, host = 0, refused = 0, native = 1, other = 4 }
-
-[[site]]
-class = "native"
-at = "tests/unit/runtime/test_session_seed.py:784"
-how = "monkeypatch.setattr"
-target = "protocore.runtime.context.session_seed.estimate_message_tokens"
-why = "protocore.runtime.context.session_seed (hybrid, area context-manager) calls protocore.runtime.context.compaction.estimate_message_tokens directly; native code does not look estimate_message_tokens up in the module"
-scope = "test:test_with_a_session_cache_a_run_estimates_only_its_new_messages"
-nodes = [
-    "tests/unit/runtime/test_session_seed.py::test_with_a_session_cache_a_run_estimates_only_its_new_messages",
-]
+sites = { port = 44, host = 0, refused = 0, native = 0, other = 5 }
 
 [[site]]
 class = "port"
@@ -572,4 +561,15 @@ why = "protocore.mcp.stdio is a shim module: it stays Python and sees the patch"
 scope = "test:test_a_command_that_cannot_start_is_a_closed_transport"
 nodes = [
     "tests/unit/mcp/test_mcp_stdio.py::test_a_command_that_cannot_start_is_a_closed_transport",
+]
+
+[[site]]
+class = "other"
+at = "tests/unit/runtime/test_session_seed.py:784"
+how = "monkeypatch.setattr"
+target = "protocore.runtime.context.session_seed.estimate_message_tokens"
+why = "protocore.runtime.context.session_seed is a shim module: it stays Python and sees the patch"
+scope = "test:test_with_a_session_cache_a_run_estimates_only_its_new_messages"
+nodes = [
+    "tests/unit/runtime/test_session_seed.py::test_with_a_session_cache_a_run_estimates_only_its_new_messages",
 ]
