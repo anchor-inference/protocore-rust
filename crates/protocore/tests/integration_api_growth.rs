@@ -138,7 +138,6 @@ const EXHAUSTIVE: &[&str] = &[
     "protocore/src/runtime/context/session_compaction.rs::SummaryInput",
     "protocore/src/runtime/context/session_compaction.rs::CompactionHold",
     "protocore/src/runtime/context/session_compaction.rs::CompactionHoldPolicy",
-    "protocore/src/runtime/context/session_memory.rs::SessionMemory",
     "protocore/src/runtime/correctness_bind.rs::CommitUsage",
     "protocore/src/runtime/correctness_bind.rs::LifecycleIdentity",
     "protocore/src/runtime/correctness_bind.rs::IntentView",

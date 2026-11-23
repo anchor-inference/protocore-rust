@@ -10,4 +10,3 @@ pub mod compaction;
 pub mod ledger;
 pub mod manager;
 pub mod session_compaction;
-pub mod session_memory;

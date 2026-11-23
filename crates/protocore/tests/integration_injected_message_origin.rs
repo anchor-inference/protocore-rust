@@ -35,18 +35,6 @@ const UNMARKED_ON_PURPOSE: &[(&str, &str)] = &[
         "a session summariser's own request, never put into history",
     ),
     (
-        "context/session_memory.rs::bound_catchup_source",
-        "a gap marker inside a summariser's source text",
-    ),
-    (
-        "context/session_memory.rs::summary_message",
-        "a cross-run seed, tagged by tag_seeded_reference",
-    ),
-    (
-        "context/session_memory.rs::ledger_message",
-        "a cross-run seed, tagged by tag_seeded_reference",
-    ),
-    (
         "loop_strategies.rs::fetch_plan_fallback",
         "a one-off structured request, never put into history",
     ),
