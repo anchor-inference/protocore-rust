@@ -46,6 +46,7 @@ pub struct RemaskResult {
 /// error `Message.model_validate` raises for it.
 #[derive(Clone, Debug, PartialEq, Eq, thiserror::Error)]
 #[error("{message}")]
+#[non_exhaustive]
 pub struct MaskedFormError {
     /// The validation failure.
     pub message: String,
