@@ -15,4 +15,5 @@ files = [
     "tests/unit/runtime/test_context_manager.py",  # free
     "tests/unit/runtime/test_session_memory.py",  # free
     "tests/unit/runtime/test_session_memory_token_scale.py",  # free
+    "tests/unit/runtime/test_session_seed.py",  # free
 ]

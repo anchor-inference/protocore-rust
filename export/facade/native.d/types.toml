@@ -47,6 +47,7 @@ names = [
     "protocore.contracts.types.Run",
     "protocore.contracts.types.RunState",
     "protocore.contracts.types.SESSION_HISTORY_SEED_METADATA_KEY",
+    "protocore.contracts.types.SESSION_SEED_MASKED_FORM_METADATA_KEY",
     "protocore.contracts.types.SYNTHETIC_RECOVERY_BACKGROUND_WAKE",
     "protocore.contracts.types.SYNTHETIC_RECOVERY_CIRCUIT_BREAKER",
     "protocore.contracts.types.SYNTHETIC_RECOVERY_GUARANTEED_TERMINAL",

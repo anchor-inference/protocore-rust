@@ -42,16 +42,16 @@ pub mod tools;
 /// The version the package reports as `protocore.__version__`, character for
 /// character as the reference states it. A host that reads a version off the
 /// package reads the same string here, whichever of the two it installed.
-pub const VERSION: &str = "2.0.0b1";
+pub const VERSION: &str = "2.0.0b2";
 
 /// Pinned upstream core commit (`anchor-inference/protocore`) this crate is translating.
-pub const UPSTREAM_COMMIT: &str = "0e80b0cfddc075a42f301fc2ac6400a15a2264b1";
+pub const UPSTREAM_COMMIT: &str = "d17adf3ad0ed1ab29dbf60acdd10ca4377073c34";
 
 #[cfg(test)]
 mod tests {
     #[test]
     fn version_matches_the_reference_package() {
-        assert_eq!(crate::VERSION, "2.0.0b1");
+        assert_eq!(crate::VERSION, "2.0.0b2");
     }
 
     #[test]

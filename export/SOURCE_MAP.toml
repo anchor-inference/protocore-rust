@@ -6,10 +6,10 @@
 # (see the docstring of gen_source_map.py); area: the part of the port a
 # module belongs to, by which the gate groups its results.
 #
-upstream_commit = "0e80b0cfddc075a42f301fc2ac6400a15a2264b1"
+upstream_commit = "d17adf3ad0ed1ab29dbf60acdd10ca4377073c34"
 upstream_path = "../protocore"
-file_count = 194
-# kinds: asset=24, barrel=9, generated=1, hybrid=52, native=79, shim=29
+file_count = 195
+# kinds: asset=24, barrel=9, generated=1, hybrid=53, native=79, shim=29
 
 [[files]]
 src = "protocore/__init__.py"
@@ -791,6 +791,12 @@ area = "context-manager"
 src = "protocore/runtime/context/session_memory.py"
 kind = "shim"
 py = "python/protocore/runtime/context/session_memory.py"
+area = "context-manager"
+
+[[files]]
+src = "protocore/runtime/context/session_seed.py"
+kind = "hybrid"
+py = "python/protocore/runtime/context/session_seed.py"
 area = "context-manager"
 
 [[files]]

@@ -16,6 +16,7 @@ names = [
     "protocore.constants.MAX_STRUCTURED_JSON_CHARS",
     "protocore.constants.MAX_SUBAGENT_RUNS",
     "protocore.constants.MAX_TOKEN_ESTIMATE_CACHE_ENTRIES",
+    "protocore.constants.MAX_SESSION_SEED_CACHE_ENTRIES",
     "protocore.constants.MAX_TOOL_CALL_ARGUMENT_BYTES",
     "protocore.constants.MAX_TOOL_CALL_DETAILS",
     "protocore.constants.MAX_TOOL_RESULT_IMAGES",
