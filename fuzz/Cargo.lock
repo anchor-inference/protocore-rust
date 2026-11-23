@@ -1054,7 +1054,7 @@ dependencies = [
 
 [[package]]
 name = "protocore"
-version = "2.0.0-beta.1"
+version = "2.0.0-beta.2"
 dependencies = [
  "arc-swap",
  "async-trait",
@@ -1092,7 +1092,7 @@ dependencies = [
 
 [[package]]
 name = "protocore-openai"
-version = "2.0.0-beta.1"
+version = "2.0.0-beta.2"
 dependencies = [
  "async-trait",
  "base64 0.22.1",
