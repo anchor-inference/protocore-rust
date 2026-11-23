@@ -25,7 +25,7 @@ use crate::contracts::runtime_constants::LoopConstants;
 use crate::contracts::types::{ContractModel, Message, SESSION_SEED_MASKED_FORM_METADATA_KEY};
 use crate::ports::{PortError, Raised};
 
-use super::estimate::estimate_message_tokens;
+use super::estimate::{estimate_message_tokens, estimate_message_tokens_uncached, py_round};
 
 /// What [`remask_seeded_turns`] did (`RemaskResult`).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -105,10 +105,11 @@ fn untagged_metadata(message: &Message) -> Map<String, Value> {
 /// not one, leaves the message as it is, without the tag.
 pub fn masked_form(message: &Message) -> Result<Option<Message>, MaskedFormError> {
     let form = message.metadata.get(SESSION_SEED_MASKED_FORM_METADATA_KEY);
-    let metadata = untagged_metadata(message);
+    // The metadata without the tag is made only on a path that keeps it: a
+    // form that drops the message needs none.
     let keep = || {
         let mut copy = message.clone();
-        copy.metadata = metadata.clone();
+        copy.metadata = untagged_metadata(message);
         copy
     };
     let Some(Value::Object(form)) = form else {
@@ -125,7 +126,7 @@ pub fn masked_form(message: &Message) -> Result<Option<Message>, MaskedFormError
         "created_at".into(),
         serde_json::to_value(message.created_at).unwrap_or(Value::Null),
     );
-    document.insert("metadata".into(), Value::Object(metadata));
+    document.insert("metadata".into(), Value::Object(untagged_metadata(message)));
     let document = Value::Object(document);
     match Message::from_json(document.clone()) {
         Ok(mut masked) => {
@@ -148,9 +149,16 @@ where
         if !is_seeded_full(message) {
             continue;
         }
+        // The masked form lives only for this sum: estimated without the
+        // process-wide estimator, which would keep an entry for it in place
+        // of one of a message that stays in a history.
         let masked = masked_form(message)?;
         surplus += estimate_message_tokens(message, rc)
-            - masked.map_or(0, |m| estimate_message_tokens(&Arc::new(m), rc));
+            - masked.map_or(0, |m| {
+                py_round(
+                    estimate_message_tokens_uncached(&m, rc) as f64 * rc.token_estimate_calibration,
+                )
+            });
     }
     Ok(surplus.max(0))
 }
