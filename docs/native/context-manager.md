@@ -10,7 +10,7 @@ Written by this area only (`export/owners.d/context-manager.toml`); the shared i
 | Module | Rust | Binding | State |
 |---|---|---|---|
 | `runtime/context/manager.py` | `runtime/context/manager.rs` | `bind/context_manager/manager.rs` | translated |
-| `runtime/context/session_memory.py` | `runtime/context/session_memory.rs` | `bind/context_manager/session_memory.rs` | translated |
+| `runtime/context/session_memory.py` | — | — | the pin's file (`pin_python_modules`), see below |
 | `runtime/context/session_compaction.py` | `runtime/context/session_compaction.rs` + `session_compaction/{ladder,format,run,cancellable}.rs` | `bind/context_manager/{records,session_compaction}.rs` | translated (`_Run`, `_guard` bound as stand-ins) |
 
 ### The manager
@@ -81,9 +81,18 @@ Written by this area only (`export/owners.d/context-manager.toml`); the shared i
   ids added in place otherwise.
 - Messages are read through `shared_message` (no copy for native messages), so the
   manager's estimate cache keeps its entries across calls.
-- `ContextBundle` and `FoldResult` are field-only dataclasses the facade copies;
-  `ArtifactLedger` and `SessionMemory` are native classes whose fields hold the objects
-  assigned to them.
+- `ContextBundle` is a field-only dataclass the facade copies.
+
+### Session memory
+
+`runtime/context/session_memory.py` is library code a host calls between runs, to seed a
+session's next run and fold what it no longer carries; the turn never calls it. The facade
+keeps the pin's file byte for byte (`pin_python_modules` in
+`export/facade/native.d/context-manager.toml`), so its classes, constants and helpers are the
+pin's own, and the crate has no translation of it (`UNTRANSLATED` in
+`export/scripts/gen_source_map.py`). A translation, for a host that runs without Python,
+replaces the entry when it is written; until then `crates/protocore-py/tests/test_context_manager_private_names.py`
+checks that the installed module is the pin's file.
 
 ### Session compaction
 
