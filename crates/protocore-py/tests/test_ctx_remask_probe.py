@@ -206,6 +206,19 @@ def _cases() -> dict[str, Any]:
             history += [text(MessageRole.user, f"q{i} " * 1_100), text(MessageRole.assistant, f"a{i} " * 1_100)]
         return history
 
+    work = [*over_trigger(), text(MessageRole.user, "task")]
+    try:
+        asyncio.run(
+            ContextManager(rc=rc, blob_store=InMemoryBlobStore(), compaction_llm=None).run_compaction(
+                history=work, compaction_state=CompactionState(), tenant_id="t", model_name="m",
+                overhead_tokens=2_000, llm_tiers=False,
+            )
+        )
+        answer = "returned"
+    except Exception as exc:  # noqa: BLE001 - the class and the text are the answer
+        answer = error(exc)
+    out["invalid[pass]"] = {"answer": answer, "first_masked": not cp.is_seeded_full(work[0]), "history": dump(work)}
+
     from protocore.runtime.query_engine import QueryEngine, QueryEngineConfig
     from protocore.tests_support.adapters import (
         InMemoryEventStream,

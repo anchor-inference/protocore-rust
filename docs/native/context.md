@@ -182,7 +182,10 @@ A masked form `Message` refuses is raised as the pin raises it: the binding's
 functions, tier 1, the host manager's pass and a pass inside a native turn
 raise the facade model's own `ValidationError` for the same document (the
 crate's error carries it, `MaskedFormError::of`; a native turn turns it into
-the exception in `engine/turn.rs::failure`).
+the exception in `engine/turn.rs::failure`). The messages the re-mask
+replaced before the one that does not validate stay replaced in the caller's
+list, as the pin's in-place loop leaves them: tier 1 and the host manager's
+pass write the history back before they raise.
 
 ## A replaced `tool_names_by_call_id`
 

@@ -8,10 +8,11 @@ on the reference interpreter, and of the wheel: ``is_seeded_full``,
 ``_masked_form``, ``remask_surplus_tokens``, ``remask_seeded_turns`` at
 several targets, the tier-1 gate and tier 1, and a manager's pass over a
 history that starts with a seed's newest full turn, plus a masked form that
-does not validate: the class and the text of the error, also inside a turn's
-own compaction pass. Every answer must be the pin's. Then what the facade
-exports: the names of ``protocore.runtime.context.compaction`` are the
-extension's, and ``RemaskResult`` is the pin's dataclass.
+does not validate: the class and the text of the error, the history it
+leaves behind, also inside a turn's own compaction pass. Every answer must be
+the pin's. Then what the facade exports: the names of
+``protocore.runtime.context.compaction`` are the extension's, and
+``RemaskResult`` is the pin's dataclass.
 """
 from __future__ import annotations
 
@@ -72,6 +73,9 @@ def test_the_cases_exercise_the_remask(answers: tuple[dict, dict]) -> None:
     assert pin["invalid[remask]"]["answer"] != "returned"
     for name in ("masked_form", "surplus", "remask", "tier1"):
         assert pin[f"invalid[{name}]"]["answer"]["text"].startswith("1 validation error for Message"), name
+    # A manager's pass leaves the caller's list as the re-mask left it.
+    assert pin["invalid[pass]"]["answer"]["raised"] == ["ValidationError", "ValueError"]
+    assert pin["invalid[pass]"]["first_masked"]
     # Inside a turn's own compaction pass: the model's error, after the
     # message before the refused one was replaced.
     assert pin["invalid[engine]"]["answer"]["raised"] == ["ValidationError", "ValueError"]
