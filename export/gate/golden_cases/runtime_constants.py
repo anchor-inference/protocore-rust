@@ -57,6 +57,9 @@ ACCEPTED = [
     {"tool_result_truncation_ratio": 0.5},
     {"model_context_window": "1_000", "request_context_safety_tokens": 10},
     {"compaction_emergency_ratio": True},
+    {"session_seed_fold_target_ratio": 0.0, "session_seed_fold_trigger_ratio": 0.01},
+    {"session_memory_running_summary_token_cap": 500, "session_memory_fold_max_output_tokens": 500},
+    {"session_memory_running_summary_token_cap": 0, "session_memory_fold_max_output_tokens": 50_000},
 ]
 
 REFUSED = [
@@ -90,6 +93,28 @@ REFUSED = [
     {"llm_stream_stall_threshold_seconds": 90.0},
     {"llm_stream_reasoning_idle_timeout_seconds": 89.0},
     {"resilience_backoff_base_seconds": 5.0, "resilience_backoff_max_seconds": 1.0},
+    {"session_seed_fold_target_ratio": 0.7, "session_seed_fold_trigger_ratio": 0.7},
+    {"session_seed_fold_target_ratio": 0.95, "session_seed_fold_trigger_ratio": 0.9},
+    {"session_memory_running_summary_token_cap": 500, "session_memory_fold_max_output_tokens": 501},
+    # Several rules broken at once: the first in the validator's order answers.
+    {
+        "session_seed_fold_target_ratio": 0.7,
+        "session_seed_fold_trigger_ratio": 0.7,
+        "session_memory_running_summary_token_cap": 500,
+        "session_memory_fold_max_output_tokens": 501,
+        "compaction_ledger_min_tokens": 7000,
+    },
+    {
+        "session_memory_running_summary_token_cap": 500,
+        "session_memory_fold_max_output_tokens": 501,
+        "compaction_ledger_min_tokens": 7000,
+    },
+    {
+        "compaction_trigger_ratio": 0.95,
+        "compaction_emergency_ratio": 0.9,
+        "session_seed_fold_target_ratio": 0.7,
+        "session_seed_fold_trigger_ratio": 0.7,
+    },
 ]
 
 BUDGETS = [

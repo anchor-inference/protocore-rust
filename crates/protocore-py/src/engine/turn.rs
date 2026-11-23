@@ -178,21 +178,34 @@ pub(crate) fn failure(error: TurnError) -> TurnFailure {
     match error {
         TurnError::Cancelled => TurnFailure::Cancelled,
         TurnError::Closed => TurnFailure::Closed,
-        TurnError::Port(e) => match e
-            .raised()
-            .native()
-            .and_then(|n| {
-                n.downcast_ref::<protocore::runtime::turn_policies::UnsupportedTurnDirectiveError>()
-            })
-            .cloned()
-        {
-            // `UnsupportedTurnDirectiveError(coordinate, directive)` takes
-            // the two, not a message.
-            Some(refused) => TurnFailure::Raise(Box::new(move |py| {
-                unsupported_directive(py, &refused).unwrap_or_else(|err| err)
-            })),
-            None => TurnFailure::Port(e),
-        },
+        TurnError::Port(e) => {
+            let native = e.raised().native();
+            if let Some(refused) = native
+                .and_then(|n| {
+                    n.downcast_ref::<protocore::runtime::turn_policies::UnsupportedTurnDirectiveError>()
+                })
+                .cloned()
+            {
+                // `UnsupportedTurnDirectiveError(coordinate, directive)` takes
+                // the two, not a message.
+                return TurnFailure::Raise(Box::new(move |py| {
+                    unsupported_directive(py, &refused).unwrap_or_else(|err| err)
+                }));
+            }
+            if let Some(masked) = native
+                .and_then(|n| {
+                    n.downcast_ref::<protocore::runtime::context::compaction::MaskedFormError>()
+                })
+                .cloned()
+            {
+                // A seed's masked form the model refuses, met by the turn's
+                // compaction pass: `Message.model_validate`'s own error.
+                return TurnFailure::Raise(Box::new(move |py| {
+                    crate::bind::context::tiers::masked_form_raise(py, &masked)
+                }));
+            }
+            TurnFailure::Port(e)
+        }
         TurnError::Admission(e) => TurnFailure::Raise(Box::new(move |_py| admission_error(&e))),
         TurnError::InvalidTransition(e) => {
             let (from, to) = (

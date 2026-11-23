@@ -8,9 +8,12 @@ on the reference interpreter, and of the wheel: ``is_seeded_full``,
 ``_masked_form``, ``remask_surplus_tokens``, ``remask_seeded_turns`` at
 several targets, the tier-1 gate and tier 1, and a manager's pass over a
 history that starts with a seed's newest full turn, plus a masked form that
-does not validate. Every answer must be the pin's. Then what the facade
-exports: the names of ``protocore.runtime.context.compaction`` are the
-extension's, and ``RemaskResult`` is the pin's dataclass.
+does not validate: the class and the text of the error, the history it
+leaves behind, also inside a turn's own compaction pass. Every answer must be
+the pin's. Then what the facade exports: the names of
+``protocore.runtime.context.compaction`` are the extension's, and
+``RemaskResult`` is the pin's dataclass; and a native message is looked at
+without a dump.
 """
 from __future__ import annotations
 
@@ -69,6 +72,16 @@ def test_the_cases_exercise_the_remask(answers: tuple[dict, dict]) -> None:
     assert 0 < pin["remask[500]"]["result"]["tagged_left"] < 5
     assert pin["pass[8000]"]["tier1"][1] > 0
     assert pin["invalid[remask]"]["answer"] != "returned"
+    for name in ("masked_form", "surplus", "remask", "tier1"):
+        assert pin[f"invalid[{name}]"]["answer"]["text"].startswith("1 validation error for Message"), name
+    # A manager's pass leaves the caller's list as the re-mask left it.
+    assert pin["invalid[pass]"]["answer"]["raised"] == ["ValidationError", "ValueError"]
+    assert pin["invalid[pass]"]["first_masked"]
+    # Inside a turn's own compaction pass: the model's error, after the
+    # message before the refused one was replaced.
+    assert pin["invalid[engine]"]["answer"]["raised"] == ["ValidationError", "ValueError"]
+    assert pin["invalid[engine]"]["answer"]["text"].startswith("1 validation error for Message")
+    assert pin["invalid[engine]"]["first_masked"]
 
 
 def test_the_facade_exports_the_extensions_names() -> None:
@@ -86,3 +99,35 @@ def test_the_facade_exports_the_extensions_names() -> None:
         "tokens_freed", "messages_removed", "tagged_left", "messages_modified",
     ]
     assert protocore._rs is not None
+
+
+def test_a_native_message_is_looked_at_without_a_dump() -> None:
+    # `is_seeded_full` reads one metadata key and `_masked_form` one entry:
+    # a native message is handed over as it is, not dumped to JSON and read
+    # back, whatever its size.
+    from protocore.contracts.types import SESSION_SEED_MASKED_FORM_METADATA_KEY, Message, MessageRole, TextBlock
+    from protocore.runtime.context import compaction
+
+    dumps: list[str] = []
+
+    class Counted(Message):
+        def model_dump(self, *args: object, **kwargs: object) -> dict:
+            dumps.append(type(self).__name__)
+            return super().model_dump(*args, **kwargs)
+
+    form = Message(role=MessageRole.user, content_blocks=[TextBlock(text="question")]).model_dump(
+        mode="json", exclude={"metadata", "created_at"}
+    )
+    tagged = Counted(
+        role=MessageRole.user,
+        content_blocks=[TextBlock(text="question " * 20_000)],
+        metadata={SESSION_SEED_MASKED_FORM_METADATA_KEY: {"drop": False, "message": form}, "kept": 1},
+    )
+    plain = Counted(role=MessageRole.user, content_blocks=[TextBlock(text="plain")])
+    assert compaction.is_seeded_full(tagged)
+    assert not compaction.is_seeded_full(plain)
+    masked = compaction._masked_form(tagged)
+    assert [b.text for b in masked.content_blocks] == ["question"]
+    assert masked.metadata == {"kept": 1}
+    assert masked.created_at == tagged.created_at
+    assert dumps == []

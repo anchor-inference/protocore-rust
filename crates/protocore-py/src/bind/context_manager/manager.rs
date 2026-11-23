@@ -1248,9 +1248,23 @@ impl TurnBody for PassCall {
                 Err(PassError::Exhausted { message, cause }) => Err((message, cause)),
                 Err(PassError::Port(error)) => {
                     // A seed's masked form the model refuses: the model's own
-                    // error, as the reference's re-mask raises it.
+                    // error, as the reference's re-mask raises it. Its loop
+                    // rewrites the caller's list in place, so the messages it
+                    // replaced before the refused one go back first; the
+                    // state is left as it was, the re-mask does not touch it.
                     if let Some(masked) = MaskedFormError::of(&error).cloned() {
+                        let (history_obj, history) = (args.history, read.history);
                         return Err(TurnFailure::Raise(Box::new(move |py| {
+                            if history.changed(&view) {
+                                let written = history.answer(py, &view).and_then(|items| {
+                                    history_obj
+                                        .bind(py)
+                                        .set_item(PySlice::full(py), PyList::new(py, items)?)
+                                });
+                                if let Err(err) = written {
+                                    return err;
+                                }
+                            }
                             crate::bind::context::tiers::masked_form_raise(py, &masked)
                         })));
                     }

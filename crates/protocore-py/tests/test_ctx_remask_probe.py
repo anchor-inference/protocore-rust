@@ -100,7 +100,10 @@ def _cases() -> dict[str, Any]:
         }
 
     def error(exc: BaseException) -> dict[str, Any]:
-        return {"raised": [c.__name__ for c in type(exc).__mro__ if c.__name__ in {"ValidationError", "ValueError"}]}
+        return {
+            "raised": [c.__name__ for c in type(exc).__mro__ if c.__name__ in {"ValidationError", "ValueError"}],
+            "text": str(exc),
+        }
 
     rc = LoopConstants(model_context_window=16_384)
     out: dict[str, Any] = {}
@@ -188,9 +191,68 @@ def _cases() -> dict[str, Any]:
         try:
             call_it(work)
             answer: Any = "returned"
-        except Exception as exc:  # noqa: BLE001 - the class is the answer
+        except Exception as exc:  # noqa: BLE001 - the class and the text are the answer
             answer = error(exc)
         out[f"invalid[{name}]"] = {"answer": answer, "first_masked": not cp.is_seeded_full(work[0])}
+
+    # A seeded full turn the re-mask replaces first, then a removable message
+    # whose form does not validate, then rounds that put the history over the
+    # trigger: the pass raises after it replaced the first one.
+    def over_trigger() -> list[Message]:
+        seeded = tag(text(MessageRole.assistant, "previous answer " * 400), text(MessageRole.assistant, "previous answer"))
+        refused = text(MessageRole.assistant, "bad " * 50).model_copy(update={"metadata": dict(bad.metadata)})
+        history = [seeded, text(MessageRole.user, "first question"), refused]
+        for i in range(6):
+            history += [text(MessageRole.user, f"q{i} " * 1_100), text(MessageRole.assistant, f"a{i} " * 1_100)]
+        return history
+
+    work = [*over_trigger(), text(MessageRole.user, "task")]
+    try:
+        asyncio.run(
+            ContextManager(rc=rc, blob_store=InMemoryBlobStore(), compaction_llm=None).run_compaction(
+                history=work, compaction_state=CompactionState(), tenant_id="t", model_name="m",
+                overhead_tokens=2_000, llm_tiers=False,
+            )
+        )
+        answer = "returned"
+    except Exception as exc:  # noqa: BLE001 - the class and the text are the answer
+        answer = error(exc)
+    out["invalid[pass]"] = {"answer": answer, "first_masked": not cp.is_seeded_full(work[0]), "history": dump(work)}
+
+    from protocore.runtime.query_engine import QueryEngine, QueryEngineConfig
+    from protocore.tests_support.adapters import (
+        InMemoryEventStream,
+        InMemoryHookManager,
+        InMemoryLLMProvider,
+        InMemorySkillStore,
+        InMemoryToolRegistry,
+    )
+
+    engine = QueryEngine(
+        config=QueryEngineConfig(run_id="r", tenant_id="t", account_id="a", session_id="s", model_name="m", rc=rc),
+        llm_provider=InMemoryLLMProvider(),
+        tool_registry=InMemoryToolRegistry(),
+        event_stream=InMemoryEventStream(),
+        hook_manager=InMemoryHookManager(),
+        skill_store=InMemorySkillStore(),
+        blob_store=InMemoryBlobStore(),
+    )
+    engine.history.extend(over_trigger())
+
+    async def drive() -> None:
+        async for _ in engine.run(text(MessageRole.user, "task")):
+            pass
+
+    try:
+        asyncio.run(drive())
+        answer = "returned"
+    except Exception as exc:  # noqa: BLE001 - the class and the text are the answer
+        answer = error(exc)
+    out["invalid[engine]"] = {
+        "answer": answer,
+        "first_masked": not cp.is_seeded_full(engine.history[0]),
+        "messages": len(engine.history),
+    }
     return out
 
 

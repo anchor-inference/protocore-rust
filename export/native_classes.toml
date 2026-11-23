@@ -13,6 +13,9 @@
 # carrier of the host's data that the turn never reads may be, and only
 # when its body declares fields and nothing else (`field_only`); the
 # generator refuses anything else, and anything marked `native_required`.
+# The third case is a class of a module the facade keeps as the pin's own
+# file (`pin_python_modules` in an area's native.d): it is neither built
+# nor copied, the pin's module defines it as it is.
 # check_surface.py --surface compares every built one with this table:
 # is_dataclass, the field names in order, frozen, and replace() of a
 # default instance.

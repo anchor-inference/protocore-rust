@@ -1746,22 +1746,28 @@ pub(crate) fn masked_form_raise(py: Python<'_>, error: &cp::MaskedFormError) -> 
     }
 }
 
-/// The message of a single facade `Message` object.
-fn one_message(message: &Bound<'_, PyAny>) -> PyResult<Message> {
-    super::models::core_of::<Message>(message, "Message")
+/// The message of a single facade `Message` object: a native message's own
+/// allocation, without a copy; any other model through its dump.
+fn one_message(message: &Bound<'_, PyAny>) -> PyResult<Arc<Message>> {
+    match crate::types::contracts::types::shared_message(message) {
+        Some(shared) => Ok(shared),
+        None => super::models::core_of::<Message>(message, "Message").map(Arc::new),
+    }
 }
 
 /// `is_seeded_full(message)`.
 #[pyfunction]
 fn is_seeded_full(message: &Bound<'_, PyAny>) -> PyResult<bool> {
-    Ok(cp::is_seeded_full(&one_message(message)?))
+    let message = one_message(message)?;
+    Ok(cp::is_seeded_full(&message))
 }
 
 /// `_masked_form(message)`: the form a seed tagged `message` with, `None`
 /// when that form leaves it out.
 #[pyfunction]
 fn _masked_form(py: Python<'_>, message: &Bound<'_, PyAny>) -> PyResult<Py<PyAny>> {
-    match cp::masked_form(&one_message(message)?) {
+    let message = one_message(message)?;
+    match cp::masked_form(&message) {
         Ok(Some(masked)) => py_of(py, "Message", &masked),
         Ok(None) => Ok(py.None()),
         Err(error) => Err(masked_form_raise(py, &error)),
