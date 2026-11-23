@@ -50,16 +50,54 @@ def test_the_extension_builds_no_name_of_the_module(name: str) -> None:
         importlib.import_module(f"protocore._rs.runtime.context.{name}")
 
 
-def test_the_package_exports_what_the_pins_package_exports() -> None:
-    import protocore.runtime.context as context
+_EXPORTS = """
+import json, sys
+if len(sys.argv) > 1:
+    sys.path.insert(0, sys.argv[1])
+import protocore.runtime.context as context
+def plain(value):
+    if isinstance(value, (str, int, float, bool)) or value is None:
+        return value
+    if isinstance(value, tuple):
+        return [plain(v) for v in value]
+    return None
+print(json.dumps({
+    name: [getattr(value, "__module__", None), getattr(value, "__qualname__", None), plain(value)]
+    for name in context.__all__
+    for value in [getattr(context, name)]
+}))
+"""
 
-    pin = _pinned_tree() / "protocore" / "runtime" / "context" / "__init__.py"
-    namespace: dict = {}
-    tree = compile(pin.read_text(encoding="utf-8"), str(pin), "exec")
-    exec(tree, namespace)  # the pin's package imports from the facade's modules here
-    assert context.__all__ == namespace["__all__"]
-    for name in context.__all__:
-        assert getattr(context, name) is namespace[name], name
+
+def test_the_package_exports_what_the_pins_package_exports() -> None:
+    # The facade's package is generated from the pin's, so the list of names
+    # and an identity with what the pin's own imports find say little: every
+    # name must also be the pin's object by where it is defined (module and
+    # qualified name) or, for a constant, by value.
+    import json
+    import os
+    import subprocess
+
+    import protocore.runtime.context as context
+    from test_ctx_remask import _reference_python
+
+    env = {**os.environ, "PYTHONDONTWRITEBYTECODE": "1"}
+
+    def exports(python: str, *args: str) -> dict:
+        out = subprocess.run([python, "-P", "-c", _EXPORTS, *args], capture_output=True, text=True, env=env)
+        assert out.returncode == 0, out.stderr[-4000:]
+        return json.loads(out.stdout)
+
+    pin = exports(_reference_python(), str(_pinned_tree()))
+    wheel = exports(sys.executable)
+    assert list(wheel) == list(pin) == list(context.__all__)
+    for name in pin:
+        # A native function or class is defined in the extension's module of
+        # the same path (`protocore._rs.<module>`).
+        module, qualname, value = wheel[name]
+        if module is not None and module.startswith("protocore._rs."):
+            module = "protocore." + module.removeprefix("protocore._rs.")
+        assert [module, qualname, value] == pin[name], name
 
 
 def test_the_managers_logger_is_the_pins() -> None:
