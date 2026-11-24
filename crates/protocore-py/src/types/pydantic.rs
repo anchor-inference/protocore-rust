@@ -727,7 +727,7 @@ impl GivenFields {
     /// The record a plain document the caller handed over makes.
     pub fn from_plain(document: &Value) -> Self {
         Self(Some(std::sync::Arc::new(Kept::Compact(
-            protocore::exec::stack::deep(|| Skeleton::of(document)),
+            Skeleton::of(document),
             std::sync::OnceLock::new(),
         ))))
     }
@@ -1788,7 +1788,7 @@ impl Skeleton {
 
     fn add(&mut self, value: &Value) {
         match value {
-            Value::Object(map) => {
+            Value::Object(map) => protocore::exec::stack::deep(|| {
                 self.nodes
                     .push(Bone::Object(u32::try_from(map.len()).unwrap_or(u32::MAX)));
                 for (name, item) in map {
@@ -1798,14 +1798,14 @@ impl Skeleton {
                     ));
                     self.add(item);
                 }
-            }
-            Value::Array(items) => {
+            }),
+            Value::Array(items) => protocore::exec::stack::deep(|| {
                 self.nodes
                     .push(Bone::List(u32::try_from(items.len()).unwrap_or(u32::MAX)));
                 for item in items {
                     self.add(item);
                 }
-            }
+            }),
             _ => self.nodes.push(Bone::Leaf),
         }
     }
@@ -1822,14 +1822,14 @@ impl Skeleton {
         *at += 1;
         match bone {
             Bone::Leaf | Bone::Key(_) => Value::Bool(true),
-            Bone::List(count) => {
+            Bone::List(count) => protocore::exec::stack::deep(|| {
                 let mut items = Vec::with_capacity(count as usize);
                 for _ in 0..count {
                     items.push(self.read(at, from));
                 }
                 Value::Array(items)
-            }
-            Bone::Object(count) => {
+            }),
+            Bone::Object(count) => protocore::exec::stack::deep(|| {
                 let mut map = serde_json::Map::with_capacity(count as usize);
                 for _ in 0..count {
                     let Bone::Key(end) = self.nodes[*at] else {
@@ -1842,7 +1842,7 @@ impl Skeleton {
                     map.insert(name, item);
                 }
                 Value::Object(map)
-            }
+            }),
         }
     }
 }
@@ -1880,7 +1880,7 @@ impl Kept {
             }
             Kept::Compact(skeleton, written) => {
                 if written.get().is_none() {
-                    let _ = written.set(protocore::exec::stack::deep(|| skeleton.written()));
+                    let _ = written.set(skeleton.written());
                 }
                 written.get().unwrap_or(&NO_RECORD)
             }
