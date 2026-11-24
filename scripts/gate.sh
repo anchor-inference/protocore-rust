@@ -118,8 +118,16 @@ prepare_pid=""
 if want upstream && [ -z "${GATE_FRESH:-}" ] && [ -z "${GATE_NO_PREPARE:-}" ]; then
     env -u VIRTUAL_ENV python3 export/scripts/run_upstream_tests.py --prepare > "$LOG_DIR/prepare.log" 2>&1 &
     prepare_pid=$!
-    trap '[ -z "$prepare_pid" ] || kill "$prepare_pid" 2>/dev/null' EXIT
 fi
+# The areas' checks are Python on the tree and the pin; the cargo steps use target/ and the machine's cores:
+# when the run has both, they go side by side and the checks' lines are read where they used to come, after
+# the cargo steps' (their summary lines keep their order).
+checks_pid=""
+if want checks && { want lint || want rust; }; then
+    python3 export/scripts/_gate_checks.py --log-dir "$LOG_DIR" > "$LOG_DIR/checks.out" &
+    checks_pid=$!
+fi
+trap '[ -z "$prepare_pid" ] || kill "$prepare_pid" 2>/dev/null; [ -z "$checks_pid" ] || kill "$checks_pid" 2>/dev/null' EXIT
 
 if want lint; then
 # --- rustfmt --------------------------------------------------------------
@@ -214,8 +222,15 @@ if want checks; then
 # the gate fragments and the ownership table, the legacy inventory, generated
 # catalogues) in export/gate/gate.d/<area>.toml; this script is not edited
 # for them. A deferred check is listed and keeps the gate RED.
-checks_out=$(python3 export/scripts/_gate_checks.py --log-dir "$LOG_DIR")
-checks_rc=$?
+if [ -n "$checks_pid" ]; then
+    wait "$checks_pid"
+    checks_rc=$?
+    checks_pid=""
+    checks_out=$(cat "$LOG_DIR/checks.out")
+else
+    checks_out=$(python3 export/scripts/_gate_checks.py --log-dir "$LOG_DIR")
+    checks_rc=$?
+fi
 while IFS= read -r line; do
     [ -n "$line" ] && summary+=("$line")
 done <<< "$checks_out"

@@ -21,6 +21,13 @@
 # QEMU user mode), on 3.12, 3.13 and 3.14: export/scripts/gate_wheel_smoke.py
 # imports it from where it was installed and drives one native text turn.
 #
+# The three fat-LTO builds (x86_64 release, x86_64 gate, aarch64 release) run
+# side by side, a container and a cargo target directory each: a build is one
+# single-threaded link, so together they take what the slowest takes. The jobs
+# that follow on this machine take the wheels from a directory of the run
+# (scripts/gate_container.sh --handoff) and download the artifact only when
+# they are not there.
+#
 # Artifacts: wheels-x86_64 (release/, gate/, sdist/, manifest.json,
 # SHA256SUMS) and wheels-aarch64 (release/, manifest.json, SHA256SUMS).
 # Nothing is published from here.
@@ -56,16 +63,33 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           path: protocore-rust
-      - name: Release wheel x86_64
+      - name: Wheels - x86_64 release, x86_64 gate (when asked for) and aarch64 release - built side by side
+        # Each build is its own container with its own cargo target directory (the slot is named by the build):
+        # what takes the time is one single-threaded fat-LTO link per wheel, so the three together take what the
+        # slowest takes. Every build is waited for and any one that fails fails the step.
         working-directory: protocore-rust
-        run: GATE_MANYLINUX_OUT="$RUNNER_TEMP/dist/x86_64/release" scripts/gate_manylinux.sh --arch x86_64
-      - name: Gate wheel x86_64
-        if: inputs.gate-wheel
-        working-directory: protocore-rust
-        run: GATE_MANYLINUX_OUT="$RUNNER_TEMP/dist/x86_64/gate" scripts/gate_manylinux.sh --arch x86_64 --features gate
-      - name: Release wheel aarch64
-        working-directory: protocore-rust
-        run: GATE_MANYLINUX_OUT="$RUNNER_TEMP/dist/aarch64/release" scripts/gate_manylinux.sh --arch aarch64
+        env:
+          WITH_GATE_WHEEL: ${{ inputs.gate-wheel && 'yes' || '' }}
+          BUILD_DOCKER_ARGS: --memory=10g --memory-swap=10g --cpus=4
+        run: |
+          set -u
+          names=() pids=()
+          build() {
+              local name=$1 out=$2
+              shift 2
+              GATE_DOCKER_ARGS="$BUILD_DOCKER_ARGS" GATE_MANYLINUX_OUT="$out" scripts/gate_manylinux.sh "$@" \
+                  > >(sed -u "s/^/[$name] /") 2>&1 &
+              names+=("$name") pids+=($!)
+          }
+          build "x86_64 release" "$RUNNER_TEMP/dist/x86_64/release" --arch x86_64
+          [ -z "$WITH_GATE_WHEEL" ] || build "x86_64 gate" "$RUNNER_TEMP/dist/x86_64/gate" --arch x86_64 --features gate
+          build "aarch64 release" "$RUNNER_TEMP/dist/aarch64/release" --arch aarch64
+          status=0
+          for i in "${!pids[@]}"; do
+              wait "${pids[$i]}" || { echo "::error::the ${names[$i]} wheel was not built"; status=1; }
+          done
+          sleep 2
+          exit "$status"
       - name: Sdist
         working-directory: protocore-rust
         run: |
@@ -85,6 +109,14 @@ jobs:
         run: >-
           scripts/gate_container.sh --image x86_64 --slot wheels --out dist="$RUNNER_TEMP/dist" --
           python3 export/scripts/gate_manifest.py write /w/out/dist/x86_64 /w/out/dist/aarch64 --commit "$GITHUB_SHA"
+      - name: Keep the wheels on this machine for the jobs that follow
+        # The smoke, matrix and gate jobs of this run take them from here (checked against the manifest like the
+        # artifact is) and download the artifact only when they are not on this machine.
+        working-directory: protocore-rust
+        run: |
+          set -euo pipefail
+          scripts/gate_container.sh --handoff put wheels-x86_64 "$RUNNER_TEMP/dist/x86_64"
+          scripts/gate_container.sh --handoff put wheels-aarch64 "$RUNNER_TEMP/dist/aarch64"
       - name: Upload x86_64
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
@@ -115,7 +147,17 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           path: protocore-rust
+      - name: The wheels of this commit, from this machine
+        id: kept
+        working-directory: protocore-rust
+        env:
+          ARCH: ${{ matrix.arch }}
+        run: |
+          if scripts/gate_container.sh --handoff get "wheels-$ARCH" "$RUNNER_TEMP/smoke-dist"; then
+              echo "found=true" >> "$GITHUB_OUTPUT"
+          fi
       - name: Download
+        if: steps.kept.outputs.found != 'true'
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: wheels-${{ matrix.arch }}
