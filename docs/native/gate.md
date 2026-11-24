@@ -344,7 +344,7 @@ The HTML-entity tables of the a3 translation are gone with their
 generator: the pin has no terminal-answer normalizer
 (`terminal_payload_normalize` is not a module of a26).
 
-## Python 3.13 and 3.14: `scripts/gate_matrix.sh`
+## Python 3.12, 3.13 and 3.15: `scripts/gate_matrix.sh`
 
 `run_upstream_tests.py --python <version>` runs the reference and the wheel
 on another interpreter of `reference_env.toml` (`python` or `matrix`), in
@@ -473,7 +473,7 @@ self-hosted runner is down:
 | `pr-review`, `approve` | hosted | pull requests only: see "who runs what where" |
 | `wheels` | self-hosted | `wheels.yml`: the manylinux_2_28 wheels, the sdist, the gate's wheel, their manifest, the smoke |
 | `gate` | self-hosted | the groups of `scripts/gate.sh` the `lint` job does not run (`rust`, `checks`, `upstream`, `bench`) on `python` (3.14.3, the version the owner's hosts run), on the wheels of `wheels`. `lint` is not run twice: the hosted job runs the same script on the same toolchain, on every push and every pull request of the repository, and the one self-hosted runner has a queue |
-| `matrix` (3.12.13, 3.13.12) | self-hosted | `scripts/gate_matrix.sh <version>` (the binding's tests and the pin's suite), on the same wheels |
+| `matrix` (3.12.13, 3.13.12, 3.15.2) | self-hosted | `scripts/gate_matrix.sh <version>` (the binding's tests and the pin's suite), on the same wheels |
 | `debug` | self-hosted | `scripts/gate_debug.sh`: the areas `stream`, `dispatch` (with `test_deep_nesting_guard.py` and the cancellation tests) and `integration` and `tests/scenarios/test_stop.py` of the pin on debug wheels (`GATE_WHEEL_PROFILE=debug`: both wheels without `--release`, debug assertions on). A `debug_assert!` that a race trips (a panic) is an open failure of its node: the job is red until it is fixed, never hidden |
 
 Every gate job runs `scripts/gate_ci.sh <groups>` (or `--matrix <version>`,
@@ -562,9 +562,9 @@ runs where:
 
 ### CI: how the run keeps its time
 
-A push to main runs fifteen checks, all of them on every push (lint, miri, fuzz,
-stack depth, debug wheels, the three builds of the wheel build, six smoke legs,
-gate 3.14, matrix 3.12 and 3.13). The one self-hosted runner takes one job at a
+A push to main runs eighteen checks, all of them on every push (lint, miri, fuzz,
+stack depth, debug wheels, the three builds of the wheel build, eight smoke legs,
+gate 3.14, matrix 3.12, 3.13 and 3.15). The one self-hosted runner takes one job at a
 time, so the time of a run is the sum of the self-hosted jobs, and what is kept
 or done together is what shortens it, none of it a check dropped or moved to a
 schedule:
@@ -649,7 +649,7 @@ show` must call each wheel `manylinux_2_28_<arch>`. The containers run under
 dockerd, outside the runner's limits, so the job gives them limits of their own (`GATE_DOCKER_ARGS`: `--memory=10g --cpus=4` for each of the three builds, which run side by side - each is one single-threaded fat-LTO link of about 4.5 GB, so the three take what the slowest takes, 11 minutes of 30 - the rest of the job's containers `--memory=16g --cpus=6`; the gate's jobs 20 GB and 8 CPUs). The sdist
 must carry the manifests, the lock, `rust-toolchain.toml`, the licences and
 the Python package. With `gate-wheel` the job also builds the gate's wheel
-(feature `gate`). `scripts/gate_wheel_smoke.sh <arch> <cp312|cp313|cp314>
+(feature `gate`). `scripts/gate_wheel_smoke.sh <arch> <cp312|cp313|cp314|cp315>
 <build dir>` verifies the build's manifest, installs its release wheel with its
 dependencies only and runs `export/scripts/gate_wheel_smoke.py` on the
 manylinux_2_28 image's CPython: `protocore` and `protocore._rs` come from
@@ -857,7 +857,7 @@ of `export/gate/golden_cases/` takes `--check` (a check of its area's
 `gate.d/<area>.toml`), runs on the pinned checkout in an interpreter with the
 gate's lock (`export/scripts/_gate_golden.py`), and the file must come out byte
 for byte: `contracts_core`, `contracts_stores`, `budgets`, `runtime_constants`,
-`json_utils` (and its 3.13 / 3.14 cases on the matrix interpreters of
+`json_utils` (and its 3.12 / 3.13 / 3.15 cases on the matrix interpreters of
 `reference_env.toml`), `prompts` (recorded again from the pin's whole suite,
 about two minutes). A check whose golden file, generator and the scripts it may import,
 arguments, lock, reference environment and pin are those of a check that passed
