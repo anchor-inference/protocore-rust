@@ -1,0 +1,208 @@
+# This Source Code Form is subject to the terms of the Mozilla Public
+# License, v. 2.0. If a copy of the MPL was not distributed with this
+# file, You can obtain one at https://mozilla.org/MPL/2.0/.
+"""What the body of a subclass's ``__init__`` can do with ``self``: the questions.
+
+Run as a script, it imports ``protocore`` from wherever ``sys.path`` finds it
+(the installed wheel, or the pinned checkout when its path is the first
+argument) and prints one JSON object: case name -> answer. Collected by pytest
+it asks nothing. ``test_types_custom_init_identity.py`` runs it on the
+reference interpreter and on the wheel and compares.
+
+The classes are at module level, so that ``pickle`` finds them in ``__main__``.
+``After`` and its relations ask their questions after ``super().__init__()``,
+``Before`` before it.
+"""
+from __future__ import annotations
+
+import copy
+import json
+import pickle
+import sys
+import weakref
+from typing import Any
+
+if __name__ == "__main__" and len(sys.argv) > 1:
+    sys.path.insert(0, sys.argv[1])
+
+from protocore.contracts.types import Message
+
+GOT: dict[str, Any] = {}
+HELD: dict[str, Any] = {}
+
+
+def failed(error: BaseException) -> str:
+    return f"{type(error).__name__}: {str(error)[:70]}"
+
+
+def weak(self: Any) -> Any:
+    """Whether a weak reference to ``self`` is ``self``, or why none can be taken."""
+    try:
+        return weakref.ref(self)() is self
+    except Exception as error:  # noqa: BLE001 - the answer is the error
+        return failed(error)
+
+
+def after(self: Any, cls: type, name: str) -> None:
+    """The questions of the body after ``super().__init__()``, recorded under ``name``."""
+    out: dict[str, Any] = {}
+    HELD[name] = self
+    out["type is class"] = type(self) is cls
+    out["class"] = [type(self).__name__, self.__class__.__name__, isinstance(self, Message)]
+    try:
+        ref = weakref.ref(self)
+        out["weakref"] = ref() is self
+        out["weak dict"] = len(weakref.WeakValueDictionary({1: self})) == 1
+    except Exception as error:  # noqa: BLE001 - the answer is the error
+        out["weakref"] = failed(error)
+    try:
+        object.__setattr__(self, "_client", 7)
+        out["object.__setattr__"] = [self._client, object.__getattribute__(self, "_client")]
+    except Exception as error:  # noqa: BLE001
+        out["object.__setattr__"] = failed(error)
+    # What follows asks about the instance's dictionary, which holds the name either way.
+    self.__dict__.setdefault("_client", 7)
+    out["in __dict__"] = ["_client" in self.__dict__, "_client" in vars(self)]
+    out["a field"] = self.role.value
+    try:
+        out["object.__getattribute__ of a private"] = object.__getattribute__(self, "_client")
+    except Exception as error:  # noqa: BLE001
+        out["object.__getattribute__ of a private"] = failed(error)
+    try:
+        copied = copy.copy(self)
+        out["copy"] = [type(copied).__name__, copied == self, copied is self, getattr(copied, "_client", None)]
+    except Exception as error:  # noqa: BLE001
+        out["copy"] = failed(error)
+    try:
+        copied = copy.deepcopy(self)
+        out["deepcopy"] = [type(copied).__name__, copied == self, copied is self]
+    except Exception as error:  # noqa: BLE001
+        out["deepcopy"] = failed(error)
+    try:
+        copied = pickle.loads(pickle.dumps(self))
+        out["pickle"] = [type(copied).__name__, copied == self, copied is self]
+    except Exception as error:  # noqa: BLE001
+        out["pickle"] = failed(error)
+    try:
+        copied = self.model_copy()
+        out["model_copy"] = [type(copied).__name__, copied == self]
+    except Exception as error:  # noqa: BLE001
+        out["model_copy"] = failed(error)
+    out["repr"] = repr(self)[:12]
+    out["eq itself"] = self == self
+    out["dump"] = self.model_dump(exclude={"created_at"})["metadata"]
+    GOT[name] = out
+
+
+class After(Message):
+    def __init__(self, **data):
+        super().__init__(**data)
+        after(self, After, "After")
+
+
+class Mixin:
+    def __init__(self, **data):
+        super().__init__(**data)
+
+
+class ViaMixin(Mixin, Message):
+    def __init__(self, **data):
+        super().__init__(**data)
+        after(self, ViaMixin, "ViaMixin")
+
+
+class Helped(Message):
+    def __init__(self, **data):
+        self._build(data)
+        after(self, Helped, "Helped")
+
+    def _build(self, data):
+        super().__init__(**data)
+        GOT["Helped helper"] = {"type is class": type(self) is Helped, "weakref": weak(self)}
+
+
+class Closure(Message):
+    def __init__(self, **data):
+        who = lambda: self  # noqa: E731 - a closure over self made before the call
+        alias = self
+        super().__init__(**data)
+        GOT["Closure"] = {"closure is self": who() is self, "closure type": type(who()) is Closure,
+                          "alias is self": alias is self}
+        HELD["Closure"] = self
+
+
+class PreAttribute(Message):
+    """A name put on ``self`` before ``super().__init__()``, read after it."""
+
+    def __init__(self, **data):
+        object.__setattr__(self, "_lost", 1)
+        super().__init__(**data)
+        GOT["PreAttribute"] = {"dropped by the call": getattr(self, "_lost", "missing")}
+
+
+class Twice(Message):
+    def __init__(self, **data):
+        super().__init__(**data)
+        try:
+            super().__init__(**data)
+            GOT["Twice"] = {"again with the same values": "ok", "type is class": type(self) is Twice}
+        except Exception as error:  # noqa: BLE001
+            GOT["Twice"] = {"again with the same values": failed(error)}
+
+
+class Before(Message):
+    def __init__(self, **data):
+        out: dict[str, Any] = {}
+        out["type is class"] = type(self) is Before
+        out["type == class"] = type(self) == Before  # noqa: E721 - the question
+        out["name"] = [type(self).__name__, type(self).__qualname__, type(self).__module__ == __name__]
+        out["fields of the class"] = sorted(type(self).model_fields)[:3]
+        out["isinstance of type(self)"] = [isinstance(self, type(self)), isinstance(Before.model_construct(role="user"), type(self)),
+                                           issubclass(Before, type(self))]
+        out["__dict__"] = dict(self.__dict__)
+        try:
+            object.__setattr__(self, "_pre", 5)
+            out["object.__setattr__"] = [object.__getattribute__(self, "_pre"), self._pre, vars(self)]
+        except Exception as error:  # noqa: BLE001
+            out["object.__setattr__"] = failed(error)
+        try:
+            out["weakref"] = weakref.ref(self)() is self
+        except Exception as error:  # noqa: BLE001
+            out["weakref"] = failed(error)
+        out["type(self)() is made"] = None
+        HELD["Before self"] = self
+        try:
+            out["a field"] = self.role
+        except AttributeError as error:
+            out["a field"] = type(error).__name__
+        GOT["Before"] = out
+        super().__init__(**data)
+        GOT["Before after"] = {"self is the stored": self is HELD["Before self"],
+                               "type is class": type(self) is Before, "weakref": weak(self)}
+
+
+def main() -> dict:
+    out: dict[str, Any] = {}
+    for cls in (After, ViaMixin, Helped, Closure, PreAttribute, Twice, Before):
+        made = cls(role="user", content="x")
+        key = "Before self" if cls is Before else cls.__name__
+        if key in HELD:
+            out[f"{cls.__name__}: made is self"] = HELD[key] is made
+    out["answers"] = dict(GOT)
+    try:
+        by_hand = After(role="user")
+        by_hand.__init__(role="user")
+        out["__init__ by hand, the same values"] = "ok"
+    except Exception as error:  # noqa: BLE001
+        out["__init__ by hand, the same values"] = failed(error)
+    try:
+        by_hand = After(role="user")
+        by_hand.__init__(role="assistant")
+        out["__init__ by hand, other values"] = ["ok", by_hand.role.value]
+    except Exception as error:  # noqa: BLE001
+        out["__init__ by hand, other values"] = type(error).__name__
+    return out
+
+
+if __name__ == "__main__":
+    print(json.dumps(main(), sort_keys=True, default=repr))

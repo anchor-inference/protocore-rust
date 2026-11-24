@@ -446,6 +446,7 @@ pub(crate) fn api_module(py: Python<'_>) -> PyResult<Bound<'_, PyModule>> {
             (
                 py.get_type::<crate::surface::unbuilt::UnbuiltError>(),
                 wrap_pyfunction!(computed_returns, &module)?,
+                wrap_pyfunction!(refuse_strings, &module)?,
             ),
         )?;
         Ok(module.unbind())
@@ -485,6 +486,18 @@ pub(crate) fn validate_strings_method(py: Python<'_>) -> PyResult<Py<PyAny>> {
     Ok(api_module(py)?
         .call_method0("made_validate_strings_method")?
         .unbind())
+}
+
+/// The reference's error for `cls.model_validate_strings(given)`, which the native reading
+/// refused with `refused` (`model/refusal.py`, loaded here, on the first refusal).
+#[pyfunction]
+fn refuse_strings<'py>(
+    cls: &Bound<'py, PyAny>,
+    given: &Bound<'py, PyAny>,
+    refused: &Bound<'py, PyAny>,
+) -> PyResult<Bound<'py, PyAny>> {
+    crate::types::model::refusal_module(cls.py())?
+        .call_method1("refuse_strings", (cls, given, refused))
 }
 
 /// The return type of each computed field of `model`.

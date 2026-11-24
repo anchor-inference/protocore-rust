@@ -94,7 +94,7 @@ UTF-8 body.
 ### Tests
 
 `crates/protocore-py/tests/test_contracts_stores_probe.py` asks the pin (the
-pinned checkout on `sys.path`) and the wheel the same ~2 500 questions;
+pinned checkout on `sys.path`) and the wheel the same questions;
 `test_contracts_stores_parity.py` compares them per model and per group. Where an
 answer differs it is one of the known limits below, asserted as such.
 

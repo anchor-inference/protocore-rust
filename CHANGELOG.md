@@ -23,6 +23,27 @@ the field serializer's `exclude_computed_fields` answer as the running interpret
 Pydantic (2.14 from 3.15) answer them. The gate's lock carries pydantic 2.14.4, markupsafe
 3.0.4 and PyYAML 6.0.4 for 3.15 alone, and uv moves to 0.13.9 to install it.
 
+### Models, snapshots and the gate since 2.0.0b2
+
+- A subclass of a native model with an `__init__` of its own: the body runs before the
+  validation, with positional arguments, changed keywords and the pin's order of the
+  validators, `model_post_init` and the `after` validators; `super().__init__()` hands the
+  built instance to the body, which holds nothing of the input; deviation 25 lists what is left.
+- An integer past 64 bits in a `dict[str, Any]` field (a message's `metadata`, a block's, a
+  record's) is kept, dumped, written as JSON, copied, snapshotted and resumed as the pin does.
+- The errors of a subclass's validators and fields are one `ValidationError` in the order of the
+  fields; a rebuild of an existing subclass of `LoopConstants` reaches `L()`; `model_validate` of a
+  history is no slower than the pin's.
+- The keys of every dictionary a message hands out (`metadata`, a block's, an image's, a reasoning
+  item), moved in place, reach the snapshot, the dumps and the request in the host's order.
+- `model_validate_json` of every native model reads `bytes` and `bytearray` and refuses any other input as the pin does;
+  `model_validate_strings` words its refusals in the pin's order.
+- A failing look in `QueryEngine.sync` keeps the watch of the messages and reports the first error.
+- The reference result of the gate is cached by the runner's files too; the ceilings of tracked
+  objects at import are per interpreter (3.15 included); `export/gate/requirements.lock` is made by
+  `export/scripts/gen_requirements_lock.py` from the pin's export and the variants of 3.15, and the
+  gate checks it.
+
 ### Upstream 2.0.0b1
 
 The native engine does what the upstream core's 2.0.0b1 changed:

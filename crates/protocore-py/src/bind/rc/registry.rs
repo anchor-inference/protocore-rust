@@ -540,11 +540,37 @@ impl PyConstantGroup {
     ) -> PyResult<Py<PyAny>> {
         let _ = kwargs;
         let py = cls.py();
-        let text: String = match json_data.extract::<Vec<u8>>() {
-            Ok(bytes) if !json_data.is_instance_of::<PyString>() => {
-                String::from_utf8_lossy(&bytes).into_owned()
+        // A str, bytes or bytearray is read; the text of bytes is UTF-8 without a byte order mark,
+        // and bytes that are not JSON are refused with the bytes as the input, as the reference does.
+        let text: String = if let Ok(text) = json_data.cast::<PyString>() {
+            text.to_str()?.to_owned()
+        } else {
+            let bytes = if let Ok(bytes) = json_data.cast::<pyo3::types::PyBytes>() {
+                Some(bytes.as_bytes().to_vec())
+            } else if let Ok(bytes) = json_data.cast::<pyo3::types::PyByteArray>() {
+                Some(bytes.to_vec())
+            } else {
+                None
+            };
+            let read = bytes
+                .and_then(|bytes| String::from_utf8(bytes).ok())
+                .filter(|text| {
+                    !text.starts_with('\u{feff}') && serde_json::from_str::<Value>(text).is_ok()
+                });
+            match read {
+                Some(text) => text,
+                None => {
+                    let found = crate::types::model::refusal_module(py)?
+                        .call_method1("refuse_json_input", (cls, json_data))?;
+                    return Err(if found.is_none() {
+                        pyo3::exceptions::PyTypeError::new_err(
+                            "the JSON to read is a str, bytes or bytearray",
+                        )
+                    } else {
+                        PyErr::from_value(found)
+                    });
+                }
             }
-            _ => json_data.extract()?,
         };
         let read = (|| -> PyResult<Self> {
             let document: Value = serde_json::from_str(&text)

@@ -116,7 +116,7 @@ is a Python exception, a memory rule or a message, and each has a test.
   `loc`, `input`, `ctx`, `url`), in the pin's order; a host that builds an HTTP 422
   from `errors()` sees the same. Where the input is refused, a Pydantic mirror of the
   model words the refusal; a valid input never builds it. The generator test
-  compares 25 230 answers over the 110 models of the pin.
+  compares the answers of every model of the pin.
 - **`TypeError` for wrong arguments** is raised before the call acts, with the type
   and, where the call takes the pin's signature, the text of the interpreter. The
   places where PyO3 words the text itself are deviation 11 below.
@@ -396,7 +396,7 @@ page of the area that has them under "Known differences".
     the type itself, refuses `json.dumps(engine.compaction_state.blob_refs_created)`
     with a `TypeError` where the pin writes the list - loud, never another
     value (`crates/protocore-py/tests/test_ctx_compaction_state_views.py`:
-    189 answers against the pin, these two the only difference). Recipe for
+    every other answer is the pin's, these two the only difference). Recipe for
     a host: `list(x)`, `dict(x)`, `set(x)` where a function wants the builtin
     by its type (`json.dumps`, a `functools.singledispatch` on `type(x)`, a C
     function checking `PyList_Check`). Why not removed: as for 12 - a
@@ -565,49 +565,93 @@ page of the area that has them under "Known differences".
     validates `data` into it in place. A native model is built whole, by one
     call, and holds its fields in the crate's value, made once; so the body
     of such an `__init__` (the class's, or a Python base's) runs on a
-    stand-in (`model/subclass.py`, `_Standin`) that passes `isinstance` and
-    `super()` as the class, answers the class's methods and attributes,
+    stand-in (`model/subclass.py`, `_Standin`) until that call, and on the
+    built instance from it.
+
+    *Before the call* the stand-in passes `isinstance` and `super()` as the
+    class (`self.__class__`), answers the class's methods and attributes,
     refuses a field as an empty instance does (`AttributeError`, with the
-    pin's words, `model_fields_set` and `model_extra` included) and keeps
-    what the body assigns. `super().__init__(**data)` is the native model's
+    pin's words, `model_fields_set` and `model_extra` included), keeps what
+    the body assigns and what `object.__setattr__` puts in its dictionary
+    (`self.__dict__` is `{}` at first, and what is put there is dropped by
+    the call, as on the pin), and has a class of its own, `type(self)`, that
+    answers as the class does (its name, qualified name, module, attributes,
+    call, `isinstance`, `issubclass` and `==`).
+
+    *The call*, `super().__init__(**data)`, is the native model's
     (`_install_init`: the first class with an `__init__` of its own gives the
     native model an `__init__`, as the pin's `BaseModel` has, which does
     nothing for a native constructor and a class with none; no class's bases
     change, so `__bases__`, `__base__`, `__mro__` and `__subclasses__()` are
     the pin's, and a class with an `__init__` over an intermediate Python base
-    reaches it): it validates `data` and builds the instance, calls `model_post_init` inside
-    that call, and from then on the stand-in forwards every read, assignment
-    and deletion to the built instance, which is what the constructor
-    returns. Everything the pin's tests and the probe of
-    `test_types_custom_init.py` ask is the pin's: the body runs before the
-    validation (so it runs for an input that is refused, and its error comes
-    from `super().__init__()`), positional arguments and keywords changed or
-    renamed in the body reach the validation, the fields' validators run
-    inside `super().__init__()`, the model's `after` validators run there and
-    once more around `model_validate`, `model_validate_json` and the
-    constructor of a subclass of such a class are the same (the context does
-    not reach the body, as on the pin), and the signature of the class's
-    `__init__` is its body's (it is wrapped, so `type.__call__` does not run
-    the body a second time). What is left, each refused loudly with
-    `UnbuiltError` and a test: an `__init__` that returns without calling
-    `super().__init__()` (the pin hands back an empty object; there is none
-    to hand back), and `super().__init__()` called again on the same
-    instance with other values (the pin validates into the same object
-    again; the built one is not filled in twice). What a program can see of
-    the stand-in: inside the body, before `super().__init__()`, `type(self)`
-    is a class of the same name (not the class itself; `self.__class__` and
-    `isinstance` are the class) and `self` is not the object the constructor
-    returns (a body that stores `self` before the call stores the
-    stand-in, which forwards to the built instance). Why not removed: the
-    native model holds its fields in a frozen, shared value that every read
-    of every native model goes through (265 sites); an object that could be
-    empty and filled by a later call would put a check on each of them. The
-    path of the native classes is untouched until such a class is made, and
-    then costs a no-op `__init__` call after each of that native class's
-    constructors (about 0.2 µs on a `Message()`); a class with an `__init__` of its own pays one stand-in per
-    construction. What `super().__init__()` was called with is held apart
-    (copied), so data a body changes in place is validated as it stands,
-    and calling it again with other values is refused.
+    reaches it). It validates `data` and builds the instance, calls
+    `model_post_init` inside that call, and **hands the instance to the
+    body**: the locals of every frame the call came from, up to the
+    `__init__` the constructor ran (`self` of the body, of a mixin's
+    `__init__` between them, a name the body bound to `self`, a closure over
+    it), that held the stand-in hold the built instance. What the body does
+    with `self` after the call is done to the object the constructor
+    returns: `type(self) is Cls`, `weakref.ref(self)`, `WeakValueDictionary`,
+    `id(self)`, `object.__setattr__`, `vars(self)`, `copy`, `deepcopy` and
+    `pickle`, `isinstance`, `model_copy` (each asked of the pin and of the
+    wheel on 3.12, 3.14 and 3.15 by `test_types_custom_init_identity.py`).
+    On CPython 3.12 the frame's locals are written back through
+    `PyFrame_LocalsToFast` (3.13 and later: through the frame's locals
+    view); a frame that cannot be changed keeps the stand-in, which forwards.
+
+    Everything the pin's tests and the probe of `test_types_custom_init.py`
+    ask is the pin's: the body runs before the validation (so it runs for an
+    input that is refused, and its error comes from `super().__init__()`),
+    positional arguments and keywords changed or renamed in the body reach
+    the validation, the fields' validators run inside `super().__init__()`,
+    the model's `after` validators run there and once more around
+    `model_validate`, `model_validate_json` and the constructor of a subclass
+    of such a class are the same (the context does not reach the body, as on
+    the pin), and the signature of the class's `__init__` is its body's (it
+    is wrapped, so `type.__call__` does not run the body a second time).
+
+    What differs, measured, each loud unless said:
+
+    - an `__init__` that returns without calling `super().__init__()`
+      (`UnbuiltError`; the pin hands back an empty object, there is none to
+      hand back);
+    - `super().__init__()` called again, in the body or by hand on the built
+      instance (`obj.__init__(**data)`), is accepted when `data` makes the
+      same fields with the same values (compared with an instance built from
+      it, which does not call `model_post_init`; the call then does), and
+      refused with `UnbuiltError` when it makes other values (the pin
+      validates them into the same object; the built one is not filled in
+      twice);
+    - before the call, `type(self) is Cls` is false (the stand-in's class is
+      not the class), `weakref.ref(self)` raises `TypeError` (there is no
+      object yet to refer to; a weak reference to the stand-in would die with
+      the constructor, so none is made), `copy.copy(self)` and `pickle` raise
+      `TypeError` (the pin copies an empty object), and the class of the
+      stand-in has its own `__mro__`, `__bases__`, `__dict__` and
+      `__subclasses__()`;
+    - a reference to `self` taken before the call and kept outside the frames
+      the call came from (put in a list, an attribute, a global, a frame
+      outside the chain) is the stand-in, not the instance. It forwards every
+      read, assignment, deletion, `==`, hash, iteration, `repr`, `copy`,
+      `deepcopy` and `pickle` to the instance, so it works as the instance
+      does; `is`, `type()`, `id()` and a weak reference to it are the
+      stand-in's (`stored is made` is false);
+    - on CPython 3.12 `object.__setattr__(instance, ...)` raises `TypeError`
+      for the instance of any native model, one built by a constructor of
+      such a class included (the interpreter refuses it for a class with a
+      `__setattr__` of its own in C; 3.13 and later accept it). It is not the
+      stand-in's, and the pin's models accept it on every version.
+
+    Why not removed: the native model holds its fields in a frozen, shared
+    value that every read of every native model goes through (265 sites); an
+    object that could be empty and filled by a later call would put a check on
+    each of them. The path of the native classes is untouched until such a
+    class is made, and then costs a no-op `__init__` call after each of that
+    native class's constructors (about 0.2 µs on a `Message()`); a class with
+    an `__init__` of its own pays one stand-in per construction. Nothing of
+    the input is kept after the call, and nothing of the module holds the class
+    (the tables of the module are attributes of the class), so a class made in a
+    function is freed with its instances (`test_types_custom_init_memory.py`).
 
 No longer a deviation, so as not to be looked for here: a bundle a host's
 `build_context` returns with budgets other than the engine's rc's sizes the
@@ -792,7 +836,7 @@ depends on the pin's behaviour here gets the wheel's without a word.
     cancellation reaches both at the same point, and neither the thrown
     error nor the cancellation is lost. `QueryEngine.run` is not concerned:
     a throw ends the run before it fires a coordinate
-    (`test_query_b_throw_cancel_parity.py`, 486 cases). Why not removed: the
+    (`test_query_b_throw_cancel_parity.py`). Why not removed: the
     native turn's work between two of the pin's awaits is a step the
     consumer waits for (silent difference 1); answering the cancellation
     only at the pin's await would need the consumer to hold it back across
@@ -859,6 +903,47 @@ of the package. Tests: `test_providers_tests_support_parity.py`,
 
 Each now behaves as the pin, with a test that fails on `72246ae4`.
 
+- **The order of the keys of a dictionary a message hands out, moved in place**
+  (`d[k] = d.pop(k)`, `clear()` and `update(...)`, nested ones too): a snapshot of
+  the history, `model_dump`, `model_dump_json`, `model_copy` and the request's
+  JSON list the keys in the order the host's dictionary holds them, as the pin's
+  do. They kept the old order, because the crate's values take two maps as equal
+  in any order. It holds for a message's `metadata` (test:
+  `test_engine_surface_metadata_order.py`) and for the dictionaries inside it, a
+  tool result's `metadata`, its images' and a reasoning item (test:
+  `test_types_map_order.py`); a model's other dictionaries were asked too, and
+  were the pin's.
+- **A failing look in `QueryEngine.sync`** no longer takes the watch off the
+  messages it was looking at: a message whose dictionary cannot be read
+  (`message.__dict__` with a key that cannot be written as UTF-8) is reported to the host as
+  the first error of the look, stays watched, and the others' changes still
+  reach the snapshot. Test: `test_engine_surface_sync_error.py`.
+- **`self` of a subclass's `__init__` after `super().__init__()`** is the instance
+  the constructor returns (deviation 25 states what is left): `type(self)`,
+  `weakref`, `object.__setattr__` (3.13 and later), `vars(self)`, `copy` and
+  `pickle` were the stand-in's, which refused or answered otherwise. Test:
+  `test_types_custom_init_identity.py`.
+- **A subclass with an `__init__` of its own held the constructor's input** (a deep
+  copy of it, for the life of each instance), and the tables of the module held
+  every class made with an `__init__` or a validator, so a class made in a
+  function was never freed. Neither is held now. Test:
+  `test_types_custom_init_memory.py`.
+- **`model_validate_json` of `bytes` and `bytearray`, and of anything else**: every
+  native model took a `str` only (`TypeError: 'bytes' object is not an instance of
+  'str'`), and the keyword was `text`. It takes the pin's `json_data`: a `str`, or
+  bytes that are UTF-8 without a byte order mark, which are read as the text they are;
+  any other object, and bytes that are not such text, is the pin's `ValidationError`
+  (`json_type`, or `json_invalid` with the bytes as its input), for a subclass of a
+  native model (an `__init__` of its own included) as well, where invalid JSON text was
+  a `JSONDecodeError`. A `str` costs one type check more than before.
+  `model_validate_strings` words its refusals as the pin does: an input that is not a
+  mapping is `string_type`, and the lines are in the order of the fields (a missing
+  field before an extra one); it took the order of the JSON reading. Test:
+  `test_types_validate_json_input.py` (every model of the package, each kind of input,
+  subclasses; the probe's answers are the pin's).
+- **The ceiling of tracked objects `import protocore` leaves on 3.15** is the
+  measured count and 2% (it was the dearest version's and 15%). Test:
+  `test_bridge_gc_footprint.py`.
 - **A rebuild of an existing subclass of `LoopConstants`** (silent
   difference 19): `L()` fills in the default `L.model_fields` states after
   `L.model_rebuild(force=True)`, and `L.model_json_schema()` and the dump of
@@ -871,14 +956,14 @@ Each now behaves as the pin, with a test that fails on `72246ae4`.
   two refusals and the stand-in it states): the body runs before the
   validation, with positional arguments, changed keywords and the pin's
   order of the validators, `model_post_init` and the `after` validators. Test:
-  `test_types_custom_init.py` (72 cases against the pin).
+  `test_types_custom_init.py` (every answer of the probe is the pin's).
 - **The errors of a subclass's validators and fields**
   ([`native/types.md`](native/types.md)): one `ValidationError`, the lines of
   the validators, the native fields and the subclass's own in the order of
   the fields, with `default_factory_not_called`, and a default factory of the
   subclass's own field that takes the validated data reads the native
   fields' as well (it saw only the subclass's own). Test:
-  `test_types_subclass_errors.py` (31 cases against the pin).
+  `test_types_subclass_errors.py` (every answer of the probe is the pin's).
 - **An integer past 64 bits in a `dict[str, Any]` field** (`Message.metadata`,
   the metadata of a block or a record): kept, dumped, written as JSON, read
   from JSON text, copied and carried by `snapshot()` and
@@ -897,8 +982,8 @@ Each now behaves as the pin, with a test that fails on `72246ae4`.
   run are still held to `±(2**53 - 1)` by a resume, and a snapshot's
   `history` is the only field that takes a wider integer (the fields the pin
   keeps one in are counters and `session_grants`, which a resume refuses
-  loudly). Tests: `test_types_big_integers.py` (39 cases against the pin),
-  `test_types_big_integer_markers.py` (565).
+  loudly). Tests: `test_types_big_integers.py` (every answer of the probe is the
+  pin's), `test_types_big_integer_markers.py`.
 - **A `Message` in the `history` of `resume_from_snapshot`** (it was a
   `ValueError`, `unsupported type Message`), **`model_fields_set` of a nested
   model** (a `ToolResultBlock` read out of a message listed `canonical_ref`,
@@ -918,7 +1003,7 @@ Each now behaves as the pin, with a test that fails on `72246ae4`.
   document's shape for each message. Measured against the pin, alternating,
   on a host at load 4-6: `model_validate` x1.02-1.04 before, x0.89 after
   (`model_dump` x0.74-0.77 on both). Test: `test_types_given_record.py` (the
-  record read back is the pin's, 48 cases).
+  record read back is the pin's).
 
 
 ### Fixed since `9655ffc1`
@@ -1157,7 +1242,7 @@ loudly, with a test that fails on `52854a72`.
   `failed_anchor_keys`, and the set operators, `copy()`, `sort`, `+`, `|` of a
   dict, `popitem`'s order, a copy and a pickle differed or failed. They now
   answer as the pin's builtins; what remains is deviation 15. Test:
-  `test_ctx_compaction_state_views.py` (189 answers; 74 of the first 185 differed before).
+  `test_ctx_compaction_state_views.py` (every answer the pin's but those two).
 - **A hook's `$regex`** (silent 5, m3). Read through `pyre` (look-arounds,
   backreferences), compiled once per pattern; a pattern `re` refuses is no
   match, as on the pin; one still unread warns once per pattern, not on
@@ -1177,7 +1262,7 @@ with the test hook of the commit that adds one).
   failure in place of the first. The wheel raised it out of the generator.
   Test: `test_query_b_throw_parity.py` - every event of nine generators over
   five turns, each with `athrow(ValueError)`, `athrow(GeneratorExit)` and
-  `aclose()` (1211 answers, 10 differed before).
+  `aclose()` (every answer the pin's).
 - **A stream left mid-turn in a cycle through its task.** The drive kept
   its consumer's task strongly while the turn waited for the consumer, so
   `Task -> TurnStream -> Task` was never collected; it keeps a weak

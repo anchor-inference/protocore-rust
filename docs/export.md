@@ -297,7 +297,12 @@ GATE_FRESH=1 python3 export/scripts/run_upstream_tests.py       # ask the pin an
   relative to the upstream root.
 - The reference (the pinned package, installed from that checkout) and the
   wheel run in two fresh venvs built from `export/gate/requirements.lock` on
-  the interpreter of `export/gate/reference_env.toml`. On the whole suite
+  the interpreter of `export/gate/reference_env.toml`.
+  The lock is made by `export/scripts/gen_requirements_lock.py` from
+  `requirements.base.lock` (the pin's `uv export`) and
+  `requirements.variants.toml` (the packages another version replaces from
+  CPython 3.15, with the index's hashes); the gate runs its `--check`, and
+  `--pypi` compares the variants' hashes with the index's. On the whole suite
   the reference must give 4 813 passed, 139 skipped, 0 failed, 0 errors;
   otherwise the wheel is not compared.
 - Before the suite, the runner checks what the wheel venv imports: the
