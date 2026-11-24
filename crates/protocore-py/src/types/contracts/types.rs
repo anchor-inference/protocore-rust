@@ -1047,15 +1047,6 @@ pub(crate) fn message_standing(
     message_standing_printed(message, known, &mut None, &mut None)
 }
 
-/// [`message_standing_printed`] for a holder that keeps no print.
-pub(crate) fn message_standing_knowing(
-    message: &Bound<'_, PyAny>,
-    known: &std::sync::Arc<core::Message>,
-    rest_known: &mut Option<bool>,
-) -> PyResult<Standing> {
-    message_standing_printed(message, known, rest_known, &mut None)
-}
-
 /// How many times [`message_standing_printed`] compared a message's blocks
 /// and reasoning items with its own allocation's, for the binding's tests.
 #[cfg(feature = "rt-testing")]
