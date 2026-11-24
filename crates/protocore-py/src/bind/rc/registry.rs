@@ -274,11 +274,37 @@ fn kept(
     Ok(true)
 }
 
+thread_local! {
+    /// The group the next `ConstantGroup.__new__` on this thread hands out:
+    /// `of_class` sets it to make an instance of a Python subclass out of a
+    /// value already read.
+    static PREPARED: std::cell::RefCell<Option<PyConstantGroup>> =
+        const { std::cell::RefCell::new(None) };
+}
+
+/// `value` as an object of `cls`, the class a classmethod was called on (or
+/// the class of the instance copied): a Python subclass's, as Pydantic's
+/// constructors make one.
+fn of_class(cls: &Bound<'_, PyType>, value: PyConstantGroup) -> PyResult<Py<PyAny>> {
+    let py = cls.py();
+    let native = py.get_type::<PyConstantGroup>();
+    if cls.is(&native) {
+        return Ok(Py::new(py, value)?.into_any());
+    }
+    PREPARED.with(|slot| *slot.borrow_mut() = Some(value));
+    let made = native.getattr(pyo3::intern!(py, "__new__"))?.call1((cls,));
+    PREPARED.with(|slot| slot.borrow_mut().take());
+    Ok(made?.unbind())
+}
+
 #[pymethods]
 impl PyConstantGroup {
     #[new]
     #[pyo3(signature = (**kwargs))]
     fn new(py: Python<'_>, kwargs: Option<&Bound<'_, PyDict>>) -> PyResult<Self> {
+        if let Some(prepared) = PREPARED.with(|slot| slot.borrow_mut().take()) {
+            return Ok(prepared);
+        }
         let empty = PyDict::new(py);
         let given = kwargs.unwrap_or(&empty).as_any();
         crate::types::model_input::check_nested(
@@ -297,6 +323,21 @@ impl PyConstantGroup {
                 err,
             )
         })
+    }
+
+    /// A Python subclass of the group: its `model_post_init`, when it
+    /// defines one, is called after every constructor.
+    #[classmethod]
+    #[pyo3(signature = (**kwargs))]
+    fn __init_subclass__(cls: &Bound<'_, PyType>, kwargs: Option<&Bound<'_, PyDict>>) -> PyResult<()> {
+        if kwargs.is_some_and(|k| !k.is_empty()) {
+            return Err(pyo3::exceptions::PyTypeError::new_err(format!(
+                "{}.__init_subclass__() takes no keyword arguments",
+                cls.qualname()?
+            )));
+        }
+        let py = cls.py();
+        crate::types::model::install_group_subclass(cls, &py.get_type::<PyConstantGroup>())
     }
 
     #[getter]
@@ -484,7 +525,7 @@ impl PyConstantGroup {
         })
         .and_then(|()| Self::read(py, obj))
         .map_err(|err| reworded(py, cls, ModelInput::Python(Some(obj)), err))?;
-        Ok(Bound::new(py, read)?.into_any().unbind())
+        of_class(cls, read)
     }
 
     #[classmethod]
@@ -522,19 +563,19 @@ impl PyConstantGroup {
             Self::read(py, mapping.bind(py))
         })()
         .map_err(|err| reworded(py, cls, ModelInput::Json(&text), err))?;
-        Ok(Bound::new(py, read)?.into_any().unbind())
+        of_class(cls, read)
     }
 
     /// A copy with named fields replaced, without validation.
     #[pyo3(signature = (*, update=None, deep=false))]
     fn model_copy(
-        &self,
-        py: Python<'_>,
+        slf: &Bound<'_, Self>,
         update: Option<&Bound<'_, PyDict>>,
         deep: bool,
-    ) -> PyResult<Self> {
+    ) -> PyResult<Py<PyAny>> {
         let _ = deep;
-        let mut copy = self.copy(py);
+        let py = slf.py();
+        let mut copy = slf.get().copy(py);
         if let Some(update) = update {
             for (key, value) in update.iter() {
                 if let Some(name) = FIELDS.iter().find(|name| key.eq(**name).unwrap_or(false))
@@ -565,7 +606,7 @@ impl PyConstantGroup {
                 }
             }
         }
-        Ok(copy)
+        of_class(&slf.get_type(), copy)
     }
 
     fn __setattr__(&self, py: Python<'_>, name: &str, value: Bound<'_, PyAny>) -> PyResult<()> {
@@ -659,8 +700,8 @@ impl PyConstantGroup {
             provisional,
             fields_set,
         };
-        // Made as `model_validate` makes one: an object of the group's class.
-        Ok(Py::new(py, made)?.into_any())
+        // Made as `model_validate` makes one: an object of the class called.
+        of_class(cls, made)
     }
 
     fn __eq__(&self, py: Python<'_>, other: &Bound<'_, PyAny>) -> PyResult<bool> {
@@ -674,14 +715,14 @@ impl PyConstantGroup {
         self.values(py)?.hash()
     }
 
-    fn __copy__(&self, py: Python<'_>) -> Self {
-        self.copy(py)
+    fn __copy__(slf: &Bound<'_, Self>) -> PyResult<Py<PyAny>> {
+        of_class(&slf.get_type(), slf.get().copy(slf.py()))
     }
 
     #[pyo3(signature = (memo=None))]
-    fn __deepcopy__(&self, py: Python<'_>, memo: Option<Bound<'_, PyAny>>) -> Self {
+    fn __deepcopy__(slf: &Bound<'_, Self>, memo: Option<Bound<'_, PyAny>>) -> PyResult<Py<PyAny>> {
         let _ = memo;
-        self.copy(py)
+        of_class(&slf.get_type(), slf.get().copy(slf.py()))
     }
 }
 

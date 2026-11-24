@@ -75,8 +75,6 @@ steps! {
     "protocore.contracts.attempt_ledger" "AttemptLedger" ["_coerce_declarations"] VALIDATOR, false;
     "protocore.contracts.config" "ConstantGroup" ["_validate_group"]
         "the native group checks its invariants in the crate", false;
-    "protocore.contracts.config" "ConstantGroup" ["model_post_init"]
-        "the native group is built in the crate, and none of its constructors calls model_post_init", false;
     "protocore.contracts.config" "ConstantSpec" ["_validate_descriptor", "_within_bounds"] VALIDATOR, false;
     "protocore.contracts.config" "CrossGroupInvariant" ["_validate_invariant", "_validate_span"] VALIDATOR, false;
     "protocore.contracts.config" "GroupInvariant" ["_validate_invariant"] VALIDATOR, false;
