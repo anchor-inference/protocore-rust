@@ -531,9 +531,9 @@ def _shim_init(self: Any, native: type, args: tuple, data: dict) -> None:
 
     It is the native model's ``__init__``, which ``type.__call__`` runs after
     every constructor of a native class too: there it does nothing."""
-    # What ``type.__call__`` runs after every constructor of a native class comes here too, so the
-    # answer for a class that is neither a stand-in's nor one with an ``__init__`` of its own is
-    # two lookups in the class's dictionary (``issubclass`` would call the metaclass's check).
+    # The native model's own ``__init__`` answers what ``type.__call__`` runs after every constructor of a
+    # native class before it gets here (``_install_init``); what is left of such a call is a class that has
+    # an ``__init__`` of its own through a Python base, and the calls of ``super().__init__()``.
     held = type(self).__dict__
     if "__protocore_kind__" in held:
         if args:
@@ -577,14 +577,47 @@ def _shim_init(self: Any, native: type, args: tuple, data: dict) -> None:
         self.model_post_init(None)
 
 
+#: How many classes with an ``__init__`` of their own are alive, by the native model each derives from, and
+#: the weak references that count them.
+_USERS: dict[type, int] = {}
+_WATCHERS: set = set()
+
+
+def _watch(cls: type, native: type) -> None:
+    """Take the ``__init__`` ``_install_init`` gave ``native`` off it when the last class with an ``__init__``
+    of its own over it is freed: the constructors of the native class cost what they did before."""
+    _USERS[native] = _USERS.get(native, 0) + 1
+
+    def gone(ref: Any) -> None:
+        try:
+            _WATCHERS.discard(ref)
+            left = _USERS[native] - 1
+            if left > 0:
+                _USERS[native] = left
+                return
+            del _USERS[native]
+            if getattr(native.__dict__.get("__init__"), "__protocore_shim__", False):
+                del native.__init__
+        except Exception:  # noqa: BLE001 - the interpreter is shutting down: nothing is left to take off
+            return
+
+    _WATCHERS.add(weakref.ref(cls, gone))
+
+
 def _install_init(native: type) -> None:
     """Give the native model the ``__init__`` ``super().__init__(**data)`` reaches, as the pin's
     ``BaseModel`` has, when the first class with an ``__init__`` of its own is made: no class's
-    bases change, and a process with no such class keeps the native constructors as they are."""
+    bases change, and a process with no such class keeps the native constructors as they are
+    (and gets them back when the last such class is freed, ``_watch``)."""
     if getattr(native.__dict__.get("__init__"), "__protocore_shim__", False):
         return
 
     def __init__(self, /, *args, **data):
+        # ``type.__call__`` runs it after every constructor of the native class and of its subclasses
+        # that have no ``__init__`` of their own: there it does nothing, and the class says so by
+        # having this very function for its ``__init__`` (a lookup in the type's cache, one comparison).
+        if type(self).__init__ is __init__:
+            return
         _shim_init(self, native, args, data)
 
     __init__.__protocore_shim__ = True  # type: ignore[attr-defined]
@@ -606,6 +639,7 @@ def _custom_init(cls: type, native: type, post_init: bool) -> None:
     ``super().__init__(**data)`` builds the instance and calls ``model_post_init``."""
     _prepare_frames()
     _install_init(native)
+    _watch(cls, native)
     built = cls.__dict__["__new__"]
     setattr(cls, _CUSTOM, (built, post_init))
     own_init = cls.__init__
