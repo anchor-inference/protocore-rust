@@ -197,6 +197,9 @@ def test_a_wheel_of_a_tree_with_no_key_is_built_every_time_and_not_kept(tree):
 def runner(tmp_path, monkeypatch):
     monkeypatch.setenv("PROTOCORE_GATE_CACHE", str(tmp_path / "cache"))
     monkeypatch.delenv("GATE_FRESH", raising=False)
+    # In a CI container this names the real cache of the reference results: a test never writes there.
+    monkeypatch.delenv("GATE_REFERENCE_CACHE", raising=False)
+    monkeypatch.delenv("GATE_CONTAINER_IMAGE", raising=False)
     sys.path.insert(0, str(SCRIPTS))
     try:
         module = _load("run_upstream_tests")
