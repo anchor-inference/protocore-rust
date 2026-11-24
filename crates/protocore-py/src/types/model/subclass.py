@@ -274,8 +274,10 @@ def _custom_init(cls: type, native: type, post_init: bool) -> None:
 
 
 def install_group(cls: type, native: type) -> None:
-    """A Python subclass of the native ``ConstantGroup``: a ``model_post_init`` it defines is called
-    after each constructor, with the call's ``context``."""
+    """A Python subclass of the native ``ConstantGroup``: a copy of each field of its own, and a
+    ``model_post_init`` it defines is called after each constructor, with the call's ``context``."""
+    # A copy of each field as the bases state it, as Pydantic gives a subclass.
+    cls.model_fields = _inherited_fields(cls, native)
     if _defines_post_init(cls, native):
         _naming_constructor(cls, native, True)
 
@@ -1070,7 +1072,8 @@ def _wire(cls: type, native: type, shadow: type, infos: Any = None, post_init: b
         return pydantic_core.to_json(dumped, indent=indent, ensure_ascii=ensure_ascii).decode()
 
     def model_json_schema(kind, *args, **kwargs):
-        schema = dict(native.model_json_schema(*args, **kwargs))
+        # Of the class called, so a default a rebuild changed is stated.
+        schema = dict(native.__dict__["model_json_schema"].__get__(None, kind)(*args, **kwargs))
         more = shadow.model_json_schema(*args, **kwargs)
         schema["title"] = kind.__name__
         # Pydantic describes a model by its own docstring: a subclass without
