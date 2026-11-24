@@ -45,7 +45,9 @@ median and p95 of ``--repeat`` runs after one warm-up):
 * ``text turn host build_context h=1k tools=40``: a text turn over 1k short
   text messages and a surface of 40 tools, with ``build_context`` of the
   engine's manager wrapped by the host on the instance (it passes every
-  keyword through, as a guest-view filter that finds nothing to drop does);
+  keyword through, as a guest-view filter that finds nothing to drop does,
+  reading ``metadata`` of every message); the row ``... no read`` is the same
+  wrapper that hands the history over without reading any message;
 * ``host turn ...``: a whole short turn on the path a migration takes first -
   a provider written in Python (an async generator of ``LLMStreamEvent``s,
   a text delta every 7 characters with an ``await asyncio.sleep(0)`` between
@@ -494,7 +496,10 @@ def _host_build_rows(repeat: int) -> list[dict]:
 
     The wrapper is a host's that keeps a guest's private messages out of the
     request and finds none here: what the row measures is the hand-over of
-    the history and the surface to the host and the read-back of its bundle.
+    the history and the surface to the host, the read of every message's
+    ``metadata`` and the read-back of its bundle. ``... no read`` is the
+    same wrapper handing the history over as it is, without reading a
+    message: the two rows differ by what a read of ``metadata`` costs.
     """
     import asyncio  # noqa: PLC0415
 
@@ -509,42 +514,48 @@ def _host_build_rows(repeat: int) -> list[dict]:
 
         return one()
 
-    llm = found.InMemoryLLMProvider()
-    for _ in range(repeat + 1):
-        llm.queue_response(text="answer")
-    registry = found.InMemoryToolRegistry()
-    for index in range(HOST_BUILD_TOOLS):
-        registry.register(made(index))
-    engine = _bench_engine(llm, window=TURN_WINDOW, registry=registry)
-    engine.history = [Message(role=MessageRole.user if i % 2 == 0 else MessageRole.assistant,
-                              content_blocks=[TextBlock(text=f"m{i} " + "x" * MESSAGE_CHARS)], metadata={"k": i})
-                      for i in range(HOST_BUILD_SIZE)]
-    build = engine.context_manager.build_context
-    seen = {"tools": 0}
+    rows = []
+    for reads in (True, False):
+        llm = found.InMemoryLLMProvider()
+        for _ in range(repeat + 1):
+            llm.queue_response(text="answer")
+        registry = found.InMemoryToolRegistry()
+        for index in range(HOST_BUILD_TOOLS):
+            registry.register(made(index))
+        engine = _bench_engine(llm, window=TURN_WINDOW, registry=registry)
+        engine.history = [Message(role=MessageRole.user if i % 2 == 0 else MessageRole.assistant,
+                                  content_blocks=[TextBlock(text=f"m{i} " + "x" * MESSAGE_CHARS)], metadata={"k": i})
+                          for i in range(HOST_BUILD_SIZE)]
+        build = engine.context_manager.build_context
+        seen = {"tools": 0}
 
-    def build_context(*args, **options):
-        options["history"] = [m for m in options["history"] if not m.metadata.get("private")]
-        seen["tools"] = len(options["tools"])
-        return build(*args, **options)
+        def build_context(*args, build=build, seen=seen, reads=reads, **options):
+            if reads:
+                options["history"] = [m for m in options["history"] if not m.metadata.get("private")]
+            else:
+                options["history"] = list(options["history"])
+            seen["tools"] = len(options["tools"])
+            return build(*args, **options)
 
-    engine.context_manager.build_context = build_context
-    runs = {"n": 0}
+        engine.context_manager.build_context = build_context
+        runs = {"n": 0}
 
-    def turn() -> None:
-        async def drive() -> None:
-            if runs["n"]:
-                engine.rearm()
-            runs["n"] += 1
-            async for event in engine.run(Message(role=MessageRole.user, content_blocks=[TextBlock(text="go")])):
-                event.type  # noqa: B018 - a host reads every event
+        def turn(engine=engine, runs=runs) -> None:
+            async def drive() -> None:
+                if runs["n"]:
+                    engine.rearm()
+                runs["n"] += 1
+                async for event in engine.run(Message(role=MessageRole.user, content_blocks=[TextBlock(text="go")])):
+                    event.type  # noqa: B018 - a host reads every event
 
-        asyncio.run(drive())
+            asyncio.run(drive())
 
-    row = _measure(f"text turn host build_context h={HOST_BUILD_SIZE // 1000}k tools={HOST_BUILD_TOOLS}",
-                   repeat, turn)
-    if "unavailable" not in row:
-        row["note"] = f"handed tools={seen['tools']}"
-    return [row]
+        row = _measure(f"text turn host build_context h={HOST_BUILD_SIZE // 1000}k tools={HOST_BUILD_TOOLS}"
+                       + ("" if reads else " no read"), repeat, turn)
+        if "unavailable" not in row:
+            row["note"] = f"handed tools={seen['tools']}"
+        rows.append(row)
+    return rows
 
 
 def _bench_engine(llm=None, window: int = 200_000, registry=None):
