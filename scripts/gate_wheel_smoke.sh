@@ -30,11 +30,11 @@ cd "$(dirname "$0")/.."
 # shellcheck source=scripts/gate_pins.sh
 . scripts/gate_pins.sh
 if [ $# -ne 3 ]; then
-    echo "usage: scripts/gate_wheel_smoke.sh <x86_64|aarch64> <cp312|cp313|cp314> <build dir>" >&2
+    echo "usage: scripts/gate_wheel_smoke.sh <x86_64|aarch64> <cp312|cp313|cp314|cp315> <build dir>" >&2
     exit 2
 fi
 arch=$1 py=$2 dist=$3
-case "$py" in cp312|cp313|cp314) ;; *) echo "gate_wheel_smoke: no interpreter $py" >&2; exit 2 ;; esac
+case "$py" in cp312|cp313|cp314|cp315) ;; *) echo "gate_wheel_smoke: no interpreter $py" >&2; exit 2 ;; esac
 [ -d "$dist" ] || { echo "gate_wheel_smoke: no build directory $dist" >&2; exit 2; }
 dist=$(cd "$dist" && pwd)
 wheels=("$dist"/release/*.whl)

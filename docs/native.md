@@ -1009,7 +1009,7 @@ loudly, with a test that fails on `52854a72`.
   `\B` are `re`'s (`str.isalnum()` or `_`: `²` is a word character, the
   combining mark of a decomposed `ё` is not), `\d` and `\s` are the
   running interpreter's tables (Unicode 15.0 on CPython 3.12, 15.1 on
-  3.13, 16.0 on 3.14; `text_analysis/tables.rs` carries all three),
+  3.13, 16.0 on 3.14, 17.0 on 3.15; `text_analysis/tables.rs` carries all four),
   IGNORECASE folds as that interpreter's `re` folds (`İ`, `ı` with `i`, `I`;
   the Kelvin sign and the long s; nothing a later Unicode added) and only inside a
   scoped `(?i:...)` / outside `(?-i:...)`, `$` matches before a final

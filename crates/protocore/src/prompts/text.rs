@@ -399,14 +399,14 @@ mod tests {
             wrapped("one two three", 2, 12),
             ["on", "e ", "tw", "o ", "th", "re", "e"]
         );
-        for minor in [13, 14] {
+        for minor in [13, 14, 15] {
             assert_eq!(
                 wrapped("one two three", 2, minor),
                 ["on", "e", "tw", "o", "th", "re", "e"]
             );
         }
         // Where the line has room, the interpreters agree.
-        for minor in [12, 13, 14] {
+        for minor in [12, 13, 14, 15] {
             assert_eq!(wrapped("aaa bbb ccc ddd", 7, minor), ["aaa bbb", "ccc ddd"]);
         }
     }

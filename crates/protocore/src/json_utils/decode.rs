@@ -2,14 +2,15 @@
 // License, v. 2.0. If a copy of the MPL was not distributed with this
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
-//! `json.loads` of CPython 3.12 to 3.14, decision for decision.
+//! `json.loads` of CPython 3.12 to 3.15, decision for decision.
 //!
 //! The scanner is the C accelerator's (`Modules/_json.c`): what it accepts
 //! (`NaN`, `Infinity`, `-Infinity`, lone surrogates from `\ud800` escapes
 //! and raw ones, a repeated key keeping its first place and last value),
 //! what it refuses, and the message and position of every refusal (3.13
 //! added "Illegal trailing comma ..."; 3.12 reports what it expected after
-//! the comma), which
+//! the comma; 3.15 reads a `\uXXXX` escape that ends the document and calls
+//! the string unterminated), which
 //! `JSONDecodeError` writes as `"<msg>: line L column C (char P)"` with
 //! positions in code points. An integer longer than the interpreter's digit
 //! limit is the `ValueError` `int()` raises, not a decode error.
@@ -117,6 +118,13 @@ impl std::error::Error for LoadsError {}
 /// The CPython 3 minor version whose scanner names a trailing comma.
 const TRAILING_COMMA_MINOR: u32 = 13;
 
+/// The CPython 3 minor version whose scanner takes a `\uXXXX` escape that
+/// ends the document: up to 3.14 it asks for one more character after the
+/// four digits (and, to join a surrogate pair, for one more after the
+/// second escape), and refuses with "Invalid \uXXXX escape" what 3.15 reads
+/// on and refuses as an unterminated string.
+const HEX_ESCAPE_AT_END_MINOR: u32 = 15;
+
 /// Bytes of the UTF-8 byte order mark, U+FEFF.
 const BOM: &[u8] = b"\xEF\xBB\xBF";
 
@@ -214,8 +222,9 @@ impl<'a> Scanner<'a> {
                 continue;
             }
             next += 1;
-            // Four hex digits and at least one character after them.
-            if !has_chars(doc, next, 5) {
+            // Four hex digits and, before 3.15, at least one character after them.
+            let at_end_allowed = host::python_at_least(HEX_ESCAPE_AT_END_MINOR);
+            if !has_chars(doc, next, if at_end_allowed { 4 } else { 5 }) {
                 return Err(self.error("Invalid \\uXXXX escape", next - 1));
             }
             let Some(mut code) = hex4(doc, next) else {
@@ -224,7 +233,7 @@ impl<'a> Scanner<'a> {
             end = next + 4;
             next = end;
             if (0xD800..=0xDBFF).contains(&code)
-                && has_chars(doc, end, 7)
+                && has_chars(doc, end, if at_end_allowed { 6 } else { 7 })
                 && doc[next] == b'\\'
                 && doc[next + 1] == b'u'
             {
@@ -523,6 +532,16 @@ mod tests {
 
     static PYTHON_312: Python312 = Python312;
 
+    struct Python315;
+
+    impl host::PythonHost for Python315 {
+        fn python_minor(&self) -> u32 {
+            15
+        }
+    }
+
+    static PYTHON_315: Python315 = Python315;
+
     fn message(text: &str) -> String {
         host::with_host(&PYTHON_314, || {
             loads(&PyStr::from(text))
@@ -559,6 +578,53 @@ mod tests {
             "Expecting property name enclosed in double quotes: line 1 column 9 (char 8)"
         );
         assert_eq!(refusal("[1,]"), "Expecting value: line 1 column 4 (char 3)");
+    }
+
+    /// CPython 3.15 reads a `\uXXXX` escape that ends the document and refuses
+    /// the string as unterminated; 3.14 asks for one more character first.
+    #[test]
+    fn cpython_3_15_takes_an_escape_that_ends_the_document() {
+        let refusal = |python: &'static dyn host::PythonHost, text: &str| {
+            host::with_host(python, || {
+                loads(&PyStr::from(text)).expect_err("refused").to_string()
+            })
+        };
+        let unterminated = "Unterminated string starting at: line 1 column 1 (char 0)";
+        for text in [
+            "\"\\u0041",
+            "\"\\u0041\\ude00",
+            "\"\\ud83d",
+            "\"\\ud83d\\ude00",
+        ] {
+            assert_eq!(refusal(&PYTHON_315, text), unterminated, "{text:?}");
+            assert!(
+                refusal(&PYTHON_314, text).starts_with("Invalid \\uXXXX escape: "),
+                "{text:?}"
+            );
+            assert!(
+                refusal(&PYTHON_312, text).starts_with("Invalid \\uXXXX escape: "),
+                "{text:?}"
+            );
+        }
+        // Too short for four digits is still the escape's refusal.
+        assert_eq!(
+            refusal(&PYTHON_315, "\"\\u12"),
+            "Invalid \\uXXXX escape: line 1 column 3 (char 2)"
+        );
+        // A closed string is read alike by both.
+        for python in [
+            &PYTHON_312 as &'static dyn host::PythonHost,
+            &PYTHON_314,
+            &PYTHON_315,
+        ] {
+            let value = host::with_host(python, || {
+                loads(&PyStr::from("\"\\ud83d\\ude00\"")).expect("parses")
+            });
+            assert_eq!(
+                value.as_pystr().expect("a string").as_str(),
+                Some("\u{1F600}")
+            );
+        }
     }
 
     #[test]

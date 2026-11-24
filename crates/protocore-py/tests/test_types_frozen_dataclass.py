@@ -6,9 +6,10 @@
 The pin's answers come from its own classes in a child interpreter. A field is
 always refused with ``FrozenInstanceError``; any other name is refused with
 ``FrozenInstanceError`` too on a class declared without slots (the generated
-method's ``type(self) is cls`` test passes), and with the ``TypeError`` of the
-method's ``super(cls, self)`` call on a ``slots=True`` class, which rebuilds
-the class the method still names.
+method's ``type(self) is cls`` test passes). On a ``slots=True`` class it is the
+``TypeError`` of the method's ``super(cls, self)`` call up to CPython 3.14 (the
+class was rebuilt, and the method still names the old one) and, from 3.15, whose
+method no longer calls ``super()``, ``FrozenInstanceError`` as well.
 """
 from __future__ import annotations
 
@@ -99,4 +100,9 @@ def test_a_class_without_slots_refuses_an_unknown_name_as_frozen(answers) -> Non
     row = wheel["ToolDeferral"]
     assert row["set_unknown"] == "FrozenInstanceError: cannot assign to field 'unknown'"
     assert row["del_unknown"] == "FrozenInstanceError: cannot delete field 'unknown'"
-    assert wheel["CacheBreakpoint"]["set_unknown"].startswith("TypeError: super(type, obj)")
+    slotted = wheel["CacheBreakpoint"]
+    if sys.version_info >= (3, 15):
+        assert slotted["set_unknown"] == "FrozenInstanceError: cannot assign to field 'unknown'"
+        assert slotted["del_unknown"] == "FrozenInstanceError: cannot delete field 'unknown'"
+    else:
+        assert slotted["set_unknown"].startswith("TypeError: super(type, obj)")

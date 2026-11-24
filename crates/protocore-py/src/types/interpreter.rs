@@ -155,6 +155,37 @@ pub(crate) fn super_error(py: Python<'_>, type_name: &str, obj_type_name: &str) 
     )
 }
 
+/// The first CPython 3 minor version whose `dataclasses` refuses a name that
+/// is no field of a frozen `slots=True` dataclass with `FrozenInstanceError`
+/// (the generated method no longer calls `super(cls, self)`, which a
+/// `slots=True` class rebuilt, so the call that raised `TypeError` is gone).
+const SLOTTED_FROZEN_REFUSES_ALL_MINOR: u32 = 15;
+
+/// What the generated `__setattr__` / `__delattr__` of a frozen dataclass
+/// declared with `slots=True` raises for `name`, which is no field of the
+/// class `class`: up to CPython 3.14 the `TypeError` of its `super(cls, self)`
+/// call ([`super_error`]), from 3.15 `FrozenInstanceError` as for a field.
+/// Asked only once an assignment is refused.
+pub(crate) fn slotted_unknown_name_error(
+    py: Python<'_>,
+    class: &str,
+    name: &str,
+    delete: bool,
+) -> PyErr {
+    if protocore::runtime::text_analysis::python_minor() < SLOTTED_FROZEN_REFUSES_ALL_MINOR {
+        return super_error(py, class, class);
+    }
+    let verb = if delete { "delete" } else { "assign to" };
+    match py
+        .import("dataclasses")
+        .and_then(|m| m.getattr("FrozenInstanceError"))
+        .and_then(|kind| kind.call1((format!("cannot {verb} field '{name}'"),)))
+    {
+        Ok(error) => PyErr::from_value(error),
+        Err(error) => error,
+    }
+}
+
 /// The `AttributeError` of `object.__setattr__(obj, name, ...)` (or of
 /// `object.__delattr__(obj, name)`, `delete`) on an instance of a class
 /// named `type_name` that has `__slots__`, none of them `name`, and no

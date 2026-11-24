@@ -126,13 +126,15 @@ def _samples() -> dict[str, object]:
 
 def _slotted_setattr(class_name: str) -> str:
     """What this interpreter raises for a name that is no field of a frozen
-    `slots=True` dataclass named `class_name` (3.13 rewrote the text)."""
+    `slots=True` dataclass named `class_name` (3.13 rewrote the text; 3.15
+    raises `FrozenInstanceError`, as for a field, where it raised the
+    `TypeError` of the method's `super()` call)."""
     import dataclasses
 
     cls = dataclasses.make_dataclass(class_name, [("x", int)], frozen=True, slots=True)
     try:
         setattr(cls(1), "not_a_field", 1)
-    except TypeError as exc:
+    except (TypeError, dataclasses.FrozenInstanceError) as exc:
         return f"{type(exc).__name__}: {exc}"
     raise AssertionError("the assignment passed")
 
@@ -142,7 +144,7 @@ _MAPPINGPROXY = "TypeError: cannot pickle 'mappingproxy' object"
 #: The pin's answers (its interpreter, the same operations): `pickle` and
 #: `copy` rebuild an equal instance, a frozen field refuses assignment with
 #: `FrozenInstanceError`, any other name with the `TypeError` of a slotted
-#: dataclass's `super()` call, and a `ToolRoleMap` neither hashes nor pickles
+#: dataclass's `super()` call (`FrozenInstanceError` from 3.15), and a `ToolRoleMap` neither hashes nor pickles
 #: because its fields are mapping proxies.
 PIN_FROZEN_BEHAVIOUR = {
     **{
