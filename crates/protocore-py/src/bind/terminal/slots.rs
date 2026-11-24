@@ -588,7 +588,7 @@ fn soft_stop(py: Python<'_>) -> PyResult<()> {
             match e.with_state_host(|s| s.run_cause.clone()) {
                 None => Ok(py.None()),
                 Some(cause) => {
-                    let json = serde_json::to_string(&cause)
+                    let json = protocore::json_utils::marker::to_string(&cause)
                         .map_err(|err| pyo3::exceptions::PyValueError::new_err(err.to_string()))?;
                     Ok(facade_attr(py, "protocore.contracts.outcome", "RunCause")?
                         .call_method1("model_validate_json", (json,))?

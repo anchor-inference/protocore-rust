@@ -149,8 +149,8 @@ fn every_step_builds_the_pins_view() {
             for (i, (g, w)) in got.iter().zip(&want).enumerate() {
                 // Byte for byte: the JSON text of each message.
                 assert_eq!(
-                    serde_json::to_string(g).unwrap(),
-                    serde_json::to_string(w).unwrap(),
+                    protocore::json_utils::marker::to_string(g).unwrap(),
+                    protocore::json_utils::marker::to_string(w).unwrap(),
                     "{name} step {index}: message {i}"
                 );
             }
@@ -179,8 +179,8 @@ fn every_step_builds_the_pins_view() {
             );
             for (i, (g, w)) in got.iter().zip(want).enumerate() {
                 assert_eq!(
-                    serde_json::to_string(g).unwrap(),
-                    serde_json::to_string(w).unwrap(),
+                    protocore::json_utils::marker::to_string(g).unwrap(),
+                    protocore::json_utils::marker::to_string(w).unwrap(),
                     "{name} step {index}: repaired message {i}"
                 );
             }
@@ -279,8 +279,8 @@ async fn a_native_turn_after_tool_rounds_sends_the_pins_view() {
         assert_eq!(sent.len(), want.len(), "{name}: request length");
         for (i, (g, w)) in sent.iter().zip(want).enumerate() {
             assert_eq!(
-                serde_json::to_string(g).unwrap(),
-                serde_json::to_string(w).unwrap(),
+                protocore::json_utils::marker::to_string(g).unwrap(),
+                protocore::json_utils::marker::to_string(w).unwrap(),
                 "{name}: request message {i}"
             );
         }

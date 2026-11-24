@@ -241,8 +241,8 @@ mod tests {
             Value::Object(snapshot.materialize()),
         );
         assert_eq!(
-            serde_json::to_string(&deferred.materialize()).unwrap(),
-            serde_json::to_string(&whole).unwrap()
+            crate::json_utils::marker::to_string(&deferred.materialize()).unwrap(),
+            crate::json_utils::marker::to_string(&whole).unwrap()
         );
         assert_eq!(deferred.header().id, "e");
     }

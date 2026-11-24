@@ -485,15 +485,15 @@ impl PyConstantGroup {
         options.set_item("mode", "json")?;
         let dumped = slf.call_method("model_dump", (), Some(&options))?;
         let document = json_from_py(&dumped)?;
+        // An integer past 64 bits stands in the document as an object
+        // (`protocore::json_utils::marker`): the text carries the number.
         let text = match indent {
-            None => serde_json::to_string(&document),
+            None => protocore::json_utils::marker::document_to_string(&document),
             Some(width) => {
                 let pad = " ".repeat(width);
-                let mut buffer = Vec::new();
                 let formatter = serde_json::ser::PrettyFormatter::with_indent(pad.as_bytes());
-                let mut writer = serde_json::Serializer::with_formatter(&mut buffer, formatter);
-                serde::Serialize::serialize(&document, &mut writer)
-                    .map(|()| String::from_utf8(buffer).unwrap_or_default())
+                protocore::json_utils::marker::document_to_vec_with(&document, formatter)
+                    .map(|buffer| String::from_utf8(buffer).unwrap_or_default())
             }
         };
         text.map_err(|error| pyo3::exceptions::PyValueError::new_err(error.to_string()))
@@ -542,8 +542,19 @@ impl PyConstantGroup {
         let py = cls.py();
         // A str, bytes or bytearray is read; the text of bytes is UTF-8 without a byte order mark,
         // and bytes that are not JSON are refused with the bytes as the input, as the reference does.
-        let text: String = if let Ok(text) = json_data.cast::<PyString>() {
-            text.to_str()?.to_owned()
+        // A str that is not UTF-8 (a lone surrogate) is refused as the reference does too.
+        let text: String = if let Ok(text) = json_data.cast::<PyString>()
+            && let Ok(text) = text.to_str()
+        {
+            text.to_owned()
+        } else if json_data.is_instance_of::<PyString>() {
+            let found = crate::types::model::refusal_module(py)?
+                .call_method1("refuse_json_input", (cls, json_data))?;
+            return Err(if found.is_none() {
+                pyo3::exceptions::PyTypeError::new_err("the JSON to read is a str of UTF-8")
+            } else {
+                PyErr::from_value(found)
+            });
         } else {
             let bytes = if let Ok(bytes) = json_data.cast::<pyo3::types::PyBytes>() {
                 Some(bytes.as_bytes().to_vec())

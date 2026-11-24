@@ -1046,7 +1046,10 @@ fn parse_compaction(snapshot: &Map<String, Value>) -> Result<CompactionState, Re
             None => Vec::new(),
             Some(value) => py_iter(value)?
                 .iter()
-                .map(|v| v.as_str().map_or_else(|| v.to_string(), str::to_string))
+                .map(|v| {
+                    v.as_str()
+                        .map_or_else(|| crate::json_utils::marker::text(v), str::to_string)
+                })
                 .collect(),
         })
     };
@@ -1333,7 +1336,12 @@ async fn resume_pulled(
     let restored_state = state_name
         .as_str()
         .and_then(LoopState::parse)
-        .ok_or_else(|| refused(format!("{state_name} is not a valid LoopState")))?;
+        .ok_or_else(|| {
+            refused(format!(
+                "{} is not a valid LoopState",
+                crate::json_utils::marker::text(&state_name)
+            ))
+        })?;
     let restored_turn_count = int_or(snapshot, "turn_count", 0)?;
     let restored_usage = match snapshot.get("usage") {
         None => TokenUsage::default(),

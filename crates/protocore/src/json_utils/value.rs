@@ -302,16 +302,19 @@ impl Value {
             }
             // An integer past 64 bits stands in a document as a marker
             // (`json_utils::marker`): the serializers see the integer.
-            serde_json::Value::Object(map)
-                if super::marker::seen() && super::marker::int_of(map).is_some() =>
-            {
-                Self::Int(super::marker::int_of(map).unwrap_or(Int::Small(0)))
+            serde_json::Value::Object(map) => {
+                match super::marker::seen()
+                    .then(|| super::marker::int_of(map))
+                    .flatten()
+                {
+                    Some(int) => Self::Int(int),
+                    None => Self::Dict(
+                        map.iter()
+                            .map(|(key, value)| (Key::str(key), Self::from_serde(value)))
+                            .collect(),
+                    ),
+                }
             }
-            serde_json::Value::Object(map) => Self::Dict(
-                map.iter()
-                    .map(|(key, value)| (Key::str(key), Self::from_serde(value)))
-                    .collect(),
-            ),
         })
     }
 }

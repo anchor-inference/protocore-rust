@@ -453,7 +453,7 @@ pub(crate) fn py_str_json(value: &Value) -> String {
     match value {
         Value::String(text) => text.clone(),
         other => crate::prompts::value::py_str(&crate::prompts::port::from_json(other))
-            .unwrap_or_else(|_| other.to_string()),
+            .unwrap_or_else(|_| crate::json_utils::marker::text(other)),
     }
 }
 

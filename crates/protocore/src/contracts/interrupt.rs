@@ -163,7 +163,7 @@ fn python_str(value: &Value) -> String {
         Value::Null => "None".into(),
         Value::Bool(true) => "True".into(),
         Value::Bool(false) => "False".into(),
-        other => other.to_string(),
+        other => crate::json_utils::marker::text(other),
     }
 }
 

@@ -473,7 +473,7 @@ mod tests {
         ledger.charge_tokens(7, 3);
         let snapshot = ledger.to_snapshot();
         assert_eq!(
-            serde_json::to_string(&snapshot).unwrap(),
+            crate::json_utils::marker::to_string(&snapshot).unwrap(),
             r#"{"max_child_runs":5,"max_tokens":0,"child_runs_started":3,"tokens_charged":10,"charged_call_ids":["a","b"]}"#
         );
         let back = RunWorkLedger::from_snapshot(snapshot.as_object().unwrap());

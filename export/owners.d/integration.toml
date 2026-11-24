@@ -31,6 +31,7 @@ files = [
     "export/SOURCE_MAP.toml",
     "export/scripts/check_legacy.py",
     "export/scripts/check_lock_lint.py",
+    "export/scripts/check_json_text.py",
     "CHANGELOG.md",
     "CONTRIBUTING.md",
     "LICENSE",

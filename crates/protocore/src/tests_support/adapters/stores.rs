@@ -338,7 +338,7 @@ pub fn event_tenant(event: &Event) -> String {
         Some(Value::Null) => "None".to_owned(),
         Some(Value::Bool(true)) => "True".to_owned(),
         Some(Value::Bool(false)) => "False".to_owned(),
-        Some(other) => other.to_string(),
+        Some(other) => crate::json_utils::marker::text(other),
     }
 }
 

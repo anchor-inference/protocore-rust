@@ -64,7 +64,8 @@ fn arguments(value: Option<&Bound<'_, PyAny>>) -> PyResult<Map<String, Value>> {
     match json_from_py(value)? {
         Value::Object(map) => Ok(map),
         other => Err(PyTypeError::new_err(format!(
-            "tool arguments must be a dict, got {other}"
+            "tool arguments must be a dict, got {}",
+            protocore::json_utils::marker::text(&other)
         ))),
     }
 }
@@ -310,7 +311,8 @@ impl PyInMemoryLLMProvider {
                 Value::Object(map) => map,
                 other => {
                     return Err(PyTypeError::new_err(format!(
-                        "tool arguments must be a dict, got {other}"
+                        "tool arguments must be a dict, got {}",
+                        protocore::json_utils::marker::text(&other)
                     )));
                 }
             };

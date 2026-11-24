@@ -31,7 +31,7 @@ const GOLDEN: &str = include_str!(concat!(
 ));
 
 fn text(value: &Value) -> String {
-    serde_json::to_string(value).unwrap()
+    protocore::json_utils::marker::to_string(value).unwrap()
 }
 
 /// What `model_validate_json` answers, as the golden line spells it.

@@ -33,6 +33,9 @@ def test_the_probe_asks_what_it_is_for(answers: tuple[dict, dict]) -> None:
     assert pin["protocore.contracts.types.Message message bytearray"]["made"] == "Message"
     assert pin["protocore.contracts.types.Message message int"]["lines"][0]["type"] == "json_type"
     assert pin["protocore.contracts.types.Message bytes not UTF-8"]["raised"] == "ValidationError"
+    for case in ("protocore.contracts.types.Message str lone surrogate", "subclass Plain str lone surrogate only",
+                 "protocore.contracts.config.ConstantGroup str subclass lone surrogate"):
+        assert pin[case]["lines"][0]["type"] == "string_unicode", case
 
 
 def test_a_subclass_reads_bytes_too() -> None:

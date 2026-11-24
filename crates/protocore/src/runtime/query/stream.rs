@@ -1782,7 +1782,7 @@ pub fn record_step_settings(
                 .as_ref()
                 .map(|m| match m.get("manifest_id") {
                     Some(Value::String(id)) => id.clone(),
-                    Some(other) => other.to_string(),
+                    Some(other) => crate::json_utils::marker::text(other),
                     None => String::new(),
                 }),
         )

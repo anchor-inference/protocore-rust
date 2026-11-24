@@ -119,7 +119,7 @@ pub fn payload_by_reference(
                 "False".into()
             }
         }
-        Some(other) => other.to_string(),
+        Some(other) => crate::json_utils::marker::text(other),
         None => {
             let body = crate::json_utils::dumps_serde(
                 &value,

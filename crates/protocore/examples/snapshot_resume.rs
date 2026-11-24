@@ -38,7 +38,7 @@ async fn main() {
     // Written out as text, the way a host keeps it between processes.
     let snapshot = snapshot_with(&common::outside_a_turn(&first), &first)
         .expect("a finished engine snapshots");
-    let stored = serde_json::to_string(&snapshot).expect("a snapshot is JSON");
+    let stored = protocore::json_utils::marker::to_string(&snapshot).expect("a snapshot is JSON");
     println!(
         "snapshot: {} bytes, {} fields",
         stored.len(),

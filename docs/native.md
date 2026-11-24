@@ -974,8 +974,12 @@ Each now behaves as the pin, with a test that fails on `72246ae4`.
   object of one key (its hex, under a key made of a random number of the
   process: a dictionary of any shape is data, which the first form turned
   into a number, a refusal or raw JSON), written out again by every
-  conversion out of the crate, the crate's own serializers included; a
-  process that never meets one pays one atomic read per conversion
+  conversion out of the crate, every JSON text of the workspace included
+  (the body of a request of the native provider, the originals a compaction
+  stores, the digest of a tool surface; until `31162e23` these wrote the
+  stand-in and its key: a model could read the key in a tool's schema and
+  forge an integer in the arguments of a call); a process that never meets
+  one pays one atomic read per conversion
   ([`native/types.md`](native/types.md)). An integer of more than 4300
   digits is held and written as the pin does; a pickle carries it to a
   process that never met one. This is not deviation 13: the counters of a
@@ -983,7 +987,7 @@ Each now behaves as the pin, with a test that fails on `72246ae4`.
   `history` is the only field that takes a wider integer (the fields the pin
   keeps one in are counters and `session_grants`, which a resume refuses
   loudly). Tests: `test_types_big_integers.py` (every answer of the probe is the
-  pin's), `test_types_big_integer_markers.py`.
+  pin's), `test_types_big_integer_markers.py`, `test_types_big_integer_text.py`.
 - **A `Message` in the `history` of `resume_from_snapshot`** (it was a
   `ValueError`, `unsupported type Message`), **`model_fields_set` of a nested
   model** (a `ToolResultBlock` read out of a message listed `canonical_ref`,

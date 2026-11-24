@@ -316,16 +316,10 @@ pub(crate) fn model_to_host<T: Serialize>(
     value: &T,
 ) -> PyResult<Py<PyAny>> {
     let cls = facade_class(py, qualname)?;
-    let text = if crate::types::model_bigint::seen() {
-        // An integer past 64 bits stands in the document as an object
-        // (`types::model_bigint`): the text carries the number.
-        let document =
-            serde_json::to_value(value).map_err(|e| PyValueError::new_err(e.to_string()))?;
-        serde_json::to_string(&crate::types::model_bigint::Decoded(&document))
-    } else {
-        serde_json::to_string(value)
-    }
-    .map_err(|e| PyValueError::new_err(e.to_string()))?;
+    // An integer past 64 bits stands in the document as an object
+    // (`protocore::json_utils::marker`): the text carries the number.
+    let text = protocore::json_utils::marker::to_string(value)
+        .map_err(|e| PyValueError::new_err(e.to_string()))?;
     if cls.hasattr("model_validate_json")? {
         return crate::types::pydantic::reading_own_text(|| {
             Ok(cls.call_method1("model_validate_json", (text,))?.unbind())

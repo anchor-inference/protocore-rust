@@ -15,6 +15,14 @@
 # crates/protocore-py/clippy.toml is this list and the binding's own entries
 # (a std OnceLock or LazyLock initialised under the GIL deadlocks against a
 # thread waiting for the GIL); the gate checks that it carries every entry here.
+#
+# JSON text of the crate is written through protocore::json_utils::marker
+# only, whose writers put an integer past 64 bits as its number; serde_json's
+# own would write its stand-in object and the process's key (json_utils/
+# marker.rs, the two #[allow]s of these). A serde_json::Value is also Display,
+# which no entry here can deny: export/scripts/check_json_text.py builds the
+# shipped code against a serde_json without that impl. check_lock_lint.py
+# counts the #[allow]s.
 disallowed-methods = [
     { path = "pyo3::marker::Python::attach", reason = "take the GIL through rt::gil::py_enter(), which refuses while a native lock is held" },
     { path = "pyo3::marker::Python::try_attach", reason = "take the GIL through rt::gil::py_enter(), which refuses while a native lock is held" },
@@ -75,4 +83,14 @@ disallowed-methods = [
     { path = "lock_api::RawRwLock::lock_exclusive", reason = "the raw lock of lock_api is a lock all the same; it is taken through LevelLock only" },
     { path = "lock_api::RawRwLock::try_lock_shared", reason = "the raw lock of lock_api is a lock all the same; it is taken through LevelLock only" },
     { path = "lock_api::RawRwLock::try_lock_exclusive", reason = "the raw lock of lock_api is a lock all the same; it is taken through LevelLock only" },
+    { path = "serde_json::to_string", reason = "serde_json writes the marker of an integer past 64 bits as its object, with the key of the process, into the text (a provider request, a digest, a stored blob); write JSON text through protocore::json_utils::marker (to_string, to_vec, to_vec_with, to_writer, document_to_*), which writes the number" },
+    { path = "serde_json::to_string_pretty", reason = "serde_json writes the marker of an integer past 64 bits as its object, with the key of the process, into the text (a provider request, a digest, a stored blob); write JSON text through protocore::json_utils::marker (to_string, to_vec, to_vec_with, to_writer, document_to_*), which writes the number" },
+    { path = "serde_json::to_vec", reason = "serde_json writes the marker of an integer past 64 bits as its object, with the key of the process, into the text (a provider request, a digest, a stored blob); write JSON text through protocore::json_utils::marker (to_string, to_vec, to_vec_with, to_writer, document_to_*), which writes the number" },
+    { path = "serde_json::to_vec_pretty", reason = "serde_json writes the marker of an integer past 64 bits as its object, with the key of the process, into the text (a provider request, a digest, a stored blob); write JSON text through protocore::json_utils::marker (to_string, to_vec, to_vec_with, to_writer, document_to_*), which writes the number" },
+    { path = "serde_json::to_writer", reason = "serde_json writes the marker of an integer past 64 bits as its object, with the key of the process, into the text (a provider request, a digest, a stored blob); write JSON text through protocore::json_utils::marker (to_string, to_vec, to_vec_with, to_writer, document_to_*), which writes the number" },
+    { path = "serde_json::to_writer_pretty", reason = "serde_json writes the marker of an integer past 64 bits as its object, with the key of the process, into the text (a provider request, a digest, a stored blob); write JSON text through protocore::json_utils::marker (to_string, to_vec, to_vec_with, to_writer, document_to_*), which writes the number" },
+    { path = "serde_json::value::to_raw_value", reason = "serde_json writes the marker of an integer past 64 bits as its object, with the key of the process, into the text (a provider request, a digest, a stored blob); write JSON text through protocore::json_utils::marker (to_string, to_vec, to_vec_with, to_writer, document_to_*), which writes the number" },
+    { path = "serde_json::ser::Serializer::new", reason = "serde_json writes the marker of an integer past 64 bits as its object, with the key of the process, into the text (a provider request, a digest, a stored blob); write JSON text through protocore::json_utils::marker (to_string, to_vec, to_vec_with, to_writer, document_to_*), which writes the number" },
+    { path = "serde_json::ser::Serializer::pretty", reason = "serde_json writes the marker of an integer past 64 bits as its object, with the key of the process, into the text (a provider request, a digest, a stored blob); write JSON text through protocore::json_utils::marker (to_string, to_vec, to_vec_with, to_writer, document_to_*), which writes the number" },
+    { path = "serde_json::ser::Serializer::with_formatter", reason = "serde_json writes the marker of an integer past 64 bits as its object, with the key of the process, into the text (a provider request, a digest, a stored blob); write JSON text through protocore::json_utils::marker (to_string, to_vec, to_vec_with, to_writer, document_to_*), which writes the number" },
 ]

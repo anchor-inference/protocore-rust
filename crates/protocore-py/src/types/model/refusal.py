@@ -424,13 +424,14 @@ def refuse(native: type, given: Any, mode: str, title: str, refused: Any) -> Any
 
 
 def validate_json_object(native: type, cls: type, data: Any, context: Any) -> Any:  # noqa: ARG001 - native: kept for the caller's shape
-    """``cls.model_validate_json(data)`` for a ``data`` that is not a ``str``.
+    """``cls.model_validate_json(data)`` for a ``data`` that is not a ``str`` the native reading takes.
 
     Pydantic reads the JSON of ``model_validate_json`` from a ``str``, ``bytes`` or
     ``bytearray`` and refuses any other object with a ``ValidationError``
     (``json_type``). Bytes are text when they are UTF-8 and do not start with a byte
     order mark (the reference's reader refuses one); the text is read as a ``str``
-    is. An input that is not text, and a text the reading refuses as JSON, is
+    is. A ``str`` that is not UTF-8 (a lone surrogate) is Pydantic's ``string_unicode``.
+    An input that is not text, and a text the reading refuses as JSON, is
     refused by the mirror, which words it as the reference does (its ``input`` is
     the bytes the caller gave).
     """

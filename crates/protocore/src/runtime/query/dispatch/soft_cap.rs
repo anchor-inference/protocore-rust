@@ -98,7 +98,7 @@ pub fn append_soft_cap_warning_to_content(content: &str, warning: &Map<String, V
     let message = match warning.get("message") {
         None | Some(Value::Null) => String::new(),
         Some(Value::String(s)) => s.clone(),
-        Some(other) => other.to_string(),
+        Some(other) => crate::json_utils::marker::text(other),
     };
     let message = crate::runtime::text_analysis::pystr::strip(&message);
     if message.is_empty() {

@@ -87,7 +87,7 @@ fn move_to_end<K: std::hash::Hash + Eq, V>(map: &mut IndexMap<K, V>, key: &K) {
 /// (`1e+20`, `1e-7`, `0.00001`); the replay of the reference's digests in
 /// the golden test holds it to that.
 pub fn definition_json(definition: &ToolDefinition) -> String {
-    serde_json::to_string(definition).unwrap_or_default()
+    crate::json_utils::marker::to_string(definition).unwrap_or_default()
 }
 
 /// The digest of serialised definitions: sha256 of them joined by newlines.

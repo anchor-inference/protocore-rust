@@ -73,7 +73,10 @@ impl McpTransport for NativeTransport {
     }
     fn send<'a>(&'a self, _cx: &CallCx, message: Map<String, Value>) -> PortFuture<'a, ()> {
         native(async move {
-            self.note(format!("send:{}", Value::Object(message.clone())));
+            self.note(format!(
+                "send:{}",
+                protocore::json_utils::marker::text(&Value::Object(message.clone()))
+            ));
             self.inbox.with(|inbox| inbox.push_back(message));
             Ok(())
         })
@@ -132,7 +135,10 @@ impl TestNativeTransport {
     }
     fn send(&self, message: Bound<'_, PyAny>) -> PyResult<()> {
         let m: Map<String, Value> = super::convert::FromHost::from_host(&message)?;
-        self.inner.note(format!("send:{}", Value::Object(m)));
+        self.inner.note(format!(
+            "send:{}",
+            protocore::json_utils::marker::text(&Value::Object(m))
+        ));
         Ok(())
     }
     fn receive(&self) {}
