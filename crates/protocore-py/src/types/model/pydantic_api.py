@@ -27,10 +27,15 @@ UnbuiltError: type[Exception] = Exception
 computed_returns: Any = None
 
 
-def install(unbuilt: type[Exception], returns: Any) -> None:
-    global UnbuiltError, computed_returns
+#: Set by ``install``: ``refuse_strings(cls, given, refused)`` of ``model/refusal.py``.
+refuse_strings: Any = None
+
+
+def install(unbuilt: type[Exception], returns: Any, refuse: Any = None) -> None:
+    global UnbuiltError, computed_returns, refuse_strings
     UnbuiltError = unbuilt
     computed_returns = returns
+    refuse_strings = refuse
 
 
 def copy(self: Any, *, include: Any = None, exclude: Any = None, update: dict[str, Any] | None = None,
@@ -101,6 +106,7 @@ def model_validate_strings(cls: type, obj: Any, *, strict: bool | None = None, e
         The validated Pydantic model.
     """
     __tracebackhide__ = True
+    import pydantic
     from pydantic import PydanticUserError
 
     if by_alias is False and by_name is not True:
@@ -123,8 +129,16 @@ def model_validate_strings(cls: type, obj: Any, *, strict: bool | None = None, e
     try:
         text = _json.dumps(obj)
     except (TypeError, ValueError):
-        return cls.model_validate(obj, **passed)
-    return cls.model_validate_json(text, **passed)
+        text = None
+    try:
+        return cls.model_validate(obj, **passed) if text is None else cls.model_validate_json(text, **passed)
+    except pydantic.ValidationError as error:
+        # Strings mode words its refusals as it reads: the lines in the order of the fields (a
+        # missing field before an extra one), and an input that is not a mapping is not a string.
+        found = refuse_strings(cls, obj, error) if refuse_strings is not None else None
+        if found is None:
+            raise
+        raise found from None
 
 
 def computed_fields(cls: type, returns: dict[str, Any]) -> dict[str, Any]:

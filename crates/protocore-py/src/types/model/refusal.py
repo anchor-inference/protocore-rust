@@ -404,6 +404,8 @@ def refuse(native: type, given: Any, mode: str, title: str, refused: Any) -> Any
         with _native_reading():
             if mode == "json":
                 model.model_validate_json(given)
+            elif mode == "strings":
+                model.model_validate_strings(given)
             else:
                 model.model_validate(given)
     except pydantic.ValidationError as exc:
@@ -412,9 +414,74 @@ def refuse(native: type, given: Any, mode: str, title: str, refused: Any) -> Any
         # What the mirror takes, the native reading refused on its own terms.
         document = json.loads(given) if mode == "json" else given
         found = pydantic.ValidationError.from_exception_data(
-            title, _as_reference(refused.errors(include_url=False), document), input_type=mode)
+            title, _as_reference(refused.errors(include_url=False), document),
+            input_type="json" if mode == "json" else "python")
     if found.title == title:
         return found
     lines = [{key: line[key] for key in ("type", "loc", "input", "ctx") if key in line}
              for line in found.errors(include_url=False)]
-    return pydantic.ValidationError.from_exception_data(title, lines, input_type=mode)
+    return pydantic.ValidationError.from_exception_data(title, lines, input_type="json" if mode == "json" else "python")
+
+
+def validate_json_object(native: type, cls: type, data: Any, context: Any) -> Any:  # noqa: ARG001 - native: kept for the caller's shape
+    """``cls.model_validate_json(data)`` for a ``data`` that is not a ``str``.
+
+    Pydantic reads the JSON of ``model_validate_json`` from a ``str``, ``bytes`` or
+    ``bytearray`` and refuses any other object with a ``ValidationError``
+    (``json_type``). Bytes are text when they are UTF-8 and do not start with a byte
+    order mark (the reference's reader refuses one); the text is read as a ``str``
+    is. An input that is not text, and a text the reading refuses as JSON, is
+    refused by the mirror, which words it as the reference does (its ``input`` is
+    the bytes the caller gave).
+    """
+    import pydantic
+
+    text = None
+    if isinstance(data, (bytes, bytearray)):
+        try:
+            text = bytes(data).decode("utf-8")
+        except UnicodeDecodeError:
+            text = None
+        if text is not None and text.startswith("\ufeff"):
+            text = None
+    if text is not None:
+        passed = {} if context is None else {"context": context}
+        try:
+            return cls.model_validate_json(text, **passed)
+        except pydantic.ValidationError as error:
+            if not any(line["type"] == "json_invalid" for line in error.errors(include_url=False)):
+                raise
+    found = refuse_json_input(cls, data)
+    if found is None:
+        raise TypeError(f"{cls.__name__}.model_validate_json() takes a str, bytes or bytearray, not {type(data).__name__}")
+    raise found
+
+
+_JSON_OBJECT: Any = None
+
+
+def refuse_json_input(cls: type, data: Any) -> Any:
+    """The reference's ``ValidationError`` about ``cls`` for the JSON ``data`` that is not an object it can read
+    (not a ``str``, ``bytes`` or ``bytearray``, or not JSON), worded by Pydantic's own reader; ``None`` for
+    ``data`` that is JSON."""
+    global _JSON_OBJECT
+    import pydantic
+
+    if _JSON_OBJECT is None:
+        _JSON_OBJECT = pydantic.TypeAdapter(typing.Any)
+    try:
+        _JSON_OBJECT.validate_json(data)
+    except pydantic.ValidationError as error:
+        lines = [{key: line[key] for key in ("type", "loc", "input", "ctx") if key in line}
+                 for line in error.errors(include_url=False)]
+        return pydantic.ValidationError.from_exception_data(cls.__name__, lines, input_type="json")
+    return None
+
+
+def refuse_strings(cls: type, given: Any, refused: Any) -> Any:
+    """The reference's ``ValidationError`` for ``cls.model_validate_strings(given)``, which the
+    native reading refused with ``refused``; ``None`` for a class that is not a native model
+    itself (a subclass's validators are not the mirror's)."""
+    if not _is_native_model(cls):
+        return None
+    return refuse(cls, given, "strings", cls.__name__, refused)

@@ -446,6 +446,7 @@ pub(crate) fn api_module(py: Python<'_>) -> PyResult<Bound<'_, PyModule>> {
             (
                 py.get_type::<crate::surface::unbuilt::UnbuiltError>(),
                 wrap_pyfunction!(computed_returns, &module)?,
+                crate::types::model::refusal_module(py)?.getattr("refuse_strings")?,
             ),
         )?;
         Ok(module.unbind())

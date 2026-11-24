@@ -2602,6 +2602,19 @@ pub enum ModelInput<'a, 'py> {
     Json(&'a str),
 }
 
+/// `model_validate_json` of `cls` for an input that is not a `str`: bytes and a
+/// bytearray are read as the text they are, anything else (and bytes that are not
+/// JSON text) is refused as the reference refuses it (`model/refusal.py`).
+pub fn validate_json_object<'py>(
+    cls: &Bound<'py, pyo3::types::PyType>,
+    native: &Bound<'py, pyo3::types::PyType>,
+    data: &Bound<'py, PyAny>,
+    context: Option<&Bound<'py, PyAny>>,
+) -> PyResult<Bound<'py, PyAny>> {
+    let py = cls.py();
+    refusal_module(py)?.call_method1("validate_json_object", (native, cls, data, context))
+}
+
 /// What a model class may answer for itself beyond the shared base: the value
 /// a constructor was prepared to build (an instance of a Python subclass made
 /// from values already validated), the answer for an input the native reading
@@ -2737,7 +2750,7 @@ static REFUSAL_MODULE: pyo3::sync::PyOnceLock<Py<pyo3::types::PyModule>> =
 
 /// The module that words a refusal as the pin does (`model/refusal.py`),
 /// given the catalog's `extra` and before-validated fields of every model.
-fn refusal_module(py: Python<'_>) -> PyResult<Bound<'_, pyo3::types::PyModule>> {
+pub(crate) fn refusal_module(py: Python<'_>) -> PyResult<Bound<'_, pyo3::types::PyModule>> {
     let module = REFUSAL_MODULE.get_or_try_init(py, || -> PyResult<_> {
         let source = std::ffi::CString::new(REFUSAL_SOURCE)
             .map_err(|error| pyo3::exceptions::PyValueError::new_err(error.to_string()))?;
@@ -4197,11 +4210,16 @@ macro_rules! frozen_py_model {
 
             /// Read one of these back out of the text it was written as.
             #[classmethod]
-            #[pyo3(signature = (text, *, context=None))]
-            fn model_validate_json(cls: &Bound<'_, pyo3::types::PyType>, text: &str, context: Option<Bound<'_, PyAny>>) -> PyResult<Py<Self>> {
-                let _ = context;
+            #[pyo3(signature = (json_data, *, context=None))]
+            fn model_validate_json(cls: &Bound<'_, pyo3::types::PyType>, json_data: &Bound<'_, PyAny>, context: Option<Bound<'_, PyAny>>) -> PyResult<Py<Self>> {
                 type Hooks = $crate::frozen_py_model!(@hooks $($hooks)?);
                 let py = cls.py();
+                // Pydantic reads a str, bytes or bytearray and refuses anything else with a `ValidationError`.
+                let Ok(text) = json_data.cast::<pyo3::types::PyString>() else {
+                    let made = $crate::types::model::validate_json_object(cls, &py.get_type::<Self>(), json_data, context.as_ref())?;
+                    return Ok(made.cast_into::<Self>()?.unbind());
+                };
+                let text = text.to_str()?;
                 let built = (|| -> PyResult<Self> {
                     let mapping = $crate::types::pydantic::json_text_to_py(py, $pyname, text)?;
                     $crate::types::model_input::require_mapping(py, $crate::types::model_input::Title::Class(cls), mapping.bind(py), true)?;

@@ -36,6 +36,8 @@ Pydantic (2.14 from 3.15) answer them. The gate's lock carries pydantic 2.14.4, 
   history is no slower than the pin's.
 - The keys of every dictionary a message hands out (`metadata`, a block's, an image's, a reasoning
   item), moved in place, reach the snapshot, the dumps and the request in the host's order.
+- `model_validate_json` of every native model reads `bytes` and `bytearray` and refuses any other input as the pin does;
+  `model_validate_strings` words its refusals in the pin's order.
 - A failing look in `QueryEngine.sync` keeps the watch of the messages and reports the first error.
 - The reference result of the gate is cached by the runner's files too; the ceilings of tracked
   objects at import are per interpreter (3.15 included); `export/gate/requirements.lock` is made by

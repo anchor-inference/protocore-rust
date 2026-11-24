@@ -928,6 +928,19 @@ Each now behaves as the pin, with a test that fails on `72246ae4`.
   every class made with an `__init__` or a validator, so a class made in a
   function was never freed. Neither is held now. Test:
   `test_types_custom_init_memory.py`.
+- **`model_validate_json` of `bytes` and `bytearray`, and of anything else**: every
+  native model took a `str` only (`TypeError: 'bytes' object is not an instance of
+  'str'`), and the keyword was `text`. It takes the pin's `json_data`: a `str`, or
+  bytes that are UTF-8 without a byte order mark, which are read as the text they are;
+  any other object, and bytes that are not such text, is the pin's `ValidationError`
+  (`json_type`, or `json_invalid` with the bytes as its input), for a subclass of a
+  native model (an `__init__` of its own included) as well, where invalid JSON text was
+  a `JSONDecodeError`. A `str` costs one type check more than before.
+  `model_validate_strings` words its refusals as the pin does: an input that is not a
+  mapping is `string_type`, and the lines are in the order of the fields (a missing
+  field before an extra one); it took the order of the JSON reading. Test:
+  `test_types_validate_json_input.py` (every model of the package, each kind of input,
+  subclasses; the probe's answers are the pin's).
 - **The ceiling of tracked objects `import protocore` leaves on 3.15** is the
   measured count and 2% (it was the dearest version's and 15%). Test:
   `test_bridge_gc_footprint.py`.

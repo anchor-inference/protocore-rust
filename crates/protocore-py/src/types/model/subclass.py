@@ -550,8 +550,8 @@ def _custom_init(cls: type, native: type, post_init: bool) -> None:
 
     def model_validate_json(kind, json_data, *, context=None, **options):
         try:
-            data = _json.loads(json_data)
-        except ValueError:
+            data = _read_json(json_data)
+        except (TypeError, ValueError):
             data = None
         if not isinstance(data, dict):
             return validate_json(kind, json_data, context=context, **options)
@@ -1287,6 +1287,16 @@ def _decorated(infos: Any, cls: type, native: type, shadow: type) -> tuple[Any, 
     return (before, after, wrapped, model_after), dump
 
 
+def _read_json(json_data: Any) -> Any:
+    """The document of ``json_data`` as Pydantic reads it: ``str``, or ``bytes`` and ``bytearray`` that are UTF-8
+    (``json.loads`` would also take UTF-16 and UTF-32); a ``TypeError`` or ``ValueError`` for any other input."""
+    if isinstance(json_data, (bytes, bytearray)):
+        json_data = bytes(json_data).decode("utf-8")
+    elif not isinstance(json_data, str):
+        raise TypeError(type(json_data).__name__)
+    return _json.loads(json_data)
+
+
 #: The keyword options of Pydantic's ``model_validate`` and ``model_validate_json``
 #: besides ``context``.
 _VALIDATE_OPTIONS = ("strict", "extra", "from_attributes", "by_alias", "by_name")
@@ -1435,7 +1445,13 @@ def _wire(cls: type, native: type, shadow: type, infos: Any = None, post_init: b
 
     def model_validate_json(kind, json_data, *, context=None, **options):
         _validation_options(kind, native, "model_validate_json", _VALIDATE_JSON_OPTIONS, options)
-        data = _json.loads(json_data)
+        try:
+            data = _read_json(json_data)
+        except (TypeError, ValueError):
+            # Not JSON text the reference reads (a number, text that is not JSON, bytes that are not
+            # UTF-8): the native class refuses it as the reference does, naming the class.
+            native.__dict__["model_validate_json"].__get__(None, kind)(json_data)
+            raise
         if not isinstance(data, collections.abc.Mapping):
             refuse(kind, data, "json")
         return make(kind, data, "json", context)
