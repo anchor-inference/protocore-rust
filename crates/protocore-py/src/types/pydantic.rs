@@ -788,7 +788,7 @@ fn py_to_value_at(obj: &Bound<'_, PyAny>, path: &Path<'_>, depth: usize) -> PyRe
             return Ok(Value::String(text));
         }
         if let Ok(dict) = obj.cast::<PyDict>() {
-            let mut map = serde_json::Map::new();
+            let mut map = serde_json::Map::with_capacity(dict.len());
             for (k, v) in dict.iter() {
                 let key: String = k.extract()?;
                 let child = py_to_value_at(&v, &Path::Key(path, &key), depth + 1)?;
