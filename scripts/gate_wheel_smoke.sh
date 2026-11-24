@@ -54,7 +54,7 @@ x86_64)
     docker image inspect "$GATE_IMAGE_X86_64" > /dev/null 2>&1 || docker pull -q "$GATE_IMAGE_X86_64" > /dev/null
     echo "container $GATE_IMAGE_X86_64 (smoke $arch $py)"
     # shellcheck disable=SC2086 # GATE_DOCKER_ARGS is a list of arguments
-    docker run --rm --init --label protocore-rust-ci --user "$(id -u):$(id -g)" --cap-drop=ALL \
+    docker run --rm --init --label protocore-rust-ci --label "protocore-rust-ci-runner=${RUNNER_NAME:-none}" --user "$(id -u):$(id -g)" --cap-drop=ALL \
         --security-opt=no-new-privileges --pids-limit=4096 ${GATE_DOCKER_ARGS:-} -e HOME=/tmp/home \
         -v "$stage:/io:ro" -v "$dist:/dist:ro" "$GATE_IMAGE_X86_64" bash -euc "
         /opt/python/cp312-cp312/bin/python /io/gate_manifest.py verify /dist --commit $commit
@@ -75,7 +75,7 @@ aarch64)
         [ ! -d "$cache/qemu" ] || chmod -R u+rwX "$cache/qemu"
         rm -rf "$cache/qemu"
         mkdir -p "$rootfs"
-        cid=$(docker create --platform linux/arm64 --label protocore-rust-ci "$GATE_IMAGE_AARCH64" true)
+        cid=$(docker create --platform linux/arm64 --label protocore-rust-ci --label "protocore-rust-ci-runner=${RUNNER_NAME:-none}" "$GATE_IMAGE_AARCH64" true)
         docker export "$cid" | tar -x -C "$rootfs" --exclude='dev/*'
         docker rm "$cid" > /dev/null
         chmod -R u+rwX "$rootfs"
