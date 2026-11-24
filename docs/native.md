@@ -791,8 +791,7 @@ depends on the pin's behaviour here gets the wheel's without a word.
     subclass is not read, because a subclass of `LoopConstants` is a Pydantic
     model made when its class statement runs (`runtime_constants/subclass.py`)
     and the rebuild does not make it again. Measured on the pin and the wheel
-    with the probe of wave 11 (`logs/w11-pyd/probes/p1d.py`); no test of the
-    pin rebuilds such a subclass. Not removed in wave 11: it is outside the
+    in wave 11; no test of the pin rebuilds such a subclass. Not removed in wave 11: it is outside the
     nine items the wave took, and found while measuring them.
 
 Nothing is open beside them: every `source_shape` node has a substitute test
