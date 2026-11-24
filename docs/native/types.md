@@ -476,7 +476,19 @@ A dump with `exclude_defaults=True` measures the class's own fields against
 the rebuilt defaults (`model_api::rebuilt_defaults_for_dump`: each default
 written into the instance's document and read back, so it is compared as
 the field's dump writes it; `pydantic::with_rebuilt_defaults` hands them to
-the top level of the dump's plan alone).
+the dump's plan as `RebuiltDefaults`: `top` for the dumped class's own
+fields, `nested` for the native models inside it). A model nested in the
+dumped one is measured against the defaults the dumped class's schema was
+made with, as Pydantic embeds a nested model's schema when the container is
+made or rebuilt: `model_api::adopt` keeps, for each class it adopts the
+defaults of (a rebuild with `force=True`, a subclass made), the changed
+defaults of every native class at that moment (`VIEWS`), so a rebuild of the
+nested class alone is not seen by a container made before it. A host field
+(an object the crate cannot hold) has no JSON: it is compared as an object
+with `model_api::class_default`, the default the dumped class states for it
+(its own rebuilt default, else the catalog's), and the constructor fills it
+in from the catalog's default (`PyFieldInfo::catalog_resolve`), never from
+what was assigned to the native class's `FieldInfo` and not rebuilt.
 
 A Python subclass holds a copy of each `FieldInfo` of its parent as it
 stands when the class statement runs (`FieldInfo.__copy__`,
@@ -500,11 +512,24 @@ instance. Whether the class needs it is decided when it is made; a subclass
 that defines none keeps the native constructors. `model_validate` and
 `model_validate_json` of a native model take `context` and pass it nowhere:
 no validator of a native model reads one. A subclass of `ConstantGroup`
-that defines `model_post_init` is refused when it is made.
+that defines `model_post_init` is made, and its constructors, `model_copy`
+and `copy.copy` return an object of the class called
+(`registry.rs::of_class`, `subclass.py::install_group`).
 
-Refused (accepted deviation 22): a dump with `exclude_defaults=True` that
-reaches a nested native model whose class a rebuild changed,
-`copy(include=, exclude=)`, `model_validate_strings` with `strict`/`extra`.
+A subclass with an `__init__` of its own (accepted deviation 25) is built by
+the constructor from the keywords of the call before its `__init__` runs. The
+class gets a base (`_init_shim`, one per native class, put in `__bases__`
+when the class is made) whose `__init__` is the native model's: it takes the
+instance's entry in `_PENDING` (the data the constructor read), refuses other
+keywords with `UnbuiltError`, and calls `model_post_init` there.
+`model_validate` and `model_validate_json` call the class's `__init__` with
+the input after building (the context does not reach `model_post_init`, as on
+the pin, where `__init__` takes none). `ValidationInfo.data` of a subclass's
+validators holds the fields that validated (`failed` leaves out one that was
+given and refused).
+
+Refused (accepted deviation 22): `copy(include=, exclude=)`,
+`model_validate_strings` with `strict`/`extra`.
 
 A field typed `Literal[...]`, or by a name the module binds to one
 (`HookActionLiteral`), reads back as the literal's own argument
@@ -512,8 +537,20 @@ A field typed `Literal[...]`, or by a name the module binds to one
 annotation for the process (`resolved_annotation`), and the read takes the
 argument equal to the text out of it, so `HookResult(action="deny").action
 is HookActionKind.DENY`. The arguments are found once per annotation; a read
-costs a dictionary hit and a comparison of the few arguments. Tests:
+costs a dictionary hit and a comparison of the few arguments. A field of a
+`Literal` the caller did not give, whose default is text that is not a name
+(`LoopConstants.steer_default_mode`: `"one-at-a-time"`), reads back as the
+default's own object (`model_meta::text_default_read`), which is
+`FieldInfo.default`, shared by the fields of a module that state the same
+text and not the literal's argument, as the compiler leaves a class body's
+constant (a name is interned and is the argument); a given value is the
+argument. Only the models with such a field (`LoopConstants`) look at it: the
+other models' read has an empty list to test. Tests:
 `test_types_literal_identity.py`, `test_types_pydantic_api.py`.
+
+`FieldInfo.default = None` and `.default_factory = None` are assignments of
+a default like any other (a setter that took `Option` read `None` as a
+deletion and refused it).
 
 ## Files
 
