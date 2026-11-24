@@ -893,6 +893,16 @@ Each now behaves as the pin, with a test that fails on `72246ae4`.
   by a resume, and a snapshot's `history` is the only field that takes a
   wider integer. Test: `test_types_big_integers.py` (40 cases against the
   pin).
+- **A `Message` in the `history` of `resume_from_snapshot`** (it was a
+  `ValueError`, `unsupported type Message`), **`model_fields_set` of a nested
+  model** (a `ToolResultBlock` read out of a message listed `canonical_ref`,
+  `canonical_content`, `path`, `is_error`, ... that the caller never wrote) and
+  **the text of a dump with an integer past 64 bits beside a value that is not
+  data** (a float for the integer, or a refusal): all three are the pin's now
+  ([`native/resume.md`](native/resume.md), [`native/types.md`](native/types.md)).
+  Tests: `test_resume_message_history.py`, `test_types_nested_fields_set.py`,
+  `test_types_beyond_data.py`, each a comparison with the pin that fails on
+  `63ed0c02`.
 - **`model_validate` of a history** (`bench/components.py`, h=3000, not a
   difference of behaviour): a leaf of the input (`None`, `bool`, `int`,
   `float`, `str`) is read without the stack measure the containers keep, and
