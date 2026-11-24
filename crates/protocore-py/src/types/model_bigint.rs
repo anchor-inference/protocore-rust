@@ -8,55 +8,46 @@
 //! arguments, ...) hold Python integers of any size, and its dumps, JSON text
 //! and snapshots write them as they are. The crate's documents are
 //! `serde_json::Value`s, whose numbers stop at 64 bits, so an integer past
-//! them is written into the document as an object of one key, [`KEY`], whose
-//! text is the integer's digits, and every conversion of a document out of the
-//! crate - to Python objects ([`decode`]), to JSON text ([`Decoded`]) - writes
-//! the integer again. Nothing else of the process pays for it: the first such
-//! integer sets [`seen`], and until then every conversion is the one it was.
+//! them is written into the document as an object of one key, whose text is
+//! the integer in hex (`protocore::json_utils::marker`: the key is made of a
+//! random number of the process, so no dictionary of a host or a model has
+//! it), and every conversion of a document out of the crate - to Python
+//! objects ([`decode`]), to JSON text ([`Decoded`]), to the text of a digest
+//! (the crate's own) - writes the integer again. The hex of an integer is
+//! made and read without Python's limit on the digits of a decimal one.
+//! Nothing else of the process pays for it: the first such integer sets
+//! [`seen`], and until then every conversion is the one it was.
 
-use std::sync::atomic::{AtomicBool, Ordering};
-
+use protocore::json_utils::marker;
+use pyo3::exceptions::PyValueError;
 use pyo3::prelude::*;
-use pyo3::types::{PyDict, PyInt, PyList};
+use pyo3::types::{PyCFunction, PyDict, PyInt, PyList, PyTuple};
 use serde::ser::{SerializeMap, SerializeSeq};
 use serde::{Serialize, Serializer};
 use serde_json::{Map, Value};
 
-/// The one key of the object that stands for an integer past 64 bits.
-pub(crate) const KEY: &str = "$protocore.int";
-
-static SEEN: AtomicBool = AtomicBool::new(false);
-
 /// Whether any document of this process holds such an integer.
 #[inline]
 pub(crate) fn seen() -> bool {
-    SEEN.load(Ordering::Relaxed)
+    marker::seen()
 }
 
 /// The document's stand-in for the integer `int` (a Python `int` past what
 /// `i64` and `u64` hold).
 pub(crate) fn stand_in(int: &Bound<'_, PyAny>) -> PyResult<Value> {
-    let digits = int.str()?.to_string();
-    SEEN.store(true, Ordering::Relaxed);
-    let mut map = Map::with_capacity(1);
-    map.insert(KEY.to_owned(), Value::String(digits));
-    Ok(Value::Object(map))
+    let hex: String = int.call_method1("__format__", ("x",))?.extract()?;
+    marker::stand_in(&hex)
+        .ok_or_else(|| pyo3::exceptions::PyValueError::new_err("an integer written in hex is not"))
 }
 
-/// The digits of an object that stands for an integer, or `None`.
+/// The hex text of an object that stands for an integer, or `None`.
 pub(crate) fn digits(map: &Map<String, Value>) -> Option<&str> {
-    if map.len() != 1 {
-        return None;
-    }
-    match map.get(KEY) {
-        Some(Value::String(digits)) => Some(digits),
-        _ => None,
-    }
+    marker::hex_of(map)
 }
 
-/// The Python integer that `digits` write.
-pub(crate) fn to_int<'py>(py: Python<'py>, digits: &str) -> PyResult<Bound<'py, PyAny>> {
-    Ok(py.get_type::<PyInt>().call1((digits,))?.into_any())
+/// The Python integer that `hex` writes.
+pub(crate) fn to_int<'py>(py: Python<'py>, hex: &str) -> PyResult<Bound<'py, PyAny>> {
+    Ok(py.get_type::<PyInt>().call1((hex, 16))?.into_any())
 }
 
 /// `object` (made from a document) with every stand-in replaced by the
@@ -71,7 +62,10 @@ pub(crate) fn decode<'py>(
     crate::rt::depth::level(py, c" while reading a document", || {
         if let Ok(entries) = object.cast::<PyDict>() {
             if entries.len() == 1
-                && let Some(Ok(text)) = entries.get_item(KEY)?.map(|t| t.extract::<String>())
+                && let Some(Ok(text)) = entries
+                    .get_item(marker::key())?
+                    .map(|t| t.extract::<String>())
+                && marker::is_hex(&text)
             {
                 return to_int(py, &text);
             }
@@ -112,9 +106,13 @@ impl Serialize for Decoded<'_> {
     fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
         match self.0 {
             Value::Object(map) => {
-                if let Some(digits) = digits(map) {
-                    let raw = serde_json::value::RawValue::from_string(digits.to_owned())
-                        .map_err(serde::ser::Error::custom)?;
+                if let Some(int) = marker::int_of(map) {
+                    let sign = if int.is_negative() { "-" } else { "" };
+                    let raw = serde_json::value::RawValue::from_string(format!(
+                        "{sign}{}",
+                        int.decimal_digits()
+                    ))
+                    .map_err(serde::ser::Error::custom)?;
                     return raw.serialize(serializer);
                 }
                 let mut out = serializer.serialize_map(Some(map.len()))?;
@@ -151,4 +149,98 @@ pub(crate) fn may_hold(text: &str) -> bool {
         }
     }
     false
+}
+
+/// `json.loads(text)` with an integer of any number of digits: Python's
+/// reader refuses a run past `sys.get_int_max_str_digits()` (4300 by default),
+/// which the pin's own reader (`pydantic_core`) does not, so the text is read
+/// again with the integers made without the limit.
+pub(crate) fn loads<'py>(py: Python<'py>, text: &str) -> PyResult<Bound<'py, PyAny>> {
+    let json = py.import("json")?;
+    match json.call_method1("loads", (text,)) {
+        Err(error)
+            if error.is_instance_of::<PyValueError>(py)
+                && error.value(py).to_string().starts_with("Exceeds the limit") =>
+        {
+            let parse = PyCFunction::new_closure(
+                py,
+                None,
+                None,
+                |args: &Bound<'_, PyTuple>, _: Option<&Bound<'_, PyDict>>| -> PyResult<Py<PyAny>> {
+                    let py = args.py();
+                    let text: String = args.get_item(0)?.extract()?;
+                    let (negative, digits) = match text.strip_prefix('-') {
+                        Some(rest) => (true, rest),
+                        None => (false, text.as_str()),
+                    };
+                    let int = protocore::json_utils::Int::from_decimal(digits.as_bytes(), false);
+                    let bytes = pyo3::types::PyBytes::new(py, &int.magnitude_le_bytes());
+                    let made = py
+                        .get_type::<PyInt>()
+                        .call_method1("from_bytes", (bytes, "little"))?;
+                    Ok(if negative {
+                        made.call_method0("__neg__")?
+                    } else {
+                        made
+                    }
+                    .unbind())
+                },
+            )?;
+            let kwargs = PyDict::new(py);
+            kwargs.set_item("parse_int", parse)?;
+            json.call_method("loads", (text,), Some(&kwargs))
+        }
+        other => other,
+    }
+}
+
+/// The place a JSON number of more than `limit` digits is refused as the
+/// pin's reader (`jiter`) refuses it: `(line, column)` of the character after
+/// the `limit + 1`-th digit of the first such integer, as it counts them.
+pub(crate) fn out_of_range(text: &str, limit: usize) -> Option<(usize, usize)> {
+    let (mut line, mut column) = (1usize, 0usize);
+    let mut in_string = false;
+    let mut escaped = false;
+    let mut chars = text.chars().peekable();
+    while let Some(c) = chars.next() {
+        column += 1;
+        if c == '\n' {
+            line += 1;
+            column = 0;
+            continue;
+        }
+        if in_string {
+            match (escaped, c) {
+                (true, _) => escaped = false,
+                (false, '\\') => escaped = true,
+                (false, '"') => in_string = false,
+                _ => {}
+            }
+            continue;
+        }
+        if c == '"' {
+            in_string = true;
+        } else if c == '-' || c.is_ascii_digit() {
+            let mut digits = usize::from(c.is_ascii_digit());
+            let mut integral = true;
+            let mut consumed = 0usize;
+            while let Some(&next) = chars.peek() {
+                if next.is_ascii_digit() {
+                    digits += 1;
+                } else if matches!(next, '.' | 'e' | 'E' | '+' | '-') {
+                    integral = false;
+                } else {
+                    break;
+                }
+                chars.next();
+                consumed += 1;
+                if integral && digits > limit {
+                    // The error stands after the digit past the limit.
+                    return Some((line, column + consumed + 1));
+                }
+            }
+            column += consumed;
+        }
+    }
+    None
 }

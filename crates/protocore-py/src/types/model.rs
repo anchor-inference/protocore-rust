@@ -4016,8 +4016,12 @@ macro_rules! frozen_py_model {
                 let py = slf.py();
                 let state = Self::__getstate__(slf)?;
                 let this = slf.get();
-                let document = serde_json::to_string(&$crate::types::pydantic::dump_value(&*this.inner)?)
-                    .map_err(|e| pyo3::exceptions::PyValueError::new_err(e.to_string()))?;
+                // An integer past 64 bits is written as the number it is: the
+                // process that reads this back makes its own stand-in for it.
+                let document = $crate::types::pydantic::write_json_layout(
+                    &$crate::types::pydantic::dump_value(&*this.inner)?,
+                    &$crate::types::pydantic::JsonLayout { indent: None, ensure_ascii: false },
+                )?;
                 let record = this.given.record_value().map(|value| value.to_string());
                 let restore = slf.get_type().getattr(pyo3::intern!(py, "_protocore_restore"))?;
                 let args = (state, document, record, this.assigned.names(), this.host.names(), this.assigned.deleted());
@@ -4043,7 +4047,7 @@ macro_rules! frozen_py_model {
                     .get_item(pyo3::intern!(py, "__dict__"))?
                     .ok_or_else(|| pyo3::exceptions::PyKeyError::new_err("__dict__"))?
                     .cast_into::<pyo3::types::PyDict>()?;
-                let document: serde_json::Value = serde_json::from_str(document).map_err(bad)?;
+                let document = $crate::types::pydantic::document_of_text(py, document)?;
                 let given = match record {
                     Some(text) => $crate::types::pydantic::GivenFields::of(serde_json::from_str(text).map_err(bad)?),
                     None => $crate::types::pydantic::GivenFields::unrecorded(),

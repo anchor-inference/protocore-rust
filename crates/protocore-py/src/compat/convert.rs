@@ -327,7 +327,9 @@ pub(crate) fn model_to_host<T: Serialize>(
     }
     .map_err(|e| PyValueError::new_err(e.to_string()))?;
     if cls.hasattr("model_validate_json")? {
-        return Ok(cls.call_method1("model_validate_json", (text,))?.unbind());
+        return crate::types::pydantic::reading_own_text(|| {
+            Ok(cls.call_method1("model_validate_json", (text,))?.unbind())
+        });
     }
     Ok(type_adapter(&cls)?
         .call_method1("validate_json", (text,))?
@@ -351,8 +353,7 @@ pub(crate) fn model_from_host<T: DeserializeOwned>(
     let read = if crate::types::model_bigint::may_hold(&text) {
         // A number past 64 bits is read whole by Python's reader, and stands
         // in the document (`types::model_bigint`); serde reads it as a float.
-        py.import("json")
-            .and_then(|json| json.call_method1("loads", (text.as_str(),)))
+        crate::types::model_bigint::loads(py, &text)
             .and_then(|loaded| crate::types::pydantic::py_to_value(&loaded))
             .map_err(|e| e.to_string())
             .and_then(|document| serde_json::from_value(document).map_err(|e| e.to_string()))

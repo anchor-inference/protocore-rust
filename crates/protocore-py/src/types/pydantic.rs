@@ -380,15 +380,76 @@ pub fn json_from_py(obj: &Bound<'_, PyAny>) -> PyResult<Value> {
     }
 }
 
+/// Digits an integer of a JSON text may have: the pin's reader refuses more,
+/// as Python's `int()` does by default.
+const MAX_JSON_INT_DIGITS: usize = 4300;
+
+thread_local! {
+    /// Set while the extension reads a text of its own making back into a model
+    /// (`model_to_host`): an integer of any number of digits is read, where a
+    /// caller's text is refused past 4300.
+    static OWN_TEXT: Cell<bool> = const { Cell::new(false) };
+}
+
+/// Run `read` with the texts it reads taken as the extension's own.
+pub fn reading_own_text<T>(read: impl FnOnce() -> T) -> T {
+    let before = OWN_TEXT.with(|own| own.replace(true));
+    let done = read();
+    OWN_TEXT.with(|own| own.set(before));
+    done
+}
+
+/// What Pydantic raises for text that is not JSON.
+pub fn pydantic_json_invalid(py: Python<'_>, title: &str, text: &str, error: &str) -> PyErr {
+    let made = (|| -> PyResult<PyErr> {
+        let entry = PyDict::new(py);
+        entry.set_item("type", "json_invalid")?;
+        entry.set_item("loc", pyo3::types::PyTuple::empty(py))?;
+        entry.set_item("input", text)?;
+        let ctx = PyDict::new(py);
+        ctx.set_item("error", error)?;
+        entry.set_item("ctx", ctx)?;
+        let exc = py
+            .import("pydantic")?
+            .getattr("ValidationError")?
+            .call_method1("from_exception_data", (title, PyList::new(py, [entry])?))?;
+        Ok(PyErr::from_value(exc))
+    })();
+    made.unwrap_or_else(|_| PyValueError::new_err(format!("Invalid JSON: {error}")))
+}
+
 /// Read a JSON document into Python, so a text can go through the same reader
 /// a mapping does and be measured by the same checks.
 pub fn json_text_to_py(py: Python<'_>, title: &str, text: &str) -> PyResult<Py<PyAny>> {
     // An integer past 64 bits is an integer to Pydantic's reader and a float
     // to serde's: Python's reader takes it whole.
-    if crate::types::model_bigint::may_hold(text)
-        && let Ok(read) = py.import("json")?.call_method1("loads", (text,))
-    {
-        return Ok(read.unbind());
+    if crate::types::model_bigint::may_hold(text) {
+        let loaded = if OWN_TEXT.with(Cell::get) {
+            crate::types::model_bigint::loads(py, text)
+        } else {
+            py.import("json")?.call_method1("loads", (text,))
+        };
+        match loaded {
+            Ok(read) => return Ok(read.unbind()),
+            // The pin's reader refuses an integer of more than 4300 digits
+            // (as Python's does) with its own error, naming the place.
+            Err(error)
+                if error.is_instance_of::<PyValueError>(py)
+                    && error.value(py).to_string().starts_with("Exceeds the limit") =>
+            {
+                if let Some((line, column)) =
+                    crate::types::model_bigint::out_of_range(text, MAX_JSON_INT_DIGITS)
+                {
+                    return Err(pydantic_json_invalid(
+                        py,
+                        title,
+                        text,
+                        &format!("number out of range at line {line} column {column}"),
+                    ));
+                }
+            }
+            Err(_) => {}
+        }
     }
     match serde_json::from_str::<Value>(text) {
         Ok(value) => json_to_py(py, &value),
@@ -410,7 +471,7 @@ pub fn json_text_to_py(py: Python<'_>, title: &str, text: &str) -> PyResult<Py<P
 /// read by Python's reader, and the integer stands in the document.
 pub fn document_of_text(py: Python<'_>, text: &str) -> PyResult<Value> {
     if crate::types::model_bigint::may_hold(text) {
-        let read = py.import("json")?.call_method1("loads", (text,))?;
+        let read = crate::types::model_bigint::loads(py, text)?;
         return json_from_py(&read);
     }
     serde_json::from_str(text).map_err(|e| PyValueError::new_err(e.to_string()))

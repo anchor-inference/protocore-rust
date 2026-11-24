@@ -86,8 +86,8 @@ def pinned_and_wheel(probe: Path) -> tuple[dict, dict]:
     return answers(reference_python(), probe, str(tree)), answers(sys.executable, probe)
 
 
-def fixture_of(probe: Path):
-    @pytest.fixture(scope="module", name="answers")
+def fixture_of(probe: Path, name: str = "answers"):
+    @pytest.fixture(scope="module", name=name)
     def both() -> tuple[dict, dict]:
         return pinned_and_wheel(probe)
 
