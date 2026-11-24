@@ -83,7 +83,7 @@ def test_the_class_shape_and_the_intermediate_base_are_the_pins(answers: tuple[d
                  "reordered", "Message()", "Message() positional"):
         assert wheel[name] == pin[name], name
     assert pin["intermediate base: OverBase()"]["class"] == "OverBase"
-    assert pin["nested in place"]["events"] == [] and "in place" in str(pin["nested in place"])
+    assert "in place" in str(pin["nested in place"]["events"]) and "changed" in str(pin["nested in place"]["events"])
 
 
 def test_an_init_that_never_calls_super_init_is_refused_loudly() -> None:
