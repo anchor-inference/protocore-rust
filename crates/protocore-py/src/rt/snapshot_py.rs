@@ -160,6 +160,15 @@ impl MessageViews {
                     self.ops.push(Op::List(items.len()));
                     open.push(Children::List(items.iter()));
                 }
+                // An integer past 64 bits (`types::model_bigint`).
+                Some(Value::Object(map))
+                    if crate::types::model_bigint::seen()
+                        && crate::types::model_bigint::digits(map).is_some() =>
+                {
+                    let digits = crate::types::model_bigint::digits(map).unwrap_or_default();
+                    self.ops
+                        .push(Op::Leaf(crate::types::model_bigint::to_int(keys.py, digits)?.unbind()));
+                }
                 Some(Value::Object(map)) => {
                     let shape = self.shape(keys, map)?;
                     self.ops.push(Op::Dict(shape));
@@ -403,6 +412,15 @@ fn make<'py, 'a>(
             Some(Value::Array(items)) => {
                 open.push(Making::List(PyList::empty(py), items.iter()));
                 None
+            }
+            // An integer past 64 bits stands in a document as an object of
+            // one key (`types::model_bigint`): the integer is the value.
+            Some(Value::Object(map))
+                if crate::types::model_bigint::seen()
+                    && crate::types::model_bigint::digits(map).is_some() =>
+            {
+                let digits = crate::types::model_bigint::digits(map).unwrap_or_default();
+                Some(crate::types::model_bigint::to_int(py, digits)?)
             }
             Some(Value::Object(map)) => {
                 open.push(Making::Dict(PyDict::new(py), map.iter(), None));
