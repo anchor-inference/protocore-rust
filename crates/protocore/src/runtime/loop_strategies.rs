@@ -882,7 +882,7 @@ impl DeepStrategy {
 fn py_str_of(value: &Value) -> String {
     match value {
         Value::String(text) => text.clone(),
-        other => other.to_string(),
+        other => crate::json_utils::marker::text(other),
     }
 }
 
