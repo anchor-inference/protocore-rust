@@ -638,6 +638,28 @@ resume. A `weakref` to a message the compaction took out is dead after the
 turn and `gc.collect()`, and so are the persisted marker's references to it,
 as on the pin (`test_engine_surface_history_release.py`).
 
+**A message the host reads every round.** A message nothing but itself holds
+takes back what it handed out after its first look (`types::rest_message`), so
+a host that reads one key of a message once leaves it as it was. One that is
+read again after that is read every round (a wrapper of `build_context` that
+filters the history by a metadata key): the history remembers the object
+(`EngineHistory::rested`, by address) and keeps what the message handed out,
+sealed while nothing of the host reaches it, instead of making the
+dictionary and the fields again after every look. A look at such a message
+(`Opened::print`) asks whether the metadata dictionary still has the shape
+and the leaf objects it had when it was last found equal to what the history
+holds (`types::model::DataPrint`: the same objects at the same places are the
+same data), and compares values only when it does not. A change the host makes
+reaches the engine as before, a nested one included: the object is unsealed
+whenever the history hands it out, and the look finds the change. The memory
+a kept message holds is what the pin's message holds (its objects), no more
+than that: a message read once is taken back as before. The snapshot builds
+its containers from the crate's message, so it never returns the ones the
+host holds (`test_engine_surface_hot_metadata.py`,
+`test_engine_surface_metadata_print.py`). A turn over a 1k history with such
+a wrapper, against the same wrapper that does not read, is in the
+`text turn host build_context` rows of `bench/components.py`.
+
 **A hand-over with nothing new.** `persist_history` compares the persisted
 marker with the history without handing the host any message when the
 engine's class reads both through the engine's own descriptors
