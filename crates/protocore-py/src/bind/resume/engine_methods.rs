@@ -19,7 +19,7 @@
 use futures::future::BoxFuture;
 use protocore::ports::DriveScope;
 use protocore::runtime::query_engine::resume::{
-    ResumeError, ResumeOutcome, ValidationRefusal, resume_from_snapshot,
+    ResumeError, ResumeOutcome, ValidationRefusal, resume_from_snapshot_with,
 };
 use protocore::runtime::query_engine::{QueryEngine, TurnError};
 use serde_json::{Map, Value};
@@ -158,6 +158,8 @@ struct Resume {
     /// What the host handed over, until the first step reads it.
     given: Option<Py<PyAny>>,
     snapshot: Map<String, Value>,
+    /// The history's messages the host handed over as messages.
+    messages: Vec<super::snapshot_input::GivenMessage>,
 }
 
 /// After the native resume: the host's config takes what the resume put on
@@ -168,6 +170,12 @@ struct Resumed {
     /// The engine's lists before the resume assigned them afresh.
     lists: crate::engine::state_list::ListsBefore,
     engine: QueryEngine,
+    /// The objects the host handed as the history's messages: they are the
+    /// restored history's objects, as the pin's list holds them.
+    objects: Vec<(
+        std::sync::Arc<protocore::contracts::types::Message>,
+        Py<PyAny>,
+    )>,
 }
 
 impl IntoPy for Resumed {
@@ -181,6 +189,9 @@ impl IntoPy for Resumed {
         // The restored history holds none of the messages before it: their
         // objects are let go of, as the reference's list of them is.
         if let Some(history) = self.host.bind(py).get().history_object(py)? {
+            for (message, object) in &self.objects {
+                history.borrow().adopt(object.bind(py), message)?;
+            }
             history.borrow().forget_dropped(py)?;
         }
         let engine = self.host.bind(py).as_any();
@@ -230,7 +241,9 @@ impl TurnBody for Resume {
             .import("protocore.runtime.query_engine")?
             .getattr("migrate_snapshot")?
             .call1((given,))?;
-        self.snapshot = super::snapshot_input::snapshot_document(&migrated, &budget)?;
+        let input = super::snapshot_input::snapshot_document(&migrated, &budget)?;
+        self.snapshot = input.document;
+        self.messages = input.given;
         let host = self.host.bind(py);
         self.engine.set_config(
             host.get()
@@ -260,12 +273,22 @@ impl TurnBody for Resume {
             let scope: std::sync::Arc<dyn DriveScope> = drive.clone();
             let cx = this.engine.call_cx(scope, drive.id());
             let lists = crate::engine::state_list::ListsBefore::capture(&this.engine);
-            match resume_from_snapshot(&this.engine, &cx, &this.snapshot).await {
+            let given: Vec<_> = this
+                .messages
+                .iter()
+                .map(|given| (given.index, given.message.clone()))
+                .collect();
+            match resume_from_snapshot_with(&this.engine, &cx, &this.snapshot, &given).await {
                 Ok(outcome) => Ok(Some(Box::new(Resumed {
                     host: this.host,
                     outcome,
                     lists,
                     engine: this.engine.clone(),
+                    objects: this
+                        .messages
+                        .into_iter()
+                        .filter_map(|given| given.object.map(|object| (given.message, object)))
+                        .collect(),
                 }) as Box<dyn IntoPy>)),
                 Err(error) => Err(resume_failure(error)),
             }
@@ -317,6 +340,7 @@ impl QueryEngineCore {
                 host: slf.clone().unbind(),
                 given: Some(snapshot.unbind()),
                 snapshot: Map::new(),
+                messages: Vec::new(),
             }),
         )?
         .into_any())
