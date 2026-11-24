@@ -788,7 +788,7 @@ fn py_to_value_at(obj: &Bound<'_, PyAny>, path: &Path<'_>, depth: usize) -> PyRe
             return Ok(Value::String(text));
         }
         if let Ok(dict) = obj.cast::<PyDict>() {
-            let mut map = serde_json::Map::new();
+            let mut map = serde_json::Map::with_capacity(dict.len());
             for (k, v) in dict.iter() {
                 let key: String = k.extract()?;
                 let child = py_to_value_at(&v, &Path::Key(path, &key), depth + 1)?;
@@ -2207,23 +2207,36 @@ struct DefaultProbe<T> {
     /// class's dump of each writes it: the top level is measured against
     /// these, not against what serde's attributes fill in.
     rebuilt: Option<serde_json::Map<String, Value>>,
+    /// The defaults of the native models nested in the dumped one, as its
+    /// schema holds them (`RebuiltDefaults::nested`), by model.
+    nested: Vec<(String, Vec<(String, Value)>)>,
     subject: std::marker::PhantomData<T>,
+}
+
+/// The defaults a dump with `exclude_defaults=True` measures against where a
+/// rebuild changed them.
+#[derive(Default)]
+pub struct RebuiltDefaults {
+    /// The dumped class's own (field, the default's JSON).
+    pub top: Vec<(String, Value)>,
+    /// The native models nested in it, with the defaults of each that the
+    /// dumped class's schema was made with: the schema embeds the nested
+    /// class's as they were when the dumped class was made or rebuilt, so a
+    /// rebuild of the nested class afterwards is not seen by it.
+    pub nested: Vec<(String, Vec<(String, Value)>)>,
 }
 
 thread_local! {
     /// The defaults a rebuild made the class's whose dump runs on this
     /// thread now (`with_rebuilt_defaults`), taken by the first plan the dump
-    /// makes: its own top level, never a nested model's.
-    static REBUILT_DEFAULTS: std::cell::RefCell<Option<Vec<(String, Value)>>> =
+    /// makes: the plan of its own top level, never a nested model's.
+    static REBUILT_DEFAULTS: std::cell::RefCell<Option<RebuiltDefaults>> =
         const { std::cell::RefCell::new(None) };
 }
 
-/// Run `dump` with `defaults` (field, the default's JSON) as the defaults the
-/// top level of its `exclude_defaults` is measured against.
-pub fn with_rebuilt_defaults<R>(
-    defaults: Option<Vec<(String, Value)>>,
-    dump: impl FnOnce() -> R,
-) -> R {
+/// Run `dump` with `defaults` as the defaults its `exclude_defaults` is
+/// measured against.
+pub fn with_rebuilt_defaults<R>(defaults: Option<RebuiltDefaults>, dump: impl FnOnce() -> R) -> R {
     struct Reset;
     impl Drop for Reset {
         fn drop(&mut self) {
@@ -2277,39 +2290,52 @@ fn field_at<'a>(value: &'a Value, path: &[Seg], name: &str) -> Option<&'a Value>
 }
 
 impl<T: Serialize + DeserializeOwned> DefaultProbe<T> {
-    fn new(
-        inner: &T,
-        stated: Option<Value>,
-        rebuilt: Option<Vec<(String, Value)>>,
-    ) -> PyResult<Self> {
+    fn new(inner: &T, stated: Option<Value>, rebuilt: Option<RebuiltDefaults>) -> PyResult<Self> {
         let mut probe = Self {
             full: dump_value(inner)?,
             stated,
             rebuilt: None,
+            nested: Vec::new(),
             subject: std::marker::PhantomData,
         };
         if let Some(rebuilt) = rebuilt {
-            probe.rebuilt = Some(probe.as_written(rebuilt)?);
+            if !rebuilt.top.is_empty() {
+                probe.rebuilt = Some(probe.as_written(&[], &rebuilt.top)?);
+            }
+            probe.nested = rebuilt.nested;
         }
         Ok(probe)
     }
 
-    /// Each rebuilt default as the model writes it: put in place of the
-    /// field's value and read back, so it is measured as the field's own
+    /// The defaults the dumped class's schema holds for the native model
+    /// nested at `path`, if a rebuild changed any.
+    fn nested_written(
+        &self,
+        path: &[Seg],
+        model: &str,
+    ) -> Option<PyResult<serde_json::Map<String, Value>>> {
+        let (_, defaults) = self.nested.iter().find(|(known, _)| known == model)?;
+        Some(self.as_written(path, defaults))
+    }
+
+    /// Each rebuilt default as the model at `path` writes it: put in place of
+    /// the field's value and read back, so it is measured as the field's own
     /// dump is written (a member of an enumeration as its value, a moment
     /// as its text).
     fn as_written(
         &self,
-        rebuilt: Vec<(String, Value)>,
+        path: &[Seg],
+        rebuilt: &[(String, Value)],
     ) -> PyResult<serde_json::Map<String, Value>> {
         let mut candidate = self.full.clone();
-        if let Value::Object(map) = &mut candidate {
-            for (name, value) in &rebuilt {
+        if let Some(Value::Object(map)) = entry_at_mut(&mut candidate, path) {
+            for (name, value) in rebuilt {
                 map.insert(name.clone(), value.clone());
             }
         }
         let names: Vec<&str> = rebuilt.iter().map(|(name, _)| name.as_str()).collect();
-        let Some(Value::Object(read)) = self.read_back(&candidate) else {
+        let read = self.read_back(&candidate);
+        let Some(Value::Object(read)) = read.as_ref().and_then(|read| entry_at(read, path)) else {
             crate::surface::unbuilt::note_unbuilt_hit();
             return Err(crate::surface::unbuilt::UnbuiltError::new_err(format!(
                 "a dump with exclude_defaults=True measuring {} against the default a rebuild made the class's is not \
@@ -2333,14 +2359,18 @@ impl<T: Serialize + DeserializeOwned> DefaultProbe<T> {
 
     /// What each of one model's fields defaults to, and nothing where the
     /// field has no default.
-    fn defaults_at(&self, path: &[Seg], names: &[String]) -> HashMap<String, Option<Value>> {
+    fn defaults_at(
+        &self,
+        path: &[Seg],
+        names: &[String],
+        rebuilt: Option<&serde_json::Map<String, Value>>,
+    ) -> HashMap<String, Option<Value>> {
         let mut out: HashMap<String, Option<Value>> = HashMap::new();
         let mut names: Vec<String> = names.to_vec();
-        // The top level of a class a rebuild changed a default of is measured
+        // A model whose class a rebuild changed a default of (the dumped
+        // class at the top, a nested one as the schema holds it) is measured
         // against that default.
-        if path.is_empty()
-            && let Some(rebuilt) = &self.rebuilt
-        {
+        if let Some(rebuilt) = rebuilt {
             names.retain(|name| match rebuilt.get(name) {
                 Some(value) => {
                     out.insert(name.clone(), Some(value.clone()));
@@ -2507,12 +2537,18 @@ fn build_plan<T: Serialize + DeserializeOwned>(
                     .collect();
                 let defaults = match (is_model, ctx.opts.exclude_defaults, &ctx.probe) {
                     (true, true, Some(probe)) => {
-                        if !path.is_empty()
-                            && let Some(model) = model
-                        {
-                            crate::types::model_api::refuse_nested_rebuilt(model)?;
-                        }
-                        Some(probe.defaults_at(path, &names))
+                        let nested = match (path.is_empty(), model) {
+                            (false, Some(model)) => {
+                                probe.nested_written(path, model).transpose()?
+                            }
+                            _ => None,
+                        };
+                        let here = if path.is_empty() {
+                            probe.rebuilt.as_ref()
+                        } else {
+                            nested.as_ref()
+                        };
+                        Some(probe.defaults_at(path, &names, here))
                     }
                     _ => None,
                 };

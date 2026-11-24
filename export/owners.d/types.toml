@@ -21,6 +21,7 @@ files = [
     "crates/protocore-py/tests/test_model_defaults.py",
     "crates/protocore-py/tests/test_tool_roles.py",
     "crates/protocore-py/tests/test_types_*.py",
+    "crates/protocore-py/tests/pin_compare.py",
     "export/facade/native.d/types.toml",
     "export/gate/subsets.d/types.toml",
     "export/gate/native_exceptions.d/types.toml",

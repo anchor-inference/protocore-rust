@@ -168,6 +168,16 @@ with `get: fn(&QueryEngine, Python) -> PyResult<Py<PyAny>>`,
   property or method would shadow the slot), fails the extension's import
   with both areas named.
 
+`del engine._steer_queue` and `del engine._follow_up_queue` delete the
+attribute, as the pin's engine does (`held.rs::deleted_marker`,
+`QueryEngineCore::delete_queue`): the queue is emptied as an assignment of
+`[]` empties it (the list handed out earlier keeps its items and is the
+engine's no more), and a marker is held for the name, so that a read, a
+`hasattr`, `dir(engine)` and every use of the engine that reads the queue (the
+snapshot, a turn) behave as the pin's engine without the attribute
+(`AttributeError`); assigning the name again takes the marker out. A second
+`del` is an `AttributeError`. Test: `test_engine_surface_delete_queues.py`.
+
 The area's own slot is `_terminal_only_active` (`EngineState::terminal_only_active`).
 The test build adds `_slot_attr_probe` over `turn_count` and
 `_slot_attr_register_twice()` for `crates/protocore-py/tests/test_engine_surface_slots.py`.

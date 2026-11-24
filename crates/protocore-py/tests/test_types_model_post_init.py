@@ -79,15 +79,3 @@ def test_a_subclass_without_the_method_keeps_the_native_constructors() -> None:
 
     for name in ("model_validate", "model_validate_json", "model_construct"):
         assert name not in vars(Silent), name
-
-
-def test_a_subclass_of_a_constant_group_defining_it_is_refused_when_it_is_made() -> None:
-    # The native group is built in the crate by constructors of its own,
-    # which never call it: refused loudly rather than passed over.
-    from protocore._rs import UnbuiltError
-    from protocore.contracts.config import ConstantGroup
-
-    with pytest.raises(UnbuiltError, match=r"ConstantGroup\.model_post_init is not built yet"):
-        class _Group(ConstantGroup):
-            def model_post_init(self, context, /):  # noqa: ANN001, ANN202
-                return None

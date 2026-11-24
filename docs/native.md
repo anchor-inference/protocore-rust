@@ -354,7 +354,12 @@ page of the area that has them under "Known differences".
     Python integer, and a converted field nested deeper than 256 levels or
     a snapshot of more than 2^24 values or 2^28 characters of text
     (`PROTOCORE_SNAPSHOT_MAX_DEPTH`, `_MAX_VALUES`, `_MAX_TEXT`); nothing
-    changed. The budget is spent before anything is copied for it: the
+    changed. Where the pin's own model refuses the value for its depth - a
+    `history` item (`Message`: metadata and arguments nested past 200
+    levels) or the `run_cause` - the exception is that model's
+    `ValidationError`, as the pin's, at any depth
+    (`test_resume_deep_validation.py`); the budget's `ValueError` is for the
+    rest (a `usage`, a `compaction`, a `history` the model takes). The budget is spent before anything is copied for it: the
     top-level keys (unknown ones too) before the migration copies them, an
     older payload before the upcasters rebuild it, a container's length
     before its items are read. Fields that are not the payload's are
@@ -460,7 +465,7 @@ page of the area that has them under "Known differences".
     calls `self._post_tool_use`, its `HookManager` `self._call`, its turn
     policies `self._recover` and the like, a pin model the validators its
     class body names; the native class runs its own translation and never
-    looks the name up. 131 such names of 57 classes (the list, with the
+    looks the name up. 134 such names of 48 classes (the list, with the
     reason for each class, is `export/gate/member_parity.toml`, and the
     table the wheel enforces is `protocore._rs.unbuilt_steps()`): a subclass
     that defines one fails with `UnbuiltError` naming the step when its class
@@ -486,6 +491,22 @@ page of the area that has them under "Known differences".
     table, and a write of every name of a row for objects onto an object it
     builds.
 
+    Each name was checked for whether it can be called or honestly supported
+    (the pin's signatures read with `inspect` on the pinned checkout,
+    `export/gate/member_parity.toml` and the crate searched for a function of
+    the same name), and what each group measures:
+
+    | Group | Names | Can the native class call it? |
+    |---|---|---|
+    | Validators and hooks of a pin model (`Message._validate_blocks`, `ToolResult._cap_images`, ...) | 53 | No. A native model validates in Rust; a host's redefinition has to *replace* the pin's validator of that name, which the crate cannot switch off per class, and calling one would put a Python frame into the construction of every message (the construction is a few microseconds; `inline_host_calls` of a turn is 14). |
+    | State the pin's object keeps in an attribute (`ListProviderChain._index`, `ToolRegistry._tools`, ...) | 28 | No. Not callable: the value lives in the crate (a lock, a table of rungs, an `Arc`), and an attribute would be a copy that nothing reads. |
+    | Steps of a turn policy (`ProviderFailurePolicy._recover`, `OutputCapRecoveryPolicy._cut_mid_call`, ...) | 23 | No. 20 are async generators of `TurnEvent`s over a `TurnContext` (the pin's loop is composed of them); the native turn is a state machine in the crate, whose steps do not have these boundaries, so a host's override would have nothing to be called in place of. |
+    | Steps of `ToolDispatcher`, `HookManager`, `ContextManager`, `ToolRegistry`, `ListProviderChain`, `ContextWindowResolver`, `OrderedHistoryPersister`, `ConstantGroup` | 30 | No. 13 are coroutines taking the pin's private objects (`LifecycleRegistration`, `ChainRung`, `HistoryDelta`, `FoundWindow`, ...) which the wheel has no class for; the rest take `ToolContext` and read the run's state, which the crate holds as typed state (`_record_tool_error`, `_track_*_streak`). |
+
+    The step is refused where the class is defined, which is when it can be
+    refused for every host; none of the 134 can be supported without
+    restructuring the crate on the pin's private seams.
+
 22. **What Pydantic's class-level names cannot do on a native model.** Every
     native model answers `model_rebuild`, `model_computed_fields`,
     `model_post_init`, `model_validate_strings`, `model_parametrized_name`
@@ -496,25 +517,33 @@ page of the area that has them under "Known differences".
     ([`native/types.md`](native/types.md)). A default a
     `model_rebuild(force=True)` made the class's is what its constructors
     fill in, what its schema states, what a dump with `exclude_defaults=True`
-    measures the class's own fields against, and what a subclass made
-    afterwards inherits (a subclass made before keeps the default it was
-    made with), as on the pin. A `model_post_init` a subclass defines is
-    called where Pydantic calls it, with the call's `context`. Refused with
-    `UnbuiltError`: a dump with `exclude_defaults=True` that reaches a native
-    model nested in the dumped one while a rebuild changed a default of the
-    nested model's class (the nested part is measured against the catalog's
-    defaults); `copy(include=..., exclude=...)` (Pydantic's copy leaves a
-    declared field out of the instance, which a native model cannot);
+    measures the class's own fields against (a host field - an object the
+    crate cannot hold - against the class's own copy of the field, not the
+    native class's), what a model nested in it is measured against as the
+    dumped class's schema holds it (the nested defaults as they were when the
+    dumped class was made or rebuilt, so a rebuild of the nested class alone
+    is not seen by the container), and what a subclass made afterwards
+    inherits (a subclass made before keeps the default it was made with), as
+    on the pin. A `model_post_init` a subclass defines is called where
+    Pydantic calls it, with the call's `context`, on a subclass of
+    `ConstantGroup` too (`test_types_defaults_nested.py`,
+    `test_types_custom_init.py`). Refused with `UnbuiltError`:
+    `copy(include=..., exclude=...)` (Pydantic's copy leaves a declared field
+    out of the instance, which a native model cannot);
     `model_validate_strings` with `strict` or `extra`; a
     `model_rebuild(force=True)` that changes a default of a model whose
     constructor is not the model base's (`ConstantGroup`);
     `ConstantGroup.model_construct` of a value of another type or without a
-    required field (the pin's holds it unvalidated); a subclass of
-    `ConstantGroup` that defines `model_post_init`, when its class statement
-    runs (the group's constructors are the crate's and call no
-    `model_post_init`). Why not removed: each needs a native model to hold
-    what its typed value has no place for, or a constructor the crate does
-    not route through Python.
+    required field (the pin's holds it unvalidated). Why not removed: each
+    needs a native model to hold what its typed value has no place for, or a
+    constructor the crate does not route through Python.
+    A dump nesting a model whose class a rebuild changed a default of in a
+    container three levels deep, rebuilt out of order, is measured with the
+    nested defaults of the dumped class's last rebuild, not with those of the
+    intermediate class's: Pydantic embeds each level's schema when that
+    level was made, and the wheel keeps one table of nested defaults per
+    class (a case that needs three classes rebuilt against the order of
+    their nesting; not met by a test of the pin).
 
 23. **A parked wait whose expiry does not fit in 64 bits.** The pin computes
     `created_at_ms + pending_interrupt_ttl_seconds * 1000` on Python ints and
@@ -530,6 +559,30 @@ page of the area that has them under "Known differences".
     native turn): the turn raises `Message.model_validate`'s own
     `ValidationError` with the pin's text, as the binding's functions, tier 1
     and a host manager's pass do. Nothing refuses at the call for it.
+25. **A subclass with an `__init__` of its own is built before its `__init__`
+    runs.** On the pin `BaseModel.__new__` makes an empty object, the class's
+    `__init__` runs, and `super().__init__(**data)` validates `data` into it
+    and calls `model_post_init`. A native model is built whole by its
+    constructor, from the keywords of the call, and a Python subclass that
+    defines an `__init__` (or has a Python base that does) gets the native
+    model's `__init__` as `super().__init__`: it checks that `data` is what
+    the constructor read, calls `model_post_init` - inside it, as the pin
+    does - and refuses anything else, with `UnbuiltError`. `model_validate`
+    and `model_validate_json` call the class's `__init__` with the input.
+    Differences, each measured against the pin (`test_types_custom_init.py`):
+    the fields' validators and a refusal of the input come from the
+    constructor, before the `__init__` body starts (the body of a class whose
+    input is refused never runs; the validators of a class with an `__init__`
+    of its own run before the body, not inside `super().__init__()`, and the
+    model's `after` validators run once, before `model_post_init`); a call
+    with positional arguments, or one whose `__init__` passes
+    `super().__init__()` other keywords than it got, is refused with
+    `UnbuiltError` (the pin reshapes the input in `__init__`; the native
+    model reads it once, before); `super().__init__()` on an instance the
+    constructor did not build is refused. Why not removed: the native model
+    holds its fields in the crate's value, made once; an object that could be
+    empty and filled by a later call would put a check on every read of every
+    native model (265 sites read the value).
 
 No longer a deviation, so as not to be looked for here: a bundle a host's
 `build_context` returns with budgets other than the engine's rc's sizes the
@@ -720,15 +773,26 @@ depends on the pin's behaviour here gets the wheel's without a word.
     only at the pin's await would need the consumer to hold it back across
     a wait the host's task really makes.
 
-18. **A `Literal` field left at a default that is text.** On the pin a
-    default written in the class body (`steer_default_mode =
-    "one-at-a-time"`) is that body's constant, equal to the literal's
-    argument but another object when the text is not a name; the wheel reads
-    every `Literal` field back as the literal's own argument, given or left
-    out (`test_types_literal_identity.py`). `==` is the same; only `is`
-    against the argument differs, and only for those two fields of
-    `LoopConstants`. Why not removed: holding the class body's object for a
-    default would put one more per-field decision on every read.
+18. *Removed* (a `Literal` field left at a default that is text): a field
+    of a `Literal` the caller did not give reads back as its default's own
+    object, which two fields stating the same text share and which is not the
+    literal's argument when the text is not a name, as the pin's class body
+    holds it (`LoopConstants().steer_default_mode is
+    LoopConstants.model_fields["steer_default_mode"].default`); a given value
+    is the argument (`test_types_literal_identity.py`).
+
+19. **A rebuild of a Python subclass of `LoopConstants` after its own
+    `FieldInfo` default was changed.** `class L(LoopConstants)`, then
+    `L.model_fields["max_turns_per_run"].default = 7` and
+    `L.model_rebuild(force=True)`: on the pin `L()` fills in 7; on the wheel it
+    fills in the default the class had when it was made (200). The base class
+    itself and a subclass made after the change take the new default (deviation
+    22, `test_types_model_rebuild_subclass.py`); only a rebuild of an existing
+    subclass is not read, because a subclass of `LoopConstants` is a Pydantic
+    model made when its class statement runs (`runtime_constants/subclass.py`)
+    and the rebuild does not make it again. Measured on the pin and the wheel
+    in wave 11; no test of the pin rebuilds such a subclass. Not removed in wave 11: it is outside the
+    nine items the wave took, and found while measuring them.
 
 Nothing is open beside them: every `source_shape` node has a substitute test
 and no node reaches a stand-in (counted at the top of this page). The benchmark targets and the node counts are
@@ -747,6 +811,44 @@ The benchmark and the engine's own tests build the native turn on private
 native twins of six adapters, `protocore._rs._testing`, which are not part
 of the package. Tests: `test_providers_tests_support_parity.py`,
 `test_integration_text_turn.py`.
+
+### Fixed since `9655ffc1`
+
+Each now behaves as the pin, with a test that fails on `9655ffc1`.
+
+- **A default of a host field in `exclude_defaults`** (deviation 22,
+  `ToolContext.run_state`): a dump measures a field the crate does not hold
+  against the default the dumped class's own copy of the field states, as an
+  object, not against the native class's `FieldInfo` (which a subclass made
+  before a change never saw) and not as JSON (a default with none made the
+  dump a `ValueError`). A default assigned and not rebuilt is not the
+  constructor's. `FieldInfo.default = None` and `.default_factory = None` are
+  defaults like any other (they were refused as a deletion). Test:
+  `test_types_defaults_nested.py`.
+- **A model nested in the dumped one with a rebuilt default**
+  (deviation 22): measured against the nested defaults the dumped class's
+  schema was made with, not refused. Test: `test_types_defaults_nested.py`.
+- **`model_post_init` of a subclass with an `__init__` of its own**
+  (deviation 25): `super().__init__(**data)` works (it was `TypeError:
+  object.__init__() takes exactly one argument`) and calls it. A subclass of
+  `ConstantGroup` with a `model_post_init` is made (it was refused when its
+  class statement ran), its constructors call the method and return an object
+  of the class called (`ConstantGroup.model_validate`, `model_copy` and
+  `copy.copy` of a subclass's object were a `ConstantGroup`). Test:
+  `test_types_custom_init.py`.
+- **`ValidationInfo.data` of a subclass's validators**: holds the fields that
+  validated, in order; a field that was given and refused is not in it, and
+  not given its default instead. Test: `test_types_custom_init.py`.
+- **A `Literal` default that is text** (silent difference 18): the
+  default's own object. Test: `test_types_literal_identity.py`.
+- **A history or run cause the models refuse for depth**
+  (deviation 13): the `ValidationError` of `Message` / `RunCause`, as the
+  pin, where it was the budget's `ValueError` past 256 levels. Test:
+  `test_resume_deep_validation.py`.
+- **`del engine._steer_queue` and `del engine._follow_up_queue`**: delete the
+  attribute (reads, `hasattr`, `dir` and `snapshot()` then behave as the
+  pin's engine without it) until it is assigned again; it was an
+  `AttributeError` at the `del`. Test: `test_engine_surface_delete_queues.py`.
 
 ### Fixed since `4925f362`
 

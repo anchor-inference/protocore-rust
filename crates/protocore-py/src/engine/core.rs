@@ -1993,6 +1993,17 @@ impl QueryEngineCore {
     }
 
     fn __delattr__(slf: &Bound<'_, Self>, name: Bound<'_, PyString>) -> PyResult<()> {
+        // The live-control queues: the pin deletes the attribute.
+        if slf.get().is_built() {
+            let field = match name.to_str()? {
+                "_steer_queue" => Some(super::state_list::ListField::SteerQueue),
+                "_follow_up_queue" => Some(super::state_list::ListField::FollowUpQueue),
+                _ => None,
+            };
+            if let Some(field) = field {
+                return slf.get().delete_queue(slf.py(), field);
+            }
+        }
         // A held value is let go of; the state keeps what it had.
         if slf.get().unhold(slf.py(), name.to_str()?)? {
             return Ok(());
@@ -2039,6 +2050,13 @@ impl QueryEngineCore {
                     names.append(slot.name)?;
                 }
             }
+            // An attribute the host deleted is not listed.
+            for gone in slf.get().held.deleted(py) {
+                if names.contains(&gone)? {
+                    let at = names.call_method1("index", (&gone,))?;
+                    names.call_method1("pop", (at,))?;
+                }
+            }
         }
         Ok(names.into_any().unbind())
     }
@@ -2046,6 +2064,13 @@ impl QueryEngineCore {
     /// Called when the ordinary lookup found nothing.
     fn __getattr__(slf: &Bound<'_, Self>, name: &str) -> PyResult<Py<PyAny>> {
         if let Some(value) = slf.get().held_value(slf.py(), name)? {
+            // An attribute the host deleted (`del engine._steer_queue`).
+            if super::held::is_deleted(slf.py(), value.bind(slf.py())) {
+                return Err(PyAttributeError::new_err(format!(
+                    "'{}' object has no attribute '{name}'",
+                    class_name(slf)
+                )));
+            }
             return Ok(value);
         }
         if let Some(slot) = slot_attrs::lookup(name) {
