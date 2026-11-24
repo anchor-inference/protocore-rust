@@ -264,7 +264,7 @@ and two delegations of one message overlapping.
   attributes, a metadata bag, the dict a replay is recorded in), so what the
   host put in a bag stays the object it put there. Pin parity:
   `crates/protocore-py/tests/test_dispatch_private_names.py` (pin and wheel
-  asked the same 239 questions, also for the `query_engine` and
+  asked the same questions, also for the `query_engine` and
   `contracts.types` names below).
 - **Private names of `runtime.query_engine`** (`engine/private_names.rs`):
   `PromptAnchor` and `_RunContinuity` are frozen dataclasses a host can

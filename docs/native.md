@@ -116,7 +116,7 @@ is a Python exception, a memory rule or a message, and each has a test.
   `loc`, `input`, `ctx`, `url`), in the pin's order; a host that builds an HTTP 422
   from `errors()` sees the same. Where the input is refused, a Pydantic mirror of the
   model words the refusal; a valid input never builds it. The generator test
-  compares 25 230 answers over the 110 models of the pin.
+  compares the answers of every model of the pin.
 - **`TypeError` for wrong arguments** is raised before the call acts, with the type
   and, where the call takes the pin's signature, the text of the interpreter. The
   places where PyO3 words the text itself are deviation 11 below.
@@ -396,7 +396,7 @@ page of the area that has them under "Known differences".
     the type itself, refuses `json.dumps(engine.compaction_state.blob_refs_created)`
     with a `TypeError` where the pin writes the list - loud, never another
     value (`crates/protocore-py/tests/test_ctx_compaction_state_views.py`:
-    189 answers against the pin, these two the only difference). Recipe for
+    every other answer is the pin's, these two the only difference). Recipe for
     a host: `list(x)`, `dict(x)`, `set(x)` where a function wants the builtin
     by its type (`json.dumps`, a `functools.singledispatch` on `type(x)`, a C
     function checking `PyList_Check`). Why not removed: as for 12 - a
@@ -792,7 +792,7 @@ depends on the pin's behaviour here gets the wheel's without a word.
     cancellation reaches both at the same point, and neither the thrown
     error nor the cancellation is lost. `QueryEngine.run` is not concerned:
     a throw ends the run before it fires a coordinate
-    (`test_query_b_throw_cancel_parity.py`, 486 cases). Why not removed: the
+    (`test_query_b_throw_cancel_parity.py`). Why not removed: the
     native turn's work between two of the pin's awaits is a step the
     consumer waits for (silent difference 1); answering the cancellation
     only at the pin's await would need the consumer to hold it back across
@@ -871,14 +871,14 @@ Each now behaves as the pin, with a test that fails on `72246ae4`.
   two refusals and the stand-in it states): the body runs before the
   validation, with positional arguments, changed keywords and the pin's
   order of the validators, `model_post_init` and the `after` validators. Test:
-  `test_types_custom_init.py` (72 cases against the pin).
+  `test_types_custom_init.py` (every answer of the probe is the pin's).
 - **The errors of a subclass's validators and fields**
   ([`native/types.md`](native/types.md)): one `ValidationError`, the lines of
   the validators, the native fields and the subclass's own in the order of
   the fields, with `default_factory_not_called`, and a default factory of the
   subclass's own field that takes the validated data reads the native
   fields' as well (it saw only the subclass's own). Test:
-  `test_types_subclass_errors.py` (31 cases against the pin).
+  `test_types_subclass_errors.py` (every answer of the probe is the pin's).
 - **An integer past 64 bits in a `dict[str, Any]` field** (`Message.metadata`,
   the metadata of a block or a record): kept, dumped, written as JSON, read
   from JSON text, copied and carried by `snapshot()` and
@@ -891,8 +891,8 @@ Each now behaves as the pin, with a test that fails on `72246ae4`.
   atomic read per conversion ([`native/types.md`](native/types.md)). This is
   not deviation 13: the counters of a run are still held to `±(2**53 - 1)`
   by a resume, and a snapshot's `history` is the only field that takes a
-  wider integer. Test: `test_types_big_integers.py` (40 cases against the
-  pin).
+  wider integer. Test: `test_types_big_integers.py` (every answer of the
+  probe is the pin's).
 - **`model_validate` of a history** (`bench/components.py`, h=3000, not a
   difference of behaviour): a leaf of the input (`None`, `bool`, `int`,
   `float`, `str`) is read without the stack measure the containers keep, and
@@ -902,7 +902,7 @@ Each now behaves as the pin, with a test that fails on `72246ae4`.
   document's shape for each message. Measured against the pin, alternating,
   on a host at load 4-6: `model_validate` x1.02-1.04 before, x0.89 after
   (`model_dump` x0.74-0.77 on both). Test: `test_types_given_record.py` (the
-  record read back is the pin's, 48 cases).
+  record read back is the pin's).
 
 
 ### Fixed since `9655ffc1`
@@ -1129,7 +1129,7 @@ loudly, with a test that fails on `52854a72`.
   `failed_anchor_keys`, and the set operators, `copy()`, `sort`, `+`, `|` of a
   dict, `popitem`'s order, a copy and a pickle differed or failed. They now
   answer as the pin's builtins; what remains is deviation 15. Test:
-  `test_ctx_compaction_state_views.py` (189 answers; 74 of the first 185 differed before).
+  `test_ctx_compaction_state_views.py` (every answer the pin's but those two).
 - **A hook's `$regex`** (silent 5, m3). Read through `pyre` (look-arounds,
   backreferences), compiled once per pattern; a pattern `re` refuses is no
   match, as on the pin; one still unread warns once per pattern, not on
@@ -1149,7 +1149,7 @@ with the test hook of the commit that adds one).
   failure in place of the first. The wheel raised it out of the generator.
   Test: `test_query_b_throw_parity.py` - every event of nine generators over
   five turns, each with `athrow(ValueError)`, `athrow(GeneratorExit)` and
-  `aclose()` (1211 answers, 10 differed before).
+  `aclose()` (every answer the pin's).
 - **A stream left mid-turn in a cycle through its task.** The drive kept
   its consumer's task strongly while the turn waited for the consumer, so
   `Task -> TurnStream -> Task` was never collected; it keeps a weak

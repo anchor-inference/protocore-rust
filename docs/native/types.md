@@ -267,7 +267,7 @@ What the base does now, beyond the description above (which it keeps):
   `by_name`) are refused with a `TypeError`, as the native parent refuses
   them, unless the value asks for nothing (`None`; `False` for `strict` and
   `from_attributes`); `model_dump` and `model_dump_json` take every option
-  of Pydantic's (`test_types_subclass_options.py`, 760 answers against the
+  of Pydantic's (`test_types_subclass_options.py`, every answer against the
   pin).
 - **`model_config`** of every native model is the mapping the pin states
   (recorded from the pin by `gen_model_meta.py`); a subclass's is its
@@ -408,7 +408,7 @@ What the base does now, beyond the description above (which it keeps):
   `content_blocks` by whether a block can change at all, `reasoning_items`),
   and only a message actually changed is read back into a new allocation.
 - `crates/protocore-py/tests/test_types_parity.py` asks the pin and the wheel
-  the same questions (`test_types_parity_probe.py`, 798 answers: the dump
+  the same questions (`test_types_parity_probe.py`: the dump
   keywords on eight models, copies, hashes, `model_construct`, two
   subclasses with fields written as plain Pydantic subclasses of the pin's
   models, iteration, `repr`, `round_trip`, deletion, the refused selections,

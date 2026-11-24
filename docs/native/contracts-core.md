@@ -146,7 +146,7 @@ interpreter (`<pinned python> export/gate/golden_cases/contracts_core.py`):
 
 ### Differences from the pin
 
-`test_contracts_core_parity.py` asks the pin and the wheel 9 844 questions; the answers
+`test_contracts_core_parity.py` asks the pin and the wheel the same questions; the answers
 that are not the pin's are these, and a listed entry that stops differing fails the
 test (`test_every_listed_difference_is_still_one`).
 
