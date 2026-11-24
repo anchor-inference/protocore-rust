@@ -56,7 +56,7 @@ impl PreconditionArguments for Map<String, Value> {
             // `str()` of a list or dict is its `repr`, which JSON cannot
             // spell exactly (quotes); the native turn hands only JSON
             // arguments, and such a value never matches a recorded path.
-            other => Some(other.to_string()),
+            other => Some(crate::json_utils::marker::text(other)),
         }
     }
 
