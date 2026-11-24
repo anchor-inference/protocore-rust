@@ -238,7 +238,7 @@ fn sha256(text: &str) -> String {
 
 /// Pydantic's `model_dump_json` of a JSON dump: compact, non-ASCII kept.
 fn compact_json(value: &Value) -> String {
-    serde_json::to_string(value).unwrap_or_default()
+    crate::json_utils::marker::document_to_string(value).unwrap_or_default()
 }
 
 struct DigestEntry {
