@@ -513,6 +513,33 @@ pub fn reject_runaway_nesting(
     value: &serde_json::Map<String, Value>,
     field: &str,
 ) -> Result<(), String> {
+    // The walk keeps no path: a mapping is nearly always nowhere near the
+    // limit, and the path the refusal names is made by the walk below only
+    // for the one that is.
+    let mut deep = false;
+    let mut shallow: Vec<(&Value, usize)> = value.values().map(|child| (child, 1)).collect();
+    while let Some((item, depth)) = shallow.pop() {
+        match item {
+            Value::Object(map) => {
+                if depth >= MAX_DATA_NESTING_DEPTH {
+                    deep = true;
+                    break;
+                }
+                shallow.extend(map.values().map(|child| (child, depth + 1)));
+            }
+            Value::Array(items) => {
+                if depth >= MAX_DATA_NESTING_DEPTH {
+                    deep = true;
+                    break;
+                }
+                shallow.extend(items.iter().map(|child| (child, depth + 1)));
+            }
+            _ => {}
+        }
+    }
+    if !deep {
+        return Ok(());
+    }
     let mut stack: Vec<(&Value, String, usize)> = value
         .iter()
         .map(|(key, child)| (child, format!("{field}.{key}"), 1))

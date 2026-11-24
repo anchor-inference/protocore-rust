@@ -176,6 +176,11 @@ impl QueryEngineCore {
     fn state_list(&self, py: Python<'_>, name: &str, field: ListField) -> PyResult<Py<PyAny>> {
         // A list the state could not hold is the attribute's value.
         if let Some(held) = self.held_value(py, name)? {
+            if super::held::is_deleted(py, held.bind(py)) {
+                return Err(pyo3::exceptions::PyAttributeError::new_err(format!(
+                    "'QueryEngine' object has no attribute '{name}'"
+                )));
+            }
             return Ok(held);
         }
         let engine = self.engine_unheld(name)?;
@@ -207,6 +212,24 @@ impl QueryEngineCore {
         .into_any();
         objects.set_item(name, &made)?;
         Ok(made)
+    }
+
+    /// `del engine._steer_queue` and `del engine._follow_up_queue`: the
+    /// attribute is gone, as the pin's is (the pin's snapshot and turn then
+    /// raise `AttributeError` naming it), until it is assigned again. The
+    /// list handed out so far keeps its items and is the engine's no more.
+    pub(crate) fn delete_queue(&self, py: Python<'_>, field: ListField) -> PyResult<()> {
+        let name = field.name();
+        if let Some(held) = self.held_value(py, name)?
+            && super::held::is_deleted(py, held.bind(py))
+        {
+            return Err(pyo3::exceptions::PyAttributeError::new_err(format!(
+                "'QueryEngine' object has no attribute '{name}'"
+            )));
+        }
+        let emptied = pyo3::types::PyList::empty(py);
+        self.assign_list(py, field, emptied.as_any())?;
+        self.hold(py, name, super::held::deleted_marker(py)?.bind(py))
     }
 
     /// `engine.<list> = value`: the state's list, or `value` held when an

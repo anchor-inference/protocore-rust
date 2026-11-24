@@ -652,8 +652,41 @@ pub fn precheck(snapshot: &Bound<'_, PyAny>, budget: &SnapshotBudget) -> PyResul
         return Ok(());
     }
     each_read_field(payload, false, |key, value| {
-        convert(value, key, budget, &mut spent, false).map(drop)
+        convert(value, key, budget, &mut spent, false)
+            .map(drop)
+            .map_err(|error| refused_by_model(key, value, error))
     })
+}
+
+/// A value the budget refuses for its depth where the pin's model refuses it
+/// too: `history` (every item is a `Message`, whose own validator refuses
+/// metadata and arguments nested past its limit) and `run_cause`. The pin
+/// raises the model's `ValidationError`, so that is what is raised, made by
+/// validating the value with the model; a value the model takes is left to
+/// the budget's `ValueError` (deviation 13).
+fn refused_by_model(key: &str, value: &Bound<'_, PyAny>, error: PyErr) -> PyErr {
+    let py = value.py();
+    if !error.is_instance_of::<PyValueError>(py)
+        || !error.value(py).to_string().contains("nests deeper than")
+    {
+        return error;
+    }
+    let check = |module: &str, class: &str, item: &Bound<'_, PyAny>| -> Option<PyErr> {
+        let model = crate::bind::leaves::facade_attr(py, module, class).ok()?;
+        model.call_method1("model_validate", (item,)).err()
+    };
+    let refused = match key {
+        "history" => value.try_iter().ok().and_then(|items| {
+            items.flatten().find_map(|item| {
+                check("protocore.contracts.types", "Message", &item)
+                    .filter(|raised| raised.is_instance_of::<PyValueError>(py))
+            })
+        }),
+        "run_cause" => check("protocore.contracts.outcome", "RunCause", value)
+            .filter(|raised| raised.is_instance_of::<PyValueError>(py)),
+        _ => None,
+    };
+    refused.unwrap_or(error)
 }
 
 /// The fields of `migrated` the resume reads, converted to JSON within the
@@ -676,7 +709,8 @@ pub fn snapshot_document(
     };
     let mut out = Map::new();
     each_read_field(payload, true, |key, value| {
-        let document = convert(value, key, budget, &mut spent, true)?;
+        let document = convert(value, key, budget, &mut spent, true)
+            .map_err(|error| refused_by_model(key, value, error))?;
         out.insert(key.to_owned(), document);
         Ok(())
     })?;

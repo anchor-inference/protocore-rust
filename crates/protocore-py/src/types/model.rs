@@ -1634,23 +1634,22 @@ fn host_defaults<'py>(
                 "{model} declares no field {name}"
             )));
         };
-        if info.call_method0("is_required")?.is_truthy()? {
-            return Err(crate::types::pydantic::pydantic_field_error(
-                py,
-                model,
-                name,
-                "Field required",
-            ));
+        // What the catalog declares, not what a caller assigned to the
+        // class's `FieldInfo` and has not rebuilt (a rebuild's default, a
+        // subclass's own copy, is put into the input by `model_api::merged`
+        // before this reads it).
+        let info = info.cast::<crate::types::model_meta::PyFieldInfo>()?;
+        match info.get().catalog_resolve(py)? {
+            Some(default) => pairs.push(((*name).to_string(), default.into_bound(py))),
+            None => {
+                return Err(crate::types::pydantic::pydantic_field_error(
+                    py,
+                    model,
+                    name,
+                    "Field required",
+                ));
+            }
         }
-        // Pydantic's own answer: a copy of the default, or what the
-        // `default_factory` builds for this instance.
-        let get_default = PyDict::new(py);
-        get_default.set_item("call_default_factory", true)?;
-        get_default.set_item("validated_data", PyDict::new(py))?;
-        pairs.push((
-            (*name).to_string(),
-            info.call_method("get_default", (), Some(&get_default))?,
-        ));
     }
     Ok(HostFields::of(py, pairs))
 }
@@ -2252,13 +2251,14 @@ pub fn field_values<T: serde::Serialize>(
 /// excludes. `kwargs` are the caller's dump keywords.
 pub fn host_dump(
     py: Python<'_>,
+    cls: &Bound<'_, pyo3::types::PyType>,
     model: &str,
     dumped: Py<PyAny>,
     host: &HostFields,
     given: &crate::types::pydantic::GivenFields,
     kwargs: Option<&Bound<'_, PyDict>>,
 ) -> PyResult<Py<PyAny>> {
-    let keywords = DumpKeywords::read(py, model, given, kwargs)?;
+    let keywords = DumpKeywords::read(py, cls, model, given, kwargs)?;
     // A python-mode dump holds what each field declares (a tuple, an
     // enumeration member), whichever module the Rust type lives in.
     let dumped = match keywords.json {
@@ -2312,6 +2312,7 @@ pub fn host_dump(
 /// again with the caller's `indent`, only when there is something to change.
 pub fn host_dump_json(
     py: Python<'_>,
+    cls: &Bound<'_, pyo3::types::PyType>,
     model: &str,
     text: String,
     host: &HostFields,
@@ -2328,7 +2329,7 @@ pub fn host_dump_json(
     if shown.is_empty() && !drops {
         return Ok(text);
     }
-    let keywords = DumpKeywords::read(py, model, given, kwargs)?;
+    let keywords = DumpKeywords::read(py, cls, model, given, kwargs)?;
     let mut document: Value = serde_json::from_str(&text)
         .map_err(|e| pyo3::exceptions::PyValueError::new_err(e.to_string()))?;
     let Some(object) = document.as_object_mut() else {
@@ -2400,13 +2401,15 @@ struct DumpKeywords {
     /// `exclude_unset`: the fields the caller supplied, when it asks for it
     /// and a record of them was kept.
     set_only: Option<Vec<String>>,
-    /// `exclude_defaults`: the model whose defaults a value is compared with.
-    defaults_of: Option<String>,
+    /// `exclude_defaults`: the class dumped and the native model it is, whose
+    /// defaults a value is compared with.
+    defaults_of: Option<(Py<pyo3::types::PyType>, String)>,
 }
 
 impl DumpKeywords {
     fn read(
         py: Python<'_>,
+        cls: &Bound<'_, pyo3::types::PyType>,
         model: &str,
         given: &crate::types::pydantic::GivenFields,
         kwargs: Option<&Bound<'_, PyDict>>,
@@ -2445,7 +2448,8 @@ impl DumpKeywords {
             exclude: get("exclude")?,
             exclude_none,
             set_only,
-            defaults_of: flag("exclude_defaults")?.then(|| model.to_string()),
+            defaults_of: flag("exclude_defaults")?
+                .then(|| (cls.clone().unbind(), model.to_string())),
         })
     }
 
@@ -2458,18 +2462,15 @@ impl DumpKeywords {
         {
             return Ok(false);
         }
-        if let Some(model) = &self.defaults_of {
-            let declared = crate::types::model_meta::declared_fields(py, model)?;
-            if let Some(info) = declared.bind(py).get_item(name)?
-                && !info.call_method0("is_required")?.is_truthy()?
+        if let Some((cls, model)) = &self.defaults_of {
+            // The default the dumped class states for the field: its own
+            // (a subclass's copy of the field, a rebuild's), not the
+            // native class's.
+            if let Some(default) =
+                crate::types::model_api::class_default(py, cls.bind(py), model, name)?
+                && value.eq(default)?
             {
-                let get_default = PyDict::new(py);
-                get_default.set_item("call_default_factory", true)?;
-                get_default.set_item("validated_data", PyDict::new(py))?;
-                let default = info.call_method("get_default", (), Some(&get_default))?;
-                if value.eq(default)? {
-                    return Ok(false);
-                }
+                return Ok(false);
             }
         }
         if let Some(include) = &self.include
@@ -2605,6 +2606,17 @@ pub trait ModelHooks<T: pyo3::PyClass> {
         subclass_module(cls.py())?.call_method1("install", (cls, native))?;
         crate::types::model_api::inherit(cls, model)
     }
+}
+
+/// A Python subclass of the native `ConstantGroup` was created: a
+/// `model_post_init` it defines is called after each constructor, as
+/// Pydantic calls it (`model/subclass.py`, `install_group`).
+pub(crate) fn install_group_subclass(
+    cls: &Bound<'_, pyo3::types::PyType>,
+    native: &Bound<'_, pyo3::types::PyType>,
+) -> PyResult<()> {
+    subclass_module(cls.py())?.call_method1("install_group", (cls, native))?;
+    Ok(())
 }
 
 const SUBCLASS_SOURCE: &str = include_str!("model/subclass.py");
@@ -3207,6 +3219,9 @@ macro_rules! frozen_py_model {
                     if let Some(read) = $crate::types::model_datetime::field_read(py, Self::stamp_fields(py), name, raw, &self.given) {
                         return Some(read);
                     }
+                    if let Some(read) = $crate::types::model_meta::text_default_read(py, $pyname, Self::text_defaults(py), name, raw, &self.given) {
+                        return Some(read);
+                    }
                     if freeze && Self::FROZEN_JSON.contains(&name) {
                         return Some($crate::types::model::freeze_json(py, raw.clone()).map(|frozen| frozen.unbind()));
                     }
@@ -3230,6 +3245,12 @@ macro_rules! frozen_py_model {
             fn own_layout(py: Python<'_>) -> &'static $crate::types::model_fields::Layout {
                 static LAYOUT: pyo3::sync::PyOnceLock<&'static $crate::types::model_fields::Layout> = pyo3::sync::PyOnceLock::new();
                 LAYOUT.get_or_init(py, || $crate::types::model_fields::layout(py, $pyname))
+            }
+
+            /// The `Literal` fields whose default is text that is not a name, found once.
+            fn text_defaults(py: Python<'_>) -> &'static [&'static str] {
+                static FOUND: pyo3::sync::PyOnceLock<&'static [&'static str]> = pyo3::sync::PyOnceLock::new();
+                FOUND.get_or_init(py, || $crate::types::model_meta::text_default_fields(py, $pyname))
             }
 
             /// The fields declared `datetime` (or `datetime | None`), found once.
@@ -3661,7 +3682,7 @@ macro_rules! frozen_py_model {
                     kwargs,
                 ))?;
                 let dumped = $crate::types::pydantic::respelled_dump(py, slf, dumped)?;
-                let dumped = $crate::types::model::host_dump(py, $pyname, dumped, &host, &given, kwargs)?;
+                let dumped = $crate::types::model::host_dump(py, &bound.get_type(), $pyname, dumped, &host, &given, kwargs)?;
                 let dumped = $crate::types::model::dump_beyond_data(py, $pyname, Self::mapping_mirrors(py), bound.as_any(), &current.host, dumped, kwargs)?;
                 // A python-mode dump hands back the very `datetime` a field
                 // holds, as the reference's does.
@@ -3705,7 +3726,7 @@ macro_rules! frozen_py_model {
                     kwargs,
                 ))?;
                 let text = $crate::types::pydantic::respelled_document(py, slf, dumped)?;
-                let text = $crate::types::model::host_dump_json(py, $pyname, text, &host, &given, kwargs)?;
+                let text = $crate::types::model::host_dump_json(py, &bound.get_type(), $pyname, text, &host, &given, kwargs)?;
                 $crate::types::model::dump_json_beyond_data(py, $pyname, Self::mapping_mirrors(py), bound.as_any(), &current.host, text, kwargs)
             }
 
