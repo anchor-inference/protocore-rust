@@ -99,8 +99,13 @@ def test_a_queue_is_a_live_list_of_the_engine() -> None:
     assert engine._steer_queue[-1] is other
     with pytest.raises(rs.UnbuiltError, match="_steer_queue"):
         engine.snapshot()
+    # The pin's `del` removes the attribute; assigning it again restores it.
     del engine._steer_queue
+    with pytest.raises(AttributeError):
+        engine._steer_queue
+    engine._steer_queue = [{"text": "look left"}]
     assert engine._steer_queue == [{"text": "look left"}]
+    assert engine.snapshot()["steer_queue"] == [{"text": "look left"}]
 
 
 def test_a_record_item_the_state_cannot_hold_refuses_only_the_snapshot() -> None:
