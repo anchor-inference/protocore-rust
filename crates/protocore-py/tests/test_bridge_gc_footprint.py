@@ -19,9 +19,13 @@ import textwrap
 
 #: Tracked objects ``import protocore`` (with ``runtime.query_engine``) adds
 #: beyond its own dependencies on CPython 3.12 at the time of writing:
-#: 20 903 (the native classes and functions about 11 500, the facade's
-#: modules the rest). The ceiling leaves room for a few hundred new names.
-IMPORT_CEILING = 22_500
+#: 22 455 on PyO3 0.29 and 23 533 since PyO3 0.30, which makes every
+#: ``#[pyclass]`` instance an object of the collector whether the class
+#: traverses anything or not: the 1 078 more are the field descriptors and
+#: ``FieldInfo`` of the native models (631 + 253), the native methods
+#: (40 + 29) and the dicts of some of them. The ceiling leaves room for a few
+#: dozen new names.
+IMPORT_CEILING = 23_600
 
 _PROBE = textwrap.dedent(
     """
