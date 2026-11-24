@@ -682,7 +682,7 @@ def _custom_init(cls: type, native: type, post_init: bool) -> None:
     def model_validate_json(kind, json_data, *, context=None, **options):
         try:
             data = _read_json(json_data)
-        except (TypeError, ValueError):
+        except (TypeError, ValueError, RecursionError):
             data = None
         if not isinstance(data, dict):
             return validate_json(kind, json_data, context=context, **options)
@@ -1420,12 +1420,18 @@ def _decorated(infos: Any, cls: type, native: type, shadow: type) -> tuple[Any, 
 
 def _read_json(json_data: Any) -> Any:
     """The document of ``json_data`` as Pydantic reads it: ``str``, or ``bytes`` and ``bytearray`` that are UTF-8
-    (``json.loads`` would also take UTF-16 and UTF-32); a ``TypeError`` or ``ValueError`` for any other input."""
+    (``json.loads`` would also take UTF-16 and UTF-32); a ``TypeError`` or ``ValueError`` for any other input.
+
+    It is read by the reader the reference reads it with (``pydantic_core.from_json``, jiter): the same
+    nesting limit (a document nested deeper than 200 is refused, not read to the interpreter's recursion
+    limit, where ``json.loads`` gives up with a ``RecursionError``), the same numbers and the same refusals."""
+    from pydantic_core import from_json
+
     if isinstance(json_data, (bytes, bytearray)):
         json_data = bytes(json_data).decode("utf-8")
     elif not isinstance(json_data, str):
         raise TypeError(type(json_data).__name__)
-    return _json.loads(json_data)
+    return from_json(json_data)
 
 
 #: The keyword options of Pydantic's ``model_validate`` and ``model_validate_json``
@@ -1578,7 +1584,7 @@ def _wire(cls: type, native: type, shadow: type, infos: Any = None, post_init: b
         _validation_options(kind, native, "model_validate_json", _VALIDATE_JSON_OPTIONS, options)
         try:
             data = _read_json(json_data)
-        except (TypeError, ValueError):
+        except (TypeError, ValueError, RecursionError):
             # Not JSON text the reference reads (a number, text that is not JSON, bytes that are not
             # UTF-8): the native class refuses it as the reference does, naming the class.
             native.__dict__["model_validate_json"].__get__(None, kind)(json_data)
