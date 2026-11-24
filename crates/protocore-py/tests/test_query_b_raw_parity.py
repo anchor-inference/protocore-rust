@@ -50,13 +50,17 @@ def answers() -> tuple[dict, dict]:
     return _answers(str(tree)), _answers()
 
 
-def _cases() -> list[str]:
+def _probe():
     sys.path.insert(0, str(PROBE.parent))
     try:
         import test_query_b_raw_probe as probe
     finally:
         sys.path.pop(0)
-    return sorted(probe.CASES)
+    return probe
+
+
+def _cases() -> list[str]:
+    return sorted(_probe().CASES)
 
 
 @pytest.mark.parametrize("case", _cases())
@@ -77,3 +81,17 @@ def test_the_raw_stream_is_not_projected(answers: tuple[dict, dict]) -> None:
         assert stop[0] == "message_stop"
         assert "outcome" not in stop[1]
         assert "content_block_delta" in [kind for kind, _ in events]
+
+
+def test_a_registry_does_not_read_the_audit_of_one_freed_before_it() -> None:
+    """The audit of a case is found by the ``id`` of its registry; a registry
+    freed before it must not leave its payloads under an ``id`` the next one
+    is made at, or a case answers with the run_finalize of an earlier case
+    whenever the allocator reuses the address (CPython 3.12 did in about one
+    run of five)."""
+    probe = _probe()
+    for _ in range(256):
+        registry = probe.finalize_audit()
+        assert probe.FINALIZED[id(registry)] == []
+        probe.FINALIZED[id(registry)].append({"stale": True})
+        del registry

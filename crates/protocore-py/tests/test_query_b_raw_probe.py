@@ -311,6 +311,14 @@ def run(make) -> dict:
 #: case being asked saw (``finalize_audit``), by the registry's ``id``.
 FINALIZED: dict[int, list] = {}
 
+#: Every registry ``finalize_audit`` made, kept for the life of the process:
+#: the ``id`` of a registry the interpreter freed goes to the next object
+#: made, and that object (another case's registry, or an engine's own) would
+#: read the earlier case's payloads under it. Which object gets the address
+#: is the allocator's, so a probe that frees them answers differently from
+#: one run to the next, and between interpreter versions.
+AUDITED: list = []
+
 
 def finalize_audit():
     """A lifecycle registry that keeps the payload of every ``run_finalize``."""
@@ -319,7 +327,8 @@ def finalize_audit():
     from protocore.hooks import HookManager
 
     registry = HookManager()
-    seen = FINALIZED.setdefault(id(registry), [])
+    AUDITED.append(registry)
+    seen = FINALIZED[id(registry)] = []
     registry.register(HookEvent.run_finalize, RegistrationKind.observe,
                       lambda ctx: seen.append(dict(ctx.payload)), owner="audit")
     return registry
