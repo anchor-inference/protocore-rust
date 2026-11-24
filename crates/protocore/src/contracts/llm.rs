@@ -430,7 +430,7 @@ pub fn lift_verdict(
     let raw = verdict.get("reason").filter(|value| !value.is_null())?;
     let value = match raw {
         Value::String(text) => text.clone(),
-        other => other.to_string(),
+        other => crate::json_utils::marker::text(other),
     };
     let reason = value.parse::<ProviderFailureReason>().unwrap_or(R::Unknown);
     let retryable = match verdict.get("retryable") {
