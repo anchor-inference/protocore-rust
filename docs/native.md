@@ -871,6 +871,16 @@ Each now behaves as the pin, with a test that fails on `72246ae4`.
   by a resume, and a snapshot's `history` is the only field that takes a
   wider integer. Test: `test_types_big_integers.py` (40 cases against the
   pin).
+- **`model_validate` of a history** (`bench/components.py`, h=3000, not a
+  difference of behaviour): a leaf of the input (`None`, `bool`, `int`,
+  `float`, `str`) is read without the stack measure the containers keep, and
+  the record of the supplied keys of a plain dictionary is kept as two
+  buffers (`pydantic::Skeleton`) and written out the first time
+  `model_fields_set` or `exclude_unset` reads it, not as a copy of the
+  document's shape for each message. Measured against the pin, alternating,
+  on a host at load 4-6: `model_validate` x1.02-1.04 before, x0.89 after
+  (`model_dump` x0.74-0.77 on both). Test: `test_types_given_record.py` (the
+  record read back is the pin's, 48 cases).
 
 
 ### Fixed since `9655ffc1`
