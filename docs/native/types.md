@@ -391,8 +391,13 @@ What the base does now, beyond the description above (which it keeps):
   alone (`test_types_message_first_read.py`). Comparing a handed-out
   dictionary with the Rust value's map (`holds_map_exactly`) goes through the
   interpreter's accessors in the map's order, without a reference taken per
-  key or value; a dictionary in another order, a text with no UTF-8 form or a
-  value nested deeper than 24 is compared the general way.
+  key or value. A dictionary whose keys stand in another order is not equal:
+  the order is data (a dump lists the keys as the dictionary does, as on the
+  pin), so a key moved in place (`d["a"] = d.pop("a")`, `d.clear()` and
+  `d.update(...)`) is a change the engine takes up, in the history, the
+  snapshot and the request. A key that is not text, a text with no UTF-8 form
+  or a value nested deeper than 24 is compared the general way, which also
+  compares the order.
 - **A change in place reaches the native side.** The instance dictionary is
   the truth for what a field has handed out. `message_image_refs`,
   `message_tool_images` and the token estimator read a message as it stands
