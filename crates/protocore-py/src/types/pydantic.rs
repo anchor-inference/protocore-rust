@@ -404,6 +404,18 @@ pub fn json_text_to_py(py: Python<'_>, title: &str, text: &str) -> PyResult<Py<P
     }
 }
 
+/// The document a text the crate wrote is, for a dump that changes some of it
+/// and writes it again. An integer past 64 bits is in the text as its digits
+/// (`model_bigint`), which serde reads as a float: a text that may carry one is
+/// read by Python's reader, and the integer stands in the document.
+pub fn document_of_text(py: Python<'_>, text: &str) -> PyResult<Value> {
+    if crate::types::model_bigint::may_hold(text) {
+        let read = py.import("json")?.call_method1("loads", (text,))?;
+        return json_from_py(&read);
+    }
+    serde_json::from_str(text).map_err(|e| PyValueError::new_err(e.to_string()))
+}
+
 /// The same conversion for a value that has already been established as data.
 fn plain_json(obj: &Bound<'_, PyAny>) -> PyResult<Value> {
     depythonize(obj).map_err(|e| PyValueError::new_err(e.to_string()))
@@ -726,10 +738,10 @@ pub fn py_to_value_plain(obj: &Bound<'_, PyAny>) -> PyResult<(Value, bool)> {
 impl GivenFields {
     /// The record a plain document the caller handed over makes.
     pub fn from_plain(document: &Value) -> Self {
-        Self(Some(std::sync::Arc::new(Kept::Compact(
+        Self(Some(std::sync::Arc::new(Entry::new(Kept::Compact(
             Skeleton::of(document),
             std::sync::OnceLock::new(),
-        ))))
+        )))))
     }
 }
 
@@ -1731,7 +1743,134 @@ impl DumpOptions {
 /// true answer to what a caller left unset on it — asking for one says so
 /// rather than inventing it.
 #[derive(Clone, Debug, Default)]
-pub struct GivenFields(Option<std::sync::Arc<Kept>>);
+pub struct GivenFields(Option<std::sync::Arc<Entry>>);
+
+/// A record, and where a model made as a field of another reads it from.
+#[derive(Debug)]
+struct Entry {
+    kept: Kept,
+    /// Set once, on a model read out of another's field: its record is the
+    /// one its parent holds at that place ([`GivenFields::redirect_under`]).
+    under: std::sync::OnceLock<Box<Under>>,
+}
+
+impl Entry {
+    fn new(kept: Kept) -> Self {
+        Self {
+            kept,
+            under: std::sync::OnceLock::new(),
+        }
+    }
+
+    /// The record kept as the model was built, when it is the model's own.
+    fn own(&self) -> Option<&Kept> {
+        self.under.get().is_none().then_some(&self.kept)
+    }
+}
+
+/// One step down a record.
+#[derive(Clone, Debug)]
+pub enum Down {
+    Key(String),
+    Index(usize),
+}
+
+/// The place of a nested model's record in its parent's.
+#[derive(Debug)]
+struct Under {
+    parent: GivenFields,
+    path: Vec<Down>,
+    /// The record found there, once asked for (`None`: the parent holds no
+    /// record of a model at that place).
+    found: std::sync::OnceLock<Option<Value>>,
+}
+
+impl Under {
+    fn record(&self) -> Option<&Value> {
+        // Not `get_or_init`: the parent's record may take the GIL while
+        // another thread holding it waits for this cell. Two threads that
+        // both find the record find the same one; the first set stands.
+        if self.found.get().is_none() {
+            let _ = self.found.set(self.find());
+        }
+        self.found.get().and_then(Option::as_ref)
+    }
+
+    fn find(&self) -> Option<Value> {
+        let mut at = self.parent.record()?;
+        for step in &self.path {
+            at = match (step, at) {
+                (Down::Key(key), Value::Object(map)) => map.get(key)?,
+                (Down::Index(index), Value::Array(items)) => items.get(*index)?,
+                _ => return None,
+            };
+        }
+        matches!(at, Value::Object(_)).then(|| at.clone())
+    }
+}
+
+thread_local! {
+    /// What the next [`NativePart::Under`](crate::types::model::NativePart)
+    /// read of a model hands it.
+    static UNDER: std::cell::RefCell<Option<(GivenFields, Vec<Down>)>> =
+        const { std::cell::RefCell::new(None) };
+}
+
+/// The parent and the path [`nest_under`] left for the model it is reading.
+pub fn take_under() -> Option<(GivenFields, Vec<Down>)> {
+    UNDER.with(|slot| slot.borrow_mut().take())
+}
+
+/// Give every native model in `value` (a model, or the lists, tuples and
+/// dictionaries of them) the record `parent` holds at `path` plus the step
+/// down to it.
+pub fn nest_under(
+    value: &Bound<'_, PyAny>,
+    parent: &GivenFields,
+    path: &mut Vec<Down>,
+    depth: usize,
+) -> PyResult<()> {
+    if value.is_none()
+        || value.is_instance_of::<pyo3::types::PyString>()
+        || value.is_instance_of::<pyo3::types::PyBool>()
+        || value.is_instance_of::<pyo3::types::PyInt>()
+        || depth > 4
+    {
+        return Ok(());
+    }
+    if let Ok(items) = value.cast::<PyList>() {
+        for (index, item) in items.iter().enumerate() {
+            path.push(Down::Index(index));
+            nest_under(&item, parent, path, depth + 1)?;
+            path.pop();
+        }
+        return Ok(());
+    }
+    if let Ok(items) = value.cast::<PyTuple>() {
+        for (index, item) in items.iter().enumerate() {
+            path.push(Down::Index(index));
+            nest_under(&item, parent, path, depth + 1)?;
+            path.pop();
+        }
+        return Ok(());
+    }
+    if let Ok(entries) = value.cast::<PyDict>() {
+        for (key, item) in entries.iter() {
+            let Ok(key) = key.extract::<String>() else {
+                continue;
+            };
+            path.push(Down::Key(key));
+            nest_under(&item, parent, path, depth + 1)?;
+            path.pop();
+        }
+        return Ok(());
+    }
+    UNDER.with(|slot| *slot.borrow_mut() = Some((parent.clone(), path.clone())));
+    let read = crate::types::model::native_read(value, crate::types::model::NativePart::Under);
+    // A value no native class reads left the payload where it was put.
+    UNDER.with(|slot| slot.borrow_mut().take());
+    read.transpose().map(drop)
+}
 
 /// A record as it was kept: written out, or the names of a flat input (every
 /// value whole), written out the first time a reader asks for the record.
@@ -1919,16 +2058,16 @@ impl GivenFields {
 
     /// The record a caller's input makes.
     pub fn of(value: Value) -> Self {
-        Self(Some(std::sync::Arc::new(Kept::Shaped(value))))
+        Self(Some(std::sync::Arc::new(Entry::new(Kept::Shaped(value)))))
     }
 
     /// The record of an input that supplied `names`, each value whole (no
     /// model under any of them).
     pub fn flat(names: Vec<std::borrow::Cow<'static, str>>) -> Self {
-        Self(Some(std::sync::Arc::new(Kept::Flat(
+        Self(Some(std::sync::Arc::new(Entry::new(Kept::Flat(
             names,
             std::sync::OnceLock::new(),
-        ))))
+        )))))
     }
 
     /// The record the keywords of a constructor call make.
@@ -1945,10 +2084,10 @@ impl GivenFields {
     /// of which holds so many models that copying their records is the cost
     /// of the call.
     pub fn of_keywords_later(fields: Vec<(String, LaterField)>) -> Self {
-        Self(Some(std::sync::Arc::new(Kept::Later(
+        Self(Some(std::sync::Arc::new(Entry::new(Kept::Later(
             fields,
             std::sync::OnceLock::new(),
-        ))))
+        )))))
     }
 
     /// The record of one keyword's value, written out
@@ -1973,7 +2112,7 @@ impl GivenFields {
             return Ok(self.clone());
         };
         // A flat record stays flat under an update of whole values.
-        if let Some(Kept::Flat(names, _)) = self.0.as_deref()
+        if let Some(Kept::Flat(names, _)) = self.0.as_deref().and_then(Entry::own)
             && update.iter().all(|(key, value)| {
                 key.is_instance_of::<pyo3::types::PyString>()
                     && (value.is_none()
@@ -2005,7 +2144,29 @@ impl GivenFields {
     }
 
     fn record(&self) -> Option<&Value> {
-        self.0.as_deref().map(Kept::value)
+        let entry = self.0.as_deref()?;
+        if let Some(under) = entry.under.get()
+            && let Some(found) = under.record()
+        {
+            return Some(found);
+        }
+        Some(entry.kept.value())
+    }
+
+    /// Say that this is the record of a model made as a field of the one
+    /// `parent` is the record of, at `path`: it reads as what `parent`
+    /// holds there when it holds a record of a model there. Once: the first
+    /// place stands.
+    pub fn redirect_under(&self, parent: &GivenFields, path: Vec<Down>) {
+        if let Some(entry) = self.0.as_deref()
+            && parent.is_recorded()
+        {
+            let _ = entry.under.set(Box::new(Under {
+                parent: parent.clone(),
+                path,
+                found: std::sync::OnceLock::new(),
+            }));
+        }
     }
 
     /// The record itself (`None`: no record was kept).
@@ -2021,10 +2182,10 @@ impl GivenFields {
     /// Whether the record says a caller supplied `name` (no when no record
     /// was kept).
     pub fn names_field(&self, name: &str) -> bool {
-        match self.0.as_deref() {
+        match self.0.as_deref().map(|entry| (entry, entry.own())) {
             None => false,
-            Some(Kept::Flat(names, _)) => names.iter().any(|known| known == name),
-            Some(Kept::Later(fields, written)) if written.get().is_none() => {
+            Some((_, Some(Kept::Flat(names, _)))) => names.iter().any(|known| known == name),
+            Some((_, Some(Kept::Later(fields, written)))) if written.get().is_none() => {
                 fields.iter().any(|(known, _)| known == name)
             }
             Some(_) => {
@@ -2036,12 +2197,12 @@ impl GivenFields {
     /// `model_fields_set`: the names the record says a caller supplied (none
     /// when no record was kept).
     pub fn names(&self) -> Vec<String> {
-        if let Some(Kept::Flat(names, _)) = self.0.as_deref() {
+        if let Some(Kept::Flat(names, _)) = self.0.as_deref().and_then(Entry::own) {
             return names.iter().map(|name| name.to_string()).collect();
         }
         // The names of a record written later are its keywords, in the
         // order the record lists them; nothing under them is written out.
-        if let Some(Kept::Later(fields, written)) = self.0.as_deref()
+        if let Some(Kept::Later(fields, written)) = self.0.as_deref().and_then(Entry::own)
             && written.get().is_none()
         {
             let keys: serde_json::Map<String, Value> = fields

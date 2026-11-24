@@ -1694,6 +1694,34 @@ fn model_spec(py: Python<'_>, name: &str) -> Option<&'static ModelSpec> {
     index.get(name).map(|i| &MODELS[*i])
 }
 
+/// Whether `annotation` names a model: a name that starts a capital and is
+/// neither a typing construct nor an enumeration (`list[ToolResultImage]`,
+/// `ContentBlock | None`), the alias of a union of models included.
+pub(crate) fn holds_model_annotation(py: Python<'_>, annotation: &str) -> bool {
+    const TYPING: &[&str] = &[
+        "Any",
+        "Literal",
+        "Annotated",
+        "Optional",
+        "Union",
+        "Sequence",
+        "Mapping",
+        "MutableSequence",
+        "MutableMapping",
+        "MutableSet",
+        "AbstractSet",
+        "Iterable",
+        "None",
+    ];
+    annotation
+        .split(|c: char| !(c.is_ascii_alphanumeric() || c == '_'))
+        .any(|word| {
+            word.starts_with(|c: char| c.is_ascii_uppercase())
+                && !TYPING.contains(&word)
+                && !is_enum(py, word)
+        })
+}
+
 /// Whether the catalog declares an enumeration named `name`.
 fn is_enum(py: Python<'_>, name: &str) -> bool {
     static NAMES: pyo3::sync::PyOnceLock<std::collections::HashSet<&'static str>> =
@@ -1863,6 +1891,21 @@ pub(crate) fn model_reduce(slf: &Bound<'_, PyAny>) -> PyResult<Py<PyAny>> {
         return Ok(reduce.call0()?.unbind());
     }
     let payload = crate::types::pydantic::while_reading_back(|| slf.call_method0("model_dump"))?;
+    // Read back by validating, the dump must name what the caller supplied
+    // and no more: a field the dump adds is one `model_fields_set` of what
+    // is read back would call supplied (`ConstantGroup`).
+    if let Ok(dict) = payload.cast::<PyDict>()
+        && let Ok(set) = slf.getattr(pyo3::intern!(py, "model_fields_set"))
+    {
+        let unset: Vec<Bound<'_, PyAny>> = dict
+            .keys()
+            .iter()
+            .filter(|name| !set.contains(name).unwrap_or(true))
+            .collect();
+        for name in unset {
+            dict.del_item(name)?;
+        }
+    }
     let builder = slf.get_type().getattr("model_validate")?;
     Ok((builder, (payload,)).into_pyobject(py)?.into_any().unbind())
 }
