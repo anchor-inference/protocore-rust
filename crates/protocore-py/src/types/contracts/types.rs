@@ -1167,8 +1167,12 @@ pub(crate) fn message_standing_printed(
             |print: &mut Option<std::sync::Arc<crate::types::model::DataPrint>>| match &metadata {
                 Some(held) => held.cast_exact::<pyo3::types::PyDict>().is_ok_and(|held| {
                     if print.as_ref().is_some_and(|print| print.matches(held)) {
+                        #[cfg(feature = "rt-testing")]
+                        PRINT_HITS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
                         return true;
                     }
+                    #[cfg(feature = "rt-testing")]
+                    VALUE_COMPARES.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
                     let equal = crate::types::model::holds_map_exactly(held, &known.metadata);
                     if equal {
                         *print = crate::types::model::DataPrint::of(held).map(std::sync::Arc::new);
