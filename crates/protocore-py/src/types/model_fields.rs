@@ -40,6 +40,10 @@ pub(crate) struct Layout {
     module: &'static str,
     /// The annotation holds what JSON reads back as it is.
     scalar: Vec<bool>,
+    /// The annotation is a mapping or a sequence: what a first read of the
+    /// field makes is an object a caller can change in place, and the rest of
+    /// the model's fields are not read with it.
+    container: Vec<bool>,
     position: HashMap<&'static str, usize>,
     /// The object each field holds on an instance built from no input, where
     /// that is a number or text: a value equal to it reads back as that same
@@ -51,6 +55,13 @@ impl Layout {
     /// Whether the model declares a field `name`.
     pub(crate) fn declares(&self, name: &str) -> bool {
         self.position.contains_key(name)
+    }
+
+    /// Whether the model declares `name` as a mapping or a sequence.
+    pub(crate) fn is_container(&self, name: &str) -> bool {
+        self.position
+            .get(name)
+            .is_some_and(|index| self.container[*index])
     }
 
     /// The position of `name`, looked for at `hint` first: a value
@@ -73,6 +84,9 @@ const SCALARS: &[&str] = &[
     "bool | None",
     "str | None",
 ];
+
+/// The heads of the annotations of a mapping or a sequence field.
+const CONTAINERS: &[&str] = &["dict[", "list[", "tuple[", "Sequence["];
 
 type Pairs = Vec<(&'static str, Py<PyAny>)>;
 
@@ -107,6 +121,10 @@ pub(crate) fn layout(py: Python<'_>, model: &str) -> &'static Layout {
         scalar: declared
             .iter()
             .map(|(_, a, _)| SCALARS.contains(a))
+            .collect(),
+        container: declared
+            .iter()
+            .map(|(_, a, _)| CONTAINERS.iter().any(|head| a.starts_with(head)))
             .collect(),
         position: declared
             .iter()

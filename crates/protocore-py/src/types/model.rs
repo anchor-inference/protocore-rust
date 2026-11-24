@@ -196,7 +196,330 @@ pub fn holds_exactly(obj: &Bound<'_, PyAny>, value: &Value) -> bool {
 }
 
 /// [`holds_exactly`] for a mapping.
+///
+/// Read through the interpreter's own accessors, without a reference taken
+/// for any key or value, and with the map's keys in step with the
+/// dictionary's: a dictionary that holds what the map holds almost always
+/// holds it in the map's order (the map was read from it), so no key is
+/// looked up. A dictionary in another order, or one nested deeper than
+/// [`FAST_DEPTH`], is read the general way.
 pub fn holds_map_exactly(dict: &Bound<'_, PyDict>, map: &serde_json::Map<String, Value>) -> bool {
+    // SAFETY: `dict` is a live dictionary under the GIL held by the bound
+    // reference; no Python code runs while the borrowed items are read.
+    match unsafe { quick_map(dict.as_ptr(), map, 0) } {
+        Some(answer) => answer,
+        None => holds_map_exactly_general(dict, map),
+    }
+}
+
+/// How deep the quick comparison goes before it leaves a value to the general one.
+const FAST_DEPTH: usize = 24;
+
+/// Whether the dictionary `object` holds exactly `map`'s data in `map`'s
+/// order; `None` when it cannot tell (another order, a value too deep).
+///
+/// # Safety
+/// `object` is a live object and the GIL is held; nothing runs Python code
+/// while this reads.
+unsafe fn quick_map(
+    object: *mut pyo3::ffi::PyObject,
+    map: &serde_json::Map<String, Value>,
+    depth: usize,
+) -> Option<bool> {
+    use pyo3::ffi;
+    if depth > FAST_DEPTH {
+        return None;
+    }
+    // SAFETY: the caller's.
+    unsafe {
+        if ffi::Py_TYPE(object) != std::ptr::addr_of_mut!(ffi::PyDict_Type) {
+            return Some(false);
+        }
+        if usize::try_from(ffi::PyDict_Size(object)).ok() != Some(map.len()) {
+            return Some(false);
+        }
+        let mut at: ffi::Py_ssize_t = 0;
+        let mut key = std::ptr::null_mut();
+        let mut value = std::ptr::null_mut();
+        for (name, expected) in map {
+            if ffi::PyDict_Next(object, &mut at, &mut key, &mut value) == 0 {
+                return Some(false);
+            }
+            match quick_text(key) {
+                Some(text) if text == name => {}
+                // Another order, or not text: the general comparison says.
+                _ => return None,
+            }
+            match quick_value(value, expected, depth + 1) {
+                Some(true) => {}
+                other => return other,
+            }
+        }
+        Some(true)
+    }
+}
+
+/// The text of an exact `str`, `None` for another object (or a text that
+/// holds a lone surrogate, which has no UTF-8 form).
+///
+/// # Safety
+/// `object` is a live object and the GIL is held.
+unsafe fn quick_text<'a>(object: *mut pyo3::ffi::PyObject) -> Option<&'a str> {
+    use pyo3::ffi;
+    // SAFETY: the caller's; the buffer belongs to `object` (cached in it) and
+    // is read before anything can free it.
+    unsafe {
+        if ffi::Py_TYPE(object) != std::ptr::addr_of_mut!(ffi::PyUnicode_Type) {
+            return None;
+        }
+        let mut len: ffi::Py_ssize_t = 0;
+        let bytes = ffi::PyUnicode_AsUTF8AndSize(object, &mut len);
+        if bytes.is_null() {
+            ffi::PyErr_Clear();
+            return None;
+        }
+        std::str::from_utf8(std::slice::from_raw_parts(
+            bytes.cast::<u8>(),
+            usize::try_from(len).ok()?,
+        ))
+        .ok()
+    }
+}
+
+/// [`quick_map`] for any value: `Some(false)` is a difference, `None` that
+/// the general comparison has to say.
+///
+/// # Safety
+/// As [`quick_map`].
+unsafe fn quick_value(
+    object: *mut pyo3::ffi::PyObject,
+    expected: &Value,
+    depth: usize,
+) -> Option<bool> {
+    use pyo3::ffi;
+    // SAFETY: the caller's.
+    unsafe {
+        let kind = ffi::Py_TYPE(object);
+        match expected {
+            Value::Null => Some(object == ffi::Py_None()),
+            Value::Bool(flag) => Some(
+                kind == std::ptr::addr_of_mut!(ffi::PyBool_Type)
+                    && (object == ffi::Py_True()) == *flag,
+            ),
+            Value::String(text) => match quick_text(object) {
+                Some(held) => Some(held == text),
+                // Not an exact `str`, or no UTF-8 form: the general one.
+                None => None,
+            },
+            Value::Number(number) => {
+                if kind == std::ptr::addr_of_mut!(ffi::PyLong_Type) {
+                    let (wanted, read) = match (number.as_i64(), number.as_u64()) {
+                        (Some(n), _) => (i128::from(n), i128::from(ffi::PyLong_AsLongLong(object))),
+                        (None, Some(n)) => (
+                            i128::from(n),
+                            i128::from(ffi::PyLong_AsUnsignedLongLong(object)),
+                        ),
+                        _ => return Some(false),
+                    };
+                    if !ffi::PyErr_Occurred().is_null() {
+                        // Out of range of a 64-bit number: not this one.
+                        ffi::PyErr_Clear();
+                        return Some(false);
+                    }
+                    Some(wanted == read)
+                } else if kind == std::ptr::addr_of_mut!(ffi::PyFloat_Type) {
+                    Some(number.is_f64() && Some(ffi::PyFloat_AsDouble(object)) == number.as_f64())
+                } else {
+                    Some(false)
+                }
+            }
+            Value::Array(items) => {
+                if kind != std::ptr::addr_of_mut!(ffi::PyList_Type) {
+                    return Some(false);
+                }
+                if usize::try_from(ffi::PyList_Size(object)).ok() != Some(items.len()) {
+                    return Some(false);
+                }
+                if depth > FAST_DEPTH {
+                    return None;
+                }
+                for (at, item) in items.iter().enumerate() {
+                    let held = ffi::PyList_GetItem(object, at as ffi::Py_ssize_t);
+                    match quick_value(held, item, depth + 1) {
+                        Some(true) => {}
+                        other => return other,
+                    }
+                }
+                Some(true)
+            }
+            Value::Object(map) => quick_map(object, map, depth),
+        }
+    }
+}
+
+/// The shape of a mapping of plain data as it was when it was found equal
+/// to a Rust value: which dictionaries and lists, in which order, holding
+/// which objects. The objects at the leaves (`None`, exact `str`, `int`,
+/// `bool` and `float`, which nothing changes in place) are held, so the
+/// same object at a place is the same value. A mapping with the same shape
+/// and the same leaf objects holds what it held, with no comparison of
+/// values.
+pub struct DataPrint(Vec<PrintNode>);
+
+enum PrintNode {
+    Leaf(Py<PyAny>),
+    Dict(usize),
+    List(usize),
+}
+
+/// How many nodes a print keeps, and how deep it goes.
+const PRINT_NODES: usize = 96;
+const PRINT_DEPTH: usize = 8;
+
+impl DataPrint {
+    /// The print of `dict`, which the caller found equal to a Rust value;
+    /// `None` when it holds anything but plain data (or is larger than a
+    /// print is for).
+    pub fn of(dict: &Bound<'_, PyDict>) -> Option<Self> {
+        let mut nodes = Vec::new();
+        // SAFETY: `dict` is live under the GIL; no Python code runs.
+        unsafe { Self::take(dict.py(), dict.as_ptr(), &mut nodes, 0)? };
+        Some(Self(nodes))
+    }
+
+    /// # Safety
+    /// `object` is a live object and the GIL is held; nothing runs Python code.
+    unsafe fn take(
+        py: Python<'_>,
+        object: *mut pyo3::ffi::PyObject,
+        nodes: &mut Vec<PrintNode>,
+        depth: usize,
+    ) -> Option<()> {
+        use pyo3::ffi;
+        if depth > PRINT_DEPTH || nodes.len() > PRINT_NODES {
+            return None;
+        }
+        // SAFETY: the caller's; borrowed items of live containers.
+        unsafe {
+            let kind = ffi::Py_TYPE(object);
+            if kind == std::ptr::addr_of_mut!(ffi::PyDict_Type) {
+                nodes.push(PrintNode::Dict(
+                    usize::try_from(ffi::PyDict_Size(object)).ok()?,
+                ));
+                let mut at: ffi::Py_ssize_t = 0;
+                let mut key = std::ptr::null_mut();
+                let mut value = std::ptr::null_mut();
+                while ffi::PyDict_Next(object, &mut at, &mut key, &mut value) != 0 {
+                    if !is_plain_leaf(key) {
+                        return None;
+                    }
+                    nodes.push(PrintNode::Leaf(Bound::from_borrowed_ptr(py, key).unbind()));
+                    Self::take(py, value, nodes, depth + 1)?;
+                }
+            } else if kind == std::ptr::addr_of_mut!(ffi::PyList_Type) {
+                let len = usize::try_from(ffi::PyList_Size(object)).ok()?;
+                nodes.push(PrintNode::List(len));
+                for at in 0..len {
+                    Self::take(
+                        py,
+                        ffi::PyList_GetItem(object, at as ffi::Py_ssize_t),
+                        nodes,
+                        depth + 1,
+                    )?;
+                }
+            } else if is_plain_leaf(object) {
+                nodes.push(PrintNode::Leaf(
+                    Bound::from_borrowed_ptr(py, object).unbind(),
+                ));
+            } else {
+                return None;
+            }
+        }
+        Some(())
+    }
+
+    /// Whether `dict` has the shape and the leaf objects this print has.
+    pub fn matches(&self, dict: &Bound<'_, PyDict>) -> bool {
+        let mut at = 0;
+        // SAFETY: `dict` is live under the GIL; no Python code runs.
+        let same = unsafe { self.same(dict.as_ptr(), &mut at) };
+        same && at == self.0.len()
+    }
+
+    /// # Safety
+    /// As [`Self::take`].
+    unsafe fn same(&self, object: *mut pyo3::ffi::PyObject, at: &mut usize) -> bool {
+        use pyo3::ffi;
+        let Some(node) = self.0.get(*at) else {
+            return false;
+        };
+        *at += 1;
+        // SAFETY: the caller's.
+        unsafe {
+            match node {
+                PrintNode::Leaf(held) => held.as_ptr() == object,
+                PrintNode::Dict(len) => {
+                    if ffi::Py_TYPE(object) != std::ptr::addr_of_mut!(ffi::PyDict_Type)
+                        || usize::try_from(ffi::PyDict_Size(object)).ok() != Some(*len)
+                    {
+                        return false;
+                    }
+                    let mut next: ffi::Py_ssize_t = 0;
+                    let mut key = std::ptr::null_mut();
+                    let mut value = std::ptr::null_mut();
+                    for _ in 0..*len {
+                        if ffi::PyDict_Next(object, &mut next, &mut key, &mut value) == 0 {
+                            return false;
+                        }
+                        match self.0.get(*at) {
+                            Some(PrintNode::Leaf(held)) if held.as_ptr() == key => *at += 1,
+                            _ => return false,
+                        }
+                        if !self.same(value, at) {
+                            return false;
+                        }
+                    }
+                    true
+                }
+                PrintNode::List(len) => {
+                    if ffi::Py_TYPE(object) != std::ptr::addr_of_mut!(ffi::PyList_Type)
+                        || usize::try_from(ffi::PyList_Size(object)).ok() != Some(*len)
+                    {
+                        return false;
+                    }
+                    for index in 0..*len {
+                        if !self.same(ffi::PyList_GetItem(object, index as ffi::Py_ssize_t), at) {
+                            return false;
+                        }
+                    }
+                    true
+                }
+            }
+        }
+    }
+}
+
+/// Whether `object` is `None` or exactly a `str`, `int`, `bool` or `float`.
+///
+/// # Safety
+/// `object` is a live object and the GIL is held.
+unsafe fn is_plain_leaf(object: *mut pyo3::ffi::PyObject) -> bool {
+    use pyo3::ffi;
+    // SAFETY: the caller's; the type objects are the interpreter's statics.
+    unsafe {
+        let kind = ffi::Py_TYPE(object);
+        object == ffi::Py_None()
+            || kind == std::ptr::addr_of_mut!(ffi::PyUnicode_Type)
+            || kind == std::ptr::addr_of_mut!(ffi::PyLong_Type)
+            || kind == std::ptr::addr_of_mut!(ffi::PyBool_Type)
+            || kind == std::ptr::addr_of_mut!(ffi::PyFloat_Type)
+    }
+}
+
+fn holds_map_exactly_general(
+    dict: &Bound<'_, PyDict>,
+    map: &serde_json::Map<String, Value>,
+) -> bool {
     if dict.len() != map.len() {
         return false;
     }
@@ -1405,10 +1728,13 @@ pub fn read_field(
 ) -> PyResult<Py<PyAny>> {
     let py = obj.py();
     let dict = instance_dict(obj)?;
-    let declared = crate::types::model_fields::layout(py, model)
-        .names
-        .contains(&name);
-    let found = match dict.is_empty() {
+    let layout = crate::types::model_fields::layout(py, model);
+    let declared = layout.declares(name);
+    // A field a caller can change in place (a mapping, a sequence) read on an
+    // instance nothing has read: only that field is made. The model's other
+    // fields are not read with it, and a read of one of them later makes it
+    // as a field held back until now is made.
+    let found = match dict.is_empty() && !(declared && layout.is_container(name)) {
         // The first read: every field nobody can change goes into the
         // dictionary, and the one asked for.
         true => {

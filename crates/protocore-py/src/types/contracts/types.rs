@@ -960,16 +960,60 @@ fn held_alone<'py>(message: &Bound<'py, PyAny>) -> PyResult<HeldAlone<'py>> {
     }
     // Last, as the dearest: a key that is not a declared field (a write
     // past the model) may hold anything.
-    let declared = &crate::types::model_fields::layout(py, "Message").names;
-    for key in dict.keys() {
-        let Ok(key) = key.cast_exact::<pyo3::types::PyString>() else {
-            return Ok(None);
-        };
-        if !declared.contains(&key.to_str()?) {
-            return Ok(None);
+    static DECLARED: pyo3::sync::PyOnceLock<&'static crate::types::model_fields::Layout> =
+        pyo3::sync::PyOnceLock::new();
+    let layout = DECLARED.get_or_init(py, || crate::types::model_fields::layout(py, "Message"));
+    // SAFETY: a borrowed walk of a live dictionary under the GIL, no Python
+    // code runs; the declared names are interned, so a key the dictionary
+    // holds under one is that very object.
+    unsafe {
+        let mut at: pyo3::ffi::Py_ssize_t = 0;
+        let mut key = std::ptr::null_mut();
+        let mut value = std::ptr::null_mut();
+        while pyo3::ffi::PyDict_Next(dict.as_ptr(), &mut at, &mut key, &mut value) != 0 {
+            if layout.keys.iter().any(|declared| declared.as_ptr() == key) {
+                continue;
+            }
+            let key = Bound::from_borrowed_ptr(py, key);
+            let Ok(key) = key.cast_exact::<pyo3::types::PyString>() else {
+                return Ok(None);
+            };
+            if !layout.names.contains(&key.to_str()?) {
+                return Ok(None);
+            }
         }
     }
     Ok(Some((dict, taken)))
+}
+
+/// Whether no weak reference names `message`, read from the object's list of
+/// them without a call; `None` for an object that is not exactly a native
+/// `Message`, which the caller asks the interpreter's way.
+pub(crate) fn has_no_weakrefs(message: &Bound<'_, PyAny>) -> PyResult<Option<bool>> {
+    static OFFSET: pyo3::sync::PyOnceLock<isize> = pyo3::sync::PyOnceLock::new();
+    if !message.is_exact_instance_of::<PyMessage>() {
+        return Ok(None);
+    }
+    let py = message.py();
+    let offset = *OFFSET.get_or_try_init(py, || -> PyResult<isize> {
+        py.get_type::<PyMessage>()
+            .getattr(pyo3::intern!(py, "__weakrefoffset__"))?
+            .extract::<isize>()
+    })?;
+    if offset <= 0 {
+        return Ok(None);
+    }
+    // SAFETY: `message` is an instance of `PyMessage` itself, whose layout
+    // carries the list of its weak references at the positive offset the
+    // class publishes; the slot is null or the list's head.
+    let head = unsafe {
+        *message
+            .as_ptr()
+            .cast::<u8>()
+            .offset(offset)
+            .cast::<*mut pyo3::ffi::PyObject>()
+    };
+    Ok(Some(head.is_null()))
 }
 
 /// The allocation a native message was made over, whatever Python has done
@@ -1000,10 +1044,19 @@ pub(crate) fn message_standing(
     message: &Bound<'_, PyAny>,
     known: &std::sync::Arc<core::Message>,
 ) -> PyResult<Standing> {
-    message_standing_knowing(message, known, &mut None)
+    message_standing_printed(message, known, &mut None, &mut None)
 }
 
-/// How many times [`message_standing_knowing`] compared a message's blocks
+/// [`message_standing_printed`] for a holder that keeps no print.
+pub(crate) fn message_standing_knowing(
+    message: &Bound<'_, PyAny>,
+    known: &std::sync::Arc<core::Message>,
+    rest_known: &mut Option<bool>,
+) -> PyResult<Standing> {
+    message_standing_printed(message, known, rest_known, &mut None)
+}
+
+/// How many times [`message_standing_printed`] compared a message's blocks
 /// and reasoning items with its own allocation's, for the binding's tests.
 #[cfg(feature = "rt-testing")]
 static REST_COMPARES: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
@@ -1014,16 +1067,36 @@ pub(crate) fn rest_compares() -> u64 {
     REST_COMPARES.load(std::sync::atomic::Ordering::Relaxed)
 }
 
+/// How many times a look found a message's metadata equal to what its holder
+/// knew by the print of its shape, and how many times by comparing the values.
+#[cfg(feature = "rt-testing")]
+static PRINT_HITS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+#[cfg(feature = "rt-testing")]
+static VALUE_COMPARES: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+/// See [`PRINT_HITS`]: `(by print, by values)`.
+#[cfg(feature = "rt-testing")]
+pub(crate) fn metadata_compares() -> (u64, u64) {
+    use std::sync::atomic::Ordering::Relaxed;
+    (PRINT_HITS.load(Relaxed), VALUE_COMPARES.load(Relaxed))
+}
+
 /// [`message_standing`] for a holder that asks again and again about the
 /// same message against the same `known`: `rest_known` keeps whether
 /// `known`'s blocks and reasoning items are the Rust value's, which the
 /// first answer that needs it compares and every later one reads. The
 /// holder empties it when it takes another `known` for the message (a
 /// message's own Rust value never changes).
-pub(crate) fn message_standing_knowing(
+///
+/// `print` is the shape of the metadata dictionary when it was last found
+/// equal to `known`'s metadata: a dictionary with that shape and those leaf
+/// objects holds the same data, and is passed without a comparison. The
+/// holder empties it together with `rest_known`.
+pub(crate) fn message_standing_printed(
     message: &Bound<'_, PyAny>,
     known: &std::sync::Arc<core::Message>,
     rest_known: &mut Option<bool>,
+    print: &mut Option<std::sync::Arc<crate::types::model::DataPrint>>,
 ) -> PyResult<Standing> {
     static OFFSET: pyo3::sync::PyOnceLock<isize> = pyo3::sync::PyOnceLock::new();
     let Ok(native) = message.cast::<PyMessage>() else {
@@ -1097,6 +1170,22 @@ pub(crate) fn message_standing_knowing(
                 .is_ok_and(|held| crate::types::model::holds_map_exactly(held, &value.metadata)),
             None => value.metadata == inner.metadata,
         };
+        // The same against `known`, by the print when the dictionary has the
+        // shape it was found equal in.
+        let metadata_of_known =
+            |print: &mut Option<std::sync::Arc<crate::types::model::DataPrint>>| match &metadata {
+                Some(held) => held.cast_exact::<pyo3::types::PyDict>().is_ok_and(|held| {
+                    if print.as_ref().is_some_and(|print| print.matches(held)) {
+                        return true;
+                    }
+                    let equal = crate::types::model::holds_map_exactly(held, &known.metadata);
+                    if equal {
+                        *print = crate::types::model::DataPrint::of(held).map(std::sync::Arc::new);
+                    }
+                    equal
+                }),
+                None => known.metadata == inner.metadata,
+            };
         // `known` differs from the Rust value only where an earlier look
         // found a change: its blocks and reasoning items are compared only
         // then.
@@ -1107,7 +1196,7 @@ pub(crate) fn message_standing_knowing(
                 known.content_blocks == inner.content_blocks
                     && known.reasoning_items == inner.reasoning_items
             });
-        if rest_is_known && metadata_of(known) {
+        if rest_is_known && metadata_of_known(print) {
             return Ok(Standing::Same);
         }
         if metadata_of(inner) {
