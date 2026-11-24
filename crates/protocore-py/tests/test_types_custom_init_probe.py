@@ -151,6 +151,11 @@ def main() -> dict:
             self._private = 5
             EVENTS.append(("late", self.role, self.tag, self._private, sorted(self.model_fields_set)))
 
+    class Elsewhere(Early):
+        pass
+
+    Elsewhere.__module__ = "pkg.mod"
+
     class Reshaped(Message):
         tag: str = "t"
 
@@ -186,6 +191,8 @@ def main() -> dict:
     out["Renamed model_validate"] = call(lambda: Renamed.model_validate({"who": "assistant"}))
     out["Renamed model_validate_json"] = call(lambda: Renamed.model_validate_json('{"who": "assistant"}'))
     out["Early()"] = call(lambda: Early(role="user", tag="q"))
+    out["Elsewhere()"] = call(lambda: Elsewhere(role="user", tag="q"))
+    out["Elsewhere model_validate"] = call(lambda: Elsewhere.model_validate({"role": "user"}))
     out["Early model_validate"] = call(lambda: Early.model_validate({"role": "user"}))
     out["Reshaped(name=)"] = call(lambda: Reshaped(name="n"))
     out["Reshaped model_validate"] = call(lambda: Reshaped.model_validate({"name": "n"}))

@@ -45,16 +45,20 @@ def answers(python: str, probe: Path, *args: str) -> dict:
     return json.loads(out.stdout)
 
 
-def pinned_and_wheel(probe: Path) -> tuple[dict, dict]:
+def pinned_and_wheel(probe: Path, same_interpreter: bool = False) -> tuple[dict, dict]:
     tree = pinned_tree()
     assert (tree / "protocore").is_dir(), f"no pinned checkout at {tree}; set PROTOCORE_PINNED_TREE"
-    return answers(reference_python(), probe, str(tree)), answers(sys.executable, probe)
+    return answers(sys.executable if same_interpreter else reference_python(), probe, str(tree)), answers(sys.executable, probe)
 
 
-def fixture_of(probe: Path):
+def fixture_of(probe: Path, same_interpreter: bool = False):
+    """The fixture of a test's probe. ``same_interpreter`` asks the pin on the interpreter running the
+    wheel, for a probe whose answers carry what CPython of that version writes (the text of an
+    ``AttributeError`` names the type as the version names it)."""
+
     @pytest.fixture(scope="module", name="answers")
     def both() -> tuple[dict, dict]:
-        return pinned_and_wheel(probe)
+        return pinned_and_wheel(probe, same_interpreter)
 
     return both
 
