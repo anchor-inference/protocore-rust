@@ -123,6 +123,78 @@ def main() -> dict:
             except Exception as error:  # noqa: BLE001
                 EVENTS.append(("second init", type(error).__name__))
 
+    class Positional(Message):
+        def __init__(self, text, *rest, **data):
+            EVENTS.append(("init", text, rest))
+            super().__init__(**data)
+            EVENTS.append(("init", "end", self.role))
+
+    class Renamed(Message):
+        def __init__(self, **data):
+            EVENTS.append(("init", "start", sorted(data)))
+            data["role"] = data.pop("who", "user")
+            super().__init__(**data)
+            EVENTS.append(("init", "end", self.role))
+
+    class Early(Message):
+        tag: str = "t"
+
+        def __init__(self, **data):
+            for name in ("role", "tag", "model_fields_set", "created_at"):
+                try:
+                    EVENTS.append(("early", name, norm(getattr(self, name))))
+                except AttributeError as error:
+                    EVENTS.append(("early", name, type(error).__name__, str(error)))
+            EVENTS.append(("early", "class", type(self).__name__ if False else self.__class__.__name__,
+                           isinstance(self, Early), isinstance(self, Message)))
+            super().__init__(**data)
+            self._private = 5
+            EVENTS.append(("late", self.role, self.tag, self._private, sorted(self.model_fields_set)))
+
+    class Reshaped(Message):
+        tag: str = "t"
+
+        def __init__(self, **data):
+            super().__init__(**{"role": "assistant", "tag": data.get("name", "none")})
+
+        @field_validator("tag")
+        @classmethod
+        def _tag(cls, value):
+            EVENTS.append(("tag validator", value))
+            return value
+
+    class Fails(Message):
+        def __init__(self, **data):
+            EVENTS.append(("init", "start"))
+            try:
+                super().__init__(**data)
+            except Exception as error:  # noqa: BLE001
+                EVENTS.append(("init caught", type(error).__name__, error.error_count()))
+                raise
+            EVENTS.append(("init", "end"))
+
+    class Raises(Message):
+        def __init__(self, **data):
+            raise RuntimeError("body")
+
+    out["Positional('x', 'y')"] = call(lambda: Positional("x", "y", role="user"))
+    out["Positional(role=)"] = call(lambda: Positional(role="user"))
+    out["Positional model_validate"] = call(lambda: Positional.model_validate({"role": "user"}))
+    out["Renamed(who=)"] = call(lambda: Renamed(who="assistant"))
+    out["Renamed()"] = call(lambda: Renamed())
+    out["Renamed(role=) refused"] = call(lambda: Renamed(who="nobody"))
+    out["Renamed model_validate"] = call(lambda: Renamed.model_validate({"who": "assistant"}))
+    out["Renamed model_validate_json"] = call(lambda: Renamed.model_validate_json('{"who": "assistant"}'))
+    out["Early()"] = call(lambda: Early(role="user", tag="q"))
+    out["Early model_validate"] = call(lambda: Early.model_validate({"role": "user"}))
+    out["Reshaped(name=)"] = call(lambda: Reshaped(name="n"))
+    out["Reshaped model_validate"] = call(lambda: Reshaped.model_validate({"name": "n"}))
+    out["Fails() refused"] = call(lambda: Fails(role="nobody"))
+    out["Fails() ok"] = call(lambda: Fails(role="user"))
+    out["Raises()"] = call(lambda: Raises())
+    out["Raises model_validate"] = call(lambda: Raises.model_validate({}))
+    out["Early dump"] = call(lambda: (Early(role="user").model_dump(exclude={"created_at"}), Early(role="user") == Early(role="user")))
+
     for label, cls in (("Plain", Plain), ("NoPost", NoPost), ("Deeper", Deeper), ("ViaMixin", ViaMixin)):
         out[f"{label}()"] = call(lambda cls=cls: cls(**base))
         out[f"{label} refused"] = call(lambda cls=cls: cls(role="nobody", content="x"))

@@ -527,22 +527,36 @@ that defines `model_post_init` is made, and its constructors, `model_copy`
 and `copy.copy` return an object of the class called
 (`registry.rs::of_class`, `subclass.py::install_group`).
 
-A subclass with an `__init__` of its own (accepted deviation 25) is built by
-the constructor from the keywords of the call before its `__init__` runs. The
-class gets a base (`_init_shim`, one per native class, put in `__bases__`
-when the class is made) whose `__init__` is the native model's: it takes the
-instance's entry in `_PENDING` (the data the constructor read), refuses other
-keywords with `UnbuiltError`, and calls `model_post_init` there.
-`model_validate` and `model_validate_json` call the class's `__init__` with
-the input after building (the context does not reach `model_post_init`, as on
-the pin, where `__init__` takes none). `ValidationInfo.data` of a subclass's
+A subclass with an `__init__` of its own (accepted deviation 25) runs its
+body on a stand-in (`_Standin`, `model/subclass.py`) and is built by the call
+of `super().__init__(**data)`. The class gets a base (`_init_shim`, one per
+native class, put in `__bases__` when the class is made) whose `__init__` is
+the native model's: it validates `data` with the class's constructor
+(validators, native fields, own fields, `model_post_init`, the model's `after`
+validators, in the pin's order), keeps the instance, and from then on the
+stand-in forwards to it; `__new__` returns the instance, and the class's own
+`__init__` is wrapped (`__protocore_init__` is the body) so the
+`__init__` call of `type.__call__` after `__new__` does nothing.
+`model_validate` and `model_validate_json` of a `dict` input run the same
+path, then the model's `after` validators once more, as the pin's schema
+does (the context reaches neither the body nor `model_post_init`).
+
+The errors of a subclass: the fields' validators run first
+(`before`, which keeps the lines of the ones that raised and takes those
+fields out of the input), then the native class reads the native fields and
+the subclass's own fields' model reads its own (`build`), and
+`_refusal` puts the lines of the three in the order of the fields (the
+native fields, the subclass's own, `extra_forbidden` and the like after
+them), drops the `missing` line of a field a validator refused and gives
+every `missing` line the whole input, as the pin's. A field omitted whose
+default factory takes the validated data (`default_factory_takes_validated_data`)
+gets `default_factory_not_called` when a line stands before it. Such a
+factory, declared on the subclass's own field, reads the native fields'
+values too (`_with_native_data`: the subclass's field model is made with a
+factory that reads them from a context variable set for the call, and the
+field states the factory the class declares). `ValidationInfo.data` of the
 validators holds the fields that validated (`failed` leaves out one that was
-given and refused). Not the pin's yet: when a subclass's validator raises and
-a native field is refused too, the pin's `ValidationError` lists every field's
-error in order, with `default_factory_not_called` for a field whose factory
-reads `info.data` after a refused one; the wheel's lists the validators' own
-errors (the native fields' refusal comes from the constructor, which runs
-after them).
+given and refused). Test: `test_types_subclass_errors.py`.
 
 Refused (accepted deviation 22): `copy(include=, exclude=)`,
 `model_validate_strings` with `strict`/`extra`.

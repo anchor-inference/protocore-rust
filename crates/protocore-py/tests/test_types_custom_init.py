@@ -1,7 +1,7 @@
 # This Source Code Form is subject to the terms of the Mozilla Public
 # License, v. 2.0. If a copy of the MPL was not distributed with this
 # file, You can obtain one at https://mozilla.org/MPL/2.0/.
-"""A subclass with its own ``__init__`` calls ``model_post_init`` inside ``super().__init__()``, as the pin does.
+"""A subclass with its own ``__init__``: its body runs first, ``super().__init__(**data)`` validates and calls ``model_post_init``, as the pin does.
 
 ``test_types_custom_init_probe.py`` asks the same questions of the pinned
 checkout, on the reference interpreter, and of the wheel.
@@ -19,36 +19,37 @@ PROBE = Path(__file__).with_name("test_types_custom_init_probe.py")
 answers = fixture_of(PROBE)
 
 
-#: What differs from the pin, and how (docs/native.md, "Deviations accepted"): the
-#: constructor builds the instance - the fields' validators run - before the
-#: class's ``__init__`` runs, so the ``__init__`` of a class whose input is
-#: refused never starts, and the validators of a class with its own ``__init__``
-#: run before its ``__init__`` body, not inside ``super().__init__()``.
-REFUSED = {f"{label} refused" for label in ("Plain", "NoPost", "Deeper", "ViaMixin")}
-VALIDATORS = {"Checked()", "Checked model_validate"}
-
-
 def test_every_answer_is_the_pins(answers: tuple[dict, dict]) -> None:
     pin, wheel = answers
-    gone = {k: v for k, v in differ(pin, wheel).items() if k not in REFUSED | VALIDATORS}
+    gone = differ(pin, wheel)
     assert not gone, json.dumps(gone, indent=1)[:9000]
 
 
-def test_a_refused_input_is_the_same_error_without_the_init_having_started(answers: tuple[dict, dict]) -> None:
+def test_the_body_of_the_init_runs_before_the_input_is_validated(answers: tuple[dict, dict]) -> None:
     pin, wheel = answers
-    for name in REFUSED:
-        assert {k: v for k, v in pin[name].items() if k != "events"} == \
-            {k: v for k, v in wheel[name].items() if k != "events"}, name
-        assert wheel[name]["events"] == [] and pin[name]["events"], name
+    for name in ("Plain refused", "NoPost refused", "Deeper refused", "ViaMixin refused", "Fails() refused"):
+        assert pin[name]["events"] and wheel[name]["events"] == pin[name]["events"], name
+        assert pin[name]["events"][0][:2] == ["init", "start"] or pin[name]["events"][0] == ["mixin init"], name
+    assert pin["Checked()"]["events"][0] == ["init", "start"] == wheel["Checked()"]["events"][0]
+    assert pin["Raises()"]["raised"] == wheel["Raises()"]["raised"] == "RuntimeError"
 
 
-def test_the_validators_of_a_class_with_its_own_init_run_before_its_init_body(answers: tuple[dict, dict]) -> None:
+def test_positional_arguments_and_changed_keywords_reach_the_validation(answers: tuple[dict, dict]) -> None:
     pin, wheel = answers
-    for name in VALIDATORS:
-        assert pin[name]["events"][0] == ["init", "start"], name
-        assert wheel[name]["events"][-1] != ["init", "start"], name
-        assert pin[name]["class"] == wheel[name]["class"] == "Checked"
-        assert ["post_init", None] in wheel[name]["events"] and ["init", "end"] in wheel[name]["events"]
+    for name in ("Positional('x', 'y')", "Renamed(who=)", "Renamed()",
+                 "Renamed model_validate", "Renamed model_validate_json", "Reshaped(name=)",
+                 "Reshaped model_validate"):
+        assert "raised" not in pin[name] and wheel[name] == pin[name], name
+    assert pin["Renamed(role=) refused"]["raised"] == wheel["Renamed(role=) refused"]["raised"] == "ValidationError"
+    assert ["tag validator", "n"] in wheel["Reshaped(name=)"]["events"]
+
+
+def test_an_instance_not_initialised_yet_is_the_pins(answers: tuple[dict, dict]) -> None:
+    pin, wheel = answers
+    for name in ("Early()", "Early model_validate", "Early dump"):
+        assert wheel[name] == pin[name], name
+    reads = {tuple(e[:3]) for e in pin["Early()"]["events"] if e[0] == "early" and e[1] != "class"}
+    assert ("early", "role", "AttributeError") in reads and ("early", "model_fields_set", "AttributeError") in reads
 
 
 def test_the_probe_sees_the_pins_order(answers: tuple[dict, dict]) -> None:
@@ -72,21 +73,41 @@ def test_a_subclass_with_its_own_init_has_the_native_init_to_call() -> None:
     assert Mine.__mro__[0] is Mine and Message in Mine.__mro__
 
 
-def test_keywords_the_init_changes_are_refused_loudly_not_passed_over() -> None:
+def test_an_init_that_never_calls_super_init_is_refused_loudly() -> None:
     from protocore._rs import UnbuiltError
     from protocore.contracts.types import Message
 
-    class Changing(Message):
+    class Silent(Message):
         def __init__(self, **data):
-            data["content"] = "other"
+            pass
+
+    with pytest.raises(UnbuiltError, match="without calling super"):
+        Silent(role="user")
+
+
+def test_initialising_a_built_instance_again_with_other_values_is_refused_loudly() -> None:
+    from protocore._rs import UnbuiltError
+    from protocore.contracts.types import Message
+
+    class Twice(Message):
+        def __init__(self, **data):
+            super().__init__(**data)
+            super().__init__(**{**data, "role": "assistant"})
+
+    with pytest.raises(UnbuiltError, match="again with other values"):
+        Twice(role="user")
+
+
+def test_the_init_of_a_class_keeps_its_signature_and_name() -> None:
+    import inspect
+
+    from protocore.contracts.types import Message
+
+    class Named(Message):
+        def __init__(self, text, *, flag=False, **data):
+            """Mine."""
             super().__init__(**data)
 
-    with pytest.raises(UnbuiltError, match="other keywords than the call gave"):
-        Changing(role="user", content="x")
-
-    class Positional(Message):
-        def __init__(self, text, **data):
-            super().__init__(content=text, **data)
-
-    with pytest.raises(UnbuiltError, match="positional arguments"):
-        Positional("x", role="user")
+    assert inspect.signature(Named.__init__) == inspect.signature(Named.__init__.__wrapped__)
+    assert Named.__init__.__name__ == "__init__" and Named.__init__.__doc__ == "Mine."
+    assert Named("x", flag=True, role="user").role.value == "user"
