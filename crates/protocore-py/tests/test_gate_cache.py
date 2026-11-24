@@ -267,6 +267,20 @@ def test_the_reference_result_is_reused_and_a_change_of_its_key_makes_it_again(r
     assert len(calls) == 8, "another reference_env.toml"
     get(sha="b" * 40, tests=("tests/b.py",), env=other_lock)
     assert len(calls) == 8, "and the new key is kept"
+    # The runner sets the command line, the environment and what counts as reproduced; the module that
+    # makes the pinned tree sets what the run reads. Each is a key of its own: the result is kept for the
+    # files as they are, and made again when only that file changed.
+    for changed in ("run_upstream_tests.py", "_upstream.py"):
+        monkeypatch.setattr(runner, "_sha256", lambda path: "same")
+        get(sha="b" * 40, tests=("tests/b.py",), env=other_lock)
+        before = len(calls)
+        get(sha="b" * 40, tests=("tests/b.py",), env=other_lock)
+        assert len(calls) == before, "the files as they were"
+        monkeypatch.setattr(runner, "_sha256", lambda path, changed=changed: "r2" if path.name == changed else "same")
+        get(sha="b" * 40, tests=("tests/b.py",), env=other_lock)
+        assert len(calls) == before + 1, f"another {changed}"
+        get(sha="b" * 40, tests=("tests/b.py",), env=other_lock)
+        assert len(calls) == before + 1, f"and {changed} as it is now is kept"
 
 
 def test_a_reference_that_does_not_reproduce_is_not_kept(runner, tmp_path, monkeypatch):
