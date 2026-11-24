@@ -781,6 +781,20 @@ depends on the pin's behaviour here gets the wheel's without a word.
     LoopConstants.model_fields["steer_default_mode"].default`); a given value
     is the argument (`test_types_literal_identity.py`).
 
+19. **A rebuild of a Python subclass of `LoopConstants` after its own
+    `FieldInfo` default was changed.** `class L(LoopConstants)`, then
+    `L.model_fields["max_turns_per_run"].default = 7` and
+    `L.model_rebuild(force=True)`: on the pin `L()` fills in 7; on the wheel it
+    fills in the default the class had when it was made (200). The base class
+    itself and a subclass made after the change take the new default (deviation
+    22, `test_types_model_rebuild_subclass.py`); only a rebuild of an existing
+    subclass is not read, because a subclass of `LoopConstants` is a Pydantic
+    model made when its class statement runs (`runtime_constants/subclass.py`)
+    and the rebuild does not make it again. Measured on the pin and the wheel
+    with the probe of wave 11 (`logs/w11-pyd/probes/p1d.py`); no test of the
+    pin rebuilds such a subclass. Not removed in wave 11: it is outside the
+    nine items the wave took, and found while measuring them.
+
 Nothing is open beside them: every `source_shape` node has a substitute test
 and no node reaches a stand-in (counted at the top of this page). The benchmark targets and the node counts are
 reported by the gate on every run ([`native/gate.md`](native/gate.md)).
