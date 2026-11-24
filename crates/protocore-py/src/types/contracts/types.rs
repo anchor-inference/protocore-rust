@@ -1047,6 +1047,26 @@ pub(crate) fn message_standing(
     message_standing_printed(message, known, &mut None, &mut None)
 }
 
+/// Whether two messages that are equal state the keys of every dictionary in
+/// their blocks (a tool result's metadata and its images') and reasoning items
+/// in the same order: `==` of the crate's values takes two maps as equal in any
+/// order, and a dump lists the keys as the host's dictionary holds them.
+fn same_rest_in_order(a: &core::Message, b: &core::Message) -> bool {
+    let of = |message: &core::Message| {
+        (
+            serde_json::to_value(&message.content_blocks),
+            serde_json::to_value(&message.reasoning_items),
+        )
+    };
+    match (of(a), of(b)) {
+        ((Ok(blocks_a), Ok(items_a)), (Ok(blocks_b), Ok(items_b))) => {
+            crate::types::model::same_in_order(&blocks_a, &blocks_b)
+                && crate::types::model::same_in_order(&items_a, &items_b)
+        }
+        _ => false,
+    }
+}
+
 /// How many times [`message_standing_printed`] compared a message's blocks
 /// and reasoning items with its own allocation's, for the binding's tests.
 #[cfg(feature = "rt-testing")]
@@ -1099,7 +1119,8 @@ pub(crate) fn message_standing_printed(
         // order; a dump lists the keys in the order the dictionary held them.
         if std::sync::Arc::ptr_eq(&now, known)
             || (*now == **known
-                && crate::types::model::same_map_in_order(&now.metadata, &known.metadata))
+                && crate::types::model::same_map_in_order(&now.metadata, &known.metadata)
+                && same_rest_in_order(&now, known))
         {
             Standing::Same
         } else {
@@ -1195,6 +1216,7 @@ pub(crate) fn message_standing_printed(
                 REST_COMPARES.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
                 known.content_blocks == inner.content_blocks
                     && known.reasoning_items == inner.reasoning_items
+                    && same_rest_in_order(known, inner)
             });
         if rest_is_known && metadata_of_known(print) {
             return Ok(Standing::Same);
