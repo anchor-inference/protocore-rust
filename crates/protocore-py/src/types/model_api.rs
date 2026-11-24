@@ -226,7 +226,10 @@ pub(crate) fn class_default<'py>(
         return Ok(None);
     };
     let info = info.cast::<crate::types::model_meta::PyFieldInfo>()?;
-    Ok(info.get().catalog_resolve(py)?.map(|value| value.into_bound(py)))
+    Ok(info
+        .get()
+        .catalog_resolve(py)?
+        .map(|value| value.into_bound(py)))
 }
 
 /// `cls.model_rebuild(force=..., raise_errors=..., _parent_namespace_depth=..., _types_namespace=...)`.
@@ -342,7 +345,9 @@ fn adopt(cls: &Bound<'_, PyType>, model: &str) -> PyResult<()> {
         let view: Vec<(String, Defaults)> = table
             .values()
             .filter_map(|(_, defaults, native)| {
-                native.as_ref().map(|model| (model.clone(), defaults.clone()))
+                native
+                    .as_ref()
+                    .map(|model| (model.clone(), defaults.clone()))
             })
             .collect();
         (replaced, view)

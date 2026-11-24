@@ -2090,7 +2090,6 @@ macro_rules! model_class_meta {
     };
 }
 
-
 /// The fields of `model` declared `Literal[...]` whose default is text that
 /// is not a name: the ones that read back as the default's own object when
 /// the caller did not give them (`text_default_read`).

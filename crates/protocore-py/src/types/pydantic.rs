@@ -2236,10 +2236,7 @@ thread_local! {
 
 /// Run `dump` with `defaults` as the defaults its `exclude_defaults` is
 /// measured against.
-pub fn with_rebuilt_defaults<R>(
-    defaults: Option<RebuiltDefaults>,
-    dump: impl FnOnce() -> R,
-) -> R {
+pub fn with_rebuilt_defaults<R>(defaults: Option<RebuiltDefaults>, dump: impl FnOnce() -> R) -> R {
     struct Reset;
     impl Drop for Reset {
         fn drop(&mut self) {
@@ -2293,11 +2290,7 @@ fn field_at<'a>(value: &'a Value, path: &[Seg], name: &str) -> Option<&'a Value>
 }
 
 impl<T: Serialize + DeserializeOwned> DefaultProbe<T> {
-    fn new(
-        inner: &T,
-        stated: Option<Value>,
-        rebuilt: Option<RebuiltDefaults>,
-    ) -> PyResult<Self> {
+    fn new(inner: &T, stated: Option<Value>, rebuilt: Option<RebuiltDefaults>) -> PyResult<Self> {
         let mut probe = Self {
             full: dump_value(inner)?,
             stated,
@@ -2545,7 +2538,9 @@ fn build_plan<T: Serialize + DeserializeOwned>(
                 let defaults = match (is_model, ctx.opts.exclude_defaults, &ctx.probe) {
                     (true, true, Some(probe)) => {
                         let nested = match (path.is_empty(), model) {
-                            (false, Some(model)) => probe.nested_written(path, model).transpose()?,
+                            (false, Some(model)) => {
+                                probe.nested_written(path, model).transpose()?
+                            }
                             _ => None,
                         };
                         let here = if path.is_empty() {

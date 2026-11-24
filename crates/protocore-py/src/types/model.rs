@@ -2117,7 +2117,8 @@ impl DumpKeywords {
             exclude: get("exclude")?,
             exclude_none,
             set_only,
-            defaults_of: flag("exclude_defaults")?.then(|| (cls.clone().unbind(), model.to_string())),
+            defaults_of: flag("exclude_defaults")?
+                .then(|| (cls.clone().unbind(), model.to_string())),
         })
     }
 
@@ -2134,7 +2135,8 @@ impl DumpKeywords {
             // The default the dumped class states for the field: its own
             // (a subclass's copy of the field, a rebuild's), not the
             // native class's.
-            if let Some(default) = crate::types::model_api::class_default(py, cls.bind(py), model, name)?
+            if let Some(default) =
+                crate::types::model_api::class_default(py, cls.bind(py), model, name)?
                 && value.eq(default)?
             {
                 return Ok(false);

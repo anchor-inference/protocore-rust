@@ -329,7 +329,10 @@ impl PyConstantGroup {
     /// defines one, is called after every constructor.
     #[classmethod]
     #[pyo3(signature = (**kwargs))]
-    fn __init_subclass__(cls: &Bound<'_, PyType>, kwargs: Option<&Bound<'_, PyDict>>) -> PyResult<()> {
+    fn __init_subclass__(
+        cls: &Bound<'_, PyType>,
+        kwargs: Option<&Bound<'_, PyDict>>,
+    ) -> PyResult<()> {
         if kwargs.is_some_and(|k| !k.is_empty()) {
             return Err(pyo3::exceptions::PyTypeError::new_err(format!(
                 "{}.__init_subclass__() takes no keyword arguments",
