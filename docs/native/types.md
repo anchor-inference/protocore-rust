@@ -616,11 +616,23 @@ constructors, `model_validate`, `model_copy` and a resume read through), whose
 text is the integer in hex (`format(n, "x")`, which Python's limit on the
 digits of a decimal integer does not reach), and every conversion out writes
 the integer: `json_to_py` (dumps, field reads), the snapshot's programs
-(`rt/snapshot_py.rs`) and `write_json_layout` (`model_dump_json`, through
-`Decoded`, which hands the decimal digits to `serde_json::value::RawValue`),
-and the crate's own serializers (`Value::from_serde`, which `dumps_serde`
-reads: the fingerprint of a tool call, the text of a digest, a token count,
-the `arguments_json` the crate writes). **The key is not a name a dictionary
+(`rt/snapshot_py.rs`), the crate's own serializers (`Value::from_serde`,
+which `dumps_serde` reads: the fingerprint of a tool call, the text of a
+digest, a token count, the `arguments_json` the crate writes), a prompt's
+render context (an integer; one past 128 bits, which a context value cannot
+hold, renders its digits as a string: `str()` the same, `repr()` quoted), and
+every JSON text of the workspace: `json_utils::marker`'s writers
+(`to_string`, `to_vec`, `to_vec_with`, `to_writer`, `document_to_*`, `text`,
+which hand the decimal digits to `serde_json::value::RawValue`) are the only
+ones - `model_dump_json`, the body of a request of the native provider (the
+schema of a tool, `extra_body`, the counting request), the originals a
+compaction stores, the definitions and the digest of a tool surface, the
+digests of a request, `ConstantGroup.model_dump_json`. `clippy.toml` denies
+`serde_json`'s writers (`to_string`, `to_vec`, `to_writer`, their `_pretty`
+forms, `to_raw_value`, the `Serializer` constructors) everywhere else, and
+`export/scripts/check_json_text.py` builds the shipped code against a
+`serde_json` whose `Value` has no `Display`, so `value.to_string()` and
+`format!("{value}")` are refused too. **The key is not a name a dictionary
 can have**: it carries a random number made when the process first asks for it
 (`$protocore.int.<32 hex digits>`), and a reader takes an object only when its
 one key is that and its text is a hex number. A dictionary a host writes, a
@@ -628,8 +640,9 @@ model writes in the arguments of a call, or a store reads back (`{"$protocore.in
 "12"}`, `"x"`, `"[1,2]"`) is data: it was read as a number, refused by
 `model_dump` and `snapshot()` or, in `model_dump_json`, written as the JSON it
 held (an injection) once any wide integer had been met in the process. A
-marker is never written as text (a dump, a snapshot, a pickle carries the
-integer), so what a second process reads has its own. A pickle of a model
+marker is never written as text (a dump, a snapshot, a pickle, a request to
+a provider, a stored blob, a digest carries the integer), so a model never
+reads the key and what a second process reads has its own. A pickle of a model
 writes the document with the integers as numbers and `_protocore_restore`
 reads them through `document_of_text` (it was the marker of the first process,
 a dictionary in the second). An integer of more than 4300 digits is held,
@@ -658,7 +671,8 @@ refusal until `63ed0c02`. The reading is paid only by a dump that changes the
 text; `model_dump` and `model_dump_json` of a model without such a field are
 the ones they were (`bench` h=3000 unchanged). Tests:
 `test_types_big_integers.py`, `test_types_beyond_data.py`, `test_types_big_integer_markers.py`
-(against the pin: shapes before and after a wide integer, a second process, 4300+ digits, tool arguments of a turn, every field of a snapshot).
+(against the pin: shapes before and after a wide integer, a second process, 4300+ digits, tool arguments of a turn, every field of a snapshot),
+`test_types_big_integer_text.py` (against the pin: the provider's bodies, the stored originals, a tool surface, `ConstantGroup`).
 
 ## Files
 
