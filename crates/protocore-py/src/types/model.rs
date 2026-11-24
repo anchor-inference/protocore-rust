@@ -4219,7 +4219,12 @@ macro_rules! frozen_py_model {
                     let made = $crate::types::model::validate_json_object(cls, &py.get_type::<Self>(), json_data, context.as_ref())?;
                     return Ok(made.cast_into::<Self>()?.unbind());
                 };
-                let text = text.to_str()?;
+                // A str that is not UTF-8 (a lone surrogate) is Pydantic's
+                // `string_unicode` refusal, which the mirror words as it does.
+                let Ok(text) = text.to_str() else {
+                    let made = $crate::types::model::validate_json_object(cls, &py.get_type::<Self>(), json_data, context.as_ref())?;
+                    return Ok(made.cast_into::<Self>()?.unbind());
+                };
                 let built = (|| -> PyResult<Self> {
                     let mapping = $crate::types::pydantic::json_text_to_py(py, $pyname, text)?;
                     $crate::types::model_input::require_mapping(py, $crate::types::model_input::Title::Class(cls), mapping.bind(py), true)?;
