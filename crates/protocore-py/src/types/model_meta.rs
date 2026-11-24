@@ -758,8 +758,59 @@ impl PyFieldInfo {
         }
         let ns = namespace(py, &self.module)?;
         let value = evaluate(py, &ns, expression)?;
+        let value = self.shared_text(py, value)?;
         let _ = self.fallback.set(value.clone_ref(py));
         Ok(Some(value))
+    }
+
+    /// The default of a `Literal` field that is text which is not a name
+    /// (`"one-at-a-time"`), as the pin's class body holds it: one constant
+    /// of that body, which two fields stating the same text share and which
+    /// is not the literal's own argument (the compiler interns only the
+    /// text that is a name, and the argument is another constant). A new
+    /// string, once per module and text.
+    fn shared_text(&self, py: Python<'_>, value: Py<PyAny>) -> PyResult<Py<PyAny>> {
+        if !self.annotation.starts_with("Literal[") {
+            return Ok(value);
+        }
+        let Ok(text) = value.bind(py).cast_exact::<PyString>() else {
+            return Ok(value);
+        };
+        let text = text.to_str()?;
+        if text.chars().all(|c| c.is_ascii_alphanumeric() || c == '_') {
+            return Ok(value);
+        }
+        static KNOWN: pyo3::sync::PyOnceLock<Py<PyDict>> = pyo3::sync::PyOnceLock::new();
+        let known = KNOWN.get_or_init(py, || PyDict::new(py).unbind()).bind(py);
+        let key = (self.module.as_str(), text);
+        if let Some(found) = known.get_item(key)? {
+            return Ok(found.unbind());
+        }
+        let fresh = PyString::new(py, text).into_any();
+        known.set_item(key, &fresh)?;
+        Ok(fresh.unbind())
+    }
+
+    /// What a caller who leaves the field out gets by the catalog's
+    /// declaration alone (a factory's value made now, or a copy of the
+    /// default); `None` for a field the catalog declares required.
+    pub(crate) fn catalog_resolve(&self, py: Python<'_>) -> PyResult<Option<Py<PyAny>>> {
+        if let Some(factory) = self.catalog_factory(py)? {
+            let factory = factory.bind(py);
+            if takes_data(py, factory)? {
+                return Ok(Some(factory.call1((PyDict::new(py),))?.unbind()));
+            }
+            return Ok(Some(factory.call0()?.unbind()));
+        }
+        let Some(default) = self.catalog_default(py)? else {
+            return Ok(None);
+        };
+        Ok(Some(
+            py.import("pydantic._internal._utils")?
+                .getattr("smart_deepcopy")?
+                .call1((default,))?
+                .unbind(),
+        ))
     }
 
     /// The default factory the catalog declares, if it declares one.
@@ -864,31 +915,19 @@ impl PyFieldInfo {
     /// `info.default = value`: the field states another default, which
     /// `model_rebuild(force=True)` makes the class's.
     #[setter(default)]
-    fn set_default_value(&self, value: Option<Bound<'_, PyAny>>) -> PyResult<()> {
-        let Some(value) = value else {
-            return Err(pyo3::exceptions::PyAttributeError::new_err(
-                "cannot delete the default of a field",
-            ));
-        };
-        // The default it replaces is let go of after the lock.
-        let replaced = self.assigned(|a| a.default.replace(value.unbind()));
+    fn set_default_value(&self, value: &Bound<'_, PyAny>) -> PyResult<()> {
+        // `None` is a default like any other (`info.default = None`); a
+        // deletion is refused by the interpreter before it gets here.
+        let replaced = self.assigned(|a| a.default.replace(value.clone().unbind()));
         drop(replaced);
         Ok(())
     }
 
     /// `info.default_factory = factory` (`None` for none).
     #[setter(default_factory)]
-    fn set_default_factory(&self, value: Option<Bound<'_, PyAny>>) -> PyResult<()> {
-        let Some(value) = value else {
-            return Err(pyo3::exceptions::PyAttributeError::new_err(
-                "cannot delete the default factory of a field",
-            ));
-        };
-        let py = value.py();
-        let replaced = self.assigned(|a| a.factory.replace(value.unbind()));
+    fn set_default_factory(&self, value: &Bound<'_, PyAny>) -> PyResult<()> {
+        let replaced = self.assigned(|a| a.factory.replace(value.clone().unbind()));
         drop(replaced);
-        // A factory set to `None` leaves the default to say what is left out.
-        let _ = py;
         Ok(())
     }
 
@@ -2049,4 +2088,70 @@ macro_rules! model_class_meta {
         $crate::model_class_schema!($pystruct, $pyname);
         $crate::model_class_text!($pystruct, $pyname);
     };
+}
+
+
+/// The fields of `model` declared `Literal[...]` whose default is text that
+/// is not a name: the ones that read back as the default's own object when
+/// the caller did not give them (`text_default_read`).
+pub(crate) fn text_default_fields(py: Python<'_>, model: &str) -> &'static [&'static str] {
+    static ALL: pyo3::sync::PyOnceLock<std::collections::HashMap<&'static str, Vec<&'static str>>> =
+        pyo3::sync::PyOnceLock::new();
+    ALL.get_or_init(py, || {
+        let mut all: std::collections::HashMap<&'static str, Vec<&'static str>> =
+            std::collections::HashMap::new();
+        for spec in MODELS.iter() {
+            for field in spec.fields {
+                let Some(default) = field.default else {
+                    continue;
+                };
+                let quoted = default
+                    .strip_prefix('\'')
+                    .and_then(|d| d.strip_suffix('\''))
+                    .or_else(|| default.strip_prefix('"').and_then(|d| d.strip_suffix('"')));
+                if field.annotation.starts_with("Literal[")
+                    && quoted
+                        .is_some_and(|t| !t.chars().all(|c| c.is_ascii_alphanumeric() || c == '_'))
+                {
+                    all.entry(spec.name).or_default().push(field.name);
+                }
+            }
+        }
+        all
+    })
+    .get(model)
+    .map(Vec::as_slice)
+    .unwrap_or(&[])
+}
+
+/// What a field of `fields` reads back as when the value is the text its
+/// default states and the caller did not give it: the default's own object
+/// (`info.default`), as the pin's field holds it; anything else is left to
+/// the declared reading, which hands back the literal's argument.
+pub(crate) fn text_default_read(
+    py: Python<'_>,
+    model: &str,
+    fields: &[&str],
+    name: &str,
+    raw: &Bound<'_, PyAny>,
+    given: &crate::types::pydantic::GivenFields,
+) -> Option<PyResult<Py<PyAny>>> {
+    if fields.is_empty() || !fields.contains(&name) {
+        return None;
+    }
+    let text = raw.cast::<PyString>().ok()?;
+    let declared = declared_fields(py, model).ok()?;
+    let info = declared
+        .bind(py)
+        .get_item(name)
+        .ok()??
+        .cast_into::<PyFieldInfo>()
+        .ok()?;
+    let default = info.get().catalog_default(py).ok()??;
+    let same = default
+        .bind(py)
+        .cast_exact::<PyString>()
+        .ok()
+        .and_then(|d| Some(d.to_str().ok()? == text.to_str().ok()?))?;
+    (same && !given.names_field(name)).then(|| Ok(default))
 }

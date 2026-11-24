@@ -100,6 +100,28 @@ def ask() -> dict:
              lambda f=field, v=value: getattr(LoopConstants.model_validate({f: fresh(v)}), f))
     case("TextBlock.kind", TextBlock, "kind", lambda: TextBlock(text="x").kind, ContentBlockKind.text)
 
+    # A default that is text and not a name is the class body's own constant:
+    # the field's `default` object, one for two fields that state the same
+    # text, and not the literal's argument.
+    fresh_rc = LoopConstants()
+    steer, follow = fresh_rc.steer_default_mode, fresh_rc.follow_up_default_mode
+    for field in ("steer_default_mode", "follow_up_default_mode", "tool_deferral_mode", "rules_workspace_trust",
+                  "memory_default_scope"):
+        info = LoopConstants.model_fields[field]
+        value = getattr(fresh_rc, field)
+        out[f"LoopConstants().{field} is the field's default"] = value is info.default
+        out[f"LoopConstants().{field} is an argument"] = is_arg(LoopConstants, field, value)
+        out[f"LoopConstants().{field} twice"] = getattr(LoopConstants(), field) is value
+        out[f"LoopConstants.model_validate({{}}).{field} is the field's default"] = (
+            getattr(LoopConstants.model_validate({}), field) is info.default)
+        out[f"LoopConstants.model_construct().{field} is the field's default"] = (
+            getattr(LoopConstants.model_construct(), field) is info.default)
+        out[f"LoopConstants(...).{field} given is an argument"] = is_arg(
+            LoopConstants, field, getattr(LoopConstants(**{field: info.default}), field))
+        out[f"LoopConstants.model_dump().{field} is the field's default"] = (
+            LoopConstants().model_dump()[field] is info.default)
+    out["LoopConstants() the two defaults are one object"] = steer is follow
+
     # A dataclass keeps the object it was given.
     given = fresh("5m")
     try:

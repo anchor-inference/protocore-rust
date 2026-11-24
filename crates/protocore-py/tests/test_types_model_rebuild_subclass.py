@@ -69,26 +69,3 @@ def test_the_probe_sees_the_subclasses_differ(answers: tuple[dict, dict]) -> Non
     assert pin["Late() back"] == {"value": 0.25} and pin["LoopConstants() back"] == {"value": 1.0}
     assert pin["LateHook()"] == {"value": "changed"} and pin["EarlyHook()"] == {"value": ""}
     assert pin["QueryEngineConfig() rc"] == {"value": 0.25}
-
-
-def test_a_dump_reaching_a_nested_model_with_a_rebuilt_default_is_refused() -> None:
-    # The model dumped is measured against its own rebuilt defaults; a model
-    # nested in it is measured against the catalog's, so the dump refuses
-    # rather than leave the wrong fields out (docs/native.md, "Deviations
-    # accepted").
-    from protocore._rs import UnbuiltError
-    from protocore.contracts.types import BlockVisibility, Message, MessageRole, TextBlock
-
-    message = Message(role=MessageRole.user, content_blocks=[TextBlock(text="x")])
-    shown = TextBlock.model_fields["visibility"]
-    kept = shown.default
-    shown.default = BlockVisibility.HIDDEN
-    TextBlock.model_rebuild(force=True)
-    try:
-        with pytest.raises(UnbuiltError, match=r"holding a TextBlock after model_rebuild"):
-            message.model_dump(exclude_defaults=True)
-        assert message.model_dump()["content_blocks"][0]["text"] == "x"
-    finally:
-        shown.default = kept
-        TextBlock.model_rebuild(force=True)
-    assert "content_blocks" in message.model_dump(exclude_defaults=True)

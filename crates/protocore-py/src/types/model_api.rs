@@ -53,9 +53,21 @@ type Defaults = Arc<Vec<(String, Changed)>>;
 /// of its model.
 type Table = HashMap<usize, (Py<PyType>, Defaults, Option<String>)>;
 
+/// The changed defaults of the native models a class's schema was made with,
+/// by the address of the class's type object, with the type itself: what the
+/// class's schema embeds of a nested model is that model's defaults as they
+/// were when the class was made or rebuilt, so a rebuild of the nested class
+/// after that is not seen by the class's dump.
+type Nested = HashMap<usize, (Py<PyType>, Arc<Vec<(String, Defaults)>>)>;
+
 /// Whether any class was rebuilt with a changed default: read by every
 /// constructor first.
 static ANY: AtomicBool = AtomicBool::new(false);
+
+/// Whether any class's schema embeds a nested model's changed default.
+static ANY_NESTED: AtomicBool = AtomicBool::new(false);
+
+static VIEWS: LevelLock<Option<Nested>> = LevelLock::new(Level::Cell, None);
 
 /// The changed defaults of each rebuilt class, by the address of its type
 /// object (a class object lives as long as an entry names it: its type is
@@ -143,8 +155,8 @@ pub(crate) fn merged<'py>(
 pub(crate) fn rebuilt_defaults_for_dump(
     cls: &Bound<'_, PyType>,
     kwargs: Option<&Bound<'_, PyDict>>,
-) -> PyResult<Option<Vec<(String, serde_json::Value)>>> {
-    if !ANY.load(Ordering::Acquire) {
+) -> PyResult<Option<crate::types::pydantic::RebuiltDefaults>> {
+    if !ANY.load(Ordering::Acquire) && !ANY_NESTED.load(Ordering::Acquire) {
         return Ok(None);
     }
     let Some(asked) = kwargs
@@ -157,46 +169,64 @@ pub(crate) fn rebuilt_defaults_for_dump(
     if !asked.is_truthy()? {
         return Ok(None);
     }
-    let Some(defaults) = defaults_of(cls) else {
-        return Ok(None);
-    };
     let py = cls.py();
-    let mut out = Vec::with_capacity(defaults.len());
-    for (name, changed) in defaults.iter() {
-        let value = match changed {
-            Changed::Value(value) => value.bind(py).clone(),
-            Changed::Factory(factory) => factory.bind(py).call0()?,
-        };
-        out.push((name.clone(), crate::types::pydantic::json_from_py(&value)?));
+    let as_json = |defaults: &Defaults| -> PyResult<Vec<(String, serde_json::Value)>> {
+        let mut out = Vec::with_capacity(defaults.len());
+        for (name, changed) in defaults.iter() {
+            let value = match changed {
+                Changed::Value(value) => value.bind(py).clone(),
+                Changed::Factory(factory) => factory.bind(py).call0()?,
+            };
+            // A default of a field the crate does not hold (a host field)
+            // has no JSON; the dump compares it as an object
+            // (`class_default`).
+            let Ok(json) = crate::types::pydantic::json_from_py(&value) else {
+                continue;
+            };
+            out.push((name.clone(), json));
+        }
+        Ok(out)
+    };
+    let mut rebuilt = crate::types::pydantic::RebuiltDefaults::default();
+    if let Some(defaults) = defaults_of(cls) {
+        rebuilt.top = as_json(&defaults)?;
     }
-    Ok(Some(out))
+    if ANY_NESTED.load(Ordering::Acquire) {
+        let key = cls.as_ptr() as usize;
+        let view = VIEWS.with(|held| held.as_ref()?.get(&key).map(|(_, view)| view.clone()));
+        for (model, defaults) in view.iter().flat_map(|view| view.iter()) {
+            rebuilt.nested.push((model.clone(), as_json(defaults)?));
+        }
+    }
+    if rebuilt.top.is_empty() && rebuilt.nested.is_empty() {
+        return Ok(None);
+    }
+    Ok(Some(rebuilt))
 }
 
-/// A dump with `exclude_defaults=True` reached an instance of the native
-/// `model` nested in the model dumped, while a rebuild changed a default of
-/// `model`: refused, as the nested part of a dump is measured against the
-/// catalog's defaults, not the rebuilt ones (the dumped model's own fields
-/// are, `rebuilt_defaults_for_dump`). One atomic read without a rebuild.
-pub(crate) fn refuse_nested_rebuilt(model: &str) -> PyResult<()> {
-    if !ANY.load(Ordering::Acquire) {
-        return Ok(());
+/// The default the class `cls` (the native `model` or a subclass of it)
+/// states for `field` as its constructors fill it in: a default a rebuild
+/// made the class's, else the catalog's; `None` for a field with no default.
+pub(crate) fn class_default<'py>(
+    py: Python<'py>,
+    cls: &Bound<'py, PyType>,
+    model: &str,
+    field: &str,
+) -> PyResult<Option<Bound<'py, PyAny>>> {
+    if let Some(defaults) = defaults_of(cls)
+        && let Some((_, changed)) = defaults.iter().find(|(name, _)| name == field)
+    {
+        return Ok(Some(match changed {
+            Changed::Value(value) => value.bind(py).clone(),
+            Changed::Factory(factory) => factory.bind(py).call0()?,
+        }));
     }
-    let rebuilt = CHANGED.with(|held| {
-        held.as_ref().is_some_and(|table| {
-            table
-                .values()
-                .any(|(_, _, native)| native.as_deref() == Some(model))
-        })
-    });
-    if !rebuilt {
-        return Ok(());
-    }
-    crate::surface::unbuilt::note_unbuilt_hit();
-    Err(crate::surface::unbuilt::UnbuiltError::new_err(format!(
-        "a dump with exclude_defaults=True of a model holding a {model} after model_rebuild(force=True) changed a \
-         default of {model} is not built: the nested {model} is measured against the defaults the catalog \
-         declares (area types)"
-    )))
+    let declared = crate::types::model_meta::declared_fields(py, model)?;
+    let Some(info) = declared.bind(py).get_item(field)? else {
+        return Ok(None);
+    };
+    let info = info.cast::<crate::types::model_meta::PyFieldInfo>()?;
+    Ok(info.get().catalog_resolve(py)?.map(|value| value.into_bound(py)))
 }
 
 /// `cls.model_rebuild(force=..., raise_errors=..., _parent_namespace_depth=..., _types_namespace=...)`.
@@ -300,16 +330,35 @@ fn adopt(cls: &Bound<'_, PyType>, model: &str) -> PyResult<()> {
     });
     // What the table held before is let go of after the lock: dropping a
     // Python object may run Python code.
-    let replaced = CHANGED.with(|held| {
+    let (replaced, view) = CHANGED.with(|held| {
         let table = held.get_or_insert_with(HashMap::new);
         let replaced = match entry {
             Some(entry) => table.insert(key, entry),
             None => table.remove(&key),
         };
         ANY.store(!table.is_empty(), Ordering::Release);
-        replaced
+        // The class's schema is made now, with the defaults the native
+        // models are made with at this moment.
+        let view: Vec<(String, Defaults)> = table
+            .values()
+            .filter_map(|(_, defaults, native)| {
+                native.as_ref().map(|model| (model.clone(), defaults.clone()))
+            })
+            .collect();
+        (replaced, view)
+    });
+    let view_before = VIEWS.with(|views| {
+        let views = views.get_or_insert_with(HashMap::new);
+        let before = if view.is_empty() {
+            views.remove(&key)
+        } else {
+            views.insert(key, (cls.clone().unbind(), Arc::new(view)))
+        };
+        ANY_NESTED.store(!views.is_empty(), Ordering::Release);
+        before
     });
     drop(replaced);
+    drop(view_before);
     Ok(())
 }
 

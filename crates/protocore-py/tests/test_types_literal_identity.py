@@ -59,22 +59,26 @@ def test_the_pin_hands_back_the_literals_own_objects(answers: tuple[dict, dict])
     assert all(v.get("is_constant", True) for v in read.values()), read
 
 
-#: Answers that differ from the pin on purpose (docs/native.md, "Deviations
-#: accepted"): a default the pin's class body writes as text that is not a name
-#: ("one-at-a-time") is a constant of its own there, equal to the literal's
-#: argument but another object; here a field always reads back as the
-#: literal's argument.
+#: What the pin itself answers for a default that is text and not a name: a
+#: constant of the class body, not the literal's argument.
 DEFAULT_TEXT = {"LoopConstants().steer_default_mode", "LoopConstants().follow_up_default_mode"}
 
 
 def test_every_answer_is_the_pins(answers: tuple[dict, dict]) -> None:
     pin, wheel = answers
     assert set(pin) == set(wheel)
-    differ = {k: (pin[k], wheel.get(k)) for k in pin if pin[k] != wheel.get(k) and k not in DEFAULT_TEXT}
+    differ = {k: (pin[k], wheel.get(k)) for k in pin if pin[k] != wheel.get(k)}
     assert not differ, json.dumps(differ, indent=1)[:6000]
-    for name in DEFAULT_TEXT:
-        assert pin[name]["value"] == wheel[name]["value"]
-        assert wheel[name]["is_literal_arg"] is True
+
+
+def test_a_default_that_is_text_is_the_class_bodys_constant(answers: tuple[dict, dict]) -> None:
+    pin, wheel = answers
+    for answers_of in (pin, wheel):
+        assert answers_of["LoopConstants() the two defaults are one object"] is True
+        for field in ("steer_default_mode", "follow_up_default_mode"):
+            assert answers_of[f"LoopConstants().{field} is the field's default"] is True
+            assert answers_of[f"LoopConstants().{field} is an argument"] is False
+            assert answers_of[f"LoopConstants(...).{field} given is an argument"] is True
 
 
 def test_a_hooks_verdict_is_the_constant() -> None:
