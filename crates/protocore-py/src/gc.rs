@@ -63,11 +63,14 @@
 //! **Not traversed on purpose.** The objects a class body makes once and
 //! keeps for the class's life - a field's descriptor and `FieldInfo`, a
 //! stand-in of an unbuilt name (`_Unbuilt`), a native `async def`
-//! (`async_method`) - hold the class's own metadata. Hundreds of them exist
-//! from import on; tracked, they would only make every full collection
-//! longer and move when one runs, and a cycle through one is the class's
-//! own, freed with it or never. (A traversal makes a class's instances
-//! containers of the collector for good.)
+//! (`async_method`) - hold the class's own metadata, and a cycle through one
+//! is the class's own, freed with it or never. They have no `__traverse__`,
+//! so their references to Python objects are not visited. PyO3 0.30 still
+//! makes every `#[pyclass]` instance an object of the collector (its own
+//! `tp_traverse` visits the type), so these hundreds of objects are tracked from
+//! import on, 1 078 of them (`test_bridge_gc_footprint.py`); before 0.30 a
+//! class with nothing to visit was not tracked at all. The bench's collector
+//! targets (`gc full collect`, `gc tracked objects`) hold with them tracked.
 //!
 //! **`__clear__` and the runtime's threads.** A traversal and a clear run with
 //! the GIL, on the thread that collects. Nothing a worker of the runtime reads
