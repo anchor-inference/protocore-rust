@@ -253,7 +253,10 @@ pub fn same_in_order(a: &Value, b: &Value) -> bool {
 }
 
 /// [`same_in_order`] for two maps.
-pub fn same_map_in_order(a: &serde_json::Map<String, Value>, b: &serde_json::Map<String, Value>) -> bool {
+pub fn same_map_in_order(
+    a: &serde_json::Map<String, Value>,
+    b: &serde_json::Map<String, Value>,
+) -> bool {
     a.len() == b.len()
         && a.iter()
             .zip(b.iter())
