@@ -595,7 +595,13 @@ schedule:
   `checks` alone starts them where it did before.
 - **Every concurrent job has a slot of its own** (`matrix-<version>`,
   `smoke-<cpXYZ>`, the builds above), and the tools are installed under a lock,
-  so a second runner can take jobs of the same run.
+  so a second runner can take jobs of the same run. A second runner shares
+  `GATE_CI_CACHE_ROOT` with the first (the wheels one job hands over are found
+  there; without it the jobs download the artifact as before), and its
+  job-completed hook must remove only the containers of its own runner: every
+  container carries `protocore-rust-ci` and `protocore-rust-ci-runner=<RUNNER_NAME>`.
+  The self-hosted jobs ask for the cores and the memory of the machine in
+  `GATE_DOCKER_ARGS`; two runners together must fit the host.
 
 ### CI: pins and the manifest
 
