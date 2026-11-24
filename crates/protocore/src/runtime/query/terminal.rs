@@ -835,7 +835,7 @@ fn py_value_str(value: &Value) -> String {
         Value::Bool(true) => "True".into(),
         Value::Bool(false) => "False".into(),
         Value::String(s) => s.clone(),
-        other => other.to_string(),
+        other => crate::json_utils::marker::text(other),
     }
 }
 
