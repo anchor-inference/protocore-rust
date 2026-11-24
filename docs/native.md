@@ -790,9 +790,9 @@ depends on the pin's behaviour here gets the wheel's without a word.
     22, `test_types_model_rebuild_subclass.py`); only a rebuild of an existing
     subclass is not read, because a subclass of `LoopConstants` is a Pydantic
     model made when its class statement runs (`runtime_constants/subclass.py`)
-    and the rebuild does not make it again. Measured on the pin and the wheel
-    in wave 11; no test of the pin rebuilds such a subclass. Not removed in wave 11: it is outside the
-    nine items the wave took, and found while measuring them.
+    and the rebuild does not make it again; making it again on a rebuild is
+    not built. Measured on the pin and the wheel; no test of the pin rebuilds
+    such a subclass.
 
 Nothing is open beside them: every `source_shape` node has a substitute test
 and no node reaches a stand-in (counted at the top of this page). The benchmark targets and the node counts are
@@ -847,8 +847,8 @@ Each now behaves as the pin, with a test that fails on `9655ffc1`.
   `test_resume_deep_validation.py`.
 - **`del engine._steer_queue` and `del engine._follow_up_queue`**: delete the
   attribute (reads, `hasattr`, `dir` and `snapshot()` then behave as the
-  pin's engine without it) until it is assigned again; it was an
-  `AttributeError` at the `del`. Test: `test_engine_surface_delete_queues.py`.
+  pin's engine without it) until it is assigned again; the `del` passed, emptied the
+  queue and left the attribute in place. Test: `test_engine_surface_delete_queues.py`.
 
 ### Fixed since `4925f362`
 
