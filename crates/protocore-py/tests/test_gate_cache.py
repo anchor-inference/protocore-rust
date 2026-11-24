@@ -555,3 +555,65 @@ def test_the_merged_summary_of_the_shards_says_how_the_nodes_were_shared(runner,
     # shard 1 reported a node of a file that belongs to the other shard: it ran twice, and the run says so
     assert report["duplicates"] == ["tests/t00.py::t"]
     assert sorted(set(merged["collected"])) == sorted(collected)
+
+
+def test_the_reference_result_outlives_the_target_directory_that_held_it(runner, tmp_path, monkeypatch):
+    """On the CI the runner empties ``target/`` when its disk is over the cap: the result is kept beside it, by the
+    same key, and a key that changed is made again whatever the kept copy holds."""
+    calls: list = []
+    _fake_environment(runner, monkeypatch, "passed", calls)
+    kept = tmp_path / "kept"
+    monkeypatch.setenv("GATE_REFERENCE_CACHE", str(kept))
+    (tmp_path / "root").mkdir()
+    venv = tmp_path / "venv"
+    venv.mkdir()
+    cache = tmp_path / "upstream-gate" / "reference-cache.json"
+
+    def get(sha="a" * 40, env=ENV):
+        return runner._obtain_reference(tmp_path / "root", sha, ["tests/a.py"], False, env, venv, cache)
+
+    get()
+    assert len(calls) == 1 and cache.exists()
+    assert [p.name for p in kept.iterdir()] == ["upstream-gate--reference-cache.json"]
+    cache.unlink()  # the runner emptied target/
+    get()
+    assert len(calls) == 1, "the kept copy answers: same key"
+    assert cache.exists(), "and target/ has it again"
+    cache.unlink()
+    get(sha="b" * 40)
+    assert len(calls) == 2, "another pin: the kept copy is for the first"
+    cache.unlink()
+    get(sha="b" * 40, env={**ENV, "lock_sha256": "m" * 64})
+    assert len(calls) == 3, "another lock"
+    monkeypatch.setenv("GATE_CONTAINER_IMAGE", "image-b")
+    cache.unlink()
+    get(sha="b" * 40, env={**ENV, "lock_sha256": "m" * 64})
+    assert len(calls) == 4, "another image"
+    cache.unlink()
+    runner._obtain_reference(tmp_path / "root", "b" * 40, ["tests/a.py"], False, {**ENV, "lock_sha256": "m" * 64},
+                             venv, cache, fresh=True)
+    assert len(calls) == 5, "asked for again"
+
+
+def test_a_reference_that_does_not_reproduce_is_not_kept_beside_target_either(runner, tmp_path, monkeypatch):
+    calls: list = []
+    _fake_environment(runner, monkeypatch, "failed", calls)
+    kept = tmp_path / "kept"
+    monkeypatch.setenv("GATE_REFERENCE_CACHE", str(kept))
+    (tmp_path / "root").mkdir()
+    venv = tmp_path / "venv"
+    venv.mkdir()
+    cache = tmp_path / "upstream-gate" / "reference-cache.json"
+    kept.mkdir()
+    (kept / "upstream-gate--reference-cache.json").write_text("{}")  # an old copy: it is dropped, not read
+    for _ in range(2):
+        runner._obtain_reference(tmp_path / "root", "a" * 40, ["tests/a.py"], False, ENV, venv, cache)
+    assert len(calls) == 2 and not cache.exists() and list(kept.iterdir()) == []
+
+
+def test_the_golden_stamps_are_kept_where_the_ci_says(monkeypatch, tmp_path):
+    monkeypatch.setenv("GATE_REFERENCE_CACHE", str(tmp_path / "kept"))
+    golden = _load("_gate_golden")
+    assert golden.STAMPS == tmp_path / "kept" / "golden-checked"
+    monkeypatch.delenv("GATE_REFERENCE_CACHE")
+    assert _load("_gate_golden").STAMPS == ROOT / "target" / "gate" / "golden-checked"

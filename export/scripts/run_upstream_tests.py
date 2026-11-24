@@ -1368,13 +1368,16 @@ def _reference_key(sha: str, tests: list[str], env_spec: dict) -> dict:
     version it is); the test paths; the interpreter and the lock (the
     venv is made of them, and of the checkout); the reference environment's
     own file (the tool versions); the plugin that records the result; the
-    ceilings the plugin is given; and the format of this cache.
+    ceilings the plugin is given; the container image the CI runs it in; and
+    the format of this cache.
     """
     return {"format": REFERENCE_CACHE_FORMAT, "pin": sha, "upstream": _sha256(UPSTREAM_FILE),
             "lock": env_spec["lock_sha256"],
             "python": env_spec["python"], "env": _sha256(ENV_FILE), "tests": tests,
             "plugin": _sha256(SCRIPTS / "_gate_plugin.py"),
-            "timeouts": [NODE_TIMEOUT_SECONDS, NODE_TIMEOUT_REPEAT_SECONDS, NODE_TIMEOUT_GRACE_SECONDS]}
+            "timeouts": [NODE_TIMEOUT_SECONDS, NODE_TIMEOUT_REPEAT_SECONDS, NODE_TIMEOUT_GRACE_SECONDS],
+            # The image the CI's container runs from (by digest); empty off the CI.
+            "image": os.environ.get("GATE_CONTAINER_IMAGE", "")}
 
 
 def _reproduced(reference: dict, whole: bool) -> bool:
@@ -1406,6 +1409,45 @@ def _ensure_reference_venv(ref_venv: Path, root: Path, sha: str, env_spec: dict)
     return py
 
 
+#: Where the CI keeps the reference results between runs: a directory of the trust class's cache, which the
+#: runner's cleaning of ``target/`` directories leaves alone (``scripts/gate_container.sh`` sets it). Unset off
+#: the CI: the result is kept in ``target/`` only.
+REFERENCE_CACHE_ENV = "GATE_REFERENCE_CACHE"
+
+
+def _kept_copy(ref_cache: Path) -> Path | None:
+    """The copy of ``ref_cache`` that lives outside ``target/``, named by the run's directory and the file."""
+    folder = os.environ.get(REFERENCE_CACHE_ENV)
+    if not folder:
+        return None
+    return Path(folder) / f"{GATE_DIR.name}--{ref_cache.name}"
+
+
+def _restore_kept_copy(ref_cache: Path) -> None:
+    """Bring the kept copy back when ``target/`` has lost the result (the key is checked by the caller)."""
+    kept = _kept_copy(ref_cache)
+    if kept is not None and kept.is_file() and not ref_cache.exists():
+        ref_cache.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copyfile(kept, ref_cache)
+
+
+def _keep_copy(ref_cache: Path) -> None:
+    kept = _kept_copy(ref_cache)
+    if kept is None:
+        return
+    kept.parent.mkdir(parents=True, exist_ok=True)
+    # Written beside and moved: a run that reads it never sees half of it.
+    part = kept.with_name(f".{kept.name}.{os.getpid()}")
+    shutil.copyfile(ref_cache, part)
+    os.replace(part, kept)
+
+
+def _forget_copy(ref_cache: Path) -> None:
+    kept = _kept_copy(ref_cache)
+    if kept is not None:
+        kept.unlink(missing_ok=True)
+
+
 def _obtain_reference(root: Path, sha: str, tests: list[str], whole: bool, env_spec: dict, ref_venv: Path,
                       ref_cache: Path, fresh: bool = False) -> dict:
     """The reference result: the cached one for this key, else a run of the pinned package.
@@ -1422,6 +1464,8 @@ def _obtain_reference(root: Path, sha: str, tests: list[str], whole: bool, env_s
     key = _reference_key(sha, tests, env_spec)
     GATE_DIR.mkdir(parents=True, exist_ok=True)
     with _gate_build.locked(f"reference-{ref_cache.stem}{GATE_DIR.name.removeprefix('upstream-gate')}"):
+        if not fresh:
+            _restore_kept_copy(ref_cache)
         if not fresh and ref_cache.exists():
             try:
                 cached = json.loads(ref_cache.read_text(encoding="utf-8"))
@@ -1443,8 +1487,10 @@ def _obtain_reference(root: Path, sha: str, tests: list[str], whole: bool, env_s
         reference["seconds"] = round(time.monotonic() - t0, 1)
         if _reproduced(reference, whole):
             ref_cache.write_text(json.dumps({"key": key, "summary": reference}), encoding="utf-8")
+            _keep_copy(ref_cache)
         else:
             ref_cache.unlink(missing_ok=True)
+            _forget_copy(ref_cache)
         return reference
 
 
