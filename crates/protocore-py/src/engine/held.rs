@@ -24,6 +24,7 @@
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 use pyo3::prelude::*;
+use pyo3::sync::PyOnceLock;
 use pyo3::types::PyDict;
 
 use crate::surface::unbuilt::UnbuiltError;
@@ -40,6 +41,23 @@ pub(crate) const SNAPSHOT_ONLY: &[&str] = &[
     "spans",
     "last_heartbeat_ms",
 ];
+
+/// What is held for an attribute the host deleted (`del engine._steer_queue`):
+/// the attribute is gone, as the pin's is, until the host assigns it again.
+/// A deleted name reads as `AttributeError`, is not listed by `dir`, and
+/// refuses every use of the engine that would read it, the way the pin's
+/// engine raises when its turn or its snapshot reads the missing attribute.
+pub(crate) fn deleted_marker(py: Python<'_>) -> PyResult<&Py<PyAny>> {
+    static MARKER: PyOnceLock<Py<PyAny>> = PyOnceLock::new();
+    MARKER.get_or_try_init(py, || {
+        Ok(py.import("builtins")?.getattr("object")?.call0()?.unbind())
+    })
+}
+
+/// Whether `value`, held for an attribute, says the attribute was deleted.
+pub(crate) fn is_deleted(py: Python<'_>, value: &Bound<'_, PyAny>) -> bool {
+    deleted_marker(py).is_ok_and(|marker| marker.bind(py).is(value))
+}
 
 /// The uses of the engine that read the continuity records too.
 fn reads_records(entry: &str) -> bool {
@@ -75,8 +93,28 @@ impl Held {
             || (self.all.load(Ordering::Acquire) != 0 && reads_records(entry))
     }
 
-    /// The `UnbuiltError` of the use `entry` while values are held.
+    /// The names held as deleted.
+    pub(crate) fn deleted(&self, py: Python<'_>) -> Vec<String> {
+        if self.all.load(Ordering::Acquire) == 0 {
+            return Vec::new();
+        }
+        self.values
+            .bind(py)
+            .iter()
+            .filter(|(_, value)| is_deleted(py, value))
+            .filter_map(|(name, _)| name.extract().ok())
+            .collect()
+    }
+
+    /// The error of the use `entry` while values are held: the pin's
+    /// `AttributeError` for an attribute the host deleted, else the
+    /// `UnbuiltError` naming the attributes held.
     pub(crate) fn refusal(&self, py: Python<'_>, entry: &str) -> PyErr {
+        if let Some(name) = self.deleted(py).into_iter().next() {
+            return pyo3::exceptions::PyAttributeError::new_err(format!(
+                "'QueryEngine' object has no attribute '{name}'"
+            ));
+        }
         let names: Vec<String> = self.values.bind(py).keys().extract().unwrap_or_default();
         UnbuiltError::new_err(format!(
             "{}.QueryEngine.{entry} with {} set to a value the native engine cannot hold is \

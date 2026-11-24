@@ -80,8 +80,13 @@ def test_an_entry_the_native_queue_cannot_hold_is_refused_loudly() -> None:
     assert engine._steer_queue is entry
     with pytest.raises(rs.UnbuiltError, match="_steer_queue"):
         engine.snapshot()
+    # The pin's `del` removes the attribute; assigning it again restores it.
     del engine._steer_queue
+    with pytest.raises(AttributeError):
+        engine._steer_queue
+    engine._steer_queue = []
     assert engine._steer_queue == []
+    assert isinstance(engine.snapshot(), dict)
 
 
 def test_the_caps_refuse_as_the_reference_does() -> None:
