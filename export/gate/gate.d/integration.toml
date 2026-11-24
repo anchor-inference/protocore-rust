@@ -15,5 +15,9 @@ name = "lock_lint"
 run = ["python3", "export/scripts/check_lock_lint.py"]
 
 [[check]]
+name = "json_text"
+run = ["python3", "export/scripts/check_json_text.py"]
+
+[[check]]
 name = "requirements_lock"
 run = ["python3", "export/scripts/gen_requirements_lock.py", "--check"]
