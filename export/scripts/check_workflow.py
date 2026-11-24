@@ -282,12 +282,17 @@ def check(texts: dict[Path, str], root: Path = REPO_ROOT) -> list[str]:
     groups = all_steps_line.group(1).split(",") if all_steps_line else []
     if not groups:
         problems.append("scripts/gate.sh has no ALL_STEPS line")
+    # Every group of scripts/gate.sh runs on every push, each in one job and none twice: `lint` in the hosted lint
+    # job (the same script on the same toolchain; the gate job does not run it again, which on the one self-hosted
+    # runner is minutes of a queue of jobs), the others in the gate job.
     whole = re.search(r"scripts/gate_ci\.sh +([a-z,]+)", _commands(jobs["gate"]))
-    if not whole or whole.group(1).split(",") != groups:
-        problems.append(f"gate.yml: the gate job does not run every group of scripts/gate.sh "
-                        f"(scripts/gate_ci.sh {','.join(groups)})")
+    in_gate = whole.group(1).split(",") if whole else []
     if not re.search(r"^\s*scripts/gate_ci\.sh lint\s*$", _commands(jobs["lint"]), re.M):
         problems.append("gate.yml: the lint job does not run the gate's lint steps (scripts/gate_ci.sh lint)")
+    if sorted(in_gate + ["lint"]) != sorted(groups) or "lint" in in_gate:
+        problems.append(f"gate.yml: the gate job does not run every group of scripts/gate.sh the lint job does not "
+                        f"(scripts/gate_ci.sh {','.join(g for g in groups if g != 'lint')}; "
+                        f"the groups are {','.join(groups)}: a group runs in one job and in none twice)")
     if 'scripts/gate_ci.sh --matrix "$PYTHON"' not in _commands(jobs["matrix"]):
         problems.append("gate.yml: the matrix job does not run scripts/gate_ci.sh --matrix")
     if "scripts/gate_ci.sh --debug" not in _commands(jobs["debug"]) or "--debug" not in ci_sh \
@@ -455,8 +460,21 @@ def check(texts: dict[Path, str], root: Path = REPO_ROOT) -> list[str]:
             problems.append(f"wheels.yml: the {name} job does not run on the self-hosted runner {SELF_HOSTED}")
     built = _commands(build)
     for arch, extra in (("x86_64", ""), ("x86_64", " --features gate"), ("aarch64", "")):
-        if f"scripts/gate_manylinux.sh --arch {arch}{extra}\n" not in built + "\n":
+        if not re.search(rf"^\s*(?:\[ -z \"\$WITH_GATE_WHEEL\" \] \|\| )?build \"[^\"]+\" \"[^\"]+\" --arch {arch}{extra}$", built, re.M):
             problems.append(f"wheels.yml: the build job does not run scripts/gate_manylinux.sh --arch {arch}{extra}")
+    # The builds run side by side; each is waited for and a build that fails fails the step.
+    if not re.search(r"scripts/gate_manylinux\.sh \"\$@\"[^\n]*\\\n[^\n]*&\n", built) \
+            or not re.search(r'wait "\$\{pids\[\$i\]\}" \|\| \{[^\n]*status=1', built) \
+            or not re.search(r'exit "\$status"', built):
+        problems.append("wheels.yml: the builds are not run side by side with every one waited for "
+                        "(a build that fails must fail the step)")
+    for arch in ("x86_64", "aarch64"):
+        if f'scripts/gate_container.sh --handoff put wheels-{arch} "$RUNNER_TEMP/dist/{arch}"' not in built:
+            problems.append(f"wheels.yml: the build job does not keep wheels-{arch} on the machine for the jobs that "
+                            "follow (scripts/gate_container.sh --handoff put)")
+    if "--slot \"wheels-$arch-$slot_kind\"" not in read("scripts/gate_manylinux.sh"):
+        problems.append("scripts/gate_manylinux.sh: the builds share a slot (a cargo target directory and a "
+                        "container's files), so they cannot run side by side")
     manylinux = read("scripts/gate_manylinux.sh")
     if "--compatibility manylinux_2_28" not in manylinux or "--locked" not in manylinux \
             or "auditwheel" not in manylinux or "scripts/gate_container.sh" not in manylinux:
@@ -481,6 +499,23 @@ def check(texts: dict[Path, str], root: Path = REPO_ROOT) -> list[str]:
             or "export/scripts/gate_wheel_smoke.py" not in read("scripts/gate_wheel_smoke.sh"):
         problems.append("wheels.yml: the smoke job does not run gate_wheel_smoke.sh on x86_64 and aarch64, "
                         "cp312, cp313 and cp314")
+    # A job that takes the wheels takes them from this machine when the wheels job left them there and downloads
+    # the artifact otherwise; either way run_upstream_tests.py / gate_wheel_smoke.sh verify them against their manifest.
+    for where, job, wanted in (("the gate job", jobs["gate"], "wheels-x86_64"), ("the matrix job", jobs["matrix"], "wheels-x86_64"),
+                               ("the smoke job", smoke, '"wheels-$ARCH"')):
+        steps = _steps(job)
+        kept = next((i for i, s_ in enumerate(steps) if s_.get("id") == "kept"), None)
+        download = next((i for i, s_ in enumerate(steps) if str(s_.get("uses", "")).startswith("actions/download-artifact")),
+                        None)
+        if kept is None or download is None or kept > download \
+                or f'scripts/gate_container.sh --handoff get {wanted} ' not in steps[kept].get("run", "") \
+                or steps[download].get("if") != "steps.kept.outputs.found != 'true'":
+            problems.append(f"gate.yml/wheels.yml: {where} does not take the wheels from this machine first and "
+                            "download the artifact only when they are not there")
+    if "--slot \"matrix-${PYTHON//./}\"" not in _commands(jobs["matrix"]) \
+            or '--slot "smoke-$py"' not in read("scripts/gate_wheel_smoke.sh"):
+        problems.append("a matrix leg or a smoke leg shares its slot (the cargo target, the logs and the container's "
+                        "files) with another: the jobs cannot run side by side on more than one runner")
     problems += _build_tools(pins, tools_sh, read("export/gate/build_tools.lock"),
                              "\n".join(texts[p] for p in FILES))
     if "pyo3/extension-module" not in read("pyproject.toml") or 'abi3-py312' not in \

@@ -84,7 +84,7 @@ aarch64)
     echo "rootfs $GATE_IMAGE_AARCH64 ($rootfs)"
     # shellcheck disable=SC2016 # expanded in the container
     GATE_SMOKE_PY=$py GATE_SMOKE_WHEEL=$wheel GATE_SMOKE_COMMIT=$commit \
-        scripts/gate_container.sh --slot smoke --tools uv --in dist="$dist" --in rootfs="$rootfs" -- bash -euc '
+        scripts/gate_container.sh --slot "smoke-$py" --tools uv --in dist="$dist" --in rootfs="$rootfs" -- bash -euc '
         . scripts/gate_pins.sh
         python3 export/scripts/gate_manifest.py verify /w/in/dist --commit "$GATE_SMOKE_COMMIT"
         qemu=$GATE_TOOLS_DOWNLOADS/qemu-aarch64-static-$GATE_QEMU_SHA256
