@@ -748,7 +748,50 @@ impl std::fmt::Display for Path<'_> {
     }
 }
 
+/// The value of a leaf the commonest way (`None`, an exact `bool`, `int`
+/// within 64 bits, `float` or `str`), which recurses nowhere and so has no
+/// stack to measure; `None` for anything else, which [`py_to_value_at`]
+/// reads with the depth of the stack taken.
+#[inline]
+fn exact_leaf(obj: &Bound<'_, PyAny>) -> PyResult<Option<Value>> {
+    if obj.is_none() {
+        return Ok(Some(Value::Null));
+    }
+    if obj.is_exact_instance_of::<pyo3::types::PyBool>() {
+        return Ok(Some(Value::Bool(obj.is_truthy()?)));
+    }
+    if obj.is_exact_instance_of::<pyo3::types::PyInt>() {
+        if let Ok(value) = obj.extract::<i64>() {
+            return Ok(Some(Value::from(value)));
+        }
+        if let Ok(value) = obj.extract::<u64>() {
+            return Ok(Some(Value::from(value)));
+        }
+        return Ok(None);
+    }
+    if obj.is_exact_instance_of::<PyFloat>() {
+        let value: f64 = obj.extract()?;
+        return Ok(Some(serde_json::Number::from_f64(value).map_or_else(
+            || {
+                LOSSY.with(|lossy| lossy.set(true));
+                Value::Null
+            },
+            Value::Number,
+        )));
+    }
+    if let Ok(text) = obj.cast_exact::<pyo3::types::PyString>() {
+        return Ok(Some(Value::String(text.to_str()?.to_string())));
+    }
+    Ok(None)
+}
+
 fn py_to_value_at(obj: &Bound<'_, PyAny>, path: &Path<'_>, depth: usize) -> PyResult<Value> {
+    // A leaf nested past the limit is refused as before (the body below).
+    if (depth < MAX_DATA_NESTING_DEPTH || obj.is_none())
+        && let Some(leaf) = exact_leaf(obj)?
+    {
+        return Ok(leaf);
+    }
     crate::rt::depth::level(obj.py(), c" while encoding a JSON object", || {
         if obj.is_none() {
             return Ok(Value::Null);
