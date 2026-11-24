@@ -442,7 +442,11 @@ def _shim_init(self: Any, native: type, args: tuple, data: dict) -> None:
 
     It is the native model's ``__init__``, which ``type.__call__`` runs after
     every constructor of a native class too: there it does nothing."""
-    if issubclass(type(self), _Standin):
+    # What ``type.__call__`` runs after every constructor of a native class comes here too, so the
+    # answer for a class that is neither a stand-in's nor one with an ``__init__`` of its own is
+    # two lookups in the class's dictionary (``issubclass`` would call the metaclass's check).
+    held = type(self).__dict__
+    if "__protocore_kind__" in held:
         if args:
             raise TypeError(f"BaseModel.__init__() takes 1 positional argument but {len(args) + 1} were given")
         kind = object.__getattribute__(self, "_kind")
@@ -457,7 +461,7 @@ def _shim_init(self: Any, native: type, args: tuple, data: dict) -> None:
             _rebind(self, made)
             return
         self = object.__getattribute__(self, "_real")
-    elif _CUSTOM not in type(self).__dict__:
+    elif _CUSTOM not in held:
         # A native model, or a subclass with no ``__init__`` of its own, built
         # by its constructor: what ``type.__call__`` runs next does nothing.
         return
