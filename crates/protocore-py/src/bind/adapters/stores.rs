@@ -52,7 +52,8 @@ fn object(value: &Bound<'_, PyAny>) -> PyResult<Option<Map<String, Value>>> {
     match json_from_py(value)? {
         Value::Object(map) => Ok(Some(map)),
         other => Err(PyTypeError::new_err(format!(
-            "expected a dict, got {other}"
+            "expected a dict, got {}",
+            protocore::json_utils::marker::text(&other)
         ))),
     }
 }
