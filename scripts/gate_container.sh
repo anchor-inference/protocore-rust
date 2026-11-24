@@ -188,7 +188,7 @@ docker run --rm --init --label protocore-rust-ci --label "protocore-rust-ci-runn
     --cap-drop=ALL --security-opt=no-new-privileges --pids-limit=16384 --shm-size=1g ${GATE_DOCKER_ARGS:-} \
     -v "$PWD:/w/protocore-rust" -v "$target:/w/protocore-rust/target" -v "$job/home:/home/ci" -v "$cache:/cache" \
     "${mounts[@]}" "${envs[@]}" -w /w/protocore-rust "$image" \
-    bash -euc 'if command -v flock > /dev/null; then flock /cache/gate-tools.lock scripts/gate_tools.sh; else scripts/gate_tools.sh; fi
+    bash -euc 'flock /cache/gate-tools.lock scripts/gate_tools.sh
                export PATH="$HOME/.local/gate-python/bin:$HOME/.local/bin:$CARGO_HOME/bin:$PATH"
                exec "$@"' gate-container "$@" || status=$?
 exit "$status"
