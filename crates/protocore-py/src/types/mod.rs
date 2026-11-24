@@ -19,6 +19,7 @@ pub mod interpreter;
 #[allow(dead_code)]
 pub mod model;
 pub mod model_api;
+pub mod model_bigint;
 #[allow(dead_code)]
 pub mod model_catalog;
 pub mod model_datetime;

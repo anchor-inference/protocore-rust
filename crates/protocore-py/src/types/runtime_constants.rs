@@ -168,6 +168,27 @@ fn subclass_module(py: Python<'_>) -> PyResult<Bound<'_, PyModule>> {
     Ok(module.bind(py).clone())
 }
 
+/// `model_rebuild` of a Python subclass of `LoopConstants`: its Pydantic
+/// model is rebuilt, so a default its `model_fields` state now is the one the
+/// subclass's constructors fill in, as Pydantic's rebuild of the class makes
+/// it. Nothing for `LoopConstants` itself (`model_api::rebuild` reads its own
+/// fields) and for a class that is not a subclass of it.
+pub(crate) fn rebuild_subclass(
+    cls: &Bound<'_, PyType>,
+    force: bool,
+    raise_errors: bool,
+    types_namespace: Option<&Bound<'_, PyAny>>,
+) -> PyResult<()> {
+    let py = cls.py();
+    if cls.is(py.get_type::<PyLoopConstants>())
+        || !cls.is_subclass(&py.get_type::<PyLoopConstants>())?
+    {
+        return Ok(());
+    }
+    subclass_module(py)?.call_method1("rebuild", (cls, force, raise_errors, types_namespace))?;
+    Ok(())
+}
+
 thread_local! {
     /// The value the next `LoopConstants.__new__` on this thread builds:
     /// `from_values` sets it to make an instance of a subclass.

@@ -18,7 +18,7 @@ publish = false
 protocore = { path = "crates/protocore" }
 protocore-openai = { path = "crates/protocore-openai" }
 serde = { version = "1.0.229", features = ["derive", "rc"] }
-serde_json = { version = "1.0.151", features = ["preserve_order", "unbounded_depth", "float_roundtrip"] }
+serde_json = { version = "1.0.151", features = ["preserve_order", "unbounded_depth", "float_roundtrip", "raw_value"] }
 sha2 = "0.10.9"
 thiserror = "2.0.20"
 indexmap = { version = "2.14.0", features = ["serde"] }

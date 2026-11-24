@@ -559,30 +559,55 @@ page of the area that has them under "Known differences".
     native turn): the turn raises `Message.model_validate`'s own
     `ValidationError` with the pin's text, as the binding's functions, tier 1
     and a host manager's pass do. Nothing refuses at the call for it.
-25. **A subclass with an `__init__` of its own is built before its `__init__`
-    runs.** On the pin `BaseModel.__new__` makes an empty object, the class's
-    `__init__` runs, and `super().__init__(**data)` validates `data` into it
-    and calls `model_post_init`. A native model is built whole by its
-    constructor, from the keywords of the call, and a Python subclass that
-    defines an `__init__` (or has a Python base that does) gets the native
-    model's `__init__` as `super().__init__`: it checks that `data` is what
-    the constructor read, calls `model_post_init` - inside it, as the pin
-    does - and refuses anything else, with `UnbuiltError`. `model_validate`
-    and `model_validate_json` call the class's `__init__` with the input.
-    Differences, each measured against the pin (`test_types_custom_init.py`):
-    the fields' validators and a refusal of the input come from the
-    constructor, before the `__init__` body starts (the body of a class whose
-    input is refused never runs; the validators of a class with an `__init__`
-    of its own run before the body, not inside `super().__init__()`, and the
-    model's `after` validators run once, before `model_post_init`); a call
-    with positional arguments, or one whose `__init__` passes
-    `super().__init__()` other keywords than it got, is refused with
-    `UnbuiltError` (the pin reshapes the input in `__init__`; the native
-    model reads it once, before); `super().__init__()` on an instance the
-    constructor did not build is refused. Why not removed: the native model
-    holds its fields in the crate's value, made once; an object that could be
-    empty and filled by a later call would put a check on every read of every
-    native model (265 sites read the value).
+25. **A subclass with an `__init__` of its own: `self` is a stand-in until
+    `super().__init__()`.** On the pin `BaseModel.__new__` makes an empty
+    object, the class's `__init__` runs on it, and `super().__init__(**data)`
+    validates `data` into it in place. A native model is built whole, by one
+    call, and holds its fields in the crate's value, made once; so the body
+    of such an `__init__` (the class's, or a Python base's) runs on a
+    stand-in (`model/subclass.py`, `_Standin`) that passes `isinstance` and
+    `super()` as the class, answers the class's methods and attributes,
+    refuses a field as an empty instance does (`AttributeError`, with the
+    pin's words, `model_fields_set` and `model_extra` included) and keeps
+    what the body assigns. `super().__init__(**data)` is the native model's
+    (`_install_init`: the first class with an `__init__` of its own gives the
+    native model an `__init__`, as the pin's `BaseModel` has, which does
+    nothing for a native constructor and a class with none; no class's bases
+    change, so `__bases__`, `__base__`, `__mro__` and `__subclasses__()` are
+    the pin's, and a class with an `__init__` over an intermediate Python base
+    reaches it): it validates `data` and builds the instance, calls `model_post_init` inside
+    that call, and from then on the stand-in forwards every read, assignment
+    and deletion to the built instance, which is what the constructor
+    returns. Everything the pin's tests and the probe of
+    `test_types_custom_init.py` ask is the pin's: the body runs before the
+    validation (so it runs for an input that is refused, and its error comes
+    from `super().__init__()`), positional arguments and keywords changed or
+    renamed in the body reach the validation, the fields' validators run
+    inside `super().__init__()`, the model's `after` validators run there and
+    once more around `model_validate`, `model_validate_json` and the
+    constructor of a subclass of such a class are the same (the context does
+    not reach the body, as on the pin), and the signature of the class's
+    `__init__` is its body's (it is wrapped, so `type.__call__` does not run
+    the body a second time). What is left, each refused loudly with
+    `UnbuiltError` and a test: an `__init__` that returns without calling
+    `super().__init__()` (the pin hands back an empty object; there is none
+    to hand back), and `super().__init__()` called again on the same
+    instance with other values (the pin validates into the same object
+    again; the built one is not filled in twice). What a program can see of
+    the stand-in: inside the body, before `super().__init__()`, `type(self)`
+    is a class of the same name (not the class itself; `self.__class__` and
+    `isinstance` are the class) and `self` is not the object the constructor
+    returns (a body that stores `self` before the call stores the
+    stand-in, which forwards to the built instance). Why not removed: the
+    native model holds its fields in a frozen, shared value that every read
+    of every native model goes through (265 sites); an object that could be
+    empty and filled by a later call would put a check on each of them. The
+    path of the native classes is untouched until such a class is made, and
+    then costs a no-op `__init__` call after each of that native class's
+    constructors (about 0.2 µs on a `Message()`); a class with an `__init__` of its own pays one stand-in per
+    construction. What `super().__init__()` was called with is held apart
+    (copied), so data a body changes in place is validated as it stands,
+    and calling it again with other values is refused.
 
 No longer a deviation, so as not to be looked for here: a bundle a host's
 `build_context` returns with budgets other than the engine's rc's sizes the
@@ -781,18 +806,15 @@ depends on the pin's behaviour here gets the wheel's without a word.
     LoopConstants.model_fields["steer_default_mode"].default`); a given value
     is the argument (`test_types_literal_identity.py`).
 
-19. **A rebuild of a Python subclass of `LoopConstants` after its own
-    `FieldInfo` default was changed.** `class L(LoopConstants)`, then
+19. *Removed* (a rebuild of a Python subclass of `LoopConstants` after its
+    own `FieldInfo` default was changed): `class L(LoopConstants)`, then
     `L.model_fields["max_turns_per_run"].default = 7` and
-    `L.model_rebuild(force=True)`: on the pin `L()` fills in 7; on the wheel it
-    fills in the default the class had when it was made (200). The base class
-    itself and a subclass made after the change take the new default (deviation
-    22, `test_types_model_rebuild_subclass.py`); only a rebuild of an existing
-    subclass is not read, because a subclass of `LoopConstants` is a Pydantic
-    model made when its class statement runs (`runtime_constants/subclass.py`)
-    and the rebuild does not make it again; making it again on a rebuild is
-    not built. Measured on the pin and the wheel; no test of the pin rebuilds
-    such a subclass.
+    `L.model_rebuild(force=True)`, and `L()` fills in 7, as the pin's does.
+    The rebuild is made of the subclass's own Pydantic model
+    (`runtime_constants/subclass.py::rebuild`); a subclass of `ConstantGroup`
+    has fields of its own, so the assignment does not reach the group
+    (`test_types_rebuild_existing_subclass.py`).
+
 20. **A message's metadata reached through the collector while the message
     is sealed.** A message a host reads every round is kept with what it
     handed out and sealed while nothing of the host reaches it
@@ -832,6 +854,56 @@ The benchmark and the engine's own tests build the native turn on private
 native twins of six adapters, `protocore._rs._testing`, which are not part
 of the package. Tests: `test_providers_tests_support_parity.py`,
 `test_integration_text_turn.py`.
+
+### Fixed since `72246ae4`
+
+Each now behaves as the pin, with a test that fails on `72246ae4`.
+
+- **A rebuild of an existing subclass of `LoopConstants`** (silent
+  difference 19): `L()` fills in the default `L.model_fields` states after
+  `L.model_rebuild(force=True)`, and `L.model_json_schema()` and the dump of
+  a subclass with fields of its own state a default a rebuild changed. A
+  subclass of `ConstantGroup` has copies of its parent's fields, so an
+  assignment to its `model_fields` no longer changes the group's. Rebuilding
+  a group subclass with a changed default is still refused (deviation 22).
+  Test: `test_types_rebuild_existing_subclass.py`.
+- **A subclass with an `__init__` of its own** (deviation 25, narrowed to the
+  two refusals and the stand-in it states): the body runs before the
+  validation, with positional arguments, changed keywords and the pin's
+  order of the validators, `model_post_init` and the `after` validators. Test:
+  `test_types_custom_init.py` (72 cases against the pin).
+- **The errors of a subclass's validators and fields**
+  ([`native/types.md`](native/types.md)): one `ValidationError`, the lines of
+  the validators, the native fields and the subclass's own in the order of
+  the fields, with `default_factory_not_called`, and a default factory of the
+  subclass's own field that takes the validated data reads the native
+  fields' as well (it saw only the subclass's own). Test:
+  `test_types_subclass_errors.py` (31 cases against the pin).
+- **An integer past 64 bits in a `dict[str, Any]` field** (`Message.metadata`,
+  the metadata of a block or a record): kept, dumped, written as JSON, read
+  from JSON text, copied and carried by `snapshot()` and
+  `resume_from_snapshot()` as the pin does; it was `None` in `model_dump`,
+  `model_dump_json` and the snapshot (the field read it back from the
+  caller's object), a float from `model_validate_json`, and refused by a
+  resume. The document of the Rust value stands such an integer in as an
+  object of one key (`$protocore.int`, its digits), written out again by
+  every conversion out of the crate; a process that never meets one pays one
+  atomic read per conversion ([`native/types.md`](native/types.md)). This is
+  not deviation 13: the counters of a run are still held to `±(2**53 - 1)`
+  by a resume, and a snapshot's `history` is the only field that takes a
+  wider integer. Test: `test_types_big_integers.py` (40 cases against the
+  pin).
+- **`model_validate` of a history** (`bench/components.py`, h=3000, not a
+  difference of behaviour): a leaf of the input (`None`, `bool`, `int`,
+  `float`, `str`) is read without the stack measure the containers keep, and
+  the record of the supplied keys of a plain dictionary is kept as two
+  buffers (`pydantic::Skeleton`) and written out the first time
+  `model_fields_set` or `exclude_unset` reads it, not as a copy of the
+  document's shape for each message. Measured against the pin, alternating,
+  on a host at load 4-6: `model_validate` x1.02-1.04 before, x0.89 after
+  (`model_dump` x0.74-0.77 on both). Test: `test_types_given_record.py` (the
+  record read back is the pin's, 48 cases).
+
 
 ### Fixed since `9655ffc1`
 

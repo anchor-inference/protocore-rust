@@ -171,6 +171,7 @@ pub(crate) fn field_values<T: Serialize>(
             read.iter_mut().for_each(|slot| *slot = None);
             let written = pythonize::pythonize(py, inner)
                 .map_err(|e| pyo3::exceptions::PyValueError::new_err(e.to_string()))?;
+            let written = crate::types::model_bigint::decode(py, written)?;
             if let Ok(object) = written.cast::<PyDict>() {
                 for (index, name) in layout.names.iter().enumerate() {
                     if let Some(value) = object.get_item(*name)? {
@@ -555,6 +556,7 @@ impl Sink<'_, '_> {
         }
         let converted = pythonize::pythonize(self.py, value)
             .map_err(|e| pyo3::exceptions::PyValueError::new_err(e.to_string()))
+            .and_then(|object| crate::types::model_bigint::decode(self.py, object))
             .and_then(|object| as_json_reads(self.py, object));
         match converted {
             Ok(object) => {
