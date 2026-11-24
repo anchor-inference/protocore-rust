@@ -357,6 +357,23 @@ on 3.14.3 and the wheel gives 4 916 passed, 29 `source_shape`, 7 excepted, 0 stu
 where reference and wheel gave the same counts on all three versions; it has not
 been run again at `0e80b0c`.
 
+CPython 3.15.2 (python-build-standalone, installed by uv 0.13.9, the first of
+the pinned line that lists it; 0.10.12 knew `3.15.0a7` only) joined the matrix
+at the 2.0.0b2 pin `d17adf3`: the reference reproduces 4 981 passed, 139 skipped
+(5 120 nodes) and the wheel gives 5 082 passed, 29 `source_shape`, 9 excepted,
+0 stub, 0 open, with the binding's tests passing (4 818 on the gate's wheel,
+4 248 on the release wheel). The environment on 3.15 is not the 3.14 one: the
+lock holds, under a `python_full_version >= '3.15'` marker, pydantic 2.14.4 with
+pydantic-core 2.50.5 (the first core with a cp315 wheel is 2.48.0, and pydantic
+2.13 asks for 2.46.x), markupsafe 3.0.4 and PyYAML 6.0.4 (the locked versions
+have no 3.15 wheel); every other interpreter installs what it did. What 3.15
+changed for the port: Unicode 17.0 (`text_analysis/tables.rs`), its own shell
+deny table (`safety/patterns.rs`), a `\uXXXX` escape at the end of a JSON
+document read on as an unterminated string (`json_utils-py315.jsonl`), a
+frozen `slots=True` dataclass refusing an unknown name with `FrozenInstanceError`
+instead of a `TypeError`, and Pydantic 2.14's own moves (`get_type_ref`,
+the `exclude_computed_fields` of a field serializer's info).
+
 ## Benchmarks: `bench/`
 
 `bench/turn_bench.py` runs the same scenarios on the reference (`R`) and on

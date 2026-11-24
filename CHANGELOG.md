@@ -13,6 +13,16 @@ leaves 1 078 more tracked objects (the descriptors, `FieldInfo` and native metho
 native models); `test_bridge_gc_footprint.py` takes the new ceiling and the bench's collector
 targets hold.
 
+### Python 3.15
+
+CPython 3.15.2 is in the gate's matrix, the golden checks and the release wheel's smoke legs
+(cp315, x86_64 and aarch64); the one abi3 wheel serves 3.12 to 3.15. The text analysis reads
+Unicode 17.0 there, the shell policy has its own deny table, `json.loads`'s refusal of an
+escape that ends the document, a frozen slotted dataclass's refusal of an unknown name and
+the field serializer's `exclude_computed_fields` answer as the running interpreter and its
+Pydantic (2.14 from 3.15) answer them. The gate's lock carries pydantic 2.14.4, markupsafe
+3.0.4 and PyYAML 6.0.4 for 3.15 alone, and uv moves to 0.13.9 to install it.
+
 ### Upstream 2.0.0b1
 
 The native engine does what the upstream core's 2.0.0b1 changed:
