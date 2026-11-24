@@ -88,20 +88,22 @@ def _defining_locals() -> dict[str, Any]:
     return dict(frame.f_locals)
 
 
-#: The names a subclass's fields model was made with, while a name its
-#: annotations state is not defined yet.
-_DEFERRED: dict[type, dict[str, Any]] = {}
+#: The attribute of a subclass's fields model that holds the names it was made
+#: with, while a name its annotations state is not defined yet. (A module-level
+#: table keyed by the model would keep the model, and the classes of the
+#: namespace, for the life of the process.)
+_DEFERRED = "__protocore_deferred__"
 
 
 def _complete(shadow: type) -> None:
     """Make a fields model not fully defined again with the caller's names, as Pydantic
     rebuilds a model on its first use with the namespace of the frame that uses it."""
-    namespace = _DEFERRED.get(shadow)
+    namespace = shadow.__dict__.get(_DEFERRED)
     if namespace is None or shadow.__pydantic_complete__:
         return
     shadow.model_rebuild(_types_namespace={**namespace, **_defining_locals()}, raise_errors=False)
     if shadow.__pydantic_complete__:
-        del _DEFERRED[shadow]
+        delattr(shadow, _DEFERRED)
 
 
 def _merge_config(cls: type) -> None:
@@ -146,18 +148,20 @@ def _defines_post_init(cls: type, native: type) -> bool:
     return False
 
 
-#: Instances an ``__init__`` of ours has initialised, by id: (weak reference,
-#: the data ``super().__init__`` was called with, whether the ``__init__`` call
-#: ``type.__call__`` makes next is to be skipped). The entry goes when the
-#: instance does.
+#: Instances an ``__init__`` of ours has built, by id, while ``type.__call__`` is
+#: yet to call the ``__init__`` it calls after every constructor: (weak
+#: reference, whether that call is to be skipped). The entry goes when the call
+#: is made, or with the instance.
 _BUILT: dict[int, list] = {}
-#: The constructor a class with an ``__init__`` of its own builds an instance with
-#: (the native one, naming the class), and whether the class has a ``model_post_init``.
-_BUILDERS: dict[type, tuple[Any, bool]] = {}
-#: The model's ``after`` validators of each class that has some (``model_after``).
-_AFTER: dict[type, Any] = {}
-#: The stand-in class of each class with an ``__init__`` of its own.
-_STANDINS: dict[type, type] = {}
+#: The attributes of a class with an ``__init__`` of its own that this module sets (on the
+#: class, so that no table of the module holds the class): the constructor it builds an
+#: instance with (the native one, naming the class) with whether the class has a
+#: ``model_post_init``, the model's ``after`` validators, and its stand-in class.
+_CUSTOM = "__protocore_custom__"
+_AFTER = "__protocore_after__"
+_STANDIN = "__protocore_standin__"
+#: Whether the constructors leave ``model_post_init`` out (an instance built to be compared).
+_QUIET: contextvars.ContextVar = contextvars.ContextVar("protocore_quiet", default=False)
 
 
 def _unbuilt(message: str) -> Exception:
@@ -171,25 +175,48 @@ def _has_custom_init(cls: type) -> bool:
     return init is not object.__init__ and not getattr(init, "__protocore_shim__", False)
 
 
-def _copied(data: dict) -> dict:
-    """What ``super().__init__`` was called with, held apart from what the body may change in place."""
-    try:
-        return copy.deepcopy(data)
-    except Exception:  # noqa: BLE001 - a value that cannot be copied is held as it is
-        return dict(data)
-
-
-def _track(made: Any, data: dict, skip: bool = False) -> None:
+def _track(made: Any) -> None:
     key = id(made)
-    _BUILT[key] = [weakref.ref(made, lambda _gone, key=key: _BUILT.pop(key, None)), data, skip]
+    _BUILT[key] = [weakref.ref(made, lambda _gone, key=key: _BUILT.pop(key, None)), True]
 
 
-_OWN = frozenset({"_kind", "_real", "_before", "__class__"})
+_OWN = frozenset({"_kind", "_real", "_before", "__class__", "__dict__"})
 #: Pydantic's properties and the slot each reads, which an instance not initialised yet lacks.
 _UNINITIALISED = {"model_fields_set": "__pydantic_fields_set__", "model_extra": "__pydantic_extra__"}
 
 
-class _Standin:
+class _StandinMeta(type):
+    """The class of a stand-in: ``type(self)`` in the body of an ``__init__`` before
+    ``super().__init__()``. It answers as the class it stands for (the attributes,
+    a call, ``isinstance``, ``issubclass`` and ``==``); it is not that class, so
+    ``type(self) is Cls`` is false until the call (after it ``self`` is the built instance)."""
+
+    def __getattr__(cls, name: str) -> Any:
+        if name == "__protocore_kind__":
+            raise AttributeError(name)
+        return getattr(cls.__protocore_kind__, name)
+
+    def __call__(cls, *args: Any, **kwargs: Any) -> Any:
+        return cls.__protocore_kind__(*args, **kwargs)
+
+    def __instancecheck__(cls, obj: Any) -> bool:
+        kind = cls.__dict__.get("__protocore_kind__")
+        return type.__instancecheck__(cls, obj) if kind is None else isinstance(obj, kind)
+
+    def __subclasscheck__(cls, sub: Any) -> bool:
+        kind = cls.__dict__.get("__protocore_kind__")
+        return type.__subclasscheck__(cls, sub) if kind is None else issubclass(sub, kind)
+
+    def __eq__(cls, other: Any) -> bool:
+        kind = cls.__dict__.get("__protocore_kind__")
+        return cls is other or (kind is not None and other is kind)
+
+    def __hash__(cls) -> int:
+        kind = cls.__dict__.get("__protocore_kind__")
+        return type.__hash__(cls) if kind is None else hash(kind)
+
+
+class _Standin(metaclass=_StandinMeta):
     """The ``self`` of a class's ``__init__`` while its body runs, until ``super().__init__(**data)``.
 
     A native model is built whole by its constructor, from the keywords the
@@ -200,9 +227,14 @@ class _Standin:
     as an instance not initialised yet does (``AttributeError``), keeps
     what the body assigns, and is the built instance from the call of
     ``super().__init__()`` on: every read, assignment and deletion goes to it.
+    That call also hands the built instance to the body itself (``_rebind``): the
+    locals of the frames the call came from that held the stand-in hold the
+    instance, so what the body does with ``self`` after the call (``type(self)``,
+    ``weakref.ref(self)``, ``object.__setattr__``, ``copy``, ``pickle``) is done on it.
+    What still holds the stand-in is a reference taken before the call.
     """
 
-    __slots__ = ("_kind", "_real", "_before")
+    __slots__ = ("_kind", "_real", "_before", "__dict__")
 
     def __init__(self, kind: type) -> None:
         put = object.__setattr__
@@ -225,6 +257,10 @@ class _Standin:
         before = object.__getattribute__(self, "_before")
         if name in before:
             return before[name]
+        # What the body put in the instance's dictionary itself (``object.__setattr__``).
+        put = object.__getattribute__(self, "__dict__")
+        if name in put:
+            return put[name]
         if name in _UNINITIALISED:
             # What Pydantic's property reads off an empty instance.
             raise AttributeError(f"'{kind.__qualname__}' object has no attribute '{_UNINITIALISED[name]}'")
@@ -276,13 +312,79 @@ class _Standin:
             raise TypeError(f"{object.__getattribute__(self, '_kind').__name__!r} object is not initialised")
         return iter(real)
 
+    def _built(self, action: str) -> Any:
+        """The built instance ``copy`` and ``pickle`` act on."""
+        real = object.__getattribute__(self, "_real")
+        if real is None:
+            raise TypeError(f"cannot {action} {object.__getattribute__(self, '_kind').__name__!r} object: "
+                            "it is not initialised")
+        return real
+
+    def __copy__(self) -> Any:
+        return copy.copy(_Standin._built(self, "copy"))
+
+    def __deepcopy__(self, memo: dict) -> Any:
+        return copy.deepcopy(_Standin._built(self, "copy"), memo)
+
+    def __reduce_ex__(self, protocol: Any) -> Any:
+        return _Standin._built(self, "pickle").__reduce_ex__(protocol)
+
+    def __reduce__(self) -> Any:
+        return _Standin._built(self, "pickle").__reduce__()
+
 
 def _standin_class(kind: type) -> type:
-    made = _STANDINS.get(kind)
+    made = kind.__dict__.get(_STANDIN)
     if made is None:
-        made = _STANDINS[kind] = type(kind.__name__, (_Standin,), {"__slots__": (), "__module__": kind.__module__,
-                                                                   "__qualname__": kind.__qualname__})
+        made = _StandinMeta(kind.__name__, (_Standin,), {
+            "__slots__": (), "__module__": kind.__module__, "__qualname__": kind.__qualname__,
+            "__doc__": kind.__doc__, "__protocore_kind__": kind})
+        setattr(kind, _STANDIN, made)
     return made
+
+
+def _bound(frame: Any, standin: Any, real: Any) -> None:
+    """Make ``real`` the value of each local of ``frame`` (a variable of the function, an
+    argument, a cell) that holds ``standin``."""
+    # One look at the locals: before 3.13 each look makes the dictionary again from the frame.
+    scope = frame.f_locals
+    names = [name for name, value in scope.items() if value is standin]
+    if not names:
+        return
+    for name in names:
+        scope[name] = real
+    if sys.version_info < (3, 13):
+        # Before the locals of a frame were a view of it (a dictionary's copy), a change is written back.
+        import ctypes
+
+        ctypes.pythonapi.PyFrame_LocalsToFast(ctypes.py_object(frame), ctypes.c_int(0))
+
+
+#: How many frames the call of ``super().__init__()`` may be below the ``__init__`` the constructor ran.
+_REBIND_DEPTH = 64
+
+
+def _rebind(standin: Any, real: Any) -> None:
+    """The instance ``super().__init__()`` built is ``self`` of the frames the call came
+    from, from the one that made it up to the ``__init__`` the constructor ran (a body that
+    keeps ``self`` in a local or a closure of such a frame has the instance)."""
+    frames = []
+    # Up from the ``__init__`` of the native model (``_install_init``) that called ``_shim_init``.
+    frame = sys._getframe(3)
+    for _ in range(_REBIND_DEPTH):
+        if frame is None:
+            return
+        if frame.f_code is _initialise.__code__:
+            break
+        frames.append(frame)
+        frame = frame.f_back
+    else:
+        return
+    for frame in frames:
+        try:
+            _bound(frame, standin, real)
+        except Exception:  # noqa: BLE001 - a frame that cannot be changed keeps the stand-in, which forwards
+            continue
 
 
 def _initialise(kind: type, args: tuple, data: dict, skip: bool) -> Any:
@@ -290,8 +392,10 @@ def _initialise(kind: type, args: tuple, data: dict, skip: bool) -> Any:
     and ``super().__init__(**data)`` validates ``data`` and builds the instance.
 
     The body runs on a stand-in (``_Standin``) that becomes the built instance
-    at that call; the instance is what the constructor returns."""
-    standin = _standin_class(kind)(kind)
+    at that call (``self`` of the body is the instance from then on); the instance is what
+    the constructor returns."""
+    standin = object.__new__(_standin_class(kind))
+    _Standin.__init__(standin, kind)
     init = inspect.getattr_static(kind, "__init__")
     init = getattr(init, "__protocore_init__", init)
     init(standin, *args, **data)
@@ -300,11 +404,18 @@ def _initialise(kind: type, args: tuple, data: dict, skip: bool) -> Any:
         raise _unbuilt(
             f"{kind.__name__}.__init__ returned without calling super().__init__(): a native model is built "
             "whole by that call, and there is no empty instance to hand back (area types)")
-    for name, value in object.__getattribute__(standin, "_before").items():
-        setattr(real, name, value)
     if skip:
-        _BUILT[id(real)][2] = True
+        _track(real)
     return real
+
+
+def _same_given(made: Any, other: Any) -> bool:
+    """Whether ``other``, built from some input, states the same fields with the same values as ``made``."""
+    try:
+        given = other.model_fields_set
+        return given == made.model_fields_set and all(getattr(other, name) == getattr(made, name) for name in given)
+    except Exception:  # noqa: BLE001 - values that do not compare are not the same
+        return False
 
 
 def _shim_init(self: Any, native: type, args: tuple, data: dict) -> None:
@@ -317,34 +428,37 @@ def _shim_init(self: Any, native: type, args: tuple, data: dict) -> None:
             raise TypeError(f"BaseModel.__init__() takes 1 positional argument but {len(args) + 1} were given")
         kind = object.__getattribute__(self, "_kind")
         if object.__getattribute__(self, "_real") is None:
-            built, _ = _BUILDERS[kind]
+            built, _ = kind.__dict__[_CUSTOM]
             made = built(kind, **data)
-            _track(made, _copied(data))
+            put = object.__getattribute__(self, "_before")
+            for name, value in put.items():
+                setattr(made, name, value)
+            put.clear()
             object.__setattr__(self, "_real", made)
+            _rebind(self, made)
             return
         self = object.__getattribute__(self, "_real")
-    elif type(self) not in _BUILDERS:
+    elif _CUSTOM not in type(self).__dict__:
         # A native model, or a subclass with no ``__init__`` of its own, built
         # by its constructor: what ``type.__call__`` runs next does nothing.
         return
     if args:
         raise TypeError(f"BaseModel.__init__() takes 1 positional argument but {len(args) + 1} were given")
-    entry = _BUILT.get(id(self))
-    name = type(self).__name__
-    if entry is None or entry[0]() is not self:
-        raise _unbuilt(
-            f"{name}.__init__ called super().__init__() on an instance a constructor of the class did not "
-            f"build: the native {native.__name__} is built whole by that call, not filled in (area types)")
+    kind = type(self)
+    built, post_init = kind.__dict__[_CUSTOM]
+    # Pydantic validates the input into the same object again; the built instance is not filled in
+    # twice, so what the input makes is compared with it: the same fields, the same values.
+    token = _QUIET.set(True)
     try:
-        same = entry[1] == data
-    except Exception:  # noqa: BLE001 - values that do not compare are not the same
-        same = False
-    if not same:
+        other = built(kind, **data)
+    finally:
+        _QUIET.reset(token)
+    if not _same_given(self, other):
         raise _unbuilt(
-            f"{name}.__init__ called super().__init__() again with other values: the native "
+            f"{kind.__name__}.__init__ called super().__init__() again with other values: the native "
             f"{native.__name__} is built whole by the first call and cannot be initialised again with "
             "other values (area types)")
-    if _BUILDERS[type(self)][1]:
+    if post_init:
         self.model_post_init(None)
 
 
@@ -377,7 +491,7 @@ def _custom_init(cls: type, native: type, post_init: bool) -> None:
     ``super().__init__(**data)`` builds the instance and calls ``model_post_init``."""
     _install_init(native)
     built = cls.__dict__["__new__"]
-    _BUILDERS[cls] = (built, post_init)
+    setattr(cls, _CUSTOM, (built, post_init))
     own_init = cls.__init__
     if not hasattr(own_init, "__protocore_init__"):
         user = own_init
@@ -387,8 +501,8 @@ def _custom_init(cls: type, native: type, post_init: bool) -> None:
             # ``type.__call__`` calls it after the constructor, which ran the
             # body already; called on an instance by hand, the body runs on it.
             entry = _BUILT.get(id(self))
-            if entry is not None and entry[0]() is self and entry[2]:
-                entry[2] = False
+            if entry is not None and entry[0]() is self:
+                del _BUILT[id(self)]
                 return None
             return user(self, *args, **data)
 
@@ -404,8 +518,8 @@ def _custom_init(cls: type, native: type, post_init: bool) -> None:
     def again(kind, made, mode, context):
         # The model's ``after`` validators wrap the whole validation, the
         # class's __init__ included: they run once more on what it made.
-        after = _AFTER.get(kind)
-        return made if after is None else after(kind, made, mode, context)
+        after = kind.__dict__.get(_AFTER)
+        return made if after is None else after[0](kind, made, mode, context)
 
     def model_validate(kind, obj, *, context=None, **options):
         if not isinstance(obj, dict) or isinstance(obj, kind):
@@ -454,7 +568,7 @@ def _naming_constructor(cls: type, native: type, post_init: bool = False) -> Non
             made = make(kind, *args, **data)
         except pydantic_core.ValidationError as error:
             raise _retitled(error, kind) from None
-        if post_init:
+        if post_init and not _QUIET.get():
             made.model_post_init(None)
         return made
 
@@ -541,7 +655,7 @@ def install(cls: type, native: type) -> None:
         cls.__name__, __base__=parents[0] if parents else None, __module__=cls.__module__,
         **definitions)
     if deferred:
-        _DEFERRED[shadow] = namespace
+        setattr(shadow, _DEFERRED, namespace)
         shadow.model_rebuild(_types_namespace=namespace, raise_errors=False)
     for name, factory in factories.items():
         # The field states the factory its class declares.
@@ -1193,6 +1307,7 @@ def _validation_options(kind: type, native: type, method: str, known: tuple[str,
 
 def _wire(cls: type, native: type, shadow: type, infos: Any = None, post_init: bool = False,
           inherited: dict | None = None) -> None:
+    after_init = post_init
     import json as _json
 
     import pydantic_core
@@ -1237,6 +1352,8 @@ def _wire(cls: type, native: type, shadow: type, infos: Any = None, post_init: b
         return made.model_copy(update=changed)
 
     def make(kind: type, data: Any, mode: str = "python", context: Any = None) -> Any:
+        # An instance built to be compared (``_shim_init``) does not call ``model_post_init``.
+        post_init = after_init and not _QUIET.get()
         try:
             if steps is None:
                 made = build(kind, data)
@@ -1362,7 +1479,7 @@ def _wire(cls: type, native: type, shadow: type, infos: Any = None, post_init: b
         return schema
 
     if steps is not None:
-        _AFTER[cls] = steps[3]
+        setattr(cls, _AFTER, (steps[3],))
     cls.__new__ = __new__
     cls.model_validate = classmethod(model_validate)
     cls.model_validate_json = classmethod(model_validate_json)

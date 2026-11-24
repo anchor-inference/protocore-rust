@@ -565,49 +565,93 @@ page of the area that has them under "Known differences".
     validates `data` into it in place. A native model is built whole, by one
     call, and holds its fields in the crate's value, made once; so the body
     of such an `__init__` (the class's, or a Python base's) runs on a
-    stand-in (`model/subclass.py`, `_Standin`) that passes `isinstance` and
-    `super()` as the class, answers the class's methods and attributes,
+    stand-in (`model/subclass.py`, `_Standin`) until that call, and on the
+    built instance from it.
+
+    *Before the call* the stand-in passes `isinstance` and `super()` as the
+    class (`self.__class__`), answers the class's methods and attributes,
     refuses a field as an empty instance does (`AttributeError`, with the
-    pin's words, `model_fields_set` and `model_extra` included) and keeps
-    what the body assigns. `super().__init__(**data)` is the native model's
+    pin's words, `model_fields_set` and `model_extra` included), keeps what
+    the body assigns and what `object.__setattr__` puts in its dictionary
+    (`self.__dict__` is `{}` at first, and what is put there is dropped by
+    the call, as on the pin), and has a class of its own, `type(self)`, that
+    answers as the class does (its name, qualified name, module, attributes,
+    call, `isinstance`, `issubclass` and `==`).
+
+    *The call*, `super().__init__(**data)`, is the native model's
     (`_install_init`: the first class with an `__init__` of its own gives the
     native model an `__init__`, as the pin's `BaseModel` has, which does
     nothing for a native constructor and a class with none; no class's bases
     change, so `__bases__`, `__base__`, `__mro__` and `__subclasses__()` are
     the pin's, and a class with an `__init__` over an intermediate Python base
-    reaches it): it validates `data` and builds the instance, calls `model_post_init` inside
-    that call, and from then on the stand-in forwards every read, assignment
-    and deletion to the built instance, which is what the constructor
-    returns. Everything the pin's tests and the probe of
-    `test_types_custom_init.py` ask is the pin's: the body runs before the
-    validation (so it runs for an input that is refused, and its error comes
-    from `super().__init__()`), positional arguments and keywords changed or
-    renamed in the body reach the validation, the fields' validators run
-    inside `super().__init__()`, the model's `after` validators run there and
-    once more around `model_validate`, `model_validate_json` and the
-    constructor of a subclass of such a class are the same (the context does
-    not reach the body, as on the pin), and the signature of the class's
-    `__init__` is its body's (it is wrapped, so `type.__call__` does not run
-    the body a second time). What is left, each refused loudly with
-    `UnbuiltError` and a test: an `__init__` that returns without calling
-    `super().__init__()` (the pin hands back an empty object; there is none
-    to hand back), and `super().__init__()` called again on the same
-    instance with other values (the pin validates into the same object
-    again; the built one is not filled in twice). What a program can see of
-    the stand-in: inside the body, before `super().__init__()`, `type(self)`
-    is a class of the same name (not the class itself; `self.__class__` and
-    `isinstance` are the class) and `self` is not the object the constructor
-    returns (a body that stores `self` before the call stores the
-    stand-in, which forwards to the built instance). Why not removed: the
-    native model holds its fields in a frozen, shared value that every read
-    of every native model goes through (265 sites); an object that could be
-    empty and filled by a later call would put a check on each of them. The
-    path of the native classes is untouched until such a class is made, and
-    then costs a no-op `__init__` call after each of that native class's
-    constructors (about 0.2 µs on a `Message()`); a class with an `__init__` of its own pays one stand-in per
-    construction. What `super().__init__()` was called with is held apart
-    (copied), so data a body changes in place is validated as it stands,
-    and calling it again with other values is refused.
+    reaches it). It validates `data` and builds the instance, calls
+    `model_post_init` inside that call, and **hands the instance to the
+    body**: the locals of every frame the call came from, up to the
+    `__init__` the constructor ran (`self` of the body, of a mixin's
+    `__init__` between them, a name the body bound to `self`, a closure over
+    it), that held the stand-in hold the built instance. What the body does
+    with `self` after the call is done to the object the constructor
+    returns: `type(self) is Cls`, `weakref.ref(self)`, `WeakValueDictionary`,
+    `id(self)`, `object.__setattr__`, `vars(self)`, `copy`, `deepcopy` and
+    `pickle`, `isinstance`, `model_copy` (each asked of the pin and of the
+    wheel on 3.12, 3.14 and 3.15 by `test_types_custom_init_identity.py`).
+    On CPython 3.12 the frame's locals are written back through
+    `PyFrame_LocalsToFast` (3.13 and later: through the frame's locals
+    view); a frame that cannot be changed keeps the stand-in, which forwards.
+
+    Everything the pin's tests and the probe of `test_types_custom_init.py`
+    ask is the pin's: the body runs before the validation (so it runs for an
+    input that is refused, and its error comes from `super().__init__()`),
+    positional arguments and keywords changed or renamed in the body reach
+    the validation, the fields' validators run inside `super().__init__()`,
+    the model's `after` validators run there and once more around
+    `model_validate`, `model_validate_json` and the constructor of a subclass
+    of such a class are the same (the context does not reach the body, as on
+    the pin), and the signature of the class's `__init__` is its body's (it
+    is wrapped, so `type.__call__` does not run the body a second time).
+
+    What differs, measured, each loud unless said:
+
+    - an `__init__` that returns without calling `super().__init__()`
+      (`UnbuiltError`; the pin hands back an empty object, there is none to
+      hand back);
+    - `super().__init__()` called again, in the body or by hand on the built
+      instance (`obj.__init__(**data)`), is accepted when `data` makes the
+      same fields with the same values (compared with an instance built from
+      it, which does not call `model_post_init`; the call then does), and
+      refused with `UnbuiltError` when it makes other values (the pin
+      validates them into the same object; the built one is not filled in
+      twice);
+    - before the call, `type(self) is Cls` is false (the stand-in's class is
+      not the class), `weakref.ref(self)` raises `TypeError` (there is no
+      object yet to refer to; a weak reference to the stand-in would die with
+      the constructor, so none is made), `copy.copy(self)` and `pickle` raise
+      `TypeError` (the pin copies an empty object), and the class of the
+      stand-in has its own `__mro__`, `__bases__`, `__dict__` and
+      `__subclasses__()`;
+    - a reference to `self` taken before the call and kept outside the frames
+      the call came from (put in a list, an attribute, a global, a frame
+      outside the chain) is the stand-in, not the instance. It forwards every
+      read, assignment, deletion, `==`, hash, iteration, `repr`, `copy`,
+      `deepcopy` and `pickle` to the instance, so it works as the instance
+      does; `is`, `type()`, `id()` and a weak reference to it are the
+      stand-in's (`stored is made` is false);
+    - on CPython 3.12 `object.__setattr__(instance, ...)` raises `TypeError`
+      for the instance of any native model, one built by a constructor of
+      such a class included (the interpreter refuses it for a class with a
+      `__setattr__` of its own in C; 3.13 and later accept it). It is not the
+      stand-in's, and the pin's models accept it on every version.
+
+    Why not removed: the native model holds its fields in a frozen, shared
+    value that every read of every native model goes through (265 sites); an
+    object that could be empty and filled by a later call would put a check on
+    each of them. The path of the native classes is untouched until such a
+    class is made, and then costs a no-op `__init__` call after each of that
+    native class's constructors (about 0.2 µs on a `Message()`); a class with
+    an `__init__` of its own pays one stand-in per construction. Nothing of
+    the input is kept after the call, and nothing of the module holds the class
+    (the tables of the module are attributes of the class), so a class made in a
+    function is freed with its instances (`test_types_custom_init_memory.py`).
 
 No longer a deviation, so as not to be looked for here: a bundle a host's
 `build_context` returns with budgets other than the engine's rc's sizes the
