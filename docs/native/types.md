@@ -526,7 +526,12 @@ keywords with `UnbuiltError`, and calls `model_post_init` there.
 the input after building (the context does not reach `model_post_init`, as on
 the pin, where `__init__` takes none). `ValidationInfo.data` of a subclass's
 validators holds the fields that validated (`failed` leaves out one that was
-given and refused).
+given and refused). Not the pin's yet: when a subclass's validator raises and
+a native field is refused too, the pin's `ValidationError` lists every field's
+error in order, with `default_factory_not_called` for a field whose factory
+reads `info.data` after a refused one; the wheel's lists the validators' own
+errors (the native fields' refusal comes from the constructor, which runs
+after them).
 
 Refused (accepted deviation 22): `copy(include=, exclude=)`,
 `model_validate_strings` with `strict`/`extra`.
