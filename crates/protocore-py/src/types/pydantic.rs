@@ -383,6 +383,13 @@ pub fn json_from_py(obj: &Bound<'_, PyAny>) -> PyResult<Value> {
 /// Read a JSON document into Python, so a text can go through the same reader
 /// a mapping does and be measured by the same checks.
 pub fn json_text_to_py(py: Python<'_>, title: &str, text: &str) -> PyResult<Py<PyAny>> {
+    // An integer past 64 bits is an integer to Pydantic's reader and a float
+    // to serde's: Python's reader takes it whole.
+    if crate::types::model_bigint::may_hold(text)
+        && let Ok(read) = py.import("json")?.call_method1("loads", (text,))
+    {
+        return Ok(read.unbind());
+    }
     match serde_json::from_str::<Value>(text) {
         Ok(value) => json_to_py(py, &value),
         Err(e) => {
@@ -403,7 +410,8 @@ fn plain_json(obj: &Bound<'_, PyAny>) -> PyResult<Value> {
 }
 
 pub fn json_to_py(py: Python<'_>, value: &Value) -> PyResult<Py<PyAny>> {
-    Ok(pythonize(py, value)?.unbind())
+    let object = pythonize(py, value)?;
+    Ok(crate::types::model_bigint::decode(py, object)?.unbind())
 }
 
 pub fn dump_json<T: Serialize>(value: &T) -> PyResult<String> {
@@ -718,7 +726,10 @@ pub fn py_to_value_plain(obj: &Bound<'_, PyAny>) -> PyResult<(Value, bool)> {
 impl GivenFields {
     /// The record a plain document the caller handed over makes.
     pub fn from_plain(document: &Value) -> Self {
-        Self::of(shape_of_value(document))
+        Self(Some(std::sync::Arc::new(Kept::Compact(
+            Skeleton::of(document),
+            std::sync::OnceLock::new(),
+        ))))
     }
 }
 
@@ -740,7 +751,50 @@ impl std::fmt::Display for Path<'_> {
     }
 }
 
+/// The value of a leaf the commonest way (`None`, an exact `bool`, `int`
+/// within 64 bits, `float` or `str`), which recurses nowhere and so has no
+/// stack to measure; `None` for anything else, which [`py_to_value_at`]
+/// reads with the depth of the stack taken.
+#[inline]
+fn exact_leaf(obj: &Bound<'_, PyAny>) -> PyResult<Option<Value>> {
+    if obj.is_none() {
+        return Ok(Some(Value::Null));
+    }
+    if obj.is_exact_instance_of::<pyo3::types::PyBool>() {
+        return Ok(Some(Value::Bool(obj.is_truthy()?)));
+    }
+    if obj.is_exact_instance_of::<pyo3::types::PyInt>() {
+        if let Ok(value) = obj.extract::<i64>() {
+            return Ok(Some(Value::from(value)));
+        }
+        if let Ok(value) = obj.extract::<u64>() {
+            return Ok(Some(Value::from(value)));
+        }
+        return Ok(None);
+    }
+    if obj.is_exact_instance_of::<PyFloat>() {
+        let value: f64 = obj.extract()?;
+        return Ok(Some(serde_json::Number::from_f64(value).map_or_else(
+            || {
+                LOSSY.with(|lossy| lossy.set(true));
+                Value::Null
+            },
+            Value::Number,
+        )));
+    }
+    if let Ok(text) = obj.cast_exact::<pyo3::types::PyString>() {
+        return Ok(Some(Value::String(text.to_str()?.to_string())));
+    }
+    Ok(None)
+}
+
 fn py_to_value_at(obj: &Bound<'_, PyAny>, path: &Path<'_>, depth: usize) -> PyResult<Value> {
+    // A leaf nested past the limit is refused as before (the body below).
+    if (depth < MAX_DATA_NESTING_DEPTH || obj.is_none())
+        && let Some(leaf) = exact_leaf(obj)?
+    {
+        return Ok(leaf);
+    }
     crate::rt::depth::level(obj.py(), c" while encoding a JSON object", || {
         if obj.is_none() {
             return Ok(Value::Null);
@@ -763,6 +817,9 @@ fn py_to_value_at(obj: &Bound<'_, PyAny>, path: &Path<'_>, depth: usize) -> PyRe
             if let Ok(value) = obj.extract::<u64>() {
                 return Ok(Value::from(value));
             }
+            // Past 64 bits: the document stands it in
+            // (`model_bigint`), and every conversion out writes it back.
+            return crate::types::model_bigint::stand_in(obj);
         }
         if obj.is_exact_instance_of::<PyFloat>() {
             let value: f64 = obj.extract()?;
@@ -1691,6 +1748,103 @@ enum Kept {
     /// models (a request of a long history), whose record nobody may ever
     /// read.
     Later(Vec<(String, LaterField)>, std::sync::OnceLock<Value>),
+    /// The record of a plain document a caller handed over, held as two
+    /// buffers (the key names, and the nodes in order) and written out as
+    /// the record the first time a reader asks for it: a model built from a
+    /// dictionary is read back by `exclude_unset` seldom, and the record of
+    /// a history of messages is made once for each.
+    Compact(Skeleton, std::sync::OnceLock<Value>),
+}
+
+/// The keys and the shape of a document, in the order of a walk down it.
+#[derive(Debug)]
+pub struct Skeleton {
+    names: String,
+    nodes: Vec<Bone>,
+}
+
+/// One step of a [`Skeleton`].
+#[derive(Debug, Clone, Copy)]
+enum Bone {
+    /// A value supplied whole.
+    Leaf,
+    /// A list of this many values, which follow.
+    List(u32),
+    /// An object of this many entries, each a `Key` and its value.
+    Object(u32),
+    /// A key: its end in the names (it starts where the last one ended).
+    Key(u32),
+}
+
+impl Skeleton {
+    fn of(value: &Value) -> Self {
+        let mut made = Self {
+            names: String::new(),
+            nodes: Vec::new(),
+        };
+        made.add(value);
+        made
+    }
+
+    fn add(&mut self, value: &Value) {
+        match value {
+            Value::Object(map) => protocore::exec::stack::deep(|| {
+                self.nodes
+                    .push(Bone::Object(u32::try_from(map.len()).unwrap_or(u32::MAX)));
+                for (name, item) in map {
+                    self.names.push_str(name);
+                    self.nodes.push(Bone::Key(
+                        u32::try_from(self.names.len()).unwrap_or(u32::MAX),
+                    ));
+                    self.add(item);
+                }
+            }),
+            Value::Array(items) => protocore::exec::stack::deep(|| {
+                self.nodes
+                    .push(Bone::List(u32::try_from(items.len()).unwrap_or(u32::MAX)));
+                for item in items {
+                    self.add(item);
+                }
+            }),
+            _ => self.nodes.push(Bone::Leaf),
+        }
+    }
+
+    /// The record written out.
+    fn written(&self) -> Value {
+        let mut at = 0usize;
+        let mut from = 0usize;
+        self.read(&mut at, &mut from)
+    }
+
+    fn read(&self, at: &mut usize, from: &mut usize) -> Value {
+        let bone = self.nodes[*at];
+        *at += 1;
+        match bone {
+            Bone::Leaf | Bone::Key(_) => Value::Bool(true),
+            Bone::List(count) => protocore::exec::stack::deep(|| {
+                let mut items = Vec::with_capacity(count as usize);
+                for _ in 0..count {
+                    items.push(self.read(at, from));
+                }
+                Value::Array(items)
+            }),
+            Bone::Object(count) => protocore::exec::stack::deep(|| {
+                let mut map = serde_json::Map::with_capacity(count as usize);
+                for _ in 0..count {
+                    let Bone::Key(end) = self.nodes[*at] else {
+                        break;
+                    };
+                    *at += 1;
+                    let name = self.names[*from..end as usize].to_owned();
+                    *from = end as usize;
+                    let item = self.read(at, from);
+                    map.insert(name, item);
+                }
+                Value::Object(map)
+            }),
+        }
+    }
 }
 
 /// What one keyword of a record written later holds
@@ -1721,6 +1875,12 @@ impl Kept {
                             .map(|name| (name.to_string(), Value::Bool(true)))
                             .collect(),
                     ));
+                }
+                written.get().unwrap_or(&NO_RECORD)
+            }
+            Kept::Compact(skeleton, written) => {
+                if written.get().is_none() {
+                    let _ = written.set(skeleton.written());
                 }
                 written.get().unwrap_or(&NO_RECORD)
             }
@@ -3538,16 +3698,26 @@ pub struct JsonLayout {
 
 /// Write `value` laid out as `opts` says.
 pub fn write_json_layout(value: &Value, opts: &JsonLayout) -> PyResult<String> {
+    // An integer past 64 bits stands in the document as an object
+    // (`model_bigint`): written out as the number it is.
+    let decoded = crate::types::model_bigint::Decoded(value);
+    let wide = crate::types::model_bigint::seen();
     let text = match opts.indent {
+        None if wide => {
+            serde_json::to_string(&decoded).map_err(|e| PyValueError::new_err(e.to_string()))?
+        }
         None => serde_json::to_string(value).map_err(|e| PyValueError::new_err(e.to_string()))?,
         Some(width) => {
             let pad = " ".repeat(width);
             let mut out = Vec::new();
             let formatter = serde_json::ser::PrettyFormatter::with_indent(pad.as_bytes());
             let mut ser = serde_json::Serializer::with_formatter(&mut out, formatter);
-            value
-                .serialize(&mut ser)
-                .map_err(|e| PyValueError::new_err(e.to_string()))?;
+            let written = if wide {
+                decoded.serialize(&mut ser)
+            } else {
+                value.serialize(&mut ser)
+            };
+            written.map_err(|e| PyValueError::new_err(e.to_string()))?;
             String::from_utf8(out).map_err(|e| PyValueError::new_err(e.to_string()))?
         }
     };

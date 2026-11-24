@@ -358,6 +358,11 @@ fn read<'py>(
             Number::from(n)
         } else if let Ok(n) = int.extract::<u64>() {
             Number::from(n)
+        } else if field == "history" {
+            // The data of a message (its metadata, a tool call's arguments)
+            // is a Python integer of any size on the pin; the counters of the
+            // run are held to 64 bits (accepted deviation 13).
+            return Ok(Read::Scalar(crate::types::model_bigint::stand_in(value)?));
         } else {
             return Err(not_json(field, "JSON number out of range"));
         };

@@ -154,6 +154,20 @@ def model_of(cls: type) -> type[BaseModel]:
         return model
 
 
+def rebuild(cls: type, force: bool, raise_errors: bool, types_namespace: Any) -> None:
+    """``cls.model_rebuild(...)`` of a subclass: its model is rebuilt from the
+    ``FieldInfo`` objects its ``model_fields`` hold now, so a default assigned
+    to one is what the class's constructors fill in afterwards."""
+    with _LOCK:
+        model = _MODELS.get(cls)
+    if model is None:
+        return
+    options: dict[str, Any] = {"force": force, "raise_errors": raise_errors}
+    if types_namespace is not None:
+        options["_types_namespace"] = types_namespace
+    model.model_rebuild(**options)
+
+
 def validate(cls: type, data: Any, json: bool = False, **kwargs: Any) -> Any:
     """``cls``'s validation of ``data`` by Pydantic, as an instance of ``cls``."""
     model = model_of(cls)

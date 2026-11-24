@@ -43,6 +43,9 @@ custom-init schema does.
 from __future__ import annotations
 
 import collections.abc
+import contextvars
+import copy
+import functools
 import inspect
 import json as _json
 import sys
@@ -143,13 +146,18 @@ def _defines_post_init(cls: type, native: type) -> bool:
     return False
 
 
-#: Instances a constructor has built whose own ``__init__`` has not yet called
-#: ``super().__init__``: id -> (weak reference, the data the constructor read,
-#: the validation context). The entry goes when the instance does.
-_PENDING: dict[int, tuple[Any, dict, Any]] = {}
-#: The base that gives a class with an ``__init__`` of its own a
-#: ``super().__init__``, by native class.
-_SHIMS: dict[type, type] = {}
+#: Instances an ``__init__`` of ours has initialised, by id: (weak reference,
+#: the data ``super().__init__`` was called with, whether the ``__init__`` call
+#: ``type.__call__`` makes next is to be skipped). The entry goes when the
+#: instance does.
+_BUILT: dict[int, list] = {}
+#: The constructor a class with an ``__init__`` of its own builds an instance with
+#: (the native one, naming the class), and whether the class has a ``model_post_init``.
+_BUILDERS: dict[type, tuple[Any, bool]] = {}
+#: The model's ``after`` validators of each class that has some (``model_after``).
+_AFTER: dict[type, Any] = {}
+#: The stand-in class of each class with an ``__init__`` of its own.
+_STANDINS: dict[type, type] = {}
 
 
 def _unbuilt(message: str) -> Exception:
@@ -163,50 +171,196 @@ def _has_custom_init(cls: type) -> bool:
     return init is not object.__init__ and not getattr(init, "__protocore_shim__", False)
 
 
-def _expect_init(made: Any, data: dict, context: Any) -> None:
+def _copied(data: dict) -> dict:
+    """What ``super().__init__`` was called with, held apart from what the body may change in place."""
+    try:
+        return copy.deepcopy(data)
+    except Exception:  # noqa: BLE001 - a value that cannot be copied is held as it is
+        return dict(data)
+
+
+def _track(made: Any, data: dict, skip: bool = False) -> None:
     key = id(made)
-    _PENDING[key] = (weakref.ref(made, lambda _gone, key=key: _PENDING.pop(key, None)), data, context)
+    _BUILT[key] = [weakref.ref(made, lambda _gone, key=key: _BUILT.pop(key, None)), data, skip]
+
+
+_OWN = frozenset({"_kind", "_real", "_before", "__class__"})
+#: Pydantic's properties and the slot each reads, which an instance not initialised yet lacks.
+_UNINITIALISED = {"model_fields_set": "__pydantic_fields_set__", "model_extra": "__pydantic_extra__"}
+
+
+class _Standin:
+    """The ``self`` of a class's ``__init__`` while its body runs, until ``super().__init__(**data)``.
+
+    A native model is built whole by its constructor, from the keywords the
+    ``__init__`` passes ``super().__init__()``, so the instance does not
+    exist while the body runs up to that call. The stand-in is what the
+    body holds: it passes ``isinstance`` and ``super()`` as the class
+    (``__class__``), answers the class's own attributes, refuses a field
+    as an instance not initialised yet does (``AttributeError``), keeps
+    what the body assigns, and is the built instance from the call of
+    ``super().__init__()`` on: every read, assignment and deletion goes to it.
+    """
+
+    __slots__ = ("_kind", "_real", "_before")
+
+    def __init__(self, kind: type) -> None:
+        put = object.__setattr__
+        put(self, "_kind", kind)
+        put(self, "_real", None)
+        put(self, "_before", {})
+
+    @property  # type: ignore[misc]
+    def __class__(self) -> type:  # noqa: A003 - what isinstance and super() read
+        real = object.__getattribute__(self, "_real")
+        return type(real) if real is not None else object.__getattribute__(self, "_kind")
+
+    def __getattribute__(self, name: str) -> Any:
+        if name in _OWN:
+            return object.__getattribute__(self, name)
+        real = object.__getattribute__(self, "_real")
+        if real is not None:
+            return getattr(real, name)
+        kind = object.__getattribute__(self, "_kind")
+        before = object.__getattribute__(self, "_before")
+        if name in before:
+            return before[name]
+        if name in _UNINITIALISED:
+            # What Pydantic's property reads off an empty instance.
+            raise AttributeError(f"'{kind.__qualname__}' object has no attribute '{_UNINITIALISED[name]}'")
+        try:
+            found = inspect.getattr_static(kind, name)
+        except AttributeError:
+            raise AttributeError(f"{kind.__name__!r} object has no attribute {name!r}") from None
+        get = getattr(type(found), "__get__", None)
+        if get is None:
+            return found
+        try:
+            return get(found, self, kind)
+        except (TypeError, AttributeError):
+            raise AttributeError(f"{kind.__name__!r} object has no attribute {name!r}") from None
+
+    def __setattr__(self, name: str, value: Any) -> None:
+        real = object.__getattribute__(self, "_real")
+        if real is not None:
+            setattr(real, name, value)
+        else:
+            object.__getattribute__(self, "_before")[name] = value
+
+    def __delattr__(self, name: str) -> None:
+        real = object.__getattribute__(self, "_real")
+        if real is not None:
+            delattr(real, name)
+        elif object.__getattribute__(self, "_before").pop(name, _MISSING) is _MISSING:
+            raise AttributeError(name)
+
+    def __repr__(self) -> str:
+        real = object.__getattribute__(self, "_real")
+        return repr(real) if real is not None else f"{object.__getattribute__(self, '_kind').__name__}()"
+
+    def __str__(self) -> str:
+        real = object.__getattribute__(self, "_real")
+        return str(real) if real is not None else repr(self)
+
+    def __eq__(self, other: Any) -> Any:
+        real = object.__getattribute__(self, "_real")
+        return real == other if real is not None else self is other
+
+    def __hash__(self) -> int:
+        real = object.__getattribute__(self, "_real")
+        return hash(real) if real is not None else id(self)
+
+    def __iter__(self) -> Any:
+        real = object.__getattribute__(self, "_real")
+        if real is None:
+            raise TypeError(f"{object.__getattribute__(self, '_kind').__name__!r} object is not initialised")
+        return iter(real)
+
+
+def _standin_class(kind: type) -> type:
+    made = _STANDINS.get(kind)
+    if made is None:
+        made = _STANDINS[kind] = type(kind.__name__, (_Standin,), {"__slots__": (), "__module__": kind.__module__,
+                                                                   "__qualname__": kind.__qualname__})
+    return made
+
+
+def _initialise(kind: type, args: tuple, data: dict, skip: bool) -> Any:
+    """What ``Pydantic`` does for a class with an ``__init__`` of its own: the body runs first,
+    and ``super().__init__(**data)`` validates ``data`` and builds the instance.
+
+    The body runs on a stand-in (``_Standin``) that becomes the built instance
+    at that call; the instance is what the constructor returns."""
+    standin = _standin_class(kind)(kind)
+    init = inspect.getattr_static(kind, "__init__")
+    init = getattr(init, "__protocore_init__", init)
+    init(standin, *args, **data)
+    real = object.__getattribute__(standin, "_real")
+    if real is None:
+        raise _unbuilt(
+            f"{kind.__name__}.__init__ returned without calling super().__init__(): a native model is built "
+            "whole by that call, and there is no empty instance to hand back (area types)")
+    for name, value in object.__getattribute__(standin, "_before").items():
+        setattr(real, name, value)
+    if skip:
+        _BUILT[id(real)][2] = True
+    return real
 
 
 def _shim_init(self: Any, native: type, args: tuple, data: dict) -> None:
-    """``super().__init__(**data)`` of a class with an ``__init__`` of its own."""
+    """``super().__init__(**data)`` of a class with an ``__init__`` of its own.
+
+    It is the native model's ``__init__``, which ``type.__call__`` runs after
+    every constructor of a native class too: there it does nothing."""
+    if issubclass(type(self), _Standin):
+        if args:
+            raise TypeError(f"BaseModel.__init__() takes 1 positional argument but {len(args) + 1} were given")
+        kind = object.__getattribute__(self, "_kind")
+        if object.__getattribute__(self, "_real") is None:
+            built, _ = _BUILDERS[kind]
+            made = built(kind, **data)
+            _track(made, _copied(data))
+            object.__setattr__(self, "_real", made)
+            return
+        self = object.__getattribute__(self, "_real")
+    elif type(self) not in _BUILDERS:
+        # A native model, or a subclass with no ``__init__`` of its own, built
+        # by its constructor: what ``type.__call__`` runs next does nothing.
+        return
     if args:
         raise TypeError(f"BaseModel.__init__() takes 1 positional argument but {len(args) + 1} were given")
-    entry = _PENDING.get(id(self))
+    entry = _BUILT.get(id(self))
     name = type(self).__name__
     if entry is None or entry[0]() is not self:
         raise _unbuilt(
-            f"{name}.__init__ called super().__init__() on an instance the constructor did not build: the "
-            f"native {native.__name__} is built by its constructor, before the class's __init__ runs "
-            "(area types)")
-    _, given, context = entry
+            f"{name}.__init__ called super().__init__() on an instance a constructor of the class did not "
+            f"build: the native {native.__name__} is built whole by that call, not filled in (area types)")
     try:
-        same = given == data
+        same = entry[1] == data
     except Exception:  # noqa: BLE001 - values that do not compare are not the same
         same = False
     if not same:
         raise _unbuilt(
-            f"{name}.__init__ passed super().__init__() other keywords than the call gave: the native "
-            f"{native.__name__} is built from the keywords of the call, before the class's __init__ runs, "
-            "and cannot be initialised again with other values (area types)")
-    if _defines_post_init(type(self), native):
-        self.model_post_init(context)
+            f"{name}.__init__ called super().__init__() again with other values: the native "
+            f"{native.__name__} is built whole by the first call and cannot be initialised again with "
+            "other values (area types)")
+    if _BUILDERS[type(self)][1]:
+        self.model_post_init(None)
 
 
-def _init_shim(native: type) -> type:
-    shim = _SHIMS.get(native)
-    if shim is None:
-        def __init__(self, *args, **data):
-            _shim_init(self, native, args, data)
+def _install_init(native: type) -> None:
+    """Give the native model the ``__init__`` ``super().__init__(**data)`` reaches, as the pin's
+    ``BaseModel`` has, when the first class with an ``__init__`` of its own is made: no class's
+    bases change, and a process with no such class keeps the native constructors as they are."""
+    if getattr(native.__dict__.get("__init__"), "__protocore_shim__", False):
+        return
 
-        __init__.__protocore_shim__ = True  # type: ignore[attr-defined]
-        shim = type(native.__name__, (native,), {
-            "__init__": __init__, "__slots__": (), "__module__": native.__module__,
-            "__qualname__": native.__qualname__, "__doc__": native.__doc__,
-            "__protocore_init_shim__": True,
-        })
-        _SHIMS[native] = shim
-    return shim
+    def __init__(self, /, *args, **data):
+        _shim_init(self, native, args, data)
+
+    __init__.__protocore_shim__ = True  # type: ignore[attr-defined]
+    __init__.__qualname__ = "BaseModel.__init__"
+    native.__init__ = __init__
 
 
 def _unbound(cls: type, name: str) -> Any:
@@ -219,63 +373,70 @@ def _unbound(cls: type, name: str) -> Any:
 
 
 def _custom_init(cls: type, native: type, post_init: bool) -> None:
-    """A class with an ``__init__`` of its own: the constructors build the instance, the ``__init__``
-    runs on it, and ``super().__init__`` is where ``model_post_init`` is called."""
-    shim = _init_shim(native)
-    if native in cls.__bases__:
-        cls.__bases__ = tuple(shim if base is native else base for base in cls.__bases__)
+    """A class with an ``__init__`` of its own: the body runs first (on a stand-in), and
+    ``super().__init__(**data)`` builds the instance and calls ``model_post_init``."""
+    _install_init(native)
     built = cls.__dict__["__new__"]
+    _BUILDERS[cls] = (built, post_init)
+    own_init = cls.__init__
+    if not hasattr(own_init, "__protocore_init__"):
+        user = own_init
+
+        @functools.wraps(user)
+        def __init__(self, *args, **data):
+            # ``type.__call__`` calls it after the constructor, which ran the
+            # body already; called on an instance by hand, the body runs on it.
+            entry = _BUILT.get(id(self))
+            if entry is not None and entry[0]() is self and entry[2]:
+                entry[2] = False
+                return None
+            return user(self, *args, **data)
+
+        __init__.__protocore_init__ = user  # type: ignore[attr-defined]
+        cls.__init__ = __init__
 
     def __new__(kind, /, *args, **data):
-        if args:
-            raise _unbuilt(
-                f"{kind.__name__}(...) with positional arguments is not built: the class defines its own "
-                f"__init__, and the native {native.__name__} reads the keywords of the call before it runs "
-                "(area types)")
-        made = built(kind, **data)
-        _expect_init(made, dict(data), None)
-        return made
+        return _initialise(kind, args, data, True)
 
     validate = _unbound(cls, "model_validate")
     validate_json = _unbound(cls, "model_validate_json")
-    construct = _unbound(cls, "model_construct")
 
-    def initialised(kind, made, data):
-        if not isinstance(data, collections.abc.Mapping):
-            return made
-        data = dict(data)
-        # Pydantic calls the class's __init__ with the input; the context
-        # does not reach it, so it does not reach model_post_init either.
-        _expect_init(made, data, None)
-        type(made).__init__(made, **data)
-        return made
+    def again(kind, made, mode, context):
+        # The model's ``after`` validators wrap the whole validation, the
+        # class's __init__ included: they run once more on what it made.
+        after = _AFTER.get(kind)
+        return made if after is None else after(kind, made, mode, context)
 
     def model_validate(kind, obj, *, context=None, **options):
-        made = validate(kind, obj, context=context, **options)
-        return made if isinstance(obj, kind) else initialised(kind, made, obj)
+        if not isinstance(obj, dict) or isinstance(obj, kind):
+            return validate(kind, obj, context=context, **options)
+        _validation_options(kind, native, "model_validate", _VALIDATE_OPTIONS, options)
+        # Pydantic calls the class's __init__ with the input; the context
+        # does not reach it, so it does not reach model_post_init either.
+        return again(kind, _initialise(kind, (), dict(obj), False), "python", context)
 
     def model_validate_json(kind, json_data, *, context=None, **options):
-        made = validate_json(kind, json_data, context=context, **options)
-        return initialised(kind, made, _json.loads(json_data))
-
-    def model_construct(kind, _fields_set=None, **values):
-        made = construct(kind, _fields_set, **values)
-        if post_init:
-            made.model_post_init(None)
-        return made
+        try:
+            data = _json.loads(json_data)
+        except ValueError:
+            data = None
+        if not isinstance(data, dict):
+            return validate_json(kind, json_data, context=context, **options)
+        _validation_options(kind, native, "model_validate_json", _VALIDATE_JSON_OPTIONS, options)
+        return again(kind, _initialise(kind, (), data, False), "json", context)
 
     model_validate.__protocore_built__ = validate  # type: ignore[attr-defined]
     model_validate_json.__protocore_built__ = validate_json  # type: ignore[attr-defined]
-    model_construct.__protocore_built__ = construct  # type: ignore[attr-defined]
     cls.__new__ = __new__
     cls.model_validate = classmethod(model_validate)
     cls.model_validate_json = classmethod(model_validate_json)
-    cls.model_construct = classmethod(model_construct)
 
 
 def install_group(cls: type, native: type) -> None:
-    """A Python subclass of the native ``ConstantGroup``: a ``model_post_init`` it defines is called
-    after each constructor, with the call's ``context``."""
+    """A Python subclass of the native ``ConstantGroup``: a copy of each field of its own, and a
+    ``model_post_init`` it defines is called after each constructor, with the call's ``context``."""
+    # A copy of each field as the bases state it, as Pydantic gives a subclass.
+    cls.model_fields = _inherited_fields(cls, native)
     if _defines_post_init(cls, native):
         _naming_constructor(cls, native, True)
 
@@ -344,16 +505,17 @@ def install(cls: type, native: type) -> None:
     decorators = _decorators_of(cls, native, own)
     post_init = _defines_post_init(cls, native)
     # A class with an __init__ of its own calls model_post_init from inside it.
-    custom = "__protocore_init_shim__" not in cls.__dict__ and _has_custom_init(cls)
+    custom = _has_custom_init(cls)
     if not own and not parents and decorators is None:
         cls.model_fields = inherited
-        _naming_constructor(cls, native, post_init and not custom)
+        _naming_constructor(cls, native, post_init)
         if custom:
             _custom_init(cls, native, post_init)
         return
     module = __import__(cls.__module__, fromlist=["_"])
     namespace = {**vars(module), **_defining_locals()}
     definitions: dict[str, Any] = {}
+    factories: dict[str, Any] = {}
     deferred = False
     for name, hint in own.items():
         if isinstance(hint, str):
@@ -366,7 +528,13 @@ def install(cls: type, native: type) -> None:
         default = cls.__dict__.get(name, ...)
         if name in cls.__dict__:
             delattr(cls, name)
-        definitions[name] = (hint, default if isinstance(default, FieldInfo) else pydantic.Field(default))
+        info = default if isinstance(default, FieldInfo) else pydantic.Field(default)
+        if info.default_factory is not None and info.default_factory_takes_validated_data:
+            # Made with a factory that reads the native fields as well (``_with_native_data``).
+            info = copy.copy(info)
+            factories[name] = info.default_factory
+            _set_factory(info, _with_native_data(info.default_factory))
+        definitions[name] = (hint, info)
     # Named as the class, so the errors it raises (a refusal of a value, a
     # model not fully defined) name the class, as Pydantic's would.
     shadow = pydantic.create_model(
@@ -375,10 +543,35 @@ def install(cls: type, native: type) -> None:
     if deferred:
         _DEFERRED[shadow] = namespace
         shadow.model_rebuild(_types_namespace=namespace, raise_errors=False)
+    for name, factory in factories.items():
+        # The field states the factory its class declares.
+        _set_factory(shadow.model_fields[name], factory)
     cls.__protocore_fields__ = shadow
-    _wire(cls, native, shadow, decorators, post_init and not custom, inherited)
+    _wire(cls, native, shadow, decorators, post_init, inherited)
     if custom:
         _custom_init(cls, native, post_init)
+
+
+def _set_factory(info: Any, factory: Any) -> None:
+    """``info``'s default factory, as the attributes a copy of it is made from state it too."""
+    info.default_factory = factory
+    attributes = getattr(info, "_attributes_set", None)
+    if isinstance(attributes, dict) and "default_factory" in attributes:
+        info._attributes_set = {**attributes, "default_factory": factory}
+
+
+def _with_native_data(factory: Any) -> Any:
+    """``factory`` (which takes the validated data) handed the native fields' values too,
+    which come before the class's own on the pin; ``None`` while they are refused."""
+    def with_native_data(data: dict) -> Any:
+        native_values = _NATIVE_VALUES.get()
+        if native_values is None:
+            return factory(data)
+        if native_values is False:
+            return None
+        return factory({**native_values, **data})
+
+    return with_native_data
 
 
 def _inherited_fields(cls: type, native: type) -> dict[str, Any]:
@@ -453,6 +646,54 @@ _MISSING = object()
 
 #: The key ``before`` hands ``after`` what the fields' validators made under.
 _EXACT = object()
+#: The key ``before`` hands the lines the fields' validators raised under.
+_ERRORS = object()
+#: The values of the native fields while a subclass's own fields are validated (``False``: refused).
+_NATIVE_VALUES: contextvars.ContextVar = contextvars.ContextVar("protocore_native_values", default=None)
+
+
+def _refusal(kind: type, mode: str, names: list, mine: dict, rest: dict, found: Any, refused: list,
+             whole: Any) -> Any:
+    """The one ``ValidationError`` of an input some fields refused: the lines of the fields'
+    validators, of the native fields' types and of the subclass's own, in the order of the
+    fields, and a ``default_factory_not_called`` for each field omitted whose default factory
+    takes the validated data after a line.
+
+    Pydantic validates the fields in order and lists every refusal; here the
+    validators run first, the native class reads the fields next and the
+    subclass's own fields' model last, so the lines are put in order again.
+    """
+    import pydantic_core
+
+    lines, errored = found[:2] if found else ([], frozenset())
+    out = list(lines)
+    for error in refused:
+        for line in error.errors(include_url=False):
+            where = line["loc"]
+            if line["type"] == "default_factory_not_called":
+                continue
+            if line["type"] == "missing" and len(where) == 1 and where[0] in errored:
+                continue
+            kept = {key: line[key] for key in ("type", "loc", "input", "ctx") if key in line}
+            if line["type"] == "missing" and len(where) == 1:
+                # The input of a missing field is the whole input, as given.
+                kept["input"] = whole
+            out.append(kept)
+
+    def place(line: dict) -> int:
+        where = line["loc"]
+        return names.index(where[0]) if where and where[0] in names else len(names)
+
+    out.sort(key=place)
+    given = set(mine) | set(rest)
+    for position, name in enumerate(names):
+        info = kind.model_fields.get(name)
+        if name in given or info is None or not getattr(info, "default_factory_takes_validated_data", False):
+            continue
+        if any(place(line) < position for line in out):
+            out.append({"type": "default_factory_not_called", "loc": (name,), "input": pydantic_core.PydanticUndefined})
+    out.sort(key=place)
+    return pydantic_core.ValidationError.from_exception_data(kind.__name__, out, input_type=mode)
 
 
 def _json_text(value: Any) -> str:
@@ -655,6 +896,7 @@ def _decorated(infos: Any, cls: type, native: type, shadow: type) -> tuple[Any, 
         if not isinstance(data, dict):
             return data
         data = dict(data)
+        original = dict(data)
         errors = []
         validated: dict[str, Any] = {}
         # Earlier fields given without validators of their own: their type
@@ -667,6 +909,9 @@ def _decorated(infos: Any, cls: type, native: type, shadow: type) -> tuple[Any, 
         # holds the fields that validated (a refused field is not given its
         # default instead).
         failed: set[str] = set()
+        # Fields a validator of theirs refused: the lines are the validators',
+        # and the fields' types are not asked.
+        errored: set[str] = set()
 
         def data_now(names_before: list[str], known: dict, waiting: list[str], refused: frozenset) -> Any:
             def make() -> dict:
@@ -727,6 +972,7 @@ def _decorated(infos: Any, cls: type, native: type, shadow: type) -> tuple[Any, 
                     data[field] = typed.get("input", given)
                     continue
                 errors.append(_line_error(error, (field,), given))
+                errored.add(field)
                 continue
             validated[field] = result
             if all(d.info.mode == "before" for d in chain):
@@ -734,9 +980,13 @@ def _decorated(infos: Any, cls: type, native: type, shadow: type) -> tuple[Any, 
             else:
                 data[field] = typed["value"] if "value" in typed else result
                 exact[field] = result
-        if errors:
-            raise pydantic_core.ValidationError.from_exception_data(kind.__name__, errors, input_type="python")
         data[_EXACT] = (exact, ran)
+        if errors:
+            # Not raised yet: the fields' types are asked too, and one error
+            # lists every field's lines in order (``_refusal``).
+            for field in errored:
+                data.pop(field, None)
+            data[_ERRORS] = (errors, frozenset(errored), original)
         return data
 
     def after(kind: type, made: Any, mode: str, rebuild: Any, context: Any,
@@ -948,12 +1198,33 @@ def _wire(cls: type, native: type, shadow: type, infos: Any = None, post_init: b
     import pydantic_core
 
     steps, decorated_dump = _decorated(infos, cls, native, shadow) if infos is not None else (None, None)
+    factories = any(info.default_factory_takes_validated_data for info in shadow.model_fields.values())
 
-    def build(kind: type, data: Any) -> Any:
+    def build(kind: type, data: Any, found: Any = None, mode: str = "python") -> Any:
         mine, rest = _split(shadow, _as_mapping(data))
         _complete(shadow)
-        extra = shadow(**mine)
-        made = native.__new__(kind, **rest)
+        refused = []
+        try:
+            made = native.__new__(kind, **rest)
+        except pydantic_core.ValidationError as error:
+            made = None
+            refused.append(error)
+        # A default factory of the subclass's own fields that takes the
+        # validated data reads the native fields' too, as on the pin.
+        token = _NATIVE_VALUES.set(
+            False if made is None else {name: getattr(made, name) for name in native.model_fields}) \
+            if factories else None
+        try:
+            extra = shadow(**mine)
+        except pydantic_core.ValidationError as error:
+            extra = None
+            refused.append(error)
+        finally:
+            if token is not None:
+                _NATIVE_VALUES.reset(token)
+        if refused or found:
+            raise _refusal(kind, mode, [*native.model_fields, *shadow.model_fields], mine, rest, found, refused,
+                           found[2] if found else data)
         held = made._protocore_dict()
         for name in shadow.model_fields:
             held[name] = getattr(extra, name)
@@ -985,7 +1256,8 @@ def _wire(cls: type, native: type, shadow: type, infos: Any = None, post_init: b
                 if isinstance(item, kind):
                     return item
                 exact, ran = item.pop(_EXACT, ({}, set())) if isinstance(item, dict) else ({}, set())
-                return after(kind, build(kind, item), mode, rebuild, context, exact, ran, post_init)
+                found = item.pop(_ERRORS, None) if isinstance(item, dict) else None
+                return after(kind, build(kind, item, found, mode), mode, rebuild, context, exact, ran, post_init)
 
             return wrapped(kind, data, mode, validated, context)
         except pydantic_core.ValidationError as error:
@@ -1070,7 +1342,8 @@ def _wire(cls: type, native: type, shadow: type, infos: Any = None, post_init: b
         return pydantic_core.to_json(dumped, indent=indent, ensure_ascii=ensure_ascii).decode()
 
     def model_json_schema(kind, *args, **kwargs):
-        schema = dict(native.model_json_schema(*args, **kwargs))
+        # Of the class called, so a default a rebuild changed is stated.
+        schema = dict(native.__dict__["model_json_schema"].__get__(None, kind)(*args, **kwargs))
         more = shadow.model_json_schema(*args, **kwargs)
         schema["title"] = kind.__name__
         # Pydantic describes a model by its own docstring: a subclass without
@@ -1088,6 +1361,8 @@ def _wire(cls: type, native: type, shadow: type, infos: Any = None, post_init: b
             schema["$defs"] = {**schema.get("$defs", {}), **more["$defs"]}
         return schema
 
+    if steps is not None:
+        _AFTER[cls] = steps[3]
     cls.__new__ = __new__
     cls.model_validate = classmethod(model_validate)
     cls.model_validate_json = classmethod(model_validate_json)
