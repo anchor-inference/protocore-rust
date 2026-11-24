@@ -108,7 +108,7 @@ fn repeated_snapshot_over_a_long_history() {
             }
             engine.set_history(back);
             let t = Instant::now();
-            let s = serde_json::to_string(&Value::Object(snap)).unwrap();
+            let s = protocore::json_utils::marker::to_string(&Value::Object(snap)).unwrap();
             text.push(t.elapsed().as_secs_f64() * 1e3);
             assert!(s.len() > n);
         }
