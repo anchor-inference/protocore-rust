@@ -16,9 +16,7 @@ import pytest
 from pin_compare import differ, fixture_of
 
 PROBE = Path(__file__).with_name("test_types_custom_init_probe.py")
-# The text of the error an instance not initialised yet gives names its type as the interpreter does
-# (`__name__` up to 3.12, `module.qualname` from 3.13): the pin is asked on the wheel's own interpreter.
-answers = fixture_of(PROBE, same_interpreter=True)
+answers = fixture_of(PROBE)
 
 
 def test_every_answer_is_the_pins(answers: tuple[dict, dict]) -> None:

@@ -34,8 +34,10 @@ def _pinned_tree() -> Path:
 
 
 def _reference_python() -> str:
-    made = ROOT / "target" / "gate" / "venv-reference" / "bin" / "python"
-    return os.environ.get("PROTOCORE_REFERENCE_PYTHON") or (str(made) if made.exists() else sys.executable)
+    """The reference interpreter of the wheel's own Python version (`pin_compare.reference_python`)."""
+    from pin_compare import reference_python
+
+    return reference_python()
 
 
 def _answers(python: str, *args: str) -> dict:
