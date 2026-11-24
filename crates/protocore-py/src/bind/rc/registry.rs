@@ -485,15 +485,15 @@ impl PyConstantGroup {
         options.set_item("mode", "json")?;
         let dumped = slf.call_method("model_dump", (), Some(&options))?;
         let document = json_from_py(&dumped)?;
+        // An integer past 64 bits stands in the document as an object
+        // (`protocore::json_utils::marker`): the text carries the number.
         let text = match indent {
-            None => serde_json::to_string(&document),
+            None => protocore::json_utils::marker::document_to_string(&document),
             Some(width) => {
                 let pad = " ".repeat(width);
-                let mut buffer = Vec::new();
                 let formatter = serde_json::ser::PrettyFormatter::with_indent(pad.as_bytes());
-                let mut writer = serde_json::Serializer::with_formatter(&mut buffer, formatter);
-                serde::Serialize::serialize(&document, &mut writer)
-                    .map(|()| String::from_utf8(buffer).unwrap_or_default())
+                protocore::json_utils::marker::document_to_vec_with(&document, formatter)
+                    .map(|buffer| String::from_utf8(buffer).unwrap_or_default())
             }
         };
         text.map_err(|error| pyo3::exceptions::PyValueError::new_err(error.to_string()))
