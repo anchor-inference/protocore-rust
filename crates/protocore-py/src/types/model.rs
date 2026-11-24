@@ -306,11 +306,8 @@ unsafe fn quick_value(
                 kind == std::ptr::addr_of_mut!(ffi::PyBool_Type)
                     && (object == ffi::Py_True()) == *flag,
             ),
-            Value::String(text) => match quick_text(object) {
-                Some(held) => Some(held == text),
-                // Not an exact `str`, or no UTF-8 form: the general one.
-                None => None,
-            },
+            // Not an exact `str`, or no UTF-8 form: the general one says.
+            Value::String(text) => quick_text(object).map(|held| held == text),
             Value::Number(number) => {
                 if kind == std::ptr::addr_of_mut!(ffi::PyLong_Type) {
                     let (wanted, read) = match (number.as_i64(), number.as_u64()) {
@@ -442,14 +439,18 @@ impl DataPrint {
     pub fn matches(&self, dict: &Bound<'_, PyDict>) -> bool {
         let mut at = 0;
         // SAFETY: `dict` is live under the GIL; no Python code runs.
-        let same = unsafe { self.same(dict.as_ptr(), &mut at) };
+        let same = unsafe { self.same(dict.as_ptr(), &mut at, 0) };
         same && at == self.0.len()
     }
 
     /// # Safety
     /// As [`Self::take`].
-    unsafe fn same(&self, object: *mut pyo3::ffi::PyObject, at: &mut usize) -> bool {
+    unsafe fn same(&self, object: *mut pyo3::ffi::PyObject, at: &mut usize, depth: usize) -> bool {
         use pyo3::ffi;
+        // A print is no deeper than `PRINT_DEPTH`; a walk is no deeper than its print.
+        if depth > PRINT_DEPTH {
+            return false;
+        }
         let Some(node) = self.0.get(*at) else {
             return false;
         };
@@ -475,7 +476,7 @@ impl DataPrint {
                             Some(PrintNode::Leaf(held)) if held.as_ptr() == key => *at += 1,
                             _ => return false,
                         }
-                        if !self.same(value, at) {
+                        if !self.same(value, at, depth + 1) {
                             return false;
                         }
                     }
@@ -488,7 +489,11 @@ impl DataPrint {
                         return false;
                     }
                     for index in 0..*len {
-                        if !self.same(ffi::PyList_GetItem(object, index as ffi::Py_ssize_t), at) {
+                        if !self.same(
+                            ffi::PyList_GetItem(object, index as ffi::Py_ssize_t),
+                            at,
+                            depth + 1,
+                        ) {
                             return false;
                         }
                     }
