@@ -919,6 +919,18 @@ Each now behaves as the pin, with a test that fails on `72246ae4`.
 
 Each now behaves as the pin, with a test that fails on `9655ffc1`.
 
+- **The text of the `AttributeError` of an instance not initialised yet**
+  (a body reading `self.model_fields_set` or a missing name before
+  `super().__init__()`, on the stand-in): it named the type by its
+  `__qualname__` on every version, where CPython names it by `__name__` up to
+  3.12 and by `module.qualname` from 3.13 (`__main__` and `builtins` left
+  out), and words an unset slot its own way. The stand-in has the interpreter
+  make the text from a class of the same name, qualname and module
+  (`model/subclass.py`, `_absent`), so it is the pin's on 3.12, 3.13, 3.14 and
+  3.15. Test: `test_types_custom_init.py` asks the pin on the wheel's own
+  interpreter (`pin_compare.fixture_of(..., same_interpreter=True)`); it failed
+  on `63ed0c02` on 3.12 (name) and on every version for a class of another
+  module.
 - **A default of a host field in `exclude_defaults`** (deviation 22,
   `ToolContext.run_state`): a dump measures a field the crate does not hold
   against the default the dumped class's own copy of the field states, as an
