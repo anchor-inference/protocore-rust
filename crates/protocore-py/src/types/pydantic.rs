@@ -726,7 +726,10 @@ pub fn py_to_value_plain(obj: &Bound<'_, PyAny>) -> PyResult<(Value, bool)> {
 impl GivenFields {
     /// The record a plain document the caller handed over makes.
     pub fn from_plain(document: &Value) -> Self {
-        Self::of(shape_of_value(document))
+        Self(Some(std::sync::Arc::new(Kept::Compact(
+            protocore::exec::stack::deep(|| Skeleton::of(document)),
+            std::sync::OnceLock::new(),
+        ))))
     }
 }
 
@@ -1745,6 +1748,103 @@ enum Kept {
     /// models (a request of a long history), whose record nobody may ever
     /// read.
     Later(Vec<(String, LaterField)>, std::sync::OnceLock<Value>),
+    /// The record of a plain document a caller handed over, held as two
+    /// buffers (the key names, and the nodes in order) and written out as
+    /// the record the first time a reader asks for it: a model built from a
+    /// dictionary is read back by `exclude_unset` seldom, and the record of
+    /// a history of messages is made once for each.
+    Compact(Skeleton, std::sync::OnceLock<Value>),
+}
+
+/// The keys and the shape of a document, in the order of a walk down it.
+#[derive(Debug)]
+pub struct Skeleton {
+    names: String,
+    nodes: Vec<Bone>,
+}
+
+/// One step of a [`Skeleton`].
+#[derive(Debug, Clone, Copy)]
+enum Bone {
+    /// A value supplied whole.
+    Leaf,
+    /// A list of this many values, which follow.
+    List(u32),
+    /// An object of this many entries, each a `Key` and its value.
+    Object(u32),
+    /// A key: its end in the names (it starts where the last one ended).
+    Key(u32),
+}
+
+impl Skeleton {
+    fn of(value: &Value) -> Self {
+        let mut made = Self {
+            names: String::new(),
+            nodes: Vec::new(),
+        };
+        made.add(value);
+        made
+    }
+
+    fn add(&mut self, value: &Value) {
+        match value {
+            Value::Object(map) => {
+                self.nodes
+                    .push(Bone::Object(u32::try_from(map.len()).unwrap_or(u32::MAX)));
+                for (name, item) in map {
+                    self.names.push_str(name);
+                    self.nodes.push(Bone::Key(
+                        u32::try_from(self.names.len()).unwrap_or(u32::MAX),
+                    ));
+                    self.add(item);
+                }
+            }
+            Value::Array(items) => {
+                self.nodes
+                    .push(Bone::List(u32::try_from(items.len()).unwrap_or(u32::MAX)));
+                for item in items {
+                    self.add(item);
+                }
+            }
+            _ => self.nodes.push(Bone::Leaf),
+        }
+    }
+
+    /// The record written out.
+    fn written(&self) -> Value {
+        let mut at = 0usize;
+        let mut from = 0usize;
+        self.read(&mut at, &mut from)
+    }
+
+    fn read(&self, at: &mut usize, from: &mut usize) -> Value {
+        let bone = self.nodes[*at];
+        *at += 1;
+        match bone {
+            Bone::Leaf | Bone::Key(_) => Value::Bool(true),
+            Bone::List(count) => {
+                let mut items = Vec::with_capacity(count as usize);
+                for _ in 0..count {
+                    items.push(self.read(at, from));
+                }
+                Value::Array(items)
+            }
+            Bone::Object(count) => {
+                let mut map = serde_json::Map::with_capacity(count as usize);
+                for _ in 0..count {
+                    let Bone::Key(end) = self.nodes[*at] else {
+                        break;
+                    };
+                    *at += 1;
+                    let name = self.names[*from..end as usize].to_owned();
+                    *from = end as usize;
+                    let item = self.read(at, from);
+                    map.insert(name, item);
+                }
+                Value::Object(map)
+            }
+        }
+    }
 }
 
 /// What one keyword of a record written later holds
@@ -1775,6 +1875,12 @@ impl Kept {
                             .map(|name| (name.to_string(), Value::Bool(true)))
                             .collect(),
                     ));
+                }
+                written.get().unwrap_or(&NO_RECORD)
+            }
+            Kept::Compact(skeleton, written) => {
+                if written.get().is_none() {
+                    let _ = written.set(protocore::exec::stack::deep(|| skeleton.written()));
                 }
                 written.get().unwrap_or(&NO_RECORD)
             }
