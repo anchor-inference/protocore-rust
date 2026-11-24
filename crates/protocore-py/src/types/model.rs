@@ -4035,7 +4035,7 @@ macro_rules! frozen_py_model {
                     &$crate::types::pydantic::dump_value(&*this.inner)?,
                     &$crate::types::pydantic::JsonLayout { indent: None, ensure_ascii: false },
                 )?;
-                let record = this.given.record_value().map(|value| value.to_string());
+                let record = this.given.record_value().map(protocore::json_utils::marker::text);
                 let restore = slf.get_type().getattr(pyo3::intern!(py, "_protocore_restore"))?;
                 let args = (state, document, record, this.assigned.names(), this.host.names(), this.assigned.deleted());
                 Ok((restore, args).into_pyobject(py)?.into_any().unbind())

@@ -385,7 +385,7 @@ pub(crate) fn python_literal(value: &Value, as_tuple: bool) -> String {
         Value::Bool(true) => "True".to_string(),
         Value::Bool(false) => "False".to_string(),
         Value::Number(number) => number.to_string(),
-        Value::String(_) => value.to_string(),
+        Value::String(_) => protocore::json_utils::marker::text(value),
         Value::Array(items) => {
             let inner: Vec<String> = items.iter().map(|i| python_literal(i, false)).collect();
             if as_tuple {

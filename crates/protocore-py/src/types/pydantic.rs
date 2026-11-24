@@ -488,7 +488,8 @@ pub fn json_to_py(py: Python<'_>, value: &Value) -> PyResult<Py<PyAny>> {
 }
 
 pub fn dump_json<T: Serialize>(value: &T) -> PyResult<String> {
-    serde_json::to_string(value).map_err(|e| PyValueError::new_err(e.to_string()))
+    protocore::json_utils::marker::to_string(value)
+        .map_err(|e| PyValueError::new_err(e.to_string()))
 }
 
 pub fn dump_value<T: Serialize>(value: &T) -> PyResult<Value> {
@@ -1350,7 +1351,7 @@ impl serde::ser::SerializeTupleVariant for SeqBuilder {
 fn key_text<T: ?Sized + Serialize>(key: &T) -> Result<String, NodeError> {
     match key.serialize(NodeSerializer)? {
         Node::Leaf(Value::String(s)) => Ok(s),
-        Node::Leaf(other) => Ok(other.to_string()),
+        Node::Leaf(other) => Ok(protocore::json_utils::marker::text(&other)),
         _ => Err(NodeError("mapping key is not a scalar".to_string())),
     }
 }
@@ -3921,25 +3922,15 @@ pub struct JsonLayout {
 /// Write `value` laid out as `opts` says.
 pub fn write_json_layout(value: &Value, opts: &JsonLayout) -> PyResult<String> {
     // An integer past 64 bits stands in the document as an object
-    // (`model_bigint`): written out as the number it is.
-    let decoded = crate::types::model_bigint::Decoded(value);
-    let wide = crate::types::model_bigint::seen();
+    // (`protocore::json_utils::marker`): written out as the number it is.
     let text = match opts.indent {
-        None if wide => {
-            serde_json::to_string(&decoded).map_err(|e| PyValueError::new_err(e.to_string()))?
-        }
-        None => serde_json::to_string(value).map_err(|e| PyValueError::new_err(e.to_string()))?,
+        None => protocore::json_utils::marker::document_to_string(value)
+            .map_err(|e| PyValueError::new_err(e.to_string()))?,
         Some(width) => {
             let pad = " ".repeat(width);
-            let mut out = Vec::new();
             let formatter = serde_json::ser::PrettyFormatter::with_indent(pad.as_bytes());
-            let mut ser = serde_json::Serializer::with_formatter(&mut out, formatter);
-            let written = if wide {
-                decoded.serialize(&mut ser)
-            } else {
-                value.serialize(&mut ser)
-            };
-            written.map_err(|e| PyValueError::new_err(e.to_string()))?;
+            let out = protocore::json_utils::marker::document_to_vec_with(value, formatter)
+                .map_err(|e| PyValueError::new_err(e.to_string()))?;
             String::from_utf8(out).map_err(|e| PyValueError::new_err(e.to_string()))?
         }
     };
