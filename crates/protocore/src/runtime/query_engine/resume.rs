@@ -1199,6 +1199,20 @@ pub async fn resume_from_snapshot(
     cx: &CallCx,
     snapshot: &Map<String, Value>,
 ) -> Result<ResumeOutcome, ResumeError> {
+    resume_from_snapshot_with(engine, cx, snapshot, &[]).await
+}
+
+/// [`resume_from_snapshot`] for a host that hands some of the history's
+/// messages as messages already (`Message.model_validate(m)` takes a `Message`
+/// as it is): `given` lists `(index, message)` in ascending order of index, the
+/// message is the history's own at that index and the value at that index of
+/// the snapshot's `history` is not read.
+pub async fn resume_from_snapshot_with(
+    engine: &QueryEngine,
+    cx: &CallCx,
+    snapshot: &Map<String, Value>,
+    given: &[(usize, std::sync::Arc<Message>)],
+) -> Result<ResumeOutcome, ResumeError> {
     // `self.run_state.apply_snapshot(...)` reads the host's object: what
     // the host put on it is read in first, and what the restore puts in the
     // handle is written back to it when the restore ends.
@@ -1206,7 +1220,7 @@ pub async fn resume_from_snapshot(
         .run_state()
         .pull_from_host(cx)
         .map_err(|error| ResumeError::Turn(error.into()))?;
-    let outcome = resume_pulled(engine, cx, snapshot).await;
+    let outcome = resume_pulled(engine, cx, snapshot, given).await;
     let pushed = engine.run_state().push_to_host(cx);
     let outcome = outcome?;
     pushed.map_err(|error| ResumeError::Turn(error.into()))?;
@@ -1217,6 +1231,7 @@ async fn resume_pulled(
     engine: &QueryEngine,
     cx: &CallCx,
     snapshot: &Map<String, Value>,
+    given: &[(usize, std::sync::Arc<Message>)],
 ) -> Result<ResumeOutcome, ResumeError> {
     let config = engine.config();
     // The delivery binding (`:3655-3664`).
@@ -1290,21 +1305,26 @@ async fn resume_pulled(
     // `[Message.model_validate(m) for m in snapshot.get("history", [])]`.
     let restored_history: HistorySnapshot = match snapshot.get("history") {
         None => HistorySnapshot::new(),
-        Some(history) => py_iter(history)?
-            .into_iter()
-            .map(|m| {
-                Message::from_json(m.clone()).map_err(|message| {
+        Some(history) => {
+            let mut kept = given.iter().peekable();
+            let mut restored = HistorySnapshot::new();
+            for (index, m) in py_iter(history)?.into_iter().enumerate() {
+                if let Some((_, own)) = kept.next_if(|(at, _)| *at == index) {
+                    restored.push(std::sync::Arc::clone(own));
+                    continue;
+                }
+                let message = Message::from_json(m.clone()).map_err(|message| {
                     ResumeError::Validation(Box::new(ValidationRefusal {
                         module: "protocore.contracts.types",
                         class: "Message",
                         value: m,
                         message,
                     }))
-                })
-            })
-            .collect::<Result<Vec<_>, _>>()?
-            .into_iter()
-            .collect(),
+                })?;
+                restored.push(message);
+            }
+            restored
+        }
     };
     let state_name = snapshot
         .get("state")

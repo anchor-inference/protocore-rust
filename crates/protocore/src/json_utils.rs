@@ -30,6 +30,7 @@ pub mod decode;
 pub mod encode;
 pub mod host;
 pub mod literal;
+pub mod marker;
 pub mod output;
 pub mod parse;
 pub mod pystr;

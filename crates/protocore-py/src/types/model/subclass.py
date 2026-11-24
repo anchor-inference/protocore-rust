@@ -185,6 +185,25 @@ _OWN = frozenset({"_kind", "_real", "_before", "__class__", "__dict__"})
 _UNINITIALISED = {"model_fields_set": "__pydantic_fields_set__", "model_extra": "__pydantic_extra__"}
 
 
+def _absent(kind: type, name: str, slot: bool = False) -> AttributeError:
+    """The ``AttributeError`` an instance of ``kind`` gives for ``name`` it does not have.
+
+    The text names the type as the interpreter in use names it (the class's
+    ``__name__`` up to 3.12, ``module.qualname`` from 3.13 on, and the
+    wording of a slot that was never set), so it is made by the interpreter
+    from a class of the same name, qualname and module that has no such
+    attribute (or has the slot, unset) and not spelled out here.
+    """
+    ghost = type(kind.__name__, (), {
+        "__module__": kind.__module__, "__qualname__": kind.__qualname__, "__slots__": (name,) if slot else (),
+    })
+    try:
+        getattr(ghost(), name)
+    except AttributeError as error:
+        return error
+    return AttributeError(name)  # pragma: no cover - the ghost has no such attribute
+
+
 class _StandinMeta(type):
     """The class of a stand-in: ``type(self)`` in the body of an ``__init__`` before
     ``super().__init__()``. It answers as the class it stands for (the attributes,
@@ -263,18 +282,18 @@ class _Standin(metaclass=_StandinMeta):
             return put[name]
         if name in _UNINITIALISED:
             # What Pydantic's property reads off an empty instance.
-            raise AttributeError(f"'{kind.__qualname__}' object has no attribute '{_UNINITIALISED[name]}'")
+            raise _absent(kind, _UNINITIALISED[name], slot=True) from None
         try:
             found = inspect.getattr_static(kind, name)
         except AttributeError:
-            raise AttributeError(f"{kind.__name__!r} object has no attribute {name!r}") from None
+            raise _absent(kind, name) from None
         get = getattr(type(found), "__get__", None)
         if get is None:
             return found
         try:
             return get(found, self, kind)
         except (TypeError, AttributeError):
-            raise AttributeError(f"{kind.__name__!r} object has no attribute {name!r}") from None
+            raise _absent(kind, name) from None
 
     def __setattr__(self, name: str, value: Any) -> None:
         real = object.__getattribute__(self, "_real")

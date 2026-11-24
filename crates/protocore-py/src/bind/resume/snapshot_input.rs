@@ -491,6 +491,7 @@ fn convert(
     budget: &SnapshotBudget,
     spent: &mut Spent,
     build: bool,
+    base: usize,
 ) -> PyResult<Value> {
     let mut stack: Vec<Open<'_>> = Vec::new();
     let mut next: Option<Bound<'_, PyAny>> = Some(value.clone());
@@ -498,7 +499,7 @@ fn convert(
         // A value to read: the root, or the item a container just gave.
         let done = if let Some(value) = next.take() {
             spent.values(1, budget, field)?;
-            let depth = stack.last().map_or(1, |open| open.depth + 1);
+            let depth = stack.last().map_or(base + 1, |open| open.depth + 1);
             match read(&value, field, budget, spent, build)? {
                 Read::Scalar(scalar) => Some(scalar),
                 Read::Container(source, len, mapping) => {
@@ -657,7 +658,12 @@ pub fn precheck(snapshot: &Bound<'_, PyAny>, budget: &SnapshotBudget) -> PyResul
         return Ok(());
     }
     each_read_field(payload, false, |key, value| {
-        convert(value, key, budget, &mut spent, false)
+        if key == "history" {
+            return convert_history(value, budget, &mut spent, None)
+                .map(drop)
+                .map_err(|error| refused_by_model(key, value, error));
+        }
+        convert(value, key, budget, &mut spent, false, 0)
             .map(drop)
             .map_err(|error| refused_by_model(key, value, error))
     })
@@ -694,18 +700,44 @@ fn refused_by_model(key: &str, value: &Bound<'_, PyAny>, error: PyErr) -> PyErr 
     refused.unwrap_or(error)
 }
 
+/// The messages of the snapshot's `history` that were handed over as
+/// messages, not as documents.
+pub struct GivenMessage {
+    /// Where the message stands in `history`.
+    pub index: usize,
+    /// The message as the crate holds it.
+    pub message: std::sync::Arc<protocore::contracts::types::Message>,
+    /// The host's own object, when the host handed one: it stays the
+    /// history's object of that message. A document the host handed that
+    /// only a model could read (one holding a `datetime` or bytes) has none.
+    pub object: Option<Py<PyAny>>,
+}
+
+/// What a snapshot is converted to.
+pub struct SnapshotInput {
+    /// The document: the fields the resume reads, as JSON. A history item
+    /// that is in `given` stands in it as `null`, unread.
+    pub document: Map<String, Value>,
+    /// The history items that are messages already, in order of index.
+    pub given: Vec<GivenMessage>,
+}
+
 /// The fields of `migrated` the resume reads, converted to JSON within the
 /// budget; every other key is left unread.
 pub fn snapshot_document(
     migrated: &Bound<'_, PyAny>,
     budget: &SnapshotBudget,
-) -> PyResult<Map<String, Value>> {
+) -> PyResult<SnapshotInput> {
     let mut spent = Spent::default();
+    let mut given = Vec::new();
     let Ok(payload) = migrated.cast::<PyDict>() else {
         // Not a dict: the conversion says what it is not.
-        let value = convert(migrated, "<snapshot>", budget, &mut spent, true)?;
+        let value = convert(migrated, "<snapshot>", budget, &mut spent, true, 0)?;
         return match value {
-            Value::Object(map) => Ok(map),
+            Value::Object(map) => Ok(SnapshotInput {
+                document: map,
+                given,
+            }),
             other => Err(PyValueError::new_err(format!(
                 "the snapshot is not JSON: invalid type: {}, expected a map",
                 json_kind(&other)
@@ -714,12 +746,157 @@ pub fn snapshot_document(
     };
     let mut out = Map::new();
     each_read_field(payload, true, |key, value| {
-        let document = convert(value, key, budget, &mut spent, true)
-            .map_err(|error| refused_by_model(key, value, error))?;
+        let document = if key == "history" {
+            convert_history(value, budget, &mut spent, Some(&mut given))
+        } else {
+            convert(value, key, budget, &mut spent, true, 0)
+        }
+        .map_err(|error| refused_by_model(key, value, error))?;
         out.insert(key.to_owned(), document);
         Ok(())
     })?;
-    Ok(out)
+    Ok(SnapshotInput {
+        document: out,
+        given,
+    })
+}
+
+/// Whether `error` is the refusal of a value the conversion cannot read
+/// (`not_json`), as opposed to one of the budget.
+fn is_unreadable(error: &PyErr, py: Python<'_>) -> bool {
+    error.is_instance_of::<PyValueError>(py)
+        && error
+            .value(py)
+            .to_string()
+            .starts_with("the snapshot is not JSON: field 'history'")
+}
+
+/// The items of a `history` that is a sequence, read by index.
+enum HistoryItems<'py> {
+    List(Bound<'py, PyList>),
+    Tuple(Bound<'py, PyTuple>),
+    /// Any other sequence (`engine.history` of another engine), read by
+    /// index up to the length it stated.
+    Indexed(Bound<'py, PyAny>, usize),
+}
+
+impl<'py> HistoryItems<'py> {
+    fn len(&self) -> usize {
+        match self {
+            Self::List(list) => list.len(),
+            Self::Tuple(tuple) => tuple.len(),
+            Self::Indexed(_, len) => *len,
+        }
+    }
+
+    /// The item at `at`; a list changed by Python code under the walk ends
+    /// where it ends now.
+    fn get(&self, at: usize) -> PyResult<Option<Bound<'py, PyAny>>> {
+        if at >= self.len() {
+            return Ok(None);
+        }
+        match self {
+            Self::List(list) => list.get_item(at).map(Some),
+            Self::Tuple(tuple) => tuple.get_item(at).map(Some),
+            Self::Indexed(sequence, _) => sequence.get_item(at).map(Some),
+        }
+    }
+}
+
+/// The snapshot's `history`, item by item, as the reference reads it
+/// (`[Message.model_validate(m) for m in history]`): a `Message` is taken
+/// as it is, a mapping is read as JSON (and, when it holds what JSON cannot -
+/// a `datetime`, bytes - validated by the model), and anything else is the
+/// model's own refusal. With `given` (a conversion, not a count) the items
+/// that are messages are listed there and stand as `null` in the document.
+fn convert_history(
+    value: &Bound<'_, PyAny>,
+    budget: &SnapshotBudget,
+    spent: &mut Spent,
+    mut given: Option<&mut Vec<GivenMessage>>,
+) -> PyResult<Value> {
+    const FIELD: &str = "history";
+    let py = value.py();
+    let build = given.is_some();
+    // Only a list or a tuple is read item by item; anything else goes
+    // through the general conversion, as it always has.
+    let items_of = if let Ok(list) = value.cast::<PyList>() {
+        HistoryItems::List(list.clone())
+    } else if let Ok(tuple) = value.cast::<PyTuple>() {
+        HistoryItems::Tuple(tuple.clone())
+    } else if !(value.is_instance_of::<PyString>()
+        || value.is_instance_of::<PyBytes>()
+        || value.is_instance_of::<PyByteArray>()
+        || value.is_instance_of::<PyDict>()
+        || value.is_instance_of::<PySet>()
+        || value.is_instance_of::<PyFrozenSet>()
+        || value.cast::<PyMapping>().is_ok())
+        && let Ok(len) = value.len()
+        && value.hasattr(pyo3::intern!(py, "__getitem__"))?
+    {
+        HistoryItems::Indexed(value.clone(), len)
+    } else {
+        return convert(value, FIELD, budget, spent, build, 0);
+    };
+    let len = items_of.len();
+    spent.values(1, budget, FIELD)?;
+    if len > 0 && 1 >= budget.max_depth {
+        return Err(over(
+            FIELD,
+            format!("nests deeper than {} levels", budget.max_depth),
+            "PROTOCORE_SNAPSHOT_MAX_DEPTH",
+        ));
+    }
+    spent.room_for(len, budget, FIELD)?;
+    let mut items = Vec::with_capacity(if build { len } else { 0 });
+    let mut at = 0;
+    while let Some(item) = items_of.get(at)? {
+        if let Some(message) = crate::types::contracts::types::shared_message(&item) {
+            // A message: nothing of it is read as a document.
+            spent.values(1, budget, FIELD)?;
+            if let Some(given) = given.as_deref_mut() {
+                given.push(GivenMessage {
+                    index: at,
+                    message,
+                    object: Some(item.unbind()),
+                });
+                items.push(Value::Null);
+            }
+            at += 1;
+            continue;
+        }
+        match convert(&item, FIELD, budget, spent, build, 1) {
+            Ok(document) => {
+                if build {
+                    items.push(document);
+                }
+            }
+            // Counted only: whether the model takes the item is for the
+            // conversion itself to say.
+            Err(error) if !build && is_unreadable(&error, py) => {}
+            Err(error) if is_unreadable(&error, py) => {
+                // What JSON cannot hold, the model may: it says whether it
+                // takes the item, and what it refuses is its refusal.
+                let model =
+                    crate::bind::leaves::facade_attr(py, "protocore.contracts.types", "Message")?;
+                let made = model.call_method1("model_validate", (&item,))?;
+                let Some(message) = crate::types::contracts::types::shared_message(&made) else {
+                    return Err(error);
+                };
+                if let Some(given) = given.as_deref_mut() {
+                    given.push(GivenMessage {
+                        index: at,
+                        message,
+                        object: None,
+                    });
+                    items.push(Value::Null);
+                }
+            }
+            Err(error) => return Err(error),
+        }
+        at += 1;
+    }
+    Ok(Value::Array(items))
 }
 
 fn json_kind(value: &Value) -> &'static str {

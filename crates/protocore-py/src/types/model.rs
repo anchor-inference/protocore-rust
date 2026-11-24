@@ -1435,8 +1435,7 @@ pub fn dump_json_beyond_data(
     if found.is_empty() {
         return Ok(text);
     }
-    let mut document: Value = serde_json::from_str(&text)
-        .map_err(|e| pyo3::exceptions::PyValueError::new_err(e.to_string()))?;
+    let mut document = crate::types::pydantic::document_of_text(py, &text)?;
     let Some(object) = document.as_object_mut() else {
         return Ok(text);
     };
@@ -2229,6 +2228,10 @@ pub enum NativePart {
     Document,
     /// The record of what its caller supplied (null: none was kept).
     Record,
+    /// Not a read: the record of a model that was made as a field of another
+    /// is the one the other holds under that field (the parent and the path
+    /// are `pydantic::take_under`'s).
+    Under,
 }
 
 thread_local! {
@@ -2390,8 +2393,7 @@ pub fn host_dump_json(
         return Ok(text);
     }
     let keywords = DumpKeywords::read(py, cls, model, given, kwargs)?;
-    let mut document: Value = serde_json::from_str(&text)
-        .map_err(|e| pyo3::exceptions::PyValueError::new_err(e.to_string()))?;
+    let mut document = crate::types::pydantic::document_of_text(py, &text)?;
     let Some(object) = document.as_object_mut() else {
         return Ok(text);
     };
@@ -2417,18 +2419,16 @@ pub fn host_dump_json(
     let indent = kwargs
         .and_then(|k| k.get_item("indent").ok().flatten())
         .and_then(|v| v.extract::<usize>().ok());
-    match indent {
-        None => serde_json::to_string(&document),
-        Some(width) => {
-            let pad = " ".repeat(width);
-            let mut buffer = Vec::new();
-            let formatter = serde_json::ser::PrettyFormatter::with_indent(pad.as_bytes());
-            let mut writer = serde_json::Serializer::with_formatter(&mut buffer, formatter);
-            serde::Serialize::serialize(&document, &mut writer)
-                .map(|_| String::from_utf8(buffer).unwrap_or_default())
-        }
-    }
-    .map_err(|e| pyo3::exceptions::PyValueError::new_err(e.to_string()))
+    let ascii = kwargs
+        .and_then(|k| k.get_item("ensure_ascii").ok().flatten())
+        .is_some_and(|v| v.is_truthy().unwrap_or(false));
+    crate::types::pydantic::write_json_layout(
+        &document,
+        &crate::types::pydantic::JsonLayout {
+            indent,
+            ensure_ascii: ascii,
+        },
+    )
 }
 
 fn host_json(py: Python<'_>, model: &str, name: &str, value: &Bound<'_, PyAny>) -> PyResult<Value> {
@@ -3270,7 +3270,7 @@ macro_rules! frozen_py_model {
             /// `model_construct` (which validates nothing and so freezes
             /// nothing), as the Rust value holds them.
             fn read_values_as(&self, py: Python<'_>, freeze: bool) -> PyResult<Vec<(&'static str, Py<PyAny>)>> {
-                $crate::types::model::field_values(py, $pyname, &*self.inner, &self.host, |name, raw| {
+                let values = $crate::types::model::field_values(py, $pyname, &*self.inner, &self.host, |name, raw| {
                     // A field the reference types as an enumeration reads
                     // back as that enumeration's interned member, not as the
                     // text it serialises to: a caller comparing with `is`
@@ -3291,7 +3291,9 @@ macro_rules! frozen_py_model {
                         }
                     )*
                     None
-                })
+                })?;
+                $crate::types::model_fields::nest_records(py, $pyname, &values, &self.given, &self.host)?;
+                Ok(values)
             }
 
             /// A new instance with its fields already in its dictionary.
@@ -3350,6 +3352,12 @@ macro_rules! frozen_py_model {
                 static PLAIN: pyo3::sync::PyOnceLock<bool> = pyo3::sync::PyOnceLock::new();
                 let own = obj.cast_exact::<Self>().ok()?;
                 let py = obj.py();
+                if part == $crate::types::model::NativePart::Under {
+                    if let Some((parent, path)) = $crate::types::pydantic::take_under() {
+                        own.get().given.redirect_under(&parent, path);
+                    }
+                    return Some(Ok(serde_json::Value::Null));
+                }
                 if !*PLAIN.get_or_init(py, || $crate::types::model_meta::excluded_fields($pyname).is_empty()) {
                     return None;
                 }
@@ -4008,8 +4016,12 @@ macro_rules! frozen_py_model {
                 let py = slf.py();
                 let state = Self::__getstate__(slf)?;
                 let this = slf.get();
-                let document = serde_json::to_string(&$crate::types::pydantic::dump_value(&*this.inner)?)
-                    .map_err(|e| pyo3::exceptions::PyValueError::new_err(e.to_string()))?;
+                // An integer past 64 bits is written as the number it is: the
+                // process that reads this back makes its own stand-in for it.
+                let document = $crate::types::pydantic::write_json_layout(
+                    &$crate::types::pydantic::dump_value(&*this.inner)?,
+                    &$crate::types::pydantic::JsonLayout { indent: None, ensure_ascii: false },
+                )?;
                 let record = this.given.record_value().map(|value| value.to_string());
                 let restore = slf.get_type().getattr(pyo3::intern!(py, "_protocore_restore"))?;
                 let args = (state, document, record, this.assigned.names(), this.host.names(), this.assigned.deleted());
@@ -4035,7 +4047,7 @@ macro_rules! frozen_py_model {
                     .get_item(pyo3::intern!(py, "__dict__"))?
                     .ok_or_else(|| pyo3::exceptions::PyKeyError::new_err("__dict__"))?
                     .cast_into::<pyo3::types::PyDict>()?;
-                let document: serde_json::Value = serde_json::from_str(document).map_err(bad)?;
+                let document = $crate::types::pydantic::document_of_text(py, document)?;
                 let given = match record {
                     Some(text) => $crate::types::pydantic::GivenFields::of(serde_json::from_str(text).map_err(bad)?),
                     None => $crate::types::pydantic::GivenFields::unrecorded(),

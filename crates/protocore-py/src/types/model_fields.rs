@@ -44,6 +44,10 @@ pub(crate) struct Layout {
     /// field makes is an object a caller can change in place, and the rest of
     /// the model's fields are not read with it.
     container: Vec<bool>,
+    /// The annotation names a model: what a read makes of the field holds
+    /// models that keep a record of their own, which is the record of the
+    /// model they are read from, under the field.
+    nested: Vec<bool>,
     position: HashMap<&'static str, usize>,
     /// The object each field holds on an instance built from no input, where
     /// that is a number or text: a value equal to it reads back as that same
@@ -125,6 +129,10 @@ pub(crate) fn layout(py: Python<'_>, model: &str) -> &'static Layout {
         container: declared
             .iter()
             .map(|(_, a, _)| CONTAINERS.iter().any(|head| a.starts_with(head)))
+            .collect(),
+        nested: declared
+            .iter()
+            .map(|(_, a, _)| crate::types::model_meta::holds_model_annotation(py, a))
             .collect(),
         position: declared
             .iter()
@@ -219,6 +227,51 @@ pub(crate) fn field_values<T: Serialize>(
         out.push((name, frozen_sequence(py, model, name, read)?));
     }
     Ok(out)
+}
+
+/// Give the models a read of the fields of `model` made (`values`) the record
+/// of what their caller supplied that `given`, the record of the model they
+/// are read from, holds under their field: `Message(content_blocks=[{"text":
+/// "x"}]).content_blocks[0].model_fields_set` is `{"text"}`, as the reference
+/// keeps it, and not the keys of the document the Rust value writes. Read
+/// when a nested model's own record is asked for.
+pub(crate) fn nest_records(
+    py: Python<'_>,
+    model: &str,
+    values: &[(&'static str, Py<PyAny>)],
+    given: &crate::types::pydantic::GivenFields,
+    host: &HostFields,
+) -> PyResult<()> {
+    if !given.is_recorded() {
+        return Ok(());
+    }
+    let layout = layout(py, model);
+    let held = host.names();
+    for (name, value) in values {
+        // An object the caller handed over is the caller's, with its own record.
+        if held.iter().any(|held| held == name) {
+            continue;
+        }
+        let Some(index) = layout.position.get(name).copied() else {
+            continue;
+        };
+        if !layout.nested[index] {
+            continue;
+        }
+        // The object a model with no input holds for a default is shared by
+        // its instances: no record of one of them is its.
+        if layout
+            .defaults
+            .get()
+            .and_then(|all| all[index].as_ref())
+            .is_some_and(|default| default.bind(py).is(value.bind(py)))
+        {
+            continue;
+        }
+        let mut path = vec![crate::types::pydantic::Down::Key((*name).to_owned())];
+        crate::types::pydantic::nest_under(value.bind(py), given, &mut path, 0)?;
+    }
+    Ok(())
 }
 
 /// The default of a declared field that is not required, made as Pydantic
