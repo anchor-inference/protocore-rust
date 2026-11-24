@@ -195,6 +195,60 @@ def main() -> dict:
     out["Raises model_validate"] = call(lambda: Raises.model_validate({}))
     out["Early dump"] = call(lambda: (Early(role="user").model_dump(exclude={"created_at"}), Early(role="user") == Early(role="user")))
 
+    class Base(Message):
+        tag: str = "t"
+
+    class OverBase(Base):
+        def __init__(self, **data):
+            EVENTS.append(("init", "start", sorted(data)))
+            super().__init__(**data)
+            EVENTS.append(("init", "end", self.tag))
+
+        def model_post_init(self, context, /):
+            EVENTS.append(("post_init", context, self.tag))
+
+    class OverNoField(Base):
+        pass
+
+    class OverOver(OverNoField):
+        def __init__(self, **data):
+            super().__init__(**data)
+
+    class Nested(Message):
+        def __init__(self, **data):
+            data["metadata"]["tag"] = "in place"
+            data["content_blocks"][0]["text"] = "changed"
+            super().__init__(**data)
+
+    class Reorder(Message):
+        def __init__(self, **data):
+            data.pop("metadata", None)
+            data["metadata"] = {"b": 1, "a": 2}
+            super().__init__(**data)
+
+    out["intermediate base: OverBase()"] = call(lambda: OverBase(role="user", tag="q"))
+    out["intermediate base: OverBase model_validate"] = call(lambda: OverBase.model_validate({"role": "user"}))
+    out["intermediate base: OverOver()"] = call(lambda: OverOver(role="user"))
+    out["intermediate base: Base()"] = call(lambda: Base(role="user"))
+    def seen(made):
+        EVENTS.append(("seen", dict(made.metadata), made.content_blocks[0].text,
+                       made.model_dump(exclude={"created_at"})["metadata"]))
+        return made
+
+    out["nested in place"] = call(lambda: seen(
+        Nested(role="user", metadata={"x": 1}, content_blocks=[{"kind": "text", "text": "x"}])))
+    out["nested in place model_validate"] = call(lambda: seen(
+        Nested.model_validate({"role": "user", "metadata": {"x": 1}, "content_blocks": [{"kind": "text", "text": "x"}]})))
+    out["reordered"] = call(lambda: EVENTS.append(("keys", list(Reorder(role="user", metadata={"z": 1}).metadata))) or Reorder(role="user"))
+    out["class shape"] = {"value": [
+        [c.__name__ for c in Plain.__bases__], Plain.__base__ is Message,
+        [c.__name__ for c in Plain.__mro__ if c.__name__ != "BaseModel"],
+        [c.__name__ for c in OverBase.__mro__ if c.__name__ != "BaseModel"], Plain in Message.__subclasses__(),
+        Plain.__init__.__name__, Plain.__init__.__qualname__.rsplit(".", 1)[-1], OverBase in Base.__subclasses__(),
+        Message.__init__.__name__]}
+    out["Message()"] = call(lambda: Message(role="user"))
+    out["Message() positional"] = call(lambda: Message("user"))
+
     for label, cls in (("Plain", Plain), ("NoPost", NoPost), ("Deeper", Deeper), ("ViaMixin", ViaMixin)):
         out[f"{label}()"] = call(lambda cls=cls: cls(**base))
         out[f"{label} refused"] = call(lambda cls=cls: cls(role="nobody", content="x"))

@@ -151,9 +151,6 @@ def _defines_post_init(cls: type, native: type) -> bool:
 #: ``type.__call__`` makes next is to be skipped). The entry goes when the
 #: instance does.
 _BUILT: dict[int, list] = {}
-#: The base that gives a class with an ``__init__`` of its own a
-#: ``super().__init__``, by native class.
-_SHIMS: dict[type, type] = {}
 #: The constructor a class with an ``__init__`` of its own builds an instance with
 #: (the native one, naming the class), and whether the class has a ``model_post_init``.
 _BUILDERS: dict[type, tuple[Any, bool]] = {}
@@ -172,6 +169,14 @@ def _unbuilt(message: str) -> Exception:
 def _has_custom_init(cls: type) -> bool:
     init = cls.__init__
     return init is not object.__init__ and not getattr(init, "__protocore_shim__", False)
+
+
+def _copied(data: dict) -> dict:
+    """What ``super().__init__`` was called with, held apart from what the body may change in place."""
+    try:
+        return copy.deepcopy(data)
+    except Exception:  # noqa: BLE001 - a value that cannot be copied is held as it is
+        return dict(data)
 
 
 def _track(made: Any, data: dict, skip: bool = False) -> None:
@@ -303,18 +308,27 @@ def _initialise(kind: type, args: tuple, data: dict, skip: bool) -> Any:
 
 
 def _shim_init(self: Any, native: type, args: tuple, data: dict) -> None:
-    """``super().__init__(**data)`` of a class with an ``__init__`` of its own."""
-    if args:
-        raise TypeError(f"BaseModel.__init__() takes 1 positional argument but {len(args) + 1} were given")
+    """``super().__init__(**data)`` of a class with an ``__init__`` of its own.
+
+    It is the native model's ``__init__``, which ``type.__call__`` runs after
+    every constructor of a native class too: there it does nothing."""
     if issubclass(type(self), _Standin):
+        if args:
+            raise TypeError(f"BaseModel.__init__() takes 1 positional argument but {len(args) + 1} were given")
         kind = object.__getattribute__(self, "_kind")
         if object.__getattribute__(self, "_real") is None:
             built, _ = _BUILDERS[kind]
             made = built(kind, **data)
-            _track(made, dict(data))
+            _track(made, _copied(data))
             object.__setattr__(self, "_real", made)
             return
         self = object.__getattribute__(self, "_real")
+    elif type(self) not in _BUILDERS:
+        # A native model, or a subclass with no ``__init__`` of its own, built
+        # by its constructor: what ``type.__call__`` runs next does nothing.
+        return
+    if args:
+        raise TypeError(f"BaseModel.__init__() takes 1 positional argument but {len(args) + 1} were given")
     entry = _BUILT.get(id(self))
     name = type(self).__name__
     if entry is None or entry[0]() is not self:
@@ -334,20 +348,19 @@ def _shim_init(self: Any, native: type, args: tuple, data: dict) -> None:
         self.model_post_init(None)
 
 
-def _init_shim(native: type) -> type:
-    shim = _SHIMS.get(native)
-    if shim is None:
-        def __init__(self, *args, **data):
-            _shim_init(self, native, args, data)
+def _install_init(native: type) -> None:
+    """Give the native model the ``__init__`` ``super().__init__(**data)`` reaches, as the pin's
+    ``BaseModel`` has, when the first class with an ``__init__`` of its own is made: no class's
+    bases change, and a process with no such class keeps the native constructors as they are."""
+    if getattr(native.__dict__.get("__init__"), "__protocore_shim__", False):
+        return
 
-        __init__.__protocore_shim__ = True  # type: ignore[attr-defined]
-        shim = type(native.__name__, (native,), {
-            "__init__": __init__, "__slots__": (), "__module__": native.__module__,
-            "__qualname__": native.__qualname__, "__doc__": native.__doc__,
-            "__protocore_init_shim__": True,
-        })
-        _SHIMS[native] = shim
-    return shim
+    def __init__(self, /, *args, **data):
+        _shim_init(self, native, args, data)
+
+    __init__.__protocore_shim__ = True  # type: ignore[attr-defined]
+    __init__.__qualname__ = "BaseModel.__init__"
+    native.__init__ = __init__
 
 
 def _unbound(cls: type, name: str) -> Any:
@@ -362,9 +375,7 @@ def _unbound(cls: type, name: str) -> Any:
 def _custom_init(cls: type, native: type, post_init: bool) -> None:
     """A class with an ``__init__`` of its own: the body runs first (on a stand-in), and
     ``super().__init__(**data)`` builds the instance and calls ``model_post_init``."""
-    shim = _init_shim(native)
-    if native in cls.__bases__:
-        cls.__bases__ = tuple(shim if base is native else base for base in cls.__bases__)
+    _install_init(native)
     built = cls.__dict__["__new__"]
     _BUILDERS[cls] = (built, post_init)
     own_init = cls.__init__
@@ -494,7 +505,7 @@ def install(cls: type, native: type) -> None:
     decorators = _decorators_of(cls, native, own)
     post_init = _defines_post_init(cls, native)
     # A class with an __init__ of its own calls model_post_init from inside it.
-    custom = "__protocore_init_shim__" not in cls.__dict__ and _has_custom_init(cls)
+    custom = _has_custom_init(cls)
     if not own and not parents and decorators is None:
         cls.model_fields = inherited
         _naming_constructor(cls, native, post_init)

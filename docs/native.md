@@ -570,8 +570,12 @@ page of the area that has them under "Known differences".
     refuses a field as an empty instance does (`AttributeError`, with the
     pin's words, `model_fields_set` and `model_extra` included) and keeps
     what the body assigns. `super().__init__(**data)` is the native model's
-    (`_init_shim`, a base put in `__bases__` when the class is made): it
-    validates `data` and builds the instance, calls `model_post_init` inside
+    (`_install_init`: the first class with an `__init__` of its own gives the
+    native model an `__init__`, as the pin's `BaseModel` has, which does
+    nothing for a native constructor and a class with none; no class's bases
+    change, so `__bases__`, `__base__`, `__mro__` and `__subclasses__()` are
+    the pin's, and a class with an `__init__` over an intermediate Python base
+    reaches it): it validates `data` and builds the instance, calls `model_post_init` inside
     that call, and from then on the stand-in forwards every read, assignment
     and deletion to the built instance, which is what the constructor
     returns. Everything the pin's tests and the probe of
@@ -598,8 +602,12 @@ page of the area that has them under "Known differences".
     native model holds its fields in a frozen, shared value that every read
     of every native model goes through (265 sites); an object that could be
     empty and filled by a later call would put a check on each of them. The
-    path of the native classes is untouched; a class with an `__init__` of
-    its own pays one stand-in per construction.
+    path of the native classes is untouched until such a class is made, and
+    then costs a no-op `__init__` call after each of that native class's
+    constructors (about 0.2 µs on a `Message()`); a class with an `__init__` of its own pays one stand-in per
+    construction. What `super().__init__()` was called with is held apart
+    (copied), so data a body changes in place is validated as it stands,
+    and calling it again with other values is refused.
 
 No longer a deviation, so as not to be looked for here: a bundle a host's
 `build_context` returns with budgets other than the engine's rc's sizes the

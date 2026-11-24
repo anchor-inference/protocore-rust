@@ -70,7 +70,20 @@ def test_a_subclass_with_its_own_init_has_the_native_init_to_call() -> None:
     made = Mine(role="user", content="x")
     assert made.role.value == "user"
     assert isinstance(made, Message)
-    assert Mine.__mro__[0] is Mine and Message in Mine.__mro__
+    # The bases of the class are the ones its statement names, as on the pin.
+    assert Mine.__bases__ == (Message,) and Mine.__base__ is Message
+    assert Mine.__mro__[:2] == (Mine, Message)
+    assert Mine in Message.__subclasses__()
+
+
+def test_the_class_shape_and_the_intermediate_base_are_the_pins(answers: tuple[dict, dict]) -> None:
+    pin, wheel = answers
+    for name in ("class shape", "intermediate base: OverBase()", "intermediate base: OverOver()",
+                 "intermediate base: OverBase model_validate", "nested in place", "nested in place model_validate",
+                 "reordered", "Message()", "Message() positional"):
+        assert wheel[name] == pin[name], name
+    assert pin["intermediate base: OverBase()"]["class"] == "OverBase"
+    assert pin["nested in place"]["events"] == [] and "in place" in str(pin["nested in place"])
 
 
 def test_an_init_that_never_calls_super_init_is_refused_loudly() -> None:
