@@ -540,6 +540,14 @@ impl EngineHistory {
             self.watch.clear_failure();
             return Ok(());
         }
+        // A look that fails before it ends puts back what it took.
+        struct Restore<'a>(&'a AtomicUsize, usize);
+        impl Drop for Restore<'_> {
+            fn drop(&mut self) {
+                self.0.fetch_add(self.1, Ordering::AcqRel);
+            }
+        }
+        let mut restore = Some(Restore(&self.unsealed, unsealed));
         let mut pending = 0usize;
         // Taken out of the lock while Python is read.
         let mut open = self.open.with(std::mem::take);
@@ -616,6 +624,9 @@ impl EngineHistory {
                 pending += 1;
             }
             index += 1;
+        }
+        if let Some(restore) = restore.take() {
+            std::mem::forget(restore);
         }
         self.unsealed.fetch_add(pending, Ordering::AcqRel);
         drop(gone_entries);

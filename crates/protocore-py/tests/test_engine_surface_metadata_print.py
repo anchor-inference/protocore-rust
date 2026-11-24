@@ -62,10 +62,9 @@ def _stamped() -> QueryEngine:
 
 
 def _compares(engine: QueryEngine) -> tuple[int, int]:
-    probe = getattr(engine.history, "_metadata_compares", None)
-    if probe is None:
+    if getattr(engine.history, "_watched", None) is None:
         pytest.skip("needs a wheel built with rt-testing")
-    return probe()
+    return engine.history._metadata_compares()
 
 
 def _assign(engine: QueryEngine) -> None:
