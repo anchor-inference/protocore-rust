@@ -3,9 +3,9 @@
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
 //! The text analysis reads `str` and `re` by the Unicode database of the
-//! interpreter it answers as: CPython 3.12 has Unicode 15.0, 3.13 15.1 and
-//! 3.14 16.0, and a character one of them assigned is a letter, a digit or a
-//! cased character there and nothing in the older ones.
+//! interpreter it answers as: CPython 3.12 has Unicode 15.0, 3.13 15.1, 3.14
+//! 16.0 and 3.15 17.0, and a character one of them assigned is a letter, a
+//! digit or a cased character there and nothing in the older ones.
 //!
 //! One test: the interpreter is a setting of the whole process.
 
@@ -27,10 +27,13 @@ fn each_interpreter_reads_its_own_unicode() {
     // CYRILLIC CAPITAL LETTER TJE + its small letter, GARAY DIGIT ONE,
     // CJK UNIFIED IDEOGRAPH-2EBF0.
     let tje = "\u{1C89}\u{1C8A}";
-    for minor in [12, 13, 14] {
+    // LATIN CAPITAL LETTER PEN + its small letter, TOLONG SIKI DIGIT ONE: Unicode 17.0.
+    let pen = "\u{A7CE}\u{A7CF}";
+    for minor in [12, 13, 14, 15] {
         text_analysis::set_python_minor(minor);
         let new16 = minor >= 14;
         let new151 = minor >= 13;
+        let new17 = minor >= 15;
         assert_eq!(
             pystr::unicode_version(),
             text_analysis::unicode_version(minor)
@@ -38,6 +41,19 @@ fn each_interpreter_reads_its_own_unicode() {
         assert_eq!(pystr::is_alpha('\u{1C89}'), new16, "3.{minor}");
         assert_eq!(pystr::is_digit('\u{10D41}'), new16, "3.{minor}");
         assert_eq!(pystr::is_alpha('\u{2EBF0}'), new151, "3.{minor}");
+        assert_eq!(pystr::is_alpha('\u{A7CE}'), new17, "3.{minor}");
+        assert_eq!(pystr::is_digit('\u{11DE1}'), new17, "3.{minor}");
+        assert_eq!(
+            fold(pen),
+            if new17 { "\u{A7CF}\u{A7CF}" } else { pen },
+            "3.{minor}"
+        );
+        assert_eq!(finds(r"\w+", pen).len(), usize::from(new17), "3.{minor}");
+        assert_eq!(
+            finds("(?i)\u{A7CF}", pen).len(),
+            if new17 { 2 } else { 1 },
+            "3.{minor}"
+        );
         assert_eq!(
             fold(tje),
             if new16 { "\u{1C8A}\u{1C8A}" } else { tje },

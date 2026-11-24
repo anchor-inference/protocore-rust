@@ -18,7 +18,7 @@
 # release).
 # smoke: scripts/gate_wheel_smoke.sh - each release wheel with only its
 # dependencies, in the manylinux_2_28 image of its architecture (aarch64 under
-# QEMU user mode), on 3.12, 3.13 and 3.14: export/scripts/gate_wheel_smoke.py
+# QEMU user mode), on 3.12, 3.13, 3.14 and 3.15: export/scripts/gate_wheel_smoke.py
 # imports it from where it was installed and drives one native text turn.
 #
 # The three fat-LTO builds (x86_64 release, x86_64 gate, aarch64 release) run
@@ -145,7 +145,7 @@ jobs:
       fail-fast: false
       matrix:
         arch: [x86_64, aarch64]
-        python: [cp312, cp313, cp314]
+        python: [cp312, cp313, cp314, cp315]
     steps:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1

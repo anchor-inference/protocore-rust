@@ -801,9 +801,17 @@ mod tests {
         assert_eq!(unicode_version(12), "15.0.0");
         assert_eq!(unicode_version(13), "15.1.0");
         assert_eq!(unicode_version(14), "16.0.0");
+        assert_eq!(unicode_version(15), "17.0.0");
         // An interpreter between or beyond the tables reads the newest older one.
         assert_eq!(unicode_version(11), "15.0.0");
-        assert_eq!(unicode_version(15), "16.0.0");
+        assert_eq!(unicode_version(16), "17.0.0");
+        // LATIN CAPITAL LETTER PEN: Unicode 17.0.
+        for minor in [12, 13, 14] {
+            assert!(!tables::UPPER.contains(minor, '\u{A7CE}'));
+        }
+        assert!(tables::UPPER.contains(15, '\u{A7CE}'));
+        assert_eq!(tables::FOLD.get(15, '\u{A7CE}'), Some("\u{A7CF}"));
+        assert_eq!(tables::FOLD.get(14, '\u{A7CE}'), None);
         // CJK UNIFIED IDEOGRAPH-2EBF0: Unicode 15.1.
         let cjk = '\u{2EBF0}';
         assert!(!tables::ALPHA.contains(12, cjk));
@@ -825,7 +833,7 @@ mod tests {
         assert!(!tables::DIGIT.contains(13, '\u{10D40}'));
         assert!(tables::DIGIT.contains(14, '\u{10D40}'));
         // What every interpreter shares stays.
-        for minor in [12, 13, 14] {
+        for minor in [12, 13, 14, 15] {
             assert!(tables::ALPHA.contains(minor, 'ж'));
             assert_eq!(tables::FOLD.get(minor, 'ß'), Some("ss"));
         }
@@ -833,7 +841,7 @@ mod tests {
 
     #[test]
     fn merged_ranges_are_the_union_in_order() {
-        for minor in [12, 13, 14] {
+        for minor in [12, 13, 14, 15] {
             let ranges = tables::WORD.ranges(minor);
             assert!(ranges.windows(2).all(|w| w[0].1 + 1 < w[1].0));
             for c in ['a', 'ж', '\u{2EBF0}', '\u{1C89}', '\u{10D40}', ' ', '-'] {

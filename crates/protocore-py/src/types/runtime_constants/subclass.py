@@ -463,7 +463,10 @@ def core_schema(cls: type) -> Any:
                 options[name] = True
         return value.model_dump(**options)
 
-    from pydantic._internal._core_utils import get_type_ref
+    try:
+        from pydantic._internal._core_utils import get_type_ref
+    except ImportError:  # Pydantic 2.14 moved the reference of a class to _type_refs
+        from pydantic._internal._type_refs import any_class_type_ref as get_type_ref
 
     # A reference of its own, so a schema names the class once among its
     # definitions, as it names a Pydantic model.

@@ -41,7 +41,7 @@ SELF = "    runs-on: [self-hosted, linux, x64, protocore-rust]\n"
 
 @pytest.mark.parametrize(("path", "old", "new", "complaint"), [
     (GATE, 'scripts/gate_ci.sh --matrix "$PYTHON"', 'scripts/gate_cix.sh --matrix "$PYTHON"', "--matrix"),
-    (GATE, 'python: ["3.12.13", "3.13.12"]', 'python: ["3.12.13"]', "reference_env.toml's matrix"),
+    (GATE, 'python: ["3.12.13", "3.13.12", "3.15.2"]', 'python: ["3.12.13"]', "reference_env.toml's matrix"),
     (GATE, "fail-fast: false", "fail-fast: true", "fail-fast"),
     (GATE, "scripts/gate_ci.sh rust,checks,upstream,bench", "scripts/gate_ci.sh rust,upstream,bench",
      "every group"),
@@ -53,7 +53,7 @@ SELF = "    runs-on: [self-hosted, linux, x64, protocore-rust]\n"
      + "    timeout-minutes: 90", "    needs: [approve]\n    if: \"!cancelled() && needs.wheels.result == "
      "'success'\"\n" + SELF + "    timeout-minutes: 90", "matrix job does not wait for the wheels"),
     (GATE, "      GATE_WHEELS_FROM: /w/in/wheels\n", "", "GATE_WHEELS_FROM"),
-    (GATE, '--pythons "3.12.13 3.13.12 3.14.3"', '--pythons "3.12.13"', "golden checks"),
+    (GATE, '--pythons "3.12.13 3.13.12 3.14.3 3.15.2"', '--pythons "3.12.13"', "golden checks"),
     (GATE, "cargo fetch --locked &&", "cargo fetch &&", "fetch the crates"),
     (GATE, "run: cargo deny --locked check", "run: cargo deny check licenses", "cargo deny"),
     (GATE, "          path: protocore\n          fetch-depth: 0", "          path: protocore\n          fetch-depth: 1",
@@ -116,7 +116,7 @@ SELF = "    runs-on: [self-hosted, linux, x64, protocore-rust]\n"
      "--arch aarch64"),
     (WHEELS, "build \"x86_64 release\" \"$RUNNER_TEMP/dist/x86_64/release\" --arch x86_64\n",
      "build \"x86_64 release\" \"$RUNNER_TEMP/dist/x86_64/release\" --arch aarch64\n", "--arch x86_64"),
-    (WHEELS, "python: [cp312, cp313, cp314]", "python: [cp312]", "cp312, cp313 and cp314"),
+    (WHEELS, "python: [cp312, cp313, cp314, cp315]", "python: [cp312]", "cp312, cp313, cp314 and cp315"),
     (WHEELS, "scripts/gate_manylinux.sh --sdist", "true --sdist", "no sdist"),
     (WHEELS, "GATE_DOCKER_ARGS: --memory=16g", "GATE_DOCKER_ARGS: --cpus=1 --x=16g", "limits of their own"),
     (WHEELS, "GATE_CI_CLASS: ${{ github.event_name == 'pull_request' && 'pr' || 'trusted' }}",

@@ -190,7 +190,8 @@ impl PyCarrier {
 
 /// What the `__setattr__` / `__delattr__` of a frozen dataclass declared with
 /// `slots=True` raises: `FrozenInstanceError` for a field, and for any other
-/// name the `TypeError` of its `super(cls, self)` call.
+/// name the `TypeError` of its `super(cls, self)` call up to CPython 3.14
+/// (3.15: `FrozenInstanceError` for every name).
 fn slotted_frozen_error(
     py: Python<'_>,
     class: &str,
@@ -199,7 +200,7 @@ fn slotted_frozen_error(
     delete: bool,
 ) -> PyErr {
     if !fields.contains(&name) {
-        return crate::types::interpreter::super_error(py, class, class);
+        return crate::types::interpreter::slotted_unknown_name_error(py, class, name, delete);
     }
     let verb = if delete { "delete" } else { "assign to" };
     match py

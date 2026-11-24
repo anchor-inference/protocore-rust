@@ -2,7 +2,7 @@
 # Every run uses `python` (the version the owner's hosts run); `matrix`
 # repeats the verdict on the other versions the upstream CI also runs.
 python = "3.14.3"
-matrix = ["3.12.13", "3.13.12"]
-uv = "0.10.12"
+matrix = ["3.12.13", "3.13.12", "3.15.2"]
+uv = "0.13.9"
 # The dependencies, with hashes, are in requirements.lock beside this file.
 lock = "requirements.lock"
