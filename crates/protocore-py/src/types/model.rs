@@ -2479,7 +2479,7 @@ macro_rules! frozen_py_model {
 
     // ---- the struct: a root class, or a subclass of another model ----------
     (@struct $pystruct:ident, $pyname:literal, $module:literal, $ty:ty, root) => {
-        #[pyclass(frozen, subclass, dict, weakref, skip_from_py_object, name = $pyname, module = $module)]
+        #[pyclass(frozen, subclass, dict, weakref, name = $pyname, module = $module)]
         #[derive(Clone)]
         struct $pystruct {
             inner: std::sync::Arc<$ty>,
@@ -2501,7 +2501,7 @@ macro_rules! frozen_py_model {
         }
     };
     (@struct $pystruct:ident, $pyname:literal, $module:literal, $ty:ty, extends $parent:ident root) => {
-        #[pyclass(frozen, subclass, extends = $parent, skip_from_py_object, name = $pyname, module = $module)]
+        #[pyclass(frozen, subclass, extends = $parent, name = $pyname, module = $module)]
         #[derive(Clone)]
         struct $pystruct {
             inner: std::sync::Arc<$ty>,

@@ -4,6 +4,15 @@
 
 Changes after the figures of 2.0.0a26 below were taken.
 
+### PyO3 0.30
+
+The binding builds on PyO3 0.30.1 (pythonize 0.30.0), the line that supports Python 3.15.
+`#[pyclass]` takes no `skip_from_py_object` (no pyclass has `FromPyObject` unless it asks).
+Every pyclass instance is an object of the collector since 0.30, so `import protocore`
+leaves 1 078 more tracked objects (the descriptors, `FieldInfo` and native methods of the
+native models); `test_bridge_gc_footprint.py` takes the new ceiling and the bench's collector
+targets hold.
+
 ### Upstream 2.0.0b1
 
 The native engine does what the upstream core's 2.0.0b1 changed:

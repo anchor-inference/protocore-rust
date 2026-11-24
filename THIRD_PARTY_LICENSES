@@ -109,9 +109,9 @@ written for x86_64-unknown-linux-gnu.
   portable-atomic-util 0.2.8              Apache-2.0 OR MIT
   potential_utf 0.1.6                     Unicode-3.0
   psm 0.1.32                              MIT OR Apache-2.0
-  pyo3 0.29.3                             MIT OR Apache-2.0
-  pyo3-ffi 0.29.3                         MIT OR Apache-2.0
-  pythonize 0.29.0                        MIT
+  pyo3 0.30.1                             MIT OR Apache-2.0
+  pyo3-ffi 0.30.1                         MIT OR Apache-2.0
+  pythonize 0.30.0                        MIT
   quinn 0.11.12                           MIT OR Apache-2.0
   quinn-proto 0.11.19                     MIT OR Apache-2.0
   quinn-udp 0.5.16                        MIT OR Apache-2.0
@@ -6196,7 +6196,7 @@ DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE,
 OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
 
 ----------------------------------------------------------------------
-pyo3 0.29.3
+pyo3 0.30.1
 ----------------------------------------------------------------------
 License: MIT OR Apache-2.0
 Repository: https://github.com/pyo3/pyo3
@@ -6411,17 +6411,17 @@ IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 
 ----------------------------------------------------------------------
-pyo3-ffi 0.29.3
+pyo3-ffi 0.30.1
 ----------------------------------------------------------------------
 License: MIT OR Apache-2.0
 Repository: https://github.com/pyo3/pyo3
 
-LICENSE-APACHE: the same text as LICENSE-APACHE of pyo3 0.29.3 above.
+LICENSE-APACHE: the same text as LICENSE-APACHE of pyo3 0.30.1 above.
 
-LICENSE-MIT: the same text as LICENSE-MIT of pyo3 0.29.3 above.
+LICENSE-MIT: the same text as LICENSE-MIT of pyo3 0.30.1 above.
 
 ----------------------------------------------------------------------
-pythonize 0.29.0
+pythonize 0.30.0
 ----------------------------------------------------------------------
 License: MIT
 Repository: https://github.com/davidhewitt/pythonize
