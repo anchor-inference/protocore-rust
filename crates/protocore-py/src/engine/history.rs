@@ -51,7 +51,7 @@
 //! leaves `h` reading the engine's new history (the sequence is bound to the
 //! engine, not to one list).
 
-use std::collections::{HashMap, HashSet, VecDeque};
+use std::collections::VecDeque;
 
 use indexmap::IndexMap;
 use std::sync::Arc;
@@ -68,8 +68,8 @@ use protocore::runtime::query_engine::QueryEngine;
 
 use crate::compat::convert::{model_from_host, model_to_host};
 use crate::types::contracts::types::{
-    Standing, message_allocation, message_held_alone, message_standing, message_standing_knowing,
-    rest_message, shared_message,
+    Standing, has_no_weakrefs, message_allocation, message_held_alone, message_standing,
+    message_standing_printed, rest_message, shared_message,
 };
 
 const MESSAGE: &str = "protocore.contracts.types.Message";
@@ -94,6 +94,18 @@ pub(crate) struct EngineHistory {
     /// The engine history's `dropped` when `objects` last let go of the
     /// objects of messages it no longer holds ([`Self::forget_dropped`]).
     forgot: AtomicU64,
+    /// The objects (by address) that took back what they handed out
+    /// ([`Self::rests`]) once. A host that reads such a message again is one
+    /// that reads it every round: it keeps what it handed out, sealed while
+    /// nothing of the host reaches it, instead of making it again after
+    /// every look.
+    rested: LevelLock<AddressSet>,
+    /// How many watched messages a look has to look at: those not sealed.
+    /// Every place that makes one (a message watched, a sealed one handed
+    /// out again) adds one; a look takes the number, looks at that many and
+    /// puts back those it could not seal. A look that finds none has nothing
+    /// to read but the log.
+    unsealed: AtomicUsize,
 }
 
 crate::gc::gc_class!(EngineHistory {
@@ -102,7 +114,47 @@ crate::gc::gc_class!(EngineHistory {
 });
 
 /// The watched messages of a history, by the address of the Python object.
-type Open = IndexMap<usize, Opened>;
+type Open = IndexMap<usize, Opened, AddressHash>;
+
+/// A hash of an address (or any `usize` key made of addresses): one
+/// multiplication and a rotation. The tables keyed by the address of a
+/// message's object or allocation are read a few times per message of a
+/// history on every look, every hand-out and every assignment; the standard
+/// hasher's rounds were a tenth of a look at a thousand messages.
+#[derive(Default, Clone, Copy)]
+pub(crate) struct AddressHash;
+
+impl std::hash::BuildHasher for AddressHash {
+    type Hasher = AddressHasher;
+
+    fn build_hasher(&self) -> AddressHasher {
+        AddressHasher(0)
+    }
+}
+
+pub(crate) struct AddressHasher(u64);
+
+impl std::hash::Hasher for AddressHasher {
+    fn finish(&self) -> u64 {
+        // Addresses are aligned: the low bits of the product are empty, the
+        // high ones are mixed; the rotation moves them down.
+        self.0.rotate_left(26)
+    }
+
+    fn write(&mut self, bytes: &[u8]) {
+        for byte in bytes {
+            self.0 = (self.0.rotate_left(5) ^ u64::from(*byte)).wrapping_mul(0x517c_c1b7_2722_0a95);
+        }
+    }
+
+    fn write_usize(&mut self, number: usize) {
+        self.0 = (self.0.rotate_left(5) ^ number as u64).wrapping_mul(0x517c_c1b7_2722_0a95);
+    }
+}
+
+/// A map and a set keyed by addresses.
+pub(crate) type AddressMap<V> = std::collections::HashMap<usize, V, AddressHash>;
+pub(crate) type AddressSet = std::collections::HashSet<usize, AddressHash>;
 
 /// A message of a history that has handed out something that can change.
 struct Opened {
@@ -117,8 +169,12 @@ struct Opened {
     failed_rests: u8,
     /// Whether `held`'s blocks and reasoning items are those of the
     /// allocation the object was made over, once a look compared them
-    /// (`types::message_standing_knowing`); emptied when `held` changes.
+    /// (`types::message_standing_printed`); emptied when `held` changes.
     rest_known: Option<bool>,
+    /// The shape of the metadata dictionary when it was found equal to
+    /// `held`'s metadata (`types::message_standing_printed`); emptied when
+    /// `held` changes.
+    print: Option<Arc<crate::types::model::DataPrint>>,
     /// Nothing of the host can reach the message: the history's own
     /// references are all it has, no weak reference but the persisted
     /// marker's names it, and nothing but the message reaches what it handed
@@ -128,6 +184,56 @@ struct Opened {
 }
 
 crate::gc::trace_fields!(Opened { object });
+
+/// Where a look spends its time, for the binding's tests and benches: cycle
+/// counts of each part, summed over looks. Compiled only with `rt-testing`.
+#[cfg(feature = "rt-testing")]
+pub(crate) mod stats {
+    use std::sync::atomic::{AtomicU64, Ordering};
+
+    macro_rules! counters {
+        ($($name:ident),*) => {
+            $(pub(crate) static $name: AtomicU64 = AtomicU64::new(0);)*
+            pub(crate) fn read() -> Vec<(&'static str, u64)> {
+                vec![$((stringify!($name), $name.load(Ordering::Relaxed))),*]
+            }
+            pub(crate) fn reset() {
+                $($name.store(0, Ordering::Relaxed);)*
+            }
+        };
+    }
+    counters!(
+        SYNCS,
+        LOOKED,
+        SEALED_SKIPPED,
+        SYNC_CYCLES,
+        READ_LOG_CYCLES,
+        STANDING_CYCLES,
+        RESTS_CYCLES,
+        SEALS_CYCLES,
+        SWAP_CYCLES,
+        UNSEALS,
+        OBJECT_OF
+    );
+
+    pub(crate) fn now() -> u64 {
+        #[cfg(target_arch = "x86_64")]
+        // SAFETY: reads the time-stamp counter.
+        unsafe {
+            core::arch::x86_64::_rdtsc()
+        }
+        #[cfg(not(target_arch = "x86_64"))]
+        0
+    }
+
+    pub(crate) fn add(counter: &AtomicU64, since: u64) {
+        counter.fetch_add(now().wrapping_sub(since), Ordering::Relaxed);
+    }
+
+    pub(crate) fn bump(counter: &AtomicU64) {
+        counter.fetch_add(1, Ordering::Relaxed);
+    }
+}
 
 /// The most looks between two tries to let a message rest.
 const REST_BACKOFF_MAX: u8 = 6;
@@ -358,9 +464,11 @@ impl EngineHistory {
             engine,
             objects: PyDict::new(py).unbind(),
             watch,
-            open: LevelLock::new(Level::Cell, IndexMap::new()),
+            open: LevelLock::new(Level::Cell, Open::default()),
             syncing: AtomicBool::new(false),
             forgot: AtomicU64::new(engine_dropped_never()),
+            rested: LevelLock::new(Level::Cell, AddressSet::default()),
+            unsealed: AtomicUsize::new(0),
         }
     }
 
@@ -373,6 +481,7 @@ impl EngineHistory {
             rest_in: 0,
             failed_rests: 0,
             rest_known: None,
+            print: None,
             sealed: false,
         };
         let at = object.as_ptr() as usize;
@@ -382,6 +491,7 @@ impl EngineHistory {
                 Some(entry)
             } else {
                 open.insert(at, entry);
+                self.unsealed.fetch_add(1, Ordering::AcqRel);
                 self.watch.open.store(open.len(), Ordering::Release);
                 None
             }
@@ -415,26 +525,51 @@ impl EngineHistory {
             }
         }
         let _done = Done(&self.syncing);
+        #[cfg(feature = "rt-testing")]
+        let sync_started = stats::now();
+        #[cfg(feature = "rt-testing")]
+        stats::bump(&stats::SYNCS);
+        #[cfg(feature = "rt-testing")]
+        let log_started = stats::now();
         self.read_log(py)?;
+        #[cfg(feature = "rt-testing")]
+        stats::add(&stats::READ_LOG_CYCLES, log_started);
+        // Nothing but sealed messages: nothing to look at.
+        let unsealed = self.unsealed.swap(0, Ordering::AcqRel);
+        if unsealed == 0 {
+            self.watch.clear_failure();
+            return Ok(());
+        }
+        let mut pending = 0usize;
         // Taken out of the lock while Python is read.
         let mut open = self.open.with(std::mem::take);
-        let mut swaps: HashMap<usize, Arc<Message>> = HashMap::new();
+        let mut swaps: AddressMap<Arc<Message>> = AddressMap::default();
         let mut failed = None;
-        let mut noted_refs: Option<HashSet<usize>> = None;
+        let mut noted_refs: Option<AddressSet> = None;
         let mut gone_entries = Vec::new();
         let mut kept = std::mem::take(&mut open);
         let mut index = 0;
         while index < kept.len() {
             let entry = &mut kept[index];
             if entry.sealed {
+                #[cfg(feature = "rt-testing")]
+                stats::bump(&stats::SEALED_SKIPPED);
                 index += 1;
                 continue;
             }
-            match message_standing_knowing(
+            #[cfg(feature = "rt-testing")]
+            stats::bump(&stats::LOOKED);
+            #[cfg(feature = "rt-testing")]
+            let started = stats::now();
+            let standing = message_standing_printed(
                 entry.object.bind(py),
                 &entry.held,
                 &mut entry.rest_known,
-            ) {
+                &mut entry.print,
+            );
+            #[cfg(feature = "rt-testing")]
+            stats::add(&stats::STANDING_CYCLES, started);
+            match standing {
                 Ok(Standing::Fixed) => {
                     gone_entries.push(kept.swap_remove_index(index));
                     continue;
@@ -442,17 +577,31 @@ impl EngineHistory {
                 // Nothing but the message holds what it handed out: taken
                 // back, it stands for its own allocation until it hands
                 // something out again, which the log then tells.
-                Ok(Standing::Same) if self.rests(py, entry)? => {
+                Ok(Standing::Same)
+                    if {
+                        #[cfg(feature = "rt-testing")]
+                        let started = stats::now();
+                        let rested = self.rests(py, entry)?;
+                        #[cfg(feature = "rt-testing")]
+                        stats::add(&stats::RESTS_CYCLES, started);
+                        rested
+                    } =>
+                {
                     gone_entries.push(kept.swap_remove_index(index));
                     continue;
                 }
                 Ok(Standing::Same) => {
+                    #[cfg(feature = "rt-testing")]
+                    let started = stats::now();
                     entry.sealed = Self::seals(py, entry, noted, &mut noted_refs)?;
+                    #[cfg(feature = "rt-testing")]
+                    stats::add(&stats::SEALS_CYCLES, started);
                 }
                 Ok(Standing::Changed(now)) => {
                     swaps.insert(key(&entry.held), now.clone());
                     entry.held = now;
                     entry.rest_known = None;
+                    entry.print = None;
                 }
                 Err(err) => {
                     // What Python put there is not a message any more: it
@@ -463,15 +612,21 @@ impl EngineHistory {
                     }
                 }
             }
+            if !kept[index].sealed {
+                pending += 1;
+            }
             index += 1;
         }
+        self.unsealed.fetch_add(pending, Ordering::AcqRel);
         drop(gone_entries);
+        #[cfg(feature = "rt-testing")]
+        let swap_started = stats::now();
         if !swaps.is_empty() {
             let found = self.swap(&swaps);
             let objects = self.objects.bind(py);
             // A message the history no longer holds is not watched.
             let mut gone = Vec::new();
-            let old_of: HashMap<usize, usize> =
+            let old_of: AddressMap<usize> =
                 swaps.iter().map(|(old, new)| (key(new), *old)).collect();
             kept.retain(|_, entry| {
                 let now = key(&entry.held);
@@ -489,6 +644,8 @@ impl EngineHistory {
             });
             drop(gone);
         }
+        #[cfg(feature = "rt-testing")]
+        stats::add(&stats::SWAP_CYCLES, swap_started);
         // Back under the lock, with what was watched meanwhile.
         let displaced = self.open.with(|open| {
             let added = std::mem::replace(open, kept);
@@ -505,6 +662,8 @@ impl EngineHistory {
         });
         // Released after the lock, as every Python object is.
         drop(displaced);
+        #[cfg(feature = "rt-testing")]
+        stats::add(&stats::SYNC_CYCLES, sync_started);
         match failed {
             Some(err) => {
                 self.watch.fail(err.to_string());
@@ -529,13 +688,17 @@ impl EngineHistory {
         py: Python<'_>,
         entry: &Opened,
         noted: Option<&Bound<'_, PyAny>>,
-        noted_refs: &mut Option<HashSet<usize>>,
+        noted_refs: &mut Option<AddressSet>,
     ) -> PyResult<bool> {
         static GETWEAKREFS: pyo3::sync::PyOnceLock<Py<PyAny>> = pyo3::sync::PyOnceLock::new();
         let object = entry.object.bind(py);
         // The history's object map and its watch.
         if crate::rt::pyobj::refcnt(object) != 2 {
             return Ok(false);
+        }
+        // No weak reference at all: read from the object, without a call.
+        if has_no_weakrefs(object)? == Some(true) {
+            return message_held_alone(object);
         }
         let refs = GETWEAKREFS
             .get_or_try_init(py, || -> PyResult<Py<PyAny>> {
@@ -579,8 +742,13 @@ impl EngineHistory {
     /// Every watched message may be reached by the host again: the engine
     /// handed out the marker's weak references to them.
     pub(crate) fn unseal_all(&self) {
-        self.open
-            .with(|open| open.values_mut().for_each(|entry| entry.sealed = false));
+        self.open.with(|open| {
+            for entry in open.values_mut() {
+                if std::mem::replace(&mut entry.sealed, false) {
+                    self.unsealed.fetch_add(1, Ordering::AcqRel);
+                }
+            }
+        });
     }
 
     /// Whether `entry`'s message, which stands for what the history holds
@@ -593,9 +761,16 @@ impl EngineHistory {
             return Ok(false);
         }
         let object = entry.object.bind(py);
+        let at = object.as_ptr() as usize;
+        // Took back once and read again since: kept, and sealed when it can be.
+        if self.rested.with(|rested| rested.contains(&at)) {
+            return Ok(false);
+        }
         let rested = message_allocation(object).is_some_and(|own| Arc::ptr_eq(&own, &entry.held))
             && rest_message(object)?;
-        if !rested {
+        if rested {
+            self.rested.with(|rested| rested.insert(at));
+        } else {
             // 1, 2, 4, ... 64 looks until the next try.
             entry.rest_in = 1u16 << entry.failed_rests;
             entry.failed_rests = (entry.failed_rests + 1).min(REST_BACKOFF_MAX);
@@ -620,29 +795,35 @@ impl EngineHistory {
         }
         self.watch.seen.store(upto, Ordering::Release);
         let objects = self.objects.bind(py);
-        let candidates: Vec<Bound<'_, PyAny>> = match fresh {
+        // Each candidate with the allocation it was found under.
+        let candidates: Vec<(Option<usize>, Bound<'_, PyAny>)> = match fresh {
             Some(allocations) => {
                 let mut found = Vec::new();
-                let mut looked: HashSet<usize> = HashSet::new();
+                let mut looked = AddressSet::default();
                 for allocation in allocations {
                     if looked.insert(allocation)
                         && let Some(object) = objects.get_item(allocation)?
                     {
-                        found.push(object);
+                        found.push((Some(allocation), object));
                     }
                 }
                 found
             }
             // Further behind than the log keeps: every object, once.
-            None => objects.values().iter().collect(),
+            None => objects
+                .values()
+                .iter()
+                .map(|object| (None, object))
+                .collect(),
         };
-        for object in candidates {
+        for (found_under, object) in candidates {
             // The allocation the history holds for the object, when the
             // object still stands for the one it was made over.
             if let Some(held) = message_allocation(&object)
-                && objects
-                    .get_item(key(&held))?
-                    .is_some_and(|found| found.is(&object))
+                && (found_under == Some(key(&held))
+                    || objects
+                        .get_item(key(&held))?
+                        .is_some_and(|found| found.is(&object)))
             {
                 self.watch(&object, &held);
             }
@@ -653,8 +834,8 @@ impl EngineHistory {
     /// Put each new message of `swaps` where its old one (by allocation)
     /// stands in the engine's history, as one write; the old allocations
     /// that were there.
-    fn swap(&self, swaps: &HashMap<usize, Arc<Message>>) -> HashSet<usize> {
-        let mut found = HashSet::new();
+    fn swap(&self, swaps: &AddressMap<Arc<Message>>) -> AddressSet {
+        let mut found = AddressSet::default();
         let rebuilt = self.engine.with_state_host(|s| {
             let rebuilt: HistorySnapshot = s
                 .history
@@ -688,11 +869,15 @@ impl EngineHistory {
         let objects = self.objects.bind(py);
         if let Some(found) = objects.get_item(key(message))? {
             // Handed out: the host can reach it from here on.
+            #[cfg(feature = "rt-testing")]
+            stats::bump(&stats::OBJECT_OF);
             if self.watch.open.load(Ordering::Acquire) > 0 {
                 let at = found.as_ptr() as usize;
                 self.open.with(|open| {
-                    if let Some(entry) = open.get_mut(&at) {
-                        entry.sealed = false;
+                    if let Some(entry) = open.get_mut(&at)
+                        && std::mem::replace(&mut entry.sealed, false)
+                    {
+                        self.unsealed.fetch_add(1, Ordering::AcqRel);
                     }
                 });
             }
@@ -745,7 +930,7 @@ impl EngineHistory {
 
     /// The allocations of the messages the history holds now (keys of
     /// [`Self::object_of`]).
-    pub(crate) fn members(&self) -> HashSet<usize> {
+    pub(crate) fn members(&self) -> AddressSet {
         shared(&self.snapshot()).map(key).collect()
     }
 
@@ -757,23 +942,36 @@ impl EngineHistory {
     /// own objects again shares every message it had).
     pub(crate) fn message_of(&self, obj: &Bound<'_, PyAny>) -> PyResult<Arc<Message>> {
         let at = obj.as_ptr() as usize;
-        if let Some((held, known)) = self.open.with(|open| {
+        if let Some((held, known, known_print)) = self.open.with(|open| {
             open.get_mut(&at).map(|e| {
-                e.sealed = false;
-                (e.held.clone(), e.rest_known)
+                if std::mem::replace(&mut e.sealed, false) {
+                    self.unsealed.fetch_add(1, Ordering::AcqRel);
+                }
+                (e.held.clone(), e.rest_known, e.print.clone())
             })
         }) {
             let mut rest_known = known;
+            let mut print = known_print.clone();
             let same = matches!(
-                message_standing_knowing(obj, &held, &mut rest_known)?,
+                message_standing_printed(obj, &held, &mut rest_known, &mut print)?,
                 Standing::Same
             );
-            if known.is_none() && rest_known.is_some() {
+            let new_print = match (&known_print, &print) {
+                (None, Some(_)) => true,
+                (Some(before), Some(now)) => !Arc::ptr_eq(before, now),
+                _ => false,
+            };
+            if (known.is_none() && rest_known.is_some()) || new_print {
                 self.open.with(|open| {
                     if let Some(entry) = open.get_mut(&at)
                         && Arc::ptr_eq(&entry.held, &held)
                     {
-                        entry.rest_known = rest_known;
+                        if known.is_none() {
+                            entry.rest_known = rest_known;
+                        }
+                        if new_print {
+                            entry.print = print;
+                        }
                     }
                 });
             }
@@ -848,7 +1046,16 @@ impl EngineHistory {
             objects.clear();
             objects.update(kept.as_mapping())?;
             // And the watch lets go of what the history let go of.
-            let mut alive: HashMap<usize, usize> = HashMap::with_capacity(kept.len());
+            self.rested.with(|rested| {
+                let held: AddressSet = kept
+                    .values()
+                    .iter()
+                    .map(|object| object.as_ptr() as usize)
+                    .collect();
+                rested.retain(|at| held.contains(at));
+            });
+            let mut alive: AddressMap<usize> =
+                AddressMap::with_capacity_and_hasher(kept.len(), AddressHash);
             for (allocation, object) in kept.iter() {
                 alive.insert(allocation.extract::<usize>()?, object.as_ptr() as usize);
             }
@@ -1093,6 +1300,22 @@ impl EngineHistory {
     /// place, in order.
     fn _allocations(&self) -> Vec<usize> {
         shared(&self.snapshot()).map(key).collect()
+    }
+
+    /// Where the looks spent their cycles since the last reset
+    /// (`stats`): the counters by name.
+    fn _sync_stats(&self) -> std::collections::BTreeMap<&'static str, u64> {
+        stats::read().into_iter().collect()
+    }
+
+    /// `(by print, by values)`: how many times the metadata of a message
+    /// was found equal to what the history knew of it, each way.
+    fn _metadata_compares(&self) -> (u64, u64) {
+        crate::types::contracts::types::metadata_compares()
+    }
+
+    fn _sync_stats_reset(&self) {
+        stats::reset();
     }
 
     /// How many times a look compared a changed message's blocks and
