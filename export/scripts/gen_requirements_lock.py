@@ -13,7 +13,17 @@ The lock is the environment the upstream suite runs in. It has two parts:
   replaces on the newest interpreters, with the hashes of the files the
   index lists for it. For each, the lock holds both entries, the pin's under
   ``python_full_version < <from>`` and the other under ``>= <from>``, so an
-  interpreter takes the one that has a wheel for it.
+  interpreter takes the one that has a wheel for it. A variant states
+  ``requires``: the packages of the lock its version pins exactly (as
+  ``pydantic`` pins ``pydantic-core``), with those versions, from the index's
+  ``requires_dist``. The lock is made only when, from ``<from>`` on, each of
+  them is at that version (another variant's, or the base's), so a variant
+  that the others cannot be installed with is refused here and not on the
+  first interpreter of the newest version.
+
+The marker ``python_full_version >= '<from>'`` does not take a pre-release of
+``<from>`` (``3.15.0a1`` is less than ``3.15`` for PEP 440); the lock is for the
+released interpreters the gate runs.
 
     export/scripts/gen_requirements_lock.py --write         # make the lock
     export/scripts/gen_requirements_lock.py --check         # fail if it is not what the inputs make
@@ -41,6 +51,7 @@ LOCK = GATE / "requirements.lock"
 
 ENTRY = re.compile(r"^(?P<name>[A-Za-z0-9_.-]+)==(?P<version>[^\s;]+)(?: ; (?P<marker>.*?))? \\$")
 HASH = re.compile(r"^    --hash=sha256:([0-9a-f]{64})(?: \\)?$")
+PINNED = re.compile(r"^(?P<name>[A-Za-z0-9_.-]+)\s*==\s*(?P<version>[^\s;,]+)\s*(?:;.*)?$")
 
 #: What the lock says about itself, after the base's own header.
 GENERATED = """\
@@ -104,6 +115,19 @@ def make() -> str:
         seen.add(name)
         if base["marker"]:
             raise SystemExit(f"variant {name}: the base entry has a marker of its own ({base['marker']})")
+    for variant in spec["variant"]:
+        if not isinstance(variant.get("requires"), dict):
+            raise SystemExit(f"variant {variant['name']}: no `requires` (the packages of the lock its version "
+                             f"pins exactly; `{{}}` for none; --add writes it from the index)")
+        newest = {**{entry["name"]: entry["version"] for entry in entries},
+                  **{v["name"]: v["version"] for v in spec["variant"]}}
+        for needed, version in variant["requires"].items():
+            if needed not in newest:
+                raise SystemExit(f"variant {variant['name']}=={variant['version']} requires {needed}, "
+                                 "which the lock does not hold")
+            if newest[needed] != version:
+                raise SystemExit(f"variant {variant['name']}=={variant['version']} requires {needed}=={version}, "
+                                 f"and from {cut} the lock holds {needed}=={newest[needed]}")
     out = ["\n".join(header).rstrip("\n"), GENERATED.format(
         why="\n".join(f"# {line}".rstrip() for line in spec["why"].strip().splitlines()))]
     body: list[str] = []
@@ -117,11 +141,32 @@ def make() -> str:
     return "\n".join(out) + "\n" + "\n".join(body) + "\n"
 
 
-def pypi_hashes(name: str, version: str) -> list[str]:
+def pypi_release(name: str, version: str) -> dict:
     url = f"https://pypi.org/pypi/{name}/{version}/json"
     with urllib.request.urlopen(url, timeout=60) as answer:  # noqa: S310 - the index named above
-        listed = json.load(answer)
+        return json.load(answer)
+
+
+def pypi_hashes(name: str, version: str, listed: dict | None = None) -> list[str]:
+    listed = listed or pypi_release(name, version)
     return sorted({item["digests"]["sha256"] for item in listed["urls"]})
+
+
+def exact_pins(listed: dict, among: set[str]) -> dict[str, str]:
+    """The packages of ``among`` that a release's ``requires_dist`` pins with ``==``, and their versions."""
+    pins: dict[str, str] = {}
+    for requirement in listed["info"].get("requires_dist") or []:
+        match = PINNED.match(requirement.strip())
+        if match and "extra ==" not in requirement:
+            name = re.sub(r"[-_.]+", "-", match["name"]).lower()
+            if name in among:
+                pins[name] = match["version"]
+    return pins
+
+
+def lock_names() -> set[str]:
+    _, entries = parse(BASE.read_text(encoding="utf-8"))
+    return {entry["name"] for entry in entries}
 
 
 def check() -> int:
@@ -138,8 +183,15 @@ def check() -> int:
 
 def against_pypi() -> int:
     problems = 0
+    among = lock_names()
     for variant in variants()["variant"]:
-        listed = pypi_hashes(variant["name"], variant["version"])
+        release = pypi_release(variant["name"], variant["version"])
+        pins = exact_pins(release, among)
+        if variant.get("requires") != pins:
+            problems += 1
+            print(f"FAIL  {variant['name']}=={variant['version']}: the index pins {pins}, "
+                  f"the variants say requires = {variant.get('requires')}")
+        listed = pypi_hashes(variant["name"], variant["version"], release)
         if sorted(variant["hashes"]) != listed:
             problems += 1
             print(f"FAIL  {variant['name']}=={variant['version']}: the index lists {len(listed)} files, "
@@ -156,9 +208,13 @@ def add(name: str, version: str) -> int:
     base = next((entry for entry in entries if entry["name"] == name), None)
     if base is None:
         raise SystemExit(f"{name} is not in requirements.base.lock")
-    hashes = pypi_hashes(name, version)
+    release = pypi_release(name, version)
+    hashes = pypi_hashes(name, version, release)
+    pins = exact_pins(release, {entry["name"] for entry in entries})
+    requires = ", ".join(f'"{needed}" = "{pinned}"' for needed, pinned in sorted(pins.items()))
     text = VARIANTS.read_text(encoding="utf-8")
-    block = (f'[[variant]]\nname = "{name}"\nbase = "{base["version"]}"\nversion = "{version}"\nhashes = [\n'
+    block = (f'[[variant]]\nname = "{name}"\nbase = "{base["version"]}"\nversion = "{version}"\n'
+             f'requires = {{ {requires} }}\nhashes = [\n'
              + "".join(f'    "{digest}",\n' for digest in hashes) + "]\n")
     pattern = re.compile(rf'(?ms)^\[\[variant\]\]\nname = "{re.escape(name)}"\n.*?(?=^\[\[variant\]\]|\Z)')
     if pattern.search(text):
