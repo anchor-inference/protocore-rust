@@ -886,13 +886,19 @@ Each now behaves as the pin, with a test that fails on `72246ae4`.
   `model_dump_json` and the snapshot (the field read it back from the
   caller's object), a float from `model_validate_json`, and refused by a
   resume. The document of the Rust value stands such an integer in as an
-  object of one key (`$protocore.int`, its digits), written out again by
-  every conversion out of the crate; a process that never meets one pays one
-  atomic read per conversion ([`native/types.md`](native/types.md)). This is
-  not deviation 13: the counters of a run are still held to `±(2**53 - 1)`
-  by a resume, and a snapshot's `history` is the only field that takes a
-  wider integer. Test: `test_types_big_integers.py` (40 cases against the
-  pin).
+  object of one key (its hex, under a key made of a random number of the
+  process: a dictionary of any shape is data, which the first form turned
+  into a number, a refusal or raw JSON), written out again by every
+  conversion out of the crate, the crate's own serializers included; a
+  process that never meets one pays one atomic read per conversion
+  ([`native/types.md`](native/types.md)). An integer of more than 4300
+  digits is held and written as the pin does; a pickle carries it to a
+  process that never met one. This is not deviation 13: the counters of a
+  run are still held to `±(2**53 - 1)` by a resume, and a snapshot's
+  `history` is the only field that takes a wider integer (the fields the pin
+  keeps one in are counters and `session_grants`, which a resume refuses
+  loudly). Tests: `test_types_big_integers.py` (39 cases against the pin),
+  `test_types_big_integer_markers.py` (565).
 - **A `Message` in the `history` of `resume_from_snapshot`** (it was a
   `ValueError`, `unsupported type Message`), **`model_fields_set` of a nested
   model** (a `ToolResultBlock` read out of a message listed `canonical_ref`,

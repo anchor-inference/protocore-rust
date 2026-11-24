@@ -610,16 +610,42 @@ deletion and refused it).
 **Integers past 64 bits.** A `dict[str, Any]` field takes a Python integer of
 any size (`Message.metadata`, the metadata of a block or a record), and the
 crate's document is a `serde_json::Value`, whose numbers stop at 64 bits. The
-document stands such an integer in as `{"$protocore.int": "<digits>"}`
-(`model_bigint.rs`, made by `py_to_value`, which the constructors, `model_validate`,
-`model_copy` and a resume read through), and every conversion out writes the
-integer: `json_to_py` (dumps, field reads), the snapshot's programs
+document stands such an integer in as an object of one key
+(`protocore::json_utils::marker`, made by `py_to_value`, which the
+constructors, `model_validate`, `model_copy` and a resume read through), whose
+text is the integer in hex (`format(n, "x")`, which Python's limit on the
+digits of a decimal integer does not reach), and every conversion out writes
+the integer: `json_to_py` (dumps, field reads), the snapshot's programs
 (`rt/snapshot_py.rs`) and `write_json_layout` (`model_dump_json`, through
-`Decoded`, which hands the digits to `serde_json::value::RawValue`). JSON text
-that carries a run of 19 digits or more is read by Python's `json` (an integer
-to `pydantic_core`, a float to serde). The field read, `copy` and equality use
-the caller's own objects as before. The first such integer sets a flag; until
-then each conversion is the one it was. A text that has to be changed after the crate wrote it (the dump of a model
+`Decoded`, which hands the decimal digits to `serde_json::value::RawValue`),
+and the crate's own serializers (`Value::from_serde`, which `dumps_serde`
+reads: the fingerprint of a tool call, the text of a digest, a token count,
+the `arguments_json` the crate writes). **The key is not a name a dictionary
+can have**: it carries a random number made when the process first asks for it
+(`$protocore.int.<32 hex digits>`), and a reader takes an object only when its
+one key is that and its text is a hex number. A dictionary a host writes, a
+model writes in the arguments of a call, or a store reads back (`{"$protocore.int":
+"12"}`, `"x"`, `"[1,2]"`) is data: it was read as a number, refused by
+`model_dump` and `snapshot()` or, in `model_dump_json`, written as the JSON it
+held (an injection) once any wide integer had been met in the process. A
+marker is never written as text (a dump, a snapshot, a pickle carries the
+integer), so what a second process reads has its own. A pickle of a model
+writes the document with the integers as numbers and `_protocore_restore`
+reads them through `document_of_text` (it was the marker of the first process,
+a dictionary in the second). An integer of more than 4300 digits is held,
+dumped and written as the pin does (`int.str()` refused it); a JSON text that
+carries one is refused on reading as the pin's reader refuses it
+(`Invalid JSON: number out of range at line L column C`, a `json_invalid`
+`ValidationError`), while a text of the extension's own (the crate's
+`model_to_host`, a pickle) is read without the limit (`reading_own_text`,
+`model_bigint::loads`). JSON text that carries a run of 19 digits or more is
+read by Python's `json` (an integer to `pydantic_core`, a float to serde). The
+field read, `copy` and equality use the caller's own objects as before. The
+first such integer sets a flag; until then each conversion is the one it was.
+Not carried: a resume takes an integer past 64 bits in `history` only (the
+snapshot's other fields that the pin keeps one in are counters of a run and
+`session_grants`; a resume refuses them with `ValueError`, deviation 13;
+the others the pin drops are refused as any value of a wrong type is). A text that has to be changed after the crate wrote it (the dump of a model
 with a host field, or a mirrored `dict[str, Any]` field that holds more than
 data: a set, bytes, an object) is read back by `pydantic::document_of_text`,
 which gives a text that may carry such an integer to Python's reader, and
@@ -631,7 +657,8 @@ in another (`MemoryWriteVerdict.metadata` / `result_metadata`,
 refusal until `63ed0c02`. The reading is paid only by a dump that changes the
 text; `model_dump` and `model_dump_json` of a model without such a field are
 the ones they were (`bench` h=3000 unchanged). Tests:
-`test_types_big_integers.py`, `test_types_beyond_data.py`.
+`test_types_big_integers.py`, `test_types_beyond_data.py`, `test_types_big_integer_markers.py`
+(565 cases against the pin: shapes before and after a wide integer, a second process, 4300+ digits, tool arguments of a turn, every field of a snapshot).
 
 ## Files
 
