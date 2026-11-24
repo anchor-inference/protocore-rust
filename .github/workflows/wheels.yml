@@ -77,8 +77,13 @@ jobs:
           build() {
               local name=$1 out=$2
               shift 2
-              GATE_DOCKER_ARGS="$BUILD_DOCKER_ARGS" GATE_MANYLINUX_OUT="$out" scripts/gate_manylinux.sh "$@" \
-                  > >(sed -u "s/^/[$name] /") 2>&1 &
+              # The build and the prefixing of its output are one background job: waiting for it waits for
+              # the last line to be written, and its status is the build's.
+              (
+                  set -o pipefail
+                  GATE_DOCKER_ARGS="$BUILD_DOCKER_ARGS" GATE_MANYLINUX_OUT="$out" scripts/gate_manylinux.sh "$@" 2>&1 \
+                      | sed -u "s/^/[$name] /"
+              ) &
               names+=("$name") pids+=($!)
           }
           build "x86_64 release" "$RUNNER_TEMP/dist/x86_64/release" --arch x86_64
@@ -88,7 +93,6 @@ jobs:
           for i in "${!pids[@]}"; do
               wait "${pids[$i]}" || { echo "::error::the ${names[$i]} wheel was not built"; status=1; }
           done
-          sleep 2
           exit "$status"
       - name: Sdist
         working-directory: protocore-rust

@@ -1095,7 +1095,12 @@ pub(crate) fn message_standing_printed(
     };
     let inner = &native.get().inner;
     let against = |now: std::sync::Arc<core::Message>| {
-        if std::sync::Arc::ptr_eq(&now, known) || *now == **known {
+        // `==` of two messages takes their metadata maps as equal in any
+        // order; a dump lists the keys in the order the dictionary held them.
+        if std::sync::Arc::ptr_eq(&now, known)
+            || (*now == **known
+                && crate::types::model::same_map_in_order(&now.metadata, &known.metadata))
+        {
             Standing::Same
         } else {
             Standing::Changed(now)

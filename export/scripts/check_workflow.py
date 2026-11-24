@@ -462,8 +462,11 @@ def check(texts: dict[Path, str], root: Path = REPO_ROOT) -> list[str]:
     for arch, extra in (("x86_64", ""), ("x86_64", " --features gate"), ("aarch64", "")):
         if not re.search(rf"^\s*(?:\[ -z \"\$WITH_GATE_WHEEL\" \] \|\| )?build \"[^\"]+\" \"[^\"]+\" --arch {arch}{extra}$", built, re.M):
             problems.append(f"wheels.yml: the build job does not run scripts/gate_manylinux.sh --arch {arch}{extra}")
-    # The builds run side by side; each is waited for and a build that fails fails the step.
-    if not re.search(r"scripts/gate_manylinux\.sh \"\$@\"[^\n]*\\\n[^\n]*&\n", built) \
+    # The builds run side by side; each is waited for and a build that fails fails the step. A build and the
+    # prefixing of its output are one background job under ``pipefail``: its status is the build's, and waiting
+    # for it waits for the last line of the output.
+    if not re.search(r"\(\n\s*set -o pipefail\n[^\n]*scripts/gate_manylinux\.sh \"\$@\"[^\n]*\\\n"
+                     r"[^\n]*\| sed -u[^\n]*\n\s*\) &\n", built) \
             or not re.search(r'wait "\$\{pids\[\$i\]\}" \|\| \{[^\n]*status=1', built) \
             or not re.search(r'exit "\$status"', built):
         problems.append("wheels.yml: the builds are not run side by side with every one waited for "

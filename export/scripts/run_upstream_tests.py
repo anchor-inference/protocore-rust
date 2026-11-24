@@ -1358,7 +1358,7 @@ def _unit_verdict(area: str, *, result: dict[str, str], extra: list[str], refere
 
 
 #: Format of the reference cache; a change of what a cached result means bumps it.
-REFERENCE_CACHE_FORMAT = 2
+REFERENCE_CACHE_FORMAT = 3
 
 
 def _reference_key(sha: str, tests: list[str], env_spec: dict) -> dict:
@@ -1367,14 +1367,17 @@ def _reference_key(sha: str, tests: list[str], env_spec: dict) -> dict:
     The pinned commit and ``export/UPSTREAM`` (which says where it is and what
     version it is); the test paths; the interpreter and the lock (the
     venv is made of them, and of the checkout); the reference environment's
-    own file (the tool versions); the plugin that records the result; the
-    ceilings the plugin is given; the container image the CI runs it in; and
-    the format of this cache.
+    own file (the tool versions); the plugin that records the result; this
+    runner, which sets the command line, the environment the run gets and the
+    count the result must reproduce; the module that makes the pinned tree the
+    run reads; the ceilings the plugin is given; the container image the CI
+    runs it in; and the format of this cache.
     """
     return {"format": REFERENCE_CACHE_FORMAT, "pin": sha, "upstream": _sha256(UPSTREAM_FILE),
             "lock": env_spec["lock_sha256"],
             "python": env_spec["python"], "env": _sha256(ENV_FILE), "tests": tests,
             "plugin": _sha256(SCRIPTS / "_gate_plugin.py"),
+            "runner": _sha256(Path(__file__)), "tree": _sha256(SCRIPTS / "_upstream.py"),
             "timeouts": [NODE_TIMEOUT_SECONDS, NODE_TIMEOUT_REPEAT_SECONDS, NODE_TIMEOUT_GRACE_SECONDS],
             # The image the CI's container runs from (by digest); empty off the CI.
             "image": os.environ.get("GATE_CONTAINER_IMAGE", "")}
@@ -1473,7 +1476,7 @@ def _obtain_reference(root: Path, sha: str, tests: list[str], whole: bool, env_s
                 cached = {}
             if cached.get("key") == key:
                 _ensure_reference_venv(ref_venv, root, sha, env_spec)
-                log(f"reference: reused (same pin, lock, interpreter, environment file, plugin and test paths; "
+                log(f"reference: reused (same pin, lock, interpreter, environment file, plugin, runner and test paths; "
                     f"made in {cached['summary'].get('seconds', '?')} s)")
                 return cached["summary"]
         t0 = time.monotonic()

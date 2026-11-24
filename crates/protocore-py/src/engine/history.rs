@@ -585,25 +585,39 @@ impl EngineHistory {
                 // Nothing but the message holds what it handed out: taken
                 // back, it stands for its own allocation until it hands
                 // something out again, which the log then tells.
-                Ok(Standing::Same)
-                    if {
-                        #[cfg(feature = "rt-testing")]
-                        let started = stats::now();
-                        let rested = self.rests(py, entry)?;
-                        #[cfg(feature = "rt-testing")]
-                        stats::add(&stats::RESTS_CYCLES, started);
-                        rested
-                    } =>
-                {
-                    gone_entries.push(kept.swap_remove_index(index));
-                    continue;
-                }
                 Ok(Standing::Same) => {
                     #[cfg(feature = "rt-testing")]
                     let started = stats::now();
-                    entry.sealed = Self::seals(py, entry, noted, &mut noted_refs)?;
+                    let rested = self.rests(py, entry);
                     #[cfg(feature = "rt-testing")]
-                    stats::add(&stats::SEALS_CYCLES, started);
+                    stats::add(&stats::RESTS_CYCLES, started);
+                    match rested {
+                        Ok(true) => {
+                            gone_entries.push(kept.swap_remove_index(index));
+                            continue;
+                        }
+                        Ok(false) => {
+                            #[cfg(feature = "rt-testing")]
+                            let started = stats::now();
+                            match Self::seals(py, entry, noted, &mut noted_refs) {
+                                Ok(sealed) => entry.sealed = sealed,
+                                // Read as a failed look is: watched, not
+                                // sealed, the first error told.
+                                Err(err) => {
+                                    if failed.is_none() {
+                                        failed = Some(err);
+                                    }
+                                }
+                            }
+                            #[cfg(feature = "rt-testing")]
+                            stats::add(&stats::SEALS_CYCLES, started);
+                        }
+                        Err(err) => {
+                            if failed.is_none() {
+                                failed = Some(err);
+                            }
+                        }
+                    }
                 }
                 Ok(Standing::Changed(now)) => {
                     swaps.insert(key(&entry.held), now.clone());
