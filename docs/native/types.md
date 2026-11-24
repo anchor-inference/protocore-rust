@@ -382,6 +382,17 @@ What the base does now, beyond the description above (which it keeps):
   the objects as they are in python mode; bytes as UTF-8 text, a set as a
   list, an unknown object refused with `PydanticSerializationError` in JSON
   mode.
+- **The first read of a mapping or a sequence field makes that field alone.**
+  `m.metadata` or `m.content_blocks` on a message nothing has read puts that
+  field into the instance dictionary and no other (the moment, the enumeration
+  member and the reasoning fields are made when they are read), where it used
+  to make every field the message has and keep the ones nobody can change. A
+  host reading one key of the metadata of a long history pays for that field
+  alone (`test_types_message_first_read.py`). Comparing a handed-out
+  dictionary with the Rust value's map (`holds_map_exactly`) goes through the
+  interpreter's accessors in the map's order, without a reference taken per
+  key or value; a dictionary in another order, a text with no UTF-8 form or a
+  value nested deeper than 24 is compared the general way.
 - **A change in place reaches the native side.** The instance dictionary is
   the truth for what a field has handed out. `message_image_refs`,
   `message_tool_images` and the token estimator read a message as it stands
