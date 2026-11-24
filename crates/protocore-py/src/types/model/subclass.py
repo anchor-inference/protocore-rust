@@ -29,13 +29,25 @@ the constructor and ``model_construct``); not on an instance
 ``model_validate`` hands back as it is, nor on a copy. Whether it is called
 is decided once, when the class is made: a subclass that defines none pays
 nothing.
+
+A subclass with an ``__init__`` of its own (or a Python base that has one) is
+built by the constructor first, from the keywords of the call, and its
+``__init__`` runs on the instance after that: ``super().__init__(**data)`` is
+the native model's ``__init__`` (a base the class gets in its MRO), which, when
+``data`` is what the constructor read, calls ``model_post_init`` - inside it,
+as Pydantic does - and refuses anything else (the instance cannot be
+initialised twice from other values). ``model_validate`` and
+``model_validate_json`` call the ``__init__`` with the input, as Pydantic's
+custom-init schema does.
 """
 from __future__ import annotations
 
 import collections.abc
 import inspect
+import json as _json
 import sys
 import typing
+import weakref
 from typing import Any
 
 
@@ -131,6 +143,143 @@ def _defines_post_init(cls: type, native: type) -> bool:
     return False
 
 
+#: Instances a constructor has built whose own ``__init__`` has not yet called
+#: ``super().__init__``: id -> (weak reference, the data the constructor read,
+#: the validation context). The entry goes when the instance does.
+_PENDING: dict[int, tuple[Any, dict, Any]] = {}
+#: The base that gives a class with an ``__init__`` of its own a
+#: ``super().__init__``, by native class.
+_SHIMS: dict[type, type] = {}
+
+
+def _unbuilt(message: str) -> Exception:
+    from protocore._rs import UnbuiltError
+
+    return UnbuiltError(message)
+
+
+def _has_custom_init(cls: type) -> bool:
+    init = cls.__init__
+    return init is not object.__init__ and not getattr(init, "__protocore_shim__", False)
+
+
+def _expect_init(made: Any, data: dict, context: Any) -> None:
+    key = id(made)
+    _PENDING[key] = (weakref.ref(made, lambda _gone, key=key: _PENDING.pop(key, None)), data, context)
+
+
+def _shim_init(self: Any, native: type, args: tuple, data: dict) -> None:
+    """``super().__init__(**data)`` of a class with an ``__init__`` of its own."""
+    if args:
+        raise TypeError(f"BaseModel.__init__() takes 1 positional argument but {len(args) + 1} were given")
+    entry = _PENDING.get(id(self))
+    name = type(self).__name__
+    if entry is None or entry[0]() is not self:
+        raise _unbuilt(
+            f"{name}.__init__ called super().__init__() on an instance the constructor did not build: the "
+            f"native {native.__name__} is built by its constructor, before the class's __init__ runs "
+            "(area types)")
+    _, given, context = entry
+    try:
+        same = given == data
+    except Exception:  # noqa: BLE001 - values that do not compare are not the same
+        same = False
+    if not same:
+        raise _unbuilt(
+            f"{name}.__init__ passed super().__init__() other keywords than the call gave: the native "
+            f"{native.__name__} is built from the keywords of the call, before the class's __init__ runs, "
+            "and cannot be initialised again with other values (area types)")
+    if _defines_post_init(type(self), native):
+        self.model_post_init(context)
+
+
+def _init_shim(native: type) -> type:
+    shim = _SHIMS.get(native)
+    if shim is None:
+        def __init__(self, *args, **data):
+            _shim_init(self, native, args, data)
+
+        __init__.__protocore_shim__ = True  # type: ignore[attr-defined]
+        shim = type(native.__name__, (native,), {
+            "__init__": __init__, "__slots__": (), "__module__": native.__module__,
+            "__qualname__": native.__qualname__, "__doc__": native.__doc__,
+            "__protocore_init_shim__": True,
+        })
+        _SHIMS[native] = shim
+    return shim
+
+
+def _unbound(cls: type, name: str) -> Any:
+    """The classmethod ``name`` ``cls`` has, as a function of the class it is called on, without
+    the ``__init__`` call a base with an ``__init__`` of its own makes (its ``built``)."""
+    raw = inspect.getattr_static(cls, name)
+    if isinstance(raw, classmethod):
+        return getattr(raw.__func__, "__protocore_built__", raw.__func__)
+    return lambda kind, *args, **kwargs: raw.__get__(None, kind)(*args, **kwargs)
+
+
+def _custom_init(cls: type, native: type, post_init: bool) -> None:
+    """A class with an ``__init__`` of its own: the constructors build the instance, the ``__init__``
+    runs on it, and ``super().__init__`` is where ``model_post_init`` is called."""
+    shim = _init_shim(native)
+    if native in cls.__bases__:
+        cls.__bases__ = tuple(shim if base is native else base for base in cls.__bases__)
+    built = cls.__dict__["__new__"]
+
+    def __new__(kind, /, *args, **data):
+        if args:
+            raise _unbuilt(
+                f"{kind.__name__}(...) with positional arguments is not built: the class defines its own "
+                f"__init__, and the native {native.__name__} reads the keywords of the call before it runs "
+                "(area types)")
+        made = built(kind, **data)
+        _expect_init(made, dict(data), None)
+        return made
+
+    validate = _unbound(cls, "model_validate")
+    validate_json = _unbound(cls, "model_validate_json")
+    construct = _unbound(cls, "model_construct")
+
+    def initialised(kind, made, data):
+        if not isinstance(data, collections.abc.Mapping):
+            return made
+        data = dict(data)
+        # Pydantic calls the class's __init__ with the input; the context
+        # does not reach it, so it does not reach model_post_init either.
+        _expect_init(made, data, None)
+        type(made).__init__(made, **data)
+        return made
+
+    def model_validate(kind, obj, *, context=None, **options):
+        made = validate(kind, obj, context=context, **options)
+        return made if isinstance(obj, kind) else initialised(kind, made, obj)
+
+    def model_validate_json(kind, json_data, *, context=None, **options):
+        made = validate_json(kind, json_data, context=context, **options)
+        return initialised(kind, made, _json.loads(json_data))
+
+    def model_construct(kind, _fields_set=None, **values):
+        made = construct(kind, _fields_set, **values)
+        if post_init:
+            made.model_post_init(None)
+        return made
+
+    model_validate.__protocore_built__ = validate  # type: ignore[attr-defined]
+    model_validate_json.__protocore_built__ = validate_json  # type: ignore[attr-defined]
+    model_construct.__protocore_built__ = construct  # type: ignore[attr-defined]
+    cls.__new__ = __new__
+    cls.model_validate = classmethod(model_validate)
+    cls.model_validate_json = classmethod(model_validate_json)
+    cls.model_construct = classmethod(model_construct)
+
+
+def install_group(cls: type, native: type) -> None:
+    """A Python subclass of the native ``ConstantGroup``: a ``model_post_init`` it defines is called
+    after each constructor, with the call's ``context``."""
+    if _defines_post_init(cls, native):
+        _naming_constructor(cls, native, True)
+
+
 def _naming_constructor(cls: type, native: type, post_init: bool = False) -> None:
     """The constructor of a subclass that adds no fields: the native one, its refusal
     naming the subclass, as the reference's does; with ``post_init``, the
@@ -194,9 +343,13 @@ def install(cls: type, native: type) -> None:
                if "__protocore_fields__" in base.__dict__]
     decorators = _decorators_of(cls, native, own)
     post_init = _defines_post_init(cls, native)
+    # A class with an __init__ of its own calls model_post_init from inside it.
+    custom = "__protocore_init_shim__" not in cls.__dict__ and _has_custom_init(cls)
     if not own and not parents and decorators is None:
         cls.model_fields = inherited
-        _naming_constructor(cls, native, post_init)
+        _naming_constructor(cls, native, post_init and not custom)
+        if custom:
+            _custom_init(cls, native, post_init)
         return
     module = __import__(cls.__module__, fromlist=["_"])
     namespace = {**vars(module), **_defining_locals()}
@@ -223,7 +376,9 @@ def install(cls: type, native: type) -> None:
         _DEFERRED[shadow] = namespace
         shadow.model_rebuild(_types_namespace=namespace, raise_errors=False)
     cls.__protocore_fields__ = shadow
-    _wire(cls, native, shadow, decorators, post_init, inherited)
+    _wire(cls, native, shadow, decorators, post_init and not custom, inherited)
+    if custom:
+        _custom_init(cls, native, post_init)
 
 
 def _inherited_fields(cls: type, native: type) -> dict[str, Any]:
@@ -508,10 +663,17 @@ def _decorated(infos: Any, cls: type, native: type, shadow: type) -> tuple[Any, 
         exact: dict[str, Any] = {}
         ran: set[str] = set()
 
-        def data_now(names_before: list[str], known: dict, waiting: list[str]) -> Any:
+        # Fields given and refused: not in ``info.data``, as in Pydantic's, which
+        # holds the fields that validated (a refused field is not given its
+        # default instead).
+        failed: set[str] = set()
+
+        def data_now(names_before: list[str], known: dict, waiting: list[str], refused: frozenset) -> Any:
             def make() -> dict:
                 found = {}
                 for name in names_before:
+                    if name in refused:
+                        continue
                     if name in known:
                         found[name] = known[name]
                     elif name in waiting:
@@ -535,7 +697,7 @@ def _decorated(infos: Any, cls: type, native: type, shadow: type) -> tuple[Any, 
                 continue
             ran.add(field)
             given = data[field]
-            info = ValidationInfo(data_now(names[:position], dict(validated), list(pending)),
+            info = ValidationInfo(data_now(names[:position], dict(validated), list(pending), frozenset(failed)),
                                   field, mode, context, config)
             typed: dict[str, Any] = {}
 
@@ -559,6 +721,7 @@ def _decorated(infos: Any, cls: type, native: type, shadow: type) -> tuple[Any, 
             try:
                 result = step(len(chain) - 1, given)
             except (ValueError, AssertionError) as error:
+                failed.add(field)
                 if isinstance(error, pydantic_core.ValidationError):
                     # The type refused it: the native class says how.
                     data[field] = typed.get("input", given)
