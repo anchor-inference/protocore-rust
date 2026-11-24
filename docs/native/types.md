@@ -582,6 +582,23 @@ other models' read has an empty list to test. Tests:
 a default like any other (a setter that took `Option` read `None` as a
 deletion and refused it).
 
+**Integers past 64 bits.** A `dict[str, Any]` field takes a Python integer of
+any size (`Message.metadata`, the metadata of a block or a record), and the
+crate's document is a `serde_json::Value`, whose numbers stop at 64 bits. The
+document stands such an integer in as `{"$protocore.int": "<digits>"}`
+(`model_bigint.rs`, made by `py_to_value`, which the constructors, `model_validate`,
+`model_copy` and a resume read through), and every conversion out writes the
+integer: `json_to_py` (dumps, field reads), the snapshot's programs
+(`rt/snapshot_py.rs`) and `write_json_layout` (`model_dump_json`, through
+`Decoded`, which hands the digits to `serde_json::value::RawValue`). JSON text
+that carries a run of 19 digits or more is read by Python's `json` (an integer
+to `pydantic_core`, a float to serde). The field read, `copy` and equality use
+the caller's own objects as before. The first such integer sets a flag; until
+then each conversion is the one it was. Refused or not carried: a copy of the
+text of a model with host fields that holds such an integer and a value that is
+not data in the same mirrored field (`dump_json_beyond_data` reads the text
+back as serde does). Test: `test_types_big_integers.py`.
+
 ## Files
 
 Every file this area owns matches a pattern of `export/owners.d/types.toml`, where the area

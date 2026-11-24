@@ -316,7 +316,15 @@ pub(crate) fn model_to_host<T: Serialize>(
     value: &T,
 ) -> PyResult<Py<PyAny>> {
     let cls = facade_class(py, qualname)?;
-    let text = serde_json::to_string(value).map_err(|e| PyValueError::new_err(e.to_string()))?;
+    let text = if crate::types::model_bigint::seen() {
+        // An integer past 64 bits stands in the document as an object
+        // (`types::model_bigint`): the text carries the number.
+        let document = serde_json::to_value(value).map_err(|e| PyValueError::new_err(e.to_string()))?;
+        serde_json::to_string(&crate::types::model_bigint::Decoded(&document))
+    } else {
+        serde_json::to_string(value)
+    }
+    .map_err(|e| PyValueError::new_err(e.to_string()))?;
     if cls.hasattr("model_validate_json")? {
         return Ok(cls.call_method1("model_validate_json", (text,))?.unbind());
     }
@@ -339,7 +347,18 @@ pub(crate) fn model_from_host<T: DeserializeOwned>(
         let dumped = type_adapter(&cls)?.call_method1("dump_json", (value,))?;
         String::from_utf8_lossy(dumped.cast::<PyBytes>()?.as_bytes()).into_owned()
     };
-    serde_json::from_str(&text).map_err(|e| {
+    let read = if crate::types::model_bigint::may_hold(&text) {
+        // A number past 64 bits is read whole by Python's reader, and stands
+        // in the document (`types::model_bigint`); serde reads it as a float.
+        py.import("json")
+            .and_then(|json| json.call_method1("loads", (text.as_str(),)))
+            .and_then(|loaded| crate::types::pydantic::py_to_value(&loaded))
+            .map_err(|e| e.to_string())
+            .and_then(|document| serde_json::from_value(document).map_err(|e| e.to_string()))
+    } else {
+        serde_json::from_str(&text).map_err(|e| e.to_string())
+    };
+    read.map_err(|e| {
         PyValueError::new_err(format!(
             "the host's {qualname} does not read as the contract's: {e}"
         ))

@@ -849,6 +849,21 @@ Each now behaves as the pin, with a test that fails on `72246ae4`.
   subclass's own field that takes the validated data reads the native
   fields' as well (it saw only the subclass's own). Test:
   `test_types_subclass_errors.py` (31 cases against the pin).
+- **An integer past 64 bits in a `dict[str, Any]` field** (`Message.metadata`,
+  the metadata of a block or a record): kept, dumped, written as JSON, read
+  from JSON text, copied and carried by `snapshot()` and
+  `resume_from_snapshot()` as the pin does; it was `None` in `model_dump`,
+  `model_dump_json` and the snapshot (the field read it back from the
+  caller's object), a float from `model_validate_json`, and refused by a
+  resume. The document of the Rust value stands such an integer in as an
+  object of one key (`$protocore.int`, its digits), written out again by
+  every conversion out of the crate; a process that never meets one pays one
+  atomic read per conversion ([`native/types.md`](native/types.md)). This is
+  not deviation 13: the counters of a run are still held to `±(2**53 - 1)`
+  by a resume, and a snapshot's `history` is the only field that takes a
+  wider integer. Test: `test_types_big_integers.py` (40 cases against the
+  pin).
+
 
 ### Fixed since `9655ffc1`
 

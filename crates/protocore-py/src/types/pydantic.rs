@@ -383,6 +383,13 @@ pub fn json_from_py(obj: &Bound<'_, PyAny>) -> PyResult<Value> {
 /// Read a JSON document into Python, so a text can go through the same reader
 /// a mapping does and be measured by the same checks.
 pub fn json_text_to_py(py: Python<'_>, title: &str, text: &str) -> PyResult<Py<PyAny>> {
+    // An integer past 64 bits is an integer to Pydantic's reader and a float
+    // to serde's: Python's reader takes it whole.
+    if crate::types::model_bigint::may_hold(text)
+        && let Ok(read) = py.import("json")?.call_method1("loads", (text,))
+    {
+        return Ok(read.unbind());
+    }
     match serde_json::from_str::<Value>(text) {
         Ok(value) => json_to_py(py, &value),
         Err(e) => {
@@ -403,7 +410,8 @@ fn plain_json(obj: &Bound<'_, PyAny>) -> PyResult<Value> {
 }
 
 pub fn json_to_py(py: Python<'_>, value: &Value) -> PyResult<Py<PyAny>> {
-    Ok(pythonize(py, value)?.unbind())
+    let object = pythonize(py, value)?;
+    Ok(crate::types::model_bigint::decode(py, object)?.unbind())
 }
 
 pub fn dump_json<T: Serialize>(value: &T) -> PyResult<String> {
@@ -763,6 +771,9 @@ fn py_to_value_at(obj: &Bound<'_, PyAny>, path: &Path<'_>, depth: usize) -> PyRe
             if let Ok(value) = obj.extract::<u64>() {
                 return Ok(Value::from(value));
             }
+            // Past 64 bits: the document stands it in
+            // (`model_bigint`), and every conversion out writes it back.
+            return crate::types::model_bigint::stand_in(obj);
         }
         if obj.is_exact_instance_of::<PyFloat>() {
             let value: f64 = obj.extract()?;
@@ -3517,16 +3528,26 @@ pub struct JsonLayout {
 
 /// Write `value` laid out as `opts` says.
 pub fn write_json_layout(value: &Value, opts: &JsonLayout) -> PyResult<String> {
+    // An integer past 64 bits stands in the document as an object
+    // (`model_bigint`): written out as the number it is.
+    let decoded = crate::types::model_bigint::Decoded(value);
+    let wide = crate::types::model_bigint::seen();
     let text = match opts.indent {
+        None if wide => {
+            serde_json::to_string(&decoded).map_err(|e| PyValueError::new_err(e.to_string()))?
+        }
         None => serde_json::to_string(value).map_err(|e| PyValueError::new_err(e.to_string()))?,
         Some(width) => {
             let pad = " ".repeat(width);
             let mut out = Vec::new();
             let formatter = serde_json::ser::PrettyFormatter::with_indent(pad.as_bytes());
             let mut ser = serde_json::Serializer::with_formatter(&mut out, formatter);
-            value
-                .serialize(&mut ser)
-                .map_err(|e| PyValueError::new_err(e.to_string()))?;
+            let written = if wide {
+                decoded.serialize(&mut ser)
+            } else {
+                value.serialize(&mut ser)
+            };
+            written.map_err(|e| PyValueError::new_err(e.to_string()))?;
             String::from_utf8(out).map_err(|e| PyValueError::new_err(e.to_string()))?
         }
     };
