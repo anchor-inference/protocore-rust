@@ -232,7 +232,7 @@ impl PyOpenAiCompat {
     #[new]
     #[pyo3(signature = (spec, *, image_loader = None, on_usage = None, on_failure = None, admission = None, pricing = None, client = None))]
     fn new(
-        spec: &str,
+        spec: &Bound<'_, pyo3::types::PyString>,
         image_loader: Option<Py<PyAny>>,
         on_usage: Option<Py<PyAny>>,
         on_failure: Option<Py<PyAny>>,
@@ -240,8 +240,13 @@ impl PyOpenAiCompat {
         pricing: Option<Py<PyAny>>,
         client: Option<Py<PyAny>>,
     ) -> PyResult<Self> {
+        // `extra_body` is the host's mapping, and an integer past 64 bits in
+        // it is the integer on the wire, as the Python adapter sends it
+        // (serde would read it as a float): the document is read as the
+        // models read JSON text (`pydantic::document_of_text`).
+        let document = crate::types::pydantic::document_of_text(spec.py(), spec.to_str()?)?;
         let spec: EndpointSpec =
-            serde_json::from_str(spec).map_err(|e| PyValueError::new_err(e.to_string()))?;
+            serde_json::from_value(document).map_err(|e| PyValueError::new_err(e.to_string()))?;
         let callbacks = Callbacks {
             image_loader,
             on_usage,
