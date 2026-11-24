@@ -27,8 +27,8 @@ GATE_IMAGE_AARCH64=quay.io/pypa/manylinux_2_28_aarch64@sha256:42248b7127c8a2fefd
 GATE_IMAGE_AARCH64_CROSS=ghcr.io/rust-cross/manylinux_2_28-cross@sha256:ca53fa07ecf1c3e6408c51fbca64c036d9d29af832d3f8bb954910e89097f275
 
 # uv: export/gate/reference_env.toml's `uv` (check_workflow.py holds them equal).
-GATE_UV_VERSION=0.10.12
-GATE_UV_SHA256_X86_64=ec72570c9d1f33021aa80b176d7baba390de2cfeb1abcbefca346d563bf17484
+GATE_UV_VERSION=0.13.9
+GATE_UV_SHA256_X86_64=a7fbaff2b9a271d85c1bdb540941090fd1ce011797b4abeb48e4dcd39c2471d5
 # rustup-init; the toolchain itself is rust-toolchain.toml's, checked by rustup against the channel's manifest.
 GATE_RUSTUP_VERSION=1.29.3
 GATE_RUSTUP_SHA256_X86_64=b1c8cb14e30889e7e2999e6b69e62d9e9b9ffc0f4df8180564d306d9680e6c55

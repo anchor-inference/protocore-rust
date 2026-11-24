@@ -45,7 +45,7 @@ const LEDGER_FIELDS: &[&str] = &[
 
 fn frozen_error(py: Python<'_>, class: &str, name: &str, fields: &[&str], delete: bool) -> PyErr {
     if !fields.contains(&name) {
-        return crate::types::interpreter::super_error(py, class, class);
+        return crate::types::interpreter::slotted_unknown_name_error(py, class, name, delete);
     }
     let verb = if delete { "delete" } else { "assign to" };
     match py

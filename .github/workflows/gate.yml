@@ -8,7 +8,7 @@
 # The self-hosted runner (labels self-hosted, linux, x64, protocore-rust):
 #   wheels       the manylinux_2_28 wheels (x86_64, aarch64), the sdist and the
 #                gate's wheel, each release wheel smoke-tested on 3.12 / 3.13 /
-#                3.14 (wheels.yml)
+#                3.14 / 3.15 (wheels.yml)
 #   gate         the groups of scripts/gate.sh the lint job does not run (rust,
 #                checks, upstream, bench) on reference_env.toml's `python`, on
 #                the wheels the wheels job built; `lint` runs once, in the
@@ -296,7 +296,7 @@ jobs:
         # `cargo metadata --offline --locked`.
         working-directory: protocore-rust
         run: >-
-          scripts/gate_container.sh --slot gate --tools "uv rust maturin python" --pythons "3.12.13 3.13.12 3.14.3"
+          scripts/gate_container.sh --slot gate --tools "uv rust maturin python" --pythons "3.12.13 3.13.12 3.14.3 3.15.2"
           --in wheels="$RUNNER_TEMP/ci-wheels" --
           bash -euc 'cargo fetch --locked && scripts/gate_ci.sh rust,checks,upstream,bench'
       - name: Bench summary
@@ -334,7 +334,7 @@ jobs:
       matrix:
         # reference_env.toml's `matrix`; its `python` is the gate job's. Keep
         # them equal; check_workflow.py checks it.
-        python: ["3.12.13", "3.13.12"]
+        python: ["3.12.13", "3.13.12", "3.15.2"]
     env:
       CARGO_BUILD_JOBS: "4"
       GATE_WHEELS_FROM: /w/in/wheels

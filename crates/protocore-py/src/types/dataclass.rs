@@ -692,8 +692,9 @@ macro_rules! native_dataclass {
 /// What assigning to or deleting an attribute of a frozen, slotted dataclass
 /// raises: `FrozenInstanceError` for a field, and for any other name on a
 /// class declared `slots=True` the `TypeError` of its `super(cls, self)` call
-/// (`slots=True` rebuilds the class the generated method still names); a class
-/// without slots refuses every name with `FrozenInstanceError`.
+/// (`slots=True` rebuilds the class the generated method still names) up to
+/// CPython 3.14, `FrozenInstanceError` from 3.15; a class without slots
+/// refuses every name with `FrozenInstanceError`.
 pub(crate) fn frozen_error(
     py: Python<'_>,
     spec: &DataclassSpec,
@@ -701,7 +702,7 @@ pub(crate) fn frozen_error(
     delete: bool,
 ) -> PyErr {
     if spec.slots && !spec.fields.iter().any(|f| f.name == name) {
-        return crate::types::interpreter::super_error(py, spec.name, spec.name);
+        return crate::types::interpreter::slotted_unknown_name_error(py, spec.name, name, delete);
     }
     let verb = if delete { "delete" } else { "assign to" };
     match py

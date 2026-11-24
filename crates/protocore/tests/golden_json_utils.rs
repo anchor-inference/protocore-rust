@@ -9,7 +9,7 @@
 //! candidate extraction, repair of hand-written and 5 000 generated
 //! truncations, `_atomise`, the accumulator and the robust stream parser,
 //! `_json_diff` and the compiler's warnings. The gate's interpreter
-//! (CPython 3.14) answered every case; 3.12 and 3.13 answered the
+//! (CPython 3.14) answered every case; 3.12, 3.13 and 3.15 answered the
 //! hand-written ones, and each file is replayed as its interpreter.
 
 use std::cell::RefCell;
@@ -29,7 +29,7 @@ use protocore::json_utils::{
     structured_json_strings,
 };
 
-const GOLDEN: [(&str, &str); 3] = [
+const GOLDEN: [(&str, &str); 4] = [
     (
         "3.14",
         include_str!("../../../export/gate/golden/json_utils.jsonl"),
@@ -41,6 +41,10 @@ const GOLDEN: [(&str, &str); 3] = [
     (
         "3.13",
         include_str!("../../../export/gate/golden/json_utils-py313.jsonl"),
+    ),
+    (
+        "3.15",
+        include_str!("../../../export/gate/golden/json_utils-py315.jsonl"),
     ),
 ];
 

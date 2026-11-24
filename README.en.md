@@ -46,7 +46,7 @@ silent difference. `protocore._rs.unbuilt_names()` lists them,
 
 ## Requirements
 
-- Python **3.12 or newer** (CPython; one `abi3` wheel serves 3.12, 3.13, 3.14).
+- Python **3.12 or newer** (CPython; one `abi3` wheel serves 3.12, 3.13, 3.14, 3.15).
 - Linux, `manylinux_2_28`, **x86_64** and **aarch64**. Other platforms: build
   from source (below).
 - Runtime dependencies: `pydantic>=2.7`, `typing-extensions>=4.12`, `jinja2>=3.1,<4`.

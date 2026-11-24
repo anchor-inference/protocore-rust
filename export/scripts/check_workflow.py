@@ -53,7 +53,7 @@ the composite action ``.github/actions/setup``. Static checks:
   x86_64 and aarch64 and the gate's wheel with ``scripts/gate_manylinux.sh``,
   the sdist, writes their manifest (``gate_manifest.py write``), gives the
   containers limits of their own, and smoke-tests every release wheel on
-  cp312, cp313 and cp314 with ``scripts/gate_wheel_smoke.sh``, which verifies
+  cp312, cp313, cp314 and cp315 with ``scripts/gate_wheel_smoke.sh``, which verifies
   the manifest first;
 * the release verifies each build's manifest, runs the host recipes of
   ``docs/migration.md`` on the x86_64 release wheel
@@ -494,11 +494,11 @@ def check(texts: dict[Path, str], root: Path = REPO_ROOT) -> list[str]:
         problems.append("the containers of the self-hosted jobs run without limits of their own "
                         "(GATE_DOCKER_ARGS --memory)")
     smoke_matrix = (smoke.get("strategy") or {}).get("matrix", {})
-    if smoke_matrix.get("python") != ["cp312", "cp313", "cp314"] or smoke_matrix.get("arch") != ["x86_64", "aarch64"] \
+    if smoke_matrix.get("python") != ["cp312", "cp313", "cp314", "cp315"] or smoke_matrix.get("arch") != ["x86_64", "aarch64"] \
             or "scripts/gate_wheel_smoke.sh" not in _commands(smoke) or smoke.get("needs") != "build" \
             or "export/scripts/gate_wheel_smoke.py" not in read("scripts/gate_wheel_smoke.sh"):
         problems.append("wheels.yml: the smoke job does not run gate_wheel_smoke.sh on x86_64 and aarch64, "
-                        "cp312, cp313 and cp314")
+                        "cp312, cp313, cp314 and cp315")
     # A job that takes the wheels takes them from this machine when the wheels job left them there and downloads
     # the artifact otherwise; either way run_upstream_tests.py / gate_wheel_smoke.sh verify them against their manifest.
     for where, job, wanted in (("the gate job", jobs["gate"], "wheels-x86_64"), ("the matrix job", jobs["matrix"], "wheels-x86_64"),

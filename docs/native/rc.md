@@ -123,8 +123,8 @@ Not built, by design:
 - `crates/protocore/tests/golden_json_utils.rs` replays `export/gate/golden/json_utils.jsonl`
   (14 719 cases answered by the pin on CPython 3.14, the gate's interpreter: `json.loads`, the
   rescue, the parses, repair of 5 000 generated truncations, streams, warnings) and the
-  hand-written cases as CPython 3.12 and 3.13 answered them (`json_utils-py312.jsonl`,
-  `-py313.jsonl`); written by
+  hand-written cases as CPython 3.12, 3.13 and 3.15 answered them (`json_utils-py312.jsonl`,
+  `-py313.jsonl`, `-py315.jsonl`); written by
   `export/gate/golden_cases/json_utils.py`.
 - `crates/protocore-py/tests/test_rc_json_utils.py` runs one scenario script on the pin and
   on the wheel in child interpreters and compares the transcripts section by section

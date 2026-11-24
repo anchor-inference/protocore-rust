@@ -2882,6 +2882,25 @@ struct AskedFor {
 
 crate::gc::gc_class!(AskedFor { traverse: [asked] });
 
+/// Whether the installed Pydantic is 2.14 or later (read once).
+fn pydantic_from_2_14(py: Python<'_>) -> PyResult<bool> {
+    static FROM_2_14: pyo3::sync::PyOnceLock<bool> = pyo3::sync::PyOnceLock::new();
+    FROM_2_14
+        .get_or_try_init(py, || {
+            let version: String = py.import("pydantic")?.getattr("VERSION")?.extract()?;
+            let mut parts = version.split('.').map(|part| {
+                part.chars()
+                    .take_while(char::is_ascii_digit)
+                    .collect::<String>()
+                    .parse::<u32>()
+                    .unwrap_or(0)
+            });
+            let (major, minor) = (parts.next().unwrap_or(0), parts.next().unwrap_or(0));
+            Ok((major, minor) >= (2, 14))
+        })
+        .copied()
+}
+
 #[pymethods]
 impl AskedFor {
     fn mode_is_json(&self) -> bool {
@@ -2905,11 +2924,13 @@ impl AskedFor {
         self.stated(py, "serialize_as_any")
     }
 
-    /// A round trip leaves the computed fields out of what the field's
-    /// serialiser is inside, and pydantic says so here.
+    /// Up to Pydantic 2.13 a round trip leaves the computed fields out of
+    /// what the field's serialiser is inside, and says so here; from 2.14
+    /// only a caller's `exclude_computed_fields` does.
     #[getter]
     fn exclude_computed_fields(&self, py: Python<'_>) -> PyResult<bool> {
-        Ok(self.stated(py, "exclude_computed_fields")? || self.stated(py, "round_trip")?)
+        Ok(self.stated(py, "exclude_computed_fields")?
+            || (self.stated(py, "round_trip")? && !pydantic_from_2_14(py)?))
     }
 
     #[getter]

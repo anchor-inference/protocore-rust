@@ -14,7 +14,7 @@ on ``sys.path``; prints one JSON object per line, which
         > export/gate/golden/json_utils.jsonl
 
 A few answers depend on the interpreter's version, so the hand-written cases
-are also answered by CPython 3.12 and 3.13 (an interpreter with the pin's
+are also answered by CPython 3.12, 3.13 and 3.15 (an interpreter with the pin's
 dependencies); the second argument ``hand`` leaves the generated ones out:
 
     ... python3.12 -P export/gate/golden_cases/json_utils.py <pinned tree> hand \\
@@ -52,7 +52,9 @@ if __name__ == "__main__" and sys.argv[1:] == ["--check"]:
                      or check("export/gate/golden_cases/json_utils.py", "json_utils-py312.jsonl", ["{tree}", "hand"],
                               version="3.12.13")
                      or check("export/gate/golden_cases/json_utils.py", "json_utils-py313.jsonl", ["{tree}", "hand"],
-                              version="3.13.12"))
+                              version="3.13.12")
+                     or check("export/gate/golden_cases/json_utils.py", "json_utils-py315.jsonl", ["{tree}", "hand"],
+                              version="3.15.2"))
 
 sys.path.insert(0, sys.argv[1])
 

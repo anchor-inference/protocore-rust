@@ -7,7 +7,7 @@
 //! `export/gate/golden_cases/shell_safety.py`): the pin's own test commands,
 //! dangerous commands taken apart by quoting, substitutions, variables,
 //! `$IFS`, whitespace and look-alike letters, and random token sequences.
-//! The reference interpreter and the two of its matrix answered the corpus
+//! The reference interpreter and the three of its matrix answered the corpus
 //! alike, so every table of the crate replays the one file. Every decision
 //! must be the pin's: the verdict, the reason and the pattern.
 
@@ -36,7 +36,7 @@ fn every_decision_of_the_pin_is_the_crates_in_every_table() {
     assert!(denied > 5_000 && denied < cases.len() - 5_000);
 
     let pythons: Vec<&str> = DefaultShellSafetyPolicy::pythons().collect();
-    assert_eq!(pythons, ["3.14", "3.12", "3.13"]);
+    assert_eq!(pythons, ["3.14", "3.12", "3.13", "3.15"]);
     for python in pythons {
         let policy = DefaultShellSafetyPolicy::for_python(python).expect("a table");
         let mut wrong = Vec::new();

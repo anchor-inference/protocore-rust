@@ -1,6 +1,6 @@
 # A tag v<version> builds what a release ships and keeps it as the run's
 # artifacts: the manylinux_2_28 wheels for x86_64 and aarch64 (abi3, CPython
-# 3.12 and later) and the sdist, each wheel smoke-tested on 3.12 / 3.13 / 3.14
+# 3.12 and later) and the sdist, each wheel smoke-tested on 3.12 / 3.13 / 3.14 / 3.15
 # (wheels.yml); each build is verified against its manifest, and the release
 # gets one manifest.json (commit, per file its sha256, features and the
 # build's image, toolchain and tools) and SHA256SUMS of its own

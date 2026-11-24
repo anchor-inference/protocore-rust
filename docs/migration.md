@@ -26,7 +26,7 @@ scripts/gate_manylinux.sh   # -> target/manylinux/wheels/x86_64/release/
 
 Check the sums on the machine that installs, before `pip install`; a file whose line
 says `FAILED` or is missing from `SHA256SUMS` is not installed. The wheels are
-`abi3` (CPython 3.12, 3.13 and 3.14), `manylinux_2_28`, for x86_64 and aarch64. The
+`abi3` (CPython 3.12, 3.13, 3.14 and 3.15), `manylinux_2_28`, for x86_64 and aarch64. The
 source archive needs Rust 1.98 and `maturin`. Install the wheel into the environment
 that has no `protocore`, or after `pip uninstall protocore`.
 
