@@ -9,6 +9,14 @@ dictionaries and lists, and which leaf objects (``engine/history.rs``,
 ``Opened::print``). Assigning the history its own objects again asks each
 message whether it still has that shape, and compares values only for a
 message that does not.
+
+What is tested is a count (``_metadata_compares``, kept by a test build): the
+engine's answers do not differ between comparing by shape and comparing by
+value, only the time they cost does, and a time is not a test. A wheel that
+does not keep the count fails these tests with an ``AttributeError`` rather than
+with a wrong value; the values themselves (a change seen, a value put back) are
+held by ``test_engine_surface_hot_metadata.py`` and ``test_engine_surface_inplace.py``,
+which pass on either side.
 """
 from __future__ import annotations
 

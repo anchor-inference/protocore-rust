@@ -201,8 +201,10 @@ pub fn holds_exactly(obj: &Bound<'_, PyAny>, value: &Value) -> bool {
 /// for any key or value, and with the map's keys in step with the
 /// dictionary's: a dictionary that holds what the map holds almost always
 /// holds it in the map's order (the map was read from it), so no key is
-/// looked up. A dictionary in another order, or one nested deeper than
-/// [`FAST_DEPTH`], is read the general way.
+/// looked up. A dictionary in another order is not the data the map holds:
+/// its keys are listed in that order by a dump. One nested deeper than
+/// [`FAST_DEPTH`], or with a key that is not an exact text, is read the
+/// general way, which also compares the order.
 pub fn holds_map_exactly(dict: &Bound<'_, PyDict>, map: &serde_json::Map<String, Value>) -> bool {
     // SAFETY: `dict` is a live dictionary under the GIL held by the bound
     // reference; no Python code runs while the borrowed items are read.
@@ -212,11 +214,60 @@ pub fn holds_map_exactly(dict: &Bound<'_, PyDict>, map: &serde_json::Map<String,
     }
 }
 
+/// Whether `a` and `b` hold the same data with the keys of every mapping in
+/// the same order. `==` of two maps ignores the order, and the order is data
+/// here: a dump lists a dictionary's keys as it holds them, so a dictionary
+/// whose keys were moved in place is not what the Rust value holds.
+///
+/// Walked with a stack of its own, so a value nested as deep as a document
+/// can be nests no frames.
+pub fn same_in_order(a: &Value, b: &Value) -> bool {
+    let mut pairs = vec![(a, b)];
+    while let Some((a, b)) = pairs.pop() {
+        match (a, b) {
+            (Value::Object(x), Value::Object(y)) => {
+                if x.len() != y.len() {
+                    return false;
+                }
+                for ((key_x, x), (key_y, y)) in x.iter().zip(y.iter()) {
+                    if key_x != key_y {
+                        return false;
+                    }
+                    pairs.push((x, y));
+                }
+            }
+            (Value::Array(x), Value::Array(y)) => {
+                if x.len() != y.len() {
+                    return false;
+                }
+                pairs.extend(x.iter().zip(y.iter()));
+            }
+            _ => {
+                if a != b {
+                    return false;
+                }
+            }
+        }
+    }
+    true
+}
+
+/// [`same_in_order`] for two maps.
+pub fn same_map_in_order(
+    a: &serde_json::Map<String, Value>,
+    b: &serde_json::Map<String, Value>,
+) -> bool {
+    a.len() == b.len()
+        && a.iter()
+            .zip(b.iter())
+            .all(|((key_a, a), (key_b, b))| key_a == key_b && same_in_order(a, b))
+}
+
 /// How deep the quick comparison goes before it leaves a value to the general one.
 const FAST_DEPTH: usize = 24;
 
 /// Whether the dictionary `object` holds exactly `map`'s data in `map`'s
-/// order; `None` when it cannot tell (another order, a value too deep).
+/// order; `None` when it cannot tell (a key that is not text, a value too deep).
 ///
 /// # Safety
 /// `object` is a live object and the GIL is held; nothing runs Python code
@@ -247,8 +298,12 @@ unsafe fn quick_map(
             }
             match quick_text(key) {
                 Some(text) if text == name => {}
-                // Another order, or not text: the general comparison says.
-                _ => return None,
+                // Another key at this place: the data is not held in the
+                // order the map holds it, and the order is data (a dump of
+                // the dictionary lists the keys in it).
+                Some(_) => return Some(false),
+                // Not text: the general comparison says.
+                None => return None,
             }
             match quick_value(value, expected, depth + 1) {
                 Some(true) => {}
@@ -528,11 +583,16 @@ fn holds_map_exactly_general(
     if dict.len() != map.len() {
         return false;
     }
+    let mut expected = map.iter();
     dict.iter().all(|(key, held)| {
+        let Some((name, value)) = expected.next() else {
+            return false;
+        };
         key.cast_exact::<pyo3::types::PyString>()
             .ok()
-            .and_then(|key| key.to_str().ok().and_then(|key| map.get(key)))
-            .is_some_and(|value| holds_exactly(&held, value))
+            .and_then(|key| key.to_str().ok().map(|key| key == name))
+            .unwrap_or(false)
+            && holds_exactly(&held, value)
     })
 }
 
@@ -3028,7 +3088,7 @@ macro_rules! frozen_py_model {
                         },
                     };
                     let before = held.as_ref().and_then(|all| all.iter().find(|(n, _)| n == name).map(|(_, v)| v));
-                    if before != Some(&read) {
+                    if !before.is_some_and(|before| $crate::types::model::same_in_order(before, &read)) {
                         replaced.push((name, read));
                     }
                 }

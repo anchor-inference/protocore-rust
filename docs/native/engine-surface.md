@@ -660,6 +660,13 @@ host holds (`test_engine_surface_hot_metadata.py`,
 a wrapper, against the same wrapper that does not read, is in the
 `text turn host build_context` rows of `bench/components.py`.
 
+A sealed message is proved unreachable when it is sealed, and the proof does
+not know the collector: `gc.get_objects()` and `gc.get_referrers()` hand out
+a message and its metadata dictionary without unsealing it, so a change made
+to the dictionary found that way is not seen until the history hands the
+message out again (silent difference 20 of [`native.md`](../native.md),
+`test_engine_surface_hot_metadata.py`).
+
 **A hand-over with nothing new.** `persist_history` compares the persisted
 marker with the history without handing the host any message when the
 engine's class reads both through the engine's own descriptors

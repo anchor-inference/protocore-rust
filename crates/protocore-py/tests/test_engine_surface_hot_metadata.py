@@ -188,3 +188,29 @@ def test_a_message_two_engines_hold_is_seen_by_both() -> None:
     first.history[4].metadata["both"] = True
     assert _dumped(first)[4]["metadata"]["both"] is True
     assert _dumped(second)[4]["metadata"]["both"] is True
+
+
+def test_a_change_made_through_the_collector_waits_for_the_next_hand_out_of_the_history() -> None:
+    """Measured, and a silent difference of the wheel (``docs/native.md``, 20).
+
+    A message is sealed when nothing of the host reaches it. ``gc.get_objects()``
+    does, without the engine being told; the change reaches the engine as soon
+    as the history hands the messages out again.
+    """
+    engine = _opened()
+    for _ in range(3):
+        _round(engine)
+    assert _count(engine, "_sealed") == COUNT
+    found = [o for o in gc.get_objects() if type(o) is dict and o.get("k") == 7 and "nested" in o]
+    assert len(found) == 1
+    found[0]["nested"]["a"].append(99)
+    found[0]["via_collector"] = True
+    del found
+    assert _count(engine, "_sealed") == COUNT
+    # Not seen while the message is sealed ...
+    assert "via_collector" not in _dumped(engine)[7]["metadata"]
+    # ... and seen once the history hands the messages out.
+    assert engine.history[7].metadata["via_collector"] is True
+    dumped = _dumped(engine)
+    assert dumped[7]["metadata"]["via_collector"] is True
+    assert dumped[7]["metadata"]["nested"]["a"] == [1, 2, 3, 99]
