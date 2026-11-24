@@ -58,6 +58,7 @@ files = [
     ".github/**",
     "deny.toml",
     "docs/native.md",
+    "crates/protocore-py/tests/test_docs_case_counts.py",
     "docs/bisect-skip.txt",
     "docs/native/design.md",
     "docs/export.md",
