@@ -18,7 +18,8 @@
 # aarch64 in GATE_IMAGE_AARCH64_CROSS (ghcr.io/rust-cross/manylinux_2_28-cross,
 # the image maturin-action uses: a cross gcc with the manylinux_2_28 sysroot),
 # both by digest (scripts/gate_pins.sh), through scripts/gate_container.sh
-# (slot `wheels`: cargo's target directories under target/manylinux/<arch>/
+# (slot `wheels-<arch>-<release|features|sdist>`, one per build, so that builds
+# can run side by side: cargo's target directory under target/manylinux/<arch>/
 # of the slot; rustup, maturin and auditwheel of the pinned versions). The
 # wheel lands in $GATE_MANYLINUX_OUT (default
 # target/manylinux/wheels/<arch>/<release|features|sdist>/) with build.log and
@@ -50,6 +51,8 @@ esac
 [ -z "$sdist" ] || [ "$arch" = x86_64 ] || { echo "gate_manylinux: the sdist is built on x86_64" >&2; exit 2; }
 kind=${sdist:+sdist}
 kind=${kind:-${features:-release}}
+# A slot of its own per build (its cargo target directory and its container's files), so that builds run side by side.
+slot_kind=${kind//[^a-z0-9_-]/-}
 out=${GATE_MANYLINUX_OUT:-target/manylinux/wheels/$arch/$kind}
 mkdir -p "$out"
 rm -f "$out"/*.whl "$out"/*.tar.gz "$out/build-info.json"
@@ -57,7 +60,7 @@ rm -f "$out"/*.whl "$out"/*.tar.gz "$out/build-info.json"
 # shellcheck disable=SC2016 # expanded in the container
 GATE_TOOLS_RUST_TARGETS=$targets GATE_BUILD_ARCH=$arch GATE_BUILD_FEATURES=$features GATE_BUILD_SDIST=$sdist \
     GATE_BUILD_IMAGE=$image \
-    scripts/gate_container.sh --image "$image_key" --slot wheels --tools "uv rust maturin" --out out="$out" -- \
+    scripts/gate_container.sh --image "$image_key" --slot "wheels-$arch-$slot_kind" --tools "uv rust maturin" --out out="$out" -- \
     bash -euc '
         toolchain=$(sed -n "s/^channel = \"\(.*\)\"$/\1/p" rust-toolchain.toml)
         export CARGO_TARGET_DIR=target/manylinux/$GATE_BUILD_ARCH/cargo

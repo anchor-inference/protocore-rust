@@ -9,8 +9,10 @@
 #   wheels       the manylinux_2_28 wheels (x86_64, aarch64), the sdist and the
 #                gate's wheel, each release wheel smoke-tested on 3.12 / 3.13 /
 #                3.14 (wheels.yml)
-#   gate         the whole of scripts/gate.sh on reference_env.toml's `python`,
-#                on the wheels the wheels job built
+#   gate         the groups of scripts/gate.sh the lint job does not run (rust,
+#                checks, upstream, bench) on reference_env.toml's `python`, on
+#                the wheels the wheels job built; `lint` runs once, in the
+#                hosted job, not again here
 #   matrix       scripts/gate_matrix.sh on each `matrix` version, same wheels
 #   stack-depth  cargo test -p protocore --test ports_stack_depth (debug; the
 #                binary peaks at about 0.5 GB, a test holds its walks under 1 GiB)
@@ -27,6 +29,12 @@
 # repository the self-hosted jobs wait for the `approve` job, which waits for
 # a reviewer of the environment `self-hosted-pr`; `pr-review` lists, in its
 # summary, the files of the pull request that run on the machine itself.
+#
+# The self-hosted runner takes one job at a time, so the run is as long as the
+# sum of its jobs: what is kept or done together is in wheels.yml (the three
+# builds side by side; the wheels handed over on the machine) and in
+# scripts/gate_container.sh (the reference results that outlive target/).
+# Every push still runs every check; none is moved to a schedule.
 #
 # Every gate job runs scripts/gate_ci.sh, which maps the gate's exit status:
 # 0 PASS; 3 RED - only states the gate accepts by name (ACCEPTED_RED of
@@ -270,7 +278,15 @@ jobs:
           repository: anchor-inference/protocore
           path: protocore
           fetch-depth: 0
+      - name: The wheels of this commit, from this machine
+        id: kept
+        working-directory: protocore-rust
+        run: |
+          if scripts/gate_container.sh --handoff get wheels-x86_64 "$RUNNER_TEMP/ci-wheels"; then
+              echo "found=true" >> "$GITHUB_OUTPUT"
+          fi
       - name: The wheels of this commit
+        if: steps.kept.outputs.found != 'true'
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: wheels-x86_64
@@ -282,7 +298,7 @@ jobs:
         run: >-
           scripts/gate_container.sh --slot gate --tools "uv rust maturin python" --pythons "3.12.13 3.13.12 3.14.3"
           --in wheels="$RUNNER_TEMP/ci-wheels" --
-          bash -euc 'cargo fetch --locked && scripts/gate_ci.sh lint,rust,checks,upstream,bench'
+          bash -euc 'cargo fetch --locked && scripts/gate_ci.sh rust,checks,upstream,bench'
       - name: Bench summary
         if: always()
         run: |
@@ -335,7 +351,15 @@ jobs:
           repository: anchor-inference/protocore
           path: protocore
           fetch-depth: 0
+      - name: The wheels of this commit, from this machine
+        id: kept
+        working-directory: protocore-rust
+        run: |
+          if scripts/gate_container.sh --handoff get wheels-x86_64 "$RUNNER_TEMP/ci-wheels"; then
+              echo "found=true" >> "$GITHUB_OUTPUT"
+          fi
       - name: The wheels of this commit
+        if: steps.kept.outputs.found != 'true'
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: wheels-x86_64
@@ -345,7 +369,7 @@ jobs:
         env:
           PYTHON: ${{ matrix.python }}
         run: >-
-          scripts/gate_container.sh --slot matrix --tools "uv python" --pythons "$PYTHON"
+          scripts/gate_container.sh --slot "matrix-${PYTHON//./}" --tools "uv python" --pythons "$PYTHON"
           --in wheels="$RUNNER_TEMP/ci-wheels" -- scripts/gate_ci.sh --matrix "$PYTHON"
       - name: Logs
         if: always()

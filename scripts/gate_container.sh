@@ -10,6 +10,7 @@
 #   scripts/gate_container.sh [--image gate|x86_64|aarch64-cross] [--slot <name>] [--tools "<GATE_TOOLS>"]
 #       [--pythons "<versions>"] [--in <name>=<dir>]... [--out <name>=<dir>]... -- <command> [<argument>...]
 #   scripts/gate_container.sh --cache-dir      # print the trust class's cache directory
+#   scripts/gate_container.sh --handoff put|get <name> <dir>   # pass a directory between the jobs of one run
 #
 # What the container sees, and nothing else of the machine:
 #   /w/protocore-rust      this checkout (read-write), its target/ replaced by
@@ -21,10 +22,19 @@
 #                          it (under RUNNER_TEMP, which the runner empties too)
 #   /cache                 the cache of the trust class: CARGO_HOME, RUSTUP_HOME,
 #                          uv's interpreters, checked downloads, the slots'
-#                          target directories, and uv's cache per image (uv
+#                          target directories, the reference results of the pin's
+#                          suite (gate-reference/, kept by their key: see
+#                          run_upstream_tests.py), and uv's cache per image (uv
 #                          keeps what it learnt of an interpreter - the glibc
 #                          among it - by the interpreter's path, which every
 #                          image shares)
+# `--handoff` is how the jobs of one workflow run that share this machine pass
+# files (the wheels the wheels job built) without a round trip through the
+# artifact store: `put` copies <dir> under <cache>/handoff/<run id>/<name>, `get`
+# copies it back to <dir> and exits 1 when this run left nothing of that name (the
+# job then downloads the artifact, as it always could). Only a job of the same
+# trust class reads it, and what it reads is verified against its manifest like the
+# artifact is; a run's directories older than a day are removed by the next `put`.
 # No docker socket, no HOME of the machine. The container runs as the calling
 # user, with no capabilities, no-new-privileges, a pid limit, and the
 # memory/CPU limits of GATE_DOCKER_ARGS.
@@ -65,6 +75,36 @@ if [ "${1:-}" = "--cache-dir" ]; then
     mkdir -p "$cache"
     echo "$cache"
     exit 0
+fi
+if [ "${1:-}" = "--handoff" ]; then
+    mode=${2:-} name=${3:-} dir=${4:-}
+    [[ "$mode" =~ ^(put|get)$ ]] && [[ "$name" =~ ^[a-z0-9_-]+$ ]] && [ -n "$dir" ] && [ $# -eq 4 ] \
+        || { echo "usage: scripts/gate_container.sh --handoff put|get <name> <dir>" >&2; exit 2; }
+    [[ "${GITHUB_RUN_ID:-}" =~ ^[0-9]+$ ]] || { echo "gate_container: --handoff needs GITHUB_RUN_ID" >&2; exit 2; }
+    handoff=$cache/handoff
+    kept=$handoff/$GITHUB_RUN_ID/$name
+    if [ "$mode" = put ]; then
+        [ -d "$dir" ] || { echo "gate_container: --handoff put $name: no directory $dir" >&2; exit 2; }
+        mkdir -p "$handoff/$GITHUB_RUN_ID"
+        staged=$handoff/.staged-$$-$name
+        rm -rf "$staged"
+        cp -a "$dir/." "$staged"
+        rm -rf "$kept"
+        mv "$staged" "$kept"
+        find "$handoff" -mindepth 1 -maxdepth 1 -mmin +1440 ! -name "$GITHUB_RUN_ID" -exec rm -rf {} + 2>/dev/null || true
+        echo "handoff: $name kept on this machine for run $GITHUB_RUN_ID ($(du -sh "$kept" | cut -f1))"
+        exit 0
+    fi
+    [ -d "$kept" ] || { echo "handoff: no $name from run $GITHUB_RUN_ID on this machine"; exit 1; }
+    rm -rf "$dir"
+    mkdir -p "$dir"
+    if cp -a "$kept/." "$dir/"; then
+        echo "handoff: $name taken from this machine (run $GITHUB_RUN_ID)"
+        exit 0
+    fi
+    rm -rf "$dir"
+    echo "handoff: $name could not be copied"
+    exit 1
 fi
 
 image=$GATE_IMAGE_GATE
@@ -111,8 +151,8 @@ done
 job=${RUNNER_TEMP:-$PWD/target/ci-job}/gate-container-$slot
 target=$cache/target-$slot
 rm -rf "$job"
-mkdir -p "$job/home" "$cache/cargo" "$cache/rustup" "$cache/uv/$image_key" "$cache/uv-python" "$cache/downloads" "$target" \
-    target
+mkdir -p "$job/home" "$cache/cargo" "$cache/rustup" "$cache/uv/$image_key" "$cache/uv-python" "$cache/downloads" \
+    "$cache/gate-reference" "$target" target
 # What the steps after this one upload is this run's, not an earlier run's.
 rm -rf "$target"/gate-run-*.log "$target"/gate/*.log "$target"/gate/bench.json \
     "$target"/upstream-gate*/comparison.json "$target"/upstream-gate*/gate-trace.jsonl
@@ -123,14 +163,16 @@ if [ -d ../protocore/.git ]; then
 fi
 envs=(-e HOME=/home/ci -e USER=ci -e LOGNAME=ci -e CARGO_HOME=/cache/cargo -e RUSTUP_HOME=/cache/rustup
       -e UV_CACHE_DIR="/cache/uv/$image_key" -e UV_PYTHON_INSTALL_DIR=/cache/uv-python -e GATE_TOOLS_DOWNLOADS=/cache/downloads
-      -e GATE_TOOLS="$tools" -e GATE_TOOLS_PYTHONS="$pythons" -e GATE_CI_CLASS="$class")
+      -e GATE_TOOLS="$tools" -e GATE_TOOLS_PYTHONS="$pythons" -e GATE_CI_CLASS="$class"
+      -e GATE_REFERENCE_CACHE=/cache/gate-reference -e GATE_CONTAINER_IMAGE="$image")
 if [ -n "${GITHUB_STEP_SUMMARY:-}" ] && [ -f "$GITHUB_STEP_SUMMARY" ]; then
     mounts+=(-v "$GITHUB_STEP_SUMMARY:/w/summary.md")
     envs+=(-e GITHUB_STEP_SUMMARY=/w/summary.md)
 fi
 while IFS='=' read -r name _; do
     case "$name" in
-        GATE_CI_CACHE_ROOT|GATE_CI_CLASS|GATE_TOOLS|GATE_TOOLS_PYTHONS|GATE_TOOLS_DOWNLOADS) ;;
+        GATE_CI_CACHE_ROOT|GATE_CI_CLASS|GATE_TOOLS|GATE_TOOLS_PYTHONS|GATE_TOOLS_DOWNLOADS|GATE_REFERENCE_CACHE \
+            |GATE_CONTAINER_IMAGE) ;;
         GATE_*|CI|GITHUB_ACTIONS|GITHUB_SHA|GITHUB_REF|GITHUB_EVENT_NAME|CARGO_BUILD_JOBS|CARGO_TERM_COLOR \
             |CARGO_INCREMENTAL|PYTHONDONTWRITEBYTECODE|GIT_NO_REPLACE_OBJECTS|PROTOCORE_*|RUST_BACKTRACE|MIRIFLAGS)
             envs+=(-e "$name") ;;
@@ -142,11 +184,11 @@ echo "container $image (class $class, slot $slot; image id $(docker image inspec
 trap 'rm -rf "$job"' EXIT
 status=0
 # shellcheck disable=SC2086 # GATE_DOCKER_ARGS is a list of arguments
-docker run --rm --init --label protocore-rust-ci --user "$(id -u):$(id -g)" \
+docker run --rm --init --label protocore-rust-ci --label "protocore-rust-ci-runner=${RUNNER_NAME:-none}" --user "$(id -u):$(id -g)" \
     --cap-drop=ALL --security-opt=no-new-privileges --pids-limit=16384 --shm-size=1g ${GATE_DOCKER_ARGS:-} \
     -v "$PWD:/w/protocore-rust" -v "$target:/w/protocore-rust/target" -v "$job/home:/home/ci" -v "$cache:/cache" \
     "${mounts[@]}" "${envs[@]}" -w /w/protocore-rust "$image" \
-    bash -euc 'scripts/gate_tools.sh
+    bash -euc 'if command -v flock > /dev/null; then flock /cache/gate-tools.lock scripts/gate_tools.sh; else scripts/gate_tools.sh; fi
                export PATH="$HOME/.local/gate-python/bin:$HOME/.local/bin:$CARGO_HOME/bin:$PATH"
                exec "$@"' gate-container "$@" || status=$?
 exit "$status"
