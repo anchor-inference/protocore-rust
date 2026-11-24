@@ -903,6 +903,34 @@ of the package. Tests: `test_providers_tests_support_parity.py`,
 
 Each now behaves as the pin, with a test that fails on `72246ae4`.
 
+- **The order of the keys of a dictionary a message hands out, moved in place**
+  (`d[k] = d.pop(k)`, `clear()` and `update(...)`, nested ones too): a snapshot of
+  the history, `model_dump`, `model_dump_json`, `model_copy` and the request's
+  JSON list the keys in the order the host's dictionary holds them, as the pin's
+  do. They kept the old order, because the crate's values take two maps as equal
+  in any order. It holds for a message's `metadata` (test:
+  `test_engine_surface_metadata_order.py`) and for the dictionaries inside it, a
+  tool result's `metadata`, its images' and a reasoning item (test:
+  `test_types_map_order.py`); a model's other dictionaries were asked too, and
+  were the pin's.
+- **A failing look in `QueryEngine.sync`** no longer takes the watch off the
+  messages it was looking at: a message whose dictionary cannot be read
+  (`message.__dict__` with a key that cannot be written as UTF-8) is reported to the host as
+  the first error of the look, stays watched, and the others' changes still
+  reach the snapshot. Test: `test_engine_surface_sync_error.py`.
+- **`self` of a subclass's `__init__` after `super().__init__()`** is the instance
+  the constructor returns (deviation 25 states what is left): `type(self)`,
+  `weakref`, `object.__setattr__` (3.13 and later), `vars(self)`, `copy` and
+  `pickle` were the stand-in's, which refused or answered otherwise. Test:
+  `test_types_custom_init_identity.py`.
+- **A subclass with an `__init__` of its own held the constructor's input** (a deep
+  copy of it, for the life of each instance), and the tables of the module held
+  every class made with an `__init__` or a validator, so a class made in a
+  function was never freed. Neither is held now. Test:
+  `test_types_custom_init_memory.py`.
+- **The ceiling of tracked objects `import protocore` leaves on 3.15** is the
+  measured count and 2% (it was the dearest version's and 15%). Test:
+  `test_bridge_gc_footprint.py`.
 - **A rebuild of an existing subclass of `LoopConstants`** (silent
   difference 19): `L()` fills in the default `L.model_fields` states after
   `L.model_rebuild(force=True)`, and `L.model_json_schema()` and the dump of
