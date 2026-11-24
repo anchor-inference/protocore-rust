@@ -255,7 +255,12 @@ pub(crate) fn rebuild(
         shadow.call_method("model_rebuild", (), Some(&kwargs))?;
     }
     if model == "LoopConstants" {
-        crate::types::runtime_constants::rebuild_subclass(cls, force, raise_errors, types_namespace)?;
+        crate::types::runtime_constants::rebuild_subclass(
+            cls,
+            force,
+            raise_errors,
+            types_namespace,
+        )?;
     }
     if !force {
         return Ok(py.None());

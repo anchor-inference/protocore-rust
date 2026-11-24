@@ -180,13 +180,12 @@ pub(crate) fn rebuild_subclass(
     types_namespace: Option<&Bound<'_, PyAny>>,
 ) -> PyResult<()> {
     let py = cls.py();
-    if cls.is(&py.get_type::<PyLoopConstants>()) || !cls.is_subclass(&py.get_type::<PyLoopConstants>())? {
+    if cls.is(py.get_type::<PyLoopConstants>())
+        || !cls.is_subclass(&py.get_type::<PyLoopConstants>())?
+    {
         return Ok(());
     }
-    subclass_module(py)?.call_method1(
-        "rebuild",
-        (cls, force, raise_errors, types_namespace),
-    )?;
+    subclass_module(py)?.call_method1("rebuild", (cls, force, raise_errors, types_namespace))?;
     Ok(())
 }
 

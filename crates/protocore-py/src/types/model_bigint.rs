@@ -56,10 +56,7 @@ pub(crate) fn digits(map: &Map<String, Value>) -> Option<&str> {
 
 /// The Python integer that `digits` write.
 pub(crate) fn to_int<'py>(py: Python<'py>, digits: &str) -> PyResult<Bound<'py, PyAny>> {
-    Ok(py
-        .get_type::<PyInt>()
-        .call1((digits,))?
-        .into_any())
+    Ok(py.get_type::<PyInt>().call1((digits,))?.into_any())
 }
 
 /// `object` (made from a document) with every stand-in replaced by the

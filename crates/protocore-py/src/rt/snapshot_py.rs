@@ -166,8 +166,9 @@ impl MessageViews {
                         && crate::types::model_bigint::digits(map).is_some() =>
                 {
                     let digits = crate::types::model_bigint::digits(map).unwrap_or_default();
-                    self.ops
-                        .push(Op::Leaf(crate::types::model_bigint::to_int(keys.py, digits)?.unbind()));
+                    self.ops.push(Op::Leaf(
+                        crate::types::model_bigint::to_int(keys.py, digits)?.unbind(),
+                    ));
                 }
                 Some(Value::Object(map)) => {
                     let shape = self.shape(keys, map)?;

@@ -319,7 +319,8 @@ pub(crate) fn model_to_host<T: Serialize>(
     let text = if crate::types::model_bigint::seen() {
         // An integer past 64 bits stands in the document as an object
         // (`types::model_bigint`): the text carries the number.
-        let document = serde_json::to_value(value).map_err(|e| PyValueError::new_err(e.to_string()))?;
+        let document =
+            serde_json::to_value(value).map_err(|e| PyValueError::new_err(e.to_string()))?;
         serde_json::to_string(&crate::types::model_bigint::Decoded(&document))
     } else {
         serde_json::to_string(value)
