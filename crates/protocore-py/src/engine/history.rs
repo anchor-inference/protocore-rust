@@ -1019,6 +1019,21 @@ impl EngineHistory {
         Ok(message)
     }
 
+    /// `object` is the Python object of `message`, a message a resume put
+    /// in the history as it was handed over: what `engine.history = [object]`
+    /// does for it ([`Self::message_of`]), without reading it again.
+    pub(crate) fn adopt(&self, object: &Bound<'_, PyAny>, message: &Arc<Message>) -> PyResult<()> {
+        self.objects
+            .bind(object.py())
+            .set_item(key(message), object)?;
+        // A message that has handed something out already is watched from
+        // the moment it is put in.
+        if !matches!(message_standing(object, message)?, Standing::Fixed) {
+            self.watch(object, message);
+        }
+        Ok(())
+    }
+
     fn snapshot(&self) -> HistorySnapshot {
         self.engine.history()
     }

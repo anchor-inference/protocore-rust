@@ -886,13 +886,29 @@ Each now behaves as the pin, with a test that fails on `72246ae4`.
   `model_dump_json` and the snapshot (the field read it back from the
   caller's object), a float from `model_validate_json`, and refused by a
   resume. The document of the Rust value stands such an integer in as an
-  object of one key (`$protocore.int`, its digits), written out again by
-  every conversion out of the crate; a process that never meets one pays one
-  atomic read per conversion ([`native/types.md`](native/types.md)). This is
-  not deviation 13: the counters of a run are still held to `±(2**53 - 1)`
-  by a resume, and a snapshot's `history` is the only field that takes a
-  wider integer. Test: `test_types_big_integers.py` (40 cases against the
-  pin).
+  object of one key (its hex, under a key made of a random number of the
+  process: a dictionary of any shape is data, which the first form turned
+  into a number, a refusal or raw JSON), written out again by every
+  conversion out of the crate, the crate's own serializers included; a
+  process that never meets one pays one atomic read per conversion
+  ([`native/types.md`](native/types.md)). An integer of more than 4300
+  digits is held and written as the pin does; a pickle carries it to a
+  process that never met one. This is not deviation 13: the counters of a
+  run are still held to `±(2**53 - 1)` by a resume, and a snapshot's
+  `history` is the only field that takes a wider integer (the fields the pin
+  keeps one in are counters and `session_grants`, which a resume refuses
+  loudly). Tests: `test_types_big_integers.py` (39 cases against the pin),
+  `test_types_big_integer_markers.py` (565).
+- **A `Message` in the `history` of `resume_from_snapshot`** (it was a
+  `ValueError`, `unsupported type Message`), **`model_fields_set` of a nested
+  model** (a `ToolResultBlock` read out of a message listed `canonical_ref`,
+  `canonical_content`, `path`, `is_error`, ... that the caller never wrote) and
+  **the text of a dump with an integer past 64 bits beside a value that is not
+  data** (a float for the integer, or a refusal): all three are the pin's now
+  ([`native/resume.md`](native/resume.md), [`native/types.md`](native/types.md)).
+  Tests: `test_resume_message_history.py`, `test_types_nested_fields_set.py`,
+  `test_types_beyond_data.py`, each a comparison with the pin that fails on
+  `63ed0c02`.
 - **`model_validate` of a history** (`bench/components.py`, h=3000, not a
   difference of behaviour): a leaf of the input (`None`, `bool`, `int`,
   `float`, `str`) is read without the stack measure the containers keep, and
@@ -909,6 +925,18 @@ Each now behaves as the pin, with a test that fails on `72246ae4`.
 
 Each now behaves as the pin, with a test that fails on `9655ffc1`.
 
+- **The text of the `AttributeError` of an instance not initialised yet**
+  (a body reading `self.model_fields_set` or a missing name before
+  `super().__init__()`, on the stand-in): it named the type by its
+  `__qualname__` on every version, where CPython names it by `__name__` up to
+  3.12 and by `module.qualname` from 3.13 (`__main__` and `builtins` left
+  out), and words an unset slot its own way. The stand-in has the interpreter
+  make the text from a class of the same name, qualname and module
+  (`model/subclass.py`, `_absent`), so it is the pin's on 3.12, 3.13, 3.14 and
+  3.15. Test: `test_types_custom_init.py` asks the pin on the wheel's own
+  interpreter (`pin_compare.fixture_of(..., same_interpreter=True)`); it failed
+  on `63ed0c02` on 3.12 (name) and on every version for a class of another
+  module.
 - **A default of a host field in `exclude_defaults`** (deviation 22,
   `ToolContext.run_state`): a dump measures a field the crate does not hold
   against the default the dumped class's own copy of the field states, as an
