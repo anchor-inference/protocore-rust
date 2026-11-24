@@ -16,6 +16,7 @@ from __future__ import annotations
 
 import copy
 import gc
+import statistics
 import sys
 from collections.abc import Callable
 
@@ -47,14 +48,36 @@ def _blocks_made_by(read: Callable[[Message], object]) -> float:
     return (after - before) / COUNT
 
 
+def _median_blocks(read: Callable[[Message], object]) -> float:
+    return statistics.median(_blocks_made_by(read) for _ in range(3))
+
+
+def _read_everything(message: Message) -> None:
+    for name in ("role", "content_blocks", "reasoning_content", "reasoning_items", "metadata", "created_at"):
+        getattr(message, name)
+
+
+#: What reading one field has to save over reading them all, in memory blocks per
+#: message. The size of a dictionary and of the blocks the interpreter takes for it
+#: differ from one version of CPython to the next (about 2 and 3 blocks per message
+#: to read everything), so a read is measured against the read of every field in the
+#: same run, never against a number: the single field has to cost at least this much
+#: less. A message that made every field on the first read costs the same.
+SAVED_PER_MESSAGE = 0.5
+
+
 def test_reading_the_metadata_of_a_message_makes_nothing_but_the_metadata() -> None:
     # The instance dictionary and its table; the moment, the enumeration
     # member and the empty reasoning fields are not made with it.
-    assert _blocks_made_by(lambda message: message.metadata) < 2.6
+    _median_blocks(_read_everything)  # the interpreter's caches, warm
+    everything = _median_blocks(_read_everything)
+    assert _median_blocks(lambda message: message.metadata) + SAVED_PER_MESSAGE < everything
 
 
 def test_reading_the_blocks_of_a_message_makes_nothing_but_the_blocks() -> None:
-    assert _blocks_made_by(lambda message: message.content_blocks) < 2.6
+    _median_blocks(_read_everything)
+    everything = _median_blocks(_read_everything)
+    assert _median_blocks(lambda message: message.content_blocks) + SAVED_PER_MESSAGE < everything
 
 
 @pytest.mark.parametrize("order", [
