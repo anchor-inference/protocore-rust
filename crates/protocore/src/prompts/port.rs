@@ -76,7 +76,30 @@ pub fn from_json(value: &Json) -> Value {
         },
         Json::String(s) => Value::from(s.as_str()),
         Json::Array(items) => Value::from(items.iter().map(from_json).collect::<Vec<_>>()),
-        Json::Object(map) => context_from_json(map).into_value(),
+        // An integer past 64 bits stands in a document as a marker
+        // (`json_utils::marker`): the template sees the integer, as the
+        // reference's sees a Python int. One past 128 bits is its digits,
+        // as a string (a context value holds no wider integer).
+        Json::Object(map) => match crate::json_utils::marker::seen()
+            .then(|| marker_int(map))
+            .flatten()
+        {
+            Some(int) => int,
+            None => context_from_json(map).into_value(),
+        },
+    })
+}
+
+fn marker_int(map: &Map<String, Json>) -> Option<Value> {
+    let int = crate::json_utils::marker::int_of(map)?;
+    let sign = if int.is_negative() { "-" } else { "" };
+    let digits = format!("{sign}{}", int.decimal_digits());
+    Some(if let Ok(int) = digits.parse::<i128>() {
+        Value::from(int)
+    } else if let Ok(int) = digits.parse::<u128>() {
+        Value::from(int)
+    } else {
+        Value::from(digits)
     })
 }
 
@@ -158,6 +181,33 @@ mod tests {
         assert_eq!(
             py_str_of(&context_from_json(&ctx)),
             "{'d': {'z': 1, 'a': [True, None]}}"
+        );
+    }
+
+    #[test]
+    fn an_integer_past_64_bits_renders_as_the_integer() {
+        use crate::json_utils::marker;
+        let mut ctx = Map::new();
+        ctx.insert("tool_name".into(), json!("Write"));
+        ctx.insert(
+            "partial_length".into(),
+            marker::stand_in("400000000000000000").unwrap(),
+        );
+        ctx.insert("chunk_bytes".into(), json!(1));
+        ctx.insert("chunk_bytes_lines".into(), json!(null));
+        ctx.insert("chunk_count_estimate".into(), json!(1));
+        let out = bundled_prompt_provider()
+            .render_json("tool_call_truncation_recovery_en", Some(&ctx))
+            .unwrap();
+        assert!(out.contains("after 1180591620717411303424 bytes"), "{out}");
+        assert!(!out.contains(marker::key()));
+        let mut wide = Map::new();
+        wide.insert("d".into(), json!([marker::stand_in("-1").unwrap()]));
+        let digits = "f".repeat(40);
+        wide.insert("e".into(), marker::stand_in(&digits).unwrap());
+        assert_eq!(
+            py_str_of(&context_from_json(&wide)),
+            "{'d': [-1], 'e': '1461501637330902918203684832716283019655932542975'}"
         );
     }
 
