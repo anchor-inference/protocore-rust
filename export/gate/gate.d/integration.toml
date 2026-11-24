@@ -13,3 +13,7 @@ run = ["python3", "scripts/gen_third_party_licenses.py", "--check"]
 [[check]]
 name = "lock_lint"
 run = ["python3", "export/scripts/check_lock_lint.py"]
+
+[[check]]
+name = "requirements_lock"
+run = ["python3", "export/scripts/gen_requirements_lock.py", "--check"]
