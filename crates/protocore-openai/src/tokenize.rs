@@ -142,7 +142,9 @@ impl TokenizeCounter {
         path: &str,
         payload: &Map<String, Value>,
     ) -> Result<Option<Map<String, Value>>, ProviderError> {
-        let body = Bytes::from(serde_json::to_vec(payload).unwrap_or_default());
+        let body = Bytes::from(
+            protocore::json_utils::marker::document_to_vec(payload).unwrap_or_default(),
+        );
         let (status, text) = if let Some(transport) = &self.transport {
             let pairs: Vec<(String, String)> = self
                 .headers

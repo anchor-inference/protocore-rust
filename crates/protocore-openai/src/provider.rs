@@ -1013,7 +1013,8 @@ impl Inner {
         reservation: Option<&str>,
     ) -> Result<LLMResponse, ProviderError> {
         let started = Instant::now();
-        let payload = Bytes::from(serde_json::to_vec(body).unwrap_or_default());
+        let payload =
+            Bytes::from(protocore::json_utils::marker::document_to_vec(body).unwrap_or_default());
         let headers = self.headers_for(request)?;
         let (status, headers, bytes) = if let Some(transport) = &self.options.transport {
             let pairs = request_headers(&self.endpoint, Some(request));
@@ -1708,7 +1709,9 @@ impl OpenAiStream {
             Phase::Fresh => {
                 self.started = Instant::now();
                 self.body = self.inner.build_body(host, &self.request, true).await?;
-                self.payload = Bytes::from(serde_json::to_vec(&self.body).unwrap_or_default());
+                self.payload = Bytes::from(
+                    protocore::json_utils::marker::document_to_vec(&self.body).unwrap_or_default(),
+                );
                 self.reservation = self
                     .inner
                     .reserve(host, &self.request, &self.body, CallPurpose::Stream)
