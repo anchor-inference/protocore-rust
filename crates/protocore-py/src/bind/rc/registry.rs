@@ -554,14 +554,18 @@ impl PyConstantGroup {
             };
             let read = bytes
                 .and_then(|bytes| String::from_utf8(bytes).ok())
-                .filter(|text| !text.starts_with('\u{feff}') && serde_json::from_str::<Value>(text).is_ok());
+                .filter(|text| {
+                    !text.starts_with('\u{feff}') && serde_json::from_str::<Value>(text).is_ok()
+                });
             match read {
                 Some(text) => text,
                 None => {
                     let found = crate::types::model::refusal_module(py)?
                         .call_method1("refuse_json_input", (cls, json_data))?;
                     return Err(if found.is_none() {
-                        pyo3::exceptions::PyTypeError::new_err("model_validate_json() takes a str, bytes or bytearray")
+                        pyo3::exceptions::PyTypeError::new_err(
+                            "the JSON to read is a str, bytes or bytearray",
+                        )
                     } else {
                         PyErr::from_value(found)
                     });
