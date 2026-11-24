@@ -19,6 +19,7 @@ import copy
 import json
 import pickle
 import sys
+import threading
 import weakref
 from typing import Any
 
@@ -29,6 +30,7 @@ from protocore.contracts.types import Message
 
 GOT: dict[str, Any] = {}
 HELD: dict[str, Any] = {}
+ALIASES: list[Any] = []
 
 
 def failed(error: BaseException) -> str:
@@ -140,6 +142,69 @@ class PreAttribute(Message):
         GOT["PreAttribute"] = {"dropped by the call": getattr(self, "_lost", "missing")}
 
 
+class Deep(Message):
+    """``super().__init__()`` is called from far below the body: every frame on the way holds ``self``."""
+
+    def __init__(self, **data):
+        seen: list[bool] = []
+        self._dive(300, data, seen)
+        GOT["Deep"] = {"levels": len(seen), "type is class at every level": all(seen)}
+        after(self, Deep, "Deep after")
+
+    def _dive(self, left, data, seen):
+        if left:
+            self._dive(left - 1, data, seen)
+        else:
+            super().__init__(**data)
+        seen.append(type(self) is Deep)
+
+
+class ThreadedArgument(Message):
+    """``super().__init__()`` is called on another thread, ``self`` handed to it as an argument; the body waits."""
+
+    def __init__(self, **data):
+        seen: dict[str, Any] = {}
+
+        def work(obj):
+            super(ThreadedArgument, obj).__init__(**data)
+            seen["in the thread"] = type(obj) is ThreadedArgument
+
+        worker = threading.Thread(target=work, args=(self,))
+        worker.start()
+        worker.join()
+        GOT["ThreadedArgument"] = {"in the thread": seen.get("in the thread"),
+                                   "in the body": type(self) is ThreadedArgument, "weakref": weak(self)}
+        after(self, ThreadedArgument, "ThreadedArgument after")
+
+
+class ThreadedClosure(Message):
+    """The same, ``self`` a cell the thread's function and the body share."""
+
+    def __init__(self, **data):
+        seen: dict[str, Any] = {}
+
+        def work():
+            super(ThreadedClosure, self).__init__(**data)
+            seen["in the thread"] = type(self) is ThreadedClosure
+
+        worker = threading.Thread(target=work)
+        worker.start()
+        worker.join()
+        GOT["ThreadedClosure"] = {"in the thread": seen.get("in the thread"),
+                                  "in the body": type(self) is ThreadedClosure}
+        after(self, ThreadedClosure, "ThreadedClosure after")
+
+
+class Aliased(Message):
+    """A reference to ``self`` taken before the call and kept: written through, after the call in the body
+    and after the constructor returned, with ``object.__setattr__``."""
+
+    def __init__(self, **data):
+        ALIASES.append(self)
+        super().__init__(**data)
+        object.__setattr__(ALIASES[-1], "_in_the_body", 1)
+
+
 class Twice(Message):
     def __init__(self, **data):
         super().__init__(**data)
@@ -183,11 +248,23 @@ class Before(Message):
 
 def main() -> dict:
     out: dict[str, Any] = {}
-    for cls in (After, ViaMixin, Helped, Closure, PreAttribute, Twice, Before):
+    for cls in (After, ViaMixin, Helped, Closure, PreAttribute, Twice, Before, Deep, ThreadedArgument, ThreadedClosure):
         made = cls(role="user", content="x")
         key = "Before self" if cls is Before else cls.__name__
         if key in HELD:
             out[f"{cls.__name__}: made is self"] = HELD[key] is made
+    made = Aliased(role="user", content="x")
+    kept = ALIASES[-1]
+    object.__setattr__(kept, "_after_the_constructor", 2)
+    out["Aliased"] = {
+        "written in the body": getattr(made, "_in_the_body", "missing"),
+        "written after the constructor": getattr(made, "_after_the_constructor", "missing"),
+        "seen through the reference": [getattr(kept, "_in_the_body", "missing"),
+                                       getattr(kept, "_after_the_constructor", "missing")],
+        "vars of the reference": sorted(name for name in vars(kept) if name.startswith("_after") or name.startswith("_in")),
+        "same dictionary": kept.__dict__ is made.__dict__,
+        "field through the reference": kept.role.value,
+    }
     out["answers"] = dict(GOT)
     try:
         by_hand = After(role="user")

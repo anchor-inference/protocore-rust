@@ -47,9 +47,10 @@ import contextvars
 import copy
 import functools
 import inspect
-import json as _json
 import sys
+import threading
 import typing
+import warnings
 import weakref
 from typing import Any
 
@@ -268,10 +269,23 @@ class _Standin(metaclass=_StandinMeta):
 
     def __getattribute__(self, name: str) -> Any:
         if name in _OWN:
+            if name == "__dict__":
+                real = object.__getattribute__(self, "_real")
+                if real is not None:
+                    # The instance's dictionary, as a reference kept from before the call asks it.
+                    return real.__dict__
             return object.__getattribute__(self, name)
         real = object.__getattribute__(self, "_real")
         if real is not None:
-            return getattr(real, name)
+            try:
+                return getattr(real, name)
+            except AttributeError:
+                # Put on the stand-in with ``object.__setattr__`` after the call, and not yet handed over
+                # (``_initialise`` hands it to the instance when the body returns).
+                put = object.__getattribute__(self, "__dict__")
+                if name in put:
+                    return put[name]
+                raise
         kind = object.__getattribute__(self, "_kind")
         before = object.__getattribute__(self, "_before")
         if name in before:
@@ -362,6 +376,33 @@ def _standin_class(kind: type) -> type:
     return made
 
 
+#: CPython 3.12: ``PyFrame_LocalsToFast`` as ``(frame, clear)``, which writes the locals of a frame back
+#: after a change (made by ``_prepare_frames``, when the first class with an ``__init__`` of its own is made).
+#: From 3.13 the locals of a frame are a view of it, and a write reaches the frame itself.
+_WRITE_BACK: Any = None
+
+
+def _prepare_frames() -> None:
+    """Make what ``_rebind`` writes a frame's locals with, when a class with an ``__init__`` of its own is made.
+
+    Before 3.13 that is ``ctypes``, which is loaded here, once, and not by the first construction, and
+    which a class that is made without it is refused for: the call of ``super().__init__()`` could not
+    give the body its instance, and ``type(self) is Cls`` would be false there, with no word of it
+    (``UnbuiltError`` at the class, naming ``ctypes``)."""
+    global _WRITE_BACK
+    if sys.version_info >= (3, 13) or _WRITE_BACK is not None:
+        return
+    try:
+        import ctypes
+
+        _WRITE_BACK = ctypes.PYFUNCTYPE(None, ctypes.py_object, ctypes.c_int)(("PyFrame_LocalsToFast", ctypes.pythonapi))
+    except (ImportError, AttributeError, OSError) as error:
+        raise _unbuilt(
+            "a class with an __init__ of its own cannot be made on this interpreter: before Python 3.13 the call "
+            "of super().__init__() gives the body its built instance by writing the locals of its frames back "
+            f"(PyFrame_LocalsToFast through ctypes), and ctypes is not available ({error}) (area types)") from None
+
+
 def _bound(frame: Any, standin: Any, real: Any) -> None:
     """Make ``real`` the value of each local of ``frame`` (a variable of the function, an
     argument, a cell) that holds ``standin``."""
@@ -372,38 +413,78 @@ def _bound(frame: Any, standin: Any, real: Any) -> None:
         return
     for name in names:
         scope[name] = real
-    if sys.version_info < (3, 13):
+    if _WRITE_BACK is not None:
         # Before the locals of a frame were a view of it (a dictionary's copy), a change is written back.
-        import ctypes
-
-        ctypes.pythonapi.PyFrame_LocalsToFast(ctypes.py_object(frame), ctypes.c_int(0))
+        _WRITE_BACK(frame, 0)
 
 
-#: How many frames the call of ``super().__init__()`` may be below the ``__init__`` the constructor ran.
-_REBIND_DEPTH = 64
+def _anchored(frame: Any, standin: Any) -> bool:
+    """Whether ``frame`` is the ``_initialise`` that runs the body of ``standin``."""
+    if frame.f_code is not _initialise.__code__:
+        return False
+    scope = frame.f_locals
+    found = scope.get("standin") is standin
+    if sys.version_info < (3, 13):
+        # The look made a copy of the locals that the frame keeps, and that holds the stand-in: it is
+        # what ``_initialise`` counts the references to the stand-in against.
+        scope.clear()
+    return found
+
+
+def _below_the_body(standin: Any) -> list:
+    """The frames of the thread that runs the body of ``standin``, from the one that waits to the body's
+    ``_initialise`` (not it): what a call of ``super().__init__()`` from another thread has on its stack
+    besides its own."""
+    here = threading.get_ident()
+    tops = sys._current_frames()
+    top = frame = None
+    try:
+        for ident, top in tops.items():
+            if ident == here:
+                continue
+            found: list = []
+            frame = top
+            while frame is not None and not _anchored(frame, standin):
+                found.append(frame)
+                frame = frame.f_back
+            if frame is not None:
+                return found
+        return []
+    finally:
+        # The stack of this very thread is among them: no frame may hold the dictionary that holds it.
+        tops.clear()
+        top = frame = None
 
 
 def _rebind(standin: Any, real: Any) -> None:
     """The instance ``super().__init__()`` built is ``self`` of the frames the call came
     from, from the one that made it up to the ``__init__`` the constructor ran (a body that
-    keeps ``self`` in a local or a closure of such a frame has the instance)."""
+    keeps ``self`` in a local or a closure of such a frame has the instance).
+
+    The frames are found from the one that made the call up to the ``_initialise`` of the stand-in, however
+    many they are. A call made on another thread (a body that starts one and waits for it) has no such frame
+    above it, so its own frames are given the instance, and the frames of the thread that waits are found
+    from that thread's stack down to the ``_initialise`` of the stand-in."""
     frames = []
     # Up from the ``__init__`` of the native model (``_install_init``) that called ``_shim_init``.
     frame = sys._getframe(3)
-    for _ in range(_REBIND_DEPTH):
-        if frame is None:
-            return
-        if frame.f_code is _initialise.__code__:
-            break
+    code = _initialise.__code__
+    while frame is not None and not (frame.f_code is code and _anchored(frame, standin)):
         frames.append(frame)
         frame = frame.f_back
-    else:
-        return
+    if frame is None:
+        frames.extend(_below_the_body(standin))
+    failed = 0
     for frame in frames:
         try:
             _bound(frame, standin, real)
         except Exception:  # noqa: BLE001 - a frame that cannot be changed keeps the stand-in, which forwards
-            continue
+            failed += 1
+    if failed:
+        warnings.warn(
+            f"{failed} frame(s) of the __init__ of {object.__getattribute__(standin, '_kind').__name__} could "
+            "not be given the built instance and still hold the stand-in, which forwards to it but is not it "
+            "(type(self) is not the class there)", RuntimeWarning, stacklevel=4)
 
 
 def _initialise(kind: type, args: tuple, data: dict, skip: bool) -> Any:
@@ -415,6 +496,7 @@ def _initialise(kind: type, args: tuple, data: dict, skip: bool) -> Any:
     the constructor returns."""
     standin = object.__new__(_standin_class(kind))
     _Standin.__init__(standin, kind)
+    held = sys.getrefcount(standin)
     init = inspect.getattr_static(kind, "__init__")
     init = getattr(init, "__protocore_init__", init)
     init(standin, *args, **data)
@@ -423,6 +505,13 @@ def _initialise(kind: type, args: tuple, data: dict, skip: bool) -> Any:
         raise _unbuilt(
             f"{kind.__name__}.__init__ returned without calling super().__init__(): a native model is built "
             "whole by that call, and there is no empty instance to hand back (area types)")
+    # A reference to the stand-in kept from before the call: what it was given with ``object.__setattr__``
+    # after the call is the instance's, and so is what it is given after the body.
+    put = object.__getattribute__(standin, "__dict__")
+    if put:
+        real.__dict__.update(put)
+    if sys.getrefcount(standin) > held:
+        object.__setattr__(standin, "__dict__", real.__dict__)
     if skip:
         _track(real)
     return real
@@ -457,6 +546,9 @@ def _shim_init(self: Any, native: type, args: tuple, data: dict) -> None:
             for name, value in put.items():
                 setattr(made, name, value)
             put.clear()
+            # What the body put in the stand-in's own dictionary is dropped by the call, as on the pin
+            # (a dictionary the body asked for before keeps what it had).
+            object.__setattr__(self, "__dict__", {})
             object.__setattr__(self, "_real", made)
             _rebind(self, made)
             return
@@ -512,6 +604,7 @@ def _unbound(cls: type, name: str) -> Any:
 def _custom_init(cls: type, native: type, post_init: bool) -> None:
     """A class with an ``__init__`` of its own: the body runs first (on a stand-in), and
     ``super().__init__(**data)`` builds the instance and calls ``model_post_init``."""
+    _prepare_frames()
     _install_init(native)
     built = cls.__dict__["__new__"]
     setattr(cls, _CUSTOM, (built, post_init))
