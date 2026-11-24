@@ -37,7 +37,10 @@ GOLDEN = REPO_ROOT / "export" / "gate" / "golden"
 LOCK = REPO_ROOT / "export" / "gate" / "requirements.lock"
 REFERENCE_ENV = REPO_ROOT / "export" / "gate" / "reference_env.toml"
 VENVS = REPO_ROOT / "target" / "gate"
-STAMPS = REPO_ROOT / "target" / "gate" / "golden-checked"
+#: Where the passed checks are noted. On the CI (``GATE_REFERENCE_CACHE``, set by scripts/gate_container.sh) a
+#: directory of the trust class's cache that the runner's cleaning of ``target/`` leaves alone; else ``target/``.
+STAMPS = (Path(os.environ["GATE_REFERENCE_CACHE"]) / "golden-checked" if os.environ.get("GATE_REFERENCE_CACHE")
+          else REPO_ROOT / "target" / "gate" / "golden-checked")
 
 sys.path.insert(0, str(SCRIPTS))
 

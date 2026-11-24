@@ -472,7 +472,7 @@ self-hosted runner is down:
 | `fuzz` | hosted | every target of `fuzz/` (`cargo fuzz list`) for 60 s, `-rss_limit_mb=4096 -timeout=30`, cargo-fuzz 0.13.2 on the pinned nightly; a crash, leak, OOM or timeout fails the job, the input is kept as an artifact |
 | `pr-review`, `approve` | hosted | pull requests only: see "who runs what where" |
 | `wheels` | self-hosted | `wheels.yml`: the manylinux_2_28 wheels, the sdist, the gate's wheel, their manifest, the smoke |
-| `gate` | self-hosted | the whole of `scripts/gate.sh` on `python` (3.14.3, the version the owner's hosts run), on the wheels of `wheels` |
+| `gate` | self-hosted | the groups of `scripts/gate.sh` the `lint` job does not run (`rust`, `checks`, `upstream`, `bench`) on `python` (3.14.3, the version the owner's hosts run), on the wheels of `wheels`. `lint` is not run twice: the hosted job runs the same script on the same toolchain, on every push and every pull request of the repository, and the one self-hosted runner has a queue |
 | `matrix` (3.12.13, 3.13.12) | self-hosted | `scripts/gate_matrix.sh <version>` (the binding's tests and the pin's suite), on the same wheels |
 | `debug` | self-hosted | `scripts/gate_debug.sh`: the areas `stream`, `dispatch` (with `test_deep_nesting_guard.py` and the cancellation tests) and `integration` and `tests/scenarios/test_stop.py` of the pin on debug wheels (`GATE_WHEEL_PROFILE=debug`: both wheels without `--release`, debug assertions on). A `debug_assert!` that a race trips (a panic) is an open failure of its node: the job is red until it is fixed, never hidden |
 
@@ -523,7 +523,8 @@ runs where:
   under `GATE_CI_CACHE_ROOT/<class>` (the runner's unit sets the root): cargo
   and rustup homes, uv's cache and interpreters, checked downloads, and a
   `target/` per job slot (cargo's builds, the gate's venvs and reference
-  cache). A trusted build never reads what a pull request could have written.
+  cache), the reference results and golden stamps that outlive it, and the
+  wheels one run hands from job to job. A trusted build never reads what a pull request could have written.
   The checkout itself is fresh for every job (no `clean: false`). The
   job-completed hook removes containers a cancelled job left and keeps the
   runner's directory under 60 GB (the `pr` cache goes first).
@@ -558,6 +559,49 @@ runs where:
   pull requests (an approved one could leave something for the next one, never
   for main). The hosted jobs are fresh machines; the hosted `lint` job's cargo
   cache is saved from main only.
+
+### CI: how the run keeps its time
+
+A push to main runs fifteen checks, all of them on every push (lint, miri, fuzz,
+stack depth, debug wheels, the three builds of the wheel build, six smoke legs,
+gate 3.14, matrix 3.12 and 3.13). The one self-hosted runner takes one job at a
+time, so the time of a run is the sum of the self-hosted jobs, and what is kept
+or done together is what shortens it, none of it a check dropped or moved to a
+schedule:
+
+- **The three fat-LTO builds run side by side** (`wheels.yml`, step "Wheels"):
+  x86_64 release, x86_64 gate and aarch64 release, each a container of its own
+  (`--memory=10g --cpus=4`) with its own cargo target directory. Each is waited
+  for; one that fails fails the step. The bench still measures the gate's wheel,
+  built with the release profile (fat LTO, one codegen unit) like the one that
+  ships.
+- **The wheels do not go through the artifact store between jobs of one run on
+  the machine.** The wheels job keeps `wheels-x86_64` and `wheels-aarch64` under
+  `<cache>/handoff/<run id>/` (`gate_container.sh --handoff put`); the smoke,
+  matrix and gate jobs copy them from there (`--handoff get`) and download the
+  artifact only when they are not there (another machine, a cleaned cache). Both
+  ways end in the manifest check of `run_upstream_tests.py` / `gate_wheel_smoke.sh`.
+- **The reference result and the golden stamps outlive `target/`.** The
+  job-completed hook empties the slots' `target/` directories when the runner's
+  directory passes its cap; the reference result of the pin's suite (key: pin,
+  `export/UPSTREAM`, lock, interpreter, `reference_env.toml`, plugin, ceilings,
+  test paths, container image) and the passed golden checks are also kept under
+  `/cache/gate-reference` (`GATE_REFERENCE_CACHE`), which that cleaning leaves
+  alone. A key that changed makes the result again; `GATE_FRESH=1` too.
+- **`lint` runs once**, in the hosted job.
+- **The areas' checks run beside the cargo steps** (`scripts/gate.sh`: Python on the
+  tree and the pin, started with the reference result and read where they always
+  were, after `lint` and `rust`; their summary lines keep their order). A run of
+  `checks` alone starts them where it did before.
+- **Every concurrent job has a slot of its own** (`matrix-<version>`,
+  `smoke-<cpXYZ>`, the builds above), and the tools are installed under a lock,
+  so a second runner can take jobs of the same run. A second runner shares
+  `GATE_CI_CACHE_ROOT` with the first (the wheels one job hands over are found
+  there; without it the jobs download the artifact as before), and its
+  job-completed hook must remove only the containers of its own runner: every
+  container carries `protocore-rust-ci` and `protocore-rust-ci-runner=<RUNNER_NAME>`.
+  The self-hosted jobs ask for the cores and the memory of the machine in
+  `GATE_DOCKER_ARGS`; two runners together must fit the host.
 
 ### CI: pins and the manifest
 
@@ -600,10 +644,9 @@ self-hosted runner). `scripts/gate_manylinux.sh [--arch x86_64|aarch64]
 2.28), abi3 for CPython 3.12 and later, fat LTO - x86_64 in
 `quay.io/pypa/manylinux_2_28_x86_64`, aarch64 cross-compiled in
 `ghcr.io/rust-cross/manylinux_2_28-cross` (the image maturin-action uses),
-both by digest, through `gate_container.sh` (slot `wheels`). `auditwheel
+both by digest, through `gate_container.sh` (a slot per build, `wheels-<arch>-<release|gate|sdist>`: its own cargo target directory and its own container files). `auditwheel
 show` must call each wheel `manylinux_2_28_<arch>`. The containers run under
-dockerd, outside the runner's limits, so the job gives them `--memory=16g
---cpus=6` (`GATE_DOCKER_ARGS`; the gate's jobs 20 GB and 8 CPUs). The sdist
+dockerd, outside the runner's limits, so the job gives them limits of their own (`GATE_DOCKER_ARGS`: `--memory=10g --cpus=4` for each of the three builds, which run side by side - each is one single-threaded fat-LTO link of about 4.5 GB, so the three take what the slowest takes, 11 minutes of 30 - the rest of the job's containers `--memory=16g --cpus=6`; the gate's jobs 20 GB and 8 CPUs). The sdist
 must carry the manifests, the lock, `rust-toolchain.toml`, the licences and
 the Python package. With `gate-wheel` the job also builds the gate's wheel
 (feature `gate`). `scripts/gate_wheel_smoke.sh <arch> <cp312|cp313|cp314>
@@ -642,11 +685,13 @@ job; every outside action pinned to a commit; each job's `if:` (the fork
 guard, the pull-request jobs, the approval for every self-hosted job);
 `approve` in `self-hosted-pr`, failing closed; `GATE_CI_CLASS`; the
 self-hosted jobs run the repository's code in containers only (above), with
-limits, on a fresh checkout; `gate` runs every group of `ALL_STEPS` through
-`gate_ci.sh`, which maps 0 / 3 / anything else, and the upstream verdict is
+limits, on a fresh checkout; every group of `ALL_STEPS` runs in one job and none twice (`lint` in
+the hosted job, the others in `gate`) through `gate_ci.sh`, which maps 0 / 3 / anything else, and the upstream verdict is
 `upstream_verdict`; `matrix` is `reference_env.toml`'s `matrix`; both take the
 wheels job's wheels through `GATE_WHEELS_FROM`, verified against the manifest;
-the gate job's interpreters and `cargo fetch`; `cargo deny`; the hardening
+the builds run side by side with each one waited for, each with a slot of its
+own; the smoke, matrix and gate jobs take the wheels from the machine first and
+download the artifact otherwise; the gate job's interpreters and `cargo fetch`; `cargo deny`; the hardening
 jobs' commands; the debug job; the pins (digests, sha256s, uv's version, a
 dated nightly) and no unpinned download or image by tag; the upstream checkout
 beside the repository with its history; the scripts and files the steps name

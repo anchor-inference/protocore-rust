@@ -138,3 +138,62 @@ def test_the_manifest_command_refuses_a_replaced_byte(tmp_path) -> None:
                          capture_output=True, text=True)
     assert bad.returncode == 1
     assert "refused: " in bad.stderr and "sdist/protocore_rust-0.tar.gz has sha256" in bad.stderr
+
+
+def _stub_gate(tmp_path: Path, checks_exit: int = 0) -> tuple[Path, dict]:
+    """``scripts/gate.sh`` in a small git tree whose cargo and checks only take a second and say when they ran."""
+    repo = tmp_path / "repo"
+    for relative, text in (
+            ("scripts/gate.sh", (ROOT / "scripts" / "gate.sh").read_text(encoding="utf-8")),
+            (".gitignore", "target/\n"),
+            ("export/UPSTREAM", "commit=" + "b" * 40 + "\n"),
+            ("export/scripts/clean_stale_extensions.py", "print('none')\n"),
+            ("export/scripts/_gate_checks.py",
+             "import os, sys, time\nopen(os.environ['STUB_EVENTS'], 'a').write(f'checks start {time.time()}\\n')\n"
+             "time.sleep(1.5)\nopen(os.environ['STUB_EVENTS'], 'a').write(f'checks end {time.time()}\\n')\n"
+             f"print('alpha            PASS (ok)')\nprint('beta             PASS (ok)')\nsys.exit({checks_exit})\n")):
+        path = repo / relative
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(text, encoding="utf-8")
+    (repo / "scripts" / "gate.sh").chmod(0o755)
+    bin_dir = tmp_path / "bin"
+    bin_dir.mkdir()
+    cargo = bin_dir / "cargo"
+    cargo.write_text("#!/usr/bin/env bash\n"
+                     "echo \"cargo $1 start $(date +%s.%N)\" >> \"$STUB_EVENTS\"; sleep 1; "
+                     "echo \"cargo $1 end $(date +%s.%N)\" >> \"$STUB_EVENTS\"\n", encoding="utf-8")
+    cargo.chmod(0o755)
+    for command in (("init", "-q"), ("add", "-A"), ("-c", "user.name=t", "-c", "user.email=t@example.invalid", "commit",
+                                                    "-qm", "t")):
+        subprocess.run(["git", "-C", str(repo), *command], check=True, capture_output=True)
+    env = {k: v for k, v in os.environ.items() if k not in ("PROTOCORE_UPSTREAM_REV", "GATE_STEPS")}
+    env.update({"PATH": f"{bin_dir}:{os.environ['PATH']}", "HOME": str(tmp_path / "home"),
+                "STUB_EVENTS": str(tmp_path / "events"), "GATE_LOG_DIR": "target/gate"})
+    return repo, env
+
+
+def _events(tmp_path: Path) -> dict[str, float]:
+    return {" ".join(line.split()[:-1]): float(line.split()[-1])
+            for line in (tmp_path / "events").read_text(encoding="utf-8").splitlines()}
+
+
+@pytest.mark.parametrize(("checks_exit", "verdict", "code"), [(0, "PASS", 0), (3, "RED", 3), (1, "FAIL", 1)])
+def test_the_checks_run_beside_the_cargo_steps_and_their_lines_come_after_them(tmp_path, checks_exit, verdict, code):
+    repo, env = _stub_gate(tmp_path, checks_exit)
+    done = subprocess.run([str(repo / "scripts" / "gate.sh")], cwd=repo, capture_output=True, text=True,
+                          env={**env, "GATE_STEPS": "lint,checks"})
+    events = _events(tmp_path)
+    assert events["checks start"] < events["cargo fmt end"] or events["checks start"] < events["cargo clippy end"]
+    assert events["checks start"] < max(v for k, v in events.items() if k.endswith(" end") and k.startswith("cargo"))
+    lines = [line.split()[0] for line in done.stdout.splitlines() if line.startswith(("fmt", "clippy", "alpha", "beta"))]
+    assert lines == ["fmt", "clippy", "clippy", "alpha", "beta"], done.stdout
+    assert done.returncode == code and verdict in done.stdout.splitlines()[-1], done.stdout
+
+
+def test_checks_alone_run_where_they_always_did(tmp_path):
+    repo, env = _stub_gate(tmp_path)
+    done = subprocess.run([str(repo / "scripts" / "gate.sh")], cwd=repo, capture_output=True, text=True,
+                          env={**env, "GATE_STEPS": "checks"})
+    assert done.returncode == 0, done.stdout
+    assert "alpha            PASS (ok)" in done.stdout and "checks start" in _events(tmp_path)
+    assert not (repo / "target" / "gate" / "checks.out").exists()
