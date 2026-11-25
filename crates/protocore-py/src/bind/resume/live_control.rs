@@ -16,6 +16,7 @@
 //! ([`register_slots`]); a list a host assigns to a queue is the queue
 //! (`engine::state_list`, "a plain list assigned to a live-control queue").
 
+use crate::types::pydantic::depythonize;
 use protocore::contracts::runtime_constants::QueueDrainMode;
 use protocore::contracts::types::{IMAGE_REFS_METADATA_KEY, QUEUED_ITEMS_METADATA_KEY};
 use protocore::runtime::live_control::{
@@ -26,7 +27,6 @@ use protocore::runtime::query_engine::QueryEngine;
 use pyo3::exceptions::{PyTypeError, PyValueError};
 use pyo3::prelude::*;
 use pyo3::types::{PyBool, PyDict, PyList, PyString, PyTuple};
-use pythonize::depythonize;
 use serde_json::{Map, Value};
 
 use super::dataclass::{FieldDefault, shape};
