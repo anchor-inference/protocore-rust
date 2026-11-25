@@ -734,11 +734,28 @@ page of the area that has them under "Known differences".
     exceeded)`), and gives up `copy.deepcopy` one or two levels later than the pin
     (`RecursionError`, measured from 495 or 496 levels on the pin and from 496
     or 497 on the wheel, by interpreter and by call). No depth ends the
-    process: 10 000 and 100 000 containers are a named error from every way of
-    using a model, in a thread with a stack of 2 MiB too
-    (`test_types_nesting_stack.py`). Why not removed: a document in Rust has to
-    be bounded, and holding the caller's object in these fields as well would
-    make a read of them the object's own, a change to every model's
+    process through the wheel's own code: 10 000 and 100 000 containers are a
+    named error from every way of using a model, in a thread with a stack of
+    2 MiB too, and a document of 254 or 255 levels is held, copied, written
+    and read back in a thread of 256 KiB (`test_types_nesting_stack.py`).
+    What does end a small thread is code the wheel calls, with the pin's
+    model as with this one:
+    - the serializer of `pydantic_core` that writes `ToolCall.arguments` (the
+      caller's own object) with `model_dump` and `model_dump_json` recurses on
+      the thread's stack: in a thread of 256 KiB the deepest it survives is
+      169 levels (168 on 3.14; measured on 3.12, 3.13 and 3.14, wheel and pin
+      alike), the next level ends the thread, and a stack of 384 KiB takes 255
+      levels;
+    - the interpreter's own walk over a list the model holds, nested thousands
+      of levels deep: on Python 3.13, whose limit on C recursion is a count and
+      not the stack, `repr()` of a model with a list nested 10 000 deep in
+      `ToolCall.arguments` ends a thread with a stack of 2 MiB, and in a thread
+      of 256 KiB the freeing of such a list (`list_dealloc`) does from about
+      5 350 levels. The interpreter fails there, not the wheel.
+
+    Why not removed: a document in Rust has to be bounded, and holding the
+    caller's object in these fields as well would make a read of them the
+    object's own, a change to every model's
     `dict[str, Any]` that no depth over 254 is worth.
 
 No longer a deviation, so as not to be looked for here: a bundle a host's
