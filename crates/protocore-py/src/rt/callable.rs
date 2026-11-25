@@ -327,7 +327,7 @@ pub(crate) fn turn_event_from_py(value: &Bound<'_, PyAny>) -> PyResult<TurnEvent
                 let kwargs = PyDict::new(value.py());
                 kwargs.set_item("mode", "json")?;
                 let dumped = value.call_method("model_dump", (), Some(&kwargs))?;
-                pythonize::depythonize(&dumped)
+                crate::types::pydantic::depythonize(&dumped)
                     .map_err(|e| pyo3::exceptions::PyValueError::new_err(e.to_string()))?
             }
         };

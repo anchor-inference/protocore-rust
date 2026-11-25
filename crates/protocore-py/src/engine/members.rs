@@ -100,7 +100,7 @@ impl QueryEngineCore {
             (REQUEST_MANIFEST_SCHEMA_KEY, "manifest_schema_version"),
             ("attempt_id", "attempt_id"),
         ] {
-            let value: Value = pythonize::depythonize(&manifest.getattr(attr)?)
+            let value: Value = crate::types::pydantic::depythonize(&manifest.getattr(attr)?)
                 .map_err(|e| pyo3::exceptions::PyTypeError::new_err(e.to_string()))?;
             reference.insert(key.to_owned(), value);
         }

@@ -63,6 +63,15 @@ Pydantic (2.14 from 3.15) answer them. The gate's lock carries pydantic 2.14.4, 
   every stack down to 256 KiB, what the wheel's own code does with a deep value is a refusal or an
   answer, and what ends such a thread is the interpreter's own (the `repr` and the freeing of a list
   nested thousands deep), with the pin as with the wheel.
+- A class with an `__init__` of its own that is made while the collector frees a dead sibling at the one
+  point between finding the set of classes over the native model and adding to it is counted too (the
+  registry keeps the emptied set), so the shim stays under it; the collector's threshold swept to 32
+  lost the class in 200 rounds of 200 on 3.12 and 3.13.
+- A document of 254 levels written as JSON (`model_dump_json` of `ToolResult.metadata`) no longer ends a
+  thread of 256 KiB: every read of a Python object into serde data in the crate runs on a heap segment
+  when the thread is short of stack. What still ends such a thread at that size is `pydantic_core`'s
+  serializer over `ToolCall.arguments` from 170 levels (168 on 3.14), as for the pin, and the interpreter's
+  own `repr`/freeing of a list nested thousands deep (deviation 26).
 - A failing look in `QueryEngine.sync` keeps the watch of the messages and reports the first error.
 - The reference result of the gate is cached by the runner's files too; the ceilings of tracked
   objects at import are per interpreter (3.15 included); `export/gate/requirements.lock` is made by

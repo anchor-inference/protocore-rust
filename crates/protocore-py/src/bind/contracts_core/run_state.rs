@@ -814,8 +814,9 @@ impl protocore::contracts::run_state::RecoveryBudgetState for HostRecoveryBudget
             if held.is_none() {
                 return Ok(seed.pending().cloned());
             }
-            let raw: serde_json::Value = pythonize::depythonize(&held.call_method0("to_dict")?)
-                .map_err(|e| pyo3::exceptions::PyValueError::new_err(e.to_string()))?;
+            let raw: serde_json::Value =
+                crate::types::pydantic::depythonize(&held.call_method0("to_dict")?)
+                    .map_err(|e| pyo3::exceptions::PyValueError::new_err(e.to_string()))?;
             Ok(protocore::contracts::recovery::RecoveryBudget::from_dict(
                 &raw,
             ))

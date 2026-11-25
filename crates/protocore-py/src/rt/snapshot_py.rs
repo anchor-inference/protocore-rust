@@ -537,7 +537,7 @@ pub(crate) fn event_in_set_order<'e>(
         .collect::<PyResult<Vec<_>>>()?;
     let ordered = pyo3::types::PySet::new(py, items)?
         .iter()
-        .map(|id| Ok(pythonize::depythonize::<Value>(&id)?))
+        .map(|id| Ok(crate::types::pydantic::depythonize::<Value>(&id)?))
         .collect::<PyResult<Vec<Value>>>()?;
     if ordered == *ids {
         return Ok(event);

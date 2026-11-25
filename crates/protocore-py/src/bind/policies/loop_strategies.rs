@@ -11,6 +11,7 @@
 
 use std::sync::Arc;
 
+use crate::types::pydantic::depythonize;
 use futures::future::BoxFuture;
 use protocore::contracts::llm::{LLMRequest, ProviderDelta};
 use protocore::contracts::runtime_constants::LoopConstants;
@@ -24,7 +25,6 @@ use protocore::runtime::loop_strategies::{
 use pyo3::exceptions::{PyRecursionError, PyStopAsyncIteration, PyValueError};
 use pyo3::prelude::*;
 use pyo3::types::{PyDict, PyTuple};
-use pythonize::depythonize;
 
 use crate::types::pydantic::to_py;
 use serde_json::{Map, Value};

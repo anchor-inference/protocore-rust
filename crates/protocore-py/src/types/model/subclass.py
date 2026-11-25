@@ -634,7 +634,10 @@ def _watch(cls: type, native: type) -> None:
                 users.discard(ref)
                 if users:
                     return
-                del _USERS[native]
+                # The empty set stays in ``_USERS``: ``_watch`` may hold it already (it took it, and has not
+                # yet added the new class's reference to it), and a set taken out of ``_USERS`` here would
+                # take that reference to nothing that counts it. ``_install_init``, which runs after
+                # ``_watch``, finds the shim off and puts it back.
                 if getattr(native.__dict__.get("__init__"), "__protocore_shim__", False):
                     del native.__init__
         except Exception:  # noqa: BLE001 - the interpreter is shutting down: nothing is left to take off

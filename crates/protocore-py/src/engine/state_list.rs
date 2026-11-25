@@ -1317,7 +1317,7 @@ fn json_map(
     if !value.is_instance_of::<PyDict>() {
         return Err(cannot_hold(list, item, "not a dict"));
     }
-    pythonize::depythonize(value).map_err(|e| cannot_hold(list, item, &e.to_string()))
+    crate::types::pydantic::depythonize(value).map_err(|e| cannot_hold(list, item, &e.to_string()))
 }
 
 /// A spec whose list is the engine state's field `$field` of `$item`s.
@@ -1537,7 +1537,7 @@ state_list_spec!(
     |item: &Bound<'_, PyAny>| -> PyResult<SessionGrant> {
         const LIST: &str = "session_grants";
         if plain_data(item) {
-            let value: serde_json::Value = pythonize::depythonize(item)
+            let value: serde_json::Value = crate::types::pydantic::depythonize(item)
                 .map_err(|e| cannot_hold(LIST, item, &e.to_string()))?;
             return Ok(SessionGrant::Value(value));
         }

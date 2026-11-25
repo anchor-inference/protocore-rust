@@ -47,7 +47,7 @@ def _pinned() -> Path:
 def _run(script: str, *args: str) -> subprocess.CompletedProcess[str]:
     return subprocess.run(
         [sys.executable, "-P", str(SCRIPTS / script), *args, "--upstream", str(_pinned())],
-        capture_output=True, text=True, cwd=str(REPO_ROOT),
+        capture_output=True, text=True, cwd=str(REPO_ROOT), env={**os.environ, "PYTHONDONTWRITEBYTECODE": "1"},
     )
 
 

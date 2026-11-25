@@ -32,7 +32,7 @@ fn to_host<'py>(py: Python<'py>, interrupt: &PendingInterrupt) -> PyResult<Bound
 /// The crate's `PendingInterrupt` of one of the facade's (its `to_dict()`).
 pub(crate) fn from_host(interrupt: &Bound<'_, PyAny>) -> PyResult<PendingInterrupt> {
     let data = interrupt.call_method0("to_dict")?;
-    let data: Map<String, Value> = pythonize::depythonize(&data).map_err(|e| {
+    let data: Map<String, Value> = crate::types::pydantic::depythonize(&data).map_err(|e| {
         PyTypeError::new_err(format!(
             "a pending interrupt whose payload is not JSON cannot be held by the native \
              engine: {e}"
@@ -68,7 +68,7 @@ fn payload_of(payload: Option<&Bound<'_, PyAny>>) -> PyResult<Map<String, Value>
         .import("builtins")?
         .getattr("dict")?
         .call1((payload,))?;
-    pythonize::depythonize(&dict).map_err(|e| {
+    crate::types::pydantic::depythonize(&dict).map_err(|e| {
         PyTypeError::new_err(format!(
             "an interrupt payload that is not JSON cannot be held by the native engine: {e}"
         ))

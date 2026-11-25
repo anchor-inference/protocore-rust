@@ -569,7 +569,7 @@ impl QueryEngineCore {
             if value.is_none() {
                 continue;
             }
-            if let Ok(value) = pythonize::depythonize::<Value>(&value) {
+            if let Ok(value) = crate::types::pydantic::depythonize::<Value>(&value) {
                 read.insert(key.to_owned(), value);
             }
         }
