@@ -4,7 +4,8 @@
 """A value nested 10 000 or 100 000 containers deep is refused loudly, and never takes the process down.
 
 Every way of using a model (``test_types_nesting_limits_probe.py``, its ``--stack`` form) is asked of a value
-far past every limit on the way, in the main thread and in a thread with a stack of 1 MiB (a thread pool's worker) of its own. A native
+far past every limit on the way, in the main thread and in a thread with a stack of 2 MiB (what a thread pool's worker has; the pin's
+own reader gives up below that on 3.12). A native
 walk that recursed without a bound would overflow the stack and end the process: the child's exit status says so.
 """
 from __future__ import annotations
@@ -69,6 +70,6 @@ def test_the_deep_value_is_refused_as_the_pin_refuses_it(depth: int) -> None:
 
 
 def test_the_same_in_a_thread_with_a_small_stack() -> None:
-    found = run(10_000, "--thread-stack-kb", "1024")
+    found = run(10_000, "--thread-stack-kb", "2048")
     assert len(found) > 100
     loud(found)

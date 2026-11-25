@@ -712,7 +712,7 @@ page of the area that has them under "Known differences".
     exceeded)`), and gives up `copy.deepcopy` 1 or 2 levels later than the pin
     (`RecursionError` at 496 and 497 levels, the pin's 495). No depth ends the
     process: 10 000 and 100 000 containers are a named error from every way of
-    using a model, in a thread with a stack of 1 MiB too
+    using a model, in a thread with a stack of 2 MiB too
     (`test_types_nesting_stack.py`). Why not removed: a document in Rust has to
     be bounded, and holding the caller's object in these fields as well would
     make a read of them the object's own, a change to every model's
