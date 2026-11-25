@@ -27,7 +27,9 @@ use super::config::{
     MODULE, contract_error, group_invariant_class, invariant_shape, logger, spec_class, spec_data,
 };
 use crate::types::model::ModelInput;
-use crate::types::pydantic::{json_from_py, json_to_py, pydantic_validation_error};
+use crate::types::pydantic::{
+    is_depth_refusal, json_from_py, json_to_py, pydantic_validation_error, refuse_deep_text,
+};
 
 const TITLE: &str = "ConstantGroup";
 const FIELDS: [&str; 6] = [
@@ -41,6 +43,15 @@ const FIELDS: [&str; 6] = [
 
 fn invalid(py: Python<'_>, message: String) -> PyErr {
     pydantic_validation_error(py, TITLE, &message)
+}
+
+/// Whether `text` is JSON the reference's reader reads: serde reads it, or it
+/// is nested past what serde reads and the reference's reader takes it.
+fn reads_as_json(py: Python<'_>, text: &str) -> bool {
+    match serde_json::from_str::<Value>(text) {
+        Ok(_) => true,
+        Err(error) => is_depth_refusal(&error) && refuse_deep_text(py, TITLE, text).is_ok(),
+    }
 }
 
 /// A refusal of the group's own reading, worded as the pin words it (one
@@ -565,9 +576,7 @@ impl PyConstantGroup {
             };
             let read = bytes
                 .and_then(|bytes| String::from_utf8(bytes).ok())
-                .filter(|text| {
-                    !text.starts_with('\u{feff}') && serde_json::from_str::<Value>(text).is_ok()
-                });
+                .filter(|text| !text.starts_with('\u{feff}') && reads_as_json(py, text));
             match read {
                 Some(text) => text,
                 None => {
@@ -584,9 +593,17 @@ impl PyConstantGroup {
             }
         };
         let read = (|| -> PyResult<Self> {
-            let document: Value = serde_json::from_str(&text)
-                .map_err(|error| invalid(py, format!("Invalid JSON: {error}")))?;
-            let mapping = json_to_py(py, &document)?;
+            let mapping = match serde_json::from_str::<Value>(&text) {
+                Ok(document) => json_to_py(py, &document)?,
+                // Nested past what serde reads: the reference's reader says
+                // whether it is a document (it stops at 200 levels), and
+                // Python's reads it.
+                Err(error) if is_depth_refusal(&error) => {
+                    refuse_deep_text(py, TITLE, &text)?;
+                    py.import("json")?.call_method1("loads", (&text,))?.unbind()
+                }
+                Err(error) => return Err(invalid(py, format!("Invalid JSON: {error}"))),
+            };
             crate::types::model_input::require_mapping(
                 py,
                 crate::types::model_input::Title::Class(cls),

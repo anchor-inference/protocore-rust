@@ -686,6 +686,39 @@ page of the area that has them under "Known differences".
     (the tables of the module are attributes of the class), so a class made in a
     function is freed with its instances (`test_types_custom_init_memory.py`).
 
+26. **A value nested 254 or more levels deep in a field the model holds as a
+    document, and `copy.deepcopy` of a mirrored one near the interpreter's
+    limit.** The pin keeps any depth in an `Any` or `dict[str, Any]` field its
+    validators leave alone (they are `Message.metadata`, a tool result block's
+    metadata, `ToolResult.ui_payload` and `Event.payload`, which refuse past 200
+    levels by name, on both sides) and refuses only to write it as JSON from 256
+    levels of a `dict[str, Any]` (`ValueError: Circular reference detected (depth
+    exceeded)`, and `copy.deepcopy` from about 495, a `RecursionError`). A native
+    model holds such a field in Rust, as a document of at most 256 containers
+    (`pydantic::DOCUMENT_DEPTH`), so a value nested deeper than the document
+    holds is a `ValidationError` at construction, `model_validate` and
+    `model_copy(update=)`, `nested deeper than 256 levels - gave up at $.<path>`,
+    where the pin constructs, dumps in python mode and copies it. Measured, from
+    which nesting of the value (Python 3.12 and 3.14 alike; `test_types_nesting_limits.py`,
+    `REFUSED_FROM`): `Message.reasoning_items` 254; a key the model does not
+    declare (the pin ignores it), `Session.metadata`, `SubagentResult.metadata`,
+    `ToolParameterSchema.properties`, `ToolResult.metadata` 255. Up to those
+    depths every use of the model answers as the pin does, and a value written as
+    JSON from 256 levels is the pin's refusal where the model writes it at all.
+    A field the model also holds as the caller's own object (`ToolCall.arguments`,
+    measured) takes any depth, writes as the pin does
+    (255 levels, and from 256 the pin's `PydanticSerializationError`, `Error
+    serializing to JSON: ValueError: Circular reference detected (depth
+    exceeded)`), and gives up `copy.deepcopy` one or two levels later than the pin
+    (`RecursionError`, measured from 495 or 496 levels on the pin and from 496
+    or 497 on the wheel, by interpreter and by call). No depth ends the
+    process: 10 000 and 100 000 containers are a named error from every way of
+    using a model, in a thread with a stack of 2 MiB too
+    (`test_types_nesting_stack.py`). Why not removed: a document in Rust has to
+    be bounded, and holding the caller's object in these fields as well would
+    make a read of them the object's own, a change to every model's
+    `dict[str, Any]` that no depth over 254 is worth.
+
 No longer a deviation, so as not to be looked for here: a bundle a host's
 `build_context` returns with budgets other than the engine's rc's sizes the
 request's output from them, and a turn without a replacement sizes it from
@@ -1065,6 +1098,26 @@ Each now behaves as the pin, with a test that fails on `72246ae4`.
   accepts was read where the pin refuses it. It is read by
   `pydantic_core.from_json`, and a text it refuses is the pin's `ValidationError`
   (`json_invalid`). Test: `test_types_validate_json_input.py`.
+- **A JSON text nested past the reference's reader** (200 levels, `json_invalid`,
+  "recursion limit exceeded at line 1 column N") was read where the reader of the
+  wheel is not that one. `Message.model_validate_json` of an array nested past 200
+  (up to about 990, where Python's reader gave up) answered `model_type` and not
+  `json_invalid`; the same of every native model, of `ConstantGroup` and of a
+  subclass without fields of its own, as `str`, `bytes` and `bytearray`, and with
+  an integer past 64 bits in the text (which goes to Python's reader whole). A text
+  serde cannot read (past 128 levels) is asked of `pydantic_core.from_json` first,
+  and its refusal is the model's `ValidationError`. Test: `test_types_json_nesting.py`.
+- **`model_dump_json` of a field nested 127 levels or more** was a `ValueError`
+  (`recursion limit exceeded at line 1 column N`): the dump was read back through
+  serde to be written again. It answers up to the 255 levels the pin's writer
+  reaches; a mirrored mapping nested deeper is the pin's `PydanticSerializationError`
+  with the pin's words (the name of the error that was raised, not always
+  `PydanticSerializationError`). A field the pin validates (`Message.metadata`,
+  200 levels) was refused at 200 and `ToolResult.ui_payload`, `Event.payload` at 199
+  (the document's 200 levels counted from the model, not from the field), a field it
+  does not at 198 to 199, with a wording of its own; the document holds 256. Test:
+  `test_types_nesting_limits.py` (every use of twelve fields at 22 depths, a
+  snapshot's history resumed and written again), `test_types_nesting_stack.py`.
 - **The native model's `__init__`** (the one `super().__init__()` reaches) ran two
   Python frames on every construction of a native class once a class with an
   `__init__` of its own was made, and stayed after the last such class was freed. It

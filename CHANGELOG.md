@@ -25,6 +25,12 @@ Pydantic (2.14 from 3.15) answer them. The gate's lock carries pydantic 2.14.4, 
 
 ### Models, snapshots and the gate since 2.0.0b2
 
+- A JSON text nested past the reference's reader (200 levels) is its `json_invalid` for every native model,
+  `ConstantGroup` and a subclass, as `str`, `bytes` and `bytearray` (an array past 200 was a `model_type`
+  refusal); `model_dump_json` of a field nested 127 levels or more answers (it was a `ValueError`), and a field
+  the pin validates at 200 levels is accepted at 200 (it was refused at 199 and 200). A field nested past 254
+  levels that the model holds as a document is refused loudly where the pin keeps it (deviation 26); 10 000 and
+  100 000 containers end in a named error from every use of a model.
 - A subclass of a native model with an `__init__` of its own: the body runs before the
   validation, with positional arguments, changed keywords and the pin's order of the
   validators, `model_post_init` and the `after` validators; `super().__init__()` hands the
