@@ -9,7 +9,7 @@ use pyo3::PyClass;
 use pyo3::exceptions::PyValueError;
 use pyo3::prelude::*;
 use pyo3::types::{PyDict, PyFloat, PyList, PyModule, PyString, PyTuple};
-use pythonize::{depythonize, pythonize};
+use pythonize::pythonize;
 use serde::Serialize;
 use serde::de::DeserializeOwned;
 use serde_json::Value;
@@ -365,6 +365,18 @@ pub fn copied_containers<'py>(
         }
         Ok(obj.clone())
     })
+}
+
+/// A Python object read as serde data, as `pythonize::depythonize` reads it, on a stack the depth of the object
+/// cannot overrun. `depythonize` recurses on the thread's stack, four frames to a level, and a document a model
+/// holds is up to [`DOCUMENT_DEPTH`] levels (the JSON text of a dump of 255 levels read back: 254 levels of
+/// `ToolResult.metadata` ended a thread of 256 KiB): below [`protocore::exec::stack::RED_ZONE`] it runs on a heap
+/// segment. Every read of a Python object into serde data in the crate is this one.
+pub fn depythonize<'a, 'py, T>(obj: &'a Bound<'py, PyAny>) -> Result<T, pythonize::PythonizeError>
+where
+    T: serde::Deserialize<'a>,
+{
+    protocore::exec::stack::deep(|| pythonize::depythonize(obj))
 }
 
 /// Convert a Python object to JSON.

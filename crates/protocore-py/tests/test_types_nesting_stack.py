@@ -115,3 +115,63 @@ def test_the_repr_of_a_list_nested_10_000_deep_is_the_interpreters_and_the_pins(
     assert wheel.returncode == pin.returncode, (wheel.returncode, pin.returncode)
     if wheel.returncode == 0:
         assert wheel.stdout == pin.stdout
+
+
+#: The operations that write a value the model holds: ``ToolCall.arguments`` is the caller's own object, and those are
+#: written by ``pydantic_core``'s serializer, which recurses on the stack by itself: 170 levels of it end a thread of 256 KiB (169 on 3.14)
+#: (the pin's model with the same ``pydantic_core``, at the same depth: it is that library's, which the wheel calls).
+HELD_WRITES = ("dump", "dump_json_mode", "dump_json")
+HELD_OPERATIONS = ("ctor", "validate", "validate_json", "copy", "copy_deep", "deepcopy", "eq")
+
+
+@pytest.mark.parametrize("depth", [254, 255])
+def test_a_document_as_deep_as_a_model_holds_does_not_take_a_thread_of_256_kib_down(depth: int) -> None:
+    """The deepest value the wheel accepts, in a thread with a stack of 256 KiB, through every way of using a model:
+    ``model_validate``, ``model_validate_json``, ``model_dump``, ``model_dump_json``, ``model_copy``, a snapshot of
+    an engine and its resume. Only the wheel is asked: the pin's own dump of 199 levels ends a thread of this size.
+    The walks over the value are bounded by the document's depth; this is what that bound costs the stack."""
+    found = run(depth, "--thread-stack-kb", "256", "--without", "ToolCall.arguments")
+    assert len(found) > 100
+    loud(found)
+    # What the document holds, it holds whole, and writes: at 254 the fields that take 255 containers answer every operation but
+    # the reading of JSON text (the reference's reader gives up past 200 levels); at 255 the field refuses it by name, as it does
+    # at any depth past what it holds, and the process lives.
+    for field in ("ToolResult.metadata", "Session.metadata"):
+        for kind in ("d", "l"):
+            for op in ("ctor", "validate", "dump", "dump_json_mode", "dump_json", "copy", "copy_deep", "deepcopy", "eq", "roundtrip_dict"):
+                answer = found.get(f"{field} {kind} {depth} {op}")
+                if depth == 254:
+                    assert answer == "ok", (field, kind, op, answer)
+                else:
+                    assert answer is None or answer.startswith("ValidationError"), (field, kind, op, answer)
+            for op in ("validate_json", "validate_json_bytes"):
+                assert found[f"{field} {kind} {depth} {op}"].startswith("ValidationError: 1x json_invalid"), (field, kind, op)
+    # The snapshot is resumed, written again and resumed from what was written (a tool call's arguments are a text here).
+    key = f"snapshot history arguments_json {depth}"
+    assert found[key]["ok"] and found[key]["written"] == "ok" and found[key]["again"] == "ok", (key, found[key])
+
+
+@pytest.mark.parametrize("op", HELD_OPERATIONS)
+@pytest.mark.parametrize("kind", ["d", "l"])
+@pytest.mark.parametrize("depth", [254, 255])
+def test_the_field_that_holds_the_callers_object_at_that_depth_does_not_take_a_small_thread_down(depth: int, kind: str, op: str) -> None:
+    """``ToolCall.arguments`` takes any depth and holds the caller's own object: read, copied and compared in a thread of 256 KiB
+    it answers."""
+    done = run_one("ToolCall.arguments", kind, str(depth), op, kilobytes=256)
+    assert done.returncode == 0, f"the process ended with {done.returncode}: {done.stderr[-1500:]}"
+    answer = done.stdout.strip()
+    assert answer == "ok" or answer.startswith(LOUD), answer
+
+
+@pytest.mark.parametrize("op", HELD_WRITES)
+@pytest.mark.parametrize("depth, kilobytes", [(150, 256), (255, 384)])
+def test_the_held_object_is_written_where_the_pins_serializer_writes_it(op: str, depth: int, kilobytes: int) -> None:
+    """The caller's object in ``ToolCall.arguments`` is written by ``pydantic_core``'s serializer, which recurses on the stack by
+    itself: a thread of 256 KiB lives to 169 levels (168 on 3.14) and ends at the next, the pin's model as this one (measured; the
+    pin's end is not asked here), and 384 KiB takes 255. Below those the wheel lives and answers as the pin does."""
+    case = ("ToolCall.arguments", "d", str(depth), op)
+    wheel = run_one(*case, kilobytes=kilobytes)
+    pin = run_one(*case, kilobytes=kilobytes, python=reference_python(), tree=str(pinned_tree()))
+    assert pin.returncode == 0, f"the pin's process ended with {pin.returncode}: {pin.stderr[-1500:]}"
+    assert wheel.returncode == 0, f"the process ended with {wheel.returncode}: {wheel.stderr[-1500:]}"
+    assert wheel.stdout == pin.stdout

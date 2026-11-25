@@ -185,10 +185,13 @@ def snapshot_cases(depths: tuple[int, ...] = (1, 100, 150, 190, 199, 200, 201, 2
     return out
 
 
-def stack(depth: int) -> dict:
-    """The same questions of one depth, far past what any reader walks: what must not take the process down."""
+def stack(depth: int, without: tuple[str, ...] = ()) -> dict:
+    """The same questions of one depth, far past what any reader walks: what must not take the process down.
+    ``without``: the cases of these fields are not asked (``--without``)."""
     out: dict[str, Any] = {}
     for name, (cls, make) in paths().items():
+        if name in without:
+            continue
         for kind in ("d", "l"):
             for op, answer in operations(cls, make, depth, kind, name.endswith("arguments_json"), with_repr=False).items():
                 out[f"{name} {kind} {depth} {op}"] = answer
@@ -255,17 +258,19 @@ if __name__ == "__main__":
         print(in_a_thread(kb, lambda: one(name, kind, int(depth), op)) if kb else one(name, kind, int(depth), op))
     elif "--stack" in sys.argv:
         asked = int(sys.argv[sys.argv.index("--stack") + 1])
+        # --without <field>[,<field>...]: the cases of these fields are left out (the caller asks them alone, elsewhere).
+        left_out = tuple(sys.argv[sys.argv.index("--without") + 1].split(",")) if "--without" in sys.argv else ()
         if "--thread-stack-kb" in sys.argv:
             # A host thread with a stack of its own size, as a thread pool's worker may have.
             import threading
 
             threading.stack_size(int(sys.argv[sys.argv.index("--thread-stack-kb") + 1]) * 1024)
             box: list[dict] = []
-            worker = threading.Thread(target=lambda: box.append(stack(asked)))
+            worker = threading.Thread(target=lambda: box.append(stack(asked, left_out)))
             worker.start()
             worker.join()
             print(json.dumps(box[0], sort_keys=True))
         else:
-            print(json.dumps(stack(asked), sort_keys=True))
+            print(json.dumps(stack(asked, left_out), sort_keys=True))
     else:
         print(json.dumps(main(), sort_keys=True))
