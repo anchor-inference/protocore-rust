@@ -35,12 +35,14 @@ BEFORE_THE_CALL = {"type is class", "weakref"}
 KEPT_BEFORE_THE_CALL = {"Before: made is self"}
 #: A built instance is not filled in twice, so the pin's re-validation of other values is refused loudly.
 DROPPED_BY_NATIVE_MODELS = {"__init__ by hand, other values"}
+#: Two writes of one name, through ``self`` and through a kept reference: the pin's later one stands, here the kept one.
+CLASHES = {"Clash, kept first", "Clash, self first"}
 
 
 def test_every_answer_after_the_call_is_the_pins(answers: tuple[dict, dict]) -> None:
     pin, wheel = answers
     after = {k: v for k, v in differ(pin, wheel).items()
-             if k not in ("answers", *KEPT_BEFORE_THE_CALL, *DROPPED_BY_NATIVE_MODELS)}
+             if k not in ("answers", *KEPT_BEFORE_THE_CALL, *DROPPED_BY_NATIVE_MODELS, *CLASHES)}
     inside = {name: differ(pin["answers"][name], wheel["answers"][name])
               for name in pin["answers"] if name not in ("Before", "Before after")}
     inside = {name: {k: v for k, v in gone.items() if k != "object.__setattr__"}
@@ -248,3 +250,27 @@ def test_a_class_with_its_own_init_is_freed_with_its_instances_as_the_pins_is() 
     refs = make()
     gc.collect()
     assert [ref() for ref in refs] == [None, None, None]
+
+
+def test_the_body_is_given_the_instance_when_the_call_is_made_from_the_body_of_another_construction(
+        answers: tuple[dict, dict]) -> None:
+    """``super(Outer, self).__init__()`` called from the body of an ``Inner`` that ``Outer``'s body constructs:
+    the nearest ``_initialise`` on the stack is the inner one's, and the frames of ``Outer``'s body, which
+    are above it, were left with the stand-in, with no word of it."""
+    pin, wheel = answers
+    expected = {"type is class after the inner construction": True}
+    assert pin["answers"]["Outer"] == wheel["answers"]["Outer"] == expected
+    assert wheel["answers"]["Outer after"]["type is class"] is True
+
+
+def test_the_later_of_two_writes_of_a_name_through_self_and_a_kept_reference_is_not_told_and_said_so(
+        answers: tuple[dict, dict]) -> None:
+    """The pin has one object, so the write made later stands. The stand-in's own dictionary and the
+    instance's say nothing of when a write was made, so what was written through the kept reference is given
+    to the instance when the body returns, and stands whatever the order was: the pin's answer where it was
+    the later one, and a ``RuntimeWarning`` naming the name where it was not (and where it was, as the
+    order is not known)."""
+    pin, wheel = answers
+    assert pin["Clash, kept first"] == [2, []] and pin["Clash, self first"] == [1, []]
+    assert wheel["Clash, self first"] == [1, ["RuntimeWarning"]]
+    assert wheel["Clash, kept first"] == [1, ["RuntimeWarning"]]

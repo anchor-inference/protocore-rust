@@ -101,3 +101,71 @@ def test_a_construction_of_a_native_model_runs_one_python_function_while_a_class
         assert "_shim_init" not in calls and calls.count("__init__") <= 1, calls
     # And a construction of the class that has an __init__ of its own is not made slower by it.
     assert Mine(role="user").role.value == "user"
+
+
+#: A class with an ``__init__`` of its own that is dead and not collected (a class is a cycle: only the cyclic
+#: collector frees it, wherever the interpreter next allocates), then the collector run at a chosen step of
+#: making the next class: ``before`` is the step (``_watch`` or ``_install_init``) it runs at the entry of.
+DEAD_CLASS_AT_A_STEP = """
+import gc, json
+from protocore.contracts.types import Message
+
+def dead():
+    class A(Message):
+        def __init__(self, **data):
+            super().__init__(**data)
+    return A.__dict__["__new__"].__globals__
+
+gc.disable()
+module = dead()
+real = module[{step!r}]
+
+def collecting(*args):
+    gc.collect()
+    return real(*args)
+
+module[{step!r}] = collecting
+try:
+    class B(Message):
+        def __init__(self, **data):
+            super().__init__(**data)
+finally:
+    module[{step!r}] = real
+gc.enable()
+out = {{"shim": "__init__" in vars(Message)}}
+try:
+    out["built"] = B(role="user").role.value
+except Exception as error:
+    out["built"] = type(error).__name__
+print(json.dumps(out))
+"""
+
+
+def test_a_class_freed_while_the_next_one_is_made_leaves_the_native_init_it_needs() -> None:
+    """The collector frees the dead class ``A`` in the middle of making ``B``, at the entry of either step
+    of it. ``B`` was counted after the native model's ``__init__`` was found in place, so ``A``'s going
+    saw one class and took the ``__init__`` off, and every construction of ``B`` failed (``TypeError``:
+    ``object.__init__`` takes no keywords) until another class with an ``__init__`` of its own was made."""
+    for step in ("_watch", "_install_init"):
+        answer = run(DEAD_CLASS_AT_A_STEP.format(step=step))
+        assert answer == {"shim": True, "built": "user"}, (step, answer)
+
+
+def test_classes_made_and_freed_with_the_collector_running_all_the_time_are_all_built() -> None:
+    answer = run("""
+import gc, json
+from protocore.contracts.types import Message
+
+gc.set_threshold(1)
+built = 0
+for number in range(300):
+    class Mine(Message):
+        def __init__(self, **data):
+            super().__init__(**data)
+    built += Mine(role="user").role.value == "user"
+    if number % 3 == 0:
+        del Mine
+gc.set_threshold(700)
+print(json.dumps({"built": built}))
+""")
+    assert answer == {"built": 300}

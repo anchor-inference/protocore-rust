@@ -1530,7 +1530,7 @@ state_list_spec!(
                 made(py, WIDEN_MODULE, "CommandGrant", &kwargs)
             }
             // What a snapshot carried that is not a row (`:373-376`).
-            SessionGrant::Value(value) => Ok(pythonize::pythonize(py, value)?),
+            SessionGrant::Value(value) => Ok(crate::types::pydantic::to_py(py, value)?),
             _ => unreachable!("the items of the engine's grants"),
         }
     },
@@ -1570,7 +1570,7 @@ state_list_spec!(
     serde_json::Map<String, serde_json::Value>,
     |py: Python<'py>, row: &serde_json::Map<String, serde_json::Value>| -> PyResult<Bound<'py, PyAny>> {
         super::frozen::freeze(
-            pythonize::pythonize(py, row)?,
+            crate::types::pydantic::to_py(py, row)?,
             "a row of protocore.runtime.query_engine.QueryEngine.profile_audit",
         )
     },
@@ -1659,7 +1659,10 @@ state_list_spec!(
     |py: Python<'py>, span: &Span| -> PyResult<Bound<'py, PyAny>> {
         let kwargs = PyDict::new(py);
         kwargs.set_item("name", &span.name)?;
-        kwargs.set_item("attributes", pythonize::pythonize(py, &span.attributes)?)?;
+        kwargs.set_item(
+            "attributes",
+            crate::types::pydantic::to_py(py, &span.attributes)?,
+        )?;
         made(py, TELEMETRY_MODULE, "Span", &kwargs)
     },
     |item: &Bound<'_, PyAny>| -> PyResult<Span> {

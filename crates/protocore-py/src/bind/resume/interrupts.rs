@@ -25,7 +25,7 @@ const MODULE: &str = "protocore.contracts.interrupt";
 
 /// The facade's `PendingInterrupt` of one of the crate's.
 fn to_host<'py>(py: Python<'py>, interrupt: &PendingInterrupt) -> PyResult<Bound<'py, PyAny>> {
-    let data = pythonize::pythonize(py, &Value::Object(interrupt.to_dict()))?;
+    let data = crate::types::pydantic::to_py(py, &Value::Object(interrupt.to_dict()))?;
     facade_attr(py, MODULE, "PendingInterrupt")?.call_method1("from_dict", (data,))
 }
 

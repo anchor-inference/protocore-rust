@@ -181,7 +181,7 @@ def _track(made: Any) -> None:
     _BUILT[key] = [weakref.ref(made, lambda _gone, key=key: _BUILT.pop(key, None)), True]
 
 
-_OWN = frozenset({"_kind", "_real", "_before", "__class__", "__dict__"})
+_OWN = frozenset({"_kind", "_real", "_before", "_origin", "__class__", "__dict__"})
 #: Pydantic's properties and the slot each reads, which an instance not initialised yet lacks.
 _UNINITIALISED = {"model_fields_set": "__pydantic_fields_set__", "model_extra": "__pydantic_extra__"}
 
@@ -254,7 +254,9 @@ class _Standin(metaclass=_StandinMeta):
     What still holds the stand-in is a reference taken before the call.
     """
 
-    __slots__ = ("_kind", "_real", "_before", "__dict__")
+    # ``_origin`` is set by ``_initialise`` for the length of the body (the frame that runs it), and is ``None``
+    # after it; a stand-in made any other way has none.
+    __slots__ = ("_kind", "_real", "_before", "_origin", "__dict__")
 
     def __init__(self, kind: type) -> None:
         put = object.__setattr__
@@ -418,23 +420,10 @@ def _bound(frame: Any, standin: Any, real: Any) -> None:
         _WRITE_BACK(frame, 0)
 
 
-def _anchored(frame: Any, standin: Any) -> bool:
-    """Whether ``frame`` is the ``_initialise`` that runs the body of ``standin``."""
-    if frame.f_code is not _initialise.__code__:
-        return False
-    scope = frame.f_locals
-    found = scope.get("standin") is standin
-    if sys.version_info < (3, 13):
-        # The look made a copy of the locals that the frame keeps, and that holds the stand-in: it is
-        # what ``_initialise`` counts the references to the stand-in against.
-        scope.clear()
-    return found
-
-
-def _below_the_body(standin: Any) -> list:
-    """The frames of the thread that runs the body of ``standin``, from the one that waits to the body's
-    ``_initialise`` (not it): what a call of ``super().__init__()`` from another thread has on its stack
-    besides its own."""
+def _below_the_body(origin: Any) -> list | None:
+    """The frames of the thread that runs the body of a class's ``__init__``, from the one that waits to
+    ``origin`` (the ``_initialise`` frame of the body, not it): what a call of ``super().__init__()`` from
+    another thread has on its stack besides its own. ``None`` where no thread has ``origin`` on its stack."""
     here = threading.get_ident()
     tops = sys._current_frames()
     top = frame = None
@@ -444,12 +433,12 @@ def _below_the_body(standin: Any) -> list:
                 continue
             found: list = []
             frame = top
-            while frame is not None and not _anchored(frame, standin):
+            while frame is not None and frame is not origin:
                 found.append(frame)
                 frame = frame.f_back
             if frame is not None:
                 return found
-        return []
+        return None
     finally:
         # The stack of this very thread is among them: no frame may hold the dictionary that holds it.
         tops.clear()
@@ -461,32 +450,64 @@ def _rebind(standin: Any, real: Any) -> None:
     from, from the one that made it up to the ``__init__`` the constructor ran (a body that
     keeps ``self`` in a local or a closure of such a frame has the instance).
 
-    The frames are found from the one that made the call up to the nearest ``_initialise`` (the body's), however
-    many they are. A call made on another thread (a body that starts one and waits for it) has no such frame
-    above it, so its own frames are given the instance, and the frames of the thread that waits are found
-    from that thread's stack down to the ``_initialise`` of the stand-in."""
+    The frames are found from the one that made the call up to the ``_initialise`` frame of this
+    stand-in (``_origin``, the one that runs its body: not the nearest ``_initialise``, which may be
+    another construction's), however many they are. A call made on another thread (a body that starts one and
+    waits for it) has no such frame above it, so its own frames are given the instance, and the frames of the
+    thread that waits are found from that thread's stack down to ``_origin``. Where no stack has it
+    (a body that runs in a greenlet and a call made in another one), the frames are not found, and a
+    ``RuntimeWarning`` says so."""
+    origin = object.__getattribute__(standin, "_origin")
+    if origin is None:
+        # No body is running: a stand-in that outlived it, and has no frames to give the instance to.
+        return
     frames = []
     # Up from the ``__init__`` of the native model (``_install_init``) that called ``_shim_init``.
     frame = sys._getframe(3)
-    code = _initialise.__code__
-    # The nearest ``_initialise`` is the body's: a call made from inside another construction's body
-    # stops there, and the frames above it keep the stand-in, which forwards.
-    while frame is not None and frame.f_code is not code:
+    while frame is not None and frame is not origin:
         frames.append(frame)
         frame = frame.f_back
+    lost = False
     if frame is None:
-        frames.extend(_below_the_body(standin))
+        below = _below_the_body(origin)
+        if below is None:
+            lost = True
+        else:
+            frames.extend(below)
     failed = 0
     for frame in frames:
         try:
             _bound(frame, standin, real)
         except Exception:  # noqa: BLE001 - a frame that cannot be changed keeps the stand-in, which forwards
             failed += 1
-    if failed:
+    if failed or lost:
+        name = object.__getattribute__(standin, "_kind").__name__
+        what = (f"{failed} frame(s) of the __init__ of {name} could not be given the built instance and "
+                if failed else f"the frames of the __init__ of {name} were not found (the call of "
+                "super().__init__() was made where its body's stack does not lead to: another greenlet), "
+                "so the frames of the body ")
         warnings.warn(
-            f"{failed} frame(s) of the __init__ of {object.__getattribute__(standin, '_kind').__name__} could "
-            "not be given the built instance and still hold the stand-in, which forwards to it but is not it "
+            f"{what}still hold the stand-in, which forwards to the instance but is not it "
             "(type(self) is not the class there)", RuntimeWarning, stacklevel=4)
+
+
+def _hand_over(kind: type, real: Any, put: dict) -> None:
+    """What was written to the stand-in's own dictionary (``object.__setattr__`` through a reference kept from
+    before the call), given to the instance when the body returns.
+
+    The pin has one object, so the later of two writes of a name wins; here the one through the kept
+    reference is given last, whenever it was made. Neither dictionary says when a write was made, and a
+    name that is not a field and is in both was written through both (a field has the call's value in
+    the instance's dictionary already): that is said, as the one case the order of which is not the pin's."""
+    held = real.__dict__
+    fields = kind.model_fields
+    clash = sorted(name for name, value in put.items() if name in held and held[name] is not value and name not in fields)
+    held.update(put)
+    if clash:
+        warnings.warn(
+            f"{kind.__name__}: {', '.join(clash)} written through self and through a reference kept from before "
+            "super().__init__() while the body ran: the write through the kept reference stands, not the later "
+            "of the two (which came later cannot be told here)", RuntimeWarning, stacklevel=3)
 
 
 def _initialise(kind: type, args: tuple, data: dict, skip: bool) -> Any:
@@ -501,7 +522,12 @@ def _initialise(kind: type, args: tuple, data: dict, skip: bool) -> Any:
     held = sys.getrefcount(standin)
     init = inspect.getattr_static(kind, "__init__")
     init = getattr(init, "__protocore_init__", init)
-    init(standin, *args, **data)
+    # The frame that runs the body: what ``_rebind`` goes up to (it holds the stand-in, and is let go of below).
+    object.__setattr__(standin, "_origin", sys._getframe())
+    try:
+        init(standin, *args, **data)
+    finally:
+        object.__setattr__(standin, "_origin", None)
     real = object.__getattribute__(standin, "_real")
     if real is None:
         raise _unbuilt(
@@ -511,7 +537,7 @@ def _initialise(kind: type, args: tuple, data: dict, skip: bool) -> Any:
     # after the call is the instance's, and so is what it is given after the body.
     put = object.__getattribute__(standin, "__dict__")
     if put:
-        real.__dict__.update(put)
+        _hand_over(kind, real, put)
     if sys.getrefcount(standin) > held:
         object.__setattr__(standin, "__dict__", real.__dict__)
     if skip:
@@ -580,31 +606,42 @@ def _shim_init(self: Any, native: type, args: tuple, data: dict) -> None:
         self.model_post_init(None)
 
 
-#: How many classes with an ``__init__`` of their own are alive, by the native model each derives from, and
-#: the weak references that count them.
-_USERS: dict[type, int] = {}
-_WATCHERS: set = set()
+#: The classes with an ``__init__`` of their own that are alive, by the native model each derives from: the weak
+#: references to them, which are what counts them (a reference leaves the set when its class is freed).
+_USERS: dict[type, set] = {}
+#: Held by what counts a class (``_watch``) and what gives the native model its ``__init__`` (``_install_init``)
+#: together, and by what takes it off (``gone``). It is re-entrant: a class is freed by the cyclic collector, which
+#: runs wherever the interpreter allocates, in the thread that holds the lock too.
+_LOCK = threading.RLock()
 
 
 def _watch(cls: type, native: type) -> None:
-    """Take the ``__init__`` ``_install_init`` gave ``native`` off it when the last class with an ``__init__``
-    of its own over it is freed: the constructors of the native class cost what they did before."""
-    _USERS[native] = _USERS.get(native, 0) + 1
+    """Count ``cls``, and take the ``__init__`` ``_install_init`` gave ``native`` off it when the last class
+    with an ``__init__`` of its own over it is freed: the constructors of the native class cost what they did
+    before.
+
+    A class is counted *before* ``_install_init`` makes sure the native model has the ``__init__`` (see
+    ``_custom_init``), and by adding a reference to a set, one step: a dead class that the collector frees
+    at any point between the two, or on another thread, finds the new class counted and keeps the
+    ``__init__``; counted after, it would have taken it off a class that has just been counted."""
 
     def gone(ref: Any) -> None:
         try:
-            _WATCHERS.discard(ref)
-            left = _USERS[native] - 1
-            if left > 0:
-                _USERS[native] = left
-                return
-            del _USERS[native]
-            if getattr(native.__dict__.get("__init__"), "__protocore_shim__", False):
-                del native.__init__
+            with _LOCK:
+                users = _USERS.get(native)
+                if users is None:
+                    return
+                users.discard(ref)
+                if users:
+                    return
+                del _USERS[native]
+                if getattr(native.__dict__.get("__init__"), "__protocore_shim__", False):
+                    del native.__init__
         except Exception:  # noqa: BLE001 - the interpreter is shutting down: nothing is left to take off
             return
 
-    _WATCHERS.add(weakref.ref(cls, gone))
+    with _LOCK:
+        _USERS.setdefault(native, set()).add(weakref.ref(cls, gone))
 
 
 def _install_init(native: type) -> None:
@@ -641,8 +678,10 @@ def _custom_init(cls: type, native: type, post_init: bool) -> None:
     """A class with an ``__init__`` of its own: the body runs first (on a stand-in), and
     ``super().__init__(**data)`` builds the instance and calls ``model_post_init``."""
     _prepare_frames()
-    _install_init(native)
-    _watch(cls, native)
+    # Counted first, and the two under one lock: see ``_watch``.
+    with _LOCK:
+        _watch(cls, native)
+        _install_init(native)
     built = cls.__dict__["__new__"]
     setattr(cls, _CUSTOM, (built, post_init))
     own_init = cls.__init__

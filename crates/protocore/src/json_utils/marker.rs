@@ -21,8 +21,20 @@
 //! carried the key is a dictionary unless it is exactly a marker.
 //!
 //! The first marker made sets [`seen`], and until then each conversion is the
-//! one it was: a process that never meets such an integer pays one atomic
-//! read per conversion.
+//! one it was: a process that never meets such an integer pays one relaxed
+//! atomic read per conversion, and a writer of text one UTF-8 check of what it
+//! wrote (`String::from_utf8`: `serde_json::to_string` skips it with an
+//! `unsafe` this workspace does not take).
+//!
+//! The flag is the process's and is never cleared: one integer past 64 bits in
+//! one session leaves it set for every session of the process. From then on a
+//! document in hand ([`Document`]) is written by a walk that looks at each
+//! object for a marker, and any other structure written as text (a tool's
+//! definition, a request's body) is first made a `serde_json::Value`
+//! (`to_value`, a deep copy), then walked. `to_value` refuses an integer of
+//! `u128` past 64 bits and gives one value to the repeated keys of a
+//! `#[serde(flatten)]`, which a direct writer would write; no type written
+//! here holds either today.
 //!
 //! JSON text is written here and nowhere else: [`to_string`], [`to_vec`],
 //! [`to_vec_with`] and [`to_writer`] for anything serde writes,

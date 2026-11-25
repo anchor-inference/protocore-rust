@@ -139,7 +139,7 @@ impl QueryEngineCore {
             .map_err(|e| pyo3::exceptions::PyValueError::new_err(e.to_string()))?;
         let outcome =
             crate::bind::leaves::facade_attr(py, "protocore.contracts.outcome", "RunOutcome")?
-                .call1((pythonize::pythonize(py, &outcome)?,))?;
+                .call1((crate::types::pydantic::to_py(py, &outcome)?,))?;
         let cause = match cause {
             Some(cause) => model_to_host(py, "protocore.contracts.outcome.RunCause", &cause)?,
             None => py.None(),
@@ -233,7 +233,7 @@ impl QueryEngineCore {
     fn _prompt_anchor_record(&self, py: Python<'_>) -> PyResult<Py<PyAny>> {
         let engine = self.engine("_prompt_anchor_record")?;
         match engine.prompt_anchor_record() {
-            Some(record) => Ok(pythonize::pythonize(py, &Value::Object(record))?.unbind()),
+            Some(record) => Ok(crate::types::pydantic::to_py(py, &Value::Object(record))?.unbind()),
             None => Ok(py.None()),
         }
     }

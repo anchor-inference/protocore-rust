@@ -567,9 +567,22 @@ fn plain_json(obj: &Bound<'_, PyAny>) -> PyResult<Value> {
     depythonize(obj).map_err(|e| PyValueError::new_err(e.to_string()))
 }
 
-pub fn json_to_py(py: Python<'_>, value: &Value) -> PyResult<Py<PyAny>> {
+/// Any serde value as Python objects, an integer past 64 bits (a stand-in in a
+/// document, `json_utils::marker`) as the integer. The one way out of the
+/// crate for a document: `pythonize::pythonize` alone would hand the host the
+/// stand-in's object, key and hex text, for it to write into a text
+/// (`clippy.toml` denies it everywhere else).
+#[allow(clippy::disallowed_methods)]
+pub fn to_py<'py, T: Serialize + ?Sized>(
+    py: Python<'py>,
+    value: &T,
+) -> PyResult<Bound<'py, PyAny>> {
     let object = pythonize(py, value)?;
-    Ok(crate::types::model_bigint::decode(py, object)?.unbind())
+    crate::types::model_bigint::decode(py, object)
+}
+
+pub fn json_to_py(py: Python<'_>, value: &Value) -> PyResult<Py<PyAny>> {
+    Ok(to_py(py, value)?.unbind())
 }
 
 pub fn dump_json<T: Serialize>(value: &T) -> PyResult<String> {

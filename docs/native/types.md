@@ -680,7 +680,19 @@ carries one is refused on reading as the pin's reader refuses it
 `model_bigint::loads`). JSON text that carries a run of 19 digits or more is
 read by Python's `json` (an integer to `pydantic_core`, a float to serde). The
 field read, `copy` and equality use the caller's own objects as before. The
-first such integer sets a flag; until then each conversion is the one it was.
+first such integer sets a flag; until then each conversion is the one it was,
+and costs one relaxed atomic read (a JSON text a writer of `json_utils::marker`
+makes also costs one UTF-8 check of the text, `String::from_utf8`, which
+`serde_json::to_string` skips with an `unsafe` the workspace does not take).
+**The flag is the process's, and is never cleared**: one integer past 64 bits
+in one session leaves it on for every session of the process. From then on a
+document in hand (`Value`) is written by a walk that looks at each object for a
+stand-in, and any other structure the crate writes as JSON text (a tool's
+definition, a request's body: `definition_json`, `request_budget::compact_json`)
+is first made a `serde_json::Value` (`to_value`, a deep copy), then walked.
+`to_value` refuses an integer of `u128` past 64 bits and gives one value to
+the repeated keys of a `#[serde(flatten)]`, which a direct writer would write;
+no type the crate writes holds either today.
 Not carried: a resume takes an integer past 64 bits in `history` only (the
 snapshot's other fields that the pin keeps one in are counters of a run and
 `session_grants`; a resume refuses them with `ValueError`, deviation 13;

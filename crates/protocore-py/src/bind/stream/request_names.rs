@@ -157,7 +157,7 @@ fn build_llm_request(
     // max_tokens=..., temperature=..., extra=extra, observability=...)`
     // (`query.py:1768-1776`): the keywords of that call, over the value
     // already built from the same objects.
-    let extra = pythonize::pythonize(py, &request.extra)
+    let extra = crate::types::pydantic::to_py(py, &request.extra)
         .map_err(|e| PyValueError::new_err(e.to_string()))?;
     if let Some(points) = given_breakpoints {
         // `extra["cache_breakpoints"] = cache_breakpoints`: the caller's.

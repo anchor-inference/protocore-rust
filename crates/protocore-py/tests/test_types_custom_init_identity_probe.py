@@ -20,6 +20,7 @@ import json
 import pickle
 import sys
 import threading
+import warnings
 import weakref
 from typing import Any
 
@@ -31,6 +32,8 @@ from protocore.contracts.types import Message
 GOT: dict[str, Any] = {}
 HELD: dict[str, Any] = {}
 ALIASES: list[Any] = []
+NEST: dict[str, Any] = {}
+CLASH: dict[str, str] = {}
 
 
 def failed(error: BaseException) -> str:
@@ -205,6 +208,37 @@ class Aliased(Message):
         object.__setattr__(ALIASES[-1], "_in_the_body", 1)
 
 
+class Outer(Message):
+    """``super().__init__()`` of this body is called from the body of another class's ``__init__``, which a
+    construction inside this body runs: an ``_initialise`` nearer than the one of this body is on the stack."""
+
+    def __init__(self, **data):
+        NEST["self"], NEST["data"] = self, data
+        Inner(role="user")
+        GOT["Outer"] = {"type is class after the inner construction": type(self) is Outer}
+        after(self, Outer, "Outer after")
+
+
+class Inner(Message):
+    def __init__(self, **data):
+        super(Outer, NEST["self"]).__init__(**NEST["data"])
+        super().__init__(**data)
+
+
+class Clash(Message):
+    """The same name written through ``self`` and through a reference kept from before the call, in two orders."""
+
+    def __init__(self, **data):
+        ALIASES.append(self)
+        super().__init__(**data)
+        if CLASH["order"] == "kept first":
+            object.__setattr__(ALIASES[-1], "_n", 1)
+            self.__dict__["_n"] = 2
+        else:
+            self.__dict__["_n"] = 2
+            object.__setattr__(ALIASES[-1], "_n", 1)
+
+
 class Twice(Message):
     def __init__(self, **data):
         super().__init__(**data)
@@ -248,7 +282,8 @@ class Before(Message):
 
 def main() -> dict:
     out: dict[str, Any] = {}
-    for cls in (After, ViaMixin, Helped, Closure, PreAttribute, Twice, Before, Deep, ThreadedArgument, ThreadedClosure):
+    for cls in (After, ViaMixin, Helped, Closure, PreAttribute, Twice, Before, Deep, ThreadedArgument, ThreadedClosure,
+                Outer):
         made = cls(role="user", content="x")
         key = "Before self" if cls is Before else cls.__name__
         if key in HELD:
@@ -265,6 +300,12 @@ def main() -> dict:
         "same dictionary": kept.__dict__ is made.__dict__,
         "field through the reference": kept.role.value,
     }
+    for order in ("kept first", "self first"):
+        CLASH["order"] = order
+        with warnings.catch_warnings(record=True) as caught:
+            warnings.simplefilter("always")
+            made = Clash(role="user", content="x")
+        out[f"Clash, {order}"] = [made.__dict__.get("_n"), sorted({w.category.__name__ for w in caught})]
     out["answers"] = dict(GOT)
     try:
         by_hand = After(role="user")
