@@ -591,10 +591,17 @@ page of the area that has them under "Known differences".
     the `__init__` the constructor ran (`self` of the body, of a mixin's
     `__init__` between them, of a helper the body calls, however many frames
     deep the call is; a name the body bound to `self`, a closure over it),
-    that held the stand-in hold the built instance. A call made on another
-    thread (a body that starts one and waits for it) is given the frames of
-    that thread and, found by the stand-in's own `__init__` frame on the
-    stack of the thread that waits, that thread's. What the body does
+    that held the stand-in hold the built instance. The frames are found
+    from the call up to the frame that runs this stand-in's body (the
+    stand-in holds it while the body runs, `_origin`: not the nearest
+    `__init__` of a model on the stack, which may be another construction's,
+    as when the call is made from the body of a class this body constructs).
+    A call made on another thread (a body that starts one and waits for it) is
+    given the frames of that thread and, found by that frame on the stack of
+    the thread that waits, that thread's. Where no stack leads to it (a body
+    that runs in a greenlet and a call made in another one: a greenlet's chain
+    ends at its own top), the frames of the body keep the stand-in, which
+    forwards, and a `RuntimeWarning` says the frames were not found. What the body does
     with `self` after the call is done to the object the constructor
     returns: `type(self) is Cls`, `weakref.ref(self)`, `WeakValueDictionary`,
     `id(self)`, `object.__setattr__`, `vars(self)`, `copy`, `deepcopy` and
@@ -656,8 +663,17 @@ page of the area that has them under "Known differences".
       dictionary, which the stand-in shares from then on while a reference to
       it lives; one made after the call and before the body returns reaches
       the instance when the body returns, and `self` does not have it
-      before: `AttributeError`, never a lost write), so it works as the
-      instance does; `is`, `type()`, `id()` and a weak reference to it are
+      before: `AttributeError`), so it works as the instance does. **The
+      later of two writes of one name does not always stand**: a name written
+      through `self` (`self.__dict__[name] = ...`, `object.__setattr__(self,
+      ...)`) and through such a reference in that window is given the
+      instance's by the reference's write when the body returns, whichever
+      came later (the pin has one object, the later write stands); neither
+      dictionary says when a write was made. A name that is not a field and
+      is in both is said (`RuntimeWarning` naming it, also when the reference's
+      write was the later and the answer is the pin's); a field written
+      through the reference is the reference's, as it was the later of that and
+      the call's (`test_the_later_of_two_writes_of_a_name_through_self_and_a_kept_reference_is_not_told_and_said_so`); `is`, `type()`, `id()` and a weak reference to it are
       the stand-in's (`stored is made` is false;
       `test_a_write_through_a_kept_reference_reaches_the_instance`);
     - on CPython 3.12 `object.__setattr__(instance, ...)` raises `TypeError`
