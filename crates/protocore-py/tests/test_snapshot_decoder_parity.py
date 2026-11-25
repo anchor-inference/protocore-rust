@@ -186,8 +186,9 @@ asyncio.run(main())
 
 
 def _run(python: str, code: str, stdin: Any, *args: str) -> Any:
+    # ``python`` may be the reference's, run over the pinned checkout: no bytecode is written into it.
     child = subprocess.run([python, "-P", "-c", code, *args], input=json.dumps(stdin), capture_output=True,
-                           text=True, cwd=str(ROOT), timeout=900)
+                           text=True, cwd=str(ROOT), timeout=900, env={**os.environ, "PYTHONDONTWRITEBYTECODE": "1"})
     assert child.returncode == 0, child.stderr[-3000:]
     return json.loads(child.stdout)
 
