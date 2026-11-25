@@ -11,8 +11,11 @@ The cases that need a process without such a class run in a process of their own
 from __future__ import annotations
 
 import json
+import os
 import subprocess
 import sys
+
+from pin_compare import pinned_tree, reference_python
 
 
 def run(code: str) -> dict:
@@ -169,3 +172,101 @@ gc.set_threshold(700)
 print(json.dumps({"built": built}))
 """)
     assert answer == {"built": 300}
+
+
+#: The same classes made and used in the same order, on the wheel and on the pin: ``A`` dead and not collected,
+#: ``B`` made, ``C`` made and freed, ``B`` constructed. On the wheel the collector frees ``A`` at the one point
+#: of making ``B`` that no earlier test reached: after ``_watch`` has found the set of the classes over the
+#: native model and made the weak reference to ``B``, and before it adds that reference to the set (the
+#: ``add`` of the set it was given runs the collector first). A class counted nowhere would let ``C``'s going
+#: take the ``__init__`` off the native model under the live ``B``.
+DEAD_CLASS_IN_THE_WINDOW = """
+import gc, json, sys
+
+if len(sys.argv) > 1:
+    sys.path.insert(0, sys.argv[1])
+from protocore.contracts.types import Message
+
+spying = len(sys.argv) == 1
+seen = {}
+
+
+def dead():
+    class A(Message):
+        def __init__(self, **data):
+            super().__init__(**data)
+    return A.__dict__["__new__"].__globals__ if spying else None
+
+
+gc.disable()
+module = dead()
+if spying:
+    class Counted:
+        def __init__(self, users):
+            self.users = users
+
+        def add(self, ref):
+            gc.collect()
+            seen["A was freed inside the window"] = not self.users
+            self.users.add(ref)
+
+    class Spy(dict):
+        armed = True
+
+        def setdefault(self, key, default=None):
+            users = dict.setdefault(self, key, default)
+            if Spy.armed:
+                Spy.armed = False
+                return Counted(users)
+            return users
+
+    module["_USERS"] = Spy(module["_USERS"])
+
+
+class B(Message):
+    def __init__(self, **data):
+        super().__init__(**data)
+
+
+def made_and_freed():
+    class C(Message):
+        def __init__(self, **data):
+            super().__init__(**data)
+    return C(role="user").role.value
+
+
+made = made_and_freed()
+gc.collect()
+gc.enable()
+out = {"C": made}
+if spying:
+    out["window"] = seen
+    out["shim"] = "__init__" in vars(Message)
+try:
+    built = B(role="user", metadata={"k": "x"})
+    out["B"] = [built.role.value, built.metadata["k"], type(built).__name__, type(built).__mro__[1].__name__]
+except Exception as error:
+    out["B"] = type(error).__name__
+print(json.dumps(out))
+"""
+
+
+def test_a_class_freed_between_finding_the_set_and_adding_to_it_leaves_the_class_counted() -> None:
+    """The collector frees the dead ``A`` after ``_watch`` took the set of the classes over the native model and
+    made the reference to ``B``, before it was added to the set. ``gone`` found the set empty and dropped it
+    with the ``__init__``, and the reference went to a set nothing held: ``B`` was counted nowhere, the next
+    class made and freed over the native model (``C``) took the ``__init__`` off again, and every
+    construction of the live ``B`` failed (``TypeError``: ``object.__init__`` takes no keywords). What
+    ``B`` makes is what the pin's ``B`` makes."""
+    env = {**os.environ, "PYTHONDONTWRITEBYTECODE": "1"}
+    wheel = subprocess.run([sys.executable, "-P", "-c", DEAD_CLASS_IN_THE_WINDOW], capture_output=True, text=True, env=env)
+    assert wheel.returncode == 0, wheel.stderr[-3000:]
+    pin = subprocess.run([reference_python(), "-P", "-c", DEAD_CLASS_IN_THE_WINDOW, str(pinned_tree())],
+                         capture_output=True, text=True, env=env)
+    assert pin.returncode == 0, pin.stderr[-3000:]
+    found, pinned = json.loads(wheel.stdout), json.loads(pin.stdout)
+    # The window was the one named: ``A`` was gone when ``B`` was added, and nothing else was patched.
+    assert found.pop("window") == {"A was freed inside the window": True}
+    assert found.pop("shim") is True
+    assert pinned["B"] == ["user", "x", "B", "Message"]
+    assert found == pinned
