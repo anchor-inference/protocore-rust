@@ -11,6 +11,7 @@ walk that recursed without a bound would overflow the stack and end the process:
 from __future__ import annotations
 
 import json
+import os
 import subprocess
 import sys
 from pathlib import Path
@@ -26,8 +27,8 @@ LOUD = ("ValidationError", "ValueError", "RecursionError", "PydanticSerializatio
 
 
 def run(depth: int, *more: str) -> dict:
-    done = subprocess.run([sys.executable, "-P", str(PROBE), "--stack", str(depth), *more],
-                          capture_output=True, text=True, timeout=600)
+    done = subprocess.run([sys.executable, "-P", str(PROBE), "--stack", str(depth), *more], capture_output=True, text=True,
+                          timeout=600, env={**os.environ, "PYTHONDONTWRITEBYTECODE": "1"})
     assert done.returncode == 0, f"the process ended with {done.returncode}: {done.stderr[-2000:]}"
     return json.loads(done.stdout)
 
@@ -77,7 +78,10 @@ def test_the_same_in_a_thread_with_a_small_stack() -> None:
 
 def run_one(*case: str, kilobytes: int, python: str = sys.executable, tree: str | None = None) -> subprocess.CompletedProcess:
     argv = [python, "-P", str(PROBE)] if tree is None else [python, "-P", str(PROBE), tree]
-    return subprocess.run([*argv, "--one", *case, "--thread-stack-kb", str(kilobytes)], capture_output=True, text=True, timeout=600)
+    # No bytecode is written: ``tree`` is the pinned checkout, which nothing of a test may change.
+    env = {**os.environ, "PYTHONDONTWRITEBYTECODE": "1"}
+    return subprocess.run([*argv, "--one", *case, "--thread-stack-kb", str(kilobytes)], capture_output=True, text=True,
+                          timeout=600, env=env)
 
 
 #: The stack of the thread for a depth: the interpreter frees a list nested ``n`` deep with ``n`` frames of its own
