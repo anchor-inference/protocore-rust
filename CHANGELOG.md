@@ -29,6 +29,11 @@ Pydantic (2.14 from 3.15) answer them. The gate's lock carries pydantic 2.14.4, 
   validation, with positional arguments, changed keywords and the pin's order of the
   validators, `model_post_init` and the `after` validators; `super().__init__()` hands the
   built instance to the body, which holds nothing of the input; deviation 25 lists what is left.
+- The body of such an `__init__` is given its instance by `super().__init__()` at any depth of
+  the call and from another thread, a Python without `ctypes` (before 3.13) refuses the class
+  when it is made, `object.__setattr__` through a reference kept from before the call reaches the
+  instance, the JSON of its `model_validate_json` is read by the pin's own reader, and the native
+  model's `__init__` it needs costs one frame and goes with the last such class.
 - An integer past 64 bits in a `dict[str, Any]` field (a message's `metadata`, a block's, a
   record's) is kept, dumped, written as JSON, copied, snapshotted and resumed as the pin does.
 - The errors of a subclass's validators and fields are one `ValidationError` in the order of the

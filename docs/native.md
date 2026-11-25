@@ -581,23 +581,36 @@ page of the area that has them under "Known differences".
     *The call*, `super().__init__(**data)`, is the native model's
     (`_install_init`: the first class with an `__init__` of its own gives the
     native model an `__init__`, as the pin's `BaseModel` has, which does
-    nothing for a native constructor and a class with none; no class's bases
+    nothing for a native constructor and a class with none, and which is taken
+    off again when the last such class is freed; no class's bases
     change, so `__bases__`, `__base__`, `__mro__` and `__subclasses__()` are
     the pin's, and a class with an `__init__` over an intermediate Python base
     reaches it). It validates `data` and builds the instance, calls
     `model_post_init` inside that call, and **hands the instance to the
-    body**: the locals of every frame the call came from, up to the
-    `__init__` the constructor ran (`self` of the body, of a mixin's
-    `__init__` between them, a name the body bound to `self`, a closure over
-    it), that held the stand-in hold the built instance. What the body does
+    body**: the locals of every frame the call came from, from the call up to
+    the `__init__` the constructor ran (`self` of the body, of a mixin's
+    `__init__` between them, of a helper the body calls, however many frames
+    deep the call is; a name the body bound to `self`, a closure over it),
+    that held the stand-in hold the built instance. A call made on another
+    thread (a body that starts one and waits for it) is given the frames of
+    that thread and, found by the stand-in's own `__init__` frame on the
+    stack of the thread that waits, that thread's. What the body does
     with `self` after the call is done to the object the constructor
     returns: `type(self) is Cls`, `weakref.ref(self)`, `WeakValueDictionary`,
     `id(self)`, `object.__setattr__`, `vars(self)`, `copy`, `deepcopy` and
     `pickle`, `isinstance`, `model_copy` (each asked of the pin and of the
-    wheel on 3.12, 3.14 and 3.15 by `test_types_custom_init_identity.py`).
+    wheel on 3.12, 3.13, 3.14 and 3.15 by `test_types_custom_init_identity.py`,
+    which also asks a call 300 frames deep and a call made on another thread).
     On CPython 3.12 the frame's locals are written back through
-    `PyFrame_LocalsToFast` (3.13 and later: through the frame's locals
-    view); a frame that cannot be changed keeps the stand-in, which forwards.
+    `PyFrame_LocalsToFast`, reached through `ctypes`, which is loaded when
+    the first such class is made, not by a construction: a Python without
+    `ctypes` (a build without libffi) cannot give the body its instance, so
+    the class is refused when it is made, with an `UnbuiltError` naming
+    `ctypes`, and not built with a body whose `type(self) is Cls` is false and
+    no word of it (3.13 and later write through the frame's locals view,
+    which needs none; `test_types_custom_init_frames.py`). A frame that cannot
+    be changed keeps the stand-in, which forwards, and a `RuntimeWarning`
+    names the number of them.
 
     Everything the pin's tests and the probe of `test_types_custom_init.py`
     ask is the pin's: the body runs before the validation (so it runs for an
@@ -607,7 +620,10 @@ page of the area that has them under "Known differences".
     the model's `after` validators run there and once more around
     `model_validate`, `model_validate_json` and the constructor of a subclass
     of such a class are the same (the context does not reach the body, as on
-    the pin), and the signature of the class's `__init__` is its body's (it
+    the pin; the JSON text of `model_validate_json` is read by the pin's own
+    reader, `pydantic_core.from_json`, so a text nested deeper than it
+    reads, 200, or deeper than the interpreter's recursion limit is the pin's
+    `ValidationError`, `json_invalid`, and not a `RecursionError`), and the signature of the class's `__init__` is its body's (it
     is wrapped, so `type.__call__` does not run the body a second time).
 
     What differs, measured, each loud unless said:
@@ -630,12 +646,20 @@ page of the area that has them under "Known differences".
       stand-in has its own `__mro__`, `__bases__`, `__dict__` and
       `__subclasses__()`;
     - a reference to `self` taken before the call and kept outside the frames
-      the call came from (put in a list, an attribute, a global, a frame
-      outside the chain) is the stand-in, not the instance. It forwards every
-      read, assignment, deletion, `==`, hash, iteration, `repr`, `copy`,
-      `deepcopy` and `pickle` to the instance, so it works as the instance
-      does; `is`, `type()`, `id()` and a weak reference to it are the
-      stand-in's (`stored is made` is false);
+      the call came from (put in a list, an attribute, a global, a frame on
+      no stack, as a suspended generator's) is the stand-in, not the instance.
+      It forwards every read, assignment, deletion, `==`, hash, iteration,
+      `repr`, `copy`, `deepcopy` and `pickle` to the instance, and its
+      `__dict__` is the instance's (`vars()`, and `object.__setattr__`, which
+      the stand-in's class cannot see, write where the instance reads: a write
+      made once the constructor has returned goes to the instance's own
+      dictionary, which the stand-in shares from then on while a reference to
+      it lives; one made after the call and before the body returns reaches
+      the instance when the body returns, and `self` does not have it
+      before: `AttributeError`, never a lost write), so it works as the
+      instance does; `is`, `type()`, `id()` and a weak reference to it are
+      the stand-in's (`stored is made` is false;
+      `test_a_write_through_a_kept_reference_reaches_the_instance`);
     - on CPython 3.12 `object.__setattr__(instance, ...)` raises `TypeError`
       for the instance of any native model, one built by a constructor of
       such a class included (the interpreter refuses it for a class with a
@@ -646,9 +670,18 @@ page of the area that has them under "Known differences".
     value that every read of every native model goes through (265 sites); an
     object that could be empty and filled by a later call would put a check on
     each of them. The path of the native classes is untouched until such a
-    class is made, and then costs a no-op `__init__` call after each of that
-    native class's constructors (about 0.2 µs on a `Message()`); a class with
-    an `__init__` of its own pays one stand-in per construction. Nothing of
+    class is made (a `Message()` costs what it did), and then costs the call
+    `type.__call__` makes of the native class's `__init__` after each of its
+    constructors: one Python frame, which answers by comparing the class's
+    `__init__` with itself, and the copy of the keywords the call carries. Measured
+    on 3.12 and 3.14, best of 7 at a host load of 3-6: `Message(role, content)`
+    1.25 µs alone, 1.40-1.44 with such a class made (0.14-0.17 µs; 0.23-0.26
+    when the call also ran a second function and looked the class's dictionary
+    up); with `metadata` 2.2 and 2.3-2.4 (0.19). The frame and the copy are
+    what a Python `__init__` costs and cannot be taken off short of a Rust one;
+    the `__init__` goes with the last class that needed it. A class with
+    an `__init__` of its own pays one stand-in per construction (`Mine(role, content)`
+    5.9-6.4 µs, as before). Nothing of
     the input is kept after the call, and nothing of the module holds the class
     (the tables of the module are attributes of the class), so a class made in a
     function is freed with its instances (`test_types_custom_init_memory.py`).
@@ -1008,6 +1041,35 @@ Each now behaves as the pin, with a test that fails on `72246ae4`.
   on a host at load 4-6: `model_validate` x1.02-1.04 before, x0.89 after
   (`model_dump` x0.74-0.77 on both). Test: `test_types_given_record.py` (the
   record read back is the pin's).
+- **The body of a subclass's `__init__` is given the instance at any depth and
+  from any thread** (deviation 25): `super().__init__()` looked for the frames to
+  give it up to 64 frames above the call and in the calling thread's own stack, so a
+  call made from a helper 70 frames down, or from a thread the body starts and waits
+  for, left `self` the stand-in in every frame. The frames are found up to the
+  stand-in's own `__init__` frame, and a call on another thread is given its frames
+  and the waiting thread's. Before 3.13 the locals are written back through `ctypes`,
+  which a first construction imported and whose failure was swallowed: it is loaded
+  when the class is made, a Python without it refuses the class with an
+  `UnbuiltError` naming it, and a frame that cannot be changed is named by a
+  `RuntimeWarning`. Tests: `test_types_custom_init_identity.py` (a call 300 frames
+  deep, a call on another thread, asked of the pin), `test_types_custom_init_frames.py`.
+- **`object.__setattr__` through a reference to `self` kept from before the call**
+  (a list, an attribute) wrote into the stand-in's own dictionary and was lost: the
+  instance did not have it and `vars()` of the reference was another dictionary. The
+  reference's `__dict__` is the instance's, what is written to it reaches the
+  instance, and the dictionary is shared with a reference that outlives the body.
+  Test: `test_types_custom_init_identity.py` (`test_a_write_through_a_kept_reference_reaches_the_instance`).
+- **`model_validate_json` of a subclass with an `__init__` of its own or fields of
+  its own** read the text with `json.loads`: a `RecursionError` for a text nested to
+  the interpreter's limit, and a document nested past the 200 levels the pin's reader
+  accepts was read where the pin refuses it. It is read by
+  `pydantic_core.from_json`, and a text it refuses is the pin's `ValidationError`
+  (`json_invalid`). Test: `test_types_validate_json_input.py`.
+- **The native model's `__init__`** (the one `super().__init__()` reaches) ran two
+  Python frames on every construction of a native class once a class with an
+  `__init__` of its own was made, and stayed after the last such class was freed. It
+  answers in one frame, and is taken off with the last class. Test:
+  `test_types_custom_init_native_init.py`.
 
 
 ### Fixed since `9655ffc1`

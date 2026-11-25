@@ -554,9 +554,9 @@ and `copy.copy` return an object of the class called
 A subclass with an `__init__` of its own (accepted deviation 25) runs its
 body on a stand-in (`_Standin`, `model/subclass.py`) and is built by the call
 of `super().__init__(**data)`. The native class gets an `__init__`
-(`_install_init`, set when the first such class is made; a no-op for a native
-constructor and for a class with none, so `type.__call__` after `__new__` does
-nothing) which is the native model's `super().__init__`: it validates `data` with the class's constructor
+(`_install_init`, set when the first such class is made and taken off with the
+last one; one comparison for a native constructor and for a class with none, so
+`type.__call__` after `__new__` does nothing) which is the native model's `super().__init__`: it validates `data` with the class's constructor
 (validators, native fields, own fields, `model_post_init`, the model's `after`
 validators, in the pin's order), keeps the instance, and from then on the
 stand-in forwards to it; `__new__` returns the instance, and the class's own

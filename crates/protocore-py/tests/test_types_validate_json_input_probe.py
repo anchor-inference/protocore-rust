@@ -106,6 +106,59 @@ def main() -> dict:
                              "bytes": DOCUMENTS["message"].encode(), "None": None, "list": [1]}.items():
             out[f"{key} strings {label}"] = answer(lambda cls=cls, value=value: cls.model_validate_strings(value))
     out.update(subclasses())
+    out.update(deep_documents())
+    return out
+
+
+def short(call: Any) -> Any:
+    """``answer`` of a call whose text is long: the lines without the ``input`` they echo."""
+    found = answer(call)
+    for line in found.get("lines", []):
+        line["input"] = "…" if len(json.dumps(line.get("input", ""), default=repr)) > 200 else line.get("input")
+    return found
+
+
+def deep_documents() -> dict[str, Any]:
+    """Documents nested deeper than the reader of the reference accepts (200), and far deeper than the
+    interpreter's recursion limit, of every kind of subclass: the reference refuses them with a
+    ``ValidationError`` (``json_invalid``, 'recursion limit exceeded'); ``json.loads`` raised a ``RecursionError``
+    or read what the reference refuses."""
+    from protocore.contracts.types import Message
+
+    class Plain(Message):
+        pass
+
+    class Fields(Message):
+        tag: str = "t"
+
+    class Mine(Message):
+        def __init__(self, **data):
+            super().__init__(**data)
+
+    class MineFields(Message):
+        tag: str = "t"
+
+        def __init__(self, **data):
+            super().__init__(**data)
+
+    documents = {"100000 arrays": "[" * 100000, "100000 objects": '{"a":' * 100000}
+    for depth in (150, 199, 200, 201, 250, 500, 900, 2000):
+        # A document of objects, the kind a subclass with an __init__ of its own reads (a list is refused for
+        # being no object, whichever way it nests); from 200 on the reference's reader gives up.
+        documents[f"object {depth} deep"] = '{"a":' * depth + "1" + "}" * depth
+    for depth in (200, 201, 250, 500, 900, 2000):
+        documents[f"metadata of objects {depth} deep"] = ('{"role": "user", "metadata": ' + '{"a":' * depth + "1"
+                                                          + "}" * depth + "}")
+        documents[f"metadata of arrays {depth} deep"] = ('{"role": "user", "metadata": {"a": ' + "[" * depth
+                                                         + "]" * depth + "}}")
+    out: dict[str, Any] = {}
+    for cls in (Plain, Fields, Mine, MineFields):
+        for label, text in documents.items():
+            for form, value in {"str": text, "bytes": text.encode()}.items():
+                out[f"deep {cls.__name__} {label} {form}"] = short(lambda cls=cls, value=value: cls.model_validate_json(value))
+    # A str with a lone surrogate, of the class that has both an __init__ and fields of its own.
+    for form, value in SURROGATES.items():
+        out[f"deep MineFields {form}"] = short(lambda value=value: MineFields.model_validate_json(value))
     return out
 
 
@@ -136,7 +189,7 @@ def subclasses() -> dict[str, Any]:
 
     out: dict[str, Any] = {}
     # A subclass with fields of its own reads the JSON in Python first (``model/subclass.py``).
-    for cls in (Plain,):
+    for cls in (Plain, Fields, Checked, Mine):
         for form, value in SURROGATES.items():
             out[f"subclass {cls.__name__} {form}"] = answer(lambda cls=cls, value=value: cls.model_validate_json(value))
     for cls in (Plain, Fields, Checked, Mine):

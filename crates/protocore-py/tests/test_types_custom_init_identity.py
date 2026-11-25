@@ -84,6 +84,66 @@ def test_a_reference_made_before_the_call_is_the_instance_in_the_frames_of_the_c
     assert pin["answers"]["Closure"] == wheel["answers"]["Closure"] == expected
 
 
+def test_the_body_is_given_the_instance_whatever_the_depth_of_the_call(answers: tuple[dict, dict]) -> None:
+    """``super().__init__()`` far below the body (300 frames of a helper that holds ``self``): every
+    frame on the way, the body's included, has the instance after it. The frames were looked for up to a
+    depth of 64, and none was given the instance below that."""
+    pin, wheel = answers
+    expected = {"levels": 301, "type is class at every level": True}
+    assert pin["answers"]["Deep"] == wheel["answers"]["Deep"] == expected
+    assert wheel["answers"]["Deep after"]["type is class"] is True
+
+
+def test_the_body_is_given_the_instance_when_another_thread_makes_the_call(answers: tuple[dict, dict]) -> None:
+    """The body starts a thread that calls ``super().__init__()`` and waits for it: the frames of the thread
+    that waits (a plain local ``self``, not a cell) and the thread's own have the instance. The frames
+    were those of the calling thread's stack up to the body, which are not there."""
+    pin, wheel = answers
+    for name in ("ThreadedArgument", "ThreadedClosure"):
+        assert pin["answers"][name]["in the thread"] is True and wheel["answers"][name]["in the thread"] is True, name
+        assert pin["answers"][name]["in the body"] is True and wheel["answers"][name]["in the body"] is True, name
+        assert wheel["answers"][f"{name} after"]["type is class"] is True, name
+
+
+def test_a_write_through_a_kept_reference_reaches_the_instance(answers: tuple[dict, dict]) -> None:
+    """``object.__setattr__`` on a reference to ``self`` kept from before the call, in the body after the call
+    and after the constructor returned: the pin has one object, so the write is the instance's. The stand-in
+    had a dictionary of its own, and the write was lost (the instance did not have it, ``vars()`` was another
+    dictionary)."""
+    pin, wheel = answers
+    expected = {
+        "written in the body": 1, "written after the constructor": 2, "seen through the reference": [1, 2],
+        "vars of the reference": ["_after_the_constructor", "_in_the_body"], "same dictionary": True,
+        "field through the reference": "user",
+    }
+    assert pin["Aliased"] == wheel["Aliased"] == expected
+
+
+def test_a_write_through_a_kept_reference_in_the_body_is_seen_by_self_when_the_body_returns() -> None:
+    """What is not the pin's, stated: between the call and the end of the body, ``object.__setattr__`` on a
+    kept reference puts the name where only that reference reads it (``self`` is the instance, which gets it
+    when the body returns), so ``self`` has it not yet there, and says so loudly (``AttributeError``)."""
+    from protocore.contracts.types import Message
+
+    kept: list = []
+    seen: dict = {}
+
+    class Writes(Message):
+        def __init__(self, **data):
+            kept.append(self)
+            super().__init__(**data)
+            object.__setattr__(kept[0], "_note", 1)
+            seen["through the reference"] = kept[0]._note
+            try:
+                seen["through self"] = self._note
+            except AttributeError:
+                seen["through self"] = "AttributeError"
+
+    made = Writes(role="user")
+    assert seen == {"through the reference": 1, "through self": "AttributeError"}
+    assert made._note == 1
+
+
 def test_what_is_put_on_self_before_the_call_with_object_setattr_is_dropped_by_it(
         answers: tuple[dict, dict]) -> None:
     pin, wheel = answers
