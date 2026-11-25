@@ -23,10 +23,23 @@
 //! The first marker made sets [`seen`], and until then each conversion is the
 //! one it was: a process that never meets such an integer pays one atomic
 //! read per conversion.
+//!
+//! JSON text is written here and nowhere else: [`to_string`], [`to_vec`],
+//! [`to_vec_with`] and [`to_writer`] for anything serde writes,
+//! [`document_to_string`] and [`document_to_vec_with`] for a document
+//! already in hand. They write a marker as the number it stands for. The
+//! workspace denies `serde_json`'s own writers (`clippy.toml`), which would
+//! write the marker's key into the text: into a request to a provider, a
+//! digest, a stored blob - text a model may read, and then forge an integer
+//! with in the arguments of a call.
 
+use std::io;
 use std::sync::LazyLock;
 use std::sync::atomic::{AtomicBool, Ordering};
 
+use serde::ser::{Error as _, SerializeMap, SerializeSeq};
+use serde::{Serialize, Serializer};
+use serde_json::ser::{CompactFormatter, Formatter};
 use serde_json::{Map, Value};
 
 use super::bigint::Int;
@@ -105,6 +118,175 @@ pub fn int_of(map: &Map<String, Value>) -> Option<Int> {
     Some(Int::from_radix(&values, 16, negative))
 }
 
+/// A document `serde_json` writes as text with every marker written as the
+/// number it stands for. Only a text serializer of `serde_json` takes it
+/// (the number is a raw value).
+struct Decoded<'a>(&'a Value);
+
+impl Serialize for Decoded<'_> {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        match self.0 {
+            Value::Object(map) => DecodedMap(map).serialize(serializer),
+            Value::Array(items) => {
+                let mut out = serializer.serialize_seq(Some(items.len()))?;
+                for item in items {
+                    out.serialize_element(&Decoded(item))?;
+                }
+                out.end()
+            }
+            other => other.serialize(serializer),
+        }
+    }
+}
+
+struct DecodedMap<'a>(&'a Map<String, Value>);
+
+impl Serialize for DecodedMap<'_> {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        if let Some(int) = int_of(self.0) {
+            let sign = if int.is_negative() { "-" } else { "" };
+            let raw =
+                serde_json::value::RawValue::from_string(format!("{sign}{}", int.decimal_digits()))
+                    .map_err(S::Error::custom)?;
+            return raw.serialize(serializer);
+        }
+        let mut out = serializer.serialize_map(Some(self.0.len()))?;
+        for (key, value) in self.0 {
+            out.serialize_entry(key, &Decoded(value))?;
+        }
+        out.end()
+    }
+}
+
+/// A document in hand: a `serde_json::Value` or the map of an object.
+pub trait Document: Serialize {
+    #[doc(hidden)]
+    fn decoded<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error>;
+}
+
+impl Document for Value {
+    fn decoded<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        Decoded(self).serialize(serializer)
+    }
+}
+
+impl Document for Map<String, Value> {
+    fn decoded<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        DecodedMap(self).serialize(serializer)
+    }
+}
+
+/// `value` through `serializer`, a marker anywhere in it written as its
+/// number. Until a marker is made this is `value.serialize(serializer)`; then
+/// `value` is made a document first (what it writes is the same).
+fn write<T, S>(value: &T, serializer: S) -> Result<S::Ok, S::Error>
+where
+    T: Serialize + ?Sized,
+    S: Serializer,
+{
+    if !seen() {
+        return value.serialize(serializer);
+    }
+    let document = serde_json::to_value(value).map_err(S::Error::custom)?;
+    Decoded(&document).serialize(serializer)
+}
+
+// The two functions below are the only places that make a serializer of
+// `serde_json`; every one they make writes through `write` or `decoded`.
+
+#[allow(clippy::disallowed_methods)]
+fn write_with<W, F, T>(writer: W, formatter: F, value: &T) -> serde_json::Result<()>
+where
+    W: io::Write,
+    F: Formatter,
+    T: Serialize + ?Sized,
+{
+    let mut serializer = serde_json::Serializer::with_formatter(writer, formatter);
+    write(value, &mut serializer)
+}
+
+#[allow(clippy::disallowed_methods)]
+fn write_document_with<W, F, D>(writer: W, formatter: F, document: &D) -> serde_json::Result<()>
+where
+    W: io::Write,
+    F: Formatter,
+    D: Document + ?Sized,
+{
+    let mut serializer = serde_json::Serializer::with_formatter(writer, formatter);
+    if seen() {
+        document.decoded(&mut serializer)
+    } else {
+        document.serialize(&mut serializer)
+    }
+}
+
+/// The text `CompactFormatter` wrote.
+fn compact_text(bytes: Vec<u8>) -> String {
+    // `CompactFormatter` writes the bytes of `str`s, escapes, ASCII
+    // punctuation and digits: UTF-8, so this never takes the lossy branch.
+    String::from_utf8(bytes)
+        .unwrap_or_else(|error| String::from_utf8_lossy(error.as_bytes()).into_owned())
+}
+
+/// `serde_json::to_string`, a marker written as its number.
+pub fn to_string<T: Serialize + ?Sized>(value: &T) -> serde_json::Result<String> {
+    to_vec(value).map(compact_text)
+}
+
+/// `serde_json::to_vec`, a marker written as its number.
+pub fn to_vec<T: Serialize + ?Sized>(value: &T) -> serde_json::Result<Vec<u8>> {
+    let mut out = Vec::with_capacity(128);
+    write_with(&mut out, CompactFormatter, value)?;
+    Ok(out)
+}
+
+/// `value` written with `formatter` (`PrettyFormatter` for an indent), a
+/// marker written as its number.
+pub fn to_vec_with<T, F>(value: &T, formatter: F) -> serde_json::Result<Vec<u8>>
+where
+    T: Serialize + ?Sized,
+    F: Formatter,
+{
+    let mut out = Vec::with_capacity(128);
+    write_with(&mut out, formatter, value)?;
+    Ok(out)
+}
+
+/// `serde_json::to_writer`, a marker written as its number.
+pub fn to_writer<W: io::Write, T: Serialize + ?Sized>(
+    writer: W,
+    value: &T,
+) -> serde_json::Result<()> {
+    write_with(writer, CompactFormatter, value)
+}
+
+/// [`to_string`] of a document in hand, without making it again.
+pub fn document_to_string<D: Document + ?Sized>(document: &D) -> serde_json::Result<String> {
+    document_to_vec_with(document, CompactFormatter).map(compact_text)
+}
+
+/// The JSON text of `value`, what `value.to_string()` (its `Display`)
+/// writes, with a marker written as its number.
+pub fn text(value: &Value) -> String {
+    document_to_string(value).unwrap_or_default()
+}
+
+/// [`to_vec`] of a document in hand, without making it again.
+pub fn document_to_vec<D: Document + ?Sized>(document: &D) -> serde_json::Result<Vec<u8>> {
+    document_to_vec_with(document, CompactFormatter)
+}
+
+/// [`to_vec_with`] of a document in hand, without making it again.
+pub fn document_to_vec_with<D, F>(document: &D, formatter: F) -> serde_json::Result<Vec<u8>>
+where
+    D: Document + ?Sized,
+    F: Formatter,
+{
+    let mut out = Vec::with_capacity(128);
+    write_document_with(&mut out, formatter, document)?;
+    Ok(out)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -147,5 +329,81 @@ mod tests {
             crate::json_utils::DumpOptions::default(),
         );
         assert_eq!(text, r#"{"n": 1180591620717411303424, "k": 1}"#);
+    }
+
+    #[derive(serde::Serialize)]
+    struct Holder {
+        name: &'static str,
+        body: Value,
+    }
+
+    fn wide() -> Value {
+        let mut inner = Map::new();
+        inner.insert(
+            "maximum".to_owned(),
+            stand_in("400000000000000000").unwrap(),
+        );
+        inner.insert(
+            "list".to_owned(),
+            Value::Array(vec![stand_in("-ff").unwrap(), Value::from(2)]),
+        );
+        Value::Object(inner)
+    }
+
+    #[test]
+    fn every_writer_writes_the_number_and_never_the_key() {
+        let holder = Holder {
+            name: "t",
+            body: wide(),
+        };
+        let expected = r#"{"maximum":1180591620717411303424,"list":[-255,2]}"#;
+        let texts = [
+            to_string(&holder).unwrap(),
+            String::from_utf8(to_vec(&holder).unwrap()).unwrap(),
+            {
+                let mut out = Vec::new();
+                to_writer(&mut out, &holder).unwrap();
+                String::from_utf8(out).unwrap()
+            },
+        ];
+        for text in &texts {
+            assert_eq!(text, &format!(r#"{{"name":"t","body":{expected}}}"#));
+        }
+        assert_eq!(document_to_string(&holder.body).unwrap(), expected);
+        assert_eq!(text(&holder.body), expected);
+        let Value::Object(map) = &holder.body else {
+            panic!()
+        };
+        assert_eq!(
+            String::from_utf8(document_to_vec(map).unwrap()).unwrap(),
+            expected
+        );
+        let pretty = document_to_vec_with(
+            &holder.body,
+            serde_json::ser::PrettyFormatter::with_indent(b"  "),
+        )
+        .unwrap();
+        let pretty = String::from_utf8(pretty).unwrap();
+        assert!(
+            pretty.contains("\"maximum\": 1180591620717411303424"),
+            "{pretty}"
+        );
+        let indented =
+            to_vec_with(&holder, serde_json::ser::PrettyFormatter::with_indent(b" ")).unwrap();
+        assert!(String::from_utf8(indented).unwrap().contains("-255"));
+        for text in texts.iter().chain([&pretty]) {
+            assert!(!text.contains(key()), "{text}");
+        }
+    }
+
+    #[test]
+    fn a_document_without_a_marker_is_written_as_serde_json_writes_it() {
+        let document =
+            serde_json::json!({"a": [1, 2.5, "é\u{1}"], "b": {"c": null}, "$protocore.int": "ff"});
+        // `Display` is serde_json's own compact writer.
+        let plain = document.to_string();
+        assert_eq!(document_to_string(&document).unwrap(), plain);
+        assert_eq!(to_string(&document).unwrap(), plain);
+        assert_eq!(text(&document), plain);
     }
 }

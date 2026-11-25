@@ -1,8 +1,10 @@
 # The packages another version of replaces on the newest interpreters (see
 # export/scripts/gen_requirements_lock.py). `base` is the version requirements.base.lock
 # holds (the generator refuses a variant whose base is not that); `hashes` are
-# the sha256 of every file the index lists for `version`
-# (`gen_requirements_lock.py --pypi` compares them, `--add NAME VERSION` writes them).
+# the sha256 of every file the index lists for `version`; `requires` the packages of
+# the lock that `version` pins exactly (`==` in its requires_dist), which the generator
+# holds the newest interpreters' side of the lock to
+# (`gen_requirements_lock.py --pypi` compares both, `--add NAME VERSION` writes them).
 
 # The interpreters from this version take the variants.
 from = "3.15"
@@ -20,6 +22,7 @@ markupsafe 3.0.4 and pyyaml 6.0.4.
 name = "markupsafe"
 base = "3.0.3"
 version = "3.0.4"
+requires = {}
 hashes = [
     "007e1ffd9bf65bb6ee96df7b258fc632a4868dd5566037986c64781f35a36e98",
     "02fa4acbc6a3fc5c693c34d4dd8c1130b7fe99cc915181b0ddd6f72aeb296002",
@@ -178,6 +181,7 @@ hashes = [
 name = "pydantic"
 base = "2.13.4"
 version = "2.14.4"
+requires = { "pydantic-core" = "2.50.5" }
 hashes = [
     "653a2ad9f6d8858529c77c72717d0ea991d6c6837fe683246b2f4b2bbfc3fadc",
     "7c19f1d46f8accf55a4617a6116e1ade64840870f397b846a2c53fb9019414ba",
@@ -187,6 +191,7 @@ hashes = [
 name = "pydantic-core"
 base = "2.46.4"
 version = "2.50.5"
+requires = {}
 hashes = [
     "004c784d4642bd1112a9fa9a022543aa17793fd32004f7e903ee97df2086bad4",
     "00598ae680c6e4a17cda01910e49c0da8ce15610505e6c57cec3f15d83daef88",
@@ -334,6 +339,7 @@ hashes = [
 name = "pyyaml"
 base = "6.0.3"
 version = "6.0.4"
+requires = {}
 hashes = [
     "070c22b6f490d6cc30912be9fb9ab1af9c752769b39b53616f6510c3f038ee6a",
     "0a3a351f04dc124f9357512bdb80ac37cd1750cf1371da33e7cbb96d80ac865f",

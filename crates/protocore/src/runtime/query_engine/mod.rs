@@ -522,7 +522,8 @@ pub trait SnapshotSource: Send + Sync {
         match built {
             Value::Object(payload) => Ok(crate::ports::snapshot::SharedSnapshot::ready(payload)),
             other => Err(TurnError::Internal(format!(
-                "a snapshot is a mapping, not {other}"
+                "a snapshot is a mapping, not {}",
+                crate::json_utils::marker::text(&other)
             ))),
         }
     }
@@ -539,7 +540,8 @@ pub trait SnapshotSource: Send + Sync {
         match self.snapshot_with(cx, engine)? {
             Value::Object(payload) => Ok(crate::ports::snapshot::SharedSnapshot::ready(payload)),
             other => Err(TurnError::Internal(format!(
-                "a snapshot is a mapping, not {other}"
+                "a snapshot is a mapping, not {}",
+                crate::json_utils::marker::text(&other)
             ))),
         }
     }

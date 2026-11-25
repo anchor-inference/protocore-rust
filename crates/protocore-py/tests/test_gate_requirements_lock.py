@@ -94,6 +94,41 @@ def test_a_marker_in_the_base_is_refused(tmp_path: Path, monkeypatch: pytest.Mon
         gen.make()
 
 
+def test_a_variant_its_requirements_cannot_be_installed_with_is_refused(tmp_path: Path,
+                                                                        monkeypatch: pytest.MonkeyPatch) -> None:
+    # pydantic 2.14.4 pins pydantic-core 2.50.5: a core variant of another version is not a lock.
+    _, _, variants = _copy(tmp_path, monkeypatch)
+    spec = variants.read_text(encoding="utf-8")
+    variants.write_text(spec.replace('name = "pydantic-core"\nbase = "2.46.4"\nversion = "2.50.5"',
+                                     'name = "pydantic-core"\nbase = "2.46.4"\nversion = "2.50.4"', 1), encoding="utf-8")
+    with pytest.raises(SystemExit, match=r"pydantic==2.14.4 requires pydantic-core==2.50.5, and from 3.15 the lock "
+                                         r"holds pydantic-core==2.50.4"):
+        gen.make()
+    # Without the core's variant the newest interpreters would take the base's core.
+    variants.write_text(spec.replace('requires = { "pydantic-core" = "2.50.5" }',
+                                     'requires = { "pydantic-core" = "2.46.4" }', 1), encoding="utf-8")
+    with pytest.raises(SystemExit, match="holds pydantic-core==2.50.5"):
+        gen.make()
+
+
+def test_a_variant_that_states_no_requirements_is_refused(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    _, _, variants = _copy(tmp_path, monkeypatch)
+    spec = variants.read_text(encoding="utf-8")
+    variants.write_text(spec.replace('requires = { "pydantic-core" = "2.50.5" }\n', "", 1), encoding="utf-8")
+    with pytest.raises(SystemExit, match="variant pydantic: no `requires`"):
+        gen.make()
+
+
+def test_the_requirements_of_a_release_are_its_exact_pins_of_the_lock() -> None:
+    release = {"info": {"requires_dist": [
+        "annotated-types>=0.6.0", "pydantic_core==2.50.5", "typing-extensions>=4.14.1",
+        "email-validator>=2.0.0; extra == 'email'", "tzdata==2025.1 ; python_version >= '3.9' and extra == 'timezone'",
+        "not-in-the-lock==1.0",
+    ]}}
+    assert gen.exact_pins(release, {"pydantic-core", "tzdata", "annotated-types"}) == {"pydantic-core": "2.50.5"}
+    assert gen.exact_pins({"info": {"requires_dist": None}}, {"x"}) == {}
+
+
 def test_the_gate_runs_the_check() -> None:
     area = tomllib.loads((ROOT / "export" / "gate" / "gate.d" / "integration.toml").read_text(encoding="utf-8"))
     runs = {check["name"]: check["run"] for check in area["check"]}

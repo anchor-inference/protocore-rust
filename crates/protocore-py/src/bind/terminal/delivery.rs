@@ -158,10 +158,10 @@ impl PyCandidateDeliveryGate {
             "protocore.contracts.evidence",
             "CandidateReleasedProjection",
         )?;
-        let dumped =
-            serde_json::to_value(&projection).map_err(|e| PyValueError::new_err(e.to_string()))?;
+        let dumped = protocore::json_utils::marker::to_string(&projection)
+            .map_err(|e| PyValueError::new_err(e.to_string()))?;
         Ok(kind
-            .call_method1("model_validate_json", (dumped.to_string(),))?
+            .call_method1("model_validate_json", (dumped,))?
             .unbind())
     }
 

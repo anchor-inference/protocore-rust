@@ -113,7 +113,7 @@ pub fn py_str(value: &Value) -> String {
         },
         // `str()` of a list or a dict is its `repr()`, which a store never
         // writes as an id or a text; the JSON text stands in for it.
-        other => other.to_string(),
+        other => crate::json_utils::marker::text(other),
     }
 }
 

@@ -8,8 +8,11 @@
   workspace's for the binding) carries every entry of ``clippy.toml``;
 * ``clippy::disallowed_methods`` is allowed (``allow``/``expect``, item or
   crate level) only where the rule is implemented: the native lock, the GIL
-  entry and the token of a GIL already held (both in ``rt/gil.rs``).
-  Anywhere else it would take a lock past the rule.
+  entry and the token of a GIL already held (both in ``rt/gil.rs``), and
+  the two serializers of ``serde_json`` the writers of JSON text make
+  (``json_utils/marker.rs``, which write an integer past 64 bits as its
+  number). Anywhere else it would take a lock or write a marker past the
+  rule.
 """
 from __future__ import annotations
 
@@ -21,6 +24,7 @@ from pathlib import Path
 REPO_ROOT = Path(__file__).resolve().parents[2]
 ALLOWED_AT = {
     "crates/protocore/src/exec/lock.rs": 1,
+    "crates/protocore/src/json_utils/marker.rs": 2,
     "crates/protocore-py/src/rt/gil.rs": 2,
 }
 ATTRIBUTE = re.compile(r"#!?\[\s*(?:allow|expect)\s*\([^\]]*disallowed_methods")

@@ -76,6 +76,14 @@ DOCUMENTS = {
 }
 
 
+#: A str that is not UTF-8: Pydantic refuses it before reading (``string_unicode``).
+SURROGATES = {
+    "str lone surrogate": '{"role": "user", "content": "\ud800"}',
+    "str lone surrogate only": "\udfff",
+    "str subclass lone surrogate": type("Text", (str,), {})('{"text": "\ud83d"}'),
+}
+
+
 def forms(text: str) -> dict[str, Any]:
     return {
         "str": text, "bytes": text.encode(), "bytearray": bytearray(text.encode()),
@@ -92,7 +100,7 @@ def main() -> dict:
             for form, value in forms(text).items():
                 out[f"{key} {label} {form}"] = answer(lambda cls=cls, value=value: cls.model_validate_json(value))
         for form, value in {"bytes not UTF-8": b'{"a": "\xff"}', "bytes with a BOM": b'\xef\xbb\xbf{}',
-                            "bytearray not UTF-8": bytearray(b'\xff\xfe')}.items():
+                            "bytearray not UTF-8": bytearray(b'\xff\xfe'), **SURROGATES}.items():
             out[f"{key} {form}"] = answer(lambda cls=cls, value=value: cls.model_validate_json(value))
         for label, value in {"dict": json.loads(DOCUMENTS["message"]), "str": DOCUMENTS["message"],
                              "bytes": DOCUMENTS["message"].encode(), "None": None, "list": [1]}.items():
@@ -177,6 +185,10 @@ def subclasses() -> dict[str, Any]:
             super().__init__(**data)
 
     out: dict[str, Any] = {}
+    # A subclass with fields of its own reads the JSON in Python first (``model/subclass.py``).
+    for cls in (Plain,):
+        for form, value in SURROGATES.items():
+            out[f"subclass {cls.__name__} {form}"] = answer(lambda cls=cls, value=value: cls.model_validate_json(value))
     for cls in (Plain, Fields, Checked, Mine):
         for label, text in {"message": '{"role": "user", "content": "x", "tag": "q"}', "not JSON": '{"a":',
                             "array": '[1]', "missing": '{}'}.items():

@@ -12,8 +12,9 @@
 //! the integer in hex (`protocore::json_utils::marker`: the key is made of a
 //! random number of the process, so no dictionary of a host or a model has
 //! it), and every conversion of a document out of the crate - to Python
-//! objects ([`decode`]), to JSON text ([`Decoded`]), to the text of a digest
-//! (the crate's own) - writes the integer again. The hex of an integer is
+//! objects ([`decode`]), to JSON text and to the text of a digest (the
+//! crate's writers, `marker::to_string` and its kin) - writes the integer
+//! again. The hex of an integer is
 //! made and read without Python's limit on the digits of a decimal one.
 //! Nothing else of the process pays for it: the first such integer sets
 //! [`seen`], and until then every conversion is the one it was.
@@ -22,8 +23,6 @@ use protocore::json_utils::marker;
 use pyo3::exceptions::PyValueError;
 use pyo3::prelude::*;
 use pyo3::types::{PyCFunction, PyDict, PyInt, PyList, PyTuple};
-use serde::ser::{SerializeMap, SerializeSeq};
-use serde::{Serialize, Serializer};
 use serde_json::{Map, Value};
 
 /// Whether any document of this process holds such an integer.
@@ -96,41 +95,6 @@ pub(crate) fn decode<'py>(
         }
         Ok(object)
     })
-}
-
-/// A document written as JSON with its stand-ins written as the numbers they
-/// stand for.
-pub(crate) struct Decoded<'a>(pub(crate) &'a Value);
-
-impl Serialize for Decoded<'_> {
-    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
-        match self.0 {
-            Value::Object(map) => {
-                if let Some(int) = marker::int_of(map) {
-                    let sign = if int.is_negative() { "-" } else { "" };
-                    let raw = serde_json::value::RawValue::from_string(format!(
-                        "{sign}{}",
-                        int.decimal_digits()
-                    ))
-                    .map_err(serde::ser::Error::custom)?;
-                    return raw.serialize(serializer);
-                }
-                let mut out = serializer.serialize_map(Some(map.len()))?;
-                for (key, value) in map {
-                    out.serialize_entry(key, &Decoded(value))?;
-                }
-                out.end()
-            }
-            Value::Array(items) => {
-                let mut out = serializer.serialize_seq(Some(items.len()))?;
-                for item in items {
-                    out.serialize_element(&Decoded(item))?;
-                }
-                out.end()
-            }
-            other => other.serialize(serializer),
-        }
-    }
 }
 
 /// Whether `text` holds a run of digits too long for 64 bits, where an
