@@ -461,7 +461,7 @@ def _rebind(standin: Any, real: Any) -> None:
     from, from the one that made it up to the ``__init__`` the constructor ran (a body that
     keeps ``self`` in a local or a closure of such a frame has the instance).
 
-    The frames are found from the one that made the call up to the ``_initialise`` of the stand-in, however
+    The frames are found from the one that made the call up to the nearest ``_initialise`` (the body's), however
     many they are. A call made on another thread (a body that starts one and waits for it) has no such frame
     above it, so its own frames are given the instance, and the frames of the thread that waits are found
     from that thread's stack down to the ``_initialise`` of the stand-in."""
@@ -469,7 +469,9 @@ def _rebind(standin: Any, real: Any) -> None:
     # Up from the ``__init__`` of the native model (``_install_init``) that called ``_shim_init``.
     frame = sys._getframe(3)
     code = _initialise.__code__
-    while frame is not None and not (frame.f_code is code and _anchored(frame, standin)):
+    # The nearest ``_initialise`` is the body's: a call made from inside another construction's body
+    # stops there, and the frames above it keep the stand-in, which forwards.
+    while frame is not None and frame.f_code is not code:
         frames.append(frame)
         frame = frame.f_back
     if frame is None:
@@ -548,7 +550,8 @@ def _shim_init(self: Any, native: type, args: tuple, data: dict) -> None:
             put.clear()
             # What the body put in the stand-in's own dictionary is dropped by the call, as on the pin
             # (a dictionary the body asked for before keeps what it had).
-            object.__setattr__(self, "__dict__", {})
+            if object.__getattribute__(self, "__dict__"):
+                object.__setattr__(self, "__dict__", {})
             object.__setattr__(self, "_real", made)
             _rebind(self, made)
             return
