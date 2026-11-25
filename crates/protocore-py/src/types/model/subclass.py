@@ -254,6 +254,8 @@ class _Standin(metaclass=_StandinMeta):
     What still holds the stand-in is a reference taken before the call.
     """
 
+    # ``_origin`` is set by ``_initialise`` for the length of the body (the frame that runs it), and is ``None``
+    # after it; a stand-in made any other way has none.
     __slots__ = ("_kind", "_real", "_before", "_origin", "__dict__")
 
     def __init__(self, kind: type) -> None:
@@ -261,7 +263,6 @@ class _Standin(metaclass=_StandinMeta):
         put(self, "_kind", kind)
         put(self, "_real", None)
         put(self, "_before", {})
-        put(self, "_origin", None)
 
     @property  # type: ignore[misc]
     def __class__(self) -> type:  # noqa: A003 - what isinstance and super() read
