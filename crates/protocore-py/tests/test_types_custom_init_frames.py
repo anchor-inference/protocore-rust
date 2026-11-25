@@ -11,6 +11,7 @@ forwards, and a warning says so.
 from __future__ import annotations
 
 import sys
+import threading
 import warnings
 from pathlib import Path
 
@@ -79,9 +80,12 @@ def test_frames_that_no_stack_leads_to_are_said_so() -> None:
 
     class Mine(Message):
         def __init__(self, **data):
-            # What a greenlet makes of the stack: the frame the call must reach is not above it.
+            # What a greenlet makes of the stack: the call is made where the frame that runs this body is on
+            # no stack above it and on no other thread's (here: the frame the stand-in holds is another one).
             object.__setattr__(self, "_origin", frame)
-            super().__init__(**data)
+            worker = threading.Thread(target=lambda: Message.__init__(self, **data))
+            worker.start()
+            worker.join()
 
     with pytest.warns(RuntimeWarning, match=r"frames of the __init__ of Mine were not found .*still hold the stand-in"):
         made = Mine(role="user")
