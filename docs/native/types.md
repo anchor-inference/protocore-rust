@@ -481,6 +481,32 @@ Where the base answers otherwise, quietly, and the matrix does not ask:
   estimated is a new allocation to the native estimator and is estimated
   again, where the pin's cached entry answers the old number.
 
+## How deep a text and a value nest
+
+Three limits meet in a model, and the wheel keeps each where the pin has it.
+
+- **A JSON text** is read by `pydantic_core.from_json` on the pin, which stops at 200
+  levels (`json_invalid`, `recursion limit exceeded at line 1 column N`; the column is
+  where the 202nd array or the leaf of the 201st object stands). The wheel reads a text with
+  `serde_json` (128 levels) and, past it, with Python's reader; a text serde cannot read, or
+  that holds an integer past 64 bits, is asked of `pydantic_core.from_json` first
+  (`pydantic::refuse_deep_text`, which scans the bytes for the depth, strings left out, and
+  asks only a text that is past 128), so every native model, `ConstantGroup` and a subclass
+  refuse what the pin refuses with its words, as `str`, `bytes` and `bytearray`.
+- **A field's own validator** (`Message.metadata`, a tool result block's `metadata`,
+  `ToolResult.ui_payload`, `Event.payload`) refuses a value nested past 200 levels by
+  name. It runs before the value is read into the document, so the 200 are counted from
+  the field, as on the pin.
+- **The document** a native model holds its fields in (`pydantic::DOCUMENT_DEPTH`) has 256
+  containers, counted from the model: the depth to which the pin's JSON writer reaches. A
+  value nested deeper is refused at construction (deviation 26 of
+  [`../native.md`](../native.md)), except a mapping the model also holds as the caller's own
+  object, which any depth is. Its dump (`mirrored` fields beyond the data) is made by
+  Pydantic as a `dict[str, Any]`, so its depth and the name of its refusal are the pin's.
+
+`test_types_json_nesting.py`, `test_types_nesting_limits.py` and `test_types_nesting_stack.py`
+ask the pin, on the reference interpreter of each version, and the wheel.
+
 ## Pydantic's class-level names and the identity of a literal
 
 `types/model_api.rs` and `types/model/pydantic_api.py` put on every native
