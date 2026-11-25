@@ -418,12 +418,82 @@ pub fn pydantic_json_invalid(py: Python<'_>, title: &str, text: &str, error: &st
     made.unwrap_or_else(|_| PyValueError::new_err(format!("Invalid JSON: {error}")))
 }
 
+/// How deep `serde_json` reads a text (its own recursion limit): a text nested
+/// deeper is read by Python's reader, and the reference's, which stops at 200,
+/// is asked first.
+pub const SERDE_JSON_DEPTH: usize = 128;
+
+/// Whether `text` opens more than `limit` arrays and objects at once, strings
+/// and their escapes left out. A scan of the bytes, nothing is read or built.
+pub fn nests_deeper_than(text: &str, limit: usize) -> bool {
+    let (mut depth, mut in_string, mut escaped) = (0usize, false, false);
+    for &byte in text.as_bytes() {
+        if in_string {
+            match (escaped, byte) {
+                (true, _) => escaped = false,
+                (false, b'\\') => escaped = true,
+                (false, b'"') => in_string = false,
+                _ => {}
+            }
+            continue;
+        }
+        match byte {
+            b'"' => in_string = true,
+            b'[' | b'{' => {
+                depth += 1;
+                if depth > limit {
+                    return true;
+                }
+            }
+            b']' | b'}' => depth = depth.saturating_sub(1),
+            _ => {}
+        }
+    }
+    false
+}
+
+/// What the reference's reader (`pydantic_core.from_json`) makes of a text
+/// nested deeper than `serde_json` reads: nothing for a text it reads (the
+/// caller's reader goes on), the `ValidationError` (`json_invalid`) it is
+/// refused with for a text nested past the 200 levels it stops at. The reader
+/// holds no recursion of its own that a text could exhaust, whatever its depth.
+pub fn refuse_deep_text(py: Python<'_>, title: &str, text: &str) -> PyResult<()> {
+    if !nests_deeper_than(text, SERDE_JSON_DEPTH) {
+        return Ok(());
+    }
+    match py
+        .import("pydantic_core")?
+        .getattr("from_json")?
+        .call1((text,))
+    {
+        Ok(_) => Ok(()),
+        Err(error) if error.is_instance_of::<PyValueError>(py) => Err(pydantic_json_invalid(
+            py,
+            title,
+            text,
+            &error.value(py).to_string(),
+        )),
+        Err(error) => Err(error),
+    }
+}
+
+/// Whether `error` is `serde_json`'s refusal of a text nested too deep.
+pub fn is_depth_refusal(error: &serde_json::Error) -> bool {
+    error.classify() == serde_json::error::Category::Syntax
+        && error.to_string().starts_with("recursion limit exceeded")
+}
+
 /// Read a JSON document into Python, so a text can go through the same reader
 /// a mapping does and be measured by the same checks.
 pub fn json_text_to_py(py: Python<'_>, title: &str, text: &str) -> PyResult<Py<PyAny>> {
     // An integer past 64 bits is an integer to Pydantic's reader and a float
     // to serde's: Python's reader takes it whole.
     if crate::types::model_bigint::may_hold(text) {
+        // Python's reader takes any depth the interpreter does; the
+        // reference's stops at 200.
+        if !OWN_TEXT.with(Cell::get) {
+            refuse_deep_text(py, title, text)?;
+        }
         let loaded = if OWN_TEXT.with(Cell::get) {
             crate::types::model_bigint::loads(py, text)
         } else {
@@ -454,6 +524,11 @@ pub fn json_text_to_py(py: Python<'_>, title: &str, text: &str) -> PyResult<Py<P
     match serde_json::from_str::<Value>(text) {
         Ok(value) => json_to_py(py, &value),
         Err(e) => {
+            // A text nested past what serde reads is Python's to read, unless
+            // the reference's reader refuses it first.
+            if is_depth_refusal(&e) && !OWN_TEXT.with(Cell::get) {
+                refuse_deep_text(py, title, text)?;
+            }
             // Pydantic's JSON reader takes `NaN` and `Infinity`, which strict
             // JSON does not: a document carrying one is read as Python reads
             // it, so the field's own check says what is wrong with it.
@@ -474,7 +549,17 @@ pub fn document_of_text(py: Python<'_>, text: &str) -> PyResult<Value> {
         let read = crate::types::model_bigint::loads(py, text)?;
         return json_from_py(&read);
     }
-    serde_json::from_str(text).map_err(|e| PyValueError::new_err(e.to_string()))
+    match serde_json::from_str(text) {
+        Ok(document) => Ok(document),
+        // serde reads 128 levels; a document the crate wrote nests as deep as
+        // the value it was written from (the reference's dump reaches 255),
+        // and Python's reader takes it.
+        Err(error) if is_depth_refusal(&error) => {
+            let read = crate::types::model_bigint::loads(py, text)?;
+            json_from_py(&read)
+        }
+        Err(error) => Err(PyValueError::new_err(error.to_string())),
+    }
 }
 
 /// The same conversion for a value that has already been established as data.
@@ -788,6 +873,16 @@ pub fn py_to_value(obj: &Bound<'_, PyAny>) -> PyResult<Value> {
     py_to_value_at(obj, &Path::Root, 0)
 }
 
+/// How many containers a model's document holds above one of its fields:
+/// the document itself, and the wrapper `split_host` reads it through.
+pub const FIELD_LEVELS: usize = 2;
+
+/// [`py_to_value`] of a value `depth` containers into a document, as the
+/// document of a model measures what a field holds.
+pub fn py_to_value_below(obj: &Bound<'_, PyAny>, depth: usize) -> PyResult<Value> {
+    py_to_value_at(obj, &Path::Root, depth)
+}
+
 thread_local! {
     static PLAIN_ONLY: std::cell::Cell<bool> = const { std::cell::Cell::new(true) };
     /// Set when a non-finite float was written into a document as `null`.
@@ -875,9 +970,19 @@ fn exact_leaf(obj: &Bound<'_, PyAny>) -> PyResult<Option<Value>> {
     Ok(None)
 }
 
+/// How many containers deep a value is read into a document (what a native
+/// model holds in Rust). The reference's validators stop a field at 200
+/// (`MAX_DATA_NESTING_DEPTH`, kept by the field's own check), its JSON writer
+/// at 256 levels of a `dict[str, Any]`: a value nested as deep as the writer
+/// reaches is held and written, as the reference does. A value nested deeper
+/// is refused where it would have to be held in a document (the reference
+/// holds it and refuses only to write it as JSON); a field the model holds as
+/// the caller's own object takes any depth.
+pub const DOCUMENT_DEPTH: usize = 256;
+
 fn py_to_value_at(obj: &Bound<'_, PyAny>, path: &Path<'_>, depth: usize) -> PyResult<Value> {
     // A leaf nested past the limit is refused as before (the body below).
-    if (depth < MAX_DATA_NESTING_DEPTH || obj.is_none())
+    if (depth < DOCUMENT_DEPTH || obj.is_none())
         && let Some(leaf) = exact_leaf(obj)?
     {
         return Ok(leaf);
@@ -886,11 +991,11 @@ fn py_to_value_at(obj: &Bound<'_, PyAny>, path: &Path<'_>, depth: usize) -> PyRe
         if obj.is_none() {
             return Ok(Value::Null);
         }
-        if depth >= MAX_DATA_NESTING_DEPTH {
+        if depth >= DOCUMENT_DEPTH {
             return Err(pydantic_validation_error(
                 obj.py(),
                 "Value",
-                &format!("nested deeper than {MAX_DATA_NESTING_DEPTH} levels — gave up at {path}"),
+                &format!("nested deeper than {DOCUMENT_DEPTH} levels — gave up at {path}"),
             ));
         }
         // The commonest values, answered before anything is looked up on them.
@@ -1059,7 +1164,12 @@ pub fn lenient_map(dict: &Bound<'_, PyDict>) -> PyResult<serde_json::Map<String,
     let mut map = serde_json::Map::new();
     for (key, value) in dict.iter() {
         let key = key.str()?.to_string_lossy().into_owned();
-        map.insert(key, py_to_value(&value).unwrap_or(Value::Null));
+        // Measured where the field's document puts it: under the field's own
+        // mapping, which is a level of the model's document.
+        map.insert(
+            key,
+            py_to_value_below(&value, FIELD_LEVELS + 1).unwrap_or(Value::Null),
+        );
     }
     Ok(map)
 }

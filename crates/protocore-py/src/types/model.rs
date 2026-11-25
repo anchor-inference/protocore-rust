@@ -1302,16 +1302,23 @@ fn holds_more_than_data(value: &Bound<'_, PyAny>, depth: usize) -> PyResult<bool
 }
 
 /// Pydantic's dump of a `dict[str, Any]` value, in `mode`, made by
-/// Pydantic itself (`TypeAdapter(Any)`), so a value that is not data dumps as
+/// Pydantic itself (`TypeAdapter(dict[str, Any])`), so a value that is not data dumps as
 /// the reference dumps it: kept as the object in python mode; bytes as text,
 /// a set as a list, and an unknown object refused in JSON mode.
 fn dump_any<'py>(value: &Bound<'py, PyAny>, json: bool) -> PyResult<Bound<'py, PyAny>> {
     static ADAPTER: pyo3::sync::PyOnceLock<Py<PyAny>> = pyo3::sync::PyOnceLock::new();
     let py = value.py();
+    // The field's own type: the mapping is the one level Pydantic does not
+    // count against its 255 of depth, as the mirrored fields are all mappings
+    // (`mapping_mirrors`).
     let adapter = ADAPTER.get_or_try_init(py, || -> PyResult<Py<PyAny>> {
         let pydantic = py.import("pydantic")?;
-        let any = py.import("typing")?.getattr("Any")?;
-        Ok(pydantic.getattr("TypeAdapter")?.call1((any,))?.unbind())
+        let typing = py.import("typing")?;
+        let mapping = py.get_type::<PyDict>().get_item((
+            py.get_type::<pyo3::types::PyString>(),
+            typing.getattr("Any")?,
+        ))?;
+        Ok(pydantic.getattr("TypeAdapter")?.call1((mapping,))?.unbind())
     })?;
     let kwargs = PyDict::new(py);
     kwargs.set_item("mode", if json { "json" } else { "python" })?;
@@ -1446,10 +1453,14 @@ pub fn dump_json_beyond_data(
         };
         refuse_selection_into(model, name, kwargs)?;
         let written = dump_any(&held, true).map_err(|err| {
-            let message = format!(
-                "Error serializing to JSON: PydanticSerializationError: {}",
-                err.value(py)
+            // Named by what raised it, as Pydantic names it: its own refusal
+            // of an object it cannot write, a `ValueError` for a value
+            // nested past the 255 levels its writer reaches.
+            let kind = err.get_type(py).name().map_or_else(
+                |_| "PydanticSerializationError".to_string(),
+                |name| name.to_string(),
             );
+            let message = format!("Error serializing to JSON: {kind}: {}", err.value(py));
             match py
                 .import("pydantic_core")
                 .and_then(|m| m.getattr("PydanticSerializationError"))
@@ -1500,7 +1511,12 @@ fn lenient_mirrors<'py>(
         if !declares_a_mapping(model, name) {
             continue;
         }
-        if crate::types::pydantic::py_to_value(inner.as_any()).is_ok() {
+        if crate::types::pydantic::py_to_value_below(
+            inner.as_any(),
+            crate::types::pydantic::FIELD_LEVELS,
+        )
+        .is_ok()
+        {
             continue;
         }
         let data = Value::Object(crate::types::pydantic::lenient_map(inner)?);
