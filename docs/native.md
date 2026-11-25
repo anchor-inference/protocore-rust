@@ -670,9 +670,18 @@ page of the area that has them under "Known differences".
     value that every read of every native model goes through (265 sites); an
     object that could be empty and filled by a later call would put a check on
     each of them. The path of the native classes is untouched until such a
-    class is made, and then costs a no-op `__init__` call after each of that
-    native class's constructors (about 0.2 µs on a `Message()`); a class with
-    an `__init__` of its own pays one stand-in per construction. Nothing of
+    class is made (a `Message()` costs what it did), and then costs the call
+    `type.__call__` makes of the native class's `__init__` after each of its
+    constructors: one Python frame, which answers by comparing the class's
+    `__init__` with itself, and the copy of the keywords the call carries. Measured
+    on 3.12 and 3.14, best of 7 at a host load of 3-6: `Message(role, content)`
+    1.25 µs alone, 1.40-1.44 with such a class made (0.14-0.17 µs; 0.23-0.26
+    when the call also ran a second function and looked the class's dictionary
+    up); with `metadata` 2.2 and 2.3-2.4 (0.19). The frame and the copy are
+    what a Python `__init__` costs and cannot be taken off short of a Rust one;
+    the `__init__` goes with the last class that needed it. A class with
+    an `__init__` of its own pays one stand-in per construction (`Mine(role, content)`
+    5.9-6.4 µs, as before). Nothing of
     the input is kept after the call, and nothing of the module holds the class
     (the tables of the module are attributes of the class), so a class made in a
     function is freed with its instances (`test_types_custom_init_memory.py`).
