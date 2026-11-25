@@ -617,7 +617,13 @@ page of the area that has them under "Known differences".
     no word of it (3.13 and later write through the frame's locals view,
     which needs none; `test_types_custom_init_frames.py`). A frame that cannot
     be changed keeps the stand-in, which forwards, and a `RuntimeWarning`
-    names the number of them.
+    names the number of them. On 3.12 a frame is changed from a copy of its
+    locals written back whole, so a frame of a thread that waits for the call,
+    if it does not block but polls (`while t.is_alive(): sleep(...)`) and
+    changes a local between the copy and the write-back, has the change
+    replaced by the copy's value; the copy also keeps the locals of the frames
+    it was made of until they are made again (a few frames of a worker thread
+    up to its top). Both need a thread that waits by polling.
 
     Everything the pin's tests and the probe of `test_types_custom_init.py`
     ask is the pin's: the body runs before the validation (so it runs for an
