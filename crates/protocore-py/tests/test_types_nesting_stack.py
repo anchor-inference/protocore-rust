@@ -80,15 +80,21 @@ def run_one(*case: str, kilobytes: int, python: str = sys.executable, tree: str 
     return subprocess.run([*argv, "--one", *case, "--thread-stack-kb", str(kilobytes)], capture_output=True, text=True, timeout=600)
 
 
-@pytest.mark.parametrize("depth", [1000, 5000, 10_000])
+#: The stack of the thread for a depth: the interpreter frees a list nested ``n`` deep with ``n`` frames of its own
+#: (``list_dealloc``, about 50 bytes each on 3.13, whose trashcan is bounded by a count of 10 000 levels), the
+#: probe's own value included, so a list of 10 000 needs more than 256 KiB with the pin as with the wheel.
+STACK_OF = {1000: 256, 3000: 256, 10_000: 1024}
+
+
+@pytest.mark.parametrize("depth", sorted(STACK_OF))
 @pytest.mark.parametrize("op", ["ctor", "validate", "validate_json"])
 @pytest.mark.parametrize("name", ["ToolResult.metadata", "Message.reasoning_items", "Message.metadata"])
-def test_a_thread_with_a_stack_of_256_kib_is_not_taken_down_by_a_deep_list(name: str, op: str, depth: int) -> None:
+def test_a_small_thread_is_not_taken_down_by_a_deep_list(name: str, op: str, depth: int) -> None:
     """A refusal that is worded as the reference words it was made by a Python function that walked the value
     (``refusal._plain``) once per level through a generator, which the interpreter runs with a frame on the
-    thread's stack for each: a list nested 1 000 deep ended a thread of 256 KiB (``SIGSEGV``). It is a list now,
-    and the interpreter's own limit raises ``RecursionError`` before the stack is spent."""
-    done = run_one(name, "l", str(depth), op, kilobytes=256)
+    thread's stack for each: a list nested 1 000 deep ended a thread of 256 KiB (``SIGSEGV``) on 3.13. It is a
+    list now, and the interpreter's own limit raises ``RecursionError`` before the stack is spent."""
+    done = run_one(name, "l", str(depth), op, kilobytes=STACK_OF[depth])
     assert done.returncode == 0, f"the process ended with {done.returncode}: {done.stderr[-1500:]}"
     answer = done.stdout.strip()
     assert answer == "ok" or answer.startswith(LOUD), answer

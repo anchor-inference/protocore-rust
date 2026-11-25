@@ -58,6 +58,11 @@ Pydantic (2.14 from 3.15) answer them. The gate's lock carries pydantic 2.14.4, 
 - Every document the binding hands to Python goes through one function that gives an integer past 64
   bits back (`pythonize::pythonize` is denied elsewhere); the check of `Display` for `Value` builds
   the wheel's configuration as well, offline, and takes seconds when nothing changed (it was a minute).
+- A model refused for a list nested 1 000 levels deep no longer ends a thread with a stack of 256 KiB
+  on 3.13 (the reference's wording of the refusal walked the value through a generator per level); at
+  every stack down to 256 KiB, what the wheel's own code does with a deep value is a refusal or an
+  answer, and what ends such a thread is the interpreter's own (the `repr` and the freeing of a list
+  nested thousands deep), with the pin as with the wheel.
 - A failing look in `QueryEngine.sync` keeps the watch of the messages and reports the first error.
 - The reference result of the gate is cached by the runner's files too; the ceilings of tracked
   objects at import are per interpreter (3.15 included); `export/gate/requirements.lock` is made by
