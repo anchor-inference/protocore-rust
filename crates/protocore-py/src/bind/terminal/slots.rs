@@ -957,7 +957,7 @@ fn circuit_breaker(py: Python<'_>) -> PyResult<()> {
                 None
             } else {
                 v.cast::<PyDict>()?;
-                Some(pythonize::depythonize::<
+                Some(crate::types::pydantic::depythonize::<
                     serde_json::Map<String, serde_json::Value>,
                 >(v)?)
             };
