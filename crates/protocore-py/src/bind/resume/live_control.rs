@@ -26,7 +26,7 @@ use protocore::runtime::query_engine::QueryEngine;
 use pyo3::exceptions::{PyTypeError, PyValueError};
 use pyo3::prelude::*;
 use pyo3::types::{PyBool, PyDict, PyList, PyString, PyTuple};
-use pythonize::{depythonize, pythonize};
+use pythonize::depythonize;
 use serde_json::{Map, Value};
 
 use super::dataclass::{FieldDefault, shape};
@@ -44,7 +44,7 @@ fn json_of(obj: &Bound<'_, PyAny>) -> PyResult<Value> {
 }
 
 fn py_of<'py>(py: Python<'py>, value: &Value) -> PyResult<Bound<'py, PyAny>> {
-    Ok(pythonize(py, value)?)
+    crate::types::pydantic::to_py(py, value)
 }
 
 /// `str(x)` of a Python object.

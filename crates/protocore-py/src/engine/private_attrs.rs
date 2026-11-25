@@ -152,7 +152,7 @@ fn get_ledger(engine: &QueryEngine, py: Python<'_>) -> PyResult<Py<PyAny>> {
     let rows = engine.with_state_host(|s| s.tool_call_ledger.clone());
     let rows = rows
         .iter()
-        .map(|row| pythonize::pythonize(py, row))
+        .map(|row| crate::types::pydantic::to_py(py, row))
         .collect::<Result<Vec<_>, _>>()?;
     Ok(PyList::new(py, rows)?.into_any().unbind())
 }
@@ -332,7 +332,8 @@ fn delivery_gate(engine: &QueryEngine, py: Python<'_>) -> PyResult<Py<PyAny>> {
     let delivery = match config.verification_delivery {
         None => py.None(),
         Some(delivery) => {
-            let value: String = pythonize::depythonize(&pythonize::pythonize(py, &delivery)?)?;
+            let value: String =
+                pythonize::depythonize(&crate::types::pydantic::to_py(py, &delivery)?)?;
             facade_attr(py, "protocore.contracts.evidence", "VerificationDelivery")?
                 .call1((value,))?
                 .unbind()
@@ -474,7 +475,7 @@ fn get_manifest(engine: &QueryEngine, py: Python<'_>) -> PyResult<Py<PyAny>> {
     match engine.with_state_host(|s| s.last_request_manifest.clone()) {
         None => Ok(py.None()),
         Some(manifest) => Ok(super::frozen::freeze(
-            pythonize::pythonize(py, &manifest)?,
+            crate::types::pydantic::to_py(py, &manifest)?,
             "protocore.runtime.query_engine.QueryEngine._last_request_manifest",
         )?
         .unbind()),

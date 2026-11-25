@@ -8,8 +8,10 @@
 # own would write its stand-in object and the process's key (json_utils/
 # marker.rs, the two #[allow]s of these). A serde_json::Value is also Display,
 # which no entry here can deny: export/scripts/check_json_text.py builds the
-# shipped code against a serde_json without that impl. check_lock_lint.py
-# counts the #[allow]s.
+# shipped code against a serde_json without that impl. A document goes to
+# Python objects through crate::types::pydantic::to_py only (pythonize::pythonize
+# would hand the host the stand-in object as it is: its key and hex text).
+# check_lock_lint.py counts the #[allow]s.
 disallowed-methods = [
     { path = "pyo3::marker::Python::attach", reason = "take the GIL through rt::gil::py_enter(), which refuses while a native lock is held" },
     { path = "pyo3::marker::Python::try_attach", reason = "take the GIL through rt::gil::py_enter(), which refuses while a native lock is held" },
@@ -86,4 +88,6 @@ disallowed-methods = [
     { path = "serde_json::ser::Serializer::new", reason = "serde_json writes the marker of an integer past 64 bits as its object, with the key of the process, into the text (a provider request, a digest, a stored blob); write JSON text through protocore::json_utils::marker (to_string, to_vec, to_vec_with, to_writer, document_to_*), which writes the number" },
     { path = "serde_json::ser::Serializer::pretty", reason = "serde_json writes the marker of an integer past 64 bits as its object, with the key of the process, into the text (a provider request, a digest, a stored blob); write JSON text through protocore::json_utils::marker (to_string, to_vec, to_vec_with, to_writer, document_to_*), which writes the number" },
     { path = "serde_json::ser::Serializer::with_formatter", reason = "serde_json writes the marker of an integer past 64 bits as its object, with the key of the process, into the text (a provider request, a digest, a stored blob); write JSON text through protocore::json_utils::marker (to_string, to_vec, to_vec_with, to_writer, document_to_*), which writes the number" },
+    { path = "pythonize::pythonize", reason = "pythonize makes a document's stand-in for an integer past 64 bits into an object of its own key and hex text, which the host may write into a text (json.dumps) and a model may read; convert a serde value to Python objects through crate::types::pydantic::to_py (json_to_py), which writes the integer" },
+    { path = "pythonize::pythonize_custom", reason = "pythonize makes a document's stand-in for an integer past 64 bits into an object of its own key and hex text, which the host may write into a text (json.dumps) and a model may read; convert a serde value to Python objects through crate::types::pydantic::to_py (json_to_py), which writes the integer" },
 ]

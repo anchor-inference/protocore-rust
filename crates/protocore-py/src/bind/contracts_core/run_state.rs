@@ -564,8 +564,7 @@ fn seeded<'py>(state: &Bound<'py, PyRunScopedState>, seed: &Seed) -> PyResult<Bo
     let Some(values) = seed.pending() else {
         return Ok(field(&state.borrow().values, py, RECOVERY_BUDGET));
     };
-    let raw = pythonize::pythonize(py, &serde_json::Value::Object(values.to_dict()))
-        .map_err(|e| pyo3::exceptions::PyValueError::new_err(e.to_string()))?;
+    let raw = crate::types::pydantic::to_py(py, &serde_json::Value::Object(values.to_dict()))?;
     let made = facade_attr(py, RECOVERY, "RecoveryBudget")?.call_method1("from_dict", (raw,))?;
     let mut this = state.borrow_mut();
     seed.used.store(true, std::sync::atomic::Ordering::Release);
@@ -891,8 +890,9 @@ impl protocore::contracts::run_state::RecoveryBudgetState for HostRecoveryBudget
             .store(true, std::sync::atomic::Ordering::Release);
         self.on_state(cx, (), move |state| {
             let py = state.py();
-            let raw = pythonize::pythonize(py, &serde_json::Value::Object(budget.to_dict()))
-                .map_err(|e| pyo3::exceptions::PyValueError::new_err(e.to_string()))?;
+            let raw =
+                crate::types::pydantic::to_py(py, &serde_json::Value::Object(budget.to_dict()))
+                    .map_err(|e| pyo3::exceptions::PyValueError::new_err(e.to_string()))?;
             let made =
                 facade_attr(py, RECOVERY, "RecoveryBudget")?.call_method1("from_dict", (raw,))?;
             put_budget(state, &made)

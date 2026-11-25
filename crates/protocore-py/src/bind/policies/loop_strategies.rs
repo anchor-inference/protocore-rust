@@ -24,7 +24,9 @@ use protocore::runtime::loop_strategies::{
 use pyo3::exceptions::{PyRecursionError, PyStopAsyncIteration, PyValueError};
 use pyo3::prelude::*;
 use pyo3::types::{PyDict, PyTuple};
-use pythonize::{depythonize, pythonize};
+use pythonize::depythonize;
+
+use crate::types::pydantic::to_py;
 use serde_json::{Map, Value};
 
 use crate::bind::leaves::add_function;
@@ -48,7 +50,7 @@ fn plan_tool_schema<'py>(
     include_summary: bool,
 ) -> PyResult<Bound<'py, PyAny>> {
     let schema = strategies::plan_tool_schema(&names_of(surface_names)?, include_summary);
-    Ok(pythonize(py, &schema)?)
+    to_py(py, &schema)
 }
 
 /// The plan schema as the core `ToolDefinition` an `LLMRequest` carries.
@@ -95,7 +97,7 @@ fn parse_plan_text<'py>(py: Python<'py>, text: &str) -> PyResult<Option<Bound<'p
     match strategies::parse_plan_text(text).map_err(raised)? {
         None => Ok(None),
         Some(map) => {
-            let object = pythonize(py, &map)?;
+            let object = to_py(py, &map)?;
             Ok(Some(object.cast_into::<PyDict>()?.into_any()))
         }
     }
@@ -420,7 +422,7 @@ struct PlanArgs(Option<Map<String, Value>>);
 impl crate::rt::drive::IntoPy for PlanArgs {
     fn into_py(self: Box<Self>, py: Python<'_>) -> PyResult<Py<PyAny>> {
         match self.0 {
-            Some(args) => Ok(pythonize(py, &args)?.unbind()),
+            Some(args) => Ok(to_py(py, &args)?.unbind()),
             None => Ok(py.None()),
         }
     }
@@ -703,7 +705,7 @@ impl PyDeepStrategy {
         })?;
         match DeepStrategy::validated_plan_args(Some(&read), &names, include_summary) {
             None => Ok(None),
-            Some(canonical) => Ok(Some(pythonize(py, &canonical)?)),
+            Some(canonical) => Ok(Some(to_py(py, &canonical)?)),
         }
     }
 
@@ -717,7 +719,7 @@ impl PyDeepStrategy {
         let payload = DeepStrategy
             .reasoning_step_payload(&host, &plan_args_of(plan_args)?)
             .map_err(|error| raise(py, error))?;
-        Ok(pythonize(py, &payload)?)
+        to_py(py, &payload)
     }
 
     /// Append the plan as a paired tool_use and tool_result.
@@ -787,7 +789,7 @@ pub(super) fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
     )?;
     let formats: Vec<_> = strategies::plan_fallback_response_formats()
         .iter()
-        .map(|format| pythonize(ns.py(), format))
+        .map(|format| to_py(ns.py(), format))
         .collect::<Result<_, _>>()?;
     ns.add(
         "_PLAN_FALLBACK_RESPONSE_FORMATS",

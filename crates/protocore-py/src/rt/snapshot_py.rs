@@ -533,7 +533,7 @@ pub(crate) fn event_in_set_order<'e>(
     };
     let items = ids
         .iter()
-        .map(|id| Ok(pythonize::pythonize(py, id)?))
+        .map(|id| crate::types::pydantic::to_py(py, id))
         .collect::<PyResult<Vec<_>>>()?;
     let ordered = pyo3::types::PySet::new(py, items)?
         .iter()

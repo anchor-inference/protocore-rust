@@ -6,13 +6,23 @@
 
 * ``crates/protocore-py/clippy.toml`` (clippy reads it instead of the
   workspace's for the binding) carries every entry of ``clippy.toml``;
+* ``clippy.toml`` denies the writers of JSON text of ``serde_json`` and the
+  conversion of a document to Python objects (``pythonize::pythonize``), both of which
+  would write the marker of an integer past 64 bits as it stands in a document;
 * ``clippy::disallowed_methods`` is allowed (``allow``/``expect``, item or
   crate level) only where the rule is implemented: the native lock, the GIL
   entry and the token of a GIL already held (both in ``rt/gil.rs``), and
   the two serializers of ``serde_json`` the writers of JSON text make
   (``json_utils/marker.rs``, which write an integer past 64 bits as its
-  number). Anywhere else it would take a lock or write a marker past the
-  rule.
+  number) and the one call of ``pythonize::pythonize`` that makes Python
+  objects of a document and gives the integer back (``types/pydantic.rs``,
+  ``to_py``). Anywhere else it would take a lock or write or read a marker
+  past the rule;
+* ``serde_json::value::RawValue`` is named only in ``json_utils/marker.rs``:
+  ``check_json_text.py`` builds ``serde_json`` with its own reading of a raw
+  value out of a ``Value`` (the one place ``Display`` of ``Value`` is left),
+  and a raw value made of a document elsewhere would write the marker's key
+  past that check.
 """
 from __future__ import annotations
 
@@ -26,7 +36,15 @@ ALLOWED_AT = {
     "crates/protocore/src/exec/lock.rs": 1,
     "crates/protocore/src/json_utils/marker.rs": 2,
     "crates/protocore-py/src/rt/gil.rs": 2,
+    "crates/protocore-py/src/types/pydantic.rs": 1,
 }
+RAW_VALUE_AT = "crates/protocore/src/json_utils/marker.rs"
+RAW_VALUE = re.compile(r"\bRawValue\b|\braw_value\b|\bto_raw_value\b")
+#: Denied for the marker of an integer past 64 bits (``json_utils/marker.rs``); removing one is a failure.
+MARKER_BANS = (
+    "serde_json::to_string", "serde_json::to_vec", "serde_json::to_writer", "serde_json::ser::Serializer::with_formatter",
+    "pythonize::pythonize", "pythonize::pythonize_custom",
+)
 ATTRIBUTE = re.compile(r"#!?\[\s*(?:allow|expect)\s*\([^\]]*disallowed_methods")
 
 
@@ -38,8 +56,15 @@ def main() -> int:
     for entry in workspace:
         if entry["path"] not in have:
             problems.append(f"crates/protocore-py/clippy.toml lacks {entry['path']} of clippy.toml")
+    for path in MARKER_BANS:
+        for name, entries in (("clippy.toml", workspace), ("crates/protocore-py/clippy.toml", binding)):
+            if path not in {entry["path"] for entry in entries}:
+                problems.append(f"{name} does not deny {path}")
     found: dict[str, int] = {}
     for file in sorted(REPO_ROOT.glob("crates/*/src/**/*.rs")):
+        relative = file.relative_to(REPO_ROOT).as_posix()
+        if relative != RAW_VALUE_AT and RAW_VALUE.search(file.read_text(encoding="utf-8")):
+            problems.append(f"{relative}: names serde_json's RawValue, which only {RAW_VALUE_AT} may")
         count = len(ATTRIBUTE.findall(file.read_text(encoding="utf-8")))
         if count:
             found[file.relative_to(REPO_ROOT).as_posix()] = count

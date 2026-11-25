@@ -302,7 +302,7 @@ impl PyStreamAttemptResult {
         let items = self.read(|r| r.reasoning_items.clone());
         let list = PyList::empty(py);
         for item in items {
-            list.append(pythonize::pythonize(py, &item).map_err(|e| {
+            list.append(crate::types::pydantic::to_py(py, &item).map_err(|e| {
                 PyRuntimeError::new_err(format!("a reasoning item is not JSON: {e}"))
             })?)?;
         }

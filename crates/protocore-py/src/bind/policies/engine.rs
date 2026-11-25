@@ -43,7 +43,7 @@ impl QueryEngineCore {
             .map(|entry| {
                 let dict = PyDict::new(py);
                 for (key, value) in entry {
-                    dict.set_item(key, pythonize::pythonize(py, &value)?)?;
+                    dict.set_item(key, crate::types::pydantic::to_py(py, &value)?)?;
                 }
                 Ok(dict)
             })

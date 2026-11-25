@@ -949,7 +949,7 @@ fn circuit_breaker(py: Python<'_>) -> PyResult<()> {
         |e: &QueryEngine, py: Python<'_>| -> PyResult<Py<PyAny>> {
             match round(e, |s| s.circuit_breaker_streak.clone()) {
                 None => Ok(py.None()),
-                Some(streak) => Ok(pythonize::pythonize(py, &streak)?.unbind()),
+                Some(streak) => Ok(crate::types::pydantic::to_py(py, &streak)?.unbind()),
             }
         },
         |e: &QueryEngine, v: &Bound<'_, PyAny>| {
