@@ -709,8 +709,9 @@ page of the area that has them under "Known differences".
     measured) takes any depth, writes as the pin does
     (255 levels, and from 256 the pin's `PydanticSerializationError`, `Error
     serializing to JSON: ValueError: Circular reference detected (depth
-    exceeded)`), and gives up `copy.deepcopy` 1 or 2 levels later than the pin
-    (`RecursionError` at 496 and 497 levels, the pin's 495). No depth ends the
+    exceeded)`), and gives up `copy.deepcopy` one or two levels later than the pin
+    (`RecursionError`, measured from 495 or 496 levels on the pin and from 496
+    or 497 on the wheel, by interpreter and by call). No depth ends the
     process: 10 000 and 100 000 containers are a named error from every way of
     using a model, in a thread with a stack of 2 MiB too
     (`test_types_nesting_stack.py`). Why not removed: a document in Rust has to
