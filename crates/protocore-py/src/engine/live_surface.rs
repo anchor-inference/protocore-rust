@@ -222,7 +222,7 @@ impl QueryEngineCore {
     ) -> PyResult<String> {
         let engine = self.engine("prompt_text")?;
         let context: serde_json::Map<String, serde_json::Value> = match context {
-            Some(context) => pythonize::depythonize(context)?,
+            Some(context) => crate::types::pydantic::depythonize(context)?,
             None => serde_json::Map::new(),
         };
         // A call context without a drive: a provider of the host is called

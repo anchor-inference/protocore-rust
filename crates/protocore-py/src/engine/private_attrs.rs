@@ -168,7 +168,7 @@ fn set_ledger(engine: &QueryEngine, value: &Bound<'_, PyAny>) -> PyResult<()> {
             if !row.is_instance_of::<PyDict>() {
                 return Err(PyTypeError::new_err("a row that is not a dict"));
             }
-            pythonize::depythonize::<Map<String, Value>>(&row)
+            crate::types::pydantic::depythonize::<Map<String, Value>>(&row)
                 .map_err(|e| PyTypeError::new_err(e.to_string()))
         })
         .collect::<PyResult<Vec<_>>>()?;
@@ -332,8 +332,9 @@ fn delivery_gate(engine: &QueryEngine, py: Python<'_>) -> PyResult<Py<PyAny>> {
     let delivery = match config.verification_delivery {
         None => py.None(),
         Some(delivery) => {
-            let value: String =
-                pythonize::depythonize(&crate::types::pydantic::to_py(py, &delivery)?)?;
+            let value: String = crate::types::pydantic::depythonize(
+                &crate::types::pydantic::to_py(py, &delivery)?,
+            )?;
             facade_attr(py, "protocore.contracts.evidence", "VerificationDelivery")?
                 .call1((value,))?
                 .unbind()
@@ -493,7 +494,7 @@ fn set_manifest(engine: &QueryEngine, value: &Bound<'_, PyAny>) -> PyResult<()> 
             return Err(PyTypeError::new_err("not a dict"));
         }
         Some(
-            pythonize::depythonize::<Map<String, Value>>(value)
+            crate::types::pydantic::depythonize::<Map<String, Value>>(value)
                 .map_err(|e| PyTypeError::new_err(e.to_string()))?,
         )
     };
