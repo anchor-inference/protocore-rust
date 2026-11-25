@@ -156,6 +156,9 @@ def deep_documents() -> dict[str, Any]:
         for label, text in documents.items():
             for form, value in {"str": text, "bytes": text.encode()}.items():
                 out[f"deep {cls.__name__} {label} {form}"] = short(lambda cls=cls, value=value: cls.model_validate_json(value))
+    # A str with a lone surrogate, of the class that has both an __init__ and fields of its own.
+    for form, value in SURROGATES.items():
+        out[f"deep MineFields {form}"] = short(lambda value=value: MineFields.model_validate_json(value))
     return out
 
 
@@ -186,7 +189,7 @@ def subclasses() -> dict[str, Any]:
 
     out: dict[str, Any] = {}
     # A subclass with fields of its own reads the JSON in Python first (``model/subclass.py``).
-    for cls in (Plain,):
+    for cls in (Plain, Fields, Checked, Mine):
         for form, value in SURROGATES.items():
             out[f"subclass {cls.__name__} {form}"] = answer(lambda cls=cls, value=value: cls.model_validate_json(value))
     for cls in (Plain, Fields, Checked, Mine):

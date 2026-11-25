@@ -32,9 +32,11 @@ def test_a_document_nested_deeper_than_the_reference_reads_is_refused_as_it_refu
     the reference's reader stops at a depth of 200 (``json_invalid``, 'recursion limit exceeded')."""
     pin, wheel = answers
     deep = {key: pin[key] for key in pin if key.startswith("deep ")}
-    assert len(deep) == 4 * (2 + 8 + 6 * 2) * 2
+    assert len(deep) == 4 * (2 + 8 + 6 * 2) * 2 + 3
     gone = differ(deep, {key: wheel[key] for key in deep})
     assert not gone, f"{len(gone)} of {len(deep)}: " + json.dumps(dict(list(gone.items())[:4]), indent=1)[:5000]
+    for form in ("str lone surrogate", "str lone surrogate only", "str subclass lone surrogate"):
+        assert pin[f"deep MineFields {form}"]["lines"][0]["type"] == "string_unicode", form
     refused = pin["deep Mine 100000 arrays str"]
     assert refused["raised"] == "ValidationError" and refused["lines"][0]["type"] == "json_invalid"
     assert pin["deep Mine metadata of objects 250 deep str"]["lines"][0]["type"] == "json_invalid"
