@@ -73,3 +73,35 @@ def test_the_same_in_a_thread_with_a_small_stack() -> None:
     found = run(10_000, "--thread-stack-kb", "2048")
     assert len(found) > 100
     loud(found)
+
+
+def run_one(*case: str, kilobytes: int, python: str = sys.executable, tree: str | None = None) -> subprocess.CompletedProcess:
+    argv = [python, "-P", str(PROBE)] if tree is None else [python, "-P", str(PROBE), tree]
+    return subprocess.run([*argv, "--one", *case, "--thread-stack-kb", str(kilobytes)], capture_output=True, text=True, timeout=600)
+
+
+@pytest.mark.parametrize("depth", [1000, 5000, 10_000])
+@pytest.mark.parametrize("op", ["ctor", "validate", "validate_json"])
+@pytest.mark.parametrize("name", ["ToolResult.metadata", "Message.reasoning_items", "Message.metadata"])
+def test_a_thread_with_a_stack_of_256_kib_is_not_taken_down_by_a_deep_list(name: str, op: str, depth: int) -> None:
+    """A refusal that is worded as the reference words it was made by a Python function that walked the value
+    (``refusal._plain``) once per level through a generator, which the interpreter runs with a frame on the
+    thread's stack for each: a list nested 1 000 deep ended a thread of 256 KiB (``SIGSEGV``). It is a list now,
+    and the interpreter's own limit raises ``RecursionError`` before the stack is spent."""
+    done = run_one(name, "l", str(depth), op, kilobytes=256)
+    assert done.returncode == 0, f"the process ended with {done.returncode}: {done.stderr[-1500:]}"
+    answer = done.stdout.strip()
+    assert answer == "ok" or answer.startswith(LOUD), answer
+
+
+def test_the_repr_of_a_list_nested_10_000_deep_is_the_interpreters_and_the_pins() -> None:
+    """``repr()`` of a model that holds a list nested 10 000 deep is the interpreter's own ``list_repr`` over the held
+    list, on the caller's stack: on 3.13, whose limit on C recursion is a count, not the stack, a thread of 2 MiB cannot
+    take it (the process ends), with the pin's model as with this one. The probe's ``repr`` is asked here, alone,
+    and nowhere else; where the interpreter raises ``RecursionError``, so do both."""
+    case = ("ToolCall.arguments", "l", "10000", "repr")
+    wheel = run_one(*case, kilobytes=2048)
+    pin = run_one(*case, kilobytes=2048, python=reference_python(), tree=str(pinned_tree()))
+    assert wheel.returncode == pin.returncode, (wheel.returncode, pin.returncode)
+    if wheel.returncode == 0:
+        assert wheel.stdout == pin.stdout

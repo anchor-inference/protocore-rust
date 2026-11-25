@@ -78,13 +78,18 @@ def category(call: Any) -> str:
     except RecursionError:
         return "RecursionError"
     except BaseException as error:  # noqa: BLE001 - the answer is the error
-        text = str(error).split("\n")[0]
         if hasattr(error, "errors"):
+            # Not ``str(error)``: it prints the input value, and the interpreter's own ``repr`` of a list nested 10 000
+            # deep needs more than the 2 MiB of a thread's stack on 3.13 (its limit on C recursion is a count, not
+            # the stack): the probe, not the model, would end the process, as it ends the pin's.
             try:
-                line = error.errors(include_url=False)[0]
-                text = f"{len(error.errors())}x {line['type']} {line['msg']} {line.get('ctx', '')}"
+                errors = error.errors(include_url=False, include_input=False)
+                line = errors[0]
+                text = f"{len(errors)}x {line['type']} {line['msg']} {line.get('ctx', '')}"
             except Exception:  # noqa: BLE001
-                pass
+                text = "a validation error"
+        else:
+            text = str(error).split("\n")[0]
         text = re.sub(r"gave up at \S+", "gave up at P", text)
         text = re.sub(r"(line \d+ column )\d+", r"\1N", text)
         text = re.sub(r"\d+ validation errors?", "V", text)
@@ -92,8 +97,9 @@ def category(call: Any) -> str:
     return "ok"
 
 
-def operations(cls: type, make: Any, depth: int, kind: str, as_text: bool = False) -> dict[str, str]:
-    """``as_text``: the field holds the nesting as the JSON text of a ``str`` (``arguments_json``)."""
+def operations(cls: type, make: Any, depth: int, kind: str, as_text: bool = False, with_repr: bool = True) -> dict[str, str]:
+    """``as_text``: the field holds the nesting as the JSON text of a ``str`` (``arguments_json``). ``with_repr``: ask
+    ``repr`` too, which the interpreter does on the thread's stack itself (see ``test_types_nesting_stack.py``)."""
     def given() -> Any:
         return text_of(depth, kind) if as_text else value(depth, kind)
 
@@ -114,7 +120,8 @@ def operations(cls: type, make: Any, depth: int, kind: str, as_text: bool = Fals
         out["copy_deep"] = category(lambda: m.model_copy(deep=True))
         out["deepcopy"] = category(lambda: copy.deepcopy(m))
         out["eq"] = category(lambda: m == m.model_copy())
-        out["repr"] = category(lambda: repr(m)[:10])
+        if with_repr:
+            out["repr"] = category(lambda: repr(m)[:10])
         out["roundtrip_json"] = category(lambda: cls.model_validate_json(m.model_dump_json()))
         out["roundtrip_dict"] = category(lambda: cls.model_validate(m.model_dump()))
     return out
@@ -183,7 +190,7 @@ def stack(depth: int) -> dict:
     out: dict[str, Any] = {}
     for name, (cls, make) in paths().items():
         for kind in ("d", "l"):
-            for op, answer in operations(cls, make, depth, kind, name.endswith("arguments_json")).items():
+            for op, answer in operations(cls, make, depth, kind, name.endswith("arguments_json"), with_repr=False).items():
                 out[f"{name} {kind} {depth} {op}"] = answer
     out.update(snapshot_cases((depth,)))
     return out
@@ -200,8 +207,53 @@ def main() -> dict:
     return out
 
 
+def one(name: str, kind: str, depth: int, op: str) -> str:
+    """One operation of one case, alone in the process: the model is built by its constructor, then ``op`` is asked.
+    Where a case ends the process, this names the operation."""
+    cls, make = paths()[name]
+    as_text = name.endswith("arguments_json")
+    deep = json.dumps(text_of(depth, kind)) if as_text else text_of(depth, kind)
+    text = json.dumps(make(MARK)).replace(json.dumps(MARK), deep)
+
+    def given() -> Any:
+        return text_of(depth, kind) if as_text else value(depth, kind)
+
+    built: list[Any] = []
+    first = category(lambda: built.append(cls(**make(given()))))
+    if op == "ctor":
+        return first
+    if op == "validate":
+        return category(lambda: cls.model_validate(make(given())))
+    if op == "validate_json":
+        return category(lambda: cls.model_validate_json(text))
+    if not built:
+        return "no instance: " + first
+    m = built[0]
+    asked = {"dump": m.model_dump, "dump_json_mode": lambda: m.model_dump(mode="json"), "dump_json": m.model_dump_json,
+             "copy": m.model_copy, "copy_deep": lambda: m.model_copy(deep=True), "deepcopy": lambda: copy.deepcopy(m),
+             "eq": lambda: m == m.model_copy(), "repr": lambda: repr(m)[:10]}
+    return category(asked[op])
+
+
+def in_a_thread(kilobytes: int, call: Any) -> Any:
+    """``call()`` in a thread whose stack is ``kilobytes`` KiB (a thread pool's worker may have a small one)."""
+    import threading
+
+    threading.stack_size(kilobytes * 1024)
+    box: list = []
+    worker = threading.Thread(target=lambda: box.append(call()))
+    worker.start()
+    worker.join()
+    return box[0]
+
+
 if __name__ == "__main__":
-    if "--stack" in sys.argv:
+    if "--one" in sys.argv:
+        # --one <name> <kind> <depth> <op> [--thread-stack-kb N]: the answer of one operation, alone in the process.
+        name, kind, depth, op = sys.argv[sys.argv.index("--one") + 1:][:4]
+        kb = int(sys.argv[sys.argv.index("--thread-stack-kb") + 1]) if "--thread-stack-kb" in sys.argv else 0
+        print(in_a_thread(kb, lambda: one(name, kind, int(depth), op)) if kb else one(name, kind, int(depth), op))
+    elif "--stack" in sys.argv:
         asked = int(sys.argv[sys.argv.index("--stack") + 1])
         if "--thread-stack-kb" in sys.argv:
             # A host thread with a stack of its own size, as a thread pool's worker may have.

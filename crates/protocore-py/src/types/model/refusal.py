@@ -288,7 +288,10 @@ def _plain(value: Any) -> Any:
     if "__protocore_native__" in type(value).__dict__:
         return {name: _plain(getattr(value, name)) for name in value.model_fields_set}
     if type(value) in (list, tuple):
-        return type(value)(_plain(item) for item in value)
+        # A list, not a generator: a generator is run by the C call of ``list(...)`` once per level, which
+        # puts a frame of the interpreter on the thread's stack for each (a thread of 256 KiB ended the process
+        # at 500 levels, where the interpreter's own limit would have raised ``RecursionError``).
+        return type(value)([_plain(item) for item in value])
     if type(value) is dict:
         return {key: _plain(item) for key, item in value.items()}
     return value
