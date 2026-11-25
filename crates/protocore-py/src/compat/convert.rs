@@ -205,7 +205,7 @@ impl ToHost for Value {
 
 impl FromHost for Value {
     fn from_host(value: &Bound<'_, PyAny>) -> PyResult<Self> {
-        pythonize::depythonize(value).map_err(|e| PyValueError::new_err(e.to_string()))
+        crate::types::pydantic::depythonize(value).map_err(|e| PyValueError::new_err(e.to_string()))
     }
 }
 
