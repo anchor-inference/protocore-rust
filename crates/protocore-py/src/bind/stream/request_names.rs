@@ -105,8 +105,10 @@ fn build_llm_request(
         .collect::<PyResult<Vec<_>>>()?;
     let response_format = match response_format {
         Some(format) if !format.is_none() => Some(
-            pythonize::depythonize::<serde_json::Map<String, serde_json::Value>>(format)
-                .map_err(|e| PyTypeError::new_err(e.to_string()))?,
+            crate::types::pydantic::depythonize::<serde_json::Map<String, serde_json::Value>>(
+                format,
+            )
+            .map_err(|e| PyTypeError::new_err(e.to_string()))?,
         ),
         _ => None,
     };
