@@ -32,6 +32,8 @@ REFUSED_FROM = {
     "ToolParameterSchema.properties": 255,
     "ToolResult.metadata": 255,
 }
+#: How a version of ``pydantic_core`` says that its serializer went past 255 levels.
+WORDS_OF_THE_DEPTH_LIMIT = ("Circular reference detected (depth exceeded)", "Maximum serialization depth exceeded")
 REFUSAL = "ValidationError: 1x value_error Value error, nested deeper than 256 levels — gave up at P"
 
 
@@ -75,12 +77,18 @@ def test_the_limits_the_pin_states_are_the_pins(answers: tuple[dict, dict]) -> N
             assert pin[f"{name} {kind} 200 ctor"] == "ok" == wheel[f"{name} {kind} 200 ctor"], name
             assert pin[f"{name} {kind} 201 ctor"].startswith("ValidationError: 1x value_error Value error, "), name
             assert pin[f"{name} {kind} 201 ctor"] == wheel[f"{name} {kind} 201 ctor"], name
+    # The text of the refusal is ``pydantic_core``'s, which words the depth limit of its serializer by its version
+    # (2.46.4 says ``Circular reference detected (depth exceeded)``, 2.50.5 ``Maximum serialization depth exceeded``): the
+    # wheel calls that library, so the words are whatever the pin's interpreter reads out of it, and the same for every field.
+    refusal = pin["ToolCall.arguments d 256 dump_json"]
+    assert refusal.startswith("PydanticSerializationError: Error serializing to JSON: ValueError: "), refusal
+    assert refusal.endswith(WORDS_OF_THE_DEPTH_LIMIT), refusal
     for name in ("ToolCall.arguments", "Session.metadata", "ToolResult.metadata"):
         assert pin[f"{name} d 255 dump_json"] == "ok"
-        assert pin[f"{name} d 256 dump_json"].startswith("PydanticSerializationError: Error serializing to JSON: ValueError: Circular")
+        assert pin[f"{name} d 256 dump_json"] == refusal, name
     for name in ("ToolCall.arguments",):
         for depth in (256, 257, 300, 400, 1000):
-            assert wheel[f"{name} d {depth} dump_json"] == pin[f"{name} d {depth} dump_json"], depth
+            assert wheel[f"{name} d {depth} dump_json"] == pin[f"{name} d {depth} dump_json"] == refusal, depth
             assert wheel[f"{name} d {depth} ctor"] == "ok"
     # A text the reference's reader refuses, past 200 levels, is refused before any model reads it.
     assert pin["Message.metadata d 200 validate_json"].startswith("ValidationError: 1x json_invalid")

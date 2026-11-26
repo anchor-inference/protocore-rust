@@ -163,15 +163,30 @@ def test_the_field_that_holds_the_callers_object_at_that_depth_does_not_take_a_s
     assert answer == "ok" or answer.startswith(LOUD), answer
 
 
+#: The stacks a thread is given for a depth, as multiples of the one asked: the serializer of ``pydantic_core`` takes a stack that
+#: depends on the interpreter and on the library's version (on 3.15 with ``pydantic_core`` 2.50 the pin's own ``model_dump_json``
+#: of 150 levels ends a thread of 256 KiB and of 384 KiB, where on 3.12 to 3.14 it lives in 256 KiB).
+STACKS = (1, 2, 4, 8, 16)
+
+
 @pytest.mark.parametrize("op", HELD_WRITES)
 @pytest.mark.parametrize("depth, kilobytes", [(150, 256), (255, 384)])
 def test_the_held_object_is_written_where_the_pins_serializer_writes_it(op: str, depth: int, kilobytes: int) -> None:
     """The caller's object in ``ToolCall.arguments`` is written by ``pydantic_core``'s serializer, which recurses on the stack by
-    itself: a thread of 256 KiB lives to 169 levels (168 on 3.14) and ends at the next, the pin's model as this one (measured; the
-    pin's end is not asked here), and 384 KiB takes 255. Below those the wheel lives and answers as the pin does."""
+    itself: a thread of 256 KiB lives to 169 levels (168 on 3.14, 148 on 3.15) and ends at the next, the pin's model as this one
+    (measured; the pin's own ``model_dump_json`` on 3.15 ends it from about 91). The pin is asked first, on the stacks of ``STACKS``
+    in turn, and the wheel on the first that lets the pin live: it lives there too and writes what the pin writes. A stack on which
+    the pin ends the process is no comparison, so none is made there."""
     case = ("ToolCall.arguments", "d", str(depth), op)
-    wheel = run_one(*case, kilobytes=kilobytes)
-    pin = run_one(*case, kilobytes=kilobytes, python=reference_python(), tree=str(pinned_tree()))
-    assert pin.returncode == 0, f"the pin's process ended with {pin.returncode}: {pin.stderr[-1500:]}"
-    assert wheel.returncode == 0, f"the process ended with {wheel.returncode}: {wheel.stderr[-1500:]}"
+    ended = []
+    for factor in STACKS:
+        size = kilobytes * factor
+        pin = run_one(*case, kilobytes=size, python=reference_python(), tree=str(pinned_tree()))
+        if pin.returncode == 0:
+            break
+        ended.append((size, pin.returncode))
+    else:
+        pytest.fail(f"the pin's process ended on every stack tried: {ended}")
+    wheel = run_one(*case, kilobytes=size)
+    assert wheel.returncode == 0, f"the process ended with {wheel.returncode} on {size} KiB, where the pin lives: {wheel.stderr[-1500:]}"
     assert wheel.stdout == pin.stdout
