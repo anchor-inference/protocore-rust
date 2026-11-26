@@ -983,7 +983,8 @@ struct Pick<'n> {
 impl Pick<'_> {
     fn take<T: ?Sized + Serialize>(&mut self, name: &str, value: &T) -> Result<(), Refusal> {
         if self.names.contains(&name) {
-            let json = serde_json::to_value(value).map_err(|_| Refusal::Failed)?;
+            let json = protocore::exec::stack::deep(|| serde_json::to_value(value))
+                .map_err(|_| Refusal::Failed)?;
             self.found.push((name.to_string(), json));
         }
         Ok(())

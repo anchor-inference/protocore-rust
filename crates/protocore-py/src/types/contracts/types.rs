@@ -1053,10 +1053,12 @@ pub(crate) fn message_standing(
 /// order, and a dump lists the keys as the host's dictionary holds them.
 fn same_rest_in_order(a: &core::Message, b: &core::Message) -> bool {
     let of = |message: &core::Message| {
-        (
-            serde_json::to_value(&message.content_blocks),
-            serde_json::to_value(&message.reasoning_items),
-        )
+        protocore::exec::stack::deep(|| {
+            (
+                serde_json::to_value(&message.content_blocks),
+                serde_json::to_value(&message.reasoning_items),
+            )
+        })
     };
     match (of(a), of(b)) {
         ((Ok(blocks_a), Ok(items_a)), (Ok(blocks_b), Ok(items_b))) => {

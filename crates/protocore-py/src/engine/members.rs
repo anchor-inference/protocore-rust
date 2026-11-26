@@ -135,8 +135,7 @@ impl QueryEngineCore {
             reason.as_deref(),
             windup_cause.as_deref(),
         );
-        let outcome = serde_json::to_value(outcome)
-            .map_err(|e| pyo3::exceptions::PyValueError::new_err(e.to_string()))?;
+        let outcome = crate::types::pydantic::dump_value(&outcome)?;
         let outcome =
             crate::bind::leaves::facade_attr(py, "protocore.contracts.outcome", "RunOutcome")?
                 .call1((crate::types::pydantic::to_py(py, &outcome)?,))?;

@@ -737,19 +737,27 @@ page of the area that has them under "Known differences".
     process through the wheel's own code: 10 000 and 100 000 containers are a
     named error from every way of using a model, in a thread with a stack of
     2 MiB too, and a document of 254 or 255 levels is held, copied, written
-    and read back in a thread of 256 KiB (`test_types_nesting_stack.py`).
-    What does end a small thread is code the wheel calls, with the pin's
-    model as with this one:
+    and read back in a thread of 256 KiB (`test_types_nesting_stack.py`), in
+    a release wheel and in a debug one (a debug frame is several times the
+    size, and the same test runs on both), and on a thread of any size above
+    that: a walk over a document runs on the stack it finds when that has
+    `RED_ZONE` left (1.5 MiB in a debug build, where the whole of the deepest
+    document takes about 830 KiB; 768 KiB in a release one, where it takes
+    320 to 384 KiB), and on a heap segment below it.
+    What does end a small thread is code the wheel does not call, or calls on
+    a segment of its own:
     - the serializer of `pydantic_core` that writes `ToolCall.arguments` (the
       caller's own object) with `model_dump` and `model_dump_json` recurses on
-      the thread's stack: in a thread of 256 KiB the deepest it survives is
-      169 levels (168 on 3.14, 148 on 3.15; measured, wheel and pin alike),
-      the next level ends the thread, and a stack of 384 KiB takes 255 levels
-      on 3.12 to 3.14. On 3.15 (`pydantic_core` 2.50) the pin needs more: its
-      own `model_dump_json` ends a thread of 256 KiB from about 91 levels, and
-      a stack of 512 KiB does not take 255 levels of it (1 MiB does), where
-      the wheel's does 148 in 256 KiB; the test compares the two on the first
-      stack on which the pin lives. The words of the refusal past 255 levels
+      the thread's stack: in a thread of 256 KiB the deepest the pin survives
+      is 169 levels (168 on 3.14; on 3.15 `model_dump_json` of the pin ends
+      it from about 91 and `model_dump` from 149), the next level ends the
+      thread, and a stack of 384 KiB takes 255 levels on 3.12 to 3.14, where
+      a stack of 512 KiB does not take 255 levels of the pin's
+      `model_dump_json` on 3.15 (1 MiB does). The wheel makes that call on a
+      heap segment (`TypeAdapter.dump_python` under `exec::stack::deep`), so
+      it writes 255 levels in 256 KiB on every version, and what it writes is
+      what the pin writes on the first stack the pin lives on (the test asks
+      the pin on `STACKS`, in turn). The words of the refusal past 255 levels
       are the library's, by its version (`Circular reference detected (depth
       exceeded)` in 2.46, `Maximum serialization depth exceeded` in 2.50),
       and the wheel's are the pin's on each;

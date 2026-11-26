@@ -79,6 +79,15 @@ Pydantic (2.14 from 3.15) answer them. The gate's lock carries pydantic 2.14.4, 
 - The gate's node timeout raises its exception only while the node's own setup, call or teardown runs. An alarm that came while
   pytest wrote a report or a line (the timer repeats, and a loaded host takes long over the report of a failed node) ended the
   session with an `INTERNALERROR`; it now fails the node by its teardown report, or is dropped when the node is over.
+- A document of the depth a model holds (254 and 255 levels) no longer ends a thread in a debug wheel: the typed read of a
+  document (`serde_json::from_value`), the read of a JSON text (serde's 128 levels), the write of a document through the marker
+  serializer and the conversion of a document to Python objects run on a heap segment below `RED_ZONE`, which is now the room
+  of the whole walk, not of one level: 1.5 MiB in a debug build (the deepest document takes about 830 KiB there, so a thread of
+  640 to 768 KiB, whose room was over the 512 KiB kept, was ended by the read of `ToolCall.arguments`) and 768 KiB in a release
+  build (320 to 384 KiB measured, so the walks of a worker of the runtime stay in place); the marker serializer had no guard
+  at all and ended a thread of 160 KiB in a release wheel as well. The call of `pydantic_core`'s serializer over
+  `ToolCall.arguments` is made on a segment too: the wheel writes 255 levels in a thread of 256 KiB where the pin ends it from 170
+  (deviation 26 says so).
 - A failing look in `QueryEngine.sync` keeps the watch of the messages and reports the first error.
 - The reference result of the gate is cached by the runner's files too; the ceilings of tracked
   objects at import are per interpreter (3.15 included); `export/gate/requirements.lock` is made by

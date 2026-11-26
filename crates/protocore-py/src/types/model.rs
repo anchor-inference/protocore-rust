@@ -1322,9 +1322,14 @@ fn dump_any<'py>(value: &Bound<'py, PyAny>, json: bool) -> PyResult<Bound<'py, P
     })?;
     let kwargs = PyDict::new(py);
     kwargs.set_item("mode", if json { "json" } else { "python" })?;
-    adapter
-        .bind(py)
-        .call_method("dump_python", (value,), Some(&kwargs))
+    // The serializer of `pydantic_core` recurses on the stack by itself (a level to a thousand bytes or more, up to the
+    // 255 levels it writes), after this crate's own frames, which a debug build makes several times the size of
+    // an optimised one: below `RED_ZONE` the call is made on a heap segment, as a walk the crate makes itself.
+    protocore::exec::stack::deep(|| {
+        adapter
+            .bind(py)
+            .call_method("dump_python", (value,), Some(&kwargs))
+    })
 }
 
 /// The mirrored `dict[str, Any]` fields of an instance that hold more than
@@ -4078,7 +4083,7 @@ macro_rules! frozen_py_model {
                     .cast_into::<pyo3::types::PyDict>()?;
                 let document = $crate::types::pydantic::document_of_text(py, document)?;
                 let given = match record {
-                    Some(text) => $crate::types::pydantic::GivenFields::of(serde_json::from_str(text).map_err(bad)?),
+                    Some(text) => $crate::types::pydantic::GivenFields::of($crate::types::pydantic::read_text(text).map_err(bad)?),
                     None => $crate::types::pydantic::GivenFields::unrecorded(),
                 };
                 let mut held = Vec::new();

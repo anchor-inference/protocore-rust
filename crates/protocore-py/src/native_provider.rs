@@ -245,8 +245,8 @@ impl PyOpenAiCompat {
         // (serde would read it as a float): the document is read as the
         // models read JSON text (`pydantic::document_of_text`).
         let document = crate::types::pydantic::document_of_text(spec.py(), spec.to_str()?)?;
-        let spec: EndpointSpec =
-            serde_json::from_value(document).map_err(|e| PyValueError::new_err(e.to_string()))?;
+        let spec: EndpointSpec = crate::types::pydantic::read_value(document)
+            .map_err(|e| PyValueError::new_err(e.to_string()))?;
         let callbacks = Callbacks {
             image_loader,
             on_usage,

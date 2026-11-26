@@ -213,8 +213,12 @@ where
     F: Formatter,
     T: Serialize + ?Sized,
 {
-    let mut serializer = serde_json::Serializer::with_formatter(writer, formatter);
-    write(value, &mut serializer)
+    // A document is written level by level on the thread's stack, and a debug
+    // level is several frames: below `RED_ZONE` the write runs on a heap segment.
+    crate::exec::stack::deep(|| {
+        let mut serializer = serde_json::Serializer::with_formatter(writer, formatter);
+        write(value, &mut serializer)
+    })
 }
 
 #[allow(clippy::disallowed_methods)]
@@ -224,12 +228,14 @@ where
     F: Formatter,
     D: Document + ?Sized,
 {
-    let mut serializer = serde_json::Serializer::with_formatter(writer, formatter);
-    if seen() {
-        document.decoded(&mut serializer)
-    } else {
-        document.serialize(&mut serializer)
-    }
+    crate::exec::stack::deep(|| {
+        let mut serializer = serde_json::Serializer::with_formatter(writer, formatter);
+        if seen() {
+            document.decoded(&mut serializer)
+        } else {
+            document.serialize(&mut serializer)
+        }
+    })
 }
 
 /// The text `CompactFormatter` wrote.

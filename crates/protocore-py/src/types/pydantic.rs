@@ -533,7 +533,7 @@ pub fn json_text_to_py(py: Python<'_>, title: &str, text: &str) -> PyResult<Py<P
             Err(_) => {}
         }
     }
-    match serde_json::from_str::<Value>(text) {
+    match read_text::<Value>(text) {
         Ok(value) => json_to_py(py, &value),
         Err(e) => {
             // A text nested past what serde reads is Python's to read, unless
@@ -561,7 +561,7 @@ pub fn document_of_text(py: Python<'_>, text: &str) -> PyResult<Value> {
         let read = crate::types::model_bigint::loads(py, text)?;
         return json_from_py(&read);
     }
-    match serde_json::from_str(text) {
+    match read_text(text) {
         Ok(document) => Ok(document),
         // serde reads 128 levels; a document the crate wrote nests as deep as
         // the value it was written from (the reference's dump reaches 255),
@@ -589,7 +589,7 @@ pub fn to_py<'py, T: Serialize + ?Sized>(
     py: Python<'py>,
     value: &T,
 ) -> PyResult<Bound<'py, PyAny>> {
-    let object = pythonize(py, value)?;
+    let object = protocore::exec::stack::deep(|| pythonize(py, value))?;
     crate::types::model_bigint::decode(py, object)
 }
 
@@ -598,20 +598,39 @@ pub fn json_to_py(py: Python<'_>, value: &Value) -> PyResult<Py<PyAny>> {
 }
 
 pub fn dump_json<T: Serialize>(value: &T) -> PyResult<String> {
-    protocore::json_utils::marker::to_string(value)
+    protocore::exec::stack::deep(|| protocore::json_utils::marker::to_string(value))
         .map_err(|e| PyValueError::new_err(e.to_string()))
 }
 
 pub fn dump_value<T: Serialize>(value: &T) -> PyResult<Value> {
-    serde_json::to_value(value).map_err(|e| PyValueError::new_err(e.to_string()))
+    protocore::exec::stack::deep(|| serde_json::to_value(value))
+        .map_err(|e| PyValueError::new_err(e.to_string()))
+}
+
+/// A text read by serde as `T`, on a stack the depth of the text cannot
+/// overrun. serde reads 128 levels and recurses on the thread's stack to do
+/// it (a level is several frames, each the size a debug build gives it):
+/// below [`protocore::exec::stack::RED_ZONE`] the read runs on a heap segment.
+/// Every read of a text into serde data in the crate is this one.
+pub fn read_text<T: DeserializeOwned>(text: &str) -> serde_json::Result<T> {
+    protocore::exec::stack::deep(|| serde_json::from_str(text))
 }
 
 pub fn load_json<T: DeserializeOwned>(text: &str) -> Result<T, String> {
-    serde_json::from_str(text).map_err(|e| e.to_string())
+    read_text(text).map_err(|e| e.to_string())
+}
+
+/// A document read by serde as `T`, on a stack the depth of the document
+/// cannot overrun: a model holds a document up to [`DOCUMENT_DEPTH`] levels
+/// deep, and serde walks it a level to several frames (a debug level of a
+/// dict is more than 3 KiB). Every read of a document into a typed value in
+/// the crate is this one.
+pub fn read_value<T: DeserializeOwned>(value: Value) -> serde_json::Result<T> {
+    protocore::exec::stack::deep(|| serde_json::from_value(value))
 }
 
 pub fn load_value<T: DeserializeOwned>(value: Value) -> Result<T, String> {
-    serde_json::from_value(value).map_err(|e| e.to_string())
+    read_value(value).map_err(|e| e.to_string())
 }
 
 /// Hand a contract value back as the facade's own class.
@@ -2871,8 +2890,10 @@ impl<T: Serialize + DeserializeOwned> DefaultProbe<T> {
     }
 
     fn read_back(&self, candidate: &Value) -> Option<Value> {
-        let decoded: T = serde_json::from_value(candidate.clone()).ok()?;
-        serde_json::to_value(&decoded).ok()
+        protocore::exec::stack::deep(|| {
+            let decoded: T = serde_json::from_value(candidate.clone()).ok()?;
+            serde_json::to_value(&decoded).ok()
+        })
     }
 
     /// What each of one model's fields defaults to, and nothing where the
