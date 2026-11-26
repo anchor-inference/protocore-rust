@@ -70,7 +70,9 @@ jobs:
         working-directory: protocore-rust
         env:
           WITH_GATE_WHEEL: ${{ inputs.gate-wheel && 'yes' || '' }}
-          BUILD_DOCKER_ARGS: --memory=10g --memory-swap=10g --cpus=4
+          # A fat-LTO link of the extension takes 10.4 GiB at its peak (aarch64 release, measured in this
+          # image); 13 GiB keeps a quarter in hand, and the three builds together stay under 40 GiB.
+          BUILD_DOCKER_ARGS: --memory=13g --memory-swap=13g --cpus=4
         run: |
           set -u
           names=() pids=()
