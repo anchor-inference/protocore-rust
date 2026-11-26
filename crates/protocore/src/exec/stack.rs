@@ -45,11 +45,18 @@
 //! `tests/ports_stack_depth.rs` holds every self-recursive function of the
 //! crates to one of the guards.
 
-/// Stack a walk may still use between two calls of [`deep`]: one level of
-/// a walk, together with what it calls that is not guarded itself (a clone,
-/// a comparison, a drop or a serialisation of a document the ingress limits
-/// already bound), in a debug build.
-pub const RED_ZONE: usize = 512 * 1024;
+/// Stack a walk may still use between two calls of [`deep`]: a walk over the
+/// deepest document a model holds (256 levels), together with what it calls
+/// that is not guarded itself (a clone, a comparison, a drop or a
+/// serialisation of a document the ingress limits already bound), in a debug
+/// build. A debug level of a typed read or of a Python object's conversion is
+/// 3 KiB or more (the whole of a 256-level document, 830 KiB), which is why
+/// this is not the size of one level: the walk runs on the stack it finds, in
+/// place, and has no second call of [`deep`] before it ends. A thread with
+/// less than this left (a worker of the runtime with a deep stack of its own,
+/// a host thread started with a small `threading.stack_size()`) walks on a
+/// segment.
+pub const RED_ZONE: usize = 1536 * 1024;
 
 /// Stack a walk that may enter the host keeps in hand between two calls of
 /// [`grow`]: enough for one level and the host call it makes. Smaller than
