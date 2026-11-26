@@ -741,8 +741,9 @@ page of the area that has them under "Known differences".
     a release wheel and in a debug one (a debug frame is several times the
     size, and the same test runs on both), and on a thread of any size above
     that: a walk over a document runs on the stack it finds when that has
-    `RED_ZONE` (1.5 MiB) left, the whole of the deepest document in a debug
-    build taking about 830 KiB, and on a heap segment below it.
+    `RED_ZONE` left (1.5 MiB in a debug build, where the whole of the deepest
+    document takes about 830 KiB; 768 KiB in a release one, where it takes
+    320 to 384 KiB), and on a heap segment below it.
     What does end a small thread is code the wheel does not call, or calls on
     a segment of its own:
     - the serializer of `pydantic_core` that writes `ToolCall.arguments` (the
