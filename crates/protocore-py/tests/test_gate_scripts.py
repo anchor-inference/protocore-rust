@@ -420,6 +420,113 @@ def test_a_node_that_does_not_end_fails_and_the_session_goes_on(tmp_path):
     assert "GateNodeTimeout" in proc.stdout
 
 
+#: Where the node's timeout is delivered in each run of ``test_a_timeout_in_any_part_of_a_node_fails_the_node_and_the_session_goes_on``:
+#: ``(the node's outcome, whether the summary lists it as timed out)``. The signal is sent by the run itself, at that very point,
+#: and the timer is set far past the run: nothing waits for a clock, so a loaded host cannot move the signal into another part.
+#: In a phase (setup, call, teardown) the exception is the node's failure; between the phases and while pytest writes about
+#: them it would end the session, so the node is failed by its report instead; after its teardown it has nothing left to fail.
+TIMEOUT_AT = {
+    "setup": ("error", True),
+    "call": ("failed", True),
+    "teardown": ("error", True),
+    "report of the setup": ("failed", True),
+    "report of the call": ("failed", True),
+    "line of the start": ("failed", True),
+    "line of the call": ("failed", True),
+    "report of the teardown": ("passed", False),
+    "line of the teardown": ("passed", False),
+    "end of the node": ("passed", False),
+}
+
+TIMEOUT_NODES = '''
+import pytest
+
+
+@pytest.fixture
+def fixture():
+    __import__("conftest").send("setup")
+    yield
+    __import__("conftest").send("teardown")
+
+
+def test_the_node(fixture):
+    __import__("conftest").send("call")
+
+
+def test_the_node_after_it_runs():
+    assert True
+'''
+
+TIMEOUT_CONFTEST = '''
+import os
+import signal
+
+import pytest
+
+AT = os.environ["TIMEOUT_AT"]
+SENT = []
+
+
+def send(where):
+    """The timeout of the node, delivered here: the handler runs before ``raise_signal`` returns."""
+    if where == AT and not SENT:
+        SENT.append(where)
+        signal.raise_signal(signal.SIGALRM)
+
+
+def _the_node(item):
+    return item.name == "test_the_node"
+
+
+@pytest.hookimpl(hookwrapper=True)
+def pytest_runtest_makereport(item, call):
+    outcome = yield
+    if _the_node(item) and AT == f"report of the {call.when}":
+        send(AT)
+
+
+# Before the plugin's ``logstart`` arms the timer there is nothing to deliver: after it.
+@pytest.hookimpl(trylast=True)
+def pytest_runtest_logstart(nodeid, location):
+    if nodeid.endswith("::test_the_node"):
+        send("line of the start")
+
+
+def pytest_runtest_logreport(report):
+    if report.nodeid.endswith("::test_the_node") and AT == f"line of the {report.when}":
+        send(AT)
+
+
+# Before the plugin's ``logfinish`` takes the timer down.
+@pytest.hookimpl(tryfirst=True)
+def pytest_runtest_logfinish(nodeid, location):
+    if nodeid.endswith("::test_the_node"):
+        send("end of the node")
+'''
+
+
+@pytest.mark.parametrize("where", sorted(TIMEOUT_AT))
+def test_a_timeout_in_any_part_of_a_node_fails_the_node_and_the_session_goes_on(tmp_path, where):
+    """The node's timeout arrives in the part of the run that ``where`` names, and the session ends the node by it (or
+    leaves it alone, when it is over), and runs the next node. Raised where pytest is not running the node's code (the
+    report of a phase, a line written to the terminal), the same exception ended the session with an ``INTERNALERROR``."""
+    (tmp_path / "test_timeout.py").write_text(TIMEOUT_NODES, encoding="utf-8")
+    (tmp_path / "conftest.py").write_text(TIMEOUT_CONFTEST, encoding="utf-8")
+    summary = tmp_path / "summary.json"
+    spec = tmp_path / "spec.json"
+    spec.write_text(json.dumps({"mode": "reference", "summary": str(summary), "node_timeout": 600.0}), encoding="utf-8")
+    env = {**os.environ, "PROTOCORE_GATE_SPEC": str(spec), "PYTHONPATH": f"{ROOT / 'export' / 'scripts'}{os.pathsep}{tmp_path}",
+           "PYTHONDONTWRITEBYTECODE": "1", "TIMEOUT_AT": where}
+    proc = subprocess.run([sys.executable, "-m", "pytest", "-q", "-p", "_gate_plugin", "-p", "no:cacheprovider", "test_timeout.py"],
+                          cwd=tmp_path, env=env, capture_output=True, text=True, timeout=120)
+    assert "INTERNALERROR>" not in proc.stdout + proc.stderr, proc.stdout[-3000:]
+    data = json.loads(summary.read_text(encoding="utf-8"))
+    outcome, listed = TIMEOUT_AT[where]
+    assert data["outcomes"] == {"test_timeout.py::test_the_node": outcome,
+                                "test_timeout.py::test_the_node_after_it_runs": "passed"}, proc.stdout
+    assert list(data["timed_out"]) == (["test_timeout.py::test_the_node"] if listed else [])
+
+
 def test_the_plugin_leaves_nothing_behind_when_the_interpreter_exits(tmp_path):
     """The audit hook and the turn trace read the plugin's globals, which the
     interpreter clears before its last audit events: a run must end without

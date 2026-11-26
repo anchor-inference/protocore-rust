@@ -743,9 +743,16 @@ page of the area that has them under "Known differences".
     - the serializer of `pydantic_core` that writes `ToolCall.arguments` (the
       caller's own object) with `model_dump` and `model_dump_json` recurses on
       the thread's stack: in a thread of 256 KiB the deepest it survives is
-      169 levels (168 on 3.14; measured on 3.12, 3.13 and 3.14, wheel and pin
-      alike), the next level ends the thread, and a stack of 384 KiB takes 255
-      levels;
+      169 levels (168 on 3.14, 148 on 3.15; measured, wheel and pin alike),
+      the next level ends the thread, and a stack of 384 KiB takes 255 levels
+      on 3.12 to 3.14. On 3.15 (`pydantic_core` 2.50) the pin needs more: its
+      own `model_dump_json` ends a thread of 256 KiB from about 91 levels, and
+      a stack of 512 KiB does not take 255 levels of it (1 MiB does), where
+      the wheel's does 148 in 256 KiB; the test compares the two on the first
+      stack on which the pin lives. The words of the refusal past 255 levels
+      are the library's, by its version (`Circular reference detected (depth
+      exceeded)` in 2.46, `Maximum serialization depth exceeded` in 2.50),
+      and the wheel's are the pin's on each;
     - the interpreter's own walk over a list the model holds, nested thousands
       of levels deep: on Python 3.13, whose limit on C recursion is a count and
       not the stack, `repr()` of a model with a list nested 10 000 deep in

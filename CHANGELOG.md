@@ -72,6 +72,13 @@ Pydantic (2.14 from 3.15) answer them. The gate's lock carries pydantic 2.14.4, 
   when the thread is short of stack. What still ends such a thread at that size is `pydantic_core`'s
   serializer over `ToolCall.arguments` from 170 levels (168 on 3.14), as for the pin, and the interpreter's
   own `repr`/freeing of a list nested thousands deep (deviation 26).
+- The tests of the held `ToolCall.arguments` and of the depth the serializer allows take the pin's behaviour from the pin on the
+  interpreter they run on: on 3.15 the pin itself ends a thread of 256 KiB (and 384 KiB) at 150 levels, so the wheel is
+  compared with it on the first of a ladder of stacks on which the pin lives, and the words of the depth refusal are read from the
+  pin, not written into the test (`Maximum serialization depth exceeded` on `pydantic_core` 2.50).
+- The gate's node timeout raises its exception only while the node's own setup, call or teardown runs. An alarm that came while
+  pytest wrote a report or a line (the timer repeats, and a loaded host takes long over the report of a failed node) ended the
+  session with an `INTERNALERROR`; it now fails the node by its teardown report, or is dropped when the node is over.
 - A failing look in `QueryEngine.sync` keeps the watch of the messages and reports the first error.
 - The reference result of the gate is cached by the runner's files too; the ceilings of tracked
   objects at import are per interpreter (3.15 included); `export/gate/requirements.lock` is made by
