@@ -48,15 +48,28 @@
 /// Stack a walk may still use between two calls of [`deep`]: a walk over the
 /// deepest document a model holds (256 levels), together with what it calls
 /// that is not guarded itself (a clone, a comparison, a drop or a
-/// serialisation of a document the ingress limits already bound), in a debug
-/// build. A debug level of a typed read or of a Python object's conversion is
-/// 3 KiB or more (the whole of a 256-level document, 830 KiB), which is why
-/// this is not the size of one level: the walk runs on the stack it finds, in
-/// place, and has no second call of [`deep`] before it ends. A thread with
-/// less than this left (a worker of the runtime with a deep stack of its own,
-/// a host thread started with a small `threading.stack_size()`) walks on a
-/// segment.
-pub const RED_ZONE: usize = 1536 * 1024;
+/// serialisation of a document the ingress limits already bound, and
+/// `pydantic_core`'s own serializer over a caller's object). The walk runs on
+/// the stack it finds, in place, when that has this much left, and on a heap
+/// segment below it, so this is the room of the whole walk, not of one level.
+///
+/// What the whole walk takes depends on the build, measured on the probe of
+/// `test_types_nesting_stack.py` with the room kept at 64 KiB (the smallest
+/// thread that lives is the room the walk needs):
+///
+/// - a debug build: about 830 KiB (a level of a typed read or of a Python
+///   object's conversion is 3 KiB or more), so 1.5 MiB;
+/// - a release build: between 320 and 384 KiB (the serializer of
+///   `pydantic_core` over 255 levels is most of it), so 768 KiB.
+///
+/// Both are about twice what the walk takes. A larger room in a release
+/// build would move the walks of a worker of the runtime (a stack of 2 MiB)
+/// to a segment each time they start.
+pub const RED_ZONE: usize = if cfg!(debug_assertions) {
+    1536 * 1024
+} else {
+    768 * 1024
+};
 
 /// Stack a walk that may enter the host keeps in hand between two calls of
 /// [`grow`]: enough for one level and the host call it makes. Smaller than
@@ -150,6 +163,36 @@ mod tests {
             .join()
             .expect("the walk did not overflow");
         assert_eq!(reached, 200_000);
+    }
+
+    #[test]
+    fn the_room_of_a_walk_is_that_of_the_build() {
+        let expected = if cfg!(debug_assertions) {
+            1536 * 1024
+        } else {
+            768 * 1024
+        };
+        assert_eq!(RED_ZONE, expected);
+    }
+
+    #[test]
+    #[cfg_attr(miri, ignore = "a stack switch is inline assembly")]
+    fn a_walk_starts_with_the_red_zone_left_on_a_thread_of_any_size() {
+        for stack in [
+            64 * 1024,
+            RED_ZONE / 2,
+            RED_ZONE,
+            RED_ZONE + 256 * 1024,
+            RED_ZONE * 4,
+        ] {
+            let left = std::thread::Builder::new()
+                .stack_size(stack)
+                .spawn(|| deep(|| remaining().expect("the stack can be measured")))
+                .expect("thread")
+                .join()
+                .expect("the walk did not overflow");
+            assert!(left >= RED_ZONE, "{stack}: {left} left in the walk");
+        }
     }
 
     fn host_walk(level: usize, until: usize) -> usize {

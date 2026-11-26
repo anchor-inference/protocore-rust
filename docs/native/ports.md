@@ -175,7 +175,7 @@ Every recursive walk over data whose depth the data chooses takes a guard of
 `exec::stack`:
 
 * `deep(|| ...)` for a walk that calls nothing but Rust (a JSON value, a
-  parsed literal, a snapshot document, a schema): below `RED_ZONE` (1.5 MiB)
+  parsed literal, a snapshot document, a schema): below `RED_ZONE` (768 KiB in a release build, 1.5 MiB in a debug one)
   of stack left the body moves to a 4 MiB heap segment (`stacker`), so the
   walk reaches any depth on any thread. Under Miri it runs in place.
 * `grow(|| ...)` for a walk that may enter the host (a Python object, a
