@@ -83,7 +83,11 @@ its consumer, while an exception raised into whatever the loop is stepping
 reaches the turn as a failed host call), outside one a ``GateNodeTimeout``
 (a ``BaseException``, so ``except Exception`` in the code under test does
 not swallow it) is raised in the main thread. The node fails
-and is listed in ``timed_out``; the session goes on. A node still running
+and is listed in ``timed_out``; the session goes on. The exception is raised only
+while the node's own setup, call or teardown runs (what pytest turns into the
+node's failure): a signal that arrives between them, or while pytest builds a
+report or the terminal writes a line, is noted for the node, whose teardown
+report then fails it, and one that arrives after its teardown is dropped. A node still running
 ``node_timeout_grace`` seconds after its timeout (the main thread blocked
 outside Python) ends the process with every thread's stack written to
 ``<summary>.stacks``: no summary then, and the runner says why.
@@ -700,6 +704,11 @@ _NODE_TIMEOUT_GRACE = float(_SPEC.get("node_timeout_grace") or 0)
 _TIMED_OUT: dict[str, float] = {}  # node -> the timeout it ran past
 _STACKS: list = []  # the open file the hard stop writes the stacks to
 _ALARM_BEFORE: list = []  # the SIGALRM handler a node's timeout replaced
+#: The node whose setup, call or teardown is running now (``None`` between them). Only inside one is a node's code on the stack
+#: under ``CallInfo.from_call``, which turns an exception into the node's failure; anywhere else (pytest building a report, the
+#: terminal writing a line, a hook of the session) the same exception ends the session.
+_PHASE: list = [None]
+_ENDED: set[str] = set()  # nodes whose teardown is over: a timeout after it has nothing to fail
 
 
 def _arm_node_timeout(nodeid: str) -> None:
@@ -707,6 +716,14 @@ def _arm_node_timeout(nodeid: str) -> None:
         return
 
     def on_alarm(signum, frame):
+        if _PHASE[0] != nodeid:
+            # The signal came while pytest was between the node's phases or writing about them (a report, a line of the
+            # terminal): an exception raised here is not the node's failure but an ``INTERNALERROR`` that ends the session.
+            # A node that has ended has nothing to fail; one that has not is failed by the report of its teardown
+            # (``_TIMED_OUT``), and the next alarm, in a phase, interrupts whatever it still runs.
+            if nodeid not in _ENDED:
+                _TIMED_OUT.setdefault(nodeid, _NODE_TIMEOUT)
+            return
         _TIMED_OUT[nodeid] = _NODE_TIMEOUT
         message = f"{nodeid} ran past the gate's {_NODE_TIMEOUT:g} s per node"
         try:
@@ -742,7 +759,31 @@ def _disarm_node_timeout() -> None:
         faulthandler.cancel_dump_traceback_later()
 
 
+def _phase_of(item: pytest.Item):
+    _PHASE[0] = item.nodeid
+    try:
+        yield
+    finally:
+        _PHASE[0] = None
+
+
+@pytest.hookimpl(hookwrapper=True, tryfirst=True)
+def pytest_runtest_setup(item: pytest.Item):
+    yield from _phase_of(item)
+
+
+@pytest.hookimpl(hookwrapper=True, tryfirst=True)
+def pytest_runtest_call(item: pytest.Item):
+    yield from _phase_of(item)
+
+
+@pytest.hookimpl(hookwrapper=True, tryfirst=True)
+def pytest_runtest_teardown(item: pytest.Item, nextitem):
+    yield from _phase_of(item)
+
+
 def pytest_runtest_logstart(nodeid: str, location) -> None:
+    _ENDED.discard(nodeid)
     _arm_node_timeout(nodeid)
     # Before the node's fixtures are set up: a stand-in used by a fixture is
     # used by the node.
@@ -856,6 +897,8 @@ def pytest_exception_interact(node, call, report) -> None:
 
 @pytest.hookimpl(hookwrapper=True)
 def pytest_runtest_makereport(item: pytest.Item, call):
+    if call.when == "teardown":
+        _ENDED.add(item.nodeid)
     outcome = yield
     report = outcome.get_result()
     nodeid = item.nodeid
