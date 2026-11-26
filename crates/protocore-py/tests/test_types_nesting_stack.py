@@ -205,12 +205,13 @@ def test_the_held_object_is_written_to_the_depth_a_model_holds_in_a_thread_of_25
     assert done.stdout.strip() == "ok", done.stdout
 
 
-#: A walk over a document runs where it finds itself when the thread has ``RED_ZONE`` (1.5 MiB) of stack left and on a segment of the heap
-#: below that, so a walk that needs more than the room it keeps ends the thread on a stack just over it. A debug build of the whole of
-#: the deepest document a model holds takes about 830 KiB (3 KiB a level), which 512 KiB, the room kept once, did not leave: a thread
+#: A walk over a document runs where it finds itself when the thread has ``RED_ZONE`` of stack left (1.5 MiB in a debug build, 768 KiB in a
+#: release one) and on a segment of the heap below that, so a walk that needs more than the room it keeps ends the thread on a stack just
+#: over it. A debug build of the whole of the deepest document a model holds takes about 830 KiB (3 KiB a level; a release build 320 to
+#: 384 KiB), which 512 KiB, the room kept once, did not leave in a debug build: a thread
 #: of 640 to 768 KiB was ended by a read of ``ToolCall.arguments`` and by the conversion of a dump (``SIGSEGV``, or the interpreter's
 #: own fatal error for a stack of 621 kB used), and one of 160 KiB by the writer of a JSON document that had no guard at all.
-STACK_SIZES = (160, 640, 768, 1024, 1536)
+STACK_SIZES = (160, 640, 768, 896, 1024, 1536, 1664)
 
 
 @pytest.mark.parametrize("kilobytes", STACK_SIZES)
