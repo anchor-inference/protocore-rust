@@ -119,7 +119,8 @@ def test_the_repr_of_a_list_nested_10_000_deep_is_the_interpreters_and_the_pins(
 
 #: The operations that write a value the model holds: ``ToolCall.arguments`` is the caller's own object, and those are
 #: written by ``pydantic_core``'s serializer, which recurses on the stack by itself: 170 levels of it end a thread of 256 KiB (169 on 3.14)
-#: (the pin's model with the same ``pydantic_core``, at the same depth: it is that library's, which the wheel calls).
+#: (the pin's model with the same ``pydantic_core``, at the same depth: it is that library's, which the wheel calls on a heap
+#: segment of its own, so that its levels are not counted against the thread's stack).
 HELD_WRITES = ("dump", "dump_json_mode", "dump_json")
 HELD_OPERATIONS = ("ctor", "validate", "validate_json", "copy", "copy_deep", "deepcopy", "eq")
 
@@ -190,3 +191,33 @@ def test_the_held_object_is_written_where_the_pins_serializer_writes_it(op: str,
     wheel = run_one(*case, kilobytes=size)
     assert wheel.returncode == 0, f"the process ended with {wheel.returncode} on {size} KiB, where the pin lives: {wheel.stderr[-1500:]}"
     assert wheel.stdout == pin.stdout
+
+
+@pytest.mark.parametrize("op", HELD_WRITES)
+@pytest.mark.parametrize("kind", ["d", "l"])
+@pytest.mark.parametrize("depth", [150, 200, 255])
+def test_the_held_object_is_written_to_the_depth_a_model_holds_in_a_thread_of_256_kib(depth: int, kind: str, op: str) -> None:
+    """The serializer of ``pydantic_core`` is called on a segment of the heap, so the levels it writes are not taken from the thread's
+    stack: the pin's own dump ends a thread of 256 KiB from 170 levels (the test above compares them where the pin lives), and the
+    wheel's does not, in a release build and in a debug one, whose frames in front of the call are several times the size."""
+    done = run_one("ToolCall.arguments", kind, str(depth), op, kilobytes=256)
+    assert done.returncode == 0, f"the process ended with {done.returncode}: {done.stderr[-1500:]}"
+    assert done.stdout.strip() == "ok", done.stdout
+
+
+#: A walk over a document runs where it finds itself when the thread has ``RED_ZONE`` (1.5 MiB) of stack left and on a segment of the heap
+#: below that, so a walk that needs more than the room it keeps ends the thread on a stack just over it. A debug build of the whole of
+#: the deepest document a model holds takes about 830 KiB (3 KiB a level), which 512 KiB, the room kept once, did not leave: a thread
+#: of 640 to 768 KiB was ended by a read of ``ToolCall.arguments`` and by the conversion of a dump (``SIGSEGV``, or the interpreter's
+#: own fatal error for a stack of 621 kB used), and one of 160 KiB by the writer of a JSON document that had no guard at all.
+STACK_SIZES = (160, 640, 768, 1024, 1536)
+
+
+@pytest.mark.parametrize("kilobytes", STACK_SIZES)
+@pytest.mark.parametrize("depth", [254, 255])
+def test_a_document_as_deep_as_a_model_holds_is_walked_on_a_thread_of_any_size(depth: int, kilobytes: int) -> None:
+    """Every way of using a model of the whole probe (``ToolCall.arguments`` and the snapshots too), on threads whose stack is the
+    room a walk keeps and just over it as well as under it."""
+    found = run(depth, "--thread-stack-kb", str(kilobytes))
+    assert len(found) > 100
+    loud(found)
