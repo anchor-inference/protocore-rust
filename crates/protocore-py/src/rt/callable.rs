@@ -331,7 +331,7 @@ pub(crate) fn turn_event_from_py(value: &Bound<'_, PyAny>) -> PyResult<TurnEvent
                     .map_err(|e| pyo3::exceptions::PyValueError::new_err(e.to_string()))?
             }
         };
-    serde_json::from_value(document)
+    crate::types::pydantic::read_value(document)
         .map_err(|e| pyo3::exceptions::PyValueError::new_err(e.to_string()))
 }
 
