@@ -505,9 +505,11 @@ impl EngineHost for BindingHost {
         ))
     }
 
-    fn modified_core_policies(&self) -> Vec<Arc<dyn protocore::ports::policy::TurnPolicy>> {
+    fn modified_core_policies(
+        &self,
+    ) -> Result<Vec<Arc<dyn protocore::ports::policy::TurnPolicy>>, PortError> {
         if !crate::bind::query_a::core_policies::any_modified() {
-            return Vec::new();
+            return Ok(Vec::new());
         }
         py_enter(|py| {
             crate::bind::query_a::core_policies::modified(py)
@@ -517,7 +519,7 @@ impl EngineHost for BindingHost {
                         .map(|policy| crate::compat::detect::turn_policy(policy.bind(py)))
                         .collect()
                 })
-                .unwrap_or_default()
+                .map_err(|e| crate::rt::host_error::port_error_from_py(py, e))
         })
     }
 

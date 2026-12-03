@@ -45,6 +45,20 @@ drives, is a native async iterator over the policies at `turn.coordinate`: each 
 `TurnPolicyOutcome` on the host's own `turn`, the grants accumulate into one outcome the turn is left
 holding, the first answer other than `proceed` ends it. The turn itself consults its set natively.
 
+A policy object of the core set that the host wrote to (a monkeypatched
+step of its salvage, say) runs in a native turn as the host's policy of its
+name, in the place of the core's of that name: the pin's turn runs the very
+objects the set holds, so a change to one is a change to every run. A write
+sets a process-wide flag (`MODIFIED`), and a turn asks it before it takes the
+GIL, so a turn over the set as built takes no lock; while any object is
+changed, every turn of every engine reads the set once at its start. A set
+the host cannot be read for (an error of the read) ends the turn with that
+error and does not run on the core's policy in its place. A policy asks the
+engine to write through `persist_snapshot`, the public name, which the host
+may replace on the instance (a test double that watches what a policy
+asks); the driver's own writes keep asking `_persist_snapshot`, as on the pin
+(`engine/host.rs`, `policy_persist_snapshot`).
+
 A policy object of `_CORE_TURN_POLICIES` (`bind/query_a/core_policies.rs`) applied as it was built -
 by a registry, by the host, or installed on an engine - runs as the crate's policy of its name; with one
 of its callables replaced it runs through the callables like any host-built policy. An engine given such

@@ -1009,6 +1009,23 @@ depends on the pin's behaviour here gets the wheel's without a word.
     sealed message's containers, which is the cost sealing saves. Test:
     `test_engine_surface_hot_metadata.py`.
 
+21. **The latency of a summariser batch is `max(read) + max(call)`, the
+    pin's `max(read + call)`.** A batch of the compaction's model tiers
+    (tier 2, the fold) is one round of calls on the pin: its units are tasks
+    that do not suspend before the call, so every call goes out together.
+    Here a unit whose original is read back from the blob store is ready
+    turns of the host's loop after one that is not, and a call that went out
+    before the others were ready would make one batch several rounds of
+    calls, which the host sees (the order and the number of its calls). Every
+    unit therefore waits at a meeting until each has built its request, and
+    a slow read of one unit delays the start of the calls of the others by its
+    own time. That is the price of the batch being the same rounds as the
+    pin's; the total over the batch is within one read of the pin's when the
+    reads are alike. Why not removed: the alternative is the pin's rounds
+    broken by the host's own latency. Test: `ctx_batch_rounds.rs`,
+    `test_ctx_seeds_first.py`
+    ([`native/context.md`](native/context.md), "Seeds first").
+
 Nothing is open beside them: every `source_shape` node has a substitute test
 and no node reaches a stand-in (counted at the top of this page). The benchmark targets and the node counts are
 reported by the gate on every run ([`native/gate.md`](native/gate.md)).

@@ -105,6 +105,32 @@ event it had (`test_terminal_consultation_writes.py`).
 
 ## Known differences
 
+- `report_refusals` reads the host's object of the run state before it
+  reads the counter (`pull_from_host`), because a counter the host set on its
+  `run_state` is on the host's object and the crate's handle does not have it
+  yet; the pin reads the attribute. The read is as telemetry as the report:
+  an error of it (not a cancellation) is logged and not raised, and the
+  refusals stay owed - `_refused_calls_unreported` is spent only once the
+  read went through - so the next report carries them
+  (`terminal_refused_call_tally.rs`).
+- The wording of the refusal of a tool the breaker disabled
+  (`tool_disabled_refusal_text`, `..._no_count`) is read once by the caller of
+  the gate (`DisabledWording`: the dispatcher's constants, or the texts the
+  binding read off `ctx.run_state.rc`) and handed to it, where the pin's gate
+  reads `ctx.run_state.rc` when it refuses. The text is the same, and a context
+  without a run state, or a state without constants, gets the defaults on both
+  sides. `override_text(rc, name)` of the wheel answers the pin's way: `rc`
+  is duck-typed, a blank text is the default, a name the constants do not
+  declare is a `KeyError` (`test_terminal_refusal_tally.py`).
+- `_end_message_with_results` of the wheel (`bind/query_a/end_message.py`) is
+  a Python async generator over the names of `protocore.runtime.query`; the
+  turn never runs it - it runs `query::end_message_with_results`, the same
+  steps natively - and `_MessageEnd` is the native class both take. The Python
+  one is there because the facade publishes every name the pin declares and
+  the pin's is an async generator function (`inspect.isasyncgenfunction`
+  holds, `aclose` reaches the policy it is in): a host that calls the name
+  gets the pin's shape.
+
 - `continue message`: the crate renders `str.format_map` itself — fields,
   `{{`/`}}`, `!s`/`!r`, `[[fill]align][width][,|_]`; any other form of the
   mini-language (attribute or index access, a precision, a type) is a

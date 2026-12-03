@@ -401,7 +401,7 @@ impl PyLedger {
             Value::Null
         };
         Ok(Self {
-            inner: core::Ledger::from_dict(&json),
+            inner: core::Ledger::from_dict(&json).map_err(ledger_error)?,
         })
     }
 
@@ -626,6 +626,14 @@ fn watched(
 }
 
 /// A count read off a JSON value, as the dataclass holds it.
+/// The error `int()` / `float()` raise on a value of a persisted ledger.
+fn ledger_error(error: core::LedgerValueError) -> PyErr {
+    match error {
+        core::LedgerValueError::Type(text) => pyo3::exceptions::PyTypeError::new_err(text),
+        other => pyo3::exceptions::PyValueError::new_err(other.message().to_owned()),
+    }
+}
+
 fn json_count(value: &Value) -> usize {
     match value {
         Value::Number(number) => number
@@ -667,7 +675,7 @@ impl PyLedger {
         // The counts of what an earlier run recorded are attributes of their
         // own: assigning a container leaves them as they were.
         let (files_seeded, errors_seeded) = (self.inner.files_seeded, self.inner.errors_seeded);
-        self.inner = core::Ledger::from_dict(&state);
+        self.inner = core::Ledger::from_dict(&state).map_err(ledger_error)?;
         self.inner.files_seeded = files_seeded;
         self.inner.errors_seeded = errors_seeded;
         // The counts of what an earlier run recorded are the dataclass's own
@@ -695,7 +703,8 @@ fn is_ledger(message: &Bound<'_, PyAny>) -> PyResult<bool> {
 fn ledger_from_history(history: &Bound<'_, PyAny>) -> PyResult<PyLedger> {
     let history = History::read(history)?;
     Ok(PyLedger {
-        inner: core::ledger_from_history(history.messages.iter().map(|m| m.as_ref())),
+        inner: core::ledger_from_history(history.messages.iter().map(|m| m.as_ref()))
+            .map_err(ledger_error)?,
     })
 }
 

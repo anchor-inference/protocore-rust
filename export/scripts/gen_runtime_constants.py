@@ -331,6 +331,17 @@ def render(catalog: dict) -> str:
     out.append("        true")
     out.append("    }")
     out.append("")
+    out.append("    /// The text of the field `name` when it is a text field: what")
+    out.append("    /// `override_text` reads, one field and not the whole document.")
+    out.append("    pub(super) fn text_field(&self, name: &str) -> Option<&str> {")
+    out.append("        match name {")
+    for field in fields:
+        if field.kind == "string":
+            out.append(f"            {rust_str(field.name)} => Some(&self.{field.name}),")
+    out.append("            _ => None,")
+    out.append("        }")
+    out.append("    }")
+    out.append("")
     out.append("    /// The constraints each field declares on its own value, in")
     out.append("    /// declaration order; one error per field at most.")
     out.append("    pub(super) fn check_fields(&self, errors: &mut Vec<FieldError>) {")
