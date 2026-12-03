@@ -9,9 +9,7 @@ session seed and their parser, the ledger over seeded and own messages, the
 selectors of seeded turns, and whole manager passes over seeded histories
 (routine and reactive, the setting on and off, a prompt count above the
 estimate). Every answer must be the pin's. Then what the facade exports, and
-the batches of a pass counted with a summariser that really takes time (the
-upstream node that counts them with ``sleep(0)`` reads the loop's scheduling
-of the host's tasks, which the native pass does not reproduce task for task).
+the batches of a pass counted with a summariser that really takes time.
 """
 from __future__ import annotations
 

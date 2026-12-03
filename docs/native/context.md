@@ -194,14 +194,15 @@ Goldens: `context_core.jsonl` (`seeds_first`, `seeded_ledger`) and
 `ctx_golden_tiers.rs` and `golden_wire_format.rs`;
 `test_ctx_seeds_first.py` compares whole passes with the pin.
 
-One upstream node reads the loop's scheduling of the host's tasks and not the
-batches: `test_a_pass_owed_several_small_seeded_units_does_not_send_them_in_extra_rounds`
-counts a round whenever no call is in flight when one starts, with a summariser that
-only yields once (`sleep(0)`); the native pass starts the calls of a batch in the same
-order but a unit whose originals are read back from the blob store reaches the
-summariser an event-loop turn later than one that is not masked, so the same
-batches are counted as more rounds. The substitute runs the same pass with a
-summariser that waits for real.
+The calls of one summariser batch go out together whatever each unit's reads cost: a
+unit whose original is read back from the blob store is ready turns of the host's loop
+after one that is not, and a call that went out and was answered before the others were
+ready would make one batch several rounds of calls (the pin's tasks do not suspend
+before the call, so its batch is one round). Every unit of a batch waits at a meeting
+(`summariser.rs::Rendezvous`) after it has built and recorded its request, until each
+unit has done the same or has left without a call; tier 2 and the fold both use it.
+`ctx_batch_rounds.rs` counts rounds with a store that yields on every call, and
+`test_ctx_seeds_first.py` runs the pin's own node with a summariser that waits for real.
 
 ## The seeded-turn re-mask
 
