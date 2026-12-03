@@ -104,6 +104,7 @@ impl ArgValue for TurnArg {
         flags_kw.set_item("assistant_message_idx", flags.assistant_message_idx)?;
         flags_kw.set_item("terminal_yielded", flags.terminal_yielded)?;
         flags_kw.set_item("backstop_armed", flags.backstop_armed)?;
+        flags_kw.set_item("message_closed", flags.message_closed)?;
         flags_kw.set_item("approval_pending", flags.approval_pending)?;
         flags_kw.set_item("terminal_tool_completed", flags.terminal_tool_completed)?;
         flags_kw.set_item("terminal_nudge_used", flags.terminal_nudge_used)?;
@@ -223,6 +224,7 @@ impl Writeback {
             assistant_message_idx: flags.getattr("assistant_message_idx")?.extract()?,
             terminal_yielded: flags.getattr("terminal_yielded")?.is_truthy()?,
             backstop_armed: flags.getattr("backstop_armed")?.is_truthy()?,
+            message_closed: flags.getattr("message_closed")?.is_truthy()?,
             approval_pending: flags.getattr("approval_pending")?.is_truthy()?,
             terminal_tool_completed: flags.getattr("terminal_tool_completed")?.is_truthy()?,
             terminal_nudge_used: flags.getattr("terminal_nudge_used")?.is_truthy()?,
