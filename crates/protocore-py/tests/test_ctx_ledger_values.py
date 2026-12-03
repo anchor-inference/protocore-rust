@@ -27,7 +27,7 @@ def test_the_ledger_of_a_message_refuses_the_reader_of_the_history() -> None:
     from protocore.runtime.context.ledger import LEDGER_METADATA_KEY
 
     message = Message(
-        role=MessageRole.USER,
+        role=MessageRole.user,
         content_blocks=[],
         metadata={LEDGER_METADATA_KEY: {"operator_dropped": "many"}},
     )
