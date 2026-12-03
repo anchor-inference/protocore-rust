@@ -15,6 +15,7 @@ mod common;
 mod consult;
 pub(crate) mod core_policies;
 mod drives;
+mod end_message;
 mod engine_calls;
 mod events;
 mod values;
@@ -31,6 +32,7 @@ pub(crate) fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
     drives::register(&ns)?;
     awaits::register(&ns)?;
     consult::register(&ns)?;
+    end_message::register(&ns)?;
     crate::bind::leaves::publish_lazy(m, common::MODULE, values::lazy)?;
     Ok(())
 }

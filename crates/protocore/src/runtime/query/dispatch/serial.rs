@@ -15,10 +15,12 @@
 use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::sync::LazyLock;
 
+use indexmap::IndexMap;
 use regex::Regex;
 use serde_json::{Map, Value, json};
 
 use crate::contracts::evidence::{RunTreeOrigin, ToolEvidenceContext};
+use crate::contracts::runtime_constants::override_text;
 use crate::contracts::interrupt::{
     InterruptKind, PendingInterrupt, find_interrupt_for_call, new_interrupt_id, park_interrupt,
 };
@@ -81,16 +83,26 @@ static FINALIZATION_REASON_TOKEN_RE: LazyLock<Regex> = LazyLock::new(|| {
 });
 
 /// The per-message ids `_stream_one_assistant_message` keeps on the engine
-/// for the round (`_over_cap_tool_call_ids`, `_rules_first_tool_call_ids`)
-/// and the per-run state the round's breaker and chunked writes keep
+/// for the round (`_unadmitted_tool_calls`, `_rules_first_tool_call_ids`),
+/// the count of calls the message in flight was admitted for
+/// (`_message_calls_admitted`, `_message_calls_carried`: both in the run's
+/// snapshot) and the per-run state the round's breaker and chunked writes keep
 /// (`_circuit_breaker_streak`, `_circuit_breaker_notified_tools`,
 /// `_mid_chunked_write_paths`, `_truncation_recovery_prompt_counts`). None
 /// is in `_REARM_PRESERVED_ATTRS`: an engine slot.
 #[derive(Clone, Debug, Default)]
 #[non_exhaustive]
 pub struct RoundState {
-    /// Calls past the per-message cap, answered without running.
-    pub over_cap_tool_call_ids: BTreeSet<String>,
+    /// Calls of the message that were not admitted - past the per-message
+    /// limit or past the run's tool-call budget - mapped to why, answered
+    /// without running.
+    pub unadmitted_tool_calls: IndexMap<String, String>,
+    /// How many calls the message in flight has been admitted for, over
+    /// every stream of it.
+    pub message_calls_admitted: i64,
+    /// Whether the message entered next keeps the count above, instead of
+    /// starting one of its own.
+    pub message_calls_carried: bool,
     /// The first call of each tool that the tool's rules were attached to, by tool.
     pub rules_first_tool_call_ids: BTreeMap<String, String>,
     /// `{"tool_name", "error_class", "count"}`.
@@ -107,6 +119,14 @@ impl RoundState {
     /// The snapshot keys of the breaker (`query_engine.py:3289-3294`).
     pub fn snapshot_fields(&self) -> Vec<(&'static str, Value)> {
         vec![
+            (
+                "message_calls_admitted",
+                Value::from(self.message_calls_admitted),
+            ),
+            (
+                "message_calls_carried",
+                Value::Bool(self.message_calls_carried),
+            ),
             (
                 "circuit_breaker_notified_tools",
                 Value::from(
@@ -389,26 +409,163 @@ fn truthy(value: &Value) -> bool {
     }
 }
 
-/// `_calls_over_cap(engine, calls)` (`query.py:11521`).
-pub fn calls_over_cap(engine: &QueryEngine, calls: &[ToolCall]) -> BTreeSet<String> {
-    let cap = engine.rc().max_tool_calls_per_turn;
-    let Ok(at) = usize::try_from(cap) else {
-        return BTreeSet::new();
-    };
-    if cap <= 0 || calls.len() <= at {
-        return BTreeSet::new();
+/// Why an admission turned a call away: it came after the per-message
+/// limit (`NOT_ADMITTED_PER_MESSAGE`).
+pub const NOT_ADMITTED_PER_MESSAGE: &str = "per_message";
+/// Why an admission turned a call away: it came after what the run's
+/// tool-call budget had left (`NOT_ADMITTED_BUDGET`).
+pub const NOT_ADMITTED_BUDGET: &str = "budget";
+
+/// `_calls_not_admitted(engine, calls, *, whole_message)` (`query.py:11794`):
+/// the calls of one model message that may not run, each with the reason.
+///
+/// The first `min(calls left under the per-message limit, calls left in the
+/// run's budget)` calls, in the order the model asked, are admitted; every
+/// other call is answered as not run. The per-message limit is held across
+/// every stream of the one message, so a recovery cannot run what the
+/// message could not have run without one. The budget is the persisted
+/// ledger, advanced only by dispatched calls. Every entry into dispatch asks
+/// this one question.
+///
+/// Two things are not held to the per-message limit. A message that finds
+/// the limit spent (`whole_message`: these are all the calls it made, not
+/// the siblings of a cut one) and is either one call or has used exactly the
+/// limit is asking again for the call a cut left unrun, which never ran, so
+/// its first call is admitted: the count it leaves is past the limit, so a
+/// repeated fan-out is owed nothing. And while a wind-down is in force the
+/// first call on the terminal surface is admitted whatever the message
+/// spent, as it is for the budget; any further call on the surface is
+/// counted like any other.
+pub fn calls_not_admitted(
+    engine: &QueryEngine,
+    calls: &[ToolCall],
+    whole_message: bool,
+) -> IndexMap<String, String> {
+    let rc = engine.rc();
+    let per_message = rc.max_tool_calls_per_turn;
+    let budget_left = super::super::policies::tool_calls_left_in_budget(engine);
+    let mut countable: Vec<&ToolCall> = calls.iter().collect();
+    if crate::runtime::soft_stop::is_enabled(&rc) && crate::runtime::soft_stop::is_armed(engine) {
+        let exempt = crate::runtime::soft_stop::terminal_surface(engine);
+        // One call of the surface is the run's way out and runs whatever the
+        // message spent; the rest of them are calls like any other, so a
+        // surface tool that answers "not yet" cannot be repeated without bound.
+        if let Some(first_on_surface) = calls.iter().position(|call| exempt.contains(&call.name)) {
+            countable.remove(first_on_surface);
+        }
     }
-    let over: BTreeSet<String> = calls[at..].iter().map(|c| c.id.clone()).collect();
+    let mut admitted = i64::try_from(countable.len()).unwrap_or(i64::MAX);
+    let mut reason = NOT_ADMITTED_PER_MESSAGE;
+    let spent = with_round(engine, |r| r.message_calls_admitted);
+    if per_message > 0 {
+        let mut left_in_message = per_message.saturating_sub(spent).max(0);
+        if left_in_message == 0 && whole_message && (calls.len() == 1 || spent == per_message) {
+            // The call the cut left unrun comes first in the re-ask, alone or
+            // with what the model asks next. It is owed once: the count it
+            // leaves is past the limit, so a repeated fan-out gets nothing.
+            left_in_message = 1;
+        }
+        if left_in_message < admitted {
+            admitted = left_in_message;
+        }
+    }
+    if let Some(budget_left) = budget_left {
+        if budget_left < admitted {
+            admitted = budget_left;
+            reason = NOT_ADMITTED_BUDGET;
+        }
+    }
+    with_round(engine, |r| {
+        r.message_calls_admitted = r.message_calls_admitted.saturating_add(admitted);
+    });
+    let admitted = usize::try_from(admitted).unwrap_or(0);
+    if admitted >= countable.len() {
+        return IndexMap::new();
+    }
+    let refused: IndexMap<String, String> = countable[admitted..]
+        .iter()
+        .map(|tc| (tc.id.clone(), reason.to_owned()))
+        .collect();
     tracing::warn!(
         target: LOGGER,
-        "DIAG query.tool_call_cap.exceeded run={} turn={} calls={} cap={} refused={}",
+        "DIAG query.tool_call_cap.exceeded run={} turn={} calls={} per_message_cap={} \
+         budget_left={} refused={} reason={}",
         engine.config().run_id,
         engine.turn_id(),
         calls.len(),
-        cap,
-        over.len()
+        per_message,
+        budget_left.map_or_else(|| "none".to_owned(), |left| left.to_string()),
+        refused.len(),
+        reason
     );
-    over
+    refused
+}
+
+/// `_carry_message_calls(engine)` (`query.py:11857`): let the next message
+/// spend what is left of this one's per-message limit.
+///
+/// The next message is this one asked for again after a call it cut, so it
+/// is the same fan-out and starts from the count this one reached. The one
+/// call the cut left unrun was never admitted: [`calls_not_admitted`] lets a
+/// re-ask of it alone run, which keeps the whole message to its limit however
+/// often the model repeats the fan-out.
+pub fn carry_message_calls(engine: &QueryEngine) {
+    with_round(engine, |r| r.message_calls_carried = true);
+}
+
+/// `_hold_message_calls(engine)` (`query.py:11869`): keep what the message in
+/// flight has spent until its resume settles.
+///
+/// A resume after a cut under the length cap re-streams inside the same
+/// message, so nothing resets the count there; a run re-driven from a
+/// snapshot taken in between enters at the top of the message, where a count
+/// not marked like this would be reset to zero.
+pub fn hold_message_calls(engine: &QueryEngine) {
+    with_round(engine, |r| r.message_calls_carried = true);
+}
+
+/// `_release_message_calls(engine)` (`query.py:11880`): nothing asks for the
+/// message again, the next one starts fresh.
+///
+/// Called where a resume settled, a message closed, a steer came in between,
+/// a recovery ran out (the run winds down, or ends), a resumed message parks
+/// for a decision, and where a recovery's message ends the run, so that no
+/// mark outlives its message.
+pub fn release_message_calls(engine: &QueryEngine) {
+    with_round(engine, |r| r.message_calls_carried = false);
+}
+
+/// `_wind_down_refuses_every_call(engine, calls)` (`query.py:11891`): whether
+/// the wind-down in force turns away every one of these calls.
+///
+/// True once the surface is narrowed to the terminal tool and none of the
+/// calls names a tool on it. Such a message can run nothing, so asking the
+/// model to carry it on would ask for calls that are refused again.
+pub fn wind_down_refuses_every_call(engine: &QueryEngine, calls: &[ToolCall]) -> bool {
+    if !crate::runtime::soft_stop::tools_withdrawn(engine) {
+        return false;
+    }
+    let surface = crate::runtime::soft_stop::terminal_surface(engine);
+    !calls.iter().any(|call| surface.contains(&call.name))
+}
+
+/// `_admit_tool_calls(engine, calls, *, whole_message=False)`
+/// (`query.py:11903`): decide which calls of a message run, and hold the
+/// decision for dispatch.
+///
+/// The refused calls are recorded on the engine, where [`dispatch_tool_with`]
+/// finds them and answers each with its refusal, in the order the model asked
+/// - so the main path and both recovery paths refuse through one door. The
+/// caller gets a copy: the engine's record shrinks as the refusals are
+/// answered.
+pub fn admit_tool_calls(
+    engine: &QueryEngine,
+    calls: &[ToolCall],
+    whole_message: bool,
+) -> IndexMap<String, String> {
+    let refused = calls_not_admitted(engine, calls, whole_message);
+    with_round(engine, |r| r.unadmitted_tool_calls = refused.clone());
+    refused
 }
 
 pub(super) fn push_history(engine: &QueryEngine, message: Message) {
@@ -437,22 +594,36 @@ pub(super) fn error_result_event(
     turn_event(engine, EventType::ToolResult, payload)
 }
 
-/// `_refuse_call_over_cap(engine, tool_call)` (`query.py:11536`).
+/// `_refuse_call_over_cap(engine, tool_call)` (`query.py:11928`): answer one
+/// call that was not admitted with an error, without running it.
+///
+/// Nothing about the call counts as the tool failing: it is not charged to
+/// the circuit breaker or the error streaks, because the tool never ran, and
+/// a thousand refused copies of one search would otherwise disable that
+/// search for the rest of the run. The snapshot is written once, after the
+/// last of them, rather than once per refusal.
 pub async fn refuse_call_over_cap(
     engine: &QueryEngine,
     cx: &CallCx,
     tool_call: &ToolCall,
     sink: &mut RoundSink<'_>,
 ) -> Result<(), TurnError> {
-    let left = with_round(engine, |r| {
-        r.over_cap_tool_call_ids.remove(&tool_call.id);
-        r.over_cap_tool_call_ids.len()
-    });
-    let cap = engine.rc().max_tool_calls_per_turn;
-    let message = format!(
-        "Not run: one message may make at most {cap} tool calls, and this call came after that. \
-         Make the calls you still need in a later message, fewer at a time."
-    );
+    let reason = with_round(engine, |r| r.unadmitted_tool_calls.shift_remove(&tool_call.id))
+        .unwrap_or_else(|| NOT_ADMITTED_PER_MESSAGE.to_owned());
+    let rc = engine.rc();
+    let message = if reason == NOT_ADMITTED_BUDGET {
+        override_text(&rc, "tool_call_budget_refusal_text")
+            .replace(
+                "{limit}",
+                &super::super::policies::tool_call_soft_cap(engine).to_string(),
+            )
+            .replace("{tool}", &tool_call.name)
+    } else {
+        override_text(&rc, "tool_call_per_message_refusal_text")
+            .replace("{limit}", &rc.max_tool_calls_per_turn.to_string())
+            .replace("{tool}", &tool_call.name)
+    };
+    crate::runtime::query::terminal::count_refused_tool_call(engine, tool_call);
     sink.emit(
         engine,
         cx,
@@ -463,8 +634,9 @@ pub async fn refuse_call_over_cap(
     block.is_error = true;
     push_history(engine, tool_message(block));
     forget_tool_name(engine, &tool_call.id);
-    if left == 0 {
+    if with_round(engine, |r| r.unadmitted_tool_calls.is_empty()) {
         persist_snapshot(engine, cx).await?;
+        crate::runtime::query::terminal::report_refused_tool_calls(engine, cx).await?;
     }
     Ok(())
 }
@@ -1362,7 +1534,7 @@ async fn dispatch_tool_in_step(
     options: &DispatchToolOptions,
 ) -> Result<(), TurnError> {
     sink.begin(&tool_call.id);
-    if with_round(engine, |r| r.over_cap_tool_call_ids.contains(&tool_call.id)) {
+    if with_round(engine, |r| r.unadmitted_tool_calls.contains_key(&tool_call.id)) {
         return refuse_call_over_cap(engine, cx, tool_call, sink).await;
     }
     if let Some(group) = with_round(engine, |r| {

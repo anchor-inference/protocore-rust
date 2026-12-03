@@ -240,8 +240,16 @@ pub struct LoopConstants {
     pub tool_search_autoload_count: i64,
     /// Above this many held-back tools, a group that declares a name prefix is listed in the system prompt's tool catalogue by that prefix and a count instead of by every name.
     pub tool_catalogue_max_listed_names: i64,
-    /// Most tool calls dispatched from one model message; 0 for no limit. Calls past it are answered with an error each, so every call still has its result, and none of them runs. A model can emit a runaway batch of identical calls — over a thousand in one message has been seen — and each would otherwise run. 24 leaves room for a genuine fan-out (reading a couple of dozen files at once) while one runaway message stays well short of the per-run tool-call soft caps.
+    /// Most tool calls dispatched from one model message, counted over every stream of it (a recovery that re-asks for the message, including the re-ask of a call cut under an ordinary finish, spends what is left, not a new limit); 0 for no limit. Calls past it are answered with an error each, so every call still has its result, and none of them runs. A model can emit a runaway batch of identical calls — over a thousand in one message has been seen — and each would otherwise run. 24 leaves room for a genuine fan-out (reading a couple of dozen files at once) while one runaway message stays well short of the per-run tool-call soft caps. The refusal the model reads is ``tool_call_per_message_refusal_text``.
     pub max_tool_calls_per_turn: i64,
+    /// What a call past ``max_tool_calls_per_turn`` in one model message is answered with. One short line, because a runaway message carries one per refused call. The call never ran, and it is not charged to the circuit breaker or the error streaks. ``{limit}`` is the per-message limit, ``{tool}`` the refused tool. Empty string restores the default. Per-tenant overridable.
+    pub tool_call_per_message_refusal_text: String,
+    /// What a call past the run's tool-call budget (``leader_tool_call_soft_cap`` / ``subagent_tool_call_soft_cap``) is answered with, when the budget left in the run is smaller than the message's batch. One short line, because a runaway message carries one per refused call. The call never ran, and it is not charged to the circuit breaker or the error streaks. ``{limit}`` is the budget, ``{tool}`` the refused tool. Empty string restores the default. Per-tenant overridable.
+    pub tool_call_budget_refusal_text: String,
+    /// What the call that the output limit cut is answered with, when the message held nothing but a fan-out of tool calls (no prose, no write that could be resumed in chunks). Such a message is not resumed: it closes as an ordinary message, so the tool-call budget and the wind-down are read before the next one opens. Emitted once per cut call. ``{count}`` is the number of complete calls the message made, ``{tool}`` the cut call's tool. Empty string restores the default. Per-tenant overridable.
+    pub tool_call_fan_out_cut_text: String,
+    /// What the call that the output limit cut is answered with when the wind-down in force has withdrawn every tool its message names, whether or not the message held other calls: there is nothing to make fewer of, and a resume would ask for calls that are refused again, so the message closes and the wind-down carries on. ``{tool}`` is the cut call's tool. Empty string restores the default. Per-tenant overridable.
+    pub tool_call_cut_alone_text: String,
     /// BM25F weight of a tool's name, split into its words, in tool retrieval. The field weights were chosen together by cross-validation over a labelled set of English and Russian queries against a catalogue of about 700 tools; move one and the others stop being the best fit.
     pub tool_retrieval_name_weight: f64,
     /// BM25F weight of a tool's search_hint in tool retrieval. 1.0 is the best value with the query-expansion lexicon on; with the lexicon off (tool_retrieval_lexicon_weight = 0) 2.0 does better, because the hint is then the only Russian text a tool has. A heavier hint with the lexicon on lets a host's hinted tools pull Russian queries away from unhinted third-party tools.
@@ -358,9 +366,9 @@ pub struct LoopConstants {
     pub run_max_output_tokens_budget: i64,
     /// Nesting-depth ceiling for data structures that arrive from the model — tool-call argument JSON and message / tool-result metadata. A walk that would go deeper raises a named, catchable error instead of running the interpreter out of stack: a RecursionError raised inside a Pydantic validator or a streaming JSON parser unwinds through the whole run and, at the point it is caught, carries no indication of where it came from. Applies wherever a LoopConstants snapshot is in scope; the pure contract validators and JSON utilities use the identical structural floor ``protocore.constants.MAX_DATA_NESTING_DEPTH``, which is this field's default. Raise it only for a workload with genuinely deep payloads, and keep it well under the interpreter's recursion limit. Per-tenant overridable.
     pub max_data_nesting_depth: i64,
-    /// Cumulative number of tool calls the LEADER agent may dispatch in one run (NOT counting tool calls made inside subagents — those run in their own engine and are counted against ``subagent_tool_call_soft_cap`` instead). The cap is checked at the start of each assistant turn, not before each call: once the running total has reached it, the run enters the wind-down (``soft_stop_enabled``) — the model is told the budget is spent, every tool except the terminal one is REMOVED from its surface, and it must write its answer. A call refused after that is answered with a terminal-only error that names the tool-call budget as the cause. The calls of the assistant message that crossed the cap still run, so the observed total can exceed the cap by up to one message's worth of calls (``max_tool_calls_per_turn``). With ``soft_stop_enabled`` off the cap withdraws nothing and the run continues past it; the hard bounds are then ``max_turns_per_run`` and ``run_max_output_tokens_budget``. 0 disables the cap. Per-tenant overridable.
+    /// Cumulative number of tool calls the LEADER agent may dispatch in one run (NOT counting tool calls made inside subagents — those run in their own engine and are counted against ``subagent_tool_call_soft_cap`` instead). The count is persisted with the run, so it holds across recoveries, restarts and pods. It is enforced at admission: of one assistant message's calls only the first ``min(max_tool_calls_per_turn, calls left in the budget)`` run, and every call past that is answered as not run (``tool_call_budget_refusal_text``) without being charged to the circuit breaker, so the run never dispatches more than the cap and a parallel batch is trimmed to what is left. The wind-down starts at the next assistant message: once the running total has reached the cap (``soft_stop_enabled``) the model is told the budget is spent, every tool except the terminal one is REMOVED from its surface, and it must write its answer. Calls to the terminal tool, and to the tool that seals an open artifact, are admitted during the wind-down whatever was spent. A call refused after that is answered with a terminal-only error that names the tool-call budget as the cause. With ``soft_stop_enabled`` off the cap withdraws and trims nothing and the run continues past it; the hard bounds are then ``max_turns_per_run`` and ``run_max_output_tokens_budget``. 0 disables the cap. Per-tenant overridable.
     pub leader_tool_call_soft_cap: i64,
-    /// Cumulative number of tool calls a SUBAGENT may dispatch within its delegated run. Same mechanism as ``leader_tool_call_soft_cap``: checked at the start of each assistant turn, and once reached the subagent enters the wind-down — every tool is removed except the terminal one the host configured for it (``expected_terminal_tool``; a subagent with none keeps no tools) and it must answer from what it has. The calls of the message that crossed the cap still run. Separate from ``leader_tool_call_soft_cap`` so subagent budgets are tuned independently. 0 disables. Per-tenant overridable.
+    /// Cumulative number of tool calls a SUBAGENT may dispatch within its delegated run. Same mechanism as ``leader_tool_call_soft_cap``: checked at the start of each assistant turn, and once reached the subagent enters the wind-down — every tool is removed except the terminal one the host configured for it (``expected_terminal_tool``; a subagent with none keeps no tools) and it must answer from what it has. Enforced at admission, like the leader's: only as many of a message's calls run as the budget has left, and the rest are answered as not run. Separate from ``leader_tool_call_soft_cap`` so subagent budgets are tuned independently. 0 disables. Per-tenant overridable.
     pub subagent_tool_call_soft_cap: i64,
     /// Master switch for the run wind-down. When a run reaches a bound — the cumulative tool-call budget, the turn cap, the output-token budget, the wall-clock deadline, or an upstream that stopped answering — the runtime notifies the model, REMOVES every tool from its surface except the terminal one (plus the artifact sealer while an artifact is open), requires the final answer in prose via ``finalize_prose_gate_enabled``, and ends the run with ``stop_reason='soft_stop'``. All five bounds take the same path, so 'the run was cut short' means one thing and is observable as four ``state_changed`` reasons in order: soft_stop_notified, soft_stop_tools_withdrawn, soft_stop_finalized, then the terminal stop. The withdrawal is a change to the tool SURFACE, not advice in a prompt: the model is not shown a schema it must not call. Set False and every bound reverts to terminating the run where it is, with whatever the model had produced by then. Per-tenant overridable.
     pub soft_stop_enabled: bool,
@@ -791,6 +799,10 @@ impl Default for LoopConstants {
             tool_search_autoload_count: 3,
             tool_catalogue_max_listed_names: 12,
             max_tool_calls_per_turn: 24,
+            tool_call_per_message_refusal_text: "Not run: per-message tool call limit ({limit}) reached.".to_string(),
+            tool_call_budget_refusal_text: "Not run: tool-call budget for this run is spent.".to_string(),
+            tool_call_fan_out_cut_text: "Not run: {tool} was cut off by the output limit after {count} complete tool calls in this message. Make fewer calls per message.".to_string(),
+            tool_call_cut_alone_text: "Not run: {tool} was cut off by the output limit, and this run no longer accepts calls to it. Answer with what you have.".to_string(),
             tool_retrieval_name_weight: 1.0,
             tool_retrieval_search_hint_weight: 1.0,
             tool_retrieval_summary_weight: 1.0,
@@ -1044,7 +1056,7 @@ impl Default for LoopConstants {
 }
 
 /// The name of every field, in declaration order.
-pub const FIELD_NAMES: [&str; 292] = [
+pub const FIELD_NAMES: [&str; 296] = [
     "model_context_window",
     "compaction_trigger_ratio",
     "provider_reserves_output_in_context_window",
@@ -1089,6 +1101,10 @@ pub const FIELD_NAMES: [&str; 292] = [
     "tool_search_autoload_count",
     "tool_catalogue_max_listed_names",
     "max_tool_calls_per_turn",
+    "tool_call_per_message_refusal_text",
+    "tool_call_budget_refusal_text",
+    "tool_call_fan_out_cut_text",
+    "tool_call_cut_alone_text",
     "tool_retrieval_name_weight",
     "tool_retrieval_search_hint_weight",
     "tool_retrieval_summary_weight",
@@ -1497,6 +1513,22 @@ impl LoopConstants {
             ),
             max_tool_calls_per_turn: reader
                 .int("max_tool_calls_per_turn", defaults.max_tool_calls_per_turn),
+            tool_call_per_message_refusal_text: reader.string(
+                "tool_call_per_message_refusal_text",
+                defaults.tool_call_per_message_refusal_text,
+            ),
+            tool_call_budget_refusal_text: reader.string(
+                "tool_call_budget_refusal_text",
+                defaults.tool_call_budget_refusal_text,
+            ),
+            tool_call_fan_out_cut_text: reader.string(
+                "tool_call_fan_out_cut_text",
+                defaults.tool_call_fan_out_cut_text,
+            ),
+            tool_call_cut_alone_text: reader.string(
+                "tool_call_cut_alone_text",
+                defaults.tool_call_cut_alone_text,
+            ),
             tool_retrieval_name_weight: reader.float(
                 "tool_retrieval_name_weight",
                 defaults.tool_retrieval_name_weight,
@@ -2527,6 +2559,22 @@ impl LoopConstants {
             ),
             max_tool_calls_per_turn: reader
                 .int("max_tool_calls_per_turn", base.max_tool_calls_per_turn),
+            tool_call_per_message_refusal_text: reader.string(
+                "tool_call_per_message_refusal_text",
+                base.tool_call_per_message_refusal_text.clone(),
+            ),
+            tool_call_budget_refusal_text: reader.string(
+                "tool_call_budget_refusal_text",
+                base.tool_call_budget_refusal_text.clone(),
+            ),
+            tool_call_fan_out_cut_text: reader.string(
+                "tool_call_fan_out_cut_text",
+                base.tool_call_fan_out_cut_text.clone(),
+            ),
+            tool_call_cut_alone_text: reader.string(
+                "tool_call_cut_alone_text",
+                base.tool_call_cut_alone_text.clone(),
+            ),
             tool_retrieval_name_weight: reader.float(
                 "tool_retrieval_name_weight",
                 base.tool_retrieval_name_weight,
@@ -3510,6 +3558,18 @@ impl LoopConstants {
             }
             "max_tool_calls_per_turn" => {
                 reader.int("max_tool_calls_per_turn", 0);
+            }
+            "tool_call_per_message_refusal_text" => {
+                reader.string("tool_call_per_message_refusal_text", String::new());
+            }
+            "tool_call_budget_refusal_text" => {
+                reader.string("tool_call_budget_refusal_text", String::new());
+            }
+            "tool_call_fan_out_cut_text" => {
+                reader.string("tool_call_fan_out_cut_text", String::new());
+            }
+            "tool_call_cut_alone_text" => {
+                reader.string("tool_call_cut_alone_text", String::new());
             }
             "tool_retrieval_name_weight" => {
                 reader.float("tool_retrieval_name_weight", 0.0);

@@ -104,6 +104,7 @@ impl ArgValue for TurnArg {
         flags_kw.set_item("assistant_message_idx", flags.assistant_message_idx)?;
         flags_kw.set_item("terminal_yielded", flags.terminal_yielded)?;
         flags_kw.set_item("backstop_armed", flags.backstop_armed)?;
+        flags_kw.set_item("message_closed", flags.message_closed)?;
         flags_kw.set_item("approval_pending", flags.approval_pending)?;
         flags_kw.set_item("terminal_tool_completed", flags.terminal_tool_completed)?;
         flags_kw.set_item("terminal_nudge_used", flags.terminal_nudge_used)?;
@@ -132,6 +133,7 @@ impl ArgValue for TurnArg {
             .call((), Some(&outcome_kw))?;
 
         let kw = PyDict::new(py);
+        let engine_kept = engine.clone().unbind();
         kw.set_item("engine", engine)?;
         kw.set_item("flags", &flags_py)?;
         kw.set_item("coordinate", turn.coordinate.to_host(py)?)?;
@@ -162,11 +164,22 @@ impl ArgValue for TurnArg {
             kw.set_item("record_partial_attempt", call)?;
         }
         if turn.cancel_checkpoint.is_some() {
-            let call = PyCFunction::new_closure(py, None, None, |_args, _kw| {
-                Err::<(), PyErr>(UnbuiltError::new_err(
-                    "the cancel checkpoint a host policy calls is not built yet: the loop's \
-                     event source is not handed to the host as an async iterator",
-                ))
+            // `partial(_cancel_checkpoint, engine, flags, policies)`: the
+            // checkpoint of the pin over the very flags the policy was
+            // handed, so what it sets (`terminal_yielded`) is read back with
+            // the rest, and over the set the turn consults.
+            let (engine, flags) = (engine_kept, flags_py.clone().unbind());
+            let call = PyCFunction::new_closure(py, None, None, move |args, _kw| {
+                let py = args.py();
+                let query = py.import("protocore.runtime.query")?;
+                let engine = engine.bind(py);
+                let policies = query.getattr("_effective_policies")?.call1((engine,))?;
+                Ok::<Py<PyAny>, PyErr>(
+                    query
+                        .getattr("_cancel_checkpoint")?
+                        .call1((engine, flags.bind(py), policies))?
+                        .unbind(),
+                )
             })?;
             kw.set_item("cancel_checkpoint", call)?;
         }
@@ -223,6 +236,7 @@ impl Writeback {
             assistant_message_idx: flags.getattr("assistant_message_idx")?.extract()?,
             terminal_yielded: flags.getattr("terminal_yielded")?.is_truthy()?,
             backstop_armed: flags.getattr("backstop_armed")?.is_truthy()?,
+            message_closed: flags.getattr("message_closed")?.is_truthy()?,
             approval_pending: flags.getattr("approval_pending")?.is_truthy()?,
             terminal_tool_completed: flags.getattr("terminal_tool_completed")?.is_truthy()?,
             terminal_nudge_used: flags.getattr("terminal_nudge_used")?.is_truthy()?,

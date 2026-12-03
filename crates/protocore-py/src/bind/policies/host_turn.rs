@@ -65,6 +65,7 @@ fn flags_from_host(flags: &Bound<'_, PyAny>) -> PyResult<TurnFlags> {
         assistant_message_idx: flags.getattr("assistant_message_idx")?.extract()?,
         terminal_yielded: flags.getattr("terminal_yielded")?.is_truthy()?,
         backstop_armed: flags.getattr("backstop_armed")?.is_truthy()?,
+        message_closed: flags.getattr("message_closed")?.is_truthy()?,
         approval_pending: flags.getattr("approval_pending")?.is_truthy()?,
         terminal_tool_completed: flags.getattr("terminal_tool_completed")?.is_truthy()?,
         terminal_nudge_used: flags.getattr("terminal_nudge_used")?.is_truthy()?,
@@ -106,6 +107,11 @@ fn write_flags(before: &TurnFlags, now: &TurnFlags, target: &Bound<'_, PyAny>) -
             now.terminal_yielded,
         ),
         ("backstop_armed", before.backstop_armed, now.backstop_armed),
+        (
+            "message_closed",
+            before.message_closed,
+            now.message_closed,
+        ),
         (
             "approval_pending",
             before.approval_pending,
@@ -246,6 +252,60 @@ impl EventSink for WritebackSink<'_> {
     }
 }
 
+/// The host's checkpoint, then what it set on the host's flags put back into
+/// the policy's own: a checkpoint the host built over the flags it was handed
+/// (`_cancel_checkpoint(engine, flags, policies)` sets `terminal_yielded` on
+/// them) is read by the policy through its cell.
+struct FlagsBack {
+    inner: Box<dyn protocore::ports::drive::PortStream<TurnEvent>>,
+    turn: Arc<Py<PyAny>>,
+    cell: TurnFlagsCell,
+    seen: TurnFlags,
+}
+
+impl FlagsBack {
+    fn merge(&self) -> Result<(), PortError> {
+        crate::rt::gil::py_enter(|py| -> PyResult<()> {
+            let now = flags_from_host(&self.turn.bind(py).getattr("flags")?)?;
+            self.cell.with(|flags| {
+                macro_rules! take {
+                    ($($f:ident),*) => {$(if now.$f != self.seen.$f { flags.$f = now.$f; })*};
+                }
+                take!(
+                    terminal_yielded,
+                    backstop_armed,
+                    message_closed,
+                    approval_pending,
+                    terminal_tool_completed,
+                    terminal_nudge_used
+                );
+            });
+            Ok(())
+        })
+        .map_err(|e| crate::rt::gil::py_enter(|py| port_error_from_py(py, e)))
+    }
+}
+
+impl protocore::ports::drive::PortStream<TurnEvent> for FlagsBack {
+    fn next<'a>(
+        &'a mut self,
+        cx: &CallCx,
+    ) -> protocore::ports::PortFuture<'a, Option<TurnEvent>> {
+        let cx = cx.fork();
+        protocore::ports::native(async move {
+            let item = self.inner.next(&cx).await?;
+            if item.is_none() {
+                self.merge()?;
+            }
+            Ok(item)
+        })
+    }
+
+    fn aclose<'a>(&'a mut self, cx: &CallCx) -> protocore::ports::PortFuture<'a, ()> {
+        self.inner.aclose(cx)
+    }
+}
+
 /// Whether `value` is the function the facade's `TurnContext` defaults a
 /// callback field to.
 fn is_default(value: &Bound<'_, PyAny>, default: &str) -> PyResult<bool> {
@@ -310,7 +370,10 @@ fn read_turn(
     let checkpoint = turn.getattr("cancel_checkpoint")?;
     if !is_default(&checkpoint, "_no_events")? {
         let checkpoint = HostFn::new(&checkpoint);
+        let host_turn = Arc::new(turn.clone().unbind());
+        let cell = native.flags.clone();
         native.cancel_checkpoint = Some(Arc::new(move || {
+            let seen = cell.snapshot();
             let stream = checkpoint.call(
                 None,
                 Args::new(),
@@ -322,7 +385,12 @@ fn read_turn(
                     .map_err(|err| port_error_from_py(py, err))
                 }),
             )?;
-            Ok(Box::new(stream) as Box<dyn protocore::ports::drive::PortStream<TurnEvent>>)
+            Ok(Box::new(FlagsBack {
+                inner: Box::new(stream),
+                turn: host_turn.clone(),
+                cell: cell.clone(),
+                seen,
+            }) as Box<dyn protocore::ports::drive::PortStream<TurnEvent>>)
         }));
     }
     let guard = turn.getattr("stream_repeat_guard")?;

@@ -16,8 +16,10 @@
 //!
 //! So the call is not dispatched. Each truncated call gets a synthetic error
 //! result that says, in both languages, how much it managed to emit and what
-//! size to chunk to, the transcript keeps that instruction, and the turn is run
-//! again from a rebuilt context. The count is bounded per message, because a
+//! size to chunk to, the transcript keeps that instruction, and the message ends
+//! as an ordinary one that made tool calls, so the turn is run again from a
+//! rebuilt context after the compaction and turn-end seams every such message
+//! passes. The count is bounded per message, because a
 //! model stuck in a "`{`, stop" loop would otherwise spend the whole run on it,
 //! and a clean round gives the whole count back.
 //!
@@ -32,6 +34,7 @@ use std::collections::BTreeSet;
 use std::sync::Arc;
 
 use futures::future::BoxFuture;
+use indexmap::IndexMap;
 use serde_json::{Map, Value};
 
 use super::run_ceilings::TerminalEmitter;
@@ -65,10 +68,24 @@ pub type ParkedAnnouncer = Arc<
 pub type ResultIsTerminal =
     Arc<dyn Fn(&CallCx, &dyn TurnState, &str) -> Result<bool, PortError> + Send + Sync>;
 
-/// The end-of-turn frame between two assistant messages of the same turn
-/// (`ToolUseStop`).
-pub type ToolUseStop =
-    Arc<dyn Fn(&CallCx, &dyn TurnState) -> Result<TurnEvent, PortError> + Send + Sync>;
+/// Decide which of a message's calls may run, and hold the refusals where the
+/// dispatcher finds them (`CallAdmission`). Returns the refused call ids, each
+/// with its reason.
+pub type CallAdmission = super::CallsFn<IndexMap<String, String>>;
+
+/// Mark the message just ended as one that is asked for again, so the next one
+/// spends what is left of its per-message limit instead of starting one of its
+/// own; or take the mark off, when nothing will ask for it again
+/// (`CarryMessageCalls`).
+pub type CarryMessageCalls = super::HistoryAppender;
+
+/// Why an admission turned a call away: it came after the per-message limit
+/// (`NOT_ADMITTED_PER_MESSAGE`).
+pub const NOT_ADMITTED_PER_MESSAGE: &str = "per_message";
+
+/// Why an admission turned a call away: it came after what the run's
+/// tool-call budget had left (`NOT_ADMITTED_BUDGET`).
+pub const NOT_ADMITTED_BUDGET: &str = "budget";
 
 /// The envelope a synthetic, never-dispatched call's error result travels in
 /// (`RecoveryResultEvent(engine, call_id, message)`).
@@ -96,10 +113,14 @@ pub struct TruncatedToolCallArgs {
     pub parked_event: ParkedAnnouncer,
     /// Whether a call's result is terminal.
     pub result_is_terminal: ResultIsTerminal,
+    /// Decides which calls of the message may run.
+    pub admit: CallAdmission,
+    /// Marks the message just ended as one asked for again.
+    pub carry_message_calls: CarryMessageCalls,
+    /// Takes the mark off: nothing asks for the message again.
+    pub release_message_calls: CarryMessageCalls,
     /// Pairs orphan calls with results.
     pub pair_orphans: super::HistoryAppender,
-    /// Emits the `tool_use_stop` of a cut call.
-    pub tool_use_stop: ToolUseStop,
     /// Emits the result of a recovered call.
     pub recovery_result_event: RecoveryResultEvent,
 }
@@ -175,7 +196,8 @@ impl TruncatedToolCallRecoveryPolicy {
         (self.args.recovery_result_event)(cx, engine, &call.id, &message)
     }
 
-    /// Dispatch every non-truncated call of the message, in order.
+    /// Dispatch every non-truncated call of the message that is admitted, in
+    /// order.
     ///
     /// The stop check is repeated before each one rather than taken once: the
     /// yields above, the snapshot, and each dispatch's own awaits are all gaps
@@ -201,6 +223,22 @@ impl TruncatedToolCallRecoveryPolicy {
         // asking it the same way in both places is what keeps the two from
         // answering it differently later.
         let cut_ids: BTreeSet<&str> = truncated.iter().map(|call| call.id.as_str()).collect();
+        // The siblings are held to the same admission as the main dispatch: a
+        // message may not run more calls here than it could have run there.
+        // The calls refused are answered by the dispatcher, in this walk and
+        // in the order the model asked.
+        let siblings: Vec<ToolCall> = turn
+            .pending_tool_calls
+            .iter()
+            .filter(|c| !cut_ids.contains(c.id.as_str()))
+            .cloned()
+            .collect();
+        (args.admit)(cx, engine, &siblings)?;
+        // The message ends one way or another below - closed, or parked for a
+        // decision the run resumes from - and the one that asks for the cut
+        // call again is the same fan-out, so it spends what is left of this
+        // one's per-message limit, with the slot of the cut call itself kept.
+        (args.carry_message_calls)(cx, engine)?;
         let mut parked: Vec<PendingInterrupt> = Vec::new();
         for call in &turn.pending_tool_calls {
             if cut_ids.contains(call.id.as_str()) {
@@ -220,6 +258,8 @@ impl TruncatedToolCallRecoveryPolicy {
             }
             cancel_checkpoint(cx, turn, out).await?;
             if turn.flags.with(|flags| flags.terminal_yielded) {
+                // The run is over: nothing asks for this message again.
+                (args.release_message_calls)(cx, engine)?;
                 turn.outcome.with(|outcome| {
                     outcome.directive = TurnDirective::EndTurn;
                     outcome.reason = "stop_requested".to_owned();
@@ -274,6 +314,9 @@ impl TruncatedToolCallRecoveryPolicy {
         }
 
         if turn.flags.with(|flags| flags.terminal_tool_completed) {
+            // The terminal call ends the run, so the cut call is not asked for
+            // again.
+            (args.release_message_calls)(cx, engine)?;
             (args.pair_orphans)(cx, engine)?;
             turn.outcome.with(|outcome| {
                 outcome.directive = TurnDirective::EndTurn;
@@ -350,10 +393,16 @@ impl NativeTurnPolicy for TruncatedToolCallRecoveryPolicy {
                 return Ok(());
             }
 
-            out.emit((args.tool_use_stop)(cx, engine)?).await?;
+            // The message ends like any message that made tool calls: its results
+            // are in history, and the driver hands it to the end every such
+            // message goes through - compaction, the turn-end policies and steer
+            // injection - before the next one opens and asks for the cut call
+            // again. That next message is the same fan-out asked again, and it
+            // carries the count set above rather than a limit of its own.
+            super::await_port(cx, engine.persist_snapshot(cx)).await?;
+            turn.flags.with(|flags| flags.message_closed = true);
             turn.outcome.with(|outcome| {
-                outcome.directive = TurnDirective::RestartTurn;
-                outcome.rebuild_context = true;
+                outcome.directive = TurnDirective::EndTurn;
                 outcome.reason = "tool_call_truncated".to_owned();
             });
             Ok(())
