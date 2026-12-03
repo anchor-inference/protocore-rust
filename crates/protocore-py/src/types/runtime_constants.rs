@@ -910,9 +910,40 @@ pub(crate) fn snapshot_of(obj: &Bound<'_, PyAny>) -> PyResult<Arc<LoopConstants>
         .map_err(|error| pyo3::exceptions::PyTypeError::new_err(error.to_string()))
 }
 
+/// `override_text(rc, name)`: the model-facing text constant `name` of `rc`,
+/// its default when blank. `rc` is duck-typed: anything without the name
+/// (`None` included) gets the default.
+#[pyfunction]
+fn override_text(rc: &Bound<'_, PyAny>, name: &str) -> PyResult<String> {
+    let value = match rc.getattr(name) {
+        Ok(value) => value,
+        Err(error) if error.is_instance_of::<pyo3::exceptions::PyAttributeError>(rc.py()) => {
+            rc.py().None().into_bound(rc.py())
+        }
+        Err(error) => return Err(error),
+    };
+    let own = value.extract::<String>().ok();
+    if own.as_deref().is_none_or(|text| {
+        text.chars()
+            .all(protocore::runtime::text_analysis::pystr::is_space)
+    }) && !protocore::contracts::runtime_constants::FIELD_NAMES.contains(&name)
+    {
+        return Err(pyo3::exceptions::PyKeyError::new_err(name.to_owned()));
+    }
+    Ok(protocore::contracts::runtime_constants::text_or_default(
+        own.as_deref(),
+        name,
+    ))
+}
+
 pub(crate) fn register(rs: &Bound<'_, PyModule>) -> PyResult<()> {
     let py = rs.py();
     let module = crate::surface::namespace::module(rs, "protocore.contracts.runtime_constants")?;
+    crate::bind::leaves::add_function(
+        &module,
+        "protocore.contracts.runtime_constants",
+        wrap_pyfunction!(override_text, &module)?,
+    )?;
     module.add("LoopConstants", py.get_type::<PyLoopConstants>())?;
     module.add("LONG_RUN_LOOP_GUARD", long_run_guard(py)?)?;
     py.import("collections.abc")?

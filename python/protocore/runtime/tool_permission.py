@@ -35,6 +35,7 @@ from enum import StrEnum
 from typing import Any, Final, Protocol, runtime_checkable
 from urllib.parse import urlparse
 from protocore.contracts.hooks import HookActionKind, HookResult, IHookManager
+from protocore.contracts.runtime_constants import override_text
 from protocore.contracts.tool_registry import ToolVisibilityPolicy
 from protocore.contracts.tool_roles import (
     EMPTY_TOOL_ROLE_MAP,
@@ -63,6 +64,7 @@ from protocore._rs.runtime.tool_permission import SIDE_EFFECT_SANDBOX as SIDE_EF
 from protocore._rs.runtime.tool_permission import SIDE_EFFECT_HTTP as SIDE_EFFECT_HTTP
 from protocore._rs.runtime.tool_permission import SIDE_EFFECT_WORKSPACE as SIDE_EFFECT_WORKSPACE
 from protocore._rs.runtime.tool_permission import SIDE_EFFECT_STATE_ONLY as SIDE_EFFECT_STATE_ONLY
+from protocore._rs.runtime.tool_permission import _run_disabled_reason as _run_disabled_reason
 from protocore._rs.runtime.tool_permission import side_effect_class_for_roles as side_effect_class_for_roles
 
 
