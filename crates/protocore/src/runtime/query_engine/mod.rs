@@ -1523,14 +1523,14 @@ impl crate::ports::policy::TurnState for EngineTurnState {
         self.0.prompt_text(cx, name, context)
     }
     fn persist_snapshot<'a>(&'a self, cx: &CallCx) -> PortFuture<'a, ()> {
-        if let Some(host) = self.0.host()
-            && let Some(call) = host.policy_persist_snapshot(cx)
-        {
-            return call;
-        }
         let engine = self.0.clone();
         let cx = cx.fork();
         crate::ports::native(async move {
+            if let Some(host) = engine.host()
+                && let Some(call) = host.policy_persist_snapshot(&cx)
+            {
+                return call.await;
+            }
             crate::runtime::query::persist_snapshot(&engine, &cx)
                 .await
                 .map_err(PortError::from)

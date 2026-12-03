@@ -624,6 +624,7 @@ pub async fn refuse_call_over_cap(
             .replace("{limit}", &rc.max_tool_calls_per_turn.to_string())
             .replace("{tool}", &tool_call.name)
     };
+    crate::runtime::query::terminal::count_refused_tool_call(engine, tool_call);
     sink.emit(
         engine,
         cx,
@@ -636,6 +637,7 @@ pub async fn refuse_call_over_cap(
     forget_tool_name(engine, &tool_call.id);
     if with_round(engine, |r| r.unadmitted_tool_calls.is_empty()) {
         persist_snapshot(engine, cx).await?;
+        crate::runtime::query::terminal::report_refused_tool_calls(engine, cx).await?;
     }
     Ok(())
 }
