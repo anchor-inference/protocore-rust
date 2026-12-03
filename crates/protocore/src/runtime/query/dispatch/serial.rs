@@ -469,11 +469,11 @@ pub fn calls_not_admitted(
             admitted = left_in_message;
         }
     }
-    if let Some(budget_left) = budget_left {
-        if budget_left < admitted {
-            admitted = budget_left;
-            reason = NOT_ADMITTED_BUDGET;
-        }
+    if let Some(budget_left) = budget_left
+        && budget_left < admitted
+    {
+        admitted = budget_left;
+        reason = NOT_ADMITTED_BUDGET;
     }
     with_round(engine, |r| {
         r.message_calls_admitted = r.message_calls_admitted.saturating_add(admitted);
@@ -554,9 +554,9 @@ pub fn wind_down_refuses_every_call(engine: &QueryEngine, calls: &[ToolCall]) ->
 /// decision for dispatch.
 ///
 /// The refused calls are recorded on the engine, where [`dispatch_tool_with`]
-/// finds them and answers each with its refusal, in the order the model asked
-/// - so the main path and both recovery paths refuse through one door. The
-/// caller gets a copy: the engine's record shrinks as the refusals are
+/// finds them and answers each with its refusal, in the order the model
+/// asked, so the main path and both recovery paths refuse through one door.
+/// The caller gets a copy: the engine's record shrinks as the refusals are
 /// answered.
 pub fn admit_tool_calls(
     engine: &QueryEngine,
