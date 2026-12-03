@@ -476,6 +476,47 @@ pub(super) fn core_registry(py: Python<'_>) -> PyResult<Py<PyAny>> {
     Ok(core_set(py)?.registry.clone_ref(py))
 }
 
+/// Whether an object of the core set is changed now: set when a policy
+/// object is written to ([`note_changed`]), so a turn asks without taking
+/// the GIL while the set is as it was built.
+static MODIFIED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// Whether a core policy object may be changed (see [`MODIFIED`]).
+pub(crate) fn any_modified() -> bool {
+    MODIFIED.load(std::sync::atomic::Ordering::Acquire)
+}
+
+/// A policy object was written to: when it is one of the core set's, the
+/// flag follows whether any of the set is changed now.
+pub(crate) fn note_changed(py: Python<'_>) -> PyResult<()> {
+    let Some(set) = CORE.get(py) else {
+        return Ok(());
+    };
+    let mut changed = false;
+    for member in &set.members {
+        if pristine(member.policy.bind(py))?.is_none() {
+            changed = true;
+            break;
+        }
+    }
+    MODIFIED.store(changed, std::sync::atomic::Ordering::Release);
+    Ok(())
+}
+
+/// The objects of the core set the host changed since they were built.
+pub(crate) fn modified(py: Python<'_>) -> PyResult<Vec<Py<PyAny>>> {
+    let Some(set) = CORE.get(py) else {
+        return Ok(Vec::new());
+    };
+    let mut out = Vec::new();
+    for member in &set.members {
+        if pristine(member.policy.bind(py))?.is_none() {
+            out.push(member.policy.clone_ref(py));
+        }
+    }
+    Ok(out)
+}
+
 /// The crate's name for `policy` when it is one of the core set's objects
 /// with every callable it was built with still in place. Before the set is
 /// built no object is one of it.

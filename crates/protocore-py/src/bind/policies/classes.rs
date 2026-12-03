@@ -163,6 +163,33 @@ macro_rules! policy_class {
                 Ok(())
             }
 
+            /// An attribute of the object is written: what the object is
+            /// built from is the host's to change (`monkeypatch.setattr`), and
+            /// a turn that asks the core's set runs the changed object.
+            fn __setattr__(
+                slf: &Bound<'_, Self>,
+                name: &Bound<'_, pyo3::types::PyString>,
+                value: &Bound<'_, PyAny>,
+            ) -> PyResult<()> {
+                let py = slf.py();
+                py.import("builtins")?
+                    .getattr("object")?
+                    .call_method1("__setattr__", (slf, name, value))?;
+                crate::bind::query_a::core_policies::note_changed(py)
+            }
+
+            /// `del policy.<name>`: as [`Self::__setattr__`].
+            fn __delattr__(
+                slf: &Bound<'_, Self>,
+                name: &Bound<'_, pyo3::types::PyString>,
+            ) -> PyResult<()> {
+                let py = slf.py();
+                py.import("builtins")?
+                    .getattr("object")?
+                    .call_method1("__delattr__", (slf, name))?;
+                crate::bind::query_a::core_policies::note_changed(py)
+            }
+
             /// Interned, as the pin's class constant is.
             #[classattr]
             fn name(py: Python<'_>) -> Py<pyo3::types::PyString> {

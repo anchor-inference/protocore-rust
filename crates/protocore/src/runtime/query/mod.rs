@@ -3729,7 +3729,18 @@ pub mod policies {
             Some(core) => (*core).clone(),
             None => skeleton_core_policies(engine),
         };
-        let installed = cx.ports().turn_policies.clone();
+        let mut installed: Vec<Arc<dyn crate::ports::policy::TurnPolicy>> = Vec::new();
+        if let Some(host) = engine.host() {
+            installed.extend(host.modified_core_policies());
+        }
+        let own = cx.ports().turn_policies.clone();
+        for policy in own.iter() {
+            // What the engine installs outranks the core's own object of the
+            // same name that the host changed.
+            let name = policy.name(cx)?;
+            installed.retain(|kept| kept.name(cx).is_ok_and(|kept| kept != name));
+            installed.push(policy.clone());
+        }
         if installed.is_empty() {
             return Ok(core);
         }

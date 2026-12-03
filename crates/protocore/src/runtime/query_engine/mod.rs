@@ -442,6 +442,24 @@ pub trait EngineHost: Send + Sync {
         None
     }
 
+    /// The objects of the core's policy set (`_CORE_TURN_POLICIES`) the host
+    /// has changed since they were built: a turn runs these as the host's
+    /// policies, in the place of the core's of the same name, as the pin's
+    /// turn runs the very objects the set holds. Empty - and answered
+    /// without taking the host's lock - while none is changed.
+    fn modified_core_policies(&self) -> Vec<Arc<dyn crate::ports::policy::TurnPolicy>> {
+        Vec::new()
+    }
+
+    /// `await engine.persist_snapshot()` when the host replaced the public
+    /// method on the instance (a test double that watches what a policy asks
+    /// the engine to write); `None` runs the native one. The driver's own
+    /// writes go through `_persist_snapshot` and never ask this.
+    fn policy_persist_snapshot<'a>(&'a self, cx: &CallCx) -> Option<PortFuture<'a, ()>> {
+        let _ = cx;
+        None
+    }
+
     /// The turn moved the engine onto another provider
     /// (`_advance_provider_chain`, `query.py:3306-3307`): `engine.llm =
     /// chain.current()` and, when a name is given, `engine.config =
@@ -1498,6 +1516,11 @@ impl crate::ports::policy::TurnState for EngineTurnState {
         self.0.prompt_text(cx, name, context)
     }
     fn persist_snapshot<'a>(&'a self, cx: &CallCx) -> PortFuture<'a, ()> {
+        if let Some(host) = self.0.host()
+            && let Some(call) = host.policy_persist_snapshot(cx)
+        {
+            return call;
+        }
         let engine = self.0.clone();
         let cx = cx.fork();
         crate::ports::native(async move {
