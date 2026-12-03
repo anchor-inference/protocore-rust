@@ -107,11 +107,7 @@ fn write_flags(before: &TurnFlags, now: &TurnFlags, target: &Bound<'_, PyAny>) -
             now.terminal_yielded,
         ),
         ("backstop_armed", before.backstop_armed, now.backstop_armed),
-        (
-            "message_closed",
-            before.message_closed,
-            now.message_closed,
-        ),
+        ("message_closed", before.message_closed, now.message_closed),
         (
             "approval_pending",
             before.approval_pending,
@@ -287,10 +283,7 @@ impl FlagsBack {
 }
 
 impl protocore::ports::drive::PortStream<TurnEvent> for FlagsBack {
-    fn next<'a>(
-        &'a mut self,
-        cx: &CallCx,
-    ) -> protocore::ports::PortFuture<'a, Option<TurnEvent>> {
+    fn next<'a>(&'a mut self, cx: &CallCx) -> protocore::ports::PortFuture<'a, Option<TurnEvent>> {
         let cx = cx.fork();
         protocore::ports::native(async move {
             let item = self.inner.next(&cx).await?;
@@ -390,7 +383,8 @@ fn read_turn(
                 turn: host_turn.clone(),
                 cell: cell.clone(),
                 seen,
-            }) as Box<dyn protocore::ports::drive::PortStream<TurnEvent>>)
+            })
+                as Box<dyn protocore::ports::drive::PortStream<TurnEvent>>)
         }));
     }
     let guard = turn.getattr("stream_repeat_guard")?;

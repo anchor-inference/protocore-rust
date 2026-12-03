@@ -171,7 +171,7 @@ pub const FILE_PATH_PATTERN: ModulePattern =
 /// after it shifts and a later value is no longer recognised as quoted.
 pub const ERROR_URL_PATTERN: ModulePattern = ModulePattern::new(
     "_ERROR_URL_PATTERN",
-    r#"\b[a-z][a-z0-9+.-]*://[^\s'"`]+"#,
+    r#"\b[a-z][a-z0-9+.-]*://[^\s'\"`]+"#,
     true,
 );
 /// A made-up `*_contract` name.

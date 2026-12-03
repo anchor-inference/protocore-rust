@@ -873,6 +873,7 @@ fn reset_homes() -> Vec<(&'static str, Home)> {
         ("_mid_chunked_write_paths", Slot(round)),
         ("_message_calls_admitted", Slot(round)),
         ("_message_calls_carried", Slot(round)),
+        ("_unadmitted_tool_calls", Slot(round)),
         ("_pending_interrupts", State("pending_interrupts")),
         ("_pending_public_message_start", Slot(delivery)),
         ("_pending_public_reader_turn_events", Slot(delivery)),

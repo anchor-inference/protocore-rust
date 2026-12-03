@@ -61,8 +61,6 @@ use super::sibling_walk::{
     CallParker, ToolDispatcher, dispatch_parking_holds, prose_gate_just_injected,
 };
 use super::soft_stop_causes as soft_stop;
-use crate::contracts::runtime_constants::override_text;
-use indexmap::IndexMap;
 use super::truncated_tool_call::{
     CallAdmission, NOT_ADMITTED_BUDGET, ParkedAnnouncer, RecoveryResultEvent, ResultIsTerminal,
 };
@@ -72,6 +70,7 @@ use super::{
 };
 use crate::contracts::interrupt::PendingInterrupt;
 use crate::contracts::llm::{LlmError, LlmErrorKind};
+use crate::contracts::runtime_constants::override_text;
 use crate::contracts::turn_policy::{TurnContext, TurnCoordinate, TurnDirective};
 use crate::contracts::types::{
     ContentBlock, Message, MessageRole, SYNTHETIC_RECOVERY_MAX_OUTPUT_CONTINUE,
@@ -85,6 +84,7 @@ use crate::ports::policy::TurnState;
 use crate::runtime::events::envelope::TurnEvent;
 use crate::runtime::events::types::EventType;
 use crate::runtime::loop_state::LoopState;
+use indexmap::IndexMap;
 
 /// The text a run is nudged with when the cap cut it mid-sentence.
 pub const RESUME_PROMPT: &str =
@@ -354,7 +354,9 @@ impl OutputCapRecoveryPolicy {
             .collect();
         let refused = (args.admit)(cx, engine, &siblings)?;
         if self.is_fan_out(cx, turn, cut_calls, &siblings, &refused)? {
-            return self.close_fan_out(cx, turn, cut_calls, &siblings, out).await;
+            return self
+                .close_fan_out(cx, turn, cut_calls, &siblings, out)
+                .await;
         }
         if (args.recoveries.read)(cx, engine)? >= engine.rc(cx)?.max_output_recovery_rounds {
             // The model packed an oversized call - a large list argument, say -
@@ -591,8 +593,10 @@ impl OutputCapRecoveryPolicy {
             ));
             engine.set_history(cx, history)?;
             engine.forget_tool_name(cx, &call.id)?;
-            out.emit((args.recovery_result_event)(cx, engine, &call.id, &message)?)
-                .await?;
+            out.emit((args.recovery_result_event)(
+                cx, engine, &call.id, &message,
+            )?)
+            .await?;
         }
         await_port(cx, engine.persist_snapshot(cx)).await?;
         let state = engine.state(cx)?.as_str();

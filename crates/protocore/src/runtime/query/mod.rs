@@ -1441,18 +1441,20 @@ pub async fn stream_one_assistant_message(
         });
         // What the last message admitted does not carry over: the limit is per
         // message, and call ids repeat from one message to the next.
-        engine.slots().with_unwitnessed(|r: &mut dispatch::RoundState| {
-            r.unadmitted_tool_calls.clear();
-            if r.message_calls_carried {
-                // The message the last one asked for again after a call it cut -
-                // or the one a run re-driven in the middle of a resume enters
-                // again: the same fan-out, so it spends what is left of that
-                // limit. Only one message inherits it.
-                r.message_calls_carried = false;
-            } else {
-                r.message_calls_admitted = 0;
-            }
-        });
+        engine
+            .slots()
+            .with_unwitnessed(|r: &mut dispatch::RoundState| {
+                r.unadmitted_tool_calls.clear();
+                if r.message_calls_carried {
+                    // The message the last one asked for again after a call it cut -
+                    // or the one a run re-driven in the middle of a resume enters
+                    // again: the same fan-out, so it spends what is left of that
+                    // limit. Only one message inherits it.
+                    r.message_calls_carried = false;
+                } else {
+                    r.message_calls_admitted = 0;
+                }
+            });
         let mut pending_tool_calls: Vec<ToolCall> = Vec::new();
         let mut history_tool_calls: Vec<ToolCall> = Vec::new();
         let mut tool_results_ready_at: Option<f64>;
@@ -2023,6 +2025,7 @@ pub async fn stream_one_assistant_message(
 /// The driver owns the turn budget and the context the next stream is built
 /// from; [`end_message_with_results`] moves them on, and says whether the
 /// driver is to return instead of opening another message.
+#[non_exhaustive]
 pub struct MessageEnd {
     /// The turn budget.
     pub max_messages: i64,
@@ -2084,14 +2087,9 @@ pub async fn end_message_with_results(
         Some(Next::NextMessage) => return Ok(()),
         None => {}
     }
-    let outcome = policies::consult(
-        engine,
-        cx,
-        policies,
-        flags,
-        TurnCoordinate::TurnEnd,
-        |t| t.dispatched_tools = true,
-    )
+    let outcome = policies::consult(engine, cx, policies, flags, TurnCoordinate::TurnEnd, |t| {
+        t.dispatched_tools = true
+    })
     .await?;
     end.max_messages = turn_budget_after(&outcome, end.max_messages, flags);
     match after_seam(engine, cx, &outcome, &mut end.current_context).await? {
@@ -2588,29 +2586,29 @@ pub mod policies {
         TurnCoordinate::VoluntaryFinish,
     ];
 
-    /// The pin's core set (`_CORE_TURN_POLICIES`, `query.py:13945-14126` at 0e80b0c):
+    /// The pin's core set (`_CORE_TURN_POLICIES`, `query.py:14204-14393` at 032b960):
     /// every policy by name, the line its constructor stands on and the
     /// coordinates it answers at (`turn_policies/*.py`, `coordinates`).
     pub const PIN_CORE_SET: [(&str, u32, &[TurnCoordinate]); 13] = [
         (
             "longfile_convergence",
-            13972,
+            14206,
             &[
                 TurnCoordinate::TurnEnd,
                 TurnCoordinate::VoluntaryFinish,
                 TurnCoordinate::TerminalToolFinish,
             ],
         ),
-        ("answer_floor", 13976, &[TurnCoordinate::AnswerFloor]),
+        ("answer_floor", 14210, &[TurnCoordinate::AnswerFloor]),
         (
             "run_ceilings",
-            13986,
+            14220,
             &[TurnCoordinate::TurnStart, TurnCoordinate::TurnBudget],
         ),
-        ("empty_model_turn", 14003, &[TurnCoordinate::EmptyModelTurn]),
+        ("empty_model_turn", 14237, &[TurnCoordinate::EmptyModelTurn]),
         (
             "empty_completion_guard",
-            14032,
+            14266,
             &[
                 TurnCoordinate::VoluntaryFinish,
                 TurnCoordinate::TerminalToolFinish,
@@ -2618,29 +2616,29 @@ pub mod policies {
         ),
         (
             "per_iteration_compaction",
-            14042,
+            14276,
             &[TurnCoordinate::IterationEnd],
         ),
         (
             "terminal_nudge",
-            14047,
+            14281,
             &[TurnCoordinate::TurnStart, TurnCoordinate::FinishNudge],
         ),
-        ("cancellation", 14068, &[TurnCoordinate::CancelCheckpoint]),
+        ("cancellation", 14302, &[TurnCoordinate::CancelCheckpoint]),
         (
             "output_cap_recovery",
-            14069,
+            14303,
             &[TurnCoordinate::OutputTruncated],
         ),
         (
             "terminal_tool_finish",
-            14098,
+            14337,
             &[TurnCoordinate::TerminalToolFinish],
         ),
-        ("stream_loop_guard", 14099, &[TurnCoordinate::StreamSettled]),
+        ("stream_loop_guard", 14338, &[TurnCoordinate::StreamSettled]),
         (
             "provider_failure",
-            14108,
+            14347,
             &[
                 TurnCoordinate::StreamFailed,
                 TurnCoordinate::StreamSettled,
@@ -2649,7 +2647,7 @@ pub mod policies {
         ),
         (
             "truncated_tool_call_recovery",
-            14136,
+            14375,
             &[TurnCoordinate::ToolCallsReady],
         ),
     ];

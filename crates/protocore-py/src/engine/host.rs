@@ -526,7 +526,9 @@ impl EngineHost for BindingHost {
             return None;
         }
         let Some(drive) = drive_of(cx) else {
-            return Some(protocore::ports::ready(Err(no_drive(POLICY_PERSIST_SNAPSHOT))));
+            return Some(protocore::ports::ready(Err(no_drive(
+                POLICY_PERSIST_SNAPSHOT,
+            ))));
         };
         let weak = self.engine.clone();
         Some(Box::pin(drive.inline(

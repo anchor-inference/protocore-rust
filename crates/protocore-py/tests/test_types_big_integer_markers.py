@@ -38,6 +38,7 @@ fields = fixture_of(HERE / "test_resume_big_integer_fields_probe.py", "fields")
 
 #: where the pin keeps a wide integer planted in a snapshot, outside the history: the counters of a run, and a list
 PIN_KEEPS = {
+    "circuit_breaker_trip_caps:dict-key", "message_calls_admitted:scalar",
     "identical_tool_counts:dict-key", "last_heartbeat_ms:scalar", "last_observed_prompt_tokens:scalar",
     "longfile_active_file_bytes:scalar", "longfile_active_file_lines:scalar", "longfile_appends_per_path:dict-key",
     "longfile_forced_appends:scalar", "longfile_forced_finalizes:scalar", "longfile_mutation_deltas:list-item",
