@@ -471,16 +471,70 @@ pub(crate) fn py_str_json(value: &Value) -> String {
     }
 }
 
-/// `int(value)` for what a persisted ledger holds.
-fn py_int(value: &Value) -> i64 {
+/// What Python raises where the pin reads a persisted ledger and a value is
+/// not one `int()` / `float()` takes.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum LedgerValueError {
+    /// A `ValueError`: the text of a string that is no number.
+    Value(String),
+    /// A `TypeError`: a value of a type neither takes.
+    Type(String),
+}
+
+impl LedgerValueError {
+    /// The exception's message.
+    pub fn message(&self) -> &str {
+        match self {
+            Self::Value(text) | Self::Type(text) => text,
+        }
+    }
+}
+
+fn py_type_of(value: &Value) -> &'static str {
     match value {
-        Value::Number(number) => number
+        Value::Null => "NoneType",
+        Value::Bool(_) => "bool",
+        Value::Number(n) if n.is_f64() => "float",
+        Value::Number(_) => "int",
+        Value::String(_) => "str",
+        Value::Array(_) => "list",
+        Value::Object(_) => "dict",
+    }
+}
+
+/// `int(value)` for what a persisted ledger holds: what Python's `int`
+/// takes, and the error it raises for the rest.
+fn py_int(value: &Value) -> Result<i64, LedgerValueError> {
+    match value {
+        Value::Number(number) => Ok(number
             .as_i64()
             .or_else(|| number.as_f64().map(|f| f.trunc() as i64))
-            .unwrap_or(0),
-        Value::Bool(flag) => i64::from(*flag),
-        Value::String(text) => py_strip(text).parse().unwrap_or(0),
-        _ => 0,
+            .unwrap_or(0)),
+        Value::Bool(flag) => Ok(i64::from(*flag)),
+        Value::String(text) => match crate::contracts::types::lax::python_int(text) {
+            Some(number) => Ok(number),
+            None => {
+                let body = text.trim();
+                let digits = body.strip_prefix(['+', '-']).unwrap_or(body);
+                if !digits.is_empty() && digits.bytes().all(|b| b.is_ascii_digit() || b == b'_') {
+                    // A whole number past 64 bits: held at the end it reaches.
+                    Ok(if body.starts_with('-') {
+                        i64::MIN
+                    } else {
+                        i64::MAX
+                    })
+                } else {
+                    Err(LedgerValueError::Value(format!(
+                        "invalid literal for int() with base 10: {}",
+                        crate::prompts::str_repr(text)
+                    )))
+                }
+            }
+        },
+        other => Err(LedgerValueError::Type(format!(
+            "int() argument must be a string, a bytes-like object or a real number, not '{}'",
+            py_type_of(other)
+        ))),
     }
 }
 
@@ -662,12 +716,20 @@ pub struct Ledger {
 }
 
 /// `float(value)` for what a persisted ledger holds.
-fn py_float(value: &Value) -> f64 {
+fn py_float(value: &Value) -> Result<f64, LedgerValueError> {
     match value {
-        Value::Number(number) => number.as_f64().unwrap_or(0.0),
-        Value::Bool(flag) => f64::from(u8::from(*flag)),
-        Value::String(text) => py_strip(text).parse().unwrap_or(0.0),
-        _ => 0.0,
+        Value::Number(number) => Ok(number.as_f64().unwrap_or(0.0)),
+        Value::Bool(flag) => Ok(f64::from(u8::from(*flag))),
+        Value::String(text) => crate::contracts::types::lax::python_float(text).ok_or_else(|| {
+            LedgerValueError::Value(format!(
+                "could not convert string to float: {}",
+                crate::prompts::str_repr(text)
+            ))
+        }),
+        other => Err(LedgerValueError::Type(format!(
+            "float() argument must be a string or a real number, not '{}'",
+            py_type_of(other)
+        ))),
     }
 }
 
@@ -773,10 +835,11 @@ impl Ledger {
         Value::Object(out)
     }
 
-    /// `Ledger.from_dict`: anything but a mapping is an empty ledger.
-    pub fn from_dict(data: &Value) -> Self {
+    /// `Ledger.from_dict`: anything but a mapping is an empty ledger; a value
+    /// `int()` or `float()` refuses is the error the pin raises.
+    pub fn from_dict(data: &Value) -> Result<Self, LedgerValueError> {
         let Value::Object(data) = data else {
-            return Self::default();
+            return Ok(Self::default());
         };
         let list = |key: &str| -> Vec<Value> {
             match data.get(key) {
@@ -795,7 +858,7 @@ impl Ledger {
                         key.clone(),
                         IdentifierEntry {
                             kind: py_str_json(&entry[0]),
-                            rank: py_int(&entry[1]),
+                            rank: py_int(&entry[1])?,
                             context,
                         },
                     );
@@ -810,38 +873,42 @@ impl Ledger {
             _ => IndexMap::new(),
         };
         let errors: Vec<String> = list("errors").iter().map(py_str_json).collect();
-        let int_field = |key: &str| {
-            data.get(key)
-                .filter(|v| crate::contracts::types::is_truthy(v))
-                .map_or(0, py_int)
+        let int_field = |key: &str| -> Result<i64, LedgerValueError> {
+            match data.get(key) {
+                Some(v) if crate::contracts::types::is_truthy(v) => py_int(v),
+                _ => Ok(0),
+            }
         };
-        let float_field = |key: &str| {
-            data.get(key)
-                .filter(|v| crate::contracts::types::is_truthy(v))
-                .map_or(0.0, py_float)
+        let float_field = |key: &str| -> Result<f64, LedgerValueError> {
+            match data.get(key) {
+                Some(v) if crate::contracts::types::is_truthy(v) => py_float(v),
+                _ => Ok(0.0),
+            }
         };
-        let seeded_count = |key: &str, held: usize| held.min(int_field(key).max(0) as usize);
-        Self {
+        let seeded_count = |key: &str, held: usize| -> Result<usize, LedgerValueError> {
+            Ok(held.min(int_field(key)?.max(0) as usize))
+        };
+        Ok(Self {
             operator: list("operator")
                 .iter()
                 .filter_map(OperatorQuote::from_value)
                 .collect(),
-            operator_dropped: int_field("operator_dropped"),
-            seeded_dropped: int_field("seeded_dropped"),
+            operator_dropped: int_field("operator_dropped")?,
+            seeded_dropped: int_field("seeded_dropped")?,
             // A ledger written before the flag existed was persisted, so it
             // was this run's.
             own_content: data.get("own_content") != Some(&Value::Bool(false)),
-            files_seeded: seeded_count("files_seeded", files.len()),
+            files_seeded: seeded_count("files_seeded", files.len())?,
             files,
             identifiers,
-            errors_seeded: seeded_count("errors_seeded", errors.len()),
+            errors_seeded: seeded_count("errors_seeded", errors.len())?,
             errors,
             open_items: list("open_items").iter().map(py_str_json).collect(),
-            plan_at: float_field("plan_at"),
+            plan_at: float_field("plan_at")?,
             earlier_open: list("earlier_open").iter().map(py_str_json).collect(),
-            earlier_plan_at: float_field("earlier_plan_at"),
-            compacted_messages: int_field("compacted_messages"),
-        }
+            earlier_plan_at: float_field("earlier_plan_at")?,
+            compacted_messages: int_field("compacted_messages")?,
+        })
     }
 
     /// Re-read this state as what an earlier run recorded
@@ -850,7 +917,7 @@ impl Ledger {
         for quote in &mut self.operator {
             quote.seeded = true;
         }
-        self.seeded_dropped += self.operator_dropped;
+        self.seeded_dropped = self.seeded_dropped.saturating_add(self.operator_dropped);
         self.operator_dropped = 0;
         for entry in self.identifiers.values_mut() {
             entry.rank = entry.rank.max(RANK_EARLIER);
@@ -945,14 +1012,14 @@ impl Ledger {
                 break;
             }
             self.operator.remove(0);
-            self.seeded_dropped += 1;
+            self.seeded_dropped = self.seeded_dropped.saturating_add(1);
         }
         while self.operator.len() > MAX_OPERATOR {
             let gone = self.operator.remove(0);
             if gone.seeded {
-                self.seeded_dropped += 1;
+                self.seeded_dropped = self.seeded_dropped.saturating_add(1);
             } else {
-                self.operator_dropped += 1;
+                self.operator_dropped = self.operator_dropped.saturating_add(1);
             }
         }
     }
@@ -1557,7 +1624,7 @@ pub fn omission_line(omitted: &[&OperatorQuote], dropped: i64, what: &str) -> St
     let sources: Vec<String> = sources.into_iter().collect();
     format!(
         "- [{} {what} omitted for room — full text in {}]",
-        omitted.len() as i64 + dropped,
+        (omitted.len() as i64).saturating_add(dropped),
         sources.join(", ")
     )
 }
@@ -1665,7 +1732,9 @@ pub fn is_ledger(message: &Message) -> bool {
 
 /// Every ledger message of the history merged, oldest first
 /// (`ledger_from_history`).
-pub fn ledger_from_history<'a>(history: impl IntoIterator<Item = &'a Message>) -> Ledger {
+pub fn ledger_from_history<'a>(
+    history: impl IntoIterator<Item = &'a Message>,
+) -> Result<Ledger, LedgerValueError> {
     let mut merged = Ledger::default();
     for message in history {
         if is_ledger(message) {
@@ -1674,7 +1743,7 @@ pub fn ledger_from_history<'a>(history: impl IntoIterator<Item = &'a Message>) -
                 .get(LEDGER_METADATA_KEY)
                 .cloned()
                 .unwrap_or(Value::Null);
-            let mut held = Ledger::from_dict(&state);
+            let mut held = Ledger::from_dict(&state)?;
             if is_seeded_message(message) {
                 // Carried in by a session seed: what it holds was recorded by
                 // an earlier run, whatever it was when that run wrote it.
@@ -1683,7 +1752,7 @@ pub fn ledger_from_history<'a>(history: impl IntoIterator<Item = &'a Message>) -
             merged.merge(&held);
         }
     }
-    merged
+    Ok(merged)
 }
 
 /// The ledger as a user-role message carrying its own state, or `None` when

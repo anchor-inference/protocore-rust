@@ -447,8 +447,10 @@ pub trait EngineHost: Send + Sync {
     /// policies, in the place of the core's of the same name, as the pin's
     /// turn runs the very objects the set holds. Empty - and answered
     /// without taking the host's lock - while none is changed.
-    fn modified_core_policies(&self) -> Vec<Arc<dyn crate::ports::policy::TurnPolicy>> {
-        Vec::new()
+    fn modified_core_policies(
+        &self,
+    ) -> Result<Vec<Arc<dyn crate::ports::policy::TurnPolicy>>, PortError> {
+        Ok(Vec::new())
     }
 
     /// `await engine.persist_snapshot()` when the host replaced the public

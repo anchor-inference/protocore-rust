@@ -149,3 +149,41 @@ fn a_cleared_cause_reason_is_that_causes_own_default() {
     let engine = wound_down(blank, Some("final_answer"), CAUSE_MAX_TURNS);
     assert_eq!(soft_stop::refusal_reason(&engine), "turn limit reached");
 }
+
+#[test]
+fn override_text_reads_the_one_field_and_tells_a_text_from_a_name_without_one() {
+    use protocore::contracts::runtime_constants::text_or_default;
+    let rc = LoopConstants {
+        soft_stop_refusal_text: "mine".into(),
+        ..LoopConstants::default()
+    };
+    assert_eq!(override_text(&rc, "soft_stop_refusal_text"), "mine");
+    assert_eq!(override_text(&rc, "max_data_nesting_depth"), "");
+    assert_eq!(override_text(&rc, "no_such_field"), "");
+    assert_eq!(
+        text_or_default(Some(" \n"), "soft_stop_refusal_text"),
+        LoopConstants::default().soft_stop_refusal_text
+    );
+}
+
+/// The refused-call path reads three texts; this is what the path costs
+/// against a rendered document of every constant (the old reading).
+#[test]
+fn a_refused_call_does_not_render_the_whole_document() {
+    let engine = wound_down(
+        LoopConstants::default(),
+        Some("final_answer"),
+        CAUSE_DEADLINE,
+    );
+    let started = std::time::Instant::now();
+    for _ in 0..2000 {
+        std::hint::black_box(terminal_only_error_message(&engine, "Read"));
+    }
+    let per_call = started.elapsed() / 2000;
+    // Rendering the ~300 constants of a snapshot takes tens of microseconds
+    // per text; reading one field takes well under one.
+    assert!(
+        per_call < std::time::Duration::from_micros(40),
+        "a refused call took {per_call:?}"
+    );
+}

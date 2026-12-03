@@ -256,10 +256,13 @@ fn ledger_case(case: &str, history: &HistorySnapshot, input: &Value, observed: &
         observed["default_render"].as_str().unwrap(),
         "{case}: default"
     );
-    let mut merged = Ledger::from_dict(&ledger.to_dict());
-    merged.merge(&Ledger::from_dict(
-        &json!({"files": {"z": "read"}, "errors": ["x: y"], "operator": ["old words"]}),
-    ));
+    let mut merged = Ledger::from_dict(&ledger.to_dict()).unwrap();
+    merged.merge(
+        &Ledger::from_dict(
+            &json!({"files": {"z": "read"}, "errors": ["x: y"], "operator": ["old words"]}),
+        )
+        .unwrap(),
+    );
     assert_eq!(merged.to_dict(), observed["merged"], "{case}: merged");
 }
 

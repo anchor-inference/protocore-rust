@@ -42,10 +42,18 @@ use crate::runtime::context::compaction::{
     CompactionState, CompactionStore, FloorOptions, FloorResult, FoldOptions, Tier1Options,
     Tier1Result, Tier2Options, Tier2Result, Tier3Result, TokenEstimator,
 };
-use crate::runtime::context::ledger::{Ledger, is_ledger, is_seeded_message, ledger_from_history};
+use crate::runtime::context::ledger::{
+    Ledger, LedgerValueError, is_ledger, is_seeded_message, ledger_from_history,
+};
 use crate::runtime::token_counting::{LanguageProfile, detect_profile, estimate_tokens};
 
 const LOGGER: &str = "protocore.runtime.context.manager";
+
+/// The most overhead a pass reads. The sums of a pass take it up to four
+/// times over, and a prompt this large is over every trigger and floor
+/// already, so a host's larger figure (an `int` of any size on the pin) makes
+/// the pass see the same comparisons.
+const MAX_OVERHEAD_TOKENS: i64 = i64::MAX / 8;
 
 /// Output of [`ContextManager::build_context`] (`ContextBundle`).
 #[derive(Clone, Debug)]
@@ -738,8 +746,10 @@ impl ContextManager {
         overhead_tokens: i64,
         current_tokens: Option<i64>,
     ) -> i64 {
-        current_tokens
-            .unwrap_or_else(|| self.current_prompt_tokens(history) + overhead_tokens.max(0))
+        current_tokens.unwrap_or_else(|| {
+            self.current_prompt_tokens(history)
+                .saturating_add(overhead_tokens.max(0))
+        })
     }
 
     /// The prompt is over the trigger (`needs_compaction`).
@@ -973,7 +983,7 @@ impl ContextManager {
         } = target;
         let rc = self.rc();
         let budgets = derive_budgets(&rc);
-        let overhead = request.overhead_tokens.max(0);
+        let overhead = request.overhead_tokens.clamp(0, MAX_OVERHEAD_TOKENS);
         let trigger = budgets.compaction_trigger_tokens;
         let estimator = &self.token_estimator;
         let tokens_before = estimator.estimate_history(history.iter(), &rc);
@@ -993,8 +1003,11 @@ impl ContextManager {
             && let Some(measured) = request.measured_prompt_tokens
             && history.iter().any(|m| is_seeded_message(m))
         {
-            overhead += 0i64.max(measured - (tokens_before + overhead));
+            overhead = overhead.saturating_add(
+                0i64.max(measured.saturating_sub(tokens_before.saturating_add(overhead))),
+            );
         }
+        let overhead = overhead.min(MAX_OVERHEAD_TOKENS);
         let protect = request.protect_tail_from_index;
         // Working through seeded turns first decides the ORDER in which the
         // tiers take spans, not how much they take: the target is measured
@@ -1082,7 +1095,19 @@ impl ContextManager {
             fixed_tokens: fixed,
             ..CompactionAttempt::default()
         };
-        let mut ledger = ledger_from_history(history.iter().map(|m| m.as_ref()));
+        // `ledger_from_history` raises on a ledger a value of which `int()`
+        // refuses; the pass is not told of it as a tier's failure.
+        let mut ledger =
+            ledger_from_history(history.iter().map(|m| m.as_ref())).map_err(|error| {
+                PassError::Port(match error {
+                    LedgerValueError::Value(text) => {
+                        PortError::exception(["builtins.ValueError", "builtins.Exception"], text)
+                    }
+                    LedgerValueError::Type(text) => {
+                        PortError::exception(["builtins.TypeError", "builtins.Exception"], text)
+                    }
+                })
+            })?;
         let ledger_before: i64 = history
             .iter()
             .filter(|m| is_ledger(m))

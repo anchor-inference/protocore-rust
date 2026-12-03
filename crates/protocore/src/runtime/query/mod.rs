@@ -3733,7 +3733,7 @@ pub mod policies {
         };
         let mut installed: Vec<Arc<dyn crate::ports::policy::TurnPolicy>> = Vec::new();
         if let Some(host) = engine.host() {
-            installed.extend(host.modified_core_policies());
+            installed.extend(host.modified_core_policies()?);
         }
         let own = cx.ports().turn_policies.clone();
         for policy in own.iter() {

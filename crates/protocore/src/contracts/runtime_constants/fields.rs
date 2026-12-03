@@ -4422,6 +4422,91 @@ impl LoopConstants {
         true
     }
 
+    /// The text of the field `name` when it is a text field: what
+    /// `override_text` reads, one field and not the whole document.
+    pub(super) fn text_field(&self, name: &str) -> Option<&str> {
+        match name {
+            "tool_call_per_message_refusal_text" => Some(&self.tool_call_per_message_refusal_text),
+            "tool_call_budget_refusal_text" => Some(&self.tool_call_budget_refusal_text),
+            "tool_call_fan_out_cut_text" => Some(&self.tool_call_fan_out_cut_text),
+            "tool_call_cut_alone_text" => Some(&self.tool_call_cut_alone_text),
+            "compaction_mask_keep_reads_pattern" => Some(&self.compaction_mask_keep_reads_pattern),
+            "soft_stop_notice_text" => Some(&self.soft_stop_notice_text),
+            "soft_stop_notice_text_provider_error" => {
+                Some(&self.soft_stop_notice_text_provider_error)
+            }
+            "soft_stop_notice_text_deadline" => Some(&self.soft_stop_notice_text_deadline),
+            "soft_stop_notice_text_model_no_progress" => {
+                Some(&self.soft_stop_notice_text_model_no_progress)
+            }
+            "soft_stop_refusal_text" => Some(&self.soft_stop_refusal_text),
+            "soft_stop_refusal_text_no_terminal" => Some(&self.soft_stop_refusal_text_no_terminal),
+            "soft_stop_refusal_reason" => Some(&self.soft_stop_refusal_reason),
+            "soft_stop_refusal_reason_tool_call_budget" => {
+                Some(&self.soft_stop_refusal_reason_tool_call_budget)
+            }
+            "soft_stop_refusal_reason_max_turns" => Some(&self.soft_stop_refusal_reason_max_turns),
+            "soft_stop_refusal_reason_output_token_budget" => {
+                Some(&self.soft_stop_refusal_reason_output_token_budget)
+            }
+            "soft_stop_refusal_reason_deadline" => Some(&self.soft_stop_refusal_reason_deadline),
+            "soft_stop_refusal_reason_provider_error" => {
+                Some(&self.soft_stop_refusal_reason_provider_error)
+            }
+            "soft_stop_refusal_reason_model_no_progress" => {
+                Some(&self.soft_stop_refusal_reason_model_no_progress)
+            }
+            "tool_disabled_refusal_text" => Some(&self.tool_disabled_refusal_text),
+            "tool_disabled_refusal_text_no_count" => {
+                Some(&self.tool_disabled_refusal_text_no_count)
+            }
+            "truncation_chunk_recovery_message_en" => {
+                Some(&self.truncation_chunk_recovery_message_en)
+            }
+            "truncation_chunk_recovery_message_ru" => {
+                Some(&self.truncation_chunk_recovery_message_ru)
+            }
+            "truncation_chunk_recovery_mid_chunked_note_en" => {
+                Some(&self.truncation_chunk_recovery_mid_chunked_note_en)
+            }
+            "truncation_chunk_recovery_mid_chunked_note_ru" => {
+                Some(&self.truncation_chunk_recovery_mid_chunked_note_ru)
+            }
+            "longfile_continue_message_en" => Some(&self.longfile_continue_message_en),
+            "longfile_continue_message_ru" => Some(&self.longfile_continue_message_ru),
+            "continue_prompt_text" => Some(&self.continue_prompt_text),
+            "reasoning_length_cut_nudge_text" => Some(&self.reasoning_length_cut_nudge_text),
+            "memory_allowed_scopes" => Some(&self.memory_allowed_scopes),
+            "post_tool_empty_nudge_assistant_text" => {
+                Some(&self.post_tool_empty_nudge_assistant_text)
+            }
+            "post_tool_empty_nudge_user_text" => Some(&self.post_tool_empty_nudge_user_text),
+            "tool_result_unknown_outcome_placeholder" => {
+                Some(&self.tool_result_unknown_outcome_placeholder)
+            }
+            "tool_result_unknown_outcome_repeatable_placeholder" => {
+                Some(&self.tool_result_unknown_outcome_repeatable_placeholder)
+            }
+            "tool_result_approval_denied_placeholder" => {
+                Some(&self.tool_result_approval_denied_placeholder)
+            }
+            "tool_result_approval_abandoned_placeholder" => {
+                Some(&self.tool_result_approval_abandoned_placeholder)
+            }
+            "execution_profile_plan_tools" => Some(&self.execution_profile_plan_tools),
+            "permission_widening_multiplexer_verbs" => {
+                Some(&self.permission_widening_multiplexer_verbs)
+            }
+            "rules_skip_dir_names" => Some(&self.rules_skip_dir_names),
+            "tool_result_stale_trim_protected_prefixes" => {
+                Some(&self.tool_result_stale_trim_protected_prefixes)
+            }
+            "intent_never_replay_tools" => Some(&self.intent_never_replay_tools),
+            "intent_repeat_safe_tools" => Some(&self.intent_repeat_safe_tools),
+            _ => None,
+        }
+    }
+
     /// The constraints each field declares on its own value, in
     /// declaration order; one error per field at most.
     pub(super) fn check_fields(&self, errors: &mut Vec<FieldError>) {
