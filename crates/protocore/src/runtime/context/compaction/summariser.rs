@@ -9,9 +9,11 @@
 
 use std::collections::HashMap;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::time::Duration;
 
 use serde_json::{Map, Value};
+use tokio::sync::Notify;
 
 use super::strip_injection_patterns;
 use super::units::{render_span_for_summary, summariser_input_cap, wrap_compaction_summary};
@@ -22,6 +24,7 @@ use crate::contracts::types::{
 };
 use crate::exec::cancel::Detach;
 use crate::exec::clock::Timer;
+use crate::exec::join::at_round_end;
 use crate::exec::timeout::{Timed, timeout_task};
 use crate::ports::drive::CallCx;
 use crate::ports::llm::LlmProvider;
@@ -285,6 +288,90 @@ fn deadline(seconds: f64) -> Option<Duration> {
     Duration::try_from_secs_f64(seconds.max(0.0)).ok()
 }
 
+/// Where the calls of one batch meet before the first goes out.
+///
+/// The pin starts a batch's calls from tasks that do not suspend before the
+/// call, so they go out together whatever the host's stores cost. Through the
+/// bridge a read of an original (or the write of the originals) takes turns of
+/// the host's loop, and a call whose unit needs none would go out, and be
+/// answered, before the others have read theirs: one batch becomes several
+/// rounds of calls, each a request a real host pays for. Every call of a batch
+/// therefore waits here until each of its units has built its request, or has
+/// left without one (a unit that fails before the call, or is cancelled), and
+/// the meeting opens at the end of the round of the gather in which the last
+/// unit settled: every unit then goes on in the next round, so the calls (which
+/// a host starts at the end of a round) start together.
+pub(crate) struct Rendezvous {
+    pending: AtomicUsize,
+    open: AtomicBool,
+    changed: Notify,
+}
+
+impl Rendezvous {
+    /// A meeting of `members` units.
+    pub(crate) fn new(members: usize) -> Arc<Self> {
+        Arc::new(Self {
+            pending: AtomicUsize::new(members),
+            open: AtomicBool::new(members == 0),
+            changed: Notify::new(),
+        })
+    }
+
+    /// One unit's place at the meeting.
+    pub(crate) fn member(self: &Arc<Self>) -> Member {
+        Member {
+            meeting: self.clone(),
+            arrived: false,
+        }
+    }
+
+    /// One unit less to wait for; the last one opens the meeting when the
+    /// round it was polled in ends.
+    fn settle(self: &Arc<Self>) {
+        if self.pending.fetch_sub(1, Ordering::AcqRel) == 1 {
+            let meeting = self.clone();
+            at_round_end(move || {
+                meeting.open.store(true, Ordering::Release);
+                meeting.changed.notify_waiters();
+            });
+        }
+    }
+}
+
+/// A unit's place at a [`Rendezvous`]; leaving it without arriving counts as
+/// arriving, so a unit that ends early never holds the others back.
+pub(crate) struct Member {
+    meeting: Arc<Rendezvous>,
+    arrived: bool,
+}
+
+impl Member {
+    /// Wait until every unit of the batch is ready to call.
+    pub(crate) async fn ready(&mut self) {
+        if !self.arrived {
+            self.arrived = true;
+            self.meeting.settle();
+        }
+        loop {
+            let changed = self.meeting.changed.notified();
+            tokio::pin!(changed);
+            changed.as_mut().enable();
+            if self.meeting.open.load(Ordering::Acquire) {
+                return;
+            }
+            changed.await;
+        }
+    }
+}
+
+impl Drop for Member {
+    fn drop(&mut self) {
+        if !self.arrived {
+            self.meeting.settle();
+        }
+    }
+}
+
 /// One summariser exchange, from built instructions to a committable
 /// replacement (`_run_summariser`).
 pub async fn run_summariser(
@@ -292,6 +379,18 @@ pub async fn run_summariser(
     model: &CompactionModel,
     rc: &LoopConstants,
     ex: Exchange<'_>,
+) -> Result<SummaryOutcome, PortError> {
+    run_summariser_met(cx, model, rc, ex, None).await
+}
+
+/// [`run_summariser`] of one unit of a batch: the call goes out once every
+/// unit of the batch has built its request.
+pub(crate) async fn run_summariser_met(
+    cx: &CallCx,
+    model: &CompactionModel,
+    rc: &LoopConstants,
+    ex: Exchange<'_>,
+    mut member: Option<Member>,
 ) -> Result<SummaryOutcome, PortError> {
     let key = ex.anchor_key.as_str();
     let label = ex.unit_label.as_str();
@@ -329,6 +428,9 @@ pub async fn run_summariser(
     };
     if let Some(record) = model.record_request.as_ref() {
         record(cx, request.clone()).await?;
+    }
+    if let Some(member) = member.as_mut() {
+        member.ready().await;
     }
     let answer = async {
         let mut seconds = rc.compaction_summary_timeout_seconds;
@@ -461,6 +563,35 @@ pub async fn summarise_unit(
     before_tokens: i64,
     tool_names: &HashMap<String, String>,
 ) -> Result<SummaryOutcome, PortError> {
+    summarise_unit_met(
+        cx,
+        model,
+        store,
+        rc,
+        unit_messages,
+        anchor_key,
+        unit_label,
+        before_tokens,
+        tool_names,
+        None,
+    )
+    .await
+}
+
+/// [`summarise_unit`] as one unit of a batch.
+#[allow(clippy::too_many_arguments)]
+pub(crate) async fn summarise_unit_met(
+    cx: &CallCx,
+    model: &CompactionModel,
+    store: &CompactionStore,
+    rc: &LoopConstants,
+    unit_messages: &[Arc<Message>],
+    anchor_key: &str,
+    unit_label: String,
+    before_tokens: i64,
+    tool_names: &HashMap<String, String>,
+    member: Option<Member>,
+) -> Result<SummaryOutcome, PortError> {
     let originals = originals_for(cx, unit_messages, store).await?;
     let rendered = render_span_for_summary(
         unit_messages.iter().map(|m| m.as_ref()),
@@ -488,7 +619,7 @@ pub async fn summarise_unit(
     )?;
     let short: String = anchor_key.chars().take(SUMMARY_LABEL_KEY_CHARS).collect();
     let pointer = store_originals(cx, unit_messages, store, &format!("summary {short}")).await?;
-    run_summariser(
+    run_summariser_met(
         cx,
         model,
         rc,
@@ -504,6 +635,7 @@ pub async fn summarise_unit(
             messages_count: unit_messages.len(),
             pointer,
         },
+        member,
     )
     .await
 }
@@ -520,9 +652,10 @@ pub(crate) fn unit_branch(
     anchor_key: String,
     unit_label: String,
     before_tokens: i64,
+    member: Member,
 ) -> futures::future::BoxFuture<'static, Result<SummaryOutcome, PortError>> {
     Box::pin(async move {
-        summarise_unit(
+        summarise_unit_met(
             &cx,
             &model,
             &store,
@@ -532,7 +665,46 @@ pub(crate) fn unit_branch(
             unit_label,
             before_tokens,
             &tool_names,
+            Some(member),
         )
         .await
     })
+}
+
+#[cfg(test)]
+mod meeting_tests {
+    use super::Rendezvous;
+    use std::time::Duration;
+
+    #[tokio::test]
+    async fn the_last_unit_to_arrive_lets_the_others_go() {
+        let meeting = Rendezvous::new(3);
+        let (mut a, mut b, mut c) = (meeting.member(), meeting.member(), meeting.member());
+        let first = tokio::spawn(async move { a.ready().await });
+        let second = tokio::spawn(async move { b.ready().await });
+        tokio::task::yield_now().await;
+        assert!(!first.is_finished() && !second.is_finished());
+        c.ready().await;
+        tokio::time::timeout(Duration::from_secs(5), async {
+            first.await.unwrap();
+            second.await.unwrap();
+        })
+        .await
+        .expect("both leave once the third has arrived");
+    }
+
+    #[tokio::test]
+    async fn a_unit_that_leaves_without_a_call_does_not_hold_the_others_back() {
+        let meeting = Rendezvous::new(3);
+        let (mut a, mut b, gone) = (meeting.member(), meeting.member(), meeting.member());
+        let first = tokio::spawn(async move { a.ready().await });
+        tokio::task::yield_now().await;
+        assert!(!first.is_finished());
+        drop(gone);
+        b.ready().await;
+        tokio::time::timeout(Duration::from_secs(5), first)
+            .await
+            .expect("the first leaves once the third is gone and the second has arrived")
+            .unwrap();
+    }
 }
