@@ -71,8 +71,9 @@ def closing_as_stream_cut(notice: Any) -> Iterator[Any]:
         notice._closer = _CLOSED
 
 
-async def close_as_cut(iterator: Any, notice_class: Any) -> Any:
+async def close_as_cut(iterator: Any, notice_class: Any, finish_reason: Any) -> Any:
     notice = notice_class()
+    notice.finish_reason = finish_reason
     aclose = getattr(iterator, "aclose", None)
     if aclose is not None:
         with closing_as_stream_cut(notice):
@@ -115,17 +116,19 @@ pub(crate) fn current_notice(py: Python<'_>) -> PyResult<Option<Bound<'_, PyAny>
     Ok((!notice.is_none()).then_some(notice))
 }
 
-/// The coroutine that closes `iterator` as a stream cut: it makes a notice,
-/// closes the iterator under it and answers `(usage, estimated)` of what the
-/// provider recorded on it.
+/// The coroutine that closes `iterator` as a stream cut: it makes a notice
+/// that says how the loop finishes the message (`finish_reason`), closes the
+/// iterator under it and answers `(usage, estimated)` of what the provider
+/// recorded on it.
 pub(crate) fn close_as_cut<'py>(
     py: Python<'py>,
     iterator: &Bound<'py, PyAny>,
+    finish_reason: Option<&str>,
 ) -> PyResult<Bound<'py, PyAny>> {
     let class = crate::bind::leaves::facade_attr(py, MODULE, "StreamCutNotice")?;
     helpers(py)?
         .getattr("close_as_cut")?
-        .call1((iterator, class))
+        .call1((iterator, class, finish_reason))
 }
 
 pub(crate) fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {

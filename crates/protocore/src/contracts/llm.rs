@@ -746,6 +746,16 @@ pub struct ProviderDelta {
     /// Opaque reasoning records for the assistant message this stream builds.
     #[serde(default)]
     pub reasoning_items: Option<Vec<Map<String, Value>>>,
+    /// Set on a `thinking` delta whose provider chunk also carries answer text or a tool-call
+    /// fragment, which the adapter yields right after it, or the server's finish reason, which ends
+    /// the message there. Some servers end the reasoning and begin the answer in one chunk (a
+    /// reasoning parser under speculative decoding, a gateway that flushes on a timer); an adapter
+    /// that splits such a chunk into deltas marks its thinking half. The loop reads the message as
+    /// no longer reasoning alone from this delta on, so `reasoning_only_stream_cut_ratio` never
+    /// stops the stream between the two halves, nor on a chunk that ends it. Default `false`: a
+    /// chunk that carries only reasoning.
+    #[serde(default, deserialize_with = "lax::boolean")]
+    pub answer_follows: bool,
 }
 
 impl ProviderDelta {
@@ -764,6 +774,7 @@ impl ProviderDelta {
             truncated_by_output_cap: false,
             args_partial_truncated: false,
             reasoning_items: None,
+            answer_follows: false,
         }
     }
 
@@ -863,10 +874,20 @@ impl ContractModel for VisionSupport {
 /// charges the run its own estimate of the cut message, and the provider's
 /// ledger keeps the provider's, which may differ. A provider that records
 /// nothing leaves the loop to its own estimate.
+///
+/// The loop stops reading a message either once its tool calls are past what
+/// the admission runs, or once it has only reasoned up to
+/// `reasoning_only_stream_cut_ratio` of its output cap. `finish_reason` is
+/// how the loop finishes the message it cut, for a provider that records a
+/// finish for the call when the server sent none: `tool_use` when the
+/// message's tool calls were past what the admission runs, `length` when it
+/// had only reasoned up to its limit.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct StreamCutNotice {
     /// The usage the provider accounted for, when it did.
     pub usage: Option<Map<String, Value>>,
     /// Whether `usage` is the provider's estimate.
     pub estimated: bool,
+    /// How the loop finishes the message it cut.
+    pub finish_reason: Option<String>,
 }

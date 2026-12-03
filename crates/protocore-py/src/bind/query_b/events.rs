@@ -30,7 +30,8 @@ fn policy_continue_prompt_event(
     )
 }
 
-/// `_policy_reasoning_cut_event(engine, round_, control_change, reasoning_chars)`.
+/// `_policy_reasoning_cut_event(engine, round_, control_change, reasoning_chars,
+/// stream_cut_reason)`.
 #[pyfunction]
 #[pyo3(name = "_policy_reasoning_cut_event")]
 fn policy_reasoning_cut_event(
@@ -38,11 +39,18 @@ fn policy_reasoning_cut_event(
     round_: i64,
     control_change: &str,
     reasoning_chars: i64,
+    stream_cut_reason: Option<&str>,
 ) -> PyResult<Py<PyAny>> {
     let native = native(engine, "_policy_reasoning_cut_event")?;
     event(
         engine.py(),
-        recovery::reasoning_cut_event(&native, round_, control_change, reasoning_chars),
+        recovery::reasoning_cut_event(
+            &native,
+            round_,
+            control_change,
+            reasoning_chars,
+            stream_cut_reason,
+        ),
     )
 }
 

@@ -14,6 +14,11 @@ names = [
     "protocore.contracts.llm._transport_failure",
     "protocore.contracts.llm.classify_transport_exception",
     "protocore.contracts.llm.provider_failure_of",
+    "protocore.contracts.llm._CLOSED",
+    "protocore.contracts.llm._STREAM_CUT",
+    "protocore.contracts.llm._running_task",
+    "protocore.contracts.llm.closing_as_stream_cut",
+    "protocore.contracts.llm.stream_cut_notice",
     "protocore.contracts.llm.CacheBreakpoint",
     "protocore.contracts.llm.LLMObservabilityContext",
     "protocore.contracts.llm.LLMRequest",
@@ -174,4 +179,9 @@ names = [
     "protocore.contracts.tools.TOOL_OUTPUT_UNTRUSTED_METADATA_KEY",
     "protocore.contracts.turn_context.TURN_CONTEXT_METADATA_KEY",
     "protocore.contracts.turn_context.VOLATILE_SUFFIX_MESSAGES_EXTRA_KEY",
+]
+
+# A carrier of what a provider recorded when the loop closed its stream as a cut: fields only.
+dataclass_python = [
+    "protocore.contracts.llm.StreamCutNotice",
 ]

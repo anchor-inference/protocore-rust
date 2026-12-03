@@ -149,6 +149,7 @@ impl ArgValue for TurnArg {
             tool_calls_to_host(py, &turn.pending_tool_calls)?,
         )?;
         kw.set_item("finish_reason", &turn.finish_reason)?;
+        kw.set_item("stream_cut_reason", &turn.stream_cut_reason)?;
         if let Some(error) = &turn.stream_error {
             kw.set_item("stream_error", error_to_host(py, error))?;
         }

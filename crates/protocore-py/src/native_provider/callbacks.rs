@@ -574,6 +574,7 @@ fn spend_settlement<'py>(py: Python<'py>, s: &SpendSettlement) -> PyResult<Bound
     kwargs.set_item("cost_usd", s.cost_usd)?;
     kwargs.set_item("complete", s.complete)?;
     kwargs.set_item("estimated", s.estimated)?;
+    kwargs.set_item("finish_reason", s.finish_reason.as_deref())?;
     py.import(SPEND_MODULE)?
         .getattr("SpendSettlement")?
         .call((), Some(&kwargs))

@@ -2,7 +2,7 @@
 // License, v. 2.0. If a copy of the MPL was not distributed with this
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
-//! Translation of protocore/providers/openai_compat/provider.py @ c5c40ff:
+//! Translation of protocore/providers/openai_compat/provider.py @ bd26cea:
 //! the reference provider for chat-completions servers, over `reqwest`.
 //!
 //! **No retries of its own** other than the first-byte resend, as in the
@@ -809,6 +809,7 @@ impl Inner {
         raw: &Map<String, Value>,
         normalized: &Map<String, Value>,
         estimated: bool,
+        finish_reason: Option<&str>,
     ) -> Result<(), PortError> {
         let (Some(reservation), Some(admission)) = (reservation, &self.options.admission) else {
             return Ok(());
@@ -820,6 +821,7 @@ impl Inner {
             cost_usd: normalized.get("cost_usd").and_then(Value::as_f64),
             complete: !estimated && reported_counts(normalized),
             estimated,
+            finish_reason: finish_reason.map(str::to_owned),
         };
         let call = admission.settle(host.clone(), reservation.to_owned(), settlement);
         match host.call(call).await {
@@ -1149,8 +1151,16 @@ impl Inner {
             false,
         )
         .await?;
-        self.settle(host, reservation, ended, &raw_usage, &normalized, false)
-            .await?;
+        self.settle(
+            host,
+            reservation,
+            ended,
+            &raw_usage,
+            &normalized,
+            false,
+            None,
+        )
+        .await?;
         let finish = choice.get("finish_reason");
         let count = |key: &str| normalized.get(key).and_then(Value::as_i64).unwrap_or(0);
         Ok(LLMResponse {
@@ -1805,6 +1815,7 @@ impl OpenAiStream {
                         &raw,
                         &normalized,
                         false,
+                        None,
                     )
                     .await?;
                 let mut usage = ProviderDelta::new(ProviderDeltaKind::Usage);
@@ -2229,7 +2240,9 @@ impl OpenAiStream {
     /// sizes it and the output written so far, observed and settled as
     /// `estimated` and incomplete. A stream cut before any output is left to
     /// the release: nothing is known about it. What was settled is recorded
-    /// on `notice`, so the loop charges the run the same numbers.
+    /// on `notice`, so the loop charges the run the same numbers. When the
+    /// server sent no finish, the settlement carries the loop's
+    /// (`notice.finish_reason`).
     async fn settle_cut(
         &mut self,
         host: &Host,
@@ -2292,6 +2305,13 @@ impl OpenAiStream {
                 &raw,
                 &normalized,
                 estimated,
+                // When the server sent no finish, the settlement carries the
+                // loop's.
+                if self.assembler.finish_reason.is_some() {
+                    None
+                } else {
+                    notice.finish_reason.as_deref()
+                },
             )
             .await
     }

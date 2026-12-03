@@ -185,6 +185,7 @@ fn native_turn(
     native.tool_calls_pending = turn.getattr("tool_calls_pending")?.is_truthy()?;
     native.pending_tool_calls = tool_calls_from_host(&turn.getattr("pending_tool_calls")?)?;
     native.finish_reason = turn.getattr("finish_reason")?.extract()?;
+    native.stream_cut_reason = turn.getattr("stream_cut_reason")?.extract()?;
     let stream_error = turn.getattr("stream_error")?;
     if !stream_error.is_none() {
         native.stream_error = Some(error_of(&stream_error));
@@ -359,6 +360,7 @@ pub(crate) fn apply_native(
     dispatched_tools = false,
     pending_tool_calls = None,
     finish_reason = String::new(),
+    stream_cut_reason = None,
     stream_error = None,
     cancel_checkpoint = None,
     stream_repeat_guard = None,
@@ -380,6 +382,7 @@ fn _turn_at<'py>(
     dispatched_tools: bool,
     pending_tool_calls: Option<Bound<'py, PyAny>>,
     finish_reason: String,
+    stream_cut_reason: Option<String>,
     stream_error: Option<Bound<'py, PyAny>>,
     cancel_checkpoint: Option<Bound<'py, PyAny>>,
     stream_repeat_guard: Option<Bound<'py, PyAny>>,
@@ -403,6 +406,7 @@ fn _turn_at<'py>(
         None => kw.set_item("pending_tool_calls", pyo3::types::PyTuple::empty(py))?,
     }
     kw.set_item("finish_reason", finish_reason)?;
+    kw.set_item("stream_cut_reason", stream_cut_reason)?;
     kw.set_item("stream_error", stream_error)?;
     if let Some(record) = record_partial_attempt {
         kw.set_item("record_partial_attempt", record)?;

@@ -1112,6 +1112,400 @@ pub fn tool_surface_advertised_payload(
     })
 }
 
+/// `_StreamCallWatch` (`query.py:6091`): stops reading one model message once
+/// its tool calls are past what would run.
+///
+/// A model can write a hundred tool calls into one message until the output
+/// cap stops it, and every call past the admission's room is generation the
+/// run waits for and pays for, only to refuse it. The watch keeps the calls
+/// the admission would run and the first one past them, which is answered with
+/// the usual refusal so the model reads it; once that call is complete the
+/// stream is stopped. Nothing the admission would run is dropped: it runs the
+/// first calls of a message in the order they were asked for, and a call whose
+/// arguments were cut short is not counted, so the cut comes later rather than
+/// sooner.
+///
+/// [`pass`](Self::pass) sits between the stream and the loop. It holds back the
+/// frames of a call that starts once enough calls have started to fill the
+/// room, so an adapter that streams every call's start before any call is
+/// complete (its stops come with the finish) never shows a call that is then
+/// dropped: a held call is released, whole, only if its stop arrives before the
+/// cut, and dropped unseen after it. Once the cut is made the loop reads on
+/// only what the stream had already finished
+/// ([`finishing`](Self::finishing)): the stops of calls it already shows, the
+/// usage, the finish.
+pub struct StreamCallWatch {
+    engine: QueryEngine,
+    room: i64,
+    budget_left: Option<i64>,
+    /// The calls whose frames are let through: the room and one past it.
+    keep: i64,
+    started: i64,
+    completed: i64,
+    open: std::collections::HashSet<String>,
+    held: indexmap::IndexMap<String, Vec<ProviderDelta>>,
+    dropped: Vec<String>,
+    /// The stream was stopped.
+    pub cut: bool,
+}
+
+impl StreamCallWatch {
+    /// `_StreamCallWatch(engine, room, budget_left=...)`.
+    pub fn new(engine: &QueryEngine, room: i64, budget_left: Option<i64>) -> Self {
+        Self {
+            engine: engine.clone(),
+            room,
+            budget_left,
+            keep: room + 1,
+            started: 0,
+            completed: 0,
+            open: std::collections::HashSet::new(),
+            held: indexmap::IndexMap::new(),
+            dropped: Vec::new(),
+            cut: false,
+        }
+    }
+
+    /// `_StreamCallWatch._pass(delta)`: what the loop is shown for `delta`.
+    pub fn pass(&mut self, delta: ProviderDelta) -> Vec<ProviderDelta> {
+        let Some(call_id) = delta.tool_call_id.clone().filter(|id| !id.is_empty()) else {
+            return vec![delta];
+        };
+        if delta.kind == ProviderDeltaKind::ToolUseStart {
+            if self.cut || self.started < self.keep {
+                // After the cut a new call means the model is still writing:
+                // let it through, and the loop stops reading at it.
+                self.started += 1;
+                self.open.insert(call_id);
+                return vec![delta];
+            }
+            self.held.insert(call_id, vec![delta]);
+            return Vec::new();
+        }
+        let Some(held) = self.held.get_mut(&call_id) else {
+            if delta.kind == ProviderDeltaKind::ToolUseStop {
+                self.open.remove(&call_id);
+            }
+            return vec![delta];
+        };
+        if delta.kind == ProviderDeltaKind::ToolUseInput {
+            held.push(delta);
+            return Vec::new();
+        }
+        if delta.kind != ProviderDeltaKind::ToolUseStop {
+            return vec![delta];
+        }
+        let held = self.held.shift_remove(&call_id).unwrap_or_default();
+        if self.cut {
+            self.dropped.extend(
+                held.iter()
+                    .map(|frame| frame.tool_input_delta.clone().unwrap_or_default()),
+            );
+            return Vec::new();
+        }
+        // The stop of a held call before the cut: a call before it was not
+        // counted, so this one may still be within the room. Released whole.
+        self.started += 1;
+        let mut released = held;
+        released.push(delta);
+        released
+    }
+
+    /// `request(request)`: `request` asking the adapter to close finished
+    /// calls once past the room.
+    ///
+    /// Until the message has begun more calls than the room, the adapter
+    /// streams it exactly as it would unwatched; after that, a call it closes
+    /// as soon as the next one begins is what lets the stream be cut while the
+    /// model is still writing.
+    pub fn request(&self, request: &LLMRequest) -> LLMRequest {
+        let mut hinted = request.clone();
+        hinted.close_finished_tool_calls_after = Some(self.room);
+        hinted
+    }
+
+    /// `finishing(delta)`: whether `delta` is something the stream already
+    /// finished, read after the cut.
+    pub fn finishing(&self, delta: &ProviderDelta) -> bool {
+        match delta.kind {
+            ProviderDeltaKind::Usage | ProviderDeltaKind::Finish => true,
+            ProviderDeltaKind::ToolUseInput | ProviderDeltaKind::ToolUseStop => delta
+                .tool_call_id
+                .as_ref()
+                .is_some_and(|id| self.open.contains(id)),
+            _ => false,
+        }
+    }
+
+    /// `completed(call)`: count `call`, just completed; `true` when the stream
+    /// is cut after it.
+    pub fn completed(&mut self, call: &ToolCall) -> bool {
+        if self.cut || call.truncated_by_output_cap || call.args_partial_truncated {
+            return false;
+        }
+        self.completed += 1;
+        if self.completed > self.room {
+            self.cut = true;
+        }
+        self.cut
+    }
+
+    /// `unread_text()`: the arguments streamed for calls that were held back
+    /// and never shown.
+    pub fn unread_text(&self) -> String {
+        let pending = self
+            .held
+            .values()
+            .flatten()
+            .map(|frame| frame.tool_input_delta.as_deref().unwrap_or_default());
+        self.dropped
+            .iter()
+            .map(String::as_str)
+            .chain(pending)
+            .collect()
+    }
+
+    /// `cut_event(calls)`: record the cut: a warning in the log and a
+    /// `tool_call_stream_cut` event.
+    pub fn cut_event(&self, calls: &[ToolCall]) -> TurnEvent {
+        let engine = &self.engine;
+        let refused = (self.completed - self.room).max(0);
+        let per_message = engine.rc().max_tool_calls_per_turn;
+        let mut payload = Map::new();
+        payload.insert("turn_id".into(), Value::from(engine.turn_id()));
+        payload.insert("kept".into(), Value::from(calls.len()));
+        payload.insert("room".into(), Value::from(self.room));
+        payload.insert(
+            "max_tool_calls_per_turn".into(),
+            if per_message > 0 {
+                Value::from(per_message)
+            } else {
+                Value::Null
+            },
+        );
+        payload.insert(
+            "budget_left".into(),
+            self.budget_left.map_or(Value::Null, Value::from),
+        );
+        payload.insert("refused".into(), Value::from(refused));
+        tracing::warn!(
+            target: "protocore.runtime.query",
+            "DIAG query.tool_call_stream.cut run={} turn={} kept={} room={} \
+             max_tool_calls_per_turn={} budget_left={} refused={}",
+            engine.config().run_id,
+            engine.turn_id(),
+            calls.len(),
+            self.room,
+            per_message,
+            self.budget_left
+                .map_or_else(|| "none".to_owned(), |left| left.to_string()),
+            refused,
+        );
+        turn_event(engine, EventType::ToolCallStreamCut, payload)
+    }
+}
+
+/// `_reasoning_cut_retries(engine)` (`query.py:6342`): whether a reasoning-only
+/// cut of the message about to stream would be retried.
+///
+/// The question the empty-model-turn policy answers for a cut: a retry is left
+/// (`reasoning_length_cut_retries`) and it has a control to change. A cut it
+/// would not retry winds the run down instead, and that is not a recovery to
+/// bring forward.
+pub fn reasoning_cut_retries(engine: &QueryEngine) -> bool {
+    let round = engine.with_state_host(|s| s.reasoning_length_cut_count) + 1;
+    if round > engine.rc().reasoning_length_cut_retries {
+        return false;
+    }
+    super::recovery::reasoning_cut_change(engine, round).is_some()
+}
+
+/// `_ReasoningOnlyWatch` (`query.py:6356`): stops reading a message that has
+/// only reasoned, up to a share of its output cap.
+///
+/// A model can fill a whole call's output cap with reasoning and write neither
+/// an answer nor a tool call; the round is then retried by the reasoning-only
+/// recovery after a minute of generation nobody reads. The watch counts the
+/// reasoning the loop reads, as the run's character-based estimate, and once
+/// the reasoning read has reached the limit it stops the stream at the next
+/// reasoning delta, unless an answer or a tool call came first. The delta that
+/// reaches the limit is read into the message like any other, so a provider that
+/// sends its reasoning in one large chunk and then the answer keeps its answer,
+/// and a cut round always has reasoning to be recovered as reasoning.
+///
+/// The reasoning text is estimated whole, and only once enough characters have
+/// arrived to reach the limit at the densest characters-per-token ratio, so a
+/// long stream is estimated a few times rather than per delta.
+pub struct ReasoningOnlyWatch {
+    engine: QueryEngine,
+    rc: crate::contracts::runtime_constants::SharedLoopConstants,
+    /// `_limit`: the reasoning tokens the message may stream.
+    pub limit: i64,
+    max_tokens: i64,
+    min_chars_per_token: f64,
+    fragments: String,
+    chars: i64,
+    tokens: i64,
+    next_check: i64,
+    /// The message began to answer (text or a tool call), or its reasoning
+    /// chunk said the answer follows: it is read to its end.
+    pub answering: bool,
+    /// The reasoning read so far has reached the limit: the next reasoning
+    /// delta, unless an answer or a call comes first, stops the stream.
+    pub reached: bool,
+    /// The stream was stopped.
+    pub cut: bool,
+    /// The reasoning the delta past the limit carried: generated, but never
+    /// read into the message.
+    pub unread: String,
+}
+
+impl ReasoningOnlyWatch {
+    /// `_ReasoningOnlyWatch(engine, limit, max_tokens)`.
+    pub fn new(engine: &QueryEngine, limit: i64, max_tokens: i64) -> Self {
+        let rc = engine.rc();
+        let min_chars_per_token = [
+            rc.token_count_chars_per_token_latin,
+            rc.token_count_chars_per_token_cyrillic,
+            rc.token_count_chars_per_token_cyrillic_json_escape,
+            rc.token_count_chars_per_token_cjk,
+            rc.token_count_chars_per_token_json_struct,
+        ]
+        .into_iter()
+        .fold(f64::INFINITY, f64::min);
+        let mut watch = Self {
+            engine: engine.clone(),
+            rc,
+            limit,
+            max_tokens,
+            min_chars_per_token,
+            fragments: String::new(),
+            chars: 0,
+            tokens: 0,
+            next_check: 0,
+            answering: false,
+            reached: false,
+            cut: false,
+            unread: String::new(),
+        };
+        watch.next_check = watch.chars_for(limit);
+        watch
+    }
+
+    /// `_ReasoningOnlyWatch.for_stream(engine, request)`: a watch for the
+    /// message `request` asks for, or `None` when it is read to its end.
+    ///
+    /// Only a message the reasoning-only recovery would retry is watched: one
+    /// that reasons, outside deep mode (where long reasoning is what was asked
+    /// for) and outside a forced terminal call (whose empty rounds are retried
+    /// by the forcing, on its own budget).
+    pub fn for_stream(engine: &QueryEngine, request: &LLMRequest) -> Option<Self> {
+        let ratio = engine.rc().reasoning_only_stream_cut_ratio;
+        if ratio <= 0.0 {
+            return None;
+        }
+        if engine.config().run_mode == "deep" {
+            return None;
+        }
+        let limit = (ratio * request.max_tokens as f64) as i64;
+        if limit <= 0 || limit >= request.max_tokens {
+            return None;
+        }
+        if request.extra.get("enable_thinking") != Some(&Value::Bool(true)) {
+            return None;
+        }
+        if super::super::forced_terminal::request_mode(engine).is_some() {
+            return None;
+        }
+        if !reasoning_cut_retries(engine) {
+            return None;
+        }
+        Some(Self::new(engine, limit, request.max_tokens))
+    }
+
+    /// `_chars_for(tokens)`: the fewest characters that could estimate to
+    /// `tokens` more tokens.
+    fn chars_for(&self, tokens: i64) -> i64 {
+        ((tokens - 1).max(0) as f64 * self.min_chars_per_token) as i64
+    }
+
+    /// `stops_at(delta)`: read `delta`; `true` when the stream is to be stopped
+    /// before it.
+    ///
+    /// That is a reasoning delta arriving once the reasoning already read has
+    /// reached the limit, with still no answer text and no tool call. A
+    /// reasoning delta whose chunk also begins the answer is the answer
+    /// beginning: it is read, and so is the rest of the message.
+    pub fn stops_at(&mut self, delta: &ProviderDelta) -> bool {
+        if self.answering {
+            return false;
+        }
+        let content = delta.content.as_deref().filter(|text| !text.is_empty());
+        match delta.kind {
+            ProviderDeltaKind::ToolUseStart
+            | ProviderDeltaKind::ToolUseInput
+            | ProviderDeltaKind::ToolUseStop => {
+                self.answering = true;
+                return false;
+            }
+            ProviderDeltaKind::Text if content.is_some() => {
+                self.answering = true;
+                return false;
+            }
+            _ => {}
+        }
+        let (ProviderDeltaKind::Thinking, Some(content)) = (delta.kind, content) else {
+            return false;
+        };
+        if delta.answer_follows {
+            self.answering = true;
+            return false;
+        }
+        if self.reached {
+            self.cut = true;
+            self.unread = content.to_owned();
+            return true;
+        }
+        self.fragments.push_str(content);
+        self.chars += content.chars().count() as i64;
+        if self.chars < self.next_check {
+            return false;
+        }
+        self.tokens = crate::runtime::token_counting::estimate_tokens(&self.fragments, &self.rc);
+        if self.tokens >= self.limit {
+            self.reached = true;
+            return false;
+        }
+        self.next_check = self.chars + self.chars_for(self.limit - self.tokens);
+        false
+    }
+
+    /// `log_cut()`: the cut with what it was made on and what the retry will
+    /// change. The reasoning counts are those of the reasoning read into the
+    /// message, up to and including the delta that reached the limit. The
+    /// round and the change are the ones the reasoning-only recovery is about
+    /// to make of this cut.
+    pub fn log_cut(&self) {
+        let engine = &self.engine;
+        let round = engine.with_state_host(|s| s.reasoning_length_cut_count) + 1;
+        let change = super::recovery::reasoning_cut_change(engine, round);
+        tracing::warn!(
+            target: "protocore.runtime.query",
+            "DIAG query.reasoning_only_stream.cut run={} turn={} round={} change={} \
+             reasoning_tokens={} reasoning_chars={} limit={} ratio={} max_tokens={}",
+            engine.config().run_id,
+            engine.turn_id(),
+            round,
+            change.unwrap_or("None"),
+            self.tokens,
+            self.chars,
+            self.limit,
+            crate::prompts::value::float_repr(self.rc.reasoning_only_stream_cut_ratio),
+            self.max_tokens,
+        );
+    }
+}
+
 /// `_first_delta_budget(request, rc)` (`query.py:6156`): a request that
 /// asked for thinking may stay silent for the reasoning budget before its
 /// first token.

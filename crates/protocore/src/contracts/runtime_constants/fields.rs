@@ -550,6 +550,8 @@ pub struct LoopConstants {
     pub reasoning_length_cut_nudge_text: String,
     /// Allow reasoning-only length-cut recovery to disable thinking after lowering reasoning effort. Deep mode remains unchanged.
     pub reasoning_length_cut_disable_thinking: bool,
+    /// Stop reading a model message once it has streamed floor(ratio x the request's max_tokens) reasoning tokens with no answer text and no tool call and goes on reasoning, and recover it as a reasoning-only length cut there instead of at the output cap. The reasoning that reaches the limit is read into the message; the stream stops at the next reasoning delta, so an answer or a tool call that follows it is read as usual, as is one that begins in the same provider chunk as a reasoning delta (ProviderDelta.answer_follows). The tokens are the run's own character-based estimate of the reasoning text, not the provider's count; it can differ from the provider's by 20-30 % either way depending on the language of the reasoning, so the same ratio cuts Russian or CJK reasoning at a different real length than English. The provider request is closed and the round is retried with the next control change of the reasoning-only recovery (``reasoning_length_cut_retries``, ``reasoning_length_cut_disable_thinking``): effort lowered, then thinking off. Unlike a cut at the output cap, no ``reasoning_length_cut_nudge_text`` is appended, because the message did not reach its limit, and a cut at the cap later in the same message gets none either: the nudge goes only with a first retry made at the cap. A message is only watched when that recovery would retry it: thinking is on for the request, the run is not in deep mode, it is not forcing its terminal call, a retry is left and it has a control to change. Once any answer text or tool call has started the message is read to its end, however long it reasoned. A ratio whose limit is a handful of tokens cuts nearly every reasoning message at its second reasoning delta; a limit below one token watches nothing. 0 (the default) reads every message to its end.
+    pub reasoning_only_stream_cut_ratio: f64,
     /// Death-spiral guard — when ``True`` (the default) the engine SKIPS Stop / SessionEnd hooks on terminal cause ``llm_provider_error`` (any of LLMProviderError, LLMStreamIdleError, post-retry LLMContextWindowExceeded, MaxOutputTokensExhausted). Prevents broken-provider runs from cascading through error-only hooks. Set to ``False`` for diagnostic deployments where Stop hooks SHOULD see the LLM error (e.g. error-classifier hooks).
     pub skip_terminal_hooks_on_llm_error: bool,
     /// Kill-switch for the finalization gate. When True, the executor invokes ``verify_declared_deliverables`` + ``decide_finalization`` during ``_finalise_run``, AND passes the model-facing ``\<finalization_contract>`` JSON TEMPLATE block (``build_finalization_contract_block``) into the leader system prompt. The gate's verdict (``completed`` / ``partial`` / ``failed`` / ``unknown``) SUPERSEDES the tool-errors-count downgrade when ``declared_deliverables`` is non-empty. Default is False: the prose ``\<finalization_contract>`` template made models declare deliverables then ``end_turn`` WITHOUT calling Write and leaked the raw XML into the chat as plain text. With the default off the contract block is no longer injected and the gate short-circuits to ``None`` so terminal completed/partial classification falls back to the tool-errors heuristic — which works normally WITHOUT any contract (``verify_declared_deliverables`` returns ``None``, ``apply_finalization_decision`` passes ``terminal_status`` through, ``build_finalization_contract_event_for_run`` emits no event). The typed ``Finalize`` tool (``agent_finalize_tool_as_terminal``) remains the opt-in replacement. Set True per-tenant via the Constants page to restore the gate + the prose template block.
@@ -967,6 +969,7 @@ impl Default for LoopConstants {
             reasoning_length_cut_retries: 2,
             reasoning_length_cut_nudge_text: "Your previous response reached the output token limit while still reasoning, before it produced an answer or a tool call, so it was discarded. Respond more concisely: think briefly, then give the answer or exactly one tool call.".to_string(),
             reasoning_length_cut_disable_thinking: true,
+            reasoning_only_stream_cut_ratio: 0.0,
             skip_terminal_hooks_on_llm_error: true,
             finalization_gate_enabled: false,
             tool_preconditions_enabled: false,
@@ -1077,7 +1080,7 @@ impl Default for LoopConstants {
 }
 
 /// The name of every field, in declaration order.
-pub const FIELD_NAMES: [&str; 303] = [
+pub const FIELD_NAMES: [&str; 304] = [
     "model_context_window",
     "compaction_trigger_ratio",
     "provider_reserves_output_in_context_window",
@@ -1276,6 +1279,7 @@ pub const FIELD_NAMES: [&str; 303] = [
     "reasoning_length_cut_retries",
     "reasoning_length_cut_nudge_text",
     "reasoning_length_cut_disable_thinking",
+    "reasoning_only_stream_cut_ratio",
     "skip_terminal_hooks_on_llm_error",
     "finalization_gate_enabled",
     "tool_preconditions_enabled",
@@ -2108,6 +2112,10 @@ impl LoopConstants {
             reasoning_length_cut_disable_thinking: reader.boolean(
                 "reasoning_length_cut_disable_thinking",
                 defaults.reasoning_length_cut_disable_thinking,
+            ),
+            reasoning_only_stream_cut_ratio: reader.float(
+                "reasoning_only_stream_cut_ratio",
+                defaults.reasoning_only_stream_cut_ratio,
             ),
             skip_terminal_hooks_on_llm_error: reader.boolean(
                 "skip_terminal_hooks_on_llm_error",
@@ -3173,6 +3181,10 @@ impl LoopConstants {
                 "reasoning_length_cut_disable_thinking",
                 base.reasoning_length_cut_disable_thinking,
             ),
+            reasoning_only_stream_cut_ratio: reader.float(
+                "reasoning_only_stream_cut_ratio",
+                base.reasoning_only_stream_cut_ratio,
+            ),
             skip_terminal_hooks_on_llm_error: reader.boolean(
                 "skip_terminal_hooks_on_llm_error",
                 base.skip_terminal_hooks_on_llm_error,
@@ -4113,6 +4125,9 @@ impl LoopConstants {
             }
             "reasoning_length_cut_disable_thinking" => {
                 reader.boolean("reasoning_length_cut_disable_thinking", false);
+            }
+            "reasoning_only_stream_cut_ratio" => {
+                reader.float("reasoning_only_stream_cut_ratio", 0.0);
             }
             "skip_terminal_hooks_on_llm_error" => {
                 reader.boolean("skip_terminal_hooks_on_llm_error", false);
@@ -5346,6 +5361,12 @@ impl LoopConstants {
         );
         check_bounds(
             errors,
+            "reasoning_only_stream_cut_ratio",
+            self.reasoning_only_stream_cut_ratio,
+            &[Bound::Ge(0.0, "0"), Bound::Lt(1.0, "1")],
+        );
+        check_bounds(
+            errors,
             "empty_completion_guard_max_redrives",
             self.empty_completion_guard_max_redrives,
             &[Bound::Ge(0, "0")],
@@ -5647,7 +5668,7 @@ pub const DECLARED_EXTRAS: [(&str, &str); 3] = [
 
 /// Every constraint a field declares (`Field(gt=...)` and the like), as
 /// the field, the keyword and the value as the declaration writes it.
-pub const DECLARED_CONSTRAINTS: [(&str, &str, &str); 240] = [
+pub const DECLARED_CONSTRAINTS: [(&str, &str, &str); 242] = [
     ("model_context_window", "gt", "0"),
     ("compaction_trigger_ratio", "gt", "0.0"),
     ("compaction_trigger_ratio", "le", "1.0"),
@@ -5844,6 +5865,8 @@ pub const DECLARED_CONSTRAINTS: [(&str, &str, &str); 240] = [
     ("llm_stream_reasoning_idle_timeout_seconds", "gt", "0.0"),
     ("max_consecutive_empty_responses", "ge", "0"),
     ("reasoning_length_cut_retries", "ge", "0"),
+    ("reasoning_only_stream_cut_ratio", "ge", "0.0"),
+    ("reasoning_only_stream_cut_ratio", "lt", "1.0"),
     ("empty_completion_guard_max_redrives", "ge", "0"),
     ("terminal_tool_forced_max_attempts", "ge", "0"),
     ("finalize_prose_gate_min_chars", "ge", "0"),

@@ -146,6 +146,7 @@ impl SpendAdmission for Admission {
                     "raw": settlement.raw,
                     "complete": settlement.complete,
                     "estimated": settlement.estimated,
+                    "finish_reason": settlement.finish_reason,
                 }),
             ))
         });
@@ -1144,10 +1145,15 @@ async fn a_stream_cut_after_its_usage_settles_what_the_server_reported() {
             None => panic!("no stop"),
         }
     }
-    let mut notice = StreamCutNotice::default();
+    let mut notice = StreamCutNotice {
+        finish_reason: Some("tool_use".into()),
+        ..StreamCutNotice::default()
+    };
     stream.aclose_cut(&cx, &mut notice).await.expect("closed");
     let booked = admission.seen.with(|all| all.clone());
     assert_eq!(booked.len(), 1);
+    // The server sent its finish, so the loop's is not put on the settlement.
+    assert_eq!(booked[0].1["finish_reason"], Value::Null);
     assert_eq!(booked[0].1["complete"], true);
     assert_eq!(booked[0].1["estimated"], false);
     assert_eq!(booked[0].1["usage"]["output_tokens"], 30);
@@ -1184,12 +1190,17 @@ async fn a_stream_cut_mid_output_is_settled_with_an_estimate() {
         };
         assert_eq!(d.kind, ProviderDeltaKind::Text);
     }
-    let mut notice = StreamCutNotice::default();
+    let mut notice = StreamCutNotice {
+        finish_reason: Some("length".into()),
+        ..StreamCutNotice::default()
+    };
     stream.aclose_cut(&cx, &mut notice).await.expect("closed");
     assert!(events(&log).iter().all(|e| !e.starts_with("release")));
     let booked = admission.seen.with(|all| all.clone());
     assert_eq!(booked.len(), 1);
     let settled = &booked[0].1;
+    // The server never finished the call: the settlement carries the loop's.
+    assert_eq!(settled["finish_reason"], "length");
     assert_eq!(settled["complete"], false);
     assert_eq!(settled["estimated"], true);
     assert_eq!(settled["raw"], json!({}));

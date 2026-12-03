@@ -210,8 +210,9 @@ impl<T: Send + 'static> PortStream<T> for HostStream<T> {
             return ready(Err(no_drive()));
         };
         let it = self.it.clone();
+        let finish_reason = notice.finish_reason.clone();
         let call = drive.inline(
-            move |py| Ok(close_as_cut(py, it.bind(py))?.unbind()),
+            move |py| Ok(close_as_cut(py, it.bind(py), finish_reason.as_deref())?.unbind()),
             |py, value| {
                 let (usage, estimated) = value
                     .extract::<(Bound<'_, PyAny>, bool)>()

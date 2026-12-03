@@ -458,13 +458,20 @@ impl PyOpenAiStream {
     /// settled, and what was settled is recorded on `notice`.
     fn aclose(&self, py: Python<'_>) -> PyResult<Py<PyAny>> {
         let slot = self.slot.clone();
-        let notice =
-            crate::bind::contracts_core::stream_cut::current_notice(py)?.map(Bound::unbind);
+        let notice = crate::bind::contracts_core::stream_cut::current_notice(py)?;
+        let finish_reason: Option<String> = match &notice {
+            Some(notice) => notice.getattr("finish_reason")?.extract()?,
+            None => None,
+        };
+        let notice = notice.map(Bound::unbind);
         awaitable(
             py,
             Box::new(move |host| {
                 Box::pin(async move {
-                    let mut recorded = StreamCutNotice::default();
+                    let mut recorded = StreamCutNotice {
+                        finish_reason: finish_reason.clone(),
+                        ..StreamCutNotice::default()
+                    };
                     if let Some(mut stream) = slot.with(Option::take) {
                         if notice.is_some() {
                             stream.close_cut(&host, &mut recorded).await?;

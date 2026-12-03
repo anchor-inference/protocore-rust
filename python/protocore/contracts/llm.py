@@ -10,10 +10,13 @@ Core sees only structured ``ToolCall(name, args_json)``; the provider
 adapter decides provider routing and wire-format details.
 """
 from __future__ import annotations
+import asyncio
 import errno
 import socket
-from collections.abc import AsyncIterator, Sequence
-from dataclasses import dataclass
+from collections.abc import AsyncIterator, Iterator, Sequence
+from contextlib import contextmanager
+from contextvars import ContextVar
+from dataclasses import dataclass, field
 from enum import StrEnum
 from typing import Any, Final, Literal, Protocol, runtime_checkable
 from pydantic import BaseModel, ConfigDict, Field
@@ -456,6 +459,49 @@ from protocore._rs.contracts.llm import provider_failure_of as provider_failure_
 from protocore._rs.contracts.llm import _FAILURE_BY_TYPE as _FAILURE_BY_TYPE
 from protocore._rs.contracts.llm import _positive_seconds as _positive_seconds
 from protocore._rs.contracts.llm import _lift_verdict as _lift_verdict
+
+
+@dataclass(slots=True)
+class StreamCutNotice:
+    """What a provider is told when the loop closes its stream as a stream cut.
+
+    The loop stops reading a message once its tool calls are past what the
+    admission runs, or once it has only reasoned up to
+    ``reasoning_only_stream_cut_ratio`` of its output cap, and closes the
+    stream while the model may still be writing. While the loop's own task
+    closes it, :func:`stream_cut_notice` returns the notice; at any other close
+    (a cancel, a retry after a stall, the finaliser of an abandoned generator,
+    a task another task started) it returns ``None``. A provider that accounts for the cut call on that close
+    records here the usage it accounted for: ``usage`` holds the normalised
+    token counts (``input_tokens``, ``output_tokens``, ``cache_read_tokens``,
+    ``cache_creation_input_tokens``), and ``estimated`` is ``True`` when the
+    server had not reported them and they are the provider's estimate.
+
+    The loop adopts usage the server reported, so the run and the provider's
+    ledger hold the same numbers. An estimate it does not adopt: the loop
+    charges the run its own estimate of the cut message, and the provider's
+    ledger keeps the provider's, which may differ. A provider that records
+    nothing leaves the loop to its own estimate.
+
+    ``finish_reason`` is how the loop finishes the message it cut, for a
+    provider that records a finish for the call when the server sent none:
+    ``tool_use`` when the message's tool calls were past what the admission
+    runs, ``length`` when it had only reasoned up to its limit. The
+    OpenAI-compatible provider puts it on the :class:`SpendSettlement` of a
+    call the server never finished.
+    """
+
+    usage: dict[str, Any] | None = None
+    estimated: bool = False
+    finish_reason: str | None = None
+    _closer: Any = field(default=None, init=False, repr=False, compare=False)
+
+
+from protocore._rs.contracts.llm import _STREAM_CUT as _STREAM_CUT
+from protocore._rs.contracts.llm import _CLOSED as _CLOSED
+from protocore._rs.contracts.llm import _running_task as _running_task
+from protocore._rs.contracts.llm import stream_cut_notice as stream_cut_notice
+from protocore._rs.contracts.llm import closing_as_stream_cut as closing_as_stream_cut
 __all__ = [
     "PERMANENT_FAILURE_REASONS",
     "PROVIDER_ADVANCE_REASONS",
@@ -481,8 +527,11 @@ __all__ = [
     "ProviderDeltaKind",
     "ProviderFailure",
     "ProviderFailureReason",
+    "StreamCutNotice",
     "VisionSupport",
     "classify_transport_exception",
+    "closing_as_stream_cut",
     "provider_failure_of",
+    "stream_cut_notice",
     "vision_support_of",
 ]

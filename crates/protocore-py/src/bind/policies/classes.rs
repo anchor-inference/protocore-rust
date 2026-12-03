@@ -528,8 +528,18 @@ policy_class! {
                 reasoning_cut_restore: hf::appender(ctx, get(p, "_reasoning_cut_restore")?),
                 append_reasoning_cut_nudge: hf::appender(ctx, get(p, "_append_reasoning_cut_nudge")?),
                 reasoning_cut_event: Arc::new(
-                    move |cx: &CallCx, _: &dyn TurnState, round: i64, change: &str, chars: i64| {
-                        event_call(&c3, cx, &cut, |a| a.pos(round).pos(change.to_owned()).pos(chars))
+                    move |cx: &CallCx,
+                          _: &dyn TurnState,
+                          round: i64,
+                          change: &str,
+                          chars: i64,
+                          reason: Option<&str>| {
+                        event_call(&c3, cx, &cut, |a| {
+                            a.pos(round)
+                                .pos(change.to_owned())
+                                .pos(chars)
+                                .pos(reason.map(str::to_owned))
+                        })
                     },
                 ),
                 enter_wind_down: hf::wind_down(ctx, get(p, "_enter_wind_down")?, None),

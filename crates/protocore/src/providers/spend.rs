@@ -2,7 +2,7 @@
 // License, v. 2.0. If a copy of the MPL was not distributed with this
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
-//! Translation of protocore/providers/spend.py @ c5c40ff.
+//! Translation of protocore/providers/spend.py @ bd26cea.
 //!
 //! Prices per model ([`ModelPricing`]) and the values a host's spend
 //! admission is asked with ([`SpendEstimate`], [`SpendSettlement`],
@@ -189,6 +189,11 @@ pub struct SpendSettlement {
     /// Set on a stream the loop cut before the server reported its usage: `raw` is then empty and
     /// `usage` the adapter's estimate of the prompt and of the output written so far, numbers only.
     pub estimated: bool,
+    /// Set only on a stream the loop cut before the server sent its finish:
+    /// how the loop finished the message (`StreamCutNotice.finish_reason`),
+    /// `tool_use` for a cut past the calls that run and `length` for a
+    /// message that had only reasoned.
+    pub finish_reason: Option<String>,
 }
 
 /// `SpendEnd` (`:161`).

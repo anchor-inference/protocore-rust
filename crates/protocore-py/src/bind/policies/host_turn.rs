@@ -292,6 +292,7 @@ fn read_turn(
     native.tool_calls_pending = turn.getattr("tool_calls_pending")?.is_truthy()?;
     native.pending_tool_calls = tool_calls_of(&turn.getattr("pending_tool_calls")?)?;
     native.finish_reason = turn.getattr("finish_reason")?.extract()?;
+    native.stream_cut_reason = turn.getattr("stream_cut_reason")?.extract()?;
     let stream_error = turn.getattr("stream_error")?;
     if !stream_error.is_none() {
         native.stream_error = Some(port_error_from_py(py, PyErr::from_value(stream_error)));

@@ -2,7 +2,7 @@
 // License, v. 2.0. If a copy of the MPL was not distributed with this
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
-//! Translation of protocore/providers/openai_compat/stream.py @ c5c40ff:
+//! Translation of protocore/providers/openai_compat/stream.py @ bd26cea:
 //! turning a chat-completions SSE stream into the core's [`ProviderDelta`]
 //! envelopes, plus the line splitting of `httpx` (`LineDecoder`,
 //! `aiter_lines`) the reference reads the body through.
@@ -555,12 +555,24 @@ impl StreamAssembler {
             // `reasoning_content` (DeepSeek, vLLM) and `reasoning`
             // (OpenRouter, newer vLLM) carry the same thing.
             let reasoning = first_truthy(&[delta.get("reasoning_content"), delta.get("reasoning")]);
+            let content = delta.get("content");
+            let calls: &[Value] = match delta.get("tool_calls") {
+                Some(Value::Array(calls)) => calls,
+                _ => &[],
+            };
             if let Some(Value::String(text)) = reasoning
                 && !text.is_empty()
             {
                 self.generated.push_str(text);
+                // The same chunk may also begin the answer or end the message;
+                // its thinking half says so, since the loop reads one delta at
+                // a time.
+                let answer_follows = matches!(content, Some(Value::String(text)) if !text.is_empty())
+                    || calls.iter().any(Value::is_object)
+                    || choice.get("finish_reason").is_some_and(truthy);
                 let mut item = delta_of(ProviderDeltaKind::Thinking);
                 item.content = Some(text.clone());
+                item.answer_follows = answer_follows;
                 out.push(item);
                 spoke = true;
             }
@@ -574,7 +586,7 @@ impl StreamAssembler {
                         .extend(details.iter().filter_map(|item| item.as_object().cloned()));
                 }
             }
-            if let Some(Value::String(content)) = delta.get("content")
+            if let Some(Value::String(content)) = content
                 && !content.is_empty()
             {
                 self.generated.push_str(content);
@@ -593,12 +605,10 @@ impl StreamAssembler {
                 }
                 spoke = true;
             }
-            if let Some(Value::Array(calls)) = delta.get("tool_calls") {
-                for call in calls {
-                    if let Value::Object(fragment) = call {
-                        out.extend(self.tool_call_fragment(fragment));
-                        spoke = true;
-                    }
+            for call in calls {
+                if let Value::Object(fragment) = call {
+                    out.extend(self.tool_call_fragment(fragment));
+                    spoke = true;
                 }
             }
             if let Some(reason) = choice.get("finish_reason").filter(|reason| truthy(reason)) {
@@ -1389,5 +1399,98 @@ mod tests {
         ));
         assembler.feed(&fragment(0, Some("a"), Some("Read"), "{\"p\": 1}"));
         assert_eq!(assembler.generated_text(), "think say Read{\"p\": 1}");
+    }
+
+    #[test]
+    fn a_chunk_that_ends_the_reasoning_and_begins_the_answer_says_so() {
+        let cases = [
+            (json!({"reasoning_content": "done."}), false),
+            (json!({"reasoning_content": "done.", "content": ""}), false),
+            (
+                json!({"reasoning_content": "done.", "content": null}),
+                false,
+            ),
+            (
+                json!({"reasoning_content": "done.", "content": "The answer"}),
+                true,
+            ),
+            (json!({"reasoning": "done.", "content": "\n"}), true),
+            (
+                json!({"reasoning_content": "done.", "tool_calls": [{"index": 0}]}),
+                true,
+            ),
+            (
+                json!({"reasoning_content": "done.", "tool_calls": [{"index": 0, "function": {"arguments": ""}}]}),
+                true,
+            ),
+            (
+                json!({"reasoning_content": "ok.", "tool_calls": [{"index": 0, "id": "a",
+                    "function": {"name": "Read", "arguments": "{}"}}]}),
+                true,
+            ),
+        ];
+        for (delta, follows) in cases {
+            let deltas = StreamAssembler::new(AssemblerOptions::default())
+                .feed(&chunk(json!({"choices": [{"delta": delta}]})));
+            assert_eq!(deltas[0].kind, ProviderDeltaKind::Thinking, "{delta}");
+            assert_eq!(deltas[0].answer_follows, follows, "{delta}");
+            assert!(deltas[1..].iter().all(|d| !d.answer_follows), "{delta}");
+            if follows && deltas.len() > 1 {
+                assert!(matches!(
+                    deltas[1].kind,
+                    ProviderDeltaKind::Text | ProviderDeltaKind::ToolUseStart
+                ));
+            }
+        }
+    }
+
+    #[test]
+    fn a_reasoning_chunk_that_carries_the_finish_reason_says_so() {
+        for finish in ["stop", "length", "tool_calls"] {
+            let mut assembler = StreamAssembler::new(AssemblerOptions::default());
+            let deltas = assembler.feed(&chunk(
+                json!({"choices": [{"delta": {"reasoning_content": " end."}, "finish_reason": finish}]}),
+            ));
+            assert_eq!(deltas[0].kind, ProviderDeltaKind::Thinking);
+            assert!(deltas[0].answer_follows);
+            assert_eq!(assembler.finish_reason.as_deref(), Some(finish));
+            // A finish on a chunk without reasoning has no thinking half to mark.
+            let bare = assembler.feed(&chunk(
+                json!({"choices": [{"delta": {}, "finish_reason": finish}]}),
+            ));
+            assert!(bare.iter().all(|d| d.kind != ProviderDeltaKind::Thinking));
+        }
+    }
+
+    #[test]
+    fn a_reasoning_chunk_with_a_call_that_has_no_name_yet_says_so() {
+        let deltas =
+            StreamAssembler::new(AssemblerOptions::default()).feed(&chunk(json!({"choices": [
+                {"delta": {"reasoning_content": "ok.", "tool_calls": [{"index": 0, "id": "a"}]}}
+            ]})));
+        assert_eq!(
+            deltas.iter().map(|d| d.kind).collect::<Vec<_>>(),
+            [ProviderDeltaKind::Thinking]
+        );
+        assert!(deltas[0].answer_follows);
+    }
+
+    #[test]
+    fn a_reasoning_chunk_whose_text_is_held_by_the_tool_call_guard_says_so() {
+        // The text is held, so the delta after the thinking one is a progress
+        // delta, not text; the answer is under way all the same.
+        let deltas = StreamAssembler::new(AssemblerOptions {
+            text_tool_calls: vec![TextGrammar::Dsml],
+            ..AssemblerOptions::default()
+        })
+        .feed(&chunk(json!({"choices": [
+            {"delta": {"reasoning_content": "ok.", "content": "<\u{ff5c}DSML\u{ff5c}tool_calls>"}}
+        ]})));
+        assert_eq!(
+            deltas.iter().map(|d| d.kind).collect::<Vec<_>>(),
+            [ProviderDeltaKind::Thinking, ProviderDeltaKind::Progress]
+        );
+        assert!(deltas[0].answer_follows);
+        assert!(!deltas[1].answer_follows);
     }
 }
