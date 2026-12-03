@@ -38,6 +38,7 @@ import json
 import re
 import time
 from collections.abc import (
+    AsyncGenerator,
     AsyncIterator,
     Awaitable,
     Callable,
@@ -78,6 +79,8 @@ from protocore.contracts.llm import (
     ProviderDeltaKind,
     ProviderFailure,
     ProviderFailureReason,
+    StreamCutNotice,
+    closing_as_stream_cut,
     provider_failure_of,
 )
 from protocore.contracts.middleware import (
@@ -134,6 +137,7 @@ from protocore.contracts.turn_context import (
     TurnContextRequest,
 )
 from protocore.contracts.turn_policy import (
+    STREAM_CUT_REASONING_ONLY,
     TurnContext,
     TurnCoordinate,
     TurnDirective,
@@ -350,6 +354,9 @@ from protocore._rs.runtime.query import _logger as _logger
 from protocore._rs.runtime.query import _enter_soft_stop as _enter_soft_stop
 from protocore._rs.runtime.query import _soft_stop_turn_budget as _soft_stop_turn_budget
 from protocore._rs.runtime.query import _append_thinking_continue_prompt as _append_thinking_continue_prompt
+from protocore._rs.runtime.query import _REASONING_CUT_EFFORT_LOW as _REASONING_CUT_EFFORT_LOW
+from protocore._rs.runtime.query import _REASONING_CUT_THINKING_OFF as _REASONING_CUT_THINKING_OFF
+from protocore._rs.runtime.query import _reasoning_cut_change as _reasoning_cut_change
 from protocore._rs.runtime.query import _step_reasoning_after_cut as _step_reasoning_after_cut
 from protocore._rs.runtime.query import _restore_reasoning_after_cut as _restore_reasoning_after_cut
 from protocore._rs.runtime.query import _append_reasoning_cut_nudge as _append_reasoning_cut_nudge
@@ -488,11 +495,19 @@ class _MessageEnd:
     max_messages: int
     current_context: ContextBundle
     leave: bool = False
+    #: The run stopped reading the message, so its usage may be an estimate.
+    stream_cut: bool = False
 
 
 from protocore._rs.runtime.query import _end_message_with_results as _end_message_with_results
 from protocore._rs.runtime.query import _StreamAttemptResult as _StreamAttemptResult
 from protocore._rs.runtime.query import _drive_one_stream as _drive_one_stream
+from protocore._rs.runtime.query import _stream_call_room as _stream_call_room
+from protocore._rs.runtime.query import _StreamCallWatch as _StreamCallWatch
+from protocore._rs.runtime.query import _reasoning_cut_retries as _reasoning_cut_retries
+from protocore._rs.runtime.query import _ReasoningOnlyWatch as _ReasoningOnlyWatch
+from protocore._rs.runtime.query import _charge_cut_stream_usage as _charge_cut_stream_usage
+from protocore._rs.runtime.query import _close_provider_streams as _close_provider_streams
 from protocore._rs.runtime.query import _tool_call_ids_in_use as _tool_call_ids_in_use
 from protocore._rs.runtime.query import _calibrate_token_estimate as _calibrate_token_estimate
 from protocore._rs.runtime.query import _calibrate_from_context_rejection as _calibrate_from_context_rejection
@@ -650,6 +665,7 @@ from protocore._rs.runtime.query import _discard_answered_tool_outcomes as _disc
 from protocore._rs.runtime.query import _insert_tool_result_after_use as _insert_tool_result_after_use
 from protocore._rs.runtime.query import _unload_tools_over_cap as _unload_tools_over_cap
 from protocore._rs.runtime.query import _calls_not_admitted as _calls_not_admitted
+from protocore._rs.runtime.query import _with_stream_cut as _with_stream_cut
 from protocore._rs.runtime.query import _carry_message_calls as _carry_message_calls
 from protocore._rs.runtime.query import _hold_message_calls as _hold_message_calls
 from protocore._rs.runtime.query import _release_message_calls as _release_message_calls

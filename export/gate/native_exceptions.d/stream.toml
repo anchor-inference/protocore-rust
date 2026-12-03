@@ -8,3 +8,9 @@
 #   native_substitute = "the crate or binding test that asserts the same property"
 
 area = "stream"
+
+[[exceptions]]
+tests = ["tests/scenarios/test_stream_tool_call_cut.py::test_a_cut_made_after_the_server_reported_its_usage_charges_that_usage"]
+reason = "asserts, right after the run, that the response body the provider read was closed: the provider's generator is closed by the turn at the cut, and what is left to close - the response's chain of async generators, one finalizer task of the loop for each link - waits for as many loop iterations as the pin's turn makes (32 in this run) and the native turn makes fewer (22); the body is closed by the end of the loop, as in silent difference 15 of docs/native.md. The substitute asserts what the turn itself does at the cut: the provider's stream is closed once, under the notice and the finish the loop gives the message, before the kept calls are answered, and what it recorded on the notice is what the run is charged"
+native_substitute = "crates/protocore-py/tests/test_stream_cut_provider.py::test_a_message_past_its_room_is_closed_as_a_cut_before_its_calls_are_answered"
+expect = "tests.scenarios.test_stream_tool_call_cut._Body object"

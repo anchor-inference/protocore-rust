@@ -21,7 +21,7 @@ use serde_json::{Map, Value, json};
 use super::{RoundContext, obj, turn_event, yield_event};
 use crate::contracts::llm::{LLMRequest, ProviderDelta, ProviderDeltaKind};
 use crate::contracts::types::{ContentBlock, Message, MessageRole, TextBlock, ToolCall};
-use crate::exec::cancel::cancellable_task;
+use crate::exec::cancel::{IsCancelled, cancellable_task};
 use crate::exec::timeout::{Timed, timeout_task};
 use crate::ports::drive::CallCx;
 use crate::ports::llm::StreamItem;
@@ -52,6 +52,13 @@ pub struct StreamAttemptResult {
     /// Where the live stream cut the prose into a collapsed narration and
     /// the answer behind it, in characters of `text_buffer`; 0 for no cut.
     pub narration_prefix_chars: usize,
+    /// The run stopped reading the stream: once its calls were past what the
+    /// admission runs ([`StreamCallWatch`]), or once it had only reasoned up
+    /// to its limit ([`ReasoningOnlyWatch`]). The message is a cut one.
+    pub stream_cut: bool,
+    /// Why, for a cut other than the tool-call one, which carries none:
+    /// `STREAM_CUT_REASONING_ONLY` for the reasoning-only watch.
+    pub stream_cut_reason: Option<String>,
 }
 
 /// Where one attempt's result is gathered as the deltas arrive: the turn's
@@ -508,6 +515,7 @@ pub async fn drive_one_stream(
     context: &RoundContext,
     result: &mut impl AttemptAccumulator,
     previous_tool_results_ready_at: Option<f64>,
+    call_cut: bool,
 ) -> Result<AttemptEnd, TurnError> {
     let config = engine.config();
     let rc = engine.rc();
@@ -769,9 +777,22 @@ pub async fn drive_one_stream(
         s.dispatched_history = Some(dispatched);
         s.request_overhead_tokens_raw = overhead;
     });
+    // `call_watch = _StreamCallWatch.for_stream(engine) if call_cut else
+    // None`, `reasoning_watch = _ReasoningOnlyWatch.for_stream(engine,
+    // request)` (`query.py:5597`): a message that cannot be cut is read as
+    // before, and the request carries the hint only when it can.
+    let mut call_watch = if call_cut {
+        StreamCallWatch::for_stream(engine)
+    } else {
+        None
+    };
+    let mut reasoning_watch = ReasoningOnlyWatch::for_stream(engine, &request);
     // The request the stream is opened with, read again for the usage's
     // calibration below: shared with the provider, not copied for it.
-    let calibration_request = Arc::new(request);
+    let calibration_request = Arc::new(match call_watch.as_ref() {
+        Some(watch) => watch.request(&request),
+        None => request,
+    });
 
     let llm = cx.ports().llm.clone();
     let mut stream = match cancellable_task(
@@ -805,67 +826,129 @@ pub async fn drive_one_stream(
     // provider that repeats an id cannot make two calls one.
     let mut call_ids = crate::runtime::tool_call_ids::ToolCallIdAssigner::new();
     tool_call_ids_in_use(engine, cx, outbound_call_ids, result);
-    loop {
-        let (active, window) = watchdog.budget();
-        let began = timer.now();
-        let mut waited = false;
-        // The next item that is a delta: the others (`message_start`,
-        // `content_block_start`, unknown events, items of the other kind)
-        // are read within the same wait.
-        let item = loop {
-            let delay = wait_delay(active, began, timer, waited);
-            waited = true;
-            let outcome = match delay {
-                Some(delay) => {
-                    cancellable_task(cx.cancel(), timeout_task(timer, delay, stream.next(cx)))
-                        .await?
-                }
-                None => Timed::Done(cancellable_task(cx.cancel(), stream.next(cx)).await?),
-            };
-            let next = match outcome {
-                Timed::Elapsed => {
-                    return Ok(AttemptEnd::Raised(watchdog.idle_error(active, window)));
-                }
-                Timed::Done(next) => next,
-            };
-            let item = match next {
-                Ok(item) => item,
-                // `except TimeoutError` around `wait_for(iterator.__anext__())`
-                // (`query.py:6241`): a `TimeoutError` the provider's stream
-                // raised itself is taken as the watchdog's own timeout.
-                Err(error) if error.is_instance(TIMEOUT_ERROR) => {
-                    return Ok(AttemptEnd::Raised(watchdog.idle_error(active, window)));
-                }
-                Err(error) => return failed_attempt(error),
-            };
-            let Some(item) = item else { break None };
-            // The first item decides the kind (`query.py:13650-13665`).
-            let k = item.kind();
-            if *kind.get_or_insert(k) != k {
-                continue;
-            }
-            if yields_delta(&item) {
-                break Some(item);
-            }
-        };
-        let Some(item) = item else { break };
-        watchdog.observe(&item, timer.now());
-        // `ProviderDelta(...)` of an event (`delta_bridge.py:32`): a value
-        // the model refuses raises out of the iteration, as the attempt's
-        // failure.
-        let delta = match item {
-            StreamItem::Delta(d) => d,
-            StreamItem::Event(ev) => {
-                match crate::runtime::llm::delta_bridge::provider_delta_of(&ev) {
-                    Ok(Some(d)) => d,
-                    Ok(None) => continue,
-                    Err(error) => return Ok(AttemptEnd::Raised(delta_value_error(&error))),
+    // What the call watch let through of one item, in order, before the next
+    // item is asked for; `usage_read`: a usage envelope was read.
+    let mut ready: std::collections::VecDeque<ProviderDelta> = std::collections::VecDeque::new();
+    let mut usage_read = false;
+    'deltas: loop {
+        let delta = match ready.pop_front() {
+            Some(delta) => delta,
+            None => {
+                let (active, window) = watchdog.budget();
+                let began = timer.now();
+                let mut waited = false;
+                // The next item that is a delta: the others (`message_start`,
+                // `content_block_start`, unknown events, items of the other kind)
+                // are read within the same wait.
+                let item = loop {
+                    let delay = wait_delay(active, began, timer, waited);
+                    waited = true;
+                    let outcome = match delay {
+                        Some(delay) => {
+                            cancellable_task(
+                                cx.cancel(),
+                                timeout_task(timer, delay, stream.next(cx)),
+                            )
+                            .await?
+                        }
+                        None => Timed::Done(cancellable_task(cx.cancel(), stream.next(cx)).await?),
+                    };
+                    // `_StreamCallWatch.read` (`query.py:6193`): a stream that fails
+                    // after the cut ends there instead - the calls kept are whole,
+                    // and what failed was the part nobody was going to read.
+                    let cut_made = call_watch.as_ref().is_some_and(|watch| watch.cut);
+                    let next = match outcome {
+                        Timed::Elapsed if cut_made => {
+                            warn_failed_after_cut(engine, "TimeoutError");
+                            break 'deltas;
+                        }
+                        Timed::Elapsed => {
+                            return Ok(AttemptEnd::Raised(watchdog.idle_error(active, window)));
+                        }
+                        Timed::Done(next) => next,
+                    };
+                    let item = match next {
+                        Ok(item) => item,
+                        Err(error) if cut_made && !error.is_cancelled() => {
+                            warn_failed_after_cut(
+                                engine,
+                                error
+                                    .raised()
+                                    .class()
+                                    .rsplit('.')
+                                    .next()
+                                    .unwrap_or("Exception"),
+                            );
+                            break 'deltas;
+                        }
+                        // `except TimeoutError` around `wait_for(iterator.__anext__())`
+                        // (`query.py:6241`): a `TimeoutError` the provider's stream
+                        // raised itself is taken as the watchdog's own timeout.
+                        Err(error) if error.is_instance(TIMEOUT_ERROR) => {
+                            return Ok(AttemptEnd::Raised(watchdog.idle_error(active, window)));
+                        }
+                        Err(error) => return failed_attempt(error),
+                    };
+                    let Some(item) = item else { break None };
+                    // The first item decides the kind (`query.py:13650-13665`).
+                    let k = item.kind();
+                    if *kind.get_or_insert(k) != k {
+                        continue;
+                    }
+                    if yields_delta(&item) {
+                        break Some(item);
+                    }
+                };
+                let Some(item) = item else { break 'deltas };
+                watchdog.observe(&item, timer.now());
+                // `ProviderDelta(...)` of an event (`delta_bridge.py:32`): a value
+                // the model refuses raises out of the iteration, as the attempt's
+                // failure.
+                let delta = match item {
+                    StreamItem::Delta(d) => d,
+                    StreamItem::Event(ev) => {
+                        match crate::runtime::llm::delta_bridge::provider_delta_of(&ev) {
+                            Ok(Some(d)) => d,
+                            Ok(None) => continue,
+                            Err(error) if call_watch.as_ref().is_some_and(|watch| watch.cut) => {
+                                let _ = error;
+                                warn_failed_after_cut(engine, "ValueError");
+                                break 'deltas;
+                            }
+                            Err(error) => return Ok(AttemptEnd::Raised(delta_value_error(&error))),
+                        }
+                    }
+                };
+                // `_StreamCallWatch.read`: the frames of the calls past the room are
+                // held back, and what is let through is read in order.
+                match call_watch.as_mut() {
+                    Some(watch) => {
+                        ready.extend(watch.pass(delta));
+                        continue;
+                    }
+                    None => delta,
                 }
             }
         };
         // `if engine.stop_requested: break` (`query.py:5436`), the first
         // statement of every iteration over the provider's deltas.
         if engine.stop_requested() {
+            break;
+        }
+        if let Some(watch) = call_watch.as_ref()
+            && watch.cut
+            && !watch.finishing(&delta)
+        {
+            // The model is still writing: everything from here on is past what
+            // the admission runs, so nothing more is read.
+            break;
+        }
+        if let Some(watch) = reasoning_watch.as_mut()
+            && watch.stops_at(&delta)
+        {
+            // Reasoned to the limit, and still reasoning, without beginning an
+            // answer or a call: the round goes to the reasoning-only recovery
+            // now, not at the cap.
             break;
         }
         // `delta = call_ids.assign(delta)`, into the engine's own set of ids.
@@ -888,10 +971,11 @@ pub async fn drive_one_stream(
             // `if delta.kind is usage and delta.usage` (`query.py:5470`): an
             // empty envelope is not one.
             ProviderDeltaKind::Usage => {
-                if let Some(u) = delta.usage.as_ref().filter(|u| !u.is_empty())
-                    && let Err(error) = add_usage(engine, cx, &calibration_request, u)
-                {
-                    return failed_attempt(error);
+                if let Some(u) = delta.usage.as_ref().filter(|u| !u.is_empty()) {
+                    usage_read = true;
+                    if let Err(error) = add_usage(engine, cx, &calibration_request, u) {
+                        return failed_attempt(error);
+                    }
                 }
             }
             ProviderDeltaKind::Text | ProviderDeltaKind::Thinking => {
@@ -945,11 +1029,84 @@ pub async fn drive_one_stream(
             }
             ProviderDeltaKind::ToolUseStop => {
                 blocks.tool_use_stop(engine, cx, result, &delta).await?;
+                // The call just completed is whole and stays. Only what the
+                // stream has already finished is read on: the usage and the
+                // finish, when they are there.
+                if let Some(watch) = call_watch.as_mut()
+                    && delta
+                        .tool_call_id
+                        .as_deref()
+                        .is_some_and(|id| !id.is_empty())
+                    && let Some(call) = result.with(|r| r.tool_calls.last().cloned())
+                    && watch.completed(&call)
+                {
+                    let kept = result.with(|r| {
+                        r.stream_cut = true;
+                        r.tool_calls.clone()
+                    });
+                    let evt = watch.cut_event(&kept);
+                    yield_event(engine, cx, evt).await?;
+                }
             }
             // A transport heartbeat, or a kind the reference has no branch
             // for: it resets the watchdog and is nothing else.
             _ => {}
         }
+    }
+    if let Some(watch) = call_watch.as_ref().filter(|watch| watch.cut) {
+        // Closed as a cut, so a provider that keeps a spend ledger settles the
+        // call instead of releasing it, and says what it settled.
+        let mut notice = crate::contracts::llm::StreamCutNotice {
+            finish_reason: Some("tool_use".into()),
+            ..Default::default()
+        };
+        close_as_cut(&mut stream, cx, &mut notice).await?;
+        if result.with(|r| r.finish_reason.is_none()) {
+            // Stopped while the model was writing: the message is one that
+            // made tool calls, and the model's own finish was never sent.
+            result.with(|r| r.finish_reason = Some("tool_use".to_owned()));
+        }
+        if !usage_read {
+            charge_cut_stream_usage(
+                engine,
+                result,
+                &notice,
+                prompt_tokens,
+                &watch.unread_text(),
+                "tool_call_stream",
+            )?;
+        }
+    }
+    if let Some(watch) = reasoning_watch.as_ref().filter(|watch| watch.cut) {
+        // Closed as a cut for the same reason: the call is settled at what was
+        // written, not released as one that reported nothing. It finishes as a
+        // reasoning-only round cut short of its answer, which is what the
+        // output cap would have made of it, and is marked as the run's cut so
+        // neither a host nor the recovery takes it for the cap.
+        let mut notice = crate::contracts::llm::StreamCutNotice {
+            finish_reason: Some("length".into()),
+            ..Default::default()
+        };
+        close_as_cut(&mut stream, cx, &mut notice).await?;
+        result.with(|r| {
+            r.finish_reason = notice.finish_reason.clone();
+            r.stream_cut = true;
+            r.stream_cut_reason =
+                Some(crate::contracts::turn_policy::STREAM_CUT_REASONING_ONLY.to_owned());
+        });
+        if !usage_read {
+            // The reasoning delta past the limit was generated too, though the
+            // loop never read it into the message.
+            charge_cut_stream_usage(
+                engine,
+                result,
+                &notice,
+                prompt_tokens,
+                &watch.unread,
+                "reasoning_only_stream",
+            )?;
+        }
+        watch.log_cut();
     }
     // Leaving the iteration drops the provider's stream, as the reference
     // leaves its generator behind at the `break`.
@@ -1149,7 +1306,46 @@ pub struct StreamCallWatch {
     pub cut: bool,
 }
 
+/// `_stream_call_room(engine)` (`query.py:6120`): how many calls of the
+/// message in flight the admission runs, with what is left of the run's
+/// tool-call budget, or `None`.
+///
+/// The two limits `calls_not_admitted` applies, read without spending either:
+/// what is left of `max_tool_calls_per_turn` in this message and what is left
+/// of the run's tool-call budget. `None` when neither bounds the message, and
+/// while a wind-down is in force: its terminal call is admitted wherever in
+/// the message it comes, so no call is known to be past what would run.
+/// Neither quantity moves during a stream, so it is read once.
+pub fn stream_call_room(engine: &QueryEngine) -> Option<(i64, Option<i64>)> {
+    let rc = engine.rc();
+    if crate::runtime::soft_stop::is_enabled(&rc) && crate::runtime::soft_stop::is_armed(engine) {
+        return None;
+    }
+    let per_message = rc.max_tool_calls_per_turn;
+    let left_in_message = if per_message > 0 {
+        let spent = engine
+            .slots()
+            .with_unwitnessed(|r: &mut super::dispatch::RoundState| r.message_calls_admitted);
+        Some(per_message.saturating_sub(spent).max(0))
+    } else {
+        None
+    };
+    let budget_left = super::policies::tool_calls_left_in_budget(engine);
+    let bound = [left_in_message, budget_left].into_iter().flatten().min()?;
+    Some((bound, budget_left))
+}
+
 impl StreamCallWatch {
+    /// `for_stream(engine)`: a watch for the stream about to be read, or
+    /// `None` when nothing bounds it.
+    pub fn for_stream(engine: &QueryEngine) -> Option<Self> {
+        if !engine.rc().stream_tool_call_cut_enabled {
+            return None;
+        }
+        let (calls, budget_left) = stream_call_room(engine)?;
+        Some(Self::new(engine, calls, budget_left))
+    }
+
     /// `_StreamCallWatch(engine, room, budget_left=...)`.
     pub fn new(engine: &QueryEngine, room: i64, budget_left: Option<i64>) -> Self {
         Self {
@@ -1265,6 +1461,11 @@ impl StreamCallWatch {
             .collect()
     }
 
+    /// The warning of a stream that failed after the cut (`query.py:6208`).
+    pub fn failed_after_cut(&self, error_type: &str) {
+        warn_failed_after_cut(&self.engine, error_type);
+    }
+
     /// `cut_event(calls)`: record the cut: a warning in the log and a
     /// `tool_call_stream_cut` event.
     pub fn cut_event(&self, calls: &[ToolCall]) -> TurnEvent {
@@ -1303,6 +1504,119 @@ impl StreamCallWatch {
         );
         turn_event(engine, EventType::ToolCallStreamCut, payload)
     }
+}
+
+/// The warning of a stream that failed after the cut (`query.py:6208`).
+fn warn_failed_after_cut(engine: &QueryEngine, error_type: &str) {
+    tracing::warn!(
+        target: "protocore.runtime.query",
+        "DIAG query.tool_call_stream.failed_after_cut run={} error_type={}",
+        engine.config().run_id,
+        error_type,
+    );
+}
+
+/// `_charge_cut_stream_usage(engine, result, notice, *, prompt_tokens,
+/// unread, kind)`: charge a stream cut before its usage was read.
+///
+/// The output written up to the cut was generated, and is billed, whether or
+/// not the provider got as far as reporting it. `kind` names the cut in the
+/// log line of an estimate (`tool_call_stream` or `reasoning_only_stream`).
+/// When the provider had the server's usage and settled it on the close
+/// (`notice`), the run is charged exactly that, so the run and the
+/// provider's ledger agree. Otherwise it is charged the run's own estimate
+/// (one the provider recorded on the notice is the provider's and is not
+/// adopted): the prompt is the request's calibrated estimate, the output the
+/// estimate of the text, the reasoning and the call arguments streamed.
+/// Either goes to the engine's usage and the run's token ledger like a usage
+/// read from the stream; neither trains the prompt calibration, which takes
+/// only what was read from a provider.
+pub fn charge_cut_stream_usage(
+    engine: &QueryEngine,
+    result: &mut impl AttemptAccumulator,
+    notice: &crate::contracts::llm::StreamCutNotice,
+    prompt_tokens: i64,
+    unread: &str,
+    kind: &str,
+) -> Result<(), TurnError> {
+    use crate::runtime::query::dispatch::delegation::charge_run_work_tokens;
+    if let Some(reported) = notice.usage.as_ref().filter(|_| !notice.estimated) {
+        let n = |key: &str| reported.get(key).map_or(Ok(0), py_int);
+        let (input_tokens, output_tokens) = (
+            n("input_tokens").map_err(TurnError::from)?,
+            n("output_tokens").map_err(TurnError::from)?,
+        );
+        let (cache_read, cache_creation) = (
+            n("cache_read_tokens").map_err(TurnError::from)?,
+            n("cache_creation_input_tokens").map_err(TurnError::from)?,
+        );
+        engine
+            .with_state_host(|s| {
+                s.total_usage
+                    .add(input_tokens, output_tokens, cache_read, cache_creation)
+            })
+            .map_err(|e| TurnError::from(usage_overflow(e.to_string())))?;
+        return charge_run_work_tokens(engine, input_tokens, output_tokens);
+    }
+    let rc = engine.rc();
+    let written = result.with(|r| {
+        let mut written = String::new();
+        written.push_str(&r.text_buffer);
+        written.push_str(&r.reasoning_buffer);
+        for call in &r.tool_calls {
+            written.push_str(&call.name);
+            written.push_str(&crate::json_utils::dumps_serde(
+                &Value::Object(call.arguments.clone()),
+                crate::json_utils::DumpOptions::default().utf8(),
+            ));
+        }
+        written.push_str(unread);
+        written
+    });
+    let output_tokens = if written.is_empty() {
+        0
+    } else {
+        crate::runtime::token_counting::estimate_tokens(&written, &rc)
+    };
+    engine
+        .with_state_host(|s| s.total_usage.add(prompt_tokens, output_tokens, 0, 0))
+        .map_err(|e| TurnError::from(usage_overflow(e.to_string())))?;
+    charge_run_work_tokens(engine, prompt_tokens, output_tokens)?;
+    tracing::warn!(
+        target: "protocore.runtime.query",
+        "DIAG query.{kind}.estimated_usage run={} turn={} input_tokens={} output_tokens={}",
+        engine.config().run_id,
+        engine.turn_id(),
+        prompt_tokens,
+        output_tokens,
+    );
+    Ok(())
+}
+
+/// `await _close_provider_streams(...)` under `closing_as_stream_cut(notice)`:
+/// the provider's stream is closed as a stream cut, so a provider that keeps a
+/// spend ledger settles the call instead of releasing it, and says what it
+/// settled. A stream that cannot be closed is logged and left; a cancellation
+/// goes on.
+async fn close_as_cut(
+    stream: &mut crate::ports::llm::ProviderStream,
+    cx: &mut CallCx,
+    notice: &mut crate::contracts::llm::StreamCutNotice,
+) -> Result<(), TurnError> {
+    let closed = cancellable_task(cx.cancel(), stream.aclose_cut(cx, notice)).await?;
+    if let Err(error) = closed {
+        if error.is_cancelled() {
+            return Err(error.into());
+        }
+        let raised = error.raised();
+        tracing::warn!(
+            target: "protocore.runtime.query",
+            "DIAG llm_stream.close_failed error_type={} error={}",
+            raised.class().rsplit('.').next().unwrap_or("Exception"),
+            raised.message(),
+        );
+    }
+    Ok(())
 }
 
 /// `_reasoning_cut_retries(engine)` (`query.py:6342`): whether a reasoning-only
@@ -1924,7 +2238,7 @@ pub(crate) fn usage_overflow(message: String) -> crate::ports::PortError {
     )
 }
 
-fn py_int(value: &Value) -> Result<i64, crate::ports::PortError> {
+pub(crate) fn py_int(value: &Value) -> Result<i64, crate::ports::PortError> {
     let raise = |class: &str, message: String| {
         crate::ports::PortError::exception(
             [
