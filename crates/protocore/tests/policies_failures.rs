@@ -14,6 +14,7 @@ pub mod support;
 
 use std::sync::Arc;
 
+use indexmap::IndexMap;
 use protocore::contracts::llm::{LlmError, LlmErrorKind, ProviderFailure, ProviderFailureReason};
 use protocore::contracts::runtime_constants::LoopConstants;
 use protocore::contracts::turn_policy::{TurnContext, TurnCoordinate, TurnDirective};
@@ -28,7 +29,6 @@ use protocore::runtime::turn_policies::provider_failure::{
 };
 use protocore::runtime::turn_policies::{NativeTurnPolicy, PolicyStop, llm_port_error};
 use rig::*;
-use indexmap::IndexMap;
 use serde_json::{Map, Value, json};
 
 fn failure(reason: ProviderFailureReason, retryable: bool) -> ProviderFailure {
@@ -1219,7 +1219,10 @@ fn a_cut_fan_out_at_the_per_message_limit_closes_instead_of_resuming() {
     assert!(calls.contains(&"release_message_calls".to_owned()));
     assert!(calls.contains(&"admit:2".to_owned()));
     assert!(calls.iter().any(|c| c.starts_with("recovery_result:c:Not run: Read was cut off by the output limit after 2 complete tool calls")));
-    let payload = calls.iter().find(|c| c.starts_with("state_event:")).unwrap();
+    let payload = calls
+        .iter()
+        .find(|c| c.starts_with("state_event:"))
+        .unwrap();
     let payload: Value = serde_json::from_str(&payload["state_event:".len()..]).unwrap();
     assert_eq!(payload["reason"], json!("tool_call_fan_out_closed"));
     assert_eq!(payload["tools"], json!(["Read"]));
@@ -1325,8 +1328,13 @@ fn a_write_that_could_be_resumed_in_chunks_is_resumed_whatever_the_message_held(
     let c = cap(limit(24));
     c.refused
         .with(|r| r.insert("b".to_owned(), "budget".to_owned()));
-    c.paths
-        .with(|p| p.push(("w1".to_owned(), Some("big.md".to_owned()), "# part".to_owned())));
+    c.paths.with(|p| {
+        p.push((
+            "w1".to_owned(),
+            Some("big.md".to_owned()),
+            "# part".to_owned(),
+        ))
+    });
     let turn = cap_round(
         &c,
         "length",
@@ -1342,8 +1350,13 @@ fn a_write_that_could_be_resumed_in_chunks_is_resumed_whatever_the_message_held(
 fn a_wind_down_closes_a_cut_write_too() {
     let c = cap(limit(24));
     c.wound_down.with(|w| *w = true);
-    c.paths
-        .with(|p| p.push(("w1".to_owned(), Some("big.md".to_owned()), "# part".to_owned())));
+    c.paths.with(|p| {
+        p.push((
+            "w1".to_owned(),
+            Some("big.md".to_owned()),
+            "# part".to_owned(),
+        ))
+    });
     let turn = cap_round(&c, "length", vec![truncated("w1", "Write")]);
     c.rig.apply(&c.policy, &turn);
     assert!(turn.flags.with(|f| f.message_closed));
@@ -1357,10 +1370,7 @@ fn a_spent_recovery_count_releases_the_hold_before_the_wind_down() {
         .with(|n| *n = spent().max_output_recovery_rounds);
     let turn = cap_round(&c, "length", vec![]);
     c.rig.apply(&c.policy, &turn);
-    assert!(c
-        .rig
-        .calls()
-        .contains(&"release_message_calls".to_owned()));
+    assert!(c.rig.calls().contains(&"release_message_calls".to_owned()));
 }
 
 #[test]

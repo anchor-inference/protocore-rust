@@ -474,22 +474,7 @@ from protocore._rs.runtime.query import _text_delta_events as _text_delta_events
 from protocore._rs.runtime.query import _split_answer_text_blocks as _split_answer_text_blocks
 from protocore._rs.runtime.query import _tool_call_continues_run as _tool_call_continues_run
 from protocore._rs.runtime.query import _stream_one_assistant_message as _stream_one_assistant_message
-
-
-@dataclass
-class _MessageEnd:
-    """What the end of an assistant message that made tool calls leaves behind.
-
-    The driver owns the turn budget and the context the next stream is built
-    from; :func:`_end_message_with_results` moves them on, and says whether the
-    driver is to return instead of opening another message.
-    """
-
-    max_messages: int
-    current_context: ContextBundle
-    leave: bool = False
-
-
+from protocore._rs.runtime.query import _MessageEnd as _MessageEnd
 from protocore._rs.runtime.query import _end_message_with_results as _end_message_with_results
 from protocore._rs.runtime.query import _StreamAttemptResult as _StreamAttemptResult
 from protocore._rs.runtime.query import _drive_one_stream as _drive_one_stream

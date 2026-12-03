@@ -433,6 +433,12 @@ const REGISTRY: &[Declaration] = &[
         &["integration_history_run_boundary.rs::the_tail_is_this_runs_own"],
     ),
     entry(
+        "runtime/query/mod.rs::end_message_with_results",
+        Claim::Whole,
+        "the compaction gate, the turn-end policies and the next context's history view, over the whole transcript",
+        &[],
+    ),
+    entry(
         "runtime/query/mod.rs::stream_one_assistant_message",
         Claim::Whole,
         "wire-pairing repair, prompt assembly and the tool-batch protect index",
