@@ -21,6 +21,7 @@ pub(crate) mod request_budget;
 mod request_names;
 mod resilience;
 mod safety_band;
+mod stream_cut;
 mod tool_call_ids;
 mod watchdog;
 
@@ -40,5 +41,6 @@ pub(crate) fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
     compaction_names::register(m)?;
     tool_call_ids::register(m)?;
     partial_reply::register(m)?;
+    stream_cut::register(m)?;
     Ok(())
 }

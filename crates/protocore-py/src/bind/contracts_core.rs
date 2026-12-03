@@ -20,6 +20,7 @@ mod recovery;
 mod resilience;
 pub(crate) mod run_state;
 mod step_settings;
+pub(crate) mod stream_cut;
 pub(crate) mod support;
 mod tool_chunking;
 mod tool_outcome;
@@ -31,6 +32,7 @@ mod turn_policy;
 
 pub(crate) fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
     llm::register(m)?;
+    stream_cut::register(m)?;
     tools::register(m)?;
     events::register(m)?;
     tool_chunking::register(m)?;

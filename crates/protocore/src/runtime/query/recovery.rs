@@ -592,6 +592,32 @@ pub fn reset_reasoning_recovery(engine: &QueryEngine) {
     engine.with_state_host(|s| s.reasoning_length_cut_count = 0);
 }
 
+/// What a reasoning-only cut changes before the round is asked again
+/// (`_REASONING_CUT_EFFORT_LOW`, `_REASONING_CUT_THINKING_OFF`).
+const REASONING_CUT_EFFORT_LOW: &str = "reasoning_effort=low";
+const REASONING_CUT_THINKING_OFF: &str = "thinking=off";
+
+/// `_reasoning_cut_change(engine, round_)`: the control change a
+/// reasoning-only cut in round `round` makes, or `None`. Reads only;
+/// [`step_reasoning`] applies it, and the stream watch asks it whether a cut it
+/// made would be retried at all.
+pub fn reasoning_cut_change(engine: &QueryEngine, round: i64) -> Option<&'static str> {
+    /// The effort the first step lowers to (`query.py:406-408`).
+    const LOWERED_EFFORT: &str = "low";
+    /// The run mode whose thinking a cut never disables (`query.py:412`).
+    const DEEP_RUN_MODE: &str = "deep";
+    if round == 1 && engine.effective_reasoning_effort() != LOWERED_EFFORT {
+        return Some(REASONING_CUT_EFFORT_LOW);
+    }
+    if engine.rc().reasoning_length_cut_disable_thinking
+        && engine.config().run_mode != DEEP_RUN_MODE
+        && engine.effective_thinking_enabled()
+    {
+        return Some(REASONING_CUT_THINKING_OFF);
+    }
+    None
+}
+
 /// `_step_reasoning_after_cut(engine, round_)` (`query.py:405-417`): the
 /// next bounded control change after a reasoning-only cut, `None` when no
 /// step is left.
@@ -603,28 +629,23 @@ pub fn step_reasoning_after_cut(engine: &QueryEngine) -> ReasoningCutStep {
 /// The step of [`step_reasoning_after_cut`] itself: the change made, as
 /// the policy reports it, or `None`.
 pub fn step_reasoning(engine: &QueryEngine, round: i64) -> Option<String> {
-    /// The effort the first step lowers to (`query.py:406-408`).
-    const LOWERED_EFFORT: &str = "low";
-    /// The run mode whose thinking a cut never disables (`query.py:412`).
-    const DEEP_RUN_MODE: &str = "deep";
-    if round == 1 && engine.effective_reasoning_effort() != LOWERED_EFFORT {
-        engine
-            .slots()
-            .with_unwitnessed(|s: &mut ReasoningRecovery| {
-                s.effort = Some(LOWERED_EFFORT.to_string());
-            });
-        return Some(format!("reasoning_effort={LOWERED_EFFORT}"));
+    let change = reasoning_cut_change(engine, round);
+    match change {
+        Some(REASONING_CUT_EFFORT_LOW) => {
+            engine
+                .slots()
+                .with_unwitnessed(|s: &mut ReasoningRecovery| {
+                    s.effort = Some("low".to_string());
+                });
+        }
+        Some(REASONING_CUT_THINKING_OFF) => {
+            engine
+                .slots()
+                .with_unwitnessed(|s: &mut ReasoningRecovery| s.thinking_enabled = Some(false));
+        }
+        _ => {}
     }
-    if engine.rc().reasoning_length_cut_disable_thinking
-        && engine.config().run_mode != DEEP_RUN_MODE
-        && engine.effective_thinking_enabled()
-    {
-        engine
-            .slots()
-            .with_unwitnessed(|s: &mut ReasoningRecovery| s.thinking_enabled = Some(false));
-        return Some("thinking=off".to_string());
-    }
-    None
+    change.map(str::to_owned)
 }
 
 /// `_restore_reasoning_after_cut(engine)` (`query.py:420`).
@@ -652,12 +673,13 @@ pub fn append_reasoning_cut_nudge(engine: &QueryEngine) -> HistoryAppender {
 }
 
 /// `_policy_reasoning_cut_event(engine, round_, control_change,
-/// reasoning_chars)` (`query.py:439`).
+/// reasoning_chars, stream_cut_reason)` (`query.py:439`).
 pub fn reasoning_cut_event(
     engine: &QueryEngine,
     round: i64,
     control_change: &str,
     reasoning_chars: i64,
+    stream_cut_reason: Option<&str>,
 ) -> TurnEvent {
     tracing::warn!(
         target: LOGGER,
@@ -666,28 +688,33 @@ pub fn reasoning_cut_event(
         round,
         control_change
     );
-    same_state_event(
-        engine,
-        vec![
-            ("reason", Value::from("reasoning_length_cut_retry")),
-            ("round", Value::from(round)),
-            ("changed", Value::from(control_change)),
-            ("reasoning_content_chars", Value::from(reasoning_chars)),
-        ],
-    )
+    let mut fields = vec![
+        ("reason", Value::from("reasoning_length_cut_retry")),
+        ("round", Value::from(round)),
+        ("changed", Value::from(control_change)),
+        ("reasoning_content_chars", Value::from(reasoning_chars)),
+    ];
+    if let Some(reason) = stream_cut_reason {
+        // The run cut the round short of the output cap, not the server.
+        fields.push(("stream_cut_reason", Value::from(reason)));
+    }
+    same_state_event(engine, fields)
 }
 
 /// [`reasoning_cut_event`] as the empty-turn policy's primitive.
 pub fn policy_reasoning_cut_event(engine: &QueryEngine) -> ReasoningCutEvent {
     let engine = engine.clone();
-    Arc::new(move |_, _, round, control_change, reasoning_chars| {
-        Ok(reasoning_cut_event(
-            &engine,
-            round,
-            control_change,
-            reasoning_chars,
-        ))
-    })
+    Arc::new(
+        move |_, _, round, control_change, reasoning_chars, stream_cut_reason| {
+            Ok(reasoning_cut_event(
+                &engine,
+                round,
+                control_change,
+                reasoning_chars,
+                stream_cut_reason,
+            ))
+        },
+    )
 }
 
 /// `OutputCapRecoveryPolicy(...)` of `_CORE_TURN_POLICIES`

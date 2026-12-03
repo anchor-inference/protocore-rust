@@ -8,7 +8,9 @@
 
 Reasoning-only rounds cut by the output cap are retried without retaining the
 incomplete reasoning: effort is lowered, then thinking is disabled when the run
-mode permits it. A reasoning-only round the model ended itself is given the
+mode permits it. A reasoning-only round the run itself stopped reading short of
+the cap is retried the same way, without the note that says the limit was
+reached. A reasoning-only round the model ended itself is given the
 reasoning back plus a short prompt to continue. A round with nothing at all,
 arriving straight after tool results, is a model treating the tool result as
 the last word: it is handed an API-valid pair — an empty assistant turn so the
@@ -34,6 +36,7 @@ from collections.abc import AsyncIterator, Callable
 from typing import Any
 from protocore.contracts.llm import LLMProviderError
 from protocore.contracts.turn_policy import (
+    STREAM_CUT_REASONING_ONLY,
     TurnContext,
     TurnCoordinate,
     TurnDirective,
@@ -54,7 +57,7 @@ from protocore.runtime.turn_policies.run_ceilings import (
 ContinuePromptEvent = Callable[[Any, int, int], TurnEvent]
 ReasoningCutStep = Callable[[Any, int], str | None]
 ReasoningCutRestore = Callable[[Any], None]
-ReasoningCutEvent = Callable[[Any, int, str, int], TurnEvent]
+ReasoningCutEvent = Callable[[Any, int, str, int, str | None], TurnEvent]
 from protocore._rs.runtime.turn_policies.empty_model_turn import EmptyModelTurnPolicy as EmptyModelTurnPolicy
 __all__ = [
     "ContinuePromptEvent",

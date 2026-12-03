@@ -548,6 +548,35 @@ def calls_matrix(out: dict[str, Any]) -> None:
         out[f"llm.classify.{name}"] = call(lambda e=exc: verdict(llm.classify_transport_exception(e)))
         out[f"llm.provider_failure_of.{name}"] = call(lambda e=exc: verdict(llm.provider_failure_of(e)))
         out[f"llm.transport_failure.{name}"] = call(lambda e=exc: verdict(llm._transport_failure(e)))
+    out["llm.stream_cut.consts"] = call(lambda: (type(llm._STREAM_CUT).__name__, llm._STREAM_CUT.name, llm._STREAM_CUT.get()))
+
+    def stream_cut_notice_cases():
+        import asyncio
+
+        async def run():
+            notice = llm.StreamCutNotice()
+            seen: dict[str, Any] = {"outside": llm.stream_cut_notice() is None}
+
+            async def spawned() -> None:
+                seen["spawned"] = llm.stream_cut_notice() is None
+
+            with llm.closing_as_stream_cut(notice):
+                seen["closer"] = llm.stream_cut_notice() is notice
+                await asyncio.create_task(spawned())
+            seen["after"] = llm.stream_cut_notice() is None
+            seen["bound"] = notice._closer is llm._CLOSED
+            seen["fields"] = (notice.usage, notice.estimated, getattr(notice, "finish_reason", "-"))
+            return seen
+
+        return asyncio.run(run())
+
+    out["llm.stream_cut.notice"] = call(stream_cut_notice_cases)
+    out["llm.stream_cut.signatures"] = call(lambda: [
+        __import__("inspect").signature(llm.stream_cut_notice).__str__(),
+        __import__("inspect").signature(llm.closing_as_stream_cut).__str__(),
+        llm.stream_cut_notice.__module__, llm.closing_as_stream_cut.__module__,
+        llm.stream_cut_notice.__doc__, llm.closing_as_stream_cut.__doc__,
+    ])
     out["llm.provider_failure_of.identity"] = call(lambda: (lambda e: llm.provider_failure_of(e) is e.classified)(cases["v_pf"]))
     for value in (None, True, False, 0, 1, 2.5, -1, 0.0, "3", "abc", "", " 4 ", "nan", "inf", "-inf", [], {}, b"1",
                   float("nan"), float("inf"), 10**30, 1e-300):
@@ -891,7 +920,7 @@ def dataclass_matrix(out: dict[str, Any]) -> None:
                                                                                       tool_calls=[1, 2])], [dict(zz=1)]),
         "turn_policy.TurnContext": (turn_policy.TurnContext, [dict(engine=object.__new__(object).__class__, flags=turn_policy.TurnFlags(), coordinate="c"),
                                                               dict(engine="e", flags=None, coordinate="c", text_emitted=True, turn_budget=4, finish_reason="stop",
-                                                                   pending_tool_calls=[1], reasoning_chars=9)],
+                                                                   pending_tool_calls=[1], reasoning_chars=9, stream_cut_reason="reasoning_only")],
                                     [dict(), dict(engine="e", flags=None, coordinate="c", zz=1)]),
     }
     for key, (cls, valid, refused) in cases.items():

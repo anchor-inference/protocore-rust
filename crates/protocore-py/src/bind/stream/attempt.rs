@@ -50,8 +50,10 @@ const TOOL_CALL: &str = "protocore.contracts.types.ToolCall";
 /// `_drive_one_stream` is one (an `async for` over it, `aclose()` on it).
 const GENERATOR: &str = r#"
 def build(open_stream):
-    async def _drive_one_stream(engine, context, result, *, previous_tool_results_ready_at=None):
-        turn = open_stream(engine, context, result, previous_tool_results_ready_at)
+    async def _drive_one_stream(
+        engine, context, result, *, previous_tool_results_ready_at=None, call_cut=False
+    ):
+        turn = open_stream(engine, context, result, previous_tool_results_ready_at, call_cut)
         try:
             while True:
                 try:
@@ -310,6 +312,26 @@ impl PyStreamAttemptResult {
     }
 
     #[getter]
+    fn stream_cut(&self) -> bool {
+        self.read(|r| r.stream_cut)
+    }
+
+    #[setter]
+    fn set_stream_cut(&self, value: bool) {
+        self.write(|r| r.stream_cut = value);
+    }
+
+    #[getter]
+    fn stream_cut_reason(&self) -> Option<String> {
+        self.read(|r| r.stream_cut_reason.clone())
+    }
+
+    #[setter]
+    fn set_stream_cut_reason(&self, value: Option<String>) {
+        self.write(|r| r.stream_cut_reason = value);
+    }
+
+    #[getter]
     fn narration_prefix_chars(&self) -> usize {
         self.read(|r| r.narration_prefix_chars)
     }
@@ -352,6 +374,7 @@ struct Attempt {
     context: RoundContext,
     result: Arc<LevelLock<StreamAttemptResult>>,
     previous_tool_results_ready_at: Option<f64>,
+    call_cut: bool,
     virtual_loop: bool,
 }
 
@@ -387,6 +410,7 @@ impl TurnBody for Attempt {
                     &this.context,
                     &mut result,
                     this.previous_tool_results_ready_at,
+                    this.call_cut,
                 ),
             )
             .await;
@@ -445,6 +469,7 @@ fn _open_stream_attempt(
     context: &Bound<'_, PyAny>,
     result: &Bound<'_, PyAny>,
     previous_tool_results_ready_at: Option<f64>,
+    call_cut: bool,
 ) -> PyResult<Py<TurnStream>> {
     let py = engine.py();
     let native = native_engine(engine, "_drive_one_stream")?;
@@ -462,6 +487,7 @@ fn _open_stream_attempt(
             context,
             result,
             previous_tool_results_ready_at,
+            call_cut,
             virtual_loop: false,
         })),
     )

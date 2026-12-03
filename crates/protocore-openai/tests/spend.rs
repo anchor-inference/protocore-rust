@@ -14,7 +14,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use protocore::contracts::llm::{
-    LLMRequest, LlmErrorKind, ProviderDeltaKind, ProviderFailureReason,
+    LLMRequest, LlmErrorKind, ProviderDeltaKind, ProviderFailureReason, StreamCutNotice,
 };
 use protocore::contracts::types::{ImageRefBlock, Message, MessageRole};
 use protocore::exec::cancel::{CancelSignal, cancellable_task};
@@ -141,7 +141,13 @@ impl SpendAdmission for Admission {
         self.seen.with(|seen| {
             seen.push((
                 "settle".into(),
-                json!({"usage": settlement.usage, "raw": settlement.raw}),
+                json!({
+                    "usage": settlement.usage,
+                    "raw": settlement.raw,
+                    "complete": settlement.complete,
+                    "estimated": settlement.estimated,
+                    "finish_reason": settlement.finish_reason,
+                }),
             ))
         });
         acted(self.settle.clone())
@@ -1063,4 +1069,184 @@ async fn an_image_loader_that_is_cancelled_cancels_the_call() {
         .expect_err("cancelled");
     assert!(error.is_cancelled());
     assert!(server.requests().is_empty());
+}
+
+// a stream the loop cut ------------------------------------------------------
+
+fn cut_short_call_reply() -> Reply {
+    Reply::sse(&[
+        &json!({"choices": [{"delta": {"tool_calls": [{"index": 0, "id": "a",
+            "function": {"name": "A", "arguments": "{\"k\": 1"}}]}}]})
+        .to_string(),
+        &chunk(json!({}), Some("length")),
+        &usage_chunk(12, 30),
+    ])
+}
+
+fn admitted(server: &FakeServer, log: &Log) -> (OpenAiCompatProvider, Admission) {
+    let admission = Admission::new(log);
+    let provider = built(
+        server,
+        ProviderOptions {
+            admission: Some(Arc::new(Admission {
+                log: log.clone(),
+                reserve: admission.reserve.clone(),
+                settle: admission.settle.clone(),
+                release: admission.release.clone(),
+                seen: admission.seen.clone(),
+            })),
+            on_usage: Some(usage_observer(log, None)),
+            ..ProviderOptions::default()
+        },
+    );
+    (provider, admission)
+}
+
+#[tokio::test]
+async fn a_stream_closed_after_its_usage_but_not_as_a_cut_is_released() {
+    let server = FakeServer::start(vec![cut_short_call_reply()]).await;
+    let log = log();
+    let (provider, admission) = admitted(&server, &log);
+    let (cx, _guard) = cx_of(&provider);
+    let mut stream = provider
+        .stream_with_tools(&cx, request())
+        .await
+        .expect("a stream");
+    loop {
+        match stream.next(&cx).await.expect("an item") {
+            Some(StreamItem::Delta(d)) if d.kind == ProviderDeltaKind::ToolUseStop => break,
+            Some(_) => {}
+            None => panic!("no stop"),
+        }
+    }
+    stream.aclose(&cx).await.expect("closed");
+    let events = events(&log);
+    assert_eq!(
+        events.last().map(String::as_str),
+        Some("release res-1 Interrupted (the request ended without a usage report)")
+    );
+    assert!(admission.seen.with(|all| all.is_empty()));
+}
+
+#[tokio::test]
+async fn a_stream_cut_after_its_usage_settles_what_the_server_reported() {
+    let server = FakeServer::start(vec![cut_short_call_reply()]).await;
+    let log = log();
+    let (provider, admission) = admitted(&server, &log);
+    let (cx, _guard) = cx_of(&provider);
+    let mut stream = provider
+        .stream_with_tools(&cx, request())
+        .await
+        .expect("a stream");
+    loop {
+        match stream.next(&cx).await.expect("an item") {
+            Some(StreamItem::Delta(d)) if d.kind == ProviderDeltaKind::ToolUseStop => break,
+            Some(_) => {}
+            None => panic!("no stop"),
+        }
+    }
+    let mut notice = StreamCutNotice {
+        finish_reason: Some("tool_use".into()),
+        ..StreamCutNotice::default()
+    };
+    stream.aclose_cut(&cx, &mut notice).await.expect("closed");
+    let booked = admission.seen.with(|all| all.clone());
+    assert_eq!(booked.len(), 1);
+    // The server sent its finish, so the loop's is not put on the settlement.
+    assert_eq!(booked[0].1["finish_reason"], Value::Null);
+    assert_eq!(booked[0].1["complete"], true);
+    assert_eq!(booked[0].1["estimated"], false);
+    assert_eq!(booked[0].1["usage"]["output_tokens"], 30);
+    assert!(events(&log).iter().all(|e| !e.starts_with("release")));
+    assert!(!notice.estimated);
+    let usage = notice.usage.expect("recorded");
+    assert_eq!(
+        (
+            usage["input_tokens"].as_i64(),
+            usage["output_tokens"].as_i64()
+        ),
+        (Some(12), Some(30))
+    );
+}
+
+#[tokio::test]
+async fn a_stream_cut_mid_output_is_settled_with_an_estimate() {
+    let long = "x".repeat(40);
+    let body: Vec<String> = (0..5)
+        .map(|_| chunk(json!({"content": long}), None))
+        .collect();
+    let parts: Vec<&str> = body.iter().map(String::as_str).collect();
+    let server = FakeServer::start(vec![Reply::sse_ending(&parts, End::Hang)]).await;
+    let log = log();
+    let (provider, admission) = admitted(&server, &log);
+    let (cx, _guard) = cx_of(&provider);
+    let mut stream = provider
+        .stream_with_tools(&cx, request())
+        .await
+        .expect("a stream");
+    for _ in 0..2 {
+        let Some(StreamItem::Delta(d)) = stream.next(&cx).await.expect("an item") else {
+            panic!("no delta")
+        };
+        assert_eq!(d.kind, ProviderDeltaKind::Text);
+    }
+    let mut notice = StreamCutNotice {
+        finish_reason: Some("length".into()),
+        ..StreamCutNotice::default()
+    };
+    stream.aclose_cut(&cx, &mut notice).await.expect("closed");
+    assert!(events(&log).iter().all(|e| !e.starts_with("release")));
+    let booked = admission.seen.with(|all| all.clone());
+    assert_eq!(booked.len(), 1);
+    let settled = &booked[0].1;
+    // The server never finished the call: the settlement carries the loop's.
+    assert_eq!(settled["finish_reason"], "length");
+    assert_eq!(settled["complete"], false);
+    assert_eq!(settled["estimated"], true);
+    assert_eq!(settled["raw"], json!({}));
+    assert!(settled["usage"]["output_tokens"].as_i64() > Some(0));
+    assert!(settled["usage"]["input_tokens"].as_i64() > Some(0));
+    assert!(
+        settled["usage"]
+            .as_object()
+            .expect("a map")
+            .values()
+            .all(Value::is_number)
+    );
+    assert!(
+        events(&log)
+            .iter()
+            .any(|e| e.starts_with("usage fake m-1 stream"))
+    );
+    assert!(notice.estimated);
+    assert_eq!(notice.usage.as_ref(), settled["usage"].as_object());
+}
+
+#[tokio::test]
+async fn a_stream_cut_before_any_output_releases_its_reservation_as_interrupted() {
+    let chunks = [
+        chunk(json!({"role": "assistant"}), None),
+        chunk(json!({"content": "x"}), None),
+    ];
+    let parts: Vec<&str> = chunks.iter().map(String::as_str).collect();
+    let server = FakeServer::start(vec![Reply::sse_ending(&parts, End::Hang)]).await;
+    let log = log();
+    let (provider, admission) = admitted(&server, &log);
+    let (cx, _guard) = cx_of(&provider);
+    let mut stream = provider
+        .stream_with_tools(&cx, request())
+        .await
+        .expect("a stream");
+    let Some(StreamItem::Delta(first)) = stream.next(&cx).await.expect("an item") else {
+        panic!("no delta")
+    };
+    assert_eq!(first.kind, ProviderDeltaKind::Progress);
+    let mut notice = StreamCutNotice::default();
+    stream.aclose_cut(&cx, &mut notice).await.expect("closed");
+    assert_eq!(
+        events(&log).last().map(String::as_str),
+        Some("release res-1 Interrupted (the request ended without a usage report)")
+    );
+    assert!(admission.seen.with(|all| all.is_empty()));
+    assert_eq!(notice.usage, None);
 }

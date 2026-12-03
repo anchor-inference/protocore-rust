@@ -1305,6 +1305,28 @@ fn ready_now(engine: &QueryEngine) -> f64 {
     engine.timer().now().as_secs_f64()
 }
 
+/// `_with_stream_cut(payload, result)`: `payload` marked `stream_cut` when the
+/// run stopped reading the message.
+///
+/// The finish reason stays the provider's when the stream got as far as
+/// sending one, so a length finish is still a length finish; a cut made while
+/// the model was still writing reads `tool_use`, and this mark is what says
+/// the runtime ended it. A message cut because it had only reasoned reads
+/// `length` and carries `stream_cut_reason` too, so it is not taken for the
+/// output cap. A message read to its end carries no mark at all.
+fn with_stream_cut(
+    mut payload: Map<String, Value>,
+    result: &stream::StreamAttemptResult,
+) -> Map<String, Value> {
+    if result.stream_cut {
+        payload.insert("stream_cut".into(), Value::Bool(true));
+        if let Some(reason) = result.stream_cut_reason.as_deref() {
+            payload.insert("stream_cut_reason".into(), Value::from(reason));
+        }
+    }
+    payload
+}
+
 /// The end of a stream attempt that finished (`query.py:3756-3779`): its
 /// usage committed and `response_received` fired, each event yielded.
 async fn finish_attempt(
@@ -1329,11 +1351,14 @@ async fn finish_attempt(
         engine,
         cx,
         HookEvent::ResponseReceived,
-        obj(json!({
-            "finish_reason": result.finish_reason,
-            "tool_call_count": result.tool_calls.len(),
-            "text_length": result.text_buffer.chars().count(),
-        })),
+        with_stream_cut(
+            obj(json!({
+                "finish_reason": result.finish_reason,
+                "tool_call_count": result.tool_calls.len(),
+                "text_length": result.text_buffer.chars().count(),
+            })),
+            result,
+        ),
     )
     .await?;
     if let Some(evt) = evt {
@@ -1441,6 +1466,13 @@ pub async fn stream_one_assistant_message(
         });
         // What the last message admitted does not carry over: the limit is per
         // message, and call ids repeat from one message to the next.
+        // A message that inherits another's count - the re-ask of a cut call, or
+        // the same message entered again - is read to its end: whether it is
+        // whole or cut again decides what the admission owes it and what the
+        // message after it inherits, so its stream is never stopped early.
+        let message_inherits_count = engine
+            .slots()
+            .with_unwitnessed(|r: &mut dispatch::RoundState| r.message_calls_carried);
         engine
             .slots()
             .with_unwitnessed(|r: &mut dispatch::RoundState| {
@@ -1516,12 +1548,17 @@ pub async fn stream_one_assistant_message(
             }
             // `_drive_one_stream`, then the usage and `response_received`;
             // a raise of any of them is the attempt's (`:3746-3791`).
+            let call_cut = !(message_inherits_count
+                || engine
+                    .slots()
+                    .with_unwitnessed(|r: &mut dispatch::RoundState| r.message_calls_carried));
             let end = match stream::drive_one_stream(
                 engine,
                 cx,
                 &current_context,
                 &mut result,
                 tool_results_ready_at,
+                call_cut,
             )
             .await
             {
@@ -1741,16 +1778,19 @@ pub async fn stream_one_assistant_message(
             engine,
             cx,
             HookEvent::TurnEnd,
-            obj(json!({
-                "assistant_message_idx": f.assistant_message_idx,
-                "finish_reason": stream_result.finish_reason,
-                "tool_call_count": if f.message_closed {
-                    stream_result.tool_calls.len()
-                } else {
-                    pending_tool_calls.len()
-                },
-                "terminal": f.terminal_yielded,
-            })),
+            with_stream_cut(
+                obj(json!({
+                    "assistant_message_idx": f.assistant_message_idx,
+                    "finish_reason": stream_result.finish_reason,
+                    "tool_call_count": if f.message_closed {
+                        stream_result.tool_calls.len()
+                    } else {
+                        pending_tool_calls.len()
+                    },
+                    "terminal": f.terminal_yielded,
+                })),
+                &stream_result,
+            ),
         )
         .await?;
         if let Some(evt) = evt {
@@ -1778,6 +1818,7 @@ pub async fn stream_one_assistant_message(
                 max_messages,
                 current_context,
                 leave: false,
+                stream_cut: stream_result.stream_cut,
             };
             end_message_with_results(engine, cx, &flags, &policies, &mut end).await?;
             max_messages = end.max_messages;
@@ -1808,6 +1849,7 @@ pub async fn stream_one_assistant_message(
                 t.reasoning_emitted = !reasoning_buffer.is_empty();
                 t.reasoning_chars = reasoning_buffer.chars().count() as i64;
                 t.finish_reason = finish_reason.clone();
+                t.stream_cut_reason = stream_result.stream_cut_reason.clone();
                 t.tool_calls_pending = tool_calls_pending;
                 t.tool_results_ready = tool_results_ready;
                 t.record_partial_attempt = Some(partial);
@@ -1904,6 +1946,7 @@ pub async fn stream_one_assistant_message(
                     max_messages,
                     current_context,
                     leave: false,
+                    stream_cut: stream_result.stream_cut,
                 };
                 end_message_with_results(engine, cx, &flags, &policies, &mut end).await?;
                 max_messages = end.max_messages;
@@ -2009,6 +2052,7 @@ pub async fn stream_one_assistant_message(
             max_messages,
             current_context,
             leave: false,
+            stream_cut: stream_result.stream_cut,
         };
         end_message_with_results(engine, cx, &flags, &policies, &mut end).await?;
         max_messages = end.max_messages;
@@ -2033,6 +2077,8 @@ pub struct MessageEnd {
     pub current_context: RoundContext,
     /// Whether the driver returns instead of opening another message.
     pub leave: bool,
+    /// The run stopped reading the message, so its usage may be an estimate.
+    pub stream_cut: bool,
 }
 
 /// `_end_message_with_results(engine, flags, policies, end)` (`query.py:5042`):
@@ -2051,16 +2097,18 @@ pub async fn end_message_with_results(
     end: &mut MessageEnd,
 ) -> Result<(), TurnError> {
     let usage = engine.total_usage();
-    let stop = turn_event(
-        engine,
-        EventType::MessageStop,
-        obj(json!({
-            "turn_id": engine.turn_id(),
-            "stop_reason": StopReason::ToolUse.as_str(),
-            "tokens_used": tokens_used_payload(&usage),
-            "cache_hit_rate": usage.this_turn_cache_hit_rate(),
-        })),
-    );
+    let mut stop_payload = obj(json!({
+        "turn_id": engine.turn_id(),
+        "stop_reason": StopReason::ToolUse.as_str(),
+        "tokens_used": tokens_used_payload(&usage),
+        "cache_hit_rate": usage.this_turn_cache_hit_rate(),
+    }));
+    if end.stream_cut {
+        // The usage of a message the run stopped reading may be its own
+        // estimate; the numbers stay numbers and this says so.
+        stop_payload.insert("stream_cut".into(), Value::Bool(true));
+    }
+    let stop = turn_event(engine, EventType::MessageStop, stop_payload);
     yield_event(engine, cx, stop).await?;
 
     // The compaction gate after the results landed (`:4833-4855`).

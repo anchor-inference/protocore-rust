@@ -36,6 +36,7 @@ const EXHAUSTIVE: &[&str] = &[
     "protocore/src/contracts/llm.rs::LLMStreamEvent",
     "protocore/src/contracts/llm.rs::LLMResponse",
     "protocore/src/contracts/llm.rs::VisionSupport",
+    "protocore/src/contracts/llm.rs::StreamCutNotice",
     "protocore/src/contracts/middleware.rs::LifecycleScope",
     "protocore/src/contracts/middleware.rs::LifecycleDecision",
     "protocore/src/contracts/middleware.rs::LifecycleFailure",

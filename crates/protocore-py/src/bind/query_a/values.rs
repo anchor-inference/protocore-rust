@@ -38,6 +38,7 @@ crate::bind::contracts_core::dataclass::mutable_dataclass!(
     (0, max_messages, set_max_messages),
     (1, current_context, set_current_context),
     (2, leave, set_leave),
+    (3, stream_cut, set_stream_cut),
 );
 
 /// `re.compile(source, flags)`.

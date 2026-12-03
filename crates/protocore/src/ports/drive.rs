@@ -416,4 +416,19 @@ pub trait PortStream<T>: Send {
     fn next<'a>(&'a mut self, cx: &CallCx) -> PortFuture<'a, Option<T>>;
     /// `await it.aclose()`; the stream yields nothing afterwards.
     fn aclose<'a>(&'a mut self, cx: &CallCx) -> PortFuture<'a, ()>;
+
+    /// `aclose()` under `closing_as_stream_cut(notice)`: the loop stops
+    /// reading a message and closes the provider's stream as a stream cut. A
+    /// provider that accounts for the cut call settles it and records what it
+    /// settled on `notice`; a stream that does not, and every stream that is
+    /// not a provider's, closes as it always did. A stream that holds another
+    /// stream closes it as a cut too.
+    fn aclose_cut<'a>(
+        &'a mut self,
+        cx: &CallCx,
+        notice: &'a mut crate::contracts::llm::StreamCutNotice,
+    ) -> PortFuture<'a, ()> {
+        let _ = notice;
+        self.aclose(cx)
+    }
 }

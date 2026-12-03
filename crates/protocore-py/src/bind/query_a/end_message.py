@@ -18,7 +18,12 @@ def build(native):
         from protocore.contracts.turn_policy import TurnCoordinate, TurnDirective
         from protocore.runtime import query as _query
 
-        yield _query._policy_message_stop(engine, "tool_use")
+        stop = _query._policy_message_stop(engine, "tool_use")
+        if end.stream_cut:
+            # The usage of a message the run stopped reading may be its own
+            # estimate; the numbers stay numbers and this says so.
+            stop.payload["stream_cut"] = True
+        yield stop
 
         if engine.config.rc.compaction_per_iteration_enabled:
             await _query._calibrate_near_compaction_trigger(engine)

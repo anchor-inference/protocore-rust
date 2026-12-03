@@ -906,7 +906,15 @@ depends on the pin's behaviour here gets the wheel's without a word.
     iterations - before or after `turn_end`, `run_finalize` and the
     consumer's next line, as the loop schedules it. Nothing tells the host:
     the events, values and state of the turn are the same, and only the
-    moment of the provider's own cleanup differs
+    moment of the provider's own cleanup differs. A stream the turn cuts
+    (`stream_tool_call_cut_enabled`, `reasoning_only_stream_cut_ratio`) is closed
+    by the turn itself, as the pin closes it, under `stream_cut_notice()`; what
+    the provider holds behind its generator (an HTTP response's chain of async
+    generators, one finalizer task of the loop for each link) is let go on the
+    loop's iterations after that, and the native turn makes fewer of them than
+    the pin, so the pin's scenario that asserts the response body closed right
+    after the run (`test_a_cut_made_after_the_server_reported_its_usage_charges_that_usage`)
+    is answered by `test_stream_cut_provider.py`
     (`test_stream_provider_close_moment.py`: read to its end first, closed
     once, by the end of the loop). Why not removed: closing the stream at a
     fixed point of the turn would be one more call into the host on every

@@ -132,6 +132,10 @@
    "function",
    "co"
   ],
+  "protocore.runtime.soft_stop:report_refusals": [
+   "function",
+   "co"
+  ],
   "protocore.runtime.subagent_budget:SubagentTreeBudget.acquire": [
    "method",
    "co"

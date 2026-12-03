@@ -108,6 +108,32 @@ the answer and the suppression of meta text. A reasoning item of the provider
 is kept on the result and reaches the next request. The stop flag is read before
 each delta is acted on (`query.py:5436`).
 
+### The cuts of a stream
+
+`drive_one_stream` reads the stream through two watches (`StreamCallWatch`, `ReasoningOnlyWatch`,
+`query.py:6091`, `:6356`), each stopping it where the pin does and nowhere else; the final answer is
+read and shown as it arrives, nothing holds it back.
+
+- The tool-call watch exists when `stream_tool_call_cut_enabled` is on, the message does not inherit
+  another's count and `stream_call_room` finds a bound (`max_tool_calls_per_turn` less what the message
+  was admitted for, the run's tool-call budget; none while a wind-down is in force). The request carries
+  the room as `close_finished_tool_calls_after`. `pass` holds the frames of a call that starts once the
+  room and one more have started and lets them through whole when their stop arrives before the cut;
+  after the cut only what the stream has finished (`finishing`) is read, and an error of the stream
+  after the cut ends the read (the calls kept are whole). `completed` counts a call that is whole
+  (neither `truncated_by_output_cap` nor `args_partial_truncated`) and cuts after the one past the room.
+- The reasoning-only watch exists when the ratio is set, the run is not in deep mode, the request asks for
+  thinking, no terminal call is being forced and the reasoning-only recovery would retry the cut
+  (`reasoning_cut_retries`). It estimates the reasoning read only once enough characters have arrived
+  to reach the limit at the densest ratio; the delta that reaches the limit is read into the message and
+  the stream stops at the next reasoning delta, unless an answer, a call or a delta with `answer_follows`
+  came first.
+- A cut stream is closed through `PortStream::aclose_cut` with a `StreamCutNotice` (the finish the loop
+  gives the message), the usage of the cut is the provider's (when it settled) or the run's estimate
+  (`charge_cut_stream_usage`, logged as `query.<kind>.estimated_usage`), and the attempt carries
+  `stream_cut` and `stream_cut_reason` to `response_received`, `turn_end`, the `message_stop` of a message
+  that made calls and the `TurnContext` of the empty-turn seam.
+
 ### Idle watchdog
 
 `IdleWatchdog` is `_iter_with_idle_watchdog` (`query.py:6170`), and

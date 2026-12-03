@@ -33,7 +33,12 @@ use crate::runtime::tool_surface::{read_tool_surface, tool_surface_tokens};
 const NEVER_AGAIN: Duration = Duration::from_secs(100 * 365 * 24 * 60 * 60);
 
 /// Request fields a request's size does not depend on.
-const SIZE_INDEPENDENT_FIELDS: [&str; 3] = ["max_tokens", "temperature", "observability"];
+const SIZE_INDEPENDENT_FIELDS: [&str; 4] = [
+    "max_tokens",
+    "temperature",
+    "observability",
+    "close_finished_tool_calls_after",
+];
 
 /// `extra` keys that move between iterations without changing the render.
 const RENDER_NEUTRAL_EXTRA_KEYS: [&str; 3] = [

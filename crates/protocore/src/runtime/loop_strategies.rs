@@ -1149,6 +1149,18 @@ impl PortStream<ProviderDelta> for NormalisedDeltas<'_> {
             await_port(&cx, self.upstream.aclose(&cx)).await
         })
     }
+
+    fn aclose_cut<'a>(
+        &'a mut self,
+        cx: &CallCx,
+        notice: &'a mut crate::contracts::llm::StreamCutNotice,
+    ) -> PortFuture<'a, ()> {
+        let cx = cx.fork();
+        crate::ports::native(async move {
+            self.opened = Opened::Over;
+            await_port(&cx, self.upstream.aclose_cut(&cx, notice)).await
+        })
+    }
 }
 
 /// Return the loop strategy for `run_mode` - the SINGLE branch point.

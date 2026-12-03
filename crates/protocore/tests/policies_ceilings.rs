@@ -15,7 +15,7 @@ pub mod support;
 use std::sync::Arc;
 
 use protocore::contracts::runtime_constants::LoopConstants;
-use protocore::contracts::turn_policy::{TurnCoordinate, TurnDirective};
+use protocore::contracts::turn_policy::{STREAM_CUT_REASONING_ONLY, TurnCoordinate, TurnDirective};
 use protocore::runtime::loop_state::LoopState;
 use protocore::runtime::turn_policies::NativeTurnPolicy;
 use protocore::runtime::turn_policies::empty_model_turn::{
@@ -438,10 +438,10 @@ fn empty(rc: LoopConstants) -> Empty {
         append_reasoning_cut_nudge: effect(&log, "append_reasoning_cut_nudge"),
         reasoning_cut_event: {
             let log = log.clone();
-            Arc::new(move |_, _, round, change, chars| {
+            Arc::new(move |_, _, round, change, chars, reason| {
                 note(
                     &log,
-                    format!("reasoning_cut_event:{round}:{change}:{chars}"),
+                    format!("reasoning_cut_event:{round}:{change}:{chars}:{reason:?}"),
                 );
                 Ok(tag_event("reasoning_cut_event"))
             })
@@ -596,7 +596,31 @@ fn a_reasoning_only_length_cut_lowers_the_effort_and_nudges_once() {
             "cut_rounds.charge",
             "reasoning_cut_step:1",
             "append_reasoning_cut_nudge",
-            "reasoning_cut_event:1:effort lowered:77",
+            "reasoning_cut_event:1:effort lowered:77:None",
+        ]
+    );
+    let got = outcome(&turn);
+    assert_eq!(got.directive, TurnDirective::RestartTurn);
+    assert_eq!(got.reason, "reasoning_length_cut_retry");
+}
+
+#[test]
+fn a_round_the_run_cut_short_of_the_cap_is_retried_without_the_nudge() {
+    // The nudge says the output limit was reached; a round the run stopped
+    // reading did not reach it. The change is made all the same, and the event
+    // says why the round was cut.
+    let e = empty(LoopConstants::default());
+    let mut turn = thinking_only(&e, "length");
+    turn.stream_cut_reason = Some(STREAM_CUT_REASONING_ONLY.to_owned());
+    let events = e.rig.apply(&e.policy, &turn);
+    assert_eq!(tags(&events), ["reasoning_cut_event"]);
+    assert_eq!(
+        e.rig.calls(),
+        [
+            "forcing_terminal_call",
+            "cut_rounds.charge",
+            "reasoning_cut_step:1",
+            "reasoning_cut_event:1:effort lowered:77:Some(\"reasoning_only\")",
         ]
     );
     let got = outcome(&turn);

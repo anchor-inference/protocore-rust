@@ -57,13 +57,14 @@ mutable_dataclass!(
     (9, tool_calls_pending, set_tool_calls_pending),
     (10, pending_tool_calls, set_pending_tool_calls),
     (11, finish_reason, set_finish_reason),
-    (12, stream_error, set_stream_error),
-    (13, reasoning_chars, set_reasoning_chars),
-    (14, tool_results_ready, set_tool_results_ready),
-    (15, record_partial_attempt, set_record_partial_attempt),
-    (16, cancel_checkpoint, set_cancel_checkpoint),
-    (17, stream_repeat_guard, set_stream_repeat_guard),
-    (18, dispatched_tools, set_dispatched_tools),
+    (12, stream_cut_reason, set_stream_cut_reason),
+    (13, stream_error, set_stream_error),
+    (14, reasoning_chars, set_reasoning_chars),
+    (15, tool_results_ready, set_tool_results_ready),
+    (16, record_partial_attempt, set_record_partial_attempt),
+    (17, cancel_checkpoint, set_cancel_checkpoint),
+    (18, stream_repeat_guard, set_stream_repeat_guard),
+    (19, dispatched_tools, set_dispatched_tools),
 );
 
 /// The default for a callback the loop did not offer at this coordinate.
@@ -100,6 +101,10 @@ pub(crate) fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
     ns.add_class::<PyTurnFlags>()?;
     ns.add_class::<PyTurnPolicyOutcome>()?;
     ns.add_class::<PyTurnContext>()?;
+    ns.add(
+        "STREAM_CUT_REASONING_ONLY",
+        protocore::contracts::turn_policy::STREAM_CUT_REASONING_ONLY,
+    )?;
     add_function(&ns, MODULE, wrap_pyfunction!(_do_nothing, &ns)?)?;
     add_function(&ns, MODULE, wrap_pyfunction!(_nothing_repeated, &ns)?)?;
     add_function(&ns, MODULE, wrap_pyfunction!(_no_events, &ns)?)?;
