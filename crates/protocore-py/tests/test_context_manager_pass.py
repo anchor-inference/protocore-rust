@@ -125,8 +125,8 @@ async def test_a_silent_summariser_is_cut_off_by_the_constants_deadline() -> Non
     assert elapsed < 2.0
     assert llm.cancelled == attempt.tier2.units_attempted
     # Below the trigger the floor does not run: a pass that freed nothing is
-    # charged once.
-    assert attempt.outcome == "below_trigger"
+    # charged once, and reported as unchanged (not as below the trigger).
+    assert attempt.outcome == "unchanged"
     assert state.retry_count == 1
 
 

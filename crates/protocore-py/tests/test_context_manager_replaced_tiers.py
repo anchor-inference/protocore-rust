@@ -106,7 +106,8 @@ async def test_the_floor_is_called_with_the_history_and_the_constants_positional
     assert args[0] is history and args[1] is manager._rc
     assert set(kwargs) == {
         "free_target_tokens", "keep_recent_turns", "protect_tail_from_index",
-        "compact_seeded_history", "ledger", "roles", "blob_store", "tenant_id",
+        "compact_seeded_history", "seeds_first_keep_turns", "seeded_answers_budget_tokens", "ledger", "roles",
+        "blob_store", "tenant_id",
     }
 
 

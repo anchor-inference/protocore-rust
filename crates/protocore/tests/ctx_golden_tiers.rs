@@ -660,15 +660,6 @@ async fn floor_case(case: &str, history: &[Arc<Message>], input: &Value, observe
     );
 }
 
-fn idx_set(items: &Value) -> HashSet<usize> {
-    items
-        .as_array()
-        .unwrap()
-        .iter()
-        .map(|v| v.as_u64().unwrap() as usize)
-        .collect()
-}
-
 fn opt_i64(v: &Value) -> Option<i64> {
     v.as_i64()
 }

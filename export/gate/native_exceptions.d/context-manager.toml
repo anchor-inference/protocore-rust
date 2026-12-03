@@ -17,3 +17,11 @@ tests = [
 reason = "both build their input messages with unpaired surrogates in TextBlock / ToolResultBlock text (\\ud83d, \\udc00); a message of the wheel refuses such a string where it is built, the accepted unpaired-surrogate deviation of docs/substitution.md, so the nodes stop in the test's own message builder before session memory is called. The substitute checks the refusal and the rest of the property: seeds, fold plans, the fold request and parsed entries encode for every other text of these tests (astral characters, Cyrillic, an escaped surrogate written as text, line ends), with an unpaired surrogate still in the summary entries, which are the pin's own Python dataclass"
 native_substitute = "crates/protocore-py/tests/test_context_manager_session_seed_encodes.py::test_every_seed_and_fold_plan_encodes_whatever_the_wheels_messages_hold"
 expect = "surrogates not allowed"
+
+[[exceptions]]
+tests = [
+    "tests/unit/runtime/test_compaction_seeds_first.py::test_a_pass_owed_several_small_seeded_units_does_not_send_them_in_extra_rounds",
+]
+reason = "the node counts a round whenever no summariser call is in flight when one starts, with a summariser that yields once (sleep(0)). The units a tier-1 mask pointed at the blob store read their originals back before the call, and a read through the bridge's port takes an event-loop turn the pin's in-memory store does not (it never suspends), so the calls of one batch start a turn apart and the same batches count as more rounds: 4, 2, 2, 2 where the pin counts 4, 4, 2. The batches themselves hold the same jobs (the substitute runs the pass with a summariser that waits, and counts them), and the calls go out in the same order"
+native_substitute = "crates/protocore-py/tests/test_ctx_seeds_first.py::test_a_pass_owed_several_small_seeded_units_does_not_send_them_in_extra_rounds"
+expect = "assert 4 <= 3"

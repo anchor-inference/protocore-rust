@@ -79,7 +79,7 @@ pub(crate) struct PyOperatorQuote {
 
 impl PyOperatorQuote {
     fn fields<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyTuple>> {
-        Ok(PyTuple::new(
+        PyTuple::new(
             py,
             [
                 PyString::new(py, &self.inner.text).into_any(),
@@ -87,7 +87,7 @@ impl PyOperatorQuote {
                 PyString::new(py, &self.inner.label).into_any(),
                 PyBool::new(py, self.inner.seeded).to_owned().into_any(),
             ],
-        )?)
+        )
     }
 }
 

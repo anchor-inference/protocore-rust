@@ -1714,6 +1714,10 @@ fn floor_has_work(
 /// `removable_indices(history, rc, *, ...)`.
 #[pyfunction]
 #[pyo3(signature = (history, rc, *, keep_recent_turns=None, protect_tail_from_index=None, compact_seeded_history=false, seeds_first_keep_turns=None, seeded_answers_budget_tokens=None))]
+#[allow(
+    clippy::too_many_arguments,
+    reason = "the pin's keyword-only signature, keyword for keyword"
+)]
 fn removable_indices<'py>(
     py: Python<'py>,
     history: &Bound<'py, PyAny>,

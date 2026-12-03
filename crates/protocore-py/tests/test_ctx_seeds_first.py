@@ -158,13 +158,13 @@ async def test_a_pass_owed_several_small_seeded_units_does_not_send_them_in_extr
             super().__init__()
             self.in_flight = 0
             self.rounds = 0
-            self.calls = 0
+            self.sent = 0
 
         async def complete_text(self, request: LLMRequest) -> LLMResponse:
             if self.in_flight == 0:
                 self.rounds += 1
             self.in_flight += 1
-            self.calls += 1
+            self.sent += 1
             try:
                 await asyncio.sleep(0.03)
                 self.queue_response(text="## Progress\ncondensed")
@@ -197,5 +197,5 @@ async def test_a_pass_owed_several_small_seeded_units_does_not_send_them_in_extr
     attempt = await manager.run_compaction(
         history=history, compaction_state=CompactionState(), tenant_id="t", model_name="m", overhead_tokens=1_000
     )
-    assert attempt.tier2 is not None and llm.calls >= 5
-    assert llm.rounds <= -(-llm.calls // 4) + 1, (llm.calls, llm.rounds)
+    assert attempt.tier2 is not None and llm.sent >= 5
+    assert llm.rounds <= -(-llm.sent // 4) + 1, (llm.sent, llm.rounds)

@@ -723,6 +723,10 @@ fn _bounded_span(
 /// seeded_answers_budget_tokens=None)`.
 #[pyfunction]
 #[pyo3(signature = (history, rc, *, keep_recent_turns, protect_tail_from_index, compact_seeded_history, seeds_first_keep_turns=None, seeded_answers_budget_tokens=None))]
+#[allow(
+    clippy::too_many_arguments,
+    reason = "the pin's keyword-only signature, keyword for keyword"
+)]
 fn _floor_units<'py>(
     py: Python<'py>,
     history: &Bound<'py, PyAny>,
