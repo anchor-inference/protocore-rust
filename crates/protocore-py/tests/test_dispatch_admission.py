@@ -17,7 +17,8 @@ from typing import Any
 import pytest
 
 from protocore.contracts.llm import LLMRequest, LLMStreamEvent
-from protocore.contracts.runtime_constants import LoopConstants, override_text
+from protocore.contracts import runtime_constants as _rc
+from protocore.contracts.runtime_constants import LoopConstants
 from protocore.contracts.tools import Tool, ToolContext
 from protocore.contracts.types import (
     Message,
@@ -183,7 +184,9 @@ def test_the_admission_names_read_what_the_pin_reads() -> None:
     from protocore.runtime.turn_policies import truncated_tool_call as t
 
     engine = _engine(_Scripted(), _Note(), max_tool_calls_per_turn=2)
-    calls = [type("C", (), {"id": str(i), "name": "Note"})() for i in range(4)]
+    from protocore.contracts.types import ToolCall
+
+    calls = [ToolCall(id=str(i), name="Note", arguments={}) for i in range(4)]
     assert q._calls_not_admitted(engine, calls, whole_message=False) == {
         "2": t.NOT_ADMITTED_PER_MESSAGE,
         "3": t.NOT_ADMITTED_PER_MESSAGE,
@@ -193,6 +196,7 @@ def test_the_admission_names_read_what_the_pin_reads() -> None:
 
 
 def test_a_text_the_host_blanked_reads_as_its_default() -> None:
+    override_text = _rc.override_text
     rc = LoopConstants(tool_call_per_message_refusal_text="  ")
     assert override_text(rc, "tool_call_per_message_refusal_text") == (
         "Not run: per-message tool call limit ({limit}) reached."
