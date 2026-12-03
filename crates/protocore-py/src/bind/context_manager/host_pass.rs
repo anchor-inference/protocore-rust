@@ -92,6 +92,9 @@ pub(crate) fn start(
         kwargs.set_item("llm_tiers", call.llm_tiers)?;
     }
     kwargs.set_item("overhead_tokens", call.overhead_tokens)?;
+    if !call.reactive {
+        kwargs.set_item("measured_prompt_tokens", call.measured_prompt_tokens)?;
+    }
     let exhausted = facade_attr(py, COMPACTION, "CompactionExhaustedError")?;
     Ok(helper(py)?.call1((method, kwargs, exhausted))?.unbind())
 }

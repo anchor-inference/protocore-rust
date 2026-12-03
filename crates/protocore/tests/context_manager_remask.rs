@@ -138,6 +138,7 @@ async fn the_seeded_turn_gives_way_first_and_is_not_counted_as_fixed() {
             keep_recent_turns: None,
             protect_tail_from_index: Some(protect),
             compact_seeded_history: false,
+            ..FloorOptions::default()
         },
     );
     let kept: Vec<Arc<Message>> = history
@@ -158,6 +159,7 @@ async fn the_seeded_turn_gives_way_first_and_is_not_counted_as_fixed() {
         llm_tiers: false,
         overhead_tokens: overhead,
         reactive: false,
+        measured_prompt_tokens: None,
     };
     let attempt = mgr
         .run_compaction(&cx, &mut history, &mut state, None, &request)

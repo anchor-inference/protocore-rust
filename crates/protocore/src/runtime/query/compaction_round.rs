@@ -448,6 +448,7 @@ pub async fn run_compaction_into(
         llm_tiers,
         overhead_tokens: engine.request_overhead_tokens(),
         reactive: false,
+        measured_prompt_tokens: Some(engine.prompt_tokens_now()),
     };
     let outcome = if let Some(host) = host_manager(engine) {
         host_pass(engine, cx, host, force, &request, model.as_ref())
@@ -763,6 +764,7 @@ pub async fn handle_context_window_exceeded(
         llm_tiers: true,
         overhead_tokens: engine.request_overhead_tokens(),
         reactive: true,
+        measured_prompt_tokens: None,
     };
     let outcome = if let Some(host) = host_manager(engine) {
         host_pass(engine, cx, host, true, &request, model.as_ref())
@@ -888,6 +890,7 @@ async fn host_pass(
         protect_tail_from_index: request.protect_tail_from_index,
         llm_tiers: request.llm_tiers,
         overhead_tokens: request.overhead_tokens,
+        measured_prompt_tokens: request.measured_prompt_tokens,
     };
     Ok(match host.host_compaction_pass(cx, call).await {
         Ok(Ok(attempt)) => Ok(attempt),

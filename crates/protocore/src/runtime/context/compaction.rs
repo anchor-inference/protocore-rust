@@ -42,7 +42,7 @@ use crate::ports::drive::CallCx;
 use crate::ports::stores::BlobStore;
 use crate::runtime::context::budgets::derive_budgets;
 use crate::runtime::context::carrier::py_split_join;
-use crate::runtime::context::ledger::{Ledger, distinct_lines};
+use crate::runtime::context::ledger::{Ledger, distinct_lines, is_seeded_message};
 use crate::runtime::result_eviction::{CloneWithout, tool_names_by_call_id};
 use crate::runtime::token_counting::estimate_tokens;
 use crate::runtime::wire_format::{
@@ -72,9 +72,10 @@ pub use summariser::{
 pub use tier2::{Tier2Options, prune_failed_anchor_keys, run_tier2_summarisation, tier2_has_work};
 pub use units::{
     SummarisationUnit, build_summarisation_units, clip_middle, compaction_wrapper_floor_tokens,
-    first_user_turn_index, is_compaction_artefact, is_plain_operator_turn, operator_turn_indices,
-    render_span_for_summary, session_history_seed_indices, summariser_input_cap,
-    wrap_compaction_summary,
+    expected_summary_tokens, first_user_turn_index, is_compaction_artefact, is_operator_words,
+    is_plain_operator_turn, is_seeded_turn_start, is_text_only_assistant, operator_turn_indices,
+    render_span_for_summary, seed_protected_indices, seeded_answer_indices, seeds_eligible,
+    session_history_seed_indices, summariser_input_cap, wrap_compaction_summary,
 };
 
 /// The history a tier rewrites in place.
@@ -788,7 +789,7 @@ impl Tier1Pass<'_> {
                     .filter(|r| !r.is_empty())
                     .map(|r| format!("blob {r}"))
                     .unwrap_or_default();
-                ledger.absorb_result(result, &name, &source);
+                ledger.absorb_result(result, &name, &source, is_seeded_message(&message));
             }
             if let Some(created) = created {
                 self.refs_created.push(created);
