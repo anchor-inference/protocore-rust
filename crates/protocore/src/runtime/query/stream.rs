@@ -790,7 +790,7 @@ pub async fn drive_one_stream(
     // The request the stream is opened with, read again for the usage's
     // calibration below: shared with the provider, not copied for it.
     let calibration_request = Arc::new(match call_watch.as_ref() {
-        Some(watch) => watch.request(&request),
+        Some(watch) => watch.request(request),
         None => request,
     });
 
@@ -859,7 +859,7 @@ pub async fn drive_one_stream(
                     let cut_made = call_watch.as_ref().is_some_and(|watch| watch.cut);
                     let next = match outcome {
                         Timed::Elapsed if cut_made => {
-                            warn_failed_after_cut(engine, "TimeoutError");
+                            warn_failed_after_cut(engine, IDLE_ERROR_CLASS);
                             break 'deltas;
                         }
                         Timed::Elapsed => {
@@ -870,6 +870,12 @@ pub async fn drive_one_stream(
                     let item = match next {
                         Ok(item) => item,
                         Err(error) if cut_made && !error.is_cancelled() => {
+                            // The watchdog turns a `TimeoutError` of the stream into its
+                            // own idle error before `read` sees it.
+                            if error.is_instance(TIMEOUT_ERROR) {
+                                warn_failed_after_cut(engine, IDLE_ERROR_CLASS);
+                                break 'deltas;
+                            }
                             warn_failed_after_cut(
                                 engine,
                                 error
@@ -922,11 +928,17 @@ pub async fn drive_one_stream(
                 // `_StreamCallWatch.read`: the frames of the calls past the room are
                 // held back, and what is let through is read in order.
                 match call_watch.as_mut() {
-                    Some(watch) => {
-                        ready.extend(watch.pass(delta));
+                    Some(watch)
+                        if delta
+                            .tool_call_id
+                            .as_deref()
+                            .is_some_and(|id| !id.is_empty()) =>
+                    {
+                        watch.pass_into(delta, &mut ready);
                         continue;
                     }
-                    None => delta,
+                    // Nothing of a tool call's is held, so the delta goes on as it is.
+                    _ => delta,
                 }
             }
         };
@@ -1037,8 +1049,11 @@ pub async fn drive_one_stream(
                         .tool_call_id
                         .as_deref()
                         .is_some_and(|id| !id.is_empty())
-                    && let Some(call) = result.with(|r| r.tool_calls.last().cloned())
-                    && watch.completed(&call)
+                    && result.with(|r| {
+                        r.tool_calls
+                            .last()
+                            .is_some_and(|call| watch.completed(call))
+                    })
                 {
                     let kept = result.with(|r| {
                         r.stream_cut = true;
@@ -1056,10 +1071,7 @@ pub async fn drive_one_stream(
     if let Some(watch) = call_watch.as_ref().filter(|watch| watch.cut) {
         // Closed as a cut, so a provider that keeps a spend ledger settles the
         // call instead of releasing it, and says what it settled.
-        let mut notice = crate::contracts::llm::StreamCutNotice {
-            finish_reason: Some("tool_use".into()),
-            ..Default::default()
-        };
+        let mut notice = crate::contracts::llm::StreamCutNotice::new(Some("tool_use".into()));
         close_as_cut(&mut stream, cx, &mut notice).await?;
         if result.with(|r| r.finish_reason.is_none()) {
             // Stopped while the model was writing: the message is one that
@@ -1083,10 +1095,7 @@ pub async fn drive_one_stream(
         // reasoning-only round cut short of its answer, which is what the
         // output cap would have made of it, and is marked as the run's cut so
         // neither a host nor the recovery takes it for the cap.
-        let mut notice = crate::contracts::llm::StreamCutNotice {
-            finish_reason: Some("length".into()),
-            ..Default::default()
-        };
+        let mut notice = crate::contracts::llm::StreamCutNotice::new(Some("length".into()));
         close_as_cut(&mut stream, cx, &mut notice).await?;
         result.with(|r| {
             r.finish_reason = notice.finish_reason.clone();
@@ -1353,7 +1362,7 @@ impl StreamCallWatch {
             engine: engine.clone(),
             room,
             budget_left,
-            keep: room + 1,
+            keep: room.saturating_add(1),
             started: 0,
             completed: 0,
             open: std::collections::HashSet::new(),
@@ -1365,47 +1374,71 @@ impl StreamCallWatch {
 
     /// `_StreamCallWatch._pass(delta)`: what the loop is shown for `delta`.
     pub fn pass(&mut self, delta: ProviderDelta) -> Vec<ProviderDelta> {
-        let Some(call_id) = delta.tool_call_id.clone().filter(|id| !id.is_empty()) else {
-            return vec![delta];
+        let mut shown = std::collections::VecDeque::new();
+        self.pass_into(delta, &mut shown);
+        shown.into()
+    }
+
+    /// [`pass`](Self::pass) writing what the loop is shown at the end of
+    /// `shown`, the turn's own queue: a delta that is no tool call's is queued
+    /// as it is, nothing is allocated for it, and the id of a call is copied
+    /// only where it is first kept (a call's start).
+    pub fn pass_into(
+        &mut self,
+        delta: ProviderDelta,
+        shown: &mut std::collections::VecDeque<ProviderDelta>,
+    ) {
+        let kind = delta.kind;
+        let Some(call_id) = delta.tool_call_id.as_deref().filter(|id| !id.is_empty()) else {
+            shown.push_back(delta);
+            return;
         };
-        if delta.kind == ProviderDeltaKind::ToolUseStart {
+        if kind == ProviderDeltaKind::ToolUseStart {
             if self.cut || self.started < self.keep {
                 // After the cut a new call means the model is still writing:
                 // let it through, and the loop stops reading at it.
                 self.started += 1;
-                self.open.insert(call_id);
-                return vec![delta];
+                self.open.insert(call_id.to_owned());
+                shown.push_back(delta);
+                return;
             }
-            self.held.insert(call_id, vec![delta]);
-            return Vec::new();
+            self.held.insert(call_id.to_owned(), vec![delta]);
+            return;
         }
-        let Some(held) = self.held.get_mut(&call_id) else {
-            if delta.kind == ProviderDeltaKind::ToolUseStop {
-                self.open.remove(&call_id);
+        let Some(slot) = self.held.get_index_of(call_id) else {
+            if kind == ProviderDeltaKind::ToolUseStop {
+                self.open.remove(call_id);
             }
-            return vec![delta];
+            shown.push_back(delta);
+            return;
         };
-        if delta.kind == ProviderDeltaKind::ToolUseInput {
-            held.push(delta);
-            return Vec::new();
+        match kind {
+            ProviderDeltaKind::ToolUseInput => {
+                if let Some((_, held)) = self.held.get_index_mut(slot) {
+                    held.push(delta);
+                }
+            }
+            ProviderDeltaKind::ToolUseStop => {
+                let held = self
+                    .held
+                    .shift_remove_index(slot)
+                    .map(|(_, held)| held)
+                    .unwrap_or_default();
+                if self.cut {
+                    self.dropped.extend(
+                        held.into_iter()
+                            .map(|frame| frame.tool_input_delta.unwrap_or_default()),
+                    );
+                    return;
+                }
+                // The stop of a held call before the cut: a call before it was not
+                // counted, so this one may still be within the room. Released whole.
+                self.started += 1;
+                shown.extend(held);
+                shown.push_back(delta);
+            }
+            _ => shown.push_back(delta),
         }
-        if delta.kind != ProviderDeltaKind::ToolUseStop {
-            return vec![delta];
-        }
-        let held = self.held.shift_remove(&call_id).unwrap_or_default();
-        if self.cut {
-            self.dropped.extend(
-                held.iter()
-                    .map(|frame| frame.tool_input_delta.clone().unwrap_or_default()),
-            );
-            return Vec::new();
-        }
-        // The stop of a held call before the cut: a call before it was not
-        // counted, so this one may still be within the room. Released whole.
-        self.started += 1;
-        let mut released = held;
-        released.push(delta);
-        released
     }
 
     /// `request(request)`: `request` asking the adapter to close finished
@@ -1415,10 +1448,9 @@ impl StreamCallWatch {
     /// streams it exactly as it would unwatched; after that, a call it closes
     /// as soon as the next one begins is what lets the stream be cut while the
     /// model is still writing.
-    pub fn request(&self, request: &LLMRequest) -> LLMRequest {
-        let mut hinted = request.clone();
-        hinted.close_finished_tool_calls_after = Some(self.room);
-        hinted
+    pub fn request(&self, mut request: LLMRequest) -> LLMRequest {
+        request.close_finished_tool_calls_after = Some(self.room);
+        request
     }
 
     /// `finishing(delta)`: whether `delta` is something the stream already
@@ -1792,7 +1824,9 @@ impl ReasoningOnlyWatch {
             self.reached = true;
             return false;
         }
-        self.next_check = self.chars + self.chars_for(self.limit - self.tokens);
+        self.next_check = self
+            .chars
+            .saturating_add(self.chars_for(self.limit - self.tokens));
         false
     }
 
@@ -2019,6 +2053,10 @@ impl IdleWatchdog {
 /// `builtins.TimeoutError` (`asyncio.TimeoutError` and `socket.timeout`
 /// are the same class).
 const TIMEOUT_ERROR: &str = "builtins.TimeoutError";
+
+/// What the pin's `read` logs for a stream that went idle after the cut: the
+/// watchdog's own error (`type(exc).__name__`).
+const IDLE_ERROR_CLASS: &str = "LLMStreamIdleError";
 
 /// What [`next_watched_delta`] read.
 #[non_exhaustive]

@@ -339,7 +339,12 @@ async fn a_fan_out_past_the_limit_is_cut_where_the_admission_refuses_the_first_c
     });
     r.llm
         .queue_scripted_stream(fan_out("n", 30, None, "tool_use"));
-    r.llm.queue_response("done", protocore::contracts::types::StopReason::EndTurn, 1, 1);
+    r.llm.queue_response(
+        "done",
+        protocore::contracts::types::StopReason::EndTurn,
+        1,
+        1,
+    );
     let events = run(&r).await;
 
     // The calls the admission runs, and the first one past them, which tells
@@ -375,4 +380,31 @@ async fn a_fan_out_past_the_limit_is_cut_where_the_admission_refuses_the_first_c
     assert_eq!(stops[0]["stream_cut"], true);
     assert_eq!(stops[1]["stop_reason"], "end_turn");
     assert!(stops[1].get("stream_cut").is_none());
+}
+
+#[tokio::test]
+async fn a_limit_as_large_as_a_count_can_be_runs_the_message_whole() {
+    // `max_tool_calls_per_turn` has no upper bound: the room of the message is
+    // the limit itself, and the room and one more is not counted past it.
+    let r = run_with(LoopConstants {
+        stream_tool_call_cut_enabled: true,
+        ..limit(i64::MAX)
+    });
+    r.llm
+        .queue_scripted_stream(fan_out("n", 3, None, "tool_use"));
+    r.llm.queue_response(
+        "done",
+        protocore::contracts::types::StopReason::EndTurn,
+        1,
+        1,
+    );
+    let events = run(&r).await;
+
+    assert_eq!(r.note.0.load(Ordering::SeqCst), 3);
+    assert_eq!(results(&r.engine).len(), 3);
+    assert!(
+        !events
+            .iter()
+            .any(|e| e.kind == EventType::ToolCallStreamCut)
+    );
 }
