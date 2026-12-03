@@ -592,6 +592,9 @@ pub fn reset_reasoning_recovery(engine: &QueryEngine) {
     engine.with_state_host(|s| s.reasoning_length_cut_count = 0);
 }
 
+/// The effort the first step lowers to (`query.py:406-408`).
+const LOWERED_EFFORT: &str = "low";
+
 /// What a reasoning-only cut changes before the round is asked again
 /// (`_REASONING_CUT_EFFORT_LOW`, `_REASONING_CUT_THINKING_OFF`).
 const REASONING_CUT_EFFORT_LOW: &str = "reasoning_effort=low";
@@ -602,8 +605,6 @@ const REASONING_CUT_THINKING_OFF: &str = "thinking=off";
 /// [`step_reasoning`] applies it, and the stream watch asks it whether a cut it
 /// made would be retried at all.
 pub fn reasoning_cut_change(engine: &QueryEngine, round: i64) -> Option<&'static str> {
-    /// The effort the first step lowers to (`query.py:406-408`).
-    const LOWERED_EFFORT: &str = "low";
     /// The run mode whose thinking a cut never disables (`query.py:412`).
     const DEEP_RUN_MODE: &str = "deep";
     if round == 1 && engine.effective_reasoning_effort() != LOWERED_EFFORT {
@@ -635,7 +636,7 @@ pub fn step_reasoning(engine: &QueryEngine, round: i64) -> Option<String> {
             engine
                 .slots()
                 .with_unwitnessed(|s: &mut ReasoningRecovery| {
-                    s.effort = Some("low".to_string());
+                    s.effort = Some(LOWERED_EFFORT.to_string());
                 });
         }
         Some(REASONING_CUT_THINKING_OFF) => {

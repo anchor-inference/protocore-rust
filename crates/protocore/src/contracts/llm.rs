@@ -858,6 +858,17 @@ impl ContractModel for VisionSupport {
     }
 }
 
+impl StreamCutNotice {
+    /// A notice that says the loop finishes the message it cut as `finish_reason`.
+    pub fn new(finish_reason: Option<String>) -> Self {
+        Self {
+            usage: None,
+            estimated: false,
+            finish_reason,
+        }
+    }
+}
+
 /// What a provider is told when the loop closes its stream as a stream cut
 /// (`StreamCutNotice`).
 ///
@@ -883,6 +894,7 @@ impl ContractModel for VisionSupport {
 /// message's tool calls were past what the admission runs, `length` when it
 /// had only reasoned up to its limit.
 #[derive(Clone, Debug, Default, PartialEq)]
+#[non_exhaustive]
 pub struct StreamCutNotice {
     /// The usage the provider accounted for, when it did.
     pub usage: Option<Map<String, Value>>,

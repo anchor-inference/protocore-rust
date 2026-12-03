@@ -2244,10 +2244,16 @@ impl OpenAiStream {
         self.queue.clear();
         let closed = self.end_reading(host).await;
         // `except GeneratorExit` of `_stream`: only a stream that had begun.
-        if started {
-            self.settle_cut(host, notice).await?;
-        }
-        self.release(host).await?;
+        let settled = if started {
+            self.settle_cut(host, notice).await
+        } else {
+            Ok(())
+        };
+        // `_release_unsettled` is the `finally` of `stream_with_tools`: it runs
+        // whatever the settlement raised, and the first error is the one told.
+        let released = self.release(host).await;
+        settled?;
+        released?;
         closed
     }
 
