@@ -241,11 +241,7 @@ async fn calls_past_the_per_message_cap_are_answered_but_not_run() {
     let got = results(&engine);
     assert_eq!(got.len(), 2);
     assert_eq!(got[1].0, "b");
-    assert!(
-        got[1]
-            .1
-            .starts_with("Not run: one message may make at most 1 tool calls")
-    );
+    assert_eq!(got[1].1, "Not run: per-message tool call limit (1) reached.");
     assert!(got[1].2);
 }
 
