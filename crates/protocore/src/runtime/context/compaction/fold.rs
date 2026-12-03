@@ -17,8 +17,8 @@ use super::summariser::{
 use super::tier2::{batch_starts, gather_outcomes};
 use super::units::{
     clip_middle, compaction_reference_indices, first_user_turn_index, flag_true, has_tool_result,
-    is_compaction_artefact, is_plain_operator_turn, operator_turn_indices, rebuild,
-    session_history_seed_indices, summariser_input_cap,
+    is_compaction_artefact, is_operator_words, is_plain_operator_turn, is_seeded_turn_start,
+    operator_turn_indices, rebuild, seed_protected_indices, seeds_eligible, summariser_input_cap,
 };
 use super::{
     CompactionError, CompactionHistory, CompactionState, Tier3Result, effective_eligible_upper,
@@ -33,7 +33,7 @@ use crate::contracts::types::{
 use crate::ports::PortError;
 use crate::ports::drive::CallCx;
 use crate::runtime::context::carrier::summary_output_budget;
-use crate::runtime::context::ledger::Ledger;
+use crate::runtime::context::ledger::{Ledger, is_ledger};
 use crate::runtime::token_counting::estimate_tokens;
 use crate::runtime::wire_format::py_strip;
 
@@ -56,6 +56,9 @@ pub struct FoldOptions {
     pub protect_tail_from_index: Option<i64>,
     /// Whether turns seeded from earlier runs may be folded too.
     pub compact_seeded_history: bool,
+    /// How many of the newest seeded turns a routine pass leaves whole while
+    /// it takes the rest first; `None` takes none.
+    pub seeds_first_keep_turns: Option<i64>,
 }
 
 /// Positions the fold may consolidate (`_foldable_indices`).
@@ -64,6 +67,7 @@ pub fn foldable_indices(
     eligible_upper: usize,
     rc: &LoopConstants,
     compact_seeded_history: bool,
+    seeds_first_keep_turns: Option<i64>,
 ) -> HashSet<usize> {
     let first_user = if rc.compaction_protect_first_user_turn {
         first_user_turn_index(history)
@@ -78,14 +82,19 @@ pub fn foldable_indices(
         HashSet::new()
     };
     protected.extend(compaction_reference_indices(history));
-    if !compact_seeded_history {
-        protected.extend(session_history_seed_indices(history));
-    }
+    protected.extend(seed_protected_indices(
+        history,
+        compact_seeded_history,
+        seeds_first_keep_turns,
+    ));
+    let seeds_eligible = seeds_eligible(compact_seeded_history, seeds_first_keep_turns);
     let is_foldable = |message: &Message| {
         if is_compaction_summary(message) || is_plain_operator_turn(message) {
             return true;
         }
-        compact_seeded_history
+        // The ledger is recorded by code and must stay verbatim.
+        seeds_eligible
+            && !is_ledger(message)
             && message.role == MessageRole::User
             && flag_true(message, SESSION_HISTORY_SEED_METADATA_KEY)
             && !flag_true(message, SYNTHETIC_RECOVERY_METADATA_KEY)
@@ -105,8 +114,15 @@ pub fn fold_spans(
     eligible_upper: usize,
     rc: &LoopConstants,
     compact_seeded_history: bool,
+    seeds_first_keep_turns: Option<i64>,
 ) -> Vec<(usize, usize)> {
-    let foldable = foldable_indices(history, eligible_upper, rc, compact_seeded_history);
+    let foldable = foldable_indices(
+        history,
+        eligible_upper,
+        rc,
+        compact_seeded_history,
+        seeds_first_keep_turns,
+    );
     let mut spans = Vec::new();
     let mut start: Option<usize> = None;
     let mut span_is_seeded = false;
@@ -144,6 +160,16 @@ pub fn fold_spans(
             close(&mut spans, s, idx);
         }
     }
+    if seeds_first_keep_turns.is_some() && !compact_seeded_history {
+        let seeded =
+            |span: &(usize, usize)| flag_true(&history[span.0], SESSION_HISTORY_SEED_METADATA_KEY);
+        spans = spans
+            .iter()
+            .copied()
+            .filter(|span| seeded(span))
+            .chain(spans.iter().copied().filter(|span| !seeded(span)))
+            .collect();
+    }
     spans
 }
 
@@ -171,8 +197,12 @@ pub fn fold_item_text(message: &Message) -> String {
         }
         return format!("[earlier summary]\n{}", py_strip(&inner));
     }
-    if flag_true(message, SESSION_HISTORY_SEED_METADATA_KEY) {
+    if flag_true(message, SESSION_HISTORY_SEED_METADATA_KEY) && !is_seeded_turn_start(message) {
         return format!("[earlier session turn]\n{text}");
+    }
+    if flag_true(message, SESSION_HISTORY_SEED_METADATA_KEY) {
+        // A question from an earlier run is not an instruction of this one.
+        return format!("[operator said, earlier run]\n{text}");
     }
     format!("[operator said]\n{text}")
 }
@@ -219,7 +249,7 @@ pub async fn fold_span(
 ) -> Result<SummaryOutcome, PortError> {
     let anchor_key = fold_anchor_key(members.iter().map(|m| m.as_ref()));
     let before_tokens: i64 = members.iter().map(|m| estimate_message_tokens(m, rc)).sum();
-    let operator_count = members.iter().filter(|m| is_plain_operator_turn(m)).count();
+    let operator_count = members.iter().filter(|m| is_operator_words(m)).count();
     let material = members
         .iter()
         .map(|m| strip_injection_patterns(&fold_item_text(m)))
@@ -296,7 +326,14 @@ pub fn tier3_has_work(history: &[Arc<Message>], rc: &LoopConstants, options: &Fo
     if eligible_upper == 0 {
         return false;
     }
-    !fold_spans(history, eligible_upper, rc, options.compact_seeded_history).is_empty()
+    !fold_spans(
+        history,
+        eligible_upper,
+        rc,
+        options.compact_seeded_history,
+        options.seeds_first_keep_turns,
+    )
+    .is_empty()
 }
 
 /// `list[:n]` for an int `n`.
@@ -331,69 +368,110 @@ pub async fn run_tier3_fold(
     if eligible_upper == 0 {
         return Ok(Tier3Result::default());
     }
-    let all = fold_spans(history, eligible_upper, rc, options.compact_seeded_history);
-    let spans: Vec<(usize, usize)> = py_head(&all, rc.compaction_fold_max_spans_per_pass)
+    let candidates = fold_spans(
+        history,
+        eligible_upper,
+        rc,
+        options.compact_seeded_history,
+        options.seeds_first_keep_turns,
+    );
+    let mut groups: Vec<Vec<(usize, usize)>> = vec![candidates.clone()];
+    if options.seeds_first_keep_turns.is_some() && !options.compact_seeded_history {
+        // While a seeded span is left the run's own spans wait for a later
+        // pass; they are tried in this one only when every seeded span failed.
+        let seeded_spans: Vec<(usize, usize)> = candidates
+            .iter()
+            .copied()
+            .filter(|span| flag_true(&history[span.0], SESSION_HISTORY_SEED_METADATA_KEY))
+            .collect();
+        if !seeded_spans.is_empty() {
+            let own_spans: Vec<(usize, usize)> = candidates
+                .iter()
+                .copied()
+                .filter(|span| !seeded_spans.contains(span))
+                .collect();
+            groups = if own_spans.is_empty() {
+                vec![seeded_spans]
+            } else {
+                vec![seeded_spans, own_spans]
+            };
+        }
+    }
+    let group_spans: Vec<Vec<(usize, usize)>> = groups
         .iter()
-        .map(|(start, end)| (*start, bounded_span(history, *start, *end, rc)))
+        .map(|group| {
+            py_head(group, rc.compaction_fold_max_spans_per_pass)
+                .iter()
+                .map(|(start, end)| (*start, bounded_span(history, *start, *end, rc)))
+                .collect()
+        })
         .collect();
-    if spans.is_empty() {
+    if group_spans.iter().all(|spans| spans.is_empty()) {
         return Ok(Tier3Result::default());
     }
     let mut replacements: BTreeMap<usize, Arc<Message>> = BTreeMap::new();
     let mut drop: HashSet<usize> = HashSet::new();
-    let mut result = Tier3Result {
-        spans_attempted: spans.len() as i64,
-        ..Tier3Result::default()
-    };
+    let mut result = Tier3Result::default();
     let shared_model = Arc::new(model.clone());
     let shared_store = Arc::new(store.clone());
     let shared_rc = rc.clone();
     let batch_size = rc.compaction_summariser_parallelism;
-    for offset in batch_starts(spans.len(), batch_size)? {
-        let batch = &spans[offset..(offset + batch_size as usize).min(spans.len())];
-        let branches: Vec<_> = batch
-            .iter()
-            .map(|(start, end)| {
-                let members: Vec<Arc<Message>> = history[*start..*end].to_vec();
-                let seed_only = members
-                    .iter()
-                    .all(|m| flag_true(m, SESSION_HISTORY_SEED_METADATA_KEY));
-                fold_branch(
-                    cx.fork(),
-                    shared_model.clone(),
-                    shared_store.clone(),
-                    shared_rc.clone(),
-                    members,
-                    seed_only,
-                )
-            })
-            .collect();
-        let outcomes = gather_outcomes(cx, model, branches).await?;
-        for ((start, end), outcome) in batch.iter().zip(outcomes) {
-            if !outcome.failure.is_empty() {
-                *result.failures.entry(outcome.failure.clone()).or_insert(0) += 1;
+    let mut attempted = 0i64;
+    for spans in &group_spans {
+        if result.spans_folded != 0 {
+            break;
+        }
+        if spans.is_empty() {
+            continue;
+        }
+        attempted += spans.len() as i64;
+        for offset in batch_starts(spans.len(), batch_size)? {
+            let batch = &spans[offset..(offset + batch_size as usize).min(spans.len())];
+            let branches: Vec<_> = batch
+                .iter()
+                .map(|(start, end)| {
+                    let members: Vec<Arc<Message>> = history[*start..*end].to_vec();
+                    let seed_only = members
+                        .iter()
+                        .all(|m| flag_true(m, SESSION_HISTORY_SEED_METADATA_KEY));
+                    fold_branch(
+                        cx.fork(),
+                        shared_model.clone(),
+                        shared_store.clone(),
+                        shared_rc.clone(),
+                        members,
+                        seed_only,
+                    )
+                })
+                .collect();
+            let outcomes = gather_outcomes(cx, model, branches).await?;
+            for ((start, end), outcome) in batch.iter().zip(outcomes) {
+                if !outcome.failure.is_empty() {
+                    *result.failures.entry(outcome.failure.clone()).or_insert(0) += 1;
+                }
+                let Some(replacement) = outcome.replacement else {
+                    continue;
+                };
+                if let Some(ledger) = ledger.as_deref_mut() {
+                    ledger.absorb(
+                        history[*start..*end].iter().map(|m| m.as_ref()),
+                        roles,
+                        &is_operator_words,
+                        &is_compaction_artefact,
+                        None,
+                        &outcome.pointer,
+                    );
+                }
+                replacements.insert(*start, Arc::new(replacement));
+                drop.extend(start + 1..*end);
+                state.summarised_turn_ids.insert(outcome.anchor_key.clone());
+                result.spans_folded += 1;
+                result.messages_folded += (end - start) as i64;
+                result.tokens_freed += outcome.tokens_freed;
             }
-            let Some(replacement) = outcome.replacement else {
-                continue;
-            };
-            if let Some(ledger) = ledger.as_deref_mut() {
-                ledger.absorb(
-                    history[*start..*end].iter().map(|m| m.as_ref()),
-                    roles,
-                    &is_plain_operator_turn,
-                    &is_compaction_artefact,
-                    None,
-                    &outcome.pointer,
-                );
-            }
-            replacements.insert(*start, Arc::new(replacement));
-            drop.extend(start + 1..*end);
-            state.summarised_turn_ids.insert(outcome.anchor_key.clone());
-            result.spans_folded += 1;
-            result.messages_folded += (end - start) as i64;
-            result.tokens_freed += outcome.tokens_freed;
         }
     }
+    result.spans_attempted = attempted;
     if !replacements.is_empty() {
         *history = rebuild(history, &replacements, &drop);
     }

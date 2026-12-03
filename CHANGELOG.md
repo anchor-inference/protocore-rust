@@ -23,6 +23,20 @@ the field serializer's `exclude_computed_fields` answer as the running interpret
 Pydantic (2.14 from 3.15) answer them. The gate's lock carries pydantic 2.14.4, markupsafe
 3.0.4 and PyYAML 6.0.4 for 3.15 alone, and uv moves to 0.13.9 to install it.
 
+### Seeds-first compaction (pin 2.0.0b9)
+
+A routine compaction pass takes the turns a session seed carried in before the run's own results:
+tier 2, the fold and the floor work through seeded spans first, oldest first, the newest
+`compaction_seed_min_keep_turns` turns and the newest seeded answers (up to
+`compaction_seeded_answers_protected_share` of the window) stay as they were said, the target is
+measured with every seeded turn counted as fixed and a pass held at the trigger by them aims
+`compaction_seeded_target_margin_ratio` under it, and the prompt the turn measured is part of the
+pass (`PassRequest::measured_prompt_tokens`). The ledger keeps an earlier run's words, values, files,
+failures and plan apart from this run's, reads the seed's own masks only where the seed marked them
+(`SESSION_SEED_MASK_METADATA_KEY`) and gives the operator's earlier words a floor
+(`compaction_ledger_seeded_quote_min_tokens`); the seed marks its answers
+(`SESSION_SEED_ANSWER_METADATA_KEY`). `session_seed.py` is the pin's Python.
+
 ### Models, snapshots and the gate since 2.0.0b2
 
 - A JSON text nested past the reference's reader (200 levels) is its `json_invalid` for every native model,

@@ -11,12 +11,13 @@ use std::sync::Arc;
 
 use serde_json::Value;
 
+use super::estimate_message_tokens;
 use super::is_compaction_summary;
 use crate::contracts::runtime_constants::LoopConstants;
 use crate::contracts::types::{
     COMPACTION_REFERENCE_METADATA_KEY, ContentBlock, Message, MessageRole,
     OPERATOR_WORDS_METADATA_KEY, SESSION_HISTORY_SEED_METADATA_KEY,
-    SYNTHETIC_RECOVERY_METADATA_KEY,
+    SESSION_SEED_ANSWER_METADATA_KEY, SYNTHETIC_RECOVERY_METADATA_KEY,
 };
 use crate::runtime::context::carrier::carrier_header;
 use crate::runtime::context::ledger::is_ledger;
@@ -98,6 +99,137 @@ pub fn first_user_turn_index(history: &[Arc<Message>]) -> Option<usize> {
 /// Executor-seeded prior-run turns (`_session_history_seed_indices`).
 pub fn session_history_seed_indices(history: &[Arc<Message>]) -> HashSet<usize> {
     flagged(history, SESSION_HISTORY_SEED_METADATA_KEY)
+}
+
+/// Whether `message` opens a turn carried in from an earlier run: a seeded
+/// operator message (`_is_seeded_turn_start`).
+pub fn is_seeded_turn_start(message: &Message) -> bool {
+    message.role == MessageRole::User
+        && flag_true(message, SESSION_HISTORY_SEED_METADATA_KEY)
+        && !flag_true(message, COMPACTION_REFERENCE_METADATA_KEY)
+        && !flag_true(message, SYNTHETIC_RECOVERY_METADATA_KEY)
+        && !is_compaction_summary(message)
+        && !is_ledger(message)
+        && !has_tool_result(message)
+}
+
+/// Whether a pass may compact seed-only spans at all (`_seeds_eligible`).
+pub fn seeds_eligible(compact_seeded_history: bool, seeds_first_keep_turns: Option<i64>) -> bool {
+    compact_seeded_history || seeds_first_keep_turns.is_some()
+}
+
+/// The seeded positions a pass must leave alone (`_seed_protected_indices`).
+pub fn seed_protected_indices(
+    history: &[Arc<Message>],
+    compact_seeded_history: bool,
+    seeds_first_keep_turns: Option<i64>,
+) -> HashSet<usize> {
+    if compact_seeded_history {
+        return HashSet::new();
+    }
+    let seeds = session_history_seed_indices(history);
+    let Some(keep) = seeds_first_keep_turns else {
+        return seeds;
+    };
+    if keep <= 0 {
+        return HashSet::new();
+    }
+    let mut ordered: Vec<usize> = seeds.iter().copied().collect();
+    ordered.sort_unstable();
+    let starts: Vec<usize> = ordered
+        .into_iter()
+        .filter(|idx| is_seeded_turn_start(&history[*idx]))
+        .collect();
+    if starts.is_empty() {
+        return HashSet::new();
+    }
+    let first_kept = starts[starts
+        .len()
+        .saturating_sub(usize::try_from(keep).unwrap_or(usize::MAX))];
+    seeds.into_iter().filter(|idx| *idx >= first_kept).collect()
+}
+
+/// Whether `message` is an assistant message with text and no tool call
+/// (`is_text_only_assistant`).
+pub fn is_text_only_assistant(message: &Message) -> bool {
+    message.role == MessageRole::Assistant
+        && !message
+            .content_blocks
+            .iter()
+            .any(|b| matches!(b, ContentBlock::ToolUse(_)))
+        && message
+            .content_blocks
+            .iter()
+            .any(|b| matches!(b, ContentBlock::Text(t) if !py_strip(&t.text).is_empty()))
+}
+
+fn answer_mark(message: &Message) -> Option<&Value> {
+    message.metadata.get(SESSION_SEED_ANSWER_METADATA_KEY)
+}
+
+/// The seeded assistant answers a routine pass leaves as they were said
+/// (`_seeded_answer_indices`).
+pub fn seeded_answer_indices(
+    history: &[Arc<Message>],
+    rc: &LoopConstants,
+    budget_tokens: Option<i64>,
+    keep_turns: Option<i64>,
+) -> HashSet<usize> {
+    let seeds = session_history_seed_indices(history);
+    let kept_whole = if keep_turns.is_some() {
+        seed_protected_indices(history, false, keep_turns)
+    } else {
+        HashSet::new()
+    };
+    let mut turn_of: Vec<usize> = Vec::with_capacity(history.len());
+    let mut turn = 0usize;
+    for (idx, message) in history.iter().enumerate() {
+        if !seeds.contains(&idx) || is_seeded_turn_start(message) {
+            turn += 1;
+        }
+        turn_of.push(turn);
+    }
+    let flagged_turns: HashSet<usize> = seeds
+        .iter()
+        .filter(|idx| {
+            is_text_only_assistant(&history[**idx])
+                && matches!(answer_mark(&history[**idx]), Some(Value::Bool(_)))
+        })
+        .map(|idx| turn_of[*idx])
+        .collect();
+    let mut answers: Vec<usize> = Vec::new();
+    for (idx, message) in history.iter().enumerate() {
+        if !seeds.contains(&idx) || kept_whole.contains(&idx) || !is_text_only_assistant(message) {
+            continue;
+        }
+        if flagged_turns.contains(&turn_of[idx]) {
+            if answer_mark(message) == Some(&Value::Bool(true)) {
+                answers.push(idx);
+            }
+            continue;
+        }
+        let following = history.get(idx + 1);
+        if following.is_none_or(|next| next.role == MessageRole::User)
+            || !seeds.contains(&(idx + 1))
+        {
+            answers.push(idx);
+        }
+    }
+    let mut budget =
+        (rc.model_context_window as f64 * rc.compaction_seeded_answers_protected_share) as i64;
+    if let Some(bound) = budget_tokens {
+        budget = budget.min(bound);
+    }
+    let mut kept = HashSet::new();
+    for idx in answers.into_iter().rev() {
+        let cost = estimate_message_tokens(&history[idx], rc);
+        if cost > budget {
+            continue;
+        }
+        budget -= cost;
+        kept.insert(idx);
+    }
+    kept
 }
 
 /// Frozen reference blocks (`_compaction_reference_indices`).
@@ -245,6 +377,16 @@ pub fn wrap_compaction_summary(anchor_key: &str, summary_text: &str, attributes:
     format!("<compacted-turn id='{anchor_key}'{extra}>\n{summary_text}\n</compacted-turn>")
 }
 
+/// What a summary of `before_tokens` is expected to weigh: its wrapper and
+/// its output budget (`_expected_summary_tokens`).
+pub fn expected_summary_tokens(anchor_key: &str, before_tokens: i64, rc: &LoopConstants) -> i64 {
+    let scaled = (before_tokens as f64 * rc.compaction_summary_ratio) as i64;
+    let budget = rc
+        .compaction_summary_max_output_tokens
+        .min(rc.compaction_summary_min_output_tokens.max(scaled));
+    compaction_wrapper_floor_tokens(anchor_key, rc) + budget
+}
+
 /// The estimated weight of an empty summary (`_compaction_wrapper_floor_tokens`).
 pub fn compaction_wrapper_floor_tokens(anchor_key: &str, rc: &LoopConstants) -> i64 {
     let header = carrier_header(1, "summary", "");
@@ -272,6 +414,13 @@ pub fn is_plain_operator_turn(message: &Message) -> bool {
         Some(_) => return false,
     }
     !has_tool_result(message)
+}
+
+/// Whether the ledger quotes this message as the operator's own words: a
+/// plain operator turn, or the one that opened a seeded turn
+/// (`_is_operator_words`).
+pub fn is_operator_words(message: &Message) -> bool {
+    is_plain_operator_turn(message) || is_seeded_turn_start(message)
 }
 
 /// Positions of every operator turn, oldest first (`_operator_turn_indices`).

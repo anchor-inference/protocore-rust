@@ -468,10 +468,10 @@ fn py_job<'py>(
 }
 
 /// `_plan_tier2(history, state, rc, *, keep_recent_turns, protect_tail_from_index,
-/// compact_seeded_history, retry_failed_units)`: the aged recovery nudges are
+/// compact_seeded_history, seeds_first_keep_turns, retry_failed_units)`: the aged recovery nudges are
 /// removed from `history` in place, as the pin's working copy loses them.
 #[pyfunction]
-#[pyo3(signature = (history, state, rc, *, keep_recent_turns, protect_tail_from_index, compact_seeded_history, retry_failed_units))]
+#[pyo3(signature = (history, state, rc, *, keep_recent_turns, protect_tail_from_index, compact_seeded_history, seeds_first_keep_turns, seeded_answers_budget_tokens=None, retry_failed_units))]
 #[allow(clippy::too_many_arguments)]
 fn _plan_tier2<'py>(
     py: Python<'py>,
@@ -481,6 +481,8 @@ fn _plan_tier2<'py>(
     keep_recent_turns: Option<i64>,
     protect_tail_from_index: Option<i64>,
     compact_seeded_history: bool,
+    seeds_first_keep_turns: Option<i64>,
+    seeded_answers_budget_tokens: Option<i64>,
     retry_failed_units: bool,
 ) -> PyResult<Option<Py<PyAny>>> {
     let read = History::read(history)?;
@@ -494,6 +496,8 @@ fn _plan_tier2<'py>(
             keep_recent_turns,
             protect_tail_from_index,
             compact_seeded_history,
+            seeds_first_keep_turns,
+            seeded_answers_budget_tokens,
             retry_failed_units,
             ..Tier2Options::default()
         },
@@ -576,21 +580,102 @@ fn _group_small_units<'py>(
 
 // ---- tier 3 and the floor ----------------------------------------------------------
 
-/// `_fold_spans(history, eligible_upper, rc, *, compact_seeded_history=False)`.
+/// `_fold_spans(history, eligible_upper, rc, *, compact_seeded_history=False,
+/// seeds_first_keep_turns=None)`.
 #[pyfunction]
-#[pyo3(signature = (history, eligible_upper, rc, *, compact_seeded_history=false))]
+#[pyo3(signature = (history, eligible_upper, rc, *, compact_seeded_history=false, seeds_first_keep_turns=None))]
 fn _fold_spans(
     history: &Bound<'_, PyAny>,
     eligible_upper: i64,
     rc: &Bound<'_, PyAny>,
     compact_seeded_history: bool,
+    seeds_first_keep_turns: Option<i64>,
 ) -> PyResult<Vec<(usize, usize)>> {
     Ok(cp::fold_spans(
         &messages_of(history)?,
         upper(eligible_upper),
         &*snapshot_of(rc)?,
         compact_seeded_history,
+        seeds_first_keep_turns,
     ))
+}
+
+/// `_expected_summary_tokens(anchor_key, before_tokens, rc)`.
+#[pyfunction]
+fn _expected_summary_tokens(
+    anchor_key: &str,
+    before_tokens: i64,
+    rc: &Bound<'_, PyAny>,
+) -> PyResult<i64> {
+    Ok(cp::expected_summary_tokens(
+        anchor_key,
+        before_tokens,
+        &*snapshot_of(rc)?,
+    ))
+}
+
+/// `_is_operator_words(message)`.
+#[pyfunction]
+fn _is_operator_words(message: &Bound<'_, PyAny>) -> PyResult<bool> {
+    Ok(cp::is_operator_words(&*message_of(message)?))
+}
+
+/// `_is_seeded_turn_start(message)`.
+#[pyfunction]
+fn _is_seeded_turn_start(message: &Bound<'_, PyAny>) -> PyResult<bool> {
+    Ok(cp::is_seeded_turn_start(&*message_of(message)?))
+}
+
+/// `_seeds_eligible(compact_seeded_history, seeds_first_keep_turns)`.
+#[pyfunction]
+fn _seeds_eligible(compact_seeded_history: bool, seeds_first_keep_turns: Option<i64>) -> bool {
+    cp::seeds_eligible(compact_seeded_history, seeds_first_keep_turns)
+}
+
+/// `_seed_protected_indices(history, *, compact_seeded_history, seeds_first_keep_turns)`.
+#[pyfunction]
+#[pyo3(signature = (history, *, compact_seeded_history, seeds_first_keep_turns))]
+fn _seed_protected_indices<'py>(
+    py: Python<'py>,
+    history: &Bound<'py, PyAny>,
+    compact_seeded_history: bool,
+    seeds_first_keep_turns: Option<i64>,
+) -> PyResult<Bound<'py, PyFrozenSet>> {
+    PyFrozenSet::new(
+        py,
+        cp::seed_protected_indices(
+            &messages_of(history)?,
+            compact_seeded_history,
+            seeds_first_keep_turns,
+        ),
+    )
+}
+
+/// `is_text_only_assistant(message)`.
+#[pyfunction]
+fn is_text_only_assistant(message: &Bound<'_, PyAny>) -> PyResult<bool> {
+    Ok(cp::is_text_only_assistant(&*message_of(message)?))
+}
+
+/// `_seeded_answer_indices(history, rc, *, budget_tokens=None, keep_turns=None)`.
+#[pyfunction]
+#[pyo3(signature = (history, rc, *, budget_tokens=None, keep_turns=None))]
+fn _seeded_answer_indices<'py>(
+    py: Python<'py>,
+    history: &Bound<'py, PyAny>,
+    rc: &Bound<'py, PyAny>,
+    budget_tokens: Option<i64>,
+    keep_turns: Option<i64>,
+) -> PyResult<Bound<'py, PyFrozenSet>> {
+    PyFrozenSet::new(
+        py,
+        cp::seeded_answer_indices(
+            &messages_of(history)?,
+            &*snapshot_of(rc)?,
+            budget_tokens,
+            keep_turns,
+        ),
+    )
 }
 
 /// `_fold_item_text(message)`.
@@ -634,9 +719,14 @@ fn _bounded_span(
 }
 
 /// `_floor_units(history, rc, *, keep_recent_turns, protect_tail_from_index,
-/// compact_seeded_history)`.
+/// compact_seeded_history, seeds_first_keep_turns=None,
+/// seeded_answers_budget_tokens=None)`.
 #[pyfunction]
-#[pyo3(signature = (history, rc, *, keep_recent_turns, protect_tail_from_index, compact_seeded_history))]
+#[pyo3(signature = (history, rc, *, keep_recent_turns, protect_tail_from_index, compact_seeded_history, seeds_first_keep_turns=None, seeded_answers_budget_tokens=None))]
+#[allow(
+    clippy::too_many_arguments,
+    reason = "the pin's keyword-only signature, keyword for keyword"
+)]
 fn _floor_units<'py>(
     py: Python<'py>,
     history: &Bound<'py, PyAny>,
@@ -644,6 +734,8 @@ fn _floor_units<'py>(
     keep_recent_turns: Option<i64>,
     protect_tail_from_index: Option<i64>,
     compact_seeded_history: bool,
+    seeds_first_keep_turns: Option<i64>,
+    seeded_answers_budget_tokens: Option<i64>,
 ) -> PyResult<Bound<'py, PyList>> {
     let units = floor::floor_units(
         &messages_of(history)?,
@@ -652,6 +744,8 @@ fn _floor_units<'py>(
             keep_recent_turns,
             protect_tail_from_index,
             compact_seeded_history,
+            seeds_first_keep_turns,
+            seeded_answers_budget_tokens,
         },
     );
     PyList::new(
@@ -1227,6 +1321,13 @@ pub(crate) fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
         wrap_pyfunction!(_group_small_units, &ns)?,
         wrap_pyfunction!(_fold_spans, &ns)?,
         wrap_pyfunction!(_fold_item_text, &ns)?,
+        wrap_pyfunction!(_expected_summary_tokens, &ns)?,
+        wrap_pyfunction!(_is_operator_words, &ns)?,
+        wrap_pyfunction!(_is_seeded_turn_start, &ns)?,
+        wrap_pyfunction!(_seeds_eligible, &ns)?,
+        wrap_pyfunction!(_seed_protected_indices, &ns)?,
+        wrap_pyfunction!(is_text_only_assistant, &ns)?,
+        wrap_pyfunction!(_seeded_answer_indices, &ns)?,
         wrap_pyfunction!(_fold_anchor_key, &ns)?,
         wrap_pyfunction!(_bounded_span, &ns)?,
         wrap_pyfunction!(_floor_units, &ns)?,

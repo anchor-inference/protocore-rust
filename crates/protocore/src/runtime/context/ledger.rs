@@ -22,7 +22,8 @@ use crate::contracts::runtime_constants::LoopConstants;
 use crate::contracts::tool_roles::{ToolArgumentSlot, ToolRole, ToolRoleMap};
 use crate::contracts::types::{
     COMPACTION_LEDGER_METADATA_KEY, ContentBlock, Message, MessageRole,
-    OPERATOR_WORDS_METADATA_KEY, TextBlock, ToolResultBlock, ToolUseBlock,
+    OPERATOR_WORDS_METADATA_KEY, SESSION_HISTORY_SEED_METADATA_KEY, SESSION_SEED_MASK_METADATA_KEY,
+    TextBlock, ToolResultBlock, ToolUseBlock,
 };
 use crate::json_utils::{DumpOptions, dumps_serde, loads_lenient};
 use crate::prompts::env::py_isspace;
@@ -30,7 +31,7 @@ use crate::runtime::context::carrier::py_split_join;
 use crate::runtime::result_eviction::py_splitlines;
 use crate::runtime::token_counting::estimate_tokens;
 use crate::runtime::tool_arguments::string_argument;
-use crate::runtime::wire_format::{is_compacted_placeholder, py_strip};
+use crate::runtime::wire_format::{SeedMask, is_compacted_placeholder, parse_seed_mask, py_strip};
 
 /// On the ledger message: its structured state (`LEDGER_METADATA_KEY`).
 pub const LEDGER_METADATA_KEY: &str = COMPACTION_LEDGER_METADATA_KEY;
@@ -42,6 +43,12 @@ pub const CLOSE_TAG: &str = "</compaction-ledger>";
 
 /// How many operator quotes the state keeps (`_MAX_OPERATOR`).
 pub const MAX_OPERATOR: usize = 40;
+/// Of those, the most that may be quotes carried in from earlier runs
+/// (`_MAX_SEEDED_OPERATOR`).
+pub const MAX_SEEDED_OPERATOR: usize = 12;
+/// The most characters those quotes may hold in all
+/// (`_MAX_SEEDED_OPERATOR_CHARS`).
+pub const MAX_SEEDED_OPERATOR_CHARS: usize = 32_000;
 /// How many files the state keeps (`_MAX_FILES`).
 pub const MAX_FILES: usize = 120;
 /// How many identifiers the state keeps (`_MAX_IDENTIFIERS`).
@@ -58,6 +65,11 @@ pub const TRANSCRIPT_SOURCE: &str = "the session transcript";
 pub const ERROR_LINE_MAX_CHARS: usize = 240;
 /// The longest open item kept (`_OPEN_ITEM_MAX_CHARS`).
 pub const OPEN_ITEM_MAX_CHARS: usize = 400;
+/// How an open item that records a plan begins (`_PLAN_PREFIX`).
+pub const PLAN_PREFIX: &str = "plan (";
+/// How an item recorded from an earlier run is marked where it is shown
+/// (`_EARLIER_ITEM_LABEL`).
+pub const EARLIER_ITEM_LABEL: &str = "(earlier run) ";
 /// The longest identifier kept (`_IDENTIFIER_MAX_CHARS`).
 pub const IDENTIFIER_MAX_CHARS: usize = 200;
 const IDENTIFIER_MIN_CHARS: usize = 3;
@@ -76,6 +88,8 @@ pub const RANK_OPERATOR: i64 = 0;
 pub const RANK_STATED: i64 = 1;
 /// Rank of what only a tool call's arguments carried.
 pub const RANK_CALL: i64 = 2;
+/// Rank of whatever is read from a message an earlier run produced.
+pub const RANK_EARLIER: i64 = 3;
 
 /// The shapes of an identifier in Python's dialect: kind, pattern, and
 /// whether a tool output is read for it too (`_SHAPES`).
@@ -481,25 +495,45 @@ pub struct OperatorQuote {
     pub source: String,
     /// A short label for it in the ledger.
     pub label: String,
+    /// Whether it stood in a message a session seed carried in from an
+    /// earlier run.
+    pub seeded: bool,
 }
 
 impl OperatorQuote {
-    /// A quote of `text` from `source` under `label`.
+    /// A quote of `text` from `source` under `label`, this run's own.
     pub fn new(
         text: impl Into<String>,
         source: impl Into<String>,
         label: impl Into<String>,
     ) -> Self {
+        Self::seeded(text, source, label, false)
+    }
+
+    /// A quote of `text` from `source` under `label`, from an earlier run
+    /// when `seeded`.
+    pub fn seeded(
+        text: impl Into<String>,
+        source: impl Into<String>,
+        label: impl Into<String>,
+        seeded: bool,
+    ) -> Self {
         Self {
             text: text.into(),
             source: source.into(),
             label: label.into(),
+            seeded,
         }
     }
 
     /// The quote as the JSON object the ledger stores.
     pub fn to_dict(&self) -> Value {
-        serde_json::json!({"text": self.text, "source": self.source, "label": self.label})
+        serde_json::json!({
+            "text": self.text,
+            "source": self.source,
+            "label": self.label,
+            "seeded": self.seeded,
+        })
     }
 
     /// `OperatorQuote.from_value`: a mapping, or the bare text of an older
@@ -513,7 +547,14 @@ impl OperatorQuote {
                     .unwrap_or_default()
             };
             let text = field("text");
-            return (!text.is_empty()).then(|| Self::new(text, field("source"), field("label")));
+            return (!text.is_empty()).then(|| {
+                Self::seeded(
+                    text,
+                    field("source"),
+                    field("label"),
+                    map.get("seeded") == Some(&Value::Bool(true)),
+                )
+            });
         }
         crate::contracts::types::is_truthy(value).then(|| Self::new(py_str_json(value), "", ""))
     }
@@ -586,23 +627,94 @@ pub struct IdentifierEntry {
 }
 
 /// The structured state behind the ledger message (`Ledger`).
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, PartialEq)]
 #[non_exhaustive]
 pub struct Ledger {
-    /// The operator's passages, whole.
+    /// The operator's passages, whole; an earlier run's before this run's.
     pub operator: Vec<OperatorQuote>,
-    /// Quotes that fell out of the state at `_MAX_OPERATOR`, oldest first.
+    /// This run's quotes that fell out of the state at `_MAX_OPERATOR`.
     pub operator_dropped: i64,
+    /// The same for quotes carried in from earlier runs.
+    pub seeded_dropped: i64,
     /// Path -> last action; order is recency.
     pub files: IndexMap<String, String>,
     /// Value -> entry; order is recency.
     pub identifiers: IndexMap<String, IdentifierEntry>,
+    /// How many of the first entries of `files` an earlier run recorded.
+    pub files_seeded: usize,
     /// Errors the compacted turns ran into.
     pub errors: Vec<String>,
-    /// What was left to do.
+    /// How many leading entries of `errors` are an earlier run's.
+    pub errors_seeded: usize,
+    /// This run's plan and the questions it asked, oldest first.
     pub open_items: Vec<String>,
+    /// When the plan in `open_items` was recorded (the message's time).
+    pub plan_at: f64,
+    /// An earlier run's plan and questions, oldest first.
+    pub earlier_open: Vec<String>,
+    /// When the plan in `earlier_open` was recorded.
+    pub earlier_plan_at: f64,
     /// How many messages the ledger stands for.
     pub compacted_messages: i64,
+    /// Whether anything in the state was read from a message this run
+    /// produced.
+    pub own_content: bool,
+}
+
+/// `float(value)` for what a persisted ledger holds.
+fn py_float(value: &Value) -> f64 {
+    match value {
+        Value::Number(number) => number.as_f64().unwrap_or(0.0),
+        Value::Bool(flag) => f64::from(u8::from(*flag)),
+        Value::String(text) => py_strip(text).parse().unwrap_or(0.0),
+        _ => 0.0,
+    }
+}
+
+/// When a message was made, as `message.created_at.timestamp()` reads it: a
+/// naive value is read as local time.
+fn message_time(message: &Message) -> f64 {
+    if let Some(seconds) = message.created_at.unix_seconds_f64() {
+        return seconds;
+    }
+    match message
+        .created_at
+        .naive_local()
+        .to_zoned(jiff::tz::TimeZone::system())
+    {
+        Ok(zoned) => {
+            let stamp = zoned.timestamp();
+            stamp.as_second() as f64 + f64::from(stamp.subsec_nanosecond() / 1_000) / 1e6
+        }
+        Err(_) => 0.0,
+    }
+}
+
+fn holds_plan(items: &[String]) -> bool {
+    items.iter().any(|item| item.starts_with(PLAN_PREFIX))
+}
+
+/// Open items after `incoming`, the newer, joins `held` (`_merge_items`).
+pub fn merge_items(
+    held: &[String],
+    held_at: f64,
+    incoming: &[String],
+    incoming_at: f64,
+) -> (Vec<String>, f64) {
+    if incoming.is_empty() {
+        return (held.to_vec(), held_at);
+    }
+    if holds_plan(incoming) {
+        if holds_plan(held) && incoming_at < held_at {
+            return (held.to_vec(), held_at);
+        }
+        return (incoming.to_vec(), incoming_at);
+    }
+    let mut merged = held.to_vec();
+    merged.extend(incoming.iter().filter(|item| !held.contains(item)).cloned());
+    let excess = merged.len().saturating_sub(MAX_OPEN);
+    merged.drain(..excess);
+    (merged, held_at)
 }
 
 impl Ledger {
@@ -613,6 +725,7 @@ impl Ledger {
             && self.identifiers.is_empty()
             && self.errors.is_empty()
             && self.open_items.is_empty()
+            && self.earlier_open.is_empty()
     }
 
     /// The ledger as the JSON object its message carries.
@@ -626,6 +739,8 @@ impl Ledger {
             "operator_dropped".into(),
             Value::from(self.operator_dropped),
         );
+        out.insert("seeded_dropped".into(), Value::from(self.seeded_dropped));
+        out.insert("own_content".into(), Value::Bool(self.own_content));
         out.insert(
             "files".into(),
             Value::Object(
@@ -635,6 +750,7 @@ impl Ledger {
                     .collect(),
             ),
         );
+        out.insert("files_seeded".into(), Value::from(self.files_seeded));
         out.insert(
             "identifiers".into(),
             Value::Object(
@@ -645,7 +761,11 @@ impl Ledger {
             ),
         );
         out.insert("errors".into(), serde_json::json!(self.errors));
+        out.insert("errors_seeded".into(), Value::from(self.errors_seeded));
         out.insert("open_items".into(), serde_json::json!(self.open_items));
+        out.insert("plan_at".into(), float_value(self.plan_at));
+        out.insert("earlier_open".into(), serde_json::json!(self.earlier_open));
+        out.insert("earlier_plan_at".into(), float_value(self.earlier_plan_at));
         out.insert(
             "compacted_messages".into(),
             Value::from(self.compacted_messages),
@@ -682,69 +802,189 @@ impl Ledger {
                 }
             }
         }
-        let files = match data.get("files") {
+        let files: IndexMap<String, String> = match data.get("files") {
             Some(Value::Object(map)) => map
                 .iter()
                 .map(|(k, v)| (k.clone(), py_str_json(v)))
                 .collect(),
             _ => IndexMap::new(),
         };
+        let errors: Vec<String> = list("errors").iter().map(py_str_json).collect();
         let int_field = |key: &str| {
             data.get(key)
                 .filter(|v| crate::contracts::types::is_truthy(v))
                 .map_or(0, py_int)
         };
+        let float_field = |key: &str| {
+            data.get(key)
+                .filter(|v| crate::contracts::types::is_truthy(v))
+                .map_or(0.0, py_float)
+        };
+        let seeded_count = |key: &str, held: usize| held.min(int_field(key).max(0) as usize);
         Self {
             operator: list("operator")
                 .iter()
                 .filter_map(OperatorQuote::from_value)
                 .collect(),
             operator_dropped: int_field("operator_dropped"),
+            seeded_dropped: int_field("seeded_dropped"),
+            // A ledger written before the flag existed was persisted, so it
+            // was this run's.
+            own_content: data.get("own_content") != Some(&Value::Bool(false)),
+            files_seeded: seeded_count("files_seeded", files.len()),
             files,
             identifiers,
-            errors: list("errors").iter().map(py_str_json).collect(),
+            errors_seeded: seeded_count("errors_seeded", errors.len()),
+            errors,
             open_items: list("open_items").iter().map(py_str_json).collect(),
+            plan_at: float_field("plan_at"),
+            earlier_open: list("earlier_open").iter().map(py_str_json).collect(),
+            earlier_plan_at: float_field("earlier_plan_at"),
             compacted_messages: int_field("compacted_messages"),
         }
     }
 
+    /// Re-read this state as what an earlier run recorded
+    /// (`as_earlier_run`).
+    pub fn as_earlier_run(&mut self) {
+        for quote in &mut self.operator {
+            quote.seeded = true;
+        }
+        self.seeded_dropped += self.operator_dropped;
+        self.operator_dropped = 0;
+        for entry in self.identifiers.values_mut() {
+            entry.rank = entry.rank.max(RANK_EARLIER);
+        }
+        self.files_seeded = self.files.len();
+        self.errors_seeded = self.errors.len();
+        if holds_plan(&self.open_items) {
+            self.earlier_plan_at = self.plan_at;
+        }
+        let mut earlier = std::mem::take(&mut self.earlier_open);
+        earlier.append(&mut self.open_items);
+        let excess = earlier.len().saturating_sub(MAX_OPEN);
+        earlier.drain(..excess);
+        self.earlier_open = earlier;
+        self.plan_at = 0.0;
+        self.own_content = false;
+    }
+
     /// Fold another ledger's state in, `other` being the newer (`merge`).
     pub fn merge(&mut self, other: &Ledger) {
-        self.operator_dropped += other.operator_dropped;
+        // Each persisted ledger was built by merging the one before it, so
+        // the counters of a later one already include an earlier one's.
+        self.operator_dropped = self.operator_dropped.max(other.operator_dropped);
+        self.seeded_dropped = self.seeded_dropped.max(other.seeded_dropped);
+        self.own_content = self.own_content || other.own_content;
         for quote in &other.operator {
             self.add_operator(quote.clone());
         }
-        for (path, action) in &other.files {
-            self.touch(path, action);
+        for (index, (path, action)) in other.files.iter().enumerate() {
+            self.touch(path, action, index < other.files_seeded);
         }
         for (value, entry) in &other.identifiers {
             self.identifier(&entry.kind, value, entry.rank, &entry.context);
         }
-        for line in &other.errors {
-            self.error(line);
+        for (index, line) in other.errors.iter().enumerate() {
+            self.error(line, index < other.errors_seeded);
         }
-        if !other.open_items.is_empty() {
-            self.open_items = other.open_items.clone();
+        (self.open_items, self.plan_at) = merge_items(
+            &self.open_items,
+            self.plan_at,
+            &other.open_items,
+            other.plan_at,
+        );
+        (self.earlier_open, self.earlier_plan_at) = merge_items(
+            &self.earlier_open,
+            self.earlier_plan_at,
+            &other.earlier_open,
+            other.earlier_plan_at,
+        );
+        if holds_plan(&self.open_items) {
+            // This run's plan stands; an earlier run's is not shown beside it.
+            self.earlier_open = Vec::new();
+            self.earlier_plan_at = 0.0;
         }
-        self.compacted_messages += other.compacted_messages;
+        self.compacted_messages = self.compacted_messages.max(other.compacted_messages);
     }
 
+    /// Record a quote; the state keeps earlier runs' quotes before this
+    /// run's (`_add_operator`).
     fn add_operator(&mut self, quote: OperatorQuote) {
-        if quote.text.is_empty() || self.operator.iter().any(|held| held.text == quote.text) {
+        if quote.text.is_empty() {
             return;
         }
-        self.operator.push(quote);
-        let excess = self.operator.len().saturating_sub(MAX_OPERATOR);
-        self.operator.drain(..excess);
-        self.operator_dropped += excess as i64;
+        if let Some(at) = self
+            .operator
+            .iter()
+            .position(|held| held.text == quote.text)
+        {
+            if quote.seeded && !self.operator[at].seeded {
+                // Said in this run as well: it counts where this run said it.
+                return;
+            }
+            // A passage said again counts where it was said last.
+            self.operator.remove(at);
+        }
+        if quote.seeded {
+            let earlier = self.operator.iter().filter(|q| q.seeded).count();
+            self.operator.insert(earlier, quote);
+        } else {
+            self.operator.push(quote);
+        }
+        loop {
+            let earlier: Vec<&OperatorQuote> = self.operator.iter().filter(|q| q.seeded).collect();
+            if earlier.len() <= MAX_SEEDED_OPERATOR
+                && (earlier.len() <= 1
+                    || earlier
+                        .iter()
+                        .map(|q| q.text.chars().count())
+                        .sum::<usize>()
+                        <= MAX_SEEDED_OPERATOR_CHARS)
+            {
+                break;
+            }
+            self.operator.remove(0);
+            self.seeded_dropped += 1;
+        }
+        while self.operator.len() > MAX_OPERATOR {
+            let gone = self.operator.remove(0);
+            if gone.seeded {
+                self.seeded_dropped += 1;
+            } else {
+                self.operator_dropped += 1;
+            }
+        }
     }
 
     /// Record `path` as last seen with `action` (`_touch`).
-    pub fn touch(&mut self, path: &str, action: &str) {
-        self.files.shift_remove(path);
+    pub fn touch(&mut self, path: &str, action: &str, seeded: bool) {
+        if seeded {
+            // An earlier run's touch is older than anything this run
+            // recorded, and newer than the earlier touches already held.
+            if !self.files.contains_key(path) {
+                let at = self.files_seeded.min(self.files.len());
+                self.files
+                    .shift_insert(at, path.to_string(), action.to_string());
+                self.files_seeded += 1;
+                self.trim_files();
+            }
+            return;
+        }
+        if let Some(index) = self.files.get_index_of(path) {
+            if index < self.files_seeded {
+                self.files_seeded -= 1;
+            }
+            self.files.shift_remove(path);
+        }
         self.files.insert(path.to_string(), action.to_string());
+        self.trim_files();
+    }
+
+    fn trim_files(&mut self) {
         while self.files.len() > MAX_FILES {
             self.files.shift_remove_index(0);
+            self.files_seeded = self.files_seeded.saturating_sub(1);
         }
     }
 
@@ -775,15 +1015,33 @@ impl Ledger {
     }
 
     /// Record one failure line (`_error`).
-    pub fn error(&mut self, line: &str) {
-        if !line.is_empty() && !self.errors.iter().any(|held| held == line) {
-            self.errors.push(line.to_string());
-            let excess = self.errors.len().saturating_sub(MAX_ERRORS);
-            self.errors.drain(..excess);
+    pub fn error(&mut self, line: &str, seeded: bool) {
+        if line.is_empty() {
+            return;
         }
+        if let Some(at) = self.errors.iter().position(|held| held == line) {
+            if seeded || at >= self.errors_seeded {
+                return;
+            }
+            // This run saw it too: it counts where this run saw it.
+            self.errors.remove(at);
+            self.errors_seeded -= 1;
+            self.errors.push(line.to_string());
+            return;
+        }
+        if seeded {
+            self.errors.insert(self.errors_seeded, line.to_string());
+            self.errors_seeded += 1;
+        } else {
+            self.errors.push(line.to_string());
+        }
+        let excess = self.errors.len().saturating_sub(MAX_ERRORS);
+        self.errors.drain(..excess);
+        self.errors_seeded = self.errors_seeded.saturating_sub(excess);
     }
 
-    fn identifiers_from(&mut self, text: &str, rank: i64) {
+    fn identifiers_from(&mut self, text: &str, rank: i64, seeded: bool) {
+        let rank = if seeded { rank.max(RANK_EARLIER) } else { rank };
         for line in py_splitlines(text) {
             for (kind, value) in extract_identifiers(line, false) {
                 let line_context = context(line, &value);
@@ -815,24 +1073,26 @@ impl Ledger {
                 continue;
             }
             self.compacted_messages += 1;
+            let seeded = is_seeded_message(message);
+            self.own_content = self.own_content || !seeded;
             for passage in operator_words(message, is_operator) {
-                self.add_operator(OperatorQuote::new(passage.clone(), source, ""));
-                self.identifiers_from(&passage, RANK_OPERATOR);
+                self.add_operator(OperatorQuote::seeded(passage.clone(), source, "", seeded));
+                self.identifiers_from(&passage, RANK_OPERATOR, seeded);
             }
             for block in &message.content_blocks {
                 match block {
                     ContentBlock::Text(text) if message.role == MessageRole::Assistant => {
-                        self.identifiers_from(&text.text, RANK_STATED);
+                        self.identifiers_from(&text.text, RANK_STATED, seeded);
                     }
                     ContentBlock::ToolUse(call) => {
                         names.insert(call.tool_call_id.clone(), call.name.clone());
-                        self.absorb_call(call, roles);
+                        self.absorb_call(call, roles, seeded, message_time(message));
                     }
                     ContentBlock::ToolResult(result)
                         if !is_compacted_placeholder(&result.content) =>
                     {
                         let name = names.get(&result.tool_call_id).cloned().unwrap_or_default();
-                        self.absorb_result(result, &name, source);
+                        self.absorb_result(result, &name, source, seeded);
                     }
                     _ => {}
                 }
@@ -840,19 +1100,19 @@ impl Ledger {
         }
     }
 
-    fn absorb_call(&mut self, block: &ToolUseBlock, roles: &ToolRoleMap) {
+    fn absorb_call(&mut self, block: &ToolUseBlock, roles: &ToolRoleMap, seeded: bool, at: f64) {
         let arguments = arguments(block);
         let held = roles.roles_of(Some(&block.name));
         let path = path_argument(&arguments, roles);
         if !path.is_empty() {
-            self.touch(&path, tool_action(&block.name, roles));
+            self.touch(&path, tool_action(&block.name, roles), seeded);
         }
         if held.contains(&ToolRole::RecordsPlan) {
             let options = DumpOptions {
                 ensure_ascii: false,
                 ..DumpOptions::default()
             };
-            self.open_items = arguments
+            let items: Vec<String> = arguments
                 .iter()
                 .map(|(key, value)| {
                     let rendered = match value {
@@ -860,41 +1120,117 @@ impl Ledger {
                         other => dumps_serde(other, options),
                     };
                     let line = clip(&format!("{key}: {rendered}"), OPEN_ITEM_MAX_CHARS);
-                    format!("plan ({}) — {line}", block.name)
+                    format!("{PLAN_PREFIX}{}) — {line}", block.name)
                 })
                 .take(MAX_OPEN)
                 .collect();
+            self.record_plan(items, seeded, at);
         } else if held.contains(&ToolRole::AsksUser) {
             let question = arguments.values().find_map(|v| match v {
                 Value::String(text) if !py_strip(text).is_empty() => Some(text.clone()),
                 _ => None,
             });
             if let Some(question) = question {
-                self.open_items.push(clip(
-                    &format!("asked the operator: {question}"),
-                    OPEN_ITEM_MAX_CHARS,
-                ));
-                let excess = self.open_items.len().saturating_sub(MAX_OPEN);
-                self.open_items.drain(..excess);
+                self.record_question(
+                    clip(
+                        &format!("asked the operator: {question}"),
+                        OPEN_ITEM_MAX_CHARS,
+                    ),
+                    seeded,
+                );
             }
         }
         for (kind, value) in extract_identifiers(&block.arguments_json, false) {
             if value != path && !self.files.contains_key(&value) {
-                self.identifier(kind, &value, RANK_CALL, "");
+                self.identifier(
+                    kind,
+                    &value,
+                    if seeded { RANK_EARLIER } else { RANK_CALL },
+                    "",
+                );
             }
         }
     }
 
+    /// Record a plan: the latest one stands, whichever order the passes met
+    /// them in (`_record_plan`).
+    fn record_plan(&mut self, items: Vec<String>, seeded: bool, at: f64) {
+        if seeded {
+            if holds_plan(&self.open_items)
+                || (holds_plan(&self.earlier_open) && at < self.earlier_plan_at)
+            {
+                return;
+            }
+            self.earlier_open = items;
+            self.earlier_plan_at = at;
+            return;
+        }
+        if holds_plan(&self.open_items) && at < self.plan_at {
+            return;
+        }
+        self.open_items = items;
+        self.plan_at = at;
+        self.earlier_open = Vec::new();
+        self.earlier_plan_at = 0.0;
+    }
+
+    fn record_question(&mut self, item: String, seeded: bool) {
+        if seeded {
+            if holds_plan(&self.open_items) {
+                // Asked before this run's plan was made; that plan replaced it.
+                return;
+            }
+            self.earlier_open.push(item);
+            let excess = self.earlier_open.len().saturating_sub(MAX_OPEN);
+            self.earlier_open.drain(..excess);
+            return;
+        }
+        self.open_items.push(item);
+        let excess = self.open_items.len().saturating_sub(MAX_OPEN);
+        self.open_items.drain(..excess);
+    }
+
     /// Record one tool output: its failure, and the values on its distinct
     /// lines (`absorb_result`).
-    pub fn absorb_result(&mut self, block: &ToolResultBlock, tool_name: &str, source: &str) {
-        let content = match &block.canonical_content {
-            Some(canonical) if !canonical.is_empty() => canonical.as_str(),
-            _ => block.content.as_str(),
+    pub fn absorb_result(
+        &mut self,
+        block: &ToolResultBlock,
+        tool_name: &str,
+        source: &str,
+        seeded: bool,
+    ) {
+        self.own_content = self.own_content || !seeded;
+        let mut content: String = match &block.canonical_content {
+            Some(canonical) if !canonical.is_empty() => canonical.clone(),
+            _ => block.content.clone(),
         };
-        if block.metadata.get(OPERATOR_WORDS_METADATA_KEY) == Some(&Value::Bool(true))
-            && !py_strip(content).is_empty()
+        let operator_reply =
+            block.metadata.get(OPERATOR_WORDS_METADATA_KEY) == Some(&Value::Bool(true));
+        // A session seed's own mask says how big an output was, not what it
+        // held: its wording is no value anybody used, and its sizes and
+        // counts would be read as identifiers. What it kept of the output is
+        // read. The mask is the seed's, so it is looked for only in a seeded
+        // output the seed marked as masked (or, for a seed written before the
+        // mark, one that has the mask's shape).
+        let mask_flag = block.metadata.get(SESSION_SEED_MASK_METADATA_KEY);
+        let mut mask: Option<SeedMask> = None;
+        if seeded
+            && mask_flag != Some(&Value::Bool(false))
+            && (mask_flag == Some(&Value::Bool(true)) || !operator_reply)
         {
+            mask = parse_seed_mask(&content);
+        }
+        let mut quoted = content.clone();
+        if let Some(held) = &mask {
+            content = held.lines.join("\n");
+            // What the seed kept of a long reply is quoted, and the quote says
+            // it is the head of something longer.
+            let mut quoted_lines = held.lines.clone();
+            quoted_lines.push(masked_reply_cut_note(&held.characters));
+            quoted = quoted_lines.join("\n");
+        }
+        let content = content.as_str();
+        if operator_reply && !py_strip(&quoted).is_empty() {
             let kept = match &block.canonical_ref {
                 Some(reference) if !reference.is_empty() => format!("blob {reference}"),
                 _ => source.to_string(),
@@ -907,10 +1243,15 @@ impl Ledger {
                     tool_name
                 }
             );
-            self.add_operator(OperatorQuote::new(py_strip(content), kept, label));
-            self.identifiers_from(content, RANK_OPERATOR);
+            self.add_operator(OperatorQuote::seeded(
+                py_strip(&quoted),
+                kept,
+                label,
+                seeded,
+            ));
+            self.identifiers_from(content, RANK_OPERATOR, seeded);
         }
-        if block.is_error {
+        if block.is_error || mask.as_ref().is_some_and(|held| held.reported_error) {
             let first = first_line(content);
             if !first.is_empty() {
                 let name = if tool_name.is_empty() {
@@ -918,16 +1259,26 @@ impl Ledger {
                 } else {
                     tool_name
                 };
-                self.error(&format!("{name}: {first}"));
+                self.error(&format!("{name}: {first}"), seeded);
             }
         }
         for (kind, value) in extract_identifiers(content, true) {
-            self.identifier(kind, &value, RANK_CALL, "");
+            self.identifier(
+                kind,
+                &value,
+                if seeded { RANK_EARLIER } else { RANK_CALL },
+                "",
+            );
         }
         for line in distinct_lines(content, DISTINCT_LINES_READ) {
             for (kind, value) in extract_identifiers(&line, false) {
                 let line_context = context(&line, &value);
-                self.identifier(kind, &value, RANK_STATED, &line_context);
+                self.identifier(
+                    kind,
+                    &value,
+                    if seeded { RANK_EARLIER } else { RANK_STATED },
+                    &line_context,
+                );
             }
         }
     }
@@ -948,8 +1299,12 @@ impl Ledger {
         let mut ordered: Vec<(usize, (&String, &IdentifierEntry))> =
             self.identifiers.iter().enumerate().collect();
         ordered.sort_by_key(|(index, (_, entry))| (entry.rank, std::cmp::Reverse(*index)));
+        let own_quotes: Vec<&OperatorQuote> = self.operator.iter().filter(|q| !q.seeded).collect();
+        let earlier_quotes: Vec<&OperatorQuote> =
+            self.operator.iter().filter(|q| q.seeded).collect();
         let operator_title =
             "The operator's words (verbatim and whole unless marked, oldest first)";
+        let earlier_title = "The operator's words in earlier runs of this session (verbatim; context only, what the operator says in this run takes precedence)";
         let sections: Vec<(&str, Vec<String>, f64)> = vec![
             (
                 "Identifiers and exact values, with the line each stood on (most important first)",
@@ -967,7 +1322,15 @@ impl Ledger {
             ),
             (
                 "Open tasks and questions",
-                self.open_items.iter().map(|i| format!("- {i}")).collect(),
+                self.open_items
+                    .iter()
+                    .map(|i| format!("- {i}"))
+                    .chain(
+                        self.earlier_open
+                            .iter()
+                            .map(|i| format!("- {EARLIER_ITEM_LABEL}{i}")),
+                    )
+                    .collect(),
                 0.15,
             ),
             (
@@ -987,7 +1350,7 @@ impl Ledger {
             .filter(|(_, lines, _)| !lines.is_empty())
             .collect();
         let mut headings: Vec<&str> = Vec::new();
-        if !self.operator.is_empty() || self.operator_dropped != 0 {
+        if !own_quotes.is_empty() || self.operator_dropped != 0 {
             headings.push(operator_title);
         }
         headings.extend(present.iter().map(|(t, _, _)| *t));
@@ -995,8 +1358,38 @@ impl Ledger {
             .iter()
             .map(|t| estimate_tokens(&format!("## {t}"), rc) + 1)
             .sum();
-        let mut available = 0.max(budget - spent - heading_cost);
-        let operator_lines = self.operator_lines(rc, available);
+        let room = 0.max(budget - spent - heading_cost);
+        // What an earlier run's quotes are owed whatever else is in the
+        // ledger: their heading and the line that says how many are not
+        // shown and where they are.
+        let mut earlier_cap = (budget as f64 * rc.compaction_ledger_seeded_quote_share) as i64;
+        let guaranteed = if earlier_cap > 0 {
+            rc.compaction_ledger_seeded_quote_min_tokens
+        } else {
+            0
+        };
+        let earlier_heading = estimate_tokens(&format!("## {earlier_title}"), rc) + 1;
+        let mut earlier_floor = if !earlier_quotes.is_empty() || self.seeded_dropped != 0 {
+            earlier_heading
+                + estimate_tokens(
+                    &omission_line(&earlier_quotes, self.seeded_dropped, EARLIER_WHAT),
+                    rc,
+                )
+                + 1
+        } else {
+            0
+        };
+        if guaranteed != 0 {
+            // The share is the section's ceiling when the ledger is large; in
+            // a small one the ceiling holds the guaranteed tokens at least, on
+            // top of the heading and the omission line.
+            earlier_cap = earlier_cap.max(earlier_floor + guaranteed);
+        }
+        if earlier_floor > earlier_cap {
+            earlier_floor = 0;
+        }
+        let mut available = 0.max(room - earlier_floor);
+        let operator_lines = own_quote_lines(&own_quotes, self.operator_dropped, rc, available);
         available = 0.max(
             available
                 - operator_lines
@@ -1028,11 +1421,8 @@ impl Ledger {
                 spare -= extra;
             }
         }
-        let mut out = vec![header];
-        if !operator_lines.is_empty() {
-            out.push(format!("## {operator_title}"));
-            out.extend(operator_lines);
-        }
+        let mut kept: Vec<Vec<usize>> = Vec::with_capacity(present.len());
+        let mut spent_sections = 0i64;
         for (index, (title, lines, _)) in present.iter().enumerate() {
             let cost = &costs[index];
             let keep_newest = title.starts_with("Failed");
@@ -1050,92 +1440,176 @@ impl Ledger {
                 chosen.push(position);
                 used += cost[position];
             }
+            chosen.sort_unstable();
+            kept.push(chosen);
+            spent_sections += used;
+        }
+        // Earlier runs' quotes take what this run's values left unused, up
+        // to their share; the heading is paid out of that room too.
+        let earlier_room =
+            earlier_cap.min(available + earlier_floor - spent_sections) - earlier_heading;
+        let earlier_lines =
+            if (!earlier_quotes.is_empty() || self.seeded_dropped != 0) && earlier_room > 0 {
+                earlier_quote_lines(&earlier_quotes, self.seeded_dropped, rc, earlier_room)
+            } else {
+                Vec::new()
+            };
+        let mut out = vec![header];
+        if !earlier_lines.is_empty() {
+            out.push(format!("## {earlier_title}"));
+            out.extend(earlier_lines);
+        }
+        if !operator_lines.is_empty() {
+            out.push(format!("## {operator_title}"));
+            out.extend(operator_lines);
+        }
+        for (index, (title, lines, _)) in present.iter().enumerate() {
+            let chosen = &kept[index];
             if chosen.is_empty() {
                 continue;
             }
-            chosen.sort_unstable();
             let omitted = lines.len() - chosen.len();
             out.push(if omitted > 0 {
                 format!("## {title} ({omitted} omitted)")
             } else {
                 format!("## {title}")
             });
-            out.extend(chosen.into_iter().map(|p| lines[p].clone()));
+            out.extend(chosen.iter().map(|p| lines[*p].clone()));
         }
         out.push(CLOSE_TAG.to_string());
         out.join("\n")
     }
+}
 
-    fn operator_lines(&self, rc: &LoopConstants, room: i64) -> Vec<String> {
-        let mut lines = Vec::new();
-        let mut used = 0;
-        let mut full = false;
-        let mut omitted: Vec<&OperatorQuote> = Vec::new();
-        for quote in self.operator.iter().rev() {
-            if full {
-                omitted.push(quote);
-                continue;
-            }
-            let whole = quote_line(quote, &quote.text);
-            let cost = estimate_tokens(&whole, rc) + 1;
-            if used + cost <= room {
-                lines.push(whole);
-                used += cost;
-                continue;
-            }
-            full = true;
-            let text_chars = quote.text.chars().count();
-            let marker_cost = estimate_tokens(
-                &format!(
-                    "{}\n{}",
-                    quote_line(quote, ""),
-                    cut_marker(quote, text_chars)
-                ),
-                rc,
-            ) + 1;
-            let head = if room - used - marker_cost >= OPERATOR_CUT_MIN_TOKENS {
-                cut_to_tokens(&quote.text, room - used - marker_cost, rc)
-            } else {
-                String::new()
-            };
-            if head.is_empty() {
-                omitted.push(quote);
-            } else {
-                let missing = text_chars - head.chars().count();
-                lines.push(quote_line(
-                    quote,
-                    &format!("{head}\n{}", cut_marker(quote, missing)),
-                ));
-            }
+/// A float as a JSON number, the way Python's `json` writes it.
+fn float_value(value: f64) -> Value {
+    serde_json::Number::from_f64(value).map_or(Value::Null, Value::Number)
+}
+
+/// The quotes within `room` tokens: newest kept whole first (`_fit_quotes`).
+/// Returns the lines, oldest first, and the omitted quotes.
+pub fn fit_quotes<'q>(
+    quotes: &[&'q OperatorQuote],
+    rc: &LoopConstants,
+    room: i64,
+) -> (Vec<String>, Vec<&'q OperatorQuote>) {
+    let mut lines = Vec::new();
+    let mut used = 0;
+    let mut full = false;
+    let mut omitted: Vec<&OperatorQuote> = Vec::new();
+    for quote in quotes.iter().rev().copied() {
+        if full {
+            omitted.push(quote);
+            continue;
         }
-        lines.reverse();
-        let count = omitted.len() as i64 + self.operator_dropped;
-        if count != 0 {
-            let mut sources: BTreeSet<String> = omitted
-                .iter()
-                .map(|q| {
-                    if q.source.is_empty() {
-                        TRANSCRIPT_SOURCE.to_string()
-                    } else {
-                        q.source.clone()
-                    }
-                })
-                .collect();
-            if self.operator_dropped != 0 {
-                sources.insert(TRANSCRIPT_SOURCE.to_string());
-            }
-            let sources: Vec<String> = sources.into_iter().collect();
-            lines.insert(
-                0,
-                format!(
-                    "- [{count} earlier message(s) of the operator's words omitted for room — \
-                     full text in {}]",
-                    sources.join(", ")
-                ),
-            );
+        let whole = quote_line(quote, &quote.text);
+        let cost = estimate_tokens(&whole, rc) + 1;
+        if used + cost <= room {
+            lines.push(whole);
+            used += cost;
+            continue;
         }
-        lines
+        full = true;
+        let text_chars = quote.text.chars().count();
+        let marker_cost = estimate_tokens(
+            &format!(
+                "{}\n{}",
+                quote_line(quote, ""),
+                cut_marker(quote, text_chars)
+            ),
+            rc,
+        ) + 1;
+        let head = if room - used - marker_cost >= OPERATOR_CUT_MIN_TOKENS {
+            cut_to_tokens(&quote.text, room - used - marker_cost, rc)
+        } else {
+            String::new()
+        };
+        if head.is_empty() {
+            omitted.push(quote);
+        } else {
+            let missing = text_chars - head.chars().count();
+            lines.push(quote_line(
+                quote,
+                &format!("{head}\n{}", cut_marker(quote, missing)),
+            ));
+        }
     }
+    lines.reverse();
+    (lines, omitted)
+}
+
+/// The line that names the quotes not shown and where their text is
+/// (`_omission_line`).
+pub fn omission_line(omitted: &[&OperatorQuote], dropped: i64, what: &str) -> String {
+    let mut sources: BTreeSet<String> = omitted
+        .iter()
+        .map(|q| {
+            if q.source.is_empty() {
+                TRANSCRIPT_SOURCE.to_string()
+            } else {
+                q.source.clone()
+            }
+        })
+        .collect();
+    if dropped != 0 {
+        sources.insert(TRANSCRIPT_SOURCE.to_string());
+    }
+    let sources: Vec<String> = sources.into_iter().collect();
+    format!(
+        "- [{} {what} omitted for room — full text in {}]",
+        omitted.len() as i64 + dropped,
+        sources.join(", ")
+    )
+}
+
+/// The line that ends a quote of a reply the seed carried in cut
+/// (`_masked_reply_cut_note`).
+pub fn masked_reply_cut_note(characters: &str) -> String {
+    format!(
+        "[cut here: the reply was {characters} characters long, and only the part above is kept]"
+    )
+}
+
+/// What the omission line of this run's quotes calls them.
+const OWN_WHAT: &str = "earlier message(s) of the operator's words";
+/// What the omission line of earlier runs' quotes calls them
+/// (`_EARLIER_WHAT`).
+pub const EARLIER_WHAT: &str = "message(s) of the operator's words from earlier runs";
+
+/// This run's quotes within `room` tokens, with a line for the ones not
+/// shown (`_own_quote_lines`).
+pub fn own_quote_lines(
+    quotes: &[&OperatorQuote],
+    dropped: i64,
+    rc: &LoopConstants,
+    room: i64,
+) -> Vec<String> {
+    let (mut lines, omitted) = fit_quotes(quotes, rc, room);
+    if !omitted.is_empty() || dropped != 0 {
+        lines.insert(0, omission_line(&omitted, dropped, OWN_WHAT));
+    }
+    lines
+}
+
+/// Earlier runs' quotes, and the line for those not shown, all within
+/// `room` tokens (`_earlier_quote_lines`).
+pub fn earlier_quote_lines(
+    quotes: &[&OperatorQuote],
+    dropped: i64,
+    rc: &LoopConstants,
+    room: i64,
+) -> Vec<String> {
+    let (lines, omitted) = fit_quotes(quotes, rc, room);
+    if omitted.is_empty() && dropped == 0 {
+        return lines;
+    }
+    let reserve = estimate_tokens(&omission_line(quotes, dropped, EARLIER_WHAT), rc) + 1;
+    if room < reserve {
+        return Vec::new();
+    }
+    let (mut lines, omitted) = fit_quotes(quotes, rc, room - reserve);
+    lines.insert(0, omission_line(&omitted, dropped, EARLIER_WHAT));
+    lines
 }
 
 /// One quote's line in the rendered ledger (`_quote_line`).
@@ -1175,6 +1649,12 @@ pub fn identifier_lines(ordered: &[(usize, (&String, &IdentifierEntry))]) -> Vec
     lines
 }
 
+/// Whether a session seed carried this message in from an earlier run
+/// (`is_seeded_message`).
+pub fn is_seeded_message(message: &Message) -> bool {
+    message.metadata.get(SESSION_HISTORY_SEED_METADATA_KEY) == Some(&Value::Bool(true))
+}
+
 /// `is_ledger(message)`: the message carries ledger state.
 pub fn is_ledger(message: &Message) -> bool {
     message
@@ -1194,19 +1674,22 @@ pub fn ledger_from_history<'a>(history: impl IntoIterator<Item = &'a Message>) -
                 .get(LEDGER_METADATA_KEY)
                 .cloned()
                 .unwrap_or(Value::Null);
-            merged.merge(&Ledger::from_dict(&state));
+            let mut held = Ledger::from_dict(&state);
+            if is_seeded_message(message) {
+                // Carried in by a session seed: what it holds was recorded by
+                // an earlier run, whatever it was when that run wrote it.
+                held.as_earlier_run();
+            }
+            merged.merge(&held);
         }
     }
     merged
 }
 
 /// The ledger as a user-role message carrying its own state, or `None` when
-/// empty (`ledger_message`).
-pub fn ledger_message(
-    ledger: &Ledger,
-    rc: &LoopConstants,
-    seeded_key: Option<&str>,
-) -> Option<Message> {
+/// empty (`ledger_message`). A ledger read only from messages a session seed
+/// carried in is tagged as seeded too.
+pub fn ledger_message(ledger: &Ledger, rc: &LoopConstants) -> Option<Message> {
     let body = ledger.render(rc, None);
     if body.is_empty() {
         return None;
@@ -1218,8 +1701,11 @@ pub fn ledger_message(
     message
         .metadata
         .insert(LEDGER_METADATA_KEY.to_string(), ledger.to_dict());
-    if let Some(key) = seeded_key.filter(|k| !k.is_empty()) {
-        message.metadata.insert(key.to_string(), Value::Bool(true));
+    if !ledger.own_content {
+        message.metadata.insert(
+            SESSION_HISTORY_SEED_METADATA_KEY.to_string(),
+            Value::Bool(true),
+        );
     }
     Some(message)
 }

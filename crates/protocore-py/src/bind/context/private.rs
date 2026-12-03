@@ -72,6 +72,59 @@ fn _unb64(py: Python<'_>, token: &str) -> PyResult<String> {
     }
 }
 
+/// `render_seed_mask_head(tool_name, characters, *, error)`.
+#[pyfunction]
+#[pyo3(signature = (tool_name, characters, *, error))]
+fn render_seed_mask_head(
+    py: Python<'_>,
+    tool_name: &str,
+    characters: &Bound<'_, PyAny>,
+    error: bool,
+) -> PyResult<String> {
+    // The number is rendered as the pin's f-string does: through `str()`.
+    let rendered = characters.str()?.extract::<String>()?;
+    let reported = if error { "; it reported an error" } else { "" };
+    let _ = py;
+    Ok(format!(
+        "[Output of {tool_name} from an earlier turn, {rendered} characters, not in this context{reported}.]"
+    ))
+}
+
+/// `render_seed_mask_more(count)`.
+#[pyfunction]
+fn render_seed_mask_more(count: &Bound<'_, PyAny>) -> PyResult<String> {
+    let rendered = count.str()?.extract::<String>()?;
+    Ok(format!("(+{rendered} more such lines not kept)"))
+}
+
+/// `render_seed_mask_preview_heading(characters)`.
+#[pyfunction]
+fn render_seed_mask_preview_heading(characters: &Bound<'_, PyAny>) -> PyResult<String> {
+    let rendered = characters.str()?.extract::<String>()?;
+    Ok(format!("It began with {rendered} characters:"))
+}
+
+/// `parse_seed_mask(text)`: a `SeedMask`, or `None` for a text that is no mask.
+#[pyfunction]
+fn parse_seed_mask(py: Python<'_>, text: &str) -> PyResult<Option<Py<PyAny>>> {
+    let Some(mask) = wf::parse_seed_mask(text) else {
+        return Ok(None);
+    };
+    let kwargs = PyDict::new(py);
+    kwargs.set_item("lines", PyTuple::new(py, &mask.lines)?)?;
+    kwargs.set_item("reported_error", mask.reported_error)?;
+    kwargs.set_item(
+        "characters",
+        py.get_type::<pyo3::types::PyInt>()
+            .call1((mask.characters.as_str(),))?,
+    )?;
+    Ok(Some(
+        facade_attr(py, WIRE, "SeedMask")?
+            .call((), Some(&kwargs))?
+            .unbind(),
+    ))
+}
+
 // ---- result_eviction ---------------------------------------------------------
 
 /// `_normalised_path(path)`.
@@ -237,6 +290,109 @@ fn _identifier_lines(ordered: &Bound<'_, PyAny>) -> PyResult<Vec<String>> {
     Ok(lg::identifier_lines(&borrowed))
 }
 
+/// `_masked_reply_cut_note(characters)`.
+#[pyfunction]
+fn _masked_reply_cut_note(characters: &Bound<'_, PyAny>) -> PyResult<String> {
+    Ok(lg::masked_reply_cut_note(
+        &characters.str()?.extract::<String>()?,
+    ))
+}
+
+/// `_holds_plan(items)`.
+#[pyfunction]
+fn _holds_plan(items: Vec<String>) -> bool {
+    items.iter().any(|item| item.starts_with(lg::PLAN_PREFIX))
+}
+
+/// `_merge_items(held, held_at, incoming, incoming_at)`.
+#[pyfunction]
+fn _merge_items(
+    held: Vec<String>,
+    held_at: f64,
+    incoming: Vec<String>,
+    incoming_at: f64,
+) -> (Vec<String>, f64) {
+    lg::merge_items(&held, held_at, &incoming, incoming_at)
+}
+
+/// The quotes of a sequence a ledger helper is given.
+fn quotes_of(quotes: &Bound<'_, PyAny>) -> PyResult<Vec<lg::OperatorQuote>> {
+    quotes
+        .try_iter()?
+        .map(|item| Ok(item?.extract::<PyRef<'_, PyOperatorQuote>>()?.inner.clone()))
+        .collect()
+}
+
+/// `_fit_quotes(quotes, rc, room)`: the lines and the quotes left out.
+#[pyfunction]
+fn _fit_quotes(
+    py: Python<'_>,
+    quotes: &Bound<'_, PyAny>,
+    rc: &Bound<'_, PyAny>,
+    room: i64,
+) -> PyResult<(Vec<String>, Vec<Py<PyOperatorQuote>>)> {
+    let held = quotes_of(quotes)?;
+    let refs: Vec<&lg::OperatorQuote> = held.iter().collect();
+    let (lines, omitted) = lg::fit_quotes(&refs, &*snapshot_of(rc)?, room);
+    let omitted = omitted
+        .into_iter()
+        .map(|quote| {
+            Py::new(
+                py,
+                PyOperatorQuote {
+                    inner: quote.clone(),
+                },
+            )
+        })
+        .collect::<PyResult<Vec<_>>>()?;
+    Ok((lines, omitted))
+}
+
+/// `_omission_line(omitted, dropped, *, what)`.
+#[pyfunction]
+#[pyo3(signature = (omitted, dropped, *, what))]
+fn _omission_line(omitted: &Bound<'_, PyAny>, dropped: i64, what: &str) -> PyResult<String> {
+    let held = quotes_of(omitted)?;
+    let refs: Vec<&lg::OperatorQuote> = held.iter().collect();
+    Ok(lg::omission_line(&refs, dropped, what))
+}
+
+/// `_own_quote_lines(quotes, dropped, rc, room)`.
+#[pyfunction]
+fn _own_quote_lines(
+    quotes: &Bound<'_, PyAny>,
+    dropped: i64,
+    rc: &Bound<'_, PyAny>,
+    room: i64,
+) -> PyResult<Vec<String>> {
+    let held = quotes_of(quotes)?;
+    let refs: Vec<&lg::OperatorQuote> = held.iter().collect();
+    Ok(lg::own_quote_lines(
+        &refs,
+        dropped,
+        &*snapshot_of(rc)?,
+        room,
+    ))
+}
+
+/// `_earlier_quote_lines(quotes, dropped, rc, room)`.
+#[pyfunction]
+fn _earlier_quote_lines(
+    quotes: &Bound<'_, PyAny>,
+    dropped: i64,
+    rc: &Bound<'_, PyAny>,
+    room: i64,
+) -> PyResult<Vec<String>> {
+    let held = quotes_of(quotes)?;
+    let refs: Vec<&lg::OperatorQuote> = held.iter().collect();
+    Ok(lg::earlier_quote_lines(
+        &refs,
+        dropped,
+        &*snapshot_of(rc)?,
+        room,
+    ))
+}
+
 /// The ledger's names that need the facade's `ToolRole`, built when the
 /// facade module first asks for them.
 fn ledger_lazy(py: Python<'_>, name: &str) -> PyResult<Option<Py<PyAny>>> {
@@ -270,7 +426,27 @@ pub(crate) fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
         "_PARSE_RE",
         re.call_method1("compile", (wf::parse_pattern(),))?,
     )?;
-    for f in [wrap_pyfunction!(_b64, &ns)?, wrap_pyfunction!(_unb64, &ns)?] {
+    ns.add("SEED_MASK_KEPT_HEADING", wf::SEED_MASK_KEPT_HEADING)?;
+    ns.add(
+        "_SEED_MASK_HEAD_RE",
+        re.call_method1("compile", (wf::SEED_MASK_HEAD_PATTERN,))?,
+    )?;
+    ns.add(
+        "_SEED_MASK_MORE_RE",
+        re.call_method1("compile", (wf::SEED_MASK_MORE_PATTERN,))?,
+    )?;
+    ns.add(
+        "_SEED_MASK_PREVIEW_RE",
+        re.call_method1("compile", (wf::SEED_MASK_PREVIEW_PATTERN,))?,
+    )?;
+    for f in [
+        wrap_pyfunction!(_b64, &ns)?,
+        wrap_pyfunction!(_unb64, &ns)?,
+        wrap_pyfunction!(render_seed_mask_head, &ns)?,
+        wrap_pyfunction!(render_seed_mask_more, &ns)?,
+        wrap_pyfunction!(render_seed_mask_preview_heading, &ns)?,
+        wrap_pyfunction!(parse_seed_mask, &ns)?,
+    ] {
         add_function(&ns, WIRE, f)?;
     }
 
@@ -290,7 +466,12 @@ pub(crate) fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
     ns.add("_OPEN_TAG", lg::OPEN_TAG)?;
     ns.add("_CLOSE_TAG", lg::CLOSE_TAG)?;
     ns.add("_MAX_OPERATOR", lg::MAX_OPERATOR)?;
+    ns.add("_MAX_SEEDED_OPERATOR", lg::MAX_SEEDED_OPERATOR)?;
+    ns.add("_MAX_SEEDED_OPERATOR_CHARS", lg::MAX_SEEDED_OPERATOR_CHARS)?;
     ns.add("_MAX_FILES", lg::MAX_FILES)?;
+    ns.add("_PLAN_PREFIX", lg::PLAN_PREFIX)?;
+    ns.add("_EARLIER_ITEM_LABEL", lg::EARLIER_ITEM_LABEL)?;
+    ns.add("_EARLIER_WHAT", lg::EARLIER_WHAT)?;
     ns.add("_MAX_IDENTIFIERS", lg::MAX_IDENTIFIERS)?;
     ns.add("_MAX_ERRORS", lg::MAX_ERRORS)?;
     ns.add("_MAX_OPEN", lg::MAX_OPEN)?;
@@ -335,6 +516,13 @@ pub(crate) fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
         wrap_pyfunction!(_quote_line, &ns)?,
         wrap_pyfunction!(_cut_marker, &ns)?,
         wrap_pyfunction!(_identifier_lines, &ns)?,
+        wrap_pyfunction!(_holds_plan, &ns)?,
+        wrap_pyfunction!(_masked_reply_cut_note, &ns)?,
+        wrap_pyfunction!(_merge_items, &ns)?,
+        wrap_pyfunction!(_fit_quotes, &ns)?,
+        wrap_pyfunction!(_omission_line, &ns)?,
+        wrap_pyfunction!(_own_quote_lines, &ns)?,
+        wrap_pyfunction!(_earlier_quote_lines, &ns)?,
     ] {
         add_function(&ns, LEDGER, f)?;
     }

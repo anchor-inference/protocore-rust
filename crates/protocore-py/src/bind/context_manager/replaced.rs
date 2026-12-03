@@ -297,6 +297,14 @@ impl PassTiers for Hosted {
                     "compact_seeded_history",
                     flag(py, options.compact_seeded_history),
                 ),
+                (
+                    "seeds_first_keep_turns",
+                    int(py, options.seeds_first_keep_turns),
+                ),
+                (
+                    "seeded_answers_budget_tokens",
+                    int(py, options.seeded_answers_budget_tokens),
+                ),
                 ("retry_failed_units", flag(py, options.retry_failed_units)),
                 ("blob_store", host.blob_store.clone_ref(py)),
                 ("tenant_id", text(py, &tenant)?),
@@ -343,6 +351,10 @@ impl PassTiers for Hosted {
                     "compact_seeded_history",
                     flag(py, options.compact_seeded_history),
                 ),
+                (
+                    "seeds_first_keep_turns",
+                    int(py, options.seeds_first_keep_turns),
+                ),
                 ("blob_store", host.blob_store.clone_ref(py)),
                 ("tenant_id", text(py, &tenant)?),
                 ("ledger", ledger_py(py, &ledger)?),
@@ -381,6 +393,14 @@ impl PassTiers for Hosted {
                 (
                     "compact_seeded_history",
                     flag(py, options.compact_seeded_history),
+                ),
+                (
+                    "seeds_first_keep_turns",
+                    int(py, options.seeds_first_keep_turns),
+                ),
+                (
+                    "seeded_answers_budget_tokens",
+                    int(py, options.seeded_answers_budget_tokens),
                 ),
                 ("ledger", ledger_py(py, &ledger)?),
                 ("roles", host.tool_roles.clone_ref(py)),

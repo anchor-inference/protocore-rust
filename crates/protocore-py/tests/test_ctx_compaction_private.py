@@ -206,9 +206,11 @@ def _plan_shape(plan):
 def test_tier2_planning_answers_as_the_pin(pin) -> None:
     for rc in RCS:
         for kwargs in (dict(keep_recent_turns=None, protect_tail_from_index=None, compact_seeded_history=False,
-                            retry_failed_units=False),
+                            seeds_first_keep_turns=None, retry_failed_units=False),
                        dict(keep_recent_turns=1, protect_tail_from_index=8, compact_seeded_history=True,
-                            retry_failed_units=True)):
+                            seeds_first_keep_turns=None, retry_failed_units=True),
+                       dict(keep_recent_turns=None, protect_tail_from_index=None, compact_seeded_history=False,
+                            seeds_first_keep_turns=1, retry_failed_units=False)):
             ours_history, pin_history = _history(), None
             pin_history = list(ours_history)
             ours = compaction._plan_tier2(ours_history, CompactionState(), rc, **kwargs)
