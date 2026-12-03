@@ -53,6 +53,7 @@ fn policy(
     ToolVisibilityPolicy {
         visible: set(visible),
         blocked: set(blocked),
+        run_disabled: Default::default(),
         pinned: set(pinned),
         forced_pinned: set(forced),
     }

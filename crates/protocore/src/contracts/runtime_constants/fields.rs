@@ -358,9 +358,9 @@ pub struct LoopConstants {
     pub run_max_output_tokens_budget: i64,
     /// Nesting-depth ceiling for data structures that arrive from the model — tool-call argument JSON and message / tool-result metadata. A walk that would go deeper raises a named, catchable error instead of running the interpreter out of stack: a RecursionError raised inside a Pydantic validator or a streaming JSON parser unwinds through the whole run and, at the point it is caught, carries no indication of where it came from. Applies wherever a LoopConstants snapshot is in scope; the pure contract validators and JSON utilities use the identical structural floor ``protocore.constants.MAX_DATA_NESTING_DEPTH``, which is this field's default. Raise it only for a workload with genuinely deep payloads, and keep it well under the interpreter's recursion limit. Per-tenant overridable.
     pub max_data_nesting_depth: i64,
-    /// Advisory SOFT cap on the cumulative number of tool calls the LEADER agent makes in one run (NOT counting tool calls made inside subagents — those run in their own engine and are counted against ``subagent_tool_call_soft_cap`` instead). When the leader's running total reaches this, an advisory wrap-up notice is appended to the tool result nudging the agent to finalize rather than start new work, and the notice is repeated on every further call past the cap. NEVER blocks execution — the hard bounds are ``max_turns_per_run`` and ``run_max_output_tokens_budget``. 0 disables. Per-tenant overridable.
+    /// Cumulative number of tool calls the LEADER agent may dispatch in one run (NOT counting tool calls made inside subagents — those run in their own engine and are counted against ``subagent_tool_call_soft_cap`` instead). The cap is checked at the start of each assistant turn, not before each call: once the running total has reached it, the run enters the wind-down (``soft_stop_enabled``) — the model is told the budget is spent, every tool except the terminal one is REMOVED from its surface, and it must write its answer. A call refused after that is answered with a terminal-only error that names the tool-call budget as the cause. The calls of the assistant message that crossed the cap still run, so the observed total can exceed the cap by up to one message's worth of calls (``max_tool_calls_per_turn``). With ``soft_stop_enabled`` off the cap withdraws nothing and the run continues past it; the hard bounds are then ``max_turns_per_run`` and ``run_max_output_tokens_budget``. 0 disables the cap. Per-tenant overridable.
     pub leader_tool_call_soft_cap: i64,
-    /// Advisory SOFT cap on the cumulative number of tool calls a SUBAGENT makes within its delegated run. On reaching it the subagent gets an advisory wrap-up notice nudging it to call SubmitAnswer, and the notice is repeated on every further call past the cap. Separate from ``leader_tool_call_soft_cap`` so subagent budgets are tuned independently. NEVER blocks. 0 disables. Per-tenant overridable.
+    /// Cumulative number of tool calls a SUBAGENT may dispatch within its delegated run. Same mechanism as ``leader_tool_call_soft_cap``: checked at the start of each assistant turn, and once reached the subagent enters the wind-down — every tool is removed except the terminal one the host configured for it (``expected_terminal_tool``; a subagent with none keeps no tools) and it must answer from what it has. The calls of the message that crossed the cap still run. Separate from ``leader_tool_call_soft_cap`` so subagent budgets are tuned independently. 0 disables. Per-tenant overridable.
     pub subagent_tool_call_soft_cap: i64,
     /// Master switch for the run wind-down. When a run reaches a bound — the cumulative tool-call budget, the turn cap, the output-token budget, the wall-clock deadline, or an upstream that stopped answering — the runtime notifies the model, REMOVES every tool from its surface except the terminal one (plus the artifact sealer while an artifact is open), requires the final answer in prose via ``finalize_prose_gate_enabled``, and ends the run with ``stop_reason='soft_stop'``. All five bounds take the same path, so 'the run was cut short' means one thing and is observable as four ``state_changed`` reasons in order: soft_stop_notified, soft_stop_tools_withdrawn, soft_stop_finalized, then the terminal stop. The withdrawal is a change to the tool SURFACE, not advice in a prompt: the model is not shown a schema it must not call. Set False and every bound reverts to terminating the run where it is, with whatever the model had produced by then. Per-tenant overridable.
     pub soft_stop_enabled: bool,
@@ -374,6 +374,24 @@ pub struct LoopConstants {
     pub soft_stop_notice_text_deadline: String,
     /// The wind-down notice used when the cause is ``model_no_progress`` — the model kept returning reasoning with neither an answer nor a tool call. The endpoint answered every request, so the provider text (which tells the model the endpoint failed) would have it report an outage that did not happen. Empty string falls back to ``soft_stop_notice_text``. Per-tenant overridable.
     pub soft_stop_notice_text_model_no_progress: String,
+    /// What a call the wind-down refuses is answered with, when the run has a terminal tool. The call is refused because the surface was withdrawn when a bound was reached — the model reaches it from a stale schema in its own context — and a bare "not permitted" would leave it guessing. ``{tool}`` is the refused tool, ``{reason}`` the bound that ended the run (``soft_stop_refusal_reason_\<cause>``), ``{terminal_tool}`` the one tool still callable. Empty string restores the default. Per-tenant overridable.
+    pub soft_stop_refusal_text: String,
+    /// What a call the wind-down refuses is answered with, when the run has NO terminal tool: such a run ends by writing its answer, so there is nothing left to call and the model has to be told to answer instead. Placeholders as in ``soft_stop_refusal_text`` except ``{terminal_tool}``, which does not apply. Empty string restores the default. Per-tenant overridable.
+    pub soft_stop_refusal_text_no_terminal: String,
+    /// The ``{reason}`` given to a refused call when the wind-down names no known cause (a snapshot written by a build that kept none). A per-cause reason has its own default and does not fall back to this one. Empty string restores the default. Per-tenant overridable.
+    pub soft_stop_refusal_reason: String,
+    /// The ``{reason}`` of a refused call when the wind-down began because the tool-call budget was spent. Empty string restores this default. Per-tenant overridable.
+    pub soft_stop_refusal_reason_tool_call_budget: String,
+    /// The ``{reason}`` of a refused call when the wind-down began because the turn limit was reached. Empty string restores this default. Per-tenant overridable.
+    pub soft_stop_refusal_reason_max_turns: String,
+    /// The ``{reason}`` of a refused call when the wind-down began because the output-token budget was spent. Empty string restores this default. Per-tenant overridable.
+    pub soft_stop_refusal_reason_output_token_budget: String,
+    /// The ``{reason}`` of a refused call when the wind-down began because the wall-clock deadline was reached. Empty string restores this default. Per-tenant overridable.
+    pub soft_stop_refusal_reason_deadline: String,
+    /// The ``{reason}`` of a refused call when the wind-down began because the model provider failed. Empty string restores this default. Per-tenant overridable.
+    pub soft_stop_refusal_reason_provider_error: String,
+    /// The ``{reason}`` of a refused call when the wind-down began because the model kept returning reasoning with neither an answer nor a tool call. Empty string restores this default. Per-tenant overridable.
+    pub soft_stop_refusal_reason_model_no_progress: String,
     /// How many dispatched tool calls one run records in its ledger — the ordered ``{seq, name, ok}`` list the runtime writes AT the dispatch. It exists because history cannot answer the question: compaction replaces a turn with prose about it and keeps none of the tool names, so a run long enough to be compacted loses the record of its own work, and the user is shown whatever handful of calls happened to survive. Past this many entries the tail is dropped and a truncation flag is set, so the ledger stays bounded and a reader is never misled about it being complete. 500 covers any run that is not already pathological. 0 keeps no ledger at all. Per-tenant overridable.
     pub run_tool_call_ledger_max_entries: i64,
     /// Per-tool dispatch wall-time cap.
@@ -426,6 +444,10 @@ pub struct LoopConstants {
     pub tool_dispatch_string_type_terminal_cap: i64,
     /// How many failures in a row that say the way out to a tool is down — not that the call was wrong — before the run tells the model to reach its goal by another route. Which failures those are is the host's verdict, not a wording this runtime reads: it asks the bound classifier, and a run of such verdicts on one tool collapses to a single error signature however differently each attempt was worded. Without that collapse a run can spend its whole budget retrying a tool whose transport is gone, dozens of failed calls deep, because every failure looks new to a counter that tells errors apart by their text. Independent of ``tool_dispatch_consecutive_error_cap`` so operators can fire this nudge earlier than the generic cap. The streak resets on a successful tool call or on any other error, so a brief outage does not lock the model out of the tool for the rest of the run.
     pub sandbox_down_system_message_threshold: i64,
+    /// What a call to a tool the repeated-error breaker disabled is answered with (``max_consecutive_tool_errors``). The tool is out of the run for good, which is a different fact from a deny list the operator maintains, and the model has to read it as one. ``{tool}`` is the tool, ``{count}`` the streak length that tripped the breaker for it. Empty string restores the default. Per-tenant overridable.
+    pub tool_disabled_refusal_text: String,
+    /// The same refusal as ``tool_disabled_refusal_text`` for a tool whose tripping streak length was not recorded (a snapshot written by a build that kept none). Empty string restores the default. Per-tenant overridable.
+    pub tool_disabled_refusal_text_no_count: String,
     /// Repeated-tool-error circuit breaker — per-run cap on consecutive failures of the SAME tool with the SAME error CLASS (``DispatchErrorKind``) before the runtime HARD-STOPS offering AND allowing that tool for the rest of the run. Distinct from ``tool_dispatch_consecutive_error_cap`` (which only rewrites the surfaced error to ``consecutive_error_cap`` and tells the model to 'try a different tool/argument' — useless when the tool can NEVER succeed, e.g. the ``/project`` Read/Grep/Glob/List tools raising ``project knowledge is not attached`` on a non-project session). Once a tool crosses this cap the core loop adds it to a per-run circuit-broken set (unioned into ``ToolVisibilityPolicy.blocked`` so it vanishes from the advertised surface AND is denied at dispatch) and injects ONE bounded corrective user turn forcing convergence (answer from the conversation / finalize). Universal — also dampens any repeated hard-error storm, not just ``/project``. The streak resets when the (tool, error_class) changes or the tool succeeds. Default 3 trips on the 3rd identical failure (after 2 retries); floor ``ge=2`` prevents tripping on the very first error. NOT catalog/``_FIELD_MAP``-backed (mirrors ``tool_dispatch_consecutive_error_cap``): the Pydantic default governs at runtime, so changing it here takes effect without a catalog migration.
     pub max_consecutive_tool_errors: i64,
     /// Max consecutive ``finish_reason='length'`` recovery rounds before terminal FAILED. Each round synthesises a "Resume directly from where you left off, without preamble or repetition." continuation prompt and re-opens the LLM stream. Set to ``0`` to disable recovery entirely. Shared counter — text-only truncation AND mid-tool-call truncation each debit the same per-message budget.
@@ -835,6 +857,15 @@ impl Default for LoopConstants {
             soft_stop_notice_text_provider_error: "[internal control — not part of the reply] This run is closing because the model endpoint failed: the requests it was sent were refused or came back with nothing usable, and the retries are spent. This is not a budget limit; earlier requests may have consumed tokens and time. Do not claim otherwise, and do not present this as a limit you hit. The operator has already been shown the provider's own error, so your reply is not the only trace of it. Write one short final message, as an ordinary assistant message in plain prose, in the language of the conversation: say plainly that the model provider failed and the task could not be completed. Report only work that actually happened in this run; if none happened, say exactly that rather than summarising anything. Then call the terminal tool to end the run. [внутреннее управление — не часть ответа] Выполнение завершается из-за сбоя эндпоинта модели: запросы к нему были отклонены или вернули непригодный ответ, попытки повтора исчерпаны. Это не предел бюджета, но предыдущие запросы могли расходовать токены и время — не утверждайте обратное и не выдавайте это за достигнутое ограничение. Пользователю уже показана собственная ошибка провайдера, ваш ответ — не единственный её след. Напишите одно короткое финальное сообщение обычным текстом, на языке диалога: прямо скажите, что произошёл сбой провайдера и задачу завершить не удалось. Упоминайте только ту работу, которая действительно была сделана в этом выполнении; если её не было — так и напишите, а не пересказывайте несделанное. Затем вызовите терминальный инструмент, чтобы завершить выполнение.".to_string(),
             soft_stop_notice_text_deadline: "[internal control — not part of the reply] The run has reached its wall-clock time limit and is now closing. This is not a token or tool budget: the time allowed for this run is up. Every tool except the finalizing one has been removed from your surface, so no further work is possible. Write your final response to the user now, as an ordinary assistant message in plain prose, in the language of the conversation: your best answer from what you already have, and where results are. Say plainly what you could not establish or finish; do not describe your steps. Then call the terminal tool to end the run. [внутреннее управление — не часть ответа] Выполнение достигло предела по времени и сейчас завершается. Это не предел по токенам или вызовам инструментов: закончилось отведённое на выполнение время. Все инструменты, кроме завершающего, убраны из вашей поверхности, продолжать работу нельзя. Напишите финальный ответ пользователю сейчас — обычным сообщением ассистента, простым текстом, на языке диалога: лучший ответ из уже собранного и где лежат результаты. Прямо укажите, что выяснить или доделать не удалось; не описывайте шаги. Затем вызовите терминальный инструмент, чтобы завершить выполнение.".to_string(),
             soft_stop_notice_text_model_no_progress: "[internal control — not part of the reply] The model returned reasoning repeatedly without an answer or a tool call, and the recovery attempts are spent. This is a failure of the model's output, not of the endpoint and not a budget limit; the requests did consume tokens and time. Every tool except the finalizing one has been removed from your surface. Write one short final message, as an ordinary assistant message in plain prose, in the language of the conversation: the verified results of this run, if any, what remains unfinished, and that the model stopped making progress. Then call the terminal tool to end the run. [внутреннее управление — не часть ответа] Модель несколько раз вернула рассуждения без ответа и без вызова инструмента, попытки восстановления исчерпаны. Это сбой вывода модели, а не эндпоинта и не предел бюджета; запросы расходовали токены и время. Все инструменты, кроме завершающего, убраны из вашей поверхности. Напишите одно короткое финальное сообщение обычным текстом, на языке диалога: проверенные результаты этого выполнения, если они есть, что осталось незавершённым и что модель перестала продвигаться. Затем вызовите терминальный инструмент, чтобы завершить выполнение.".to_string(),
+            soft_stop_refusal_text: "tool '{tool}' execution blocked: [terminal-only mode: {reason} — call {terminal_tool} now with your best-evidence answer]".to_string(),
+            soft_stop_refusal_text_no_terminal: "tool '{tool}' execution blocked: [the run is finishing ({reason}) and no tools remain — answer now, in plain text, with what you have already gathered]".to_string(),
+            soft_stop_refusal_reason: "the run is winding down".to_string(),
+            soft_stop_refusal_reason_tool_call_budget: "tool-call budget spent".to_string(),
+            soft_stop_refusal_reason_max_turns: "turn limit reached".to_string(),
+            soft_stop_refusal_reason_output_token_budget: "output-token budget spent".to_string(),
+            soft_stop_refusal_reason_deadline: "wall-clock deadline reached".to_string(),
+            soft_stop_refusal_reason_provider_error: "the model provider stopped answering".to_string(),
+            soft_stop_refusal_reason_model_no_progress: "the run stopped making progress".to_string(),
             run_tool_call_ledger_max_entries: 500,
             tool_timeout_seconds: 90,
             tool_cancel_drain_seconds: 2.0,
@@ -861,6 +892,8 @@ impl Default for LoopConstants {
             tool_dispatch_consecutive_error_cap: 4,
             tool_dispatch_string_type_terminal_cap: 3,
             sandbox_down_system_message_threshold: 3,
+            tool_disabled_refusal_text: "tool '{tool}' is disabled for the rest of this run after {count} consecutive failures".to_string(),
+            tool_disabled_refusal_text_no_count: "tool '{tool}' is disabled for the rest of this run after repeated failures".to_string(),
             max_consecutive_tool_errors: 3,
             max_output_recovery_rounds: 3,
             tool_call_max_input_chunk_bytes: 1024,
@@ -1011,7 +1044,7 @@ impl Default for LoopConstants {
 }
 
 /// The name of every field, in declaration order.
-pub const FIELD_NAMES: [&str; 281] = [
+pub const FIELD_NAMES: [&str; 292] = [
     "model_context_window",
     "compaction_trigger_ratio",
     "provider_reserves_output_in_context_window",
@@ -1122,6 +1155,15 @@ pub const FIELD_NAMES: [&str; 281] = [
     "soft_stop_notice_text_provider_error",
     "soft_stop_notice_text_deadline",
     "soft_stop_notice_text_model_no_progress",
+    "soft_stop_refusal_text",
+    "soft_stop_refusal_text_no_terminal",
+    "soft_stop_refusal_reason",
+    "soft_stop_refusal_reason_tool_call_budget",
+    "soft_stop_refusal_reason_max_turns",
+    "soft_stop_refusal_reason_output_token_budget",
+    "soft_stop_refusal_reason_deadline",
+    "soft_stop_refusal_reason_provider_error",
+    "soft_stop_refusal_reason_model_no_progress",
     "run_tool_call_ledger_max_entries",
     "tool_timeout_seconds",
     "tool_cancel_drain_seconds",
@@ -1148,6 +1190,8 @@ pub const FIELD_NAMES: [&str; 281] = [
     "tool_dispatch_consecutive_error_cap",
     "tool_dispatch_string_type_terminal_cap",
     "sandbox_down_system_message_threshold",
+    "tool_disabled_refusal_text",
+    "tool_disabled_refusal_text_no_count",
     "max_consecutive_tool_errors",
     "max_output_recovery_rounds",
     "tool_call_max_input_chunk_bytes",
@@ -1694,6 +1738,40 @@ impl LoopConstants {
                 "soft_stop_notice_text_model_no_progress",
                 defaults.soft_stop_notice_text_model_no_progress,
             ),
+            soft_stop_refusal_text: reader
+                .string("soft_stop_refusal_text", defaults.soft_stop_refusal_text),
+            soft_stop_refusal_text_no_terminal: reader.string(
+                "soft_stop_refusal_text_no_terminal",
+                defaults.soft_stop_refusal_text_no_terminal,
+            ),
+            soft_stop_refusal_reason: reader.string(
+                "soft_stop_refusal_reason",
+                defaults.soft_stop_refusal_reason,
+            ),
+            soft_stop_refusal_reason_tool_call_budget: reader.string(
+                "soft_stop_refusal_reason_tool_call_budget",
+                defaults.soft_stop_refusal_reason_tool_call_budget,
+            ),
+            soft_stop_refusal_reason_max_turns: reader.string(
+                "soft_stop_refusal_reason_max_turns",
+                defaults.soft_stop_refusal_reason_max_turns,
+            ),
+            soft_stop_refusal_reason_output_token_budget: reader.string(
+                "soft_stop_refusal_reason_output_token_budget",
+                defaults.soft_stop_refusal_reason_output_token_budget,
+            ),
+            soft_stop_refusal_reason_deadline: reader.string(
+                "soft_stop_refusal_reason_deadline",
+                defaults.soft_stop_refusal_reason_deadline,
+            ),
+            soft_stop_refusal_reason_provider_error: reader.string(
+                "soft_stop_refusal_reason_provider_error",
+                defaults.soft_stop_refusal_reason_provider_error,
+            ),
+            soft_stop_refusal_reason_model_no_progress: reader.string(
+                "soft_stop_refusal_reason_model_no_progress",
+                defaults.soft_stop_refusal_reason_model_no_progress,
+            ),
             run_tool_call_ledger_max_entries: reader.int(
                 "run_tool_call_ledger_max_entries",
                 defaults.run_tool_call_ledger_max_entries,
@@ -1779,6 +1857,14 @@ impl LoopConstants {
             sandbox_down_system_message_threshold: reader.int(
                 "sandbox_down_system_message_threshold",
                 defaults.sandbox_down_system_message_threshold,
+            ),
+            tool_disabled_refusal_text: reader.string(
+                "tool_disabled_refusal_text",
+                defaults.tool_disabled_refusal_text,
+            ),
+            tool_disabled_refusal_text_no_count: reader.string(
+                "tool_disabled_refusal_text_no_count",
+                defaults.tool_disabled_refusal_text_no_count,
             ),
             max_consecutive_tool_errors: reader.int(
                 "max_consecutive_tool_errors",
@@ -2678,6 +2764,42 @@ impl LoopConstants {
                 "soft_stop_notice_text_model_no_progress",
                 base.soft_stop_notice_text_model_no_progress.clone(),
             ),
+            soft_stop_refusal_text: reader.string(
+                "soft_stop_refusal_text",
+                base.soft_stop_refusal_text.clone(),
+            ),
+            soft_stop_refusal_text_no_terminal: reader.string(
+                "soft_stop_refusal_text_no_terminal",
+                base.soft_stop_refusal_text_no_terminal.clone(),
+            ),
+            soft_stop_refusal_reason: reader.string(
+                "soft_stop_refusal_reason",
+                base.soft_stop_refusal_reason.clone(),
+            ),
+            soft_stop_refusal_reason_tool_call_budget: reader.string(
+                "soft_stop_refusal_reason_tool_call_budget",
+                base.soft_stop_refusal_reason_tool_call_budget.clone(),
+            ),
+            soft_stop_refusal_reason_max_turns: reader.string(
+                "soft_stop_refusal_reason_max_turns",
+                base.soft_stop_refusal_reason_max_turns.clone(),
+            ),
+            soft_stop_refusal_reason_output_token_budget: reader.string(
+                "soft_stop_refusal_reason_output_token_budget",
+                base.soft_stop_refusal_reason_output_token_budget.clone(),
+            ),
+            soft_stop_refusal_reason_deadline: reader.string(
+                "soft_stop_refusal_reason_deadline",
+                base.soft_stop_refusal_reason_deadline.clone(),
+            ),
+            soft_stop_refusal_reason_provider_error: reader.string(
+                "soft_stop_refusal_reason_provider_error",
+                base.soft_stop_refusal_reason_provider_error.clone(),
+            ),
+            soft_stop_refusal_reason_model_no_progress: reader.string(
+                "soft_stop_refusal_reason_model_no_progress",
+                base.soft_stop_refusal_reason_model_no_progress.clone(),
+            ),
             run_tool_call_ledger_max_entries: reader.int(
                 "run_tool_call_ledger_max_entries",
                 base.run_tool_call_ledger_max_entries,
@@ -2757,6 +2879,14 @@ impl LoopConstants {
             sandbox_down_system_message_threshold: reader.int(
                 "sandbox_down_system_message_threshold",
                 base.sandbox_down_system_message_threshold,
+            ),
+            tool_disabled_refusal_text: reader.string(
+                "tool_disabled_refusal_text",
+                base.tool_disabled_refusal_text.clone(),
+            ),
+            tool_disabled_refusal_text_no_count: reader.string(
+                "tool_disabled_refusal_text_no_count",
+                base.tool_disabled_refusal_text_no_count.clone(),
             ),
             max_consecutive_tool_errors: reader.int(
                 "max_consecutive_tool_errors",
@@ -3579,6 +3709,36 @@ impl LoopConstants {
             "soft_stop_notice_text_model_no_progress" => {
                 reader.string("soft_stop_notice_text_model_no_progress", String::new());
             }
+            "soft_stop_refusal_text" => {
+                reader.string("soft_stop_refusal_text", String::new());
+            }
+            "soft_stop_refusal_text_no_terminal" => {
+                reader.string("soft_stop_refusal_text_no_terminal", String::new());
+            }
+            "soft_stop_refusal_reason" => {
+                reader.string("soft_stop_refusal_reason", String::new());
+            }
+            "soft_stop_refusal_reason_tool_call_budget" => {
+                reader.string("soft_stop_refusal_reason_tool_call_budget", String::new());
+            }
+            "soft_stop_refusal_reason_max_turns" => {
+                reader.string("soft_stop_refusal_reason_max_turns", String::new());
+            }
+            "soft_stop_refusal_reason_output_token_budget" => {
+                reader.string(
+                    "soft_stop_refusal_reason_output_token_budget",
+                    String::new(),
+                );
+            }
+            "soft_stop_refusal_reason_deadline" => {
+                reader.string("soft_stop_refusal_reason_deadline", String::new());
+            }
+            "soft_stop_refusal_reason_provider_error" => {
+                reader.string("soft_stop_refusal_reason_provider_error", String::new());
+            }
+            "soft_stop_refusal_reason_model_no_progress" => {
+                reader.string("soft_stop_refusal_reason_model_no_progress", String::new());
+            }
             "run_tool_call_ledger_max_entries" => {
                 reader.int("run_tool_call_ledger_max_entries", 0);
             }
@@ -3656,6 +3816,12 @@ impl LoopConstants {
             }
             "sandbox_down_system_message_threshold" => {
                 reader.int("sandbox_down_system_message_threshold", 0);
+            }
+            "tool_disabled_refusal_text" => {
+                reader.string("tool_disabled_refusal_text", String::new());
+            }
+            "tool_disabled_refusal_text_no_count" => {
+                reader.string("tool_disabled_refusal_text_no_count", String::new());
             }
             "max_consecutive_tool_errors" => {
                 reader.int("max_consecutive_tool_errors", 0);

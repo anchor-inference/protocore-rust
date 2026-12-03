@@ -271,6 +271,7 @@ pub async fn drain_deferred(
                 preapproved_tool_call_id: None,
                 on_dispatch_start: Some(Box::pin(mark_in_flight(engine, cx, tool_call, &record))),
                 constants: None,
+                disabled_texts: None,
                 argument_refusal: None,
                 visibility_policy_object: None,
                 // A gathered call defers its admission to the replay.

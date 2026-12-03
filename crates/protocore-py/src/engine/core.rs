@@ -1742,6 +1742,13 @@ impl QueryEngineCore {
     }
 
     #[getter]
+    fn refused_tool_calls_count(&self) -> PyResult<usize> {
+        Ok(self
+            .engine("refused_tool_calls_count")?
+            .refused_tool_calls_count())
+    }
+
+    #[getter]
     fn has_final_answer(&self) -> PyResult<bool> {
         Ok(self.engine("has_final_answer")?.has_final_answer())
     }

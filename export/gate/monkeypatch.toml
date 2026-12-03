@@ -8,7 +8,7 @@
 # the native turn calls the target directly, every node needs a native exception;
 # other (c) - nothing of the turn.
 
-total_nodes = 5120
+total_nodes = 5165
 native_nodes = 0
 host_nodes = 0
 refused_nodes = 0
@@ -317,7 +317,7 @@ nodes = [
 
 [[site]]
 class = "port"
-at = "tests/unit/runtime/test_rearm_state_inventory.py:312"
+at = "tests/unit/runtime/test_rearm_state_inventory.py:317"
 how = "builtins.setattr"
 target = "engine.<name>"
 why = "an attribute of an object the test holds: a port, a seam or a host attribute the turn reaches through Python"

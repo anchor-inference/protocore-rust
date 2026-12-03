@@ -94,6 +94,28 @@ Pydantic (2.14 from 3.15) answer them. The gate's lock carries pydantic 2.14.4, 
   `export/scripts/gen_requirements_lock.py` from the pin's export and the variants of 3.15, and the
   gate checks it.
 
+### Refusal and wind-down texts (upstream dadf99a, d4a849e)
+
+The native turn does what the upstream core's refusal changes do:
+
+- The refusal of a call the wind-down turns away names the bound the run reached (tool-call budget, turn
+  limit, output-token budget, deadline, provider failure, no progress), read from the wind-down's own cause
+  (`soft_stop.refusal_reason`, `refusal_message`); a run with no terminal tool is told to answer now. It is
+  given whenever the wind-down has withdrawn the tool surface and the tool is not on the surface it kept
+  (`terminal_surface`, the artifact sealer included), not only while the per-turn latch is up.
+- A tool the repeated-error breaker took out of the run is refused as disabled for the rest of the run after
+  the streak that tripped the breaker (`ToolVisibilityPolicy.run_disabled`, derived by
+  `effective_tool_policy`, kept in the snapshot as `circuit_breaker_trip_caps`); a tool the host blocked keeps
+  the host's wording.
+- Refused calls are tallied apart from tool errors: `IRunRefusedCallCounter` through
+  `RunScopedState.refused_call_counter` (reported after the snapshot that holds the call ids, attributed to the
+  root run), `QueryEngine.refused_tool_calls_count`, `refused_tool_calls_count` on the terminal `message_stop`,
+  and the snapshot key `refused_tool_call_ids` (the snapshot has 105 keys; no schema bump).
+- The wording is eleven run constants (`soft_stop_refusal_*`, `tool_disabled_refusal_text*`), read through
+  `override_text`: a blank text is the default.
+- A URL in an error text stops at a quote character, so the quote pairing of the text after it holds
+  (`_ERROR_URL_PATTERN`).
+
 ### Upstream 2.0.0b1
 
 The native engine does what the upstream core's 2.0.0b1 changed:

@@ -595,6 +595,8 @@ from protocore._rs.runtime.query import _maybe_seal_longfile_at_voluntary_finish
 from protocore._rs.runtime.query import _maybe_drive_longfile_convergence as _maybe_drive_longfile_convergence
 from protocore._rs.runtime.query import _terminal_only_enforced as _terminal_only_enforced
 from protocore._rs.runtime.query import _terminal_only_blocks as _terminal_only_blocks
+from protocore._rs.runtime.query import _count_refused_tool_call as _count_refused_tool_call
+from protocore._rs.runtime.query import _report_refused_tool_calls as _report_refused_tool_calls
 from protocore._rs.runtime.query import _terminal_only_error_message as _terminal_only_error_message
 from protocore._rs.runtime.query import _history_tool_result_is_terminal as _history_tool_result_is_terminal
 from protocore._rs.runtime.query import _rewrite_deferred_tool_result_events as _rewrite_deferred_tool_result_events

@@ -1277,6 +1277,7 @@ pub(crate) const SHAPES: &[Shape] = &[
     RN_LIST,
     RN_FLUSH_TERMINAL,
     RN_INCREMENT,
+    RN_INCREMENT_REFUSED,
     SE_CREATE,
     SE_GET,
     SE_APPEND,
