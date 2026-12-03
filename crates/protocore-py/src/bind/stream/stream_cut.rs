@@ -207,7 +207,7 @@ impl PyStreamCallWatch {
     fn request(&self, py: Python<'_>, request: &Bound<'_, PyAny>) -> PyResult<Py<PyAny>> {
         use crate::compat::convert::ToHost;
         let request = LLMRequest::from_host(request)?;
-        let hinted = self.watch.with(|w| w.request(&request));
+        let hinted = self.watch.with(|w| w.request(request));
         hinted.to_host(py)
     }
 
@@ -282,15 +282,12 @@ fn _charge_cut_stream_usage(
         .get()
         .held();
     let usage = notice.getattr("usage")?;
-    let recorded = StreamCutNotice {
-        usage: if usage.is_none() {
-            None
-        } else {
-            Some(<serde_json::Map<String, serde_json::Value> as FromHost>::from_host(&usage)?)
-        },
-        estimated: notice.getattr("estimated")?.is_truthy()?,
-        finish_reason: notice.getattr("finish_reason")?.extract()?,
-    };
+    let mut recorded = StreamCutNotice::new(notice.getattr("finish_reason")?.extract()?);
+    if !usage.is_none() {
+        recorded.usage =
+            Some(<serde_json::Map<String, serde_json::Value> as FromHost>::from_host(&usage)?);
+    }
+    recorded.estimated = notice.getattr("estimated")?.is_truthy()?;
     charge_cut_stream_usage(native, &mut held, &recorded, prompt_tokens, unread, kind).map_err(
         |error| match error {
             protocore::runtime::query_engine::TurnError::Port(port) => {

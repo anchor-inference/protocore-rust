@@ -159,7 +159,7 @@ page of the area that has them under "Known differences".
    a replacement would put a call into Python on every round of every turn.
    Tests that patch module functions the crate calls itself are *native
    exceptions* with a substitute test in the crate or the binding
-   (`export/gate/native_exceptions.d/`, 7 nodes, ceiling 1 % of the suite);
+   (`export/gate/native_exceptions.d/`, 10 nodes, ceiling 1 % of the suite);
    the gate holds each to the text it fails with. Open: `needs_compaction = None`.
    The in-memory adapters of `protocore.tests_support` are the pin's Python
    and are called as the pin calls them; a method replaced on the class of
@@ -914,7 +914,7 @@ depends on the pin's behaviour here gets the wheel's without a word.
     loop's iterations after that, and the native turn makes fewer of them than
     the pin, so the pin's scenario that asserts the response body closed right
     after the run (`test_a_cut_made_after_the_server_reported_its_usage_charges_that_usage`)
-    is answered by `test_stream_cut_provider.py`
+    is answered by `test_stream_cut_provider.py`, which runs the scenario through the pin's adapter over HTTP and asserts the rest of it
     (`test_stream_provider_close_moment.py`: read to its end first, closed
     once, by the end of the loop). Why not removed: closing the stream at a
     fixed point of the turn would be one more call into the host on every

@@ -1,16 +1,15 @@
 # Upstream tests of the stream area the wheel answers with a native substitute
-# instead, because they reach into a function the turn calls directly
-# (a monkeypatch of a native module). One entry per node id:
+# instead: because they reach into a function the turn calls directly (a
+# monkeypatch of a native module), or because they assert a moment the pin's
+# own turn reaches by the number of loop iterations it makes (a response body
+# let go by the finalizers of async generators, one iteration for each link; the
+# native turn makes fewer, silent difference 15 of docs/native.md) - such a
+# node is excepted for that one assertion only, and its substitute asserts
+# every other line of it and the moment itself once the loop has run on.
+# One entry per node id:
 #
 #   [[exceptions]]
-#   tests = ["tests/unit/...::test_name[param]"]
-#   reason = "what the test patches and why the native turn does not see it"
-#   native_substitute = "the crate or binding test that asserts the same property"
-
-area = "stream"
-
-[[exceptions]]
 tests = ["tests/scenarios/test_stream_tool_call_cut.py::test_a_cut_made_after_the_server_reported_its_usage_charges_that_usage"]
-reason = "asserts, right after the run, that the response body the provider read was closed: the provider's generator is closed by the turn at the cut, and what is left to close - the response's chain of async generators, one finalizer task of the loop for each link - waits for as many loop iterations as the pin's turn makes (32 in this run) and the native turn makes fewer (22); the body is closed by the end of the loop, as in silent difference 15 of docs/native.md. The substitute asserts what the turn itself does at the cut: the provider's stream is closed once, under the notice and the finish the loop gives the message, before the kept calls are answered, and what it recorded on the notice is what the run is charged"
-native_substitute = "crates/protocore-py/tests/test_stream_cut_provider.py::test_a_message_past_its_room_is_closed_as_a_cut_before_its_calls_are_answered"
+reason = "its first assertion after the run is that the response body the provider read was closed: the turn closes the provider's generator itself at the cut, and what is left to close - the response's chain of async generators, one finalizer task of the loop for each link - waits for as many loop iterations as the pin's turn makes (32 in this run) and the native turn makes fewer (22); the body is closed by the end of the loop, as in silent difference 15 of docs/native.md. The line stops the node there, so the substitute runs the whole scenario through the pin's own OpenAI-compatible adapter over httpx.MockTransport and asserts the rest of it: the calls that ran, the ledger settled with the server's 1000/8192 and not an estimate, nothing released, the run charged 1010/8193, the order of the events - and that the body is closed once the loop has run on"
+native_substitute = "crates/protocore-py/tests/test_stream_cut_provider.py::test_a_cut_made_after_the_servers_usage_is_charged_that_usage_through_the_pins_adapter"
 expect = "tests.scenarios.test_stream_tool_call_cut._Body object"

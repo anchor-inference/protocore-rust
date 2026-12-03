@@ -17,7 +17,7 @@ use protocore::contracts::llm::{
     LLMRequest, LlmErrorKind, ProviderDeltaKind, ProviderFailureReason, StreamCutNotice,
 };
 use protocore::contracts::types::{ImageRefBlock, Message, MessageRole};
-use protocore::exec::cancel::{CancelSignal, cancellable_task};
+use protocore::exec::cancel::{CancelSignal, IsCancelled, cancellable_task};
 use protocore::exec::lock::{Level, LevelLock};
 use protocore::ports::drive::CallCx;
 use protocore::ports::llm::{LlmProvider, StreamItem};
@@ -1084,6 +1084,15 @@ fn cut_short_call_reply() -> Reply {
 }
 
 fn admitted(server: &FakeServer, log: &Log) -> (OpenAiCompatProvider, Admission) {
+    admitted_with(server, log, None)
+}
+
+/// [`admitted`] with a usage observer that raises `raise` ("cancel" included).
+fn admitted_with(
+    server: &FakeServer,
+    log: &Log,
+    raise: Option<&'static str>,
+) -> (OpenAiCompatProvider, Admission) {
     let admission = Admission::new(log);
     let provider = built(
         server,
@@ -1095,7 +1104,7 @@ fn admitted(server: &FakeServer, log: &Log) -> (OpenAiCompatProvider, Admission)
                 release: admission.release.clone(),
                 seen: admission.seen.clone(),
             })),
-            on_usage: Some(usage_observer(log, None)),
+            on_usage: Some(usage_observer(log, raise)),
             ..ProviderOptions::default()
         },
     );
@@ -1145,10 +1154,7 @@ async fn a_stream_cut_after_its_usage_settles_what_the_server_reported() {
             None => panic!("no stop"),
         }
     }
-    let mut notice = StreamCutNotice {
-        finish_reason: Some("tool_use".into()),
-        ..StreamCutNotice::default()
-    };
+    let mut notice = StreamCutNotice::new(Some("tool_use".into()));
     stream.aclose_cut(&cx, &mut notice).await.expect("closed");
     let booked = admission.seen.with(|all| all.clone());
     assert_eq!(booked.len(), 1);
@@ -1190,10 +1196,7 @@ async fn a_stream_cut_mid_output_is_settled_with_an_estimate() {
         };
         assert_eq!(d.kind, ProviderDeltaKind::Text);
     }
-    let mut notice = StreamCutNotice {
-        finish_reason: Some("length".into()),
-        ..StreamCutNotice::default()
-    };
+    let mut notice = StreamCutNotice::new(Some("length".into()));
     stream.aclose_cut(&cx, &mut notice).await.expect("closed");
     assert!(events(&log).iter().all(|e| !e.starts_with("release")));
     let booked = admission.seen.with(|all| all.clone());
@@ -1249,4 +1252,38 @@ async fn a_stream_cut_before_any_output_releases_its_reservation_as_interrupted(
     );
     assert!(admission.seen.with(|all| all.is_empty()));
     assert_eq!(notice.usage, None);
+}
+
+#[tokio::test]
+async fn a_cut_whose_settlement_fails_still_releases_the_reservation() {
+    // The usage observer is cancelled before the ledger is asked to settle:
+    // the release the pin runs in the `finally` of `stream_with_tools` is made
+    // all the same, and the cancellation is what the close tells.
+    let long = "x".repeat(40);
+    let body: Vec<String> = (0..5)
+        .map(|_| chunk(json!({"content": long}), None))
+        .collect();
+    let parts: Vec<&str> = body.iter().map(String::as_str).collect();
+    let server = FakeServer::start(vec![Reply::sse_ending(&parts, End::Hang)]).await;
+    let log = log();
+    let (provider, admission) = admitted_with(&server, &log, Some("cancel"));
+    let (cx, _guard) = cx_of(&provider);
+    let mut stream = provider
+        .stream_with_tools(&cx, request())
+        .await
+        .expect("a stream");
+    for _ in 0..2 {
+        stream.next(&cx).await.expect("an item").expect("a delta");
+    }
+    let mut notice = StreamCutNotice::new(Some("length".into()));
+    let closed = stream.aclose_cut(&cx, &mut notice).await;
+    assert!(
+        closed.as_ref().is_err_and(IsCancelled::is_cancelled),
+        "the cancellation is told"
+    );
+    assert!(admission.seen.with(|all| all.is_empty()), "nothing settled");
+    assert_eq!(
+        events(&log).last().map(String::as_str),
+        Some("release res-1 Interrupted (the request ended without a usage report)")
+    );
 }

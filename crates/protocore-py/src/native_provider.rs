@@ -468,10 +468,7 @@ impl PyOpenAiStream {
             py,
             Box::new(move |host| {
                 Box::pin(async move {
-                    let mut recorded = StreamCutNotice {
-                        finish_reason: finish_reason.clone(),
-                        ..StreamCutNotice::default()
-                    };
+                    let mut recorded = StreamCutNotice::new(finish_reason.clone());
                     if let Some(mut stream) = slot.with(Option::take) {
                         if notice.is_some() {
                             stream.close_cut(&host, &mut recorded).await?;
