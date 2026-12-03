@@ -8,6 +8,7 @@ module_area = "engine-surface"
 names = [
     "protocore.runtime.query._ANSWER_REFUSAL_KINDS",
     "protocore.runtime.query._BackgroundWakeOutcome",
+    "protocore.runtime.query._MessageEnd",
     "protocore.runtime.query._COMMAND_NAME_PATTERN",
     "protocore.runtime.query._FINALIZATION_REASON_MAX_LEN",
     "protocore.runtime.query._FINALIZATION_REASON_TOKEN_RE",
@@ -115,8 +116,4 @@ names = [
     "protocore.runtime.query._logger",
     "protocore.runtime.query._loop_guard_nudges_spent",
     "protocore.runtime.query._lowered_header_budget",
-]
-# Field-only dataclass the native code never builds: the facade copies the pin's.
-dataclass_python = [
-    "protocore.runtime.query._MessageEnd",
 ]

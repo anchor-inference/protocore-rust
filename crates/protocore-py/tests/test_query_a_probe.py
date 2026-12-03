@@ -363,6 +363,15 @@ def ask() -> dict[str, Any]:
             lambda e=e, c=calls: q._calls_not_admitted(e, c, whole_message=True))
         out[f"round.admit.{cap}"] = call(lambda e=e, c=calls: (
             q._admit_tool_calls(e, c), dict(e._unadmitted_tool_calls), e._message_calls_admitted))
+    # The marks of a message's count, and the wind-down's refusal of a whole message.
+    e = engine(max_tool_calls_per_turn=3)
+    out["round.carry_message_calls"] = call(lambda: (q._carry_message_calls(e), e._message_calls_carried))
+    out["round.hold_message_calls"] = call(lambda: (q._release_message_calls(e), q._hold_message_calls(e), e._message_calls_carried))
+    out["round.release_message_calls"] = call(lambda: (q._release_message_calls(e), e._message_calls_carried))
+    out["round.wind_down_refuses_every_call"] = call(
+        lambda: q._wind_down_refuses_every_call(e, [ToolCall(id="1", name="Read", arguments={})]))
+    out["round.end_message_with_results"] = call(
+        lambda: [type(q._end_message_with_results).__name__, q._MessageEnd(1, None).leave])
     e = engine()
     out["round.delegation_tool"] = call(lambda: q._delegation_tool(e, ToolCall(id="1", name="Read", arguments={})))
     out["round.child_run_start"] = call(
