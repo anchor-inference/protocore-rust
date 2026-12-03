@@ -1,7 +1,7 @@
 {
  "source": "protocore/contracts/runtime_constants.py",
  "class": "LoopConstants",
- "field_count": 281,
+ "field_count": 296,
  "long_run_loop_guard": {
   "loop_guard_enabled": true,
   "loop_guard_identical_tool_limit": 30,
@@ -612,7 +612,39 @@
     }
    },
    "json_schema_extra": null,
-   "description": "Most tool calls dispatched from one model message; 0 for no limit. Calls past it are answered with an error each, so every call still has its result, and none of them runs. A model can emit a runaway batch of identical calls — over a thousand in one message has been seen — and each would otherwise run. 24 leaves room for a genuine fan-out (reading a couple of dozen files at once) while one runaway message stays well short of the per-run tool-call soft caps."
+   "description": "Most tool calls dispatched from one model message, counted over every stream of it (a recovery that re-asks for the message, including the re-ask of a call cut under an ordinary finish, spends what is left, not a new limit); 0 for no limit. Calls past it are answered with an error each, so every call still has its result, and none of them runs. A model can emit a runaway batch of identical calls — over a thousand in one message has been seen — and each would otherwise run. 24 leaves room for a genuine fan-out (reading a couple of dozen files at once) while one runaway message stays well short of the per-run tool-call soft caps. The refusal the model reads is ``tool_call_per_message_refusal_text``."
+  },
+  {
+   "name": "tool_call_per_message_refusal_text",
+   "annotation": "str",
+   "default": "Not run: per-message tool call limit ({limit}) reached.",
+   "constraints": {},
+   "json_schema_extra": null,
+   "description": "What a call past ``max_tool_calls_per_turn`` in one model message is answered with. One short line, because a runaway message carries one per refused call. The call never ran, and it is not charged to the circuit breaker or the error streaks. ``{limit}`` is the per-message limit, ``{tool}`` the refused tool. Empty string restores the default. Per-tenant overridable."
+  },
+  {
+   "name": "tool_call_budget_refusal_text",
+   "annotation": "str",
+   "default": "Not run: tool-call budget for this run is spent.",
+   "constraints": {},
+   "json_schema_extra": null,
+   "description": "What a call past the run's tool-call budget (``leader_tool_call_soft_cap`` / ``subagent_tool_call_soft_cap``) is answered with, when the budget left in the run is smaller than the message's batch. One short line, because a runaway message carries one per refused call. The call never ran, and it is not charged to the circuit breaker or the error streaks. ``{limit}`` is the budget, ``{tool}`` the refused tool. Empty string restores the default. Per-tenant overridable."
+  },
+  {
+   "name": "tool_call_fan_out_cut_text",
+   "annotation": "str",
+   "default": "Not run: {tool} was cut off by the output limit after {count} complete tool calls in this message. Make fewer calls per message.",
+   "constraints": {},
+   "json_schema_extra": null,
+   "description": "What the call that the output limit cut is answered with, when the message held nothing but a fan-out of tool calls (no prose, no write that could be resumed in chunks). Such a message is not resumed: it closes as an ordinary message, so the tool-call budget and the wind-down are read before the next one opens. Emitted once per cut call. ``{count}`` is the number of complete calls the message made, ``{tool}`` the cut call's tool. Empty string restores the default. Per-tenant overridable."
+  },
+  {
+   "name": "tool_call_cut_alone_text",
+   "annotation": "str",
+   "default": "Not run: {tool} was cut off by the output limit, and this run no longer accepts calls to it. Answer with what you have.",
+   "constraints": {},
+   "json_schema_extra": null,
+   "description": "What the call that the output limit cut is answered with when the wind-down in force has withdrawn every tool its message names, whether or not the message held other calls: there is nothing to make fewer of, and a resume would ask for calls that are refused again, so the message closes and the wind-down carries on. ``{tool}`` is the cut call's tool. Empty string restores the default. Per-tenant overridable."
   },
   {
    "name": "tool_retrieval_name_weight",
@@ -1385,7 +1417,7 @@
     }
    },
    "json_schema_extra": null,
-   "description": "Advisory SOFT cap on the cumulative number of tool calls the LEADER agent makes in one run (NOT counting tool calls made inside subagents — those run in their own engine and are counted against ``subagent_tool_call_soft_cap`` instead). When the leader's running total reaches this, an advisory wrap-up notice is appended to the tool result nudging the agent to finalize rather than start new work, and the notice is repeated on every further call past the cap. NEVER blocks execution — the hard bounds are ``max_turns_per_run`` and ``run_max_output_tokens_budget``. 0 disables. Per-tenant overridable."
+   "description": "Cumulative number of tool calls the LEADER agent may dispatch in one run (NOT counting tool calls made inside subagents — those run in their own engine and are counted against ``subagent_tool_call_soft_cap`` instead). The count is persisted with the run, so it holds across recoveries, restarts and pods. It is enforced at admission: of one assistant message's calls only the first ``min(max_tool_calls_per_turn, calls left in the budget)`` run, and every call past that is answered as not run (``tool_call_budget_refusal_text``) without being charged to the circuit breaker, so the run never dispatches more than the cap and a parallel batch is trimmed to what is left. The wind-down starts at the next assistant message: once the running total has reached the cap (``soft_stop_enabled``) the model is told the budget is spent, every tool except the terminal one is REMOVED from its surface, and it must write its answer. Calls to the terminal tool, and to the tool that seals an open artifact, are admitted during the wind-down whatever was spent. A call refused after that is answered with a terminal-only error that names the tool-call budget as the cause. With ``soft_stop_enabled`` off the cap withdraws and trims nothing and the run continues past it; the hard bounds are then ``max_turns_per_run`` and ``run_max_output_tokens_budget``. 0 disables the cap. Per-tenant overridable."
   },
   {
    "name": "subagent_tool_call_soft_cap",
@@ -1398,7 +1430,7 @@
     }
    },
    "json_schema_extra": null,
-   "description": "Advisory SOFT cap on the cumulative number of tool calls a SUBAGENT makes within its delegated run. On reaching it the subagent gets an advisory wrap-up notice nudging it to call SubmitAnswer, and the notice is repeated on every further call past the cap. Separate from ``leader_tool_call_soft_cap`` so subagent budgets are tuned independently. NEVER blocks. 0 disables. Per-tenant overridable."
+   "description": "Cumulative number of tool calls a SUBAGENT may dispatch within its delegated run. Same mechanism as ``leader_tool_call_soft_cap``: checked at the start of each assistant turn, and once reached the subagent enters the wind-down — every tool is removed except the terminal one the host configured for it (``expected_terminal_tool``; a subagent with none keeps no tools) and it must answer from what it has. Enforced at admission, like the leader's: only as many of a message's calls run as the budget has left, and the rest are answered as not run. Separate from ``leader_tool_call_soft_cap`` so subagent budgets are tuned independently. 0 disables. Per-tenant overridable."
   },
   {
    "name": "soft_stop_enabled",
@@ -1452,6 +1484,78 @@
    "constraints": {},
    "json_schema_extra": null,
    "description": "The wind-down notice used when the cause is ``model_no_progress`` — the model kept returning reasoning with neither an answer nor a tool call. The endpoint answered every request, so the provider text (which tells the model the endpoint failed) would have it report an outage that did not happen. Empty string falls back to ``soft_stop_notice_text``. Per-tenant overridable."
+  },
+  {
+   "name": "soft_stop_refusal_text",
+   "annotation": "str",
+   "default": "tool '{tool}' execution blocked: [terminal-only mode: {reason} — call {terminal_tool} now with your best-evidence answer]",
+   "constraints": {},
+   "json_schema_extra": null,
+   "description": "What a call the wind-down refuses is answered with, when the run has a terminal tool. The call is refused because the surface was withdrawn when a bound was reached — the model reaches it from a stale schema in its own context — and a bare \"not permitted\" would leave it guessing. ``{tool}`` is the refused tool, ``{reason}`` the bound that ended the run (``soft_stop_refusal_reason_<cause>``), ``{terminal_tool}`` the one tool still callable. Empty string restores the default. Per-tenant overridable."
+  },
+  {
+   "name": "soft_stop_refusal_text_no_terminal",
+   "annotation": "str",
+   "default": "tool '{tool}' execution blocked: [the run is finishing ({reason}) and no tools remain — answer now, in plain text, with what you have already gathered]",
+   "constraints": {},
+   "json_schema_extra": null,
+   "description": "What a call the wind-down refuses is answered with, when the run has NO terminal tool: such a run ends by writing its answer, so there is nothing left to call and the model has to be told to answer instead. Placeholders as in ``soft_stop_refusal_text`` except ``{terminal_tool}``, which does not apply. Empty string restores the default. Per-tenant overridable."
+  },
+  {
+   "name": "soft_stop_refusal_reason",
+   "annotation": "str",
+   "default": "the run is winding down",
+   "constraints": {},
+   "json_schema_extra": null,
+   "description": "The ``{reason}`` given to a refused call when the wind-down names no known cause (a snapshot written by a build that kept none). A per-cause reason has its own default and does not fall back to this one. Empty string restores the default. Per-tenant overridable."
+  },
+  {
+   "name": "soft_stop_refusal_reason_tool_call_budget",
+   "annotation": "str",
+   "default": "tool-call budget spent",
+   "constraints": {},
+   "json_schema_extra": null,
+   "description": "The ``{reason}`` of a refused call when the wind-down began because the tool-call budget was spent. Empty string restores this default. Per-tenant overridable."
+  },
+  {
+   "name": "soft_stop_refusal_reason_max_turns",
+   "annotation": "str",
+   "default": "turn limit reached",
+   "constraints": {},
+   "json_schema_extra": null,
+   "description": "The ``{reason}`` of a refused call when the wind-down began because the turn limit was reached. Empty string restores this default. Per-tenant overridable."
+  },
+  {
+   "name": "soft_stop_refusal_reason_output_token_budget",
+   "annotation": "str",
+   "default": "output-token budget spent",
+   "constraints": {},
+   "json_schema_extra": null,
+   "description": "The ``{reason}`` of a refused call when the wind-down began because the output-token budget was spent. Empty string restores this default. Per-tenant overridable."
+  },
+  {
+   "name": "soft_stop_refusal_reason_deadline",
+   "annotation": "str",
+   "default": "wall-clock deadline reached",
+   "constraints": {},
+   "json_schema_extra": null,
+   "description": "The ``{reason}`` of a refused call when the wind-down began because the wall-clock deadline was reached. Empty string restores this default. Per-tenant overridable."
+  },
+  {
+   "name": "soft_stop_refusal_reason_provider_error",
+   "annotation": "str",
+   "default": "the model provider stopped answering",
+   "constraints": {},
+   "json_schema_extra": null,
+   "description": "The ``{reason}`` of a refused call when the wind-down began because the model provider failed. Empty string restores this default. Per-tenant overridable."
+  },
+  {
+   "name": "soft_stop_refusal_reason_model_no_progress",
+   "annotation": "str",
+   "default": "the run stopped making progress",
+   "constraints": {},
+   "json_schema_extra": null,
+   "description": "The ``{reason}`` of a refused call when the wind-down began because the model kept returning reasoning with neither an answer nor a tool call. Empty string restores this default. Per-tenant overridable."
   },
   {
    "name": "run_tool_call_ledger_max_entries",
@@ -1813,6 +1917,22 @@
    },
    "json_schema_extra": null,
    "description": "How many failures in a row that say the way out to a tool is down — not that the call was wrong — before the run tells the model to reach its goal by another route. Which failures those are is the host's verdict, not a wording this runtime reads: it asks the bound classifier, and a run of such verdicts on one tool collapses to a single error signature however differently each attempt was worded. Without that collapse a run can spend its whole budget retrying a tool whose transport is gone, dozens of failed calls deep, because every failure looks new to a counter that tells errors apart by their text. Independent of ``tool_dispatch_consecutive_error_cap`` so operators can fire this nudge earlier than the generic cap. The streak resets on a successful tool call or on any other error, so a brief outage does not lock the model out of the tool for the rest of the run."
+  },
+  {
+   "name": "tool_disabled_refusal_text",
+   "annotation": "str",
+   "default": "tool '{tool}' is disabled for the rest of this run after {count} consecutive failures",
+   "constraints": {},
+   "json_schema_extra": null,
+   "description": "What a call to a tool the repeated-error breaker disabled is answered with (``max_consecutive_tool_errors``). The tool is out of the run for good, which is a different fact from a deny list the operator maintains, and the model has to read it as one. ``{tool}`` is the tool, ``{count}`` the streak length that tripped the breaker for it. Empty string restores the default. Per-tenant overridable."
+  },
+  {
+   "name": "tool_disabled_refusal_text_no_count",
+   "annotation": "str",
+   "default": "tool '{tool}' is disabled for the rest of this run after repeated failures",
+   "constraints": {},
+   "json_schema_extra": null,
+   "description": "The same refusal as ``tool_disabled_refusal_text`` for a tool whose tripping streak length was not recorded (a snapshot written by a build that kept none). Empty string restores the default. Per-tenant overridable."
   },
   {
    "name": "max_consecutive_tool_errors",

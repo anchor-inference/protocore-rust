@@ -234,6 +234,32 @@ impl LoopConstants {
     }
 }
 
+/// The model-facing text constant `name` of `rc`, its default when blank
+/// (`override_text`, `runtime_constants.py:4181`).
+///
+/// A text the host overrides to the empty string, or to whitespace only,
+/// means "the default", not "say nothing": a refusal the model reads must
+/// say something.
+pub fn override_text(rc: &LoopConstants, name: &str) -> String {
+    static DEFAULTS: std::sync::LazyLock<Map<String, Value>> =
+        std::sync::LazyLock::new(|| LoopConstants::default().to_document());
+    // `str.strip()` is empty: Python's whitespace, which also counts the
+    // four information separators.
+    let blank = |text: &str| {
+        text.chars()
+            .all(|c| c.is_whitespace() || ('\u{1c}'..='\u{1f}').contains(&c))
+    };
+    if let Some(Value::String(value)) = rc.to_document().get(name) {
+        if !blank(value) {
+            return value.clone();
+        }
+    }
+    match DEFAULTS.get(name) {
+        Some(Value::String(default)) => default.clone(),
+        _ => String::new(),
+    }
+}
+
 /// Deserialising validates: a snapshot read off the wire or a store holds
 /// every constraint, or is an error.
 impl<'de> Deserialize<'de> for LoopConstants {

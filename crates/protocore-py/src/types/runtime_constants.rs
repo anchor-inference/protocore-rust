@@ -910,10 +910,34 @@ pub(crate) fn snapshot_of(obj: &Bound<'_, PyAny>) -> PyResult<Arc<LoopConstants>
         .map_err(|error| pyo3::exceptions::PyTypeError::new_err(error.to_string()))
 }
 
+/// `override_text(rc, name)`: the model-facing text constant `name` of `rc`,
+/// its default when blank. `rc` is duck-typed - a run wired without constants
+/// gets the defaults - and a name no field has is a `KeyError`, as the
+/// reference's `model_fields[name]` raises.
+#[pyfunction]
+fn override_text(py: Python<'_>, rc: &Bound<'_, PyAny>, name: &str) -> PyResult<Py<PyAny>> {
+    if let Ok(value) = rc.getattr(name)
+        && let Ok(text) = value.cast::<pyo3::types::PyString>()
+        && text.call_method0("strip")?.is_truthy()?
+    {
+        return Ok(value.unbind());
+    }
+    let default = loop_constants_class(py)
+        .getattr("model_fields")?
+        .get_item(name)?
+        .getattr("default")?;
+    if default.is_instance_of::<pyo3::types::PyString>() {
+        Ok(default.unbind())
+    } else {
+        Ok(pyo3::types::PyString::new(py, "").into_any().unbind())
+    }
+}
+
 pub(crate) fn register(rs: &Bound<'_, PyModule>) -> PyResult<()> {
     let py = rs.py();
     let module = crate::surface::namespace::module(rs, "protocore.contracts.runtime_constants")?;
     module.add("LoopConstants", py.get_type::<PyLoopConstants>())?;
+    module.add_function(wrap_pyfunction!(override_text, &module)?)?;
     module.add("LONG_RUN_LOOP_GUARD", long_run_guard(py)?)?;
     py.import("collections.abc")?
         .getattr("Mapping")?
