@@ -2023,6 +2023,7 @@ pub async fn stream_one_assistant_message(
 /// The driver owns the turn budget and the context the next stream is built
 /// from; [`end_message_with_results`] moves them on, and says whether the
 /// driver is to return instead of opening another message.
+#[non_exhaustive]
 pub struct MessageEnd {
     /// The turn budget.
     pub max_messages: i64,
