@@ -275,6 +275,58 @@ def test_an_exception_without_expect_is_refused(tmp_path, monkeypatch, capsys):
     assert _subsets.load(upstream).exceptions["tests/test_a.py::test_x"] == ("demo", "r", "s", "assert x")
 
 
+def _either_gate(tmp_path, monkeypatch, extra):
+    sys.path.insert(0, str(ROOT / "export" / "scripts"))
+    monkeypatch.setattr(sys, "dont_write_bytecode", True)
+    import _subsets  # noqa: PLC0415
+
+    for kind in ("subsets.d", "native_exceptions.d", "log_messages.d"):
+        (tmp_path / kind).mkdir()
+    (tmp_path / "subsets.d" / "demo.toml").write_text('area = "demo"\nfiles = ["tests/test_a.py"]\n', encoding="utf-8")
+    entry = ('area = "demo"\n[[exceptions]]\ntests = ["tests/test_a.py::test_x"]\nreason = "r"\n'
+             'native_substitute = "s"\nexpect = "assert x"\n' + extra)
+    (tmp_path / "native_exceptions.d" / "demo.toml").write_text(entry, encoding="utf-8")
+    monkeypatch.setattr(_subsets, "GATE", tmp_path)
+    upstream = tmp_path / "up"
+    (upstream / "tests").mkdir(parents=True)
+    (upstream / "tests" / "test_a.py").write_text("", encoding="utf-8")
+    return _subsets, upstream
+
+
+def test_an_exception_of_outcome_either_names_the_silent_difference_it_is_written_for(tmp_path, monkeypatch, capsys):
+    subsets, upstream = _either_gate(tmp_path, monkeypatch, 'outcome = "either"\nsilent_difference = 15\n')
+    loaded = subsets.load(upstream)
+    assert loaded.either == {"tests/test_a.py::test_x": 15}
+    # The entry is a native exception as any other: the tuple is the same.
+    assert loaded.exceptions["tests/test_a.py::test_x"] == ("demo", "r", "s", "assert x")
+
+
+@pytest.mark.parametrize(
+    ("extra", "message"),
+    [
+        ('outcome = "either"\n', "needs silent_difference"),
+        ('outcome = "either"\nsilent_difference = 0\n', "needs silent_difference"),
+        ('outcome = "either"\nsilent_difference = "15"\n', "needs silent_difference"),
+        ('outcome = "either"\nsilent_difference = true\n', "needs silent_difference"),
+        ('outcome = "sometimes"\nsilent_difference = 15\n', "the only value is 'either'"),
+        ('outcome = ""\nsilent_difference = 15\n', "the only value is 'either'"),
+        ('silent_difference = 15\n', "silent_difference without outcome"),
+    ],
+)
+def test_an_exception_of_outcome_either_without_its_silent_difference_or_with_another_value_is_refused(
+        tmp_path, monkeypatch, capsys, extra, message):
+    subsets, upstream = _either_gate(tmp_path, monkeypatch, extra)
+    with pytest.raises(SystemExit) as refused:
+        subsets.load(upstream)
+    assert "do not merge" in str(refused.value)
+    assert message in capsys.readouterr().err
+
+
+def test_an_exception_without_outcome_is_not_either(tmp_path, monkeypatch):
+    subsets, upstream = _either_gate(tmp_path, monkeypatch, "")
+    assert subsets.load(upstream).either == {}
+
+
 SCANNED_TESTS = '''
 import time
 
