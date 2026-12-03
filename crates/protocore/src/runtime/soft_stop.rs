@@ -27,6 +27,8 @@ use crate::contracts::tool_registry::ToolVisibilityPolicy;
 use crate::contracts::types::{
     Message, MessageRole, SYNTHETIC_RECOVERY_METADATA_KEY, SYNTHETIC_RECOVERY_SOFT_STOP,
 };
+use crate::ports::PortError;
+use crate::ports::drive::CallCx;
 use crate::ports::history::HistorySnapshot;
 use crate::runtime::events::{EventType, TurnEvent};
 use crate::runtime::longfile_convergence::{self, LongfileState};
@@ -340,6 +342,56 @@ pub fn terminal_surface(engine: &QueryEngine) -> BTreeSet<String> {
         &config.tool_roles,
         &longfile,
     )
+}
+
+/// `record_refusal(engine, tool_call_id)`: note that the wind-down refused
+/// the call `tool_call_id`, to be reported once its snapshot is out.
+///
+/// Idempotent per call id: a call re-driven after a pod change, with the id
+/// it already had, is the same refusal and counts once.
+pub fn record_refusal(engine: &QueryEngine, tool_call_id: &str) {
+    engine.with_state_host(|s| {
+        if s.refused_tool_call_ids.insert(tool_call_id.to_owned()) {
+            s.refused_calls_unreported += 1;
+        }
+    });
+}
+
+/// `await report_refusals(engine)`: hand the refusals not yet reported to
+/// the host's refused-call counter.
+///
+/// Called after the snapshot holding the call ids was written, never before:
+/// reporting first and persisting second would, on a pod lost in between,
+/// report the call again when the run is re-driven. Attributed to the root
+/// run, like the tool-error count. Never raises - it is telemetry.
+pub async fn report_refusals(engine: &QueryEngine, cx: &CallCx) -> Result<(), PortError> {
+    let pending = engine.with_state_host(|s| s.refused_calls_unreported);
+    if pending <= 0 {
+        return Ok(());
+    }
+    engine.with_state_host(|s| s.refused_calls_unreported = 0);
+    let state = engine.run_state();
+    let Some(counter) = state.with(|d| d.refused_call_counter.clone()) else {
+        return Ok(());
+    };
+    let target = state
+        .with(|d| d.root_run_id.clone())
+        .filter(|r| !r.is_empty())
+        .unwrap_or_else(|| engine.config().run_id.clone());
+    match counter
+        .increment_refused_tool_calls_count(cx, &target, pending)
+        .await
+    {
+        Ok(()) => Ok(()),
+        Err(PortError::Exception(raised)) if !raised.is_instance("protocore._rs.UnbuiltError") => {
+            tracing::warn!(
+                target: LOGGER,
+                "refused_call_counter increment failed run_id={target}"
+            );
+            Ok(())
+        }
+        Err(other) => Err(other),
+    }
 }
 
 /// Put the wind-down notice of `cause_name` at the end of the engine's history.

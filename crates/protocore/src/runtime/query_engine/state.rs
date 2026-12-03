@@ -307,6 +307,19 @@ pub struct EngineState {
     /// `_circuit_broken_tools` (`:1651`): the tools the repeated-error
     /// breaker took off the surface; blocked by `effective_tool_policy`.
     pub circuit_broken_tools: std::collections::BTreeSet<String>,
+    /// `_circuit_breaker_trip_caps`: the streak length that tripped the
+    /// breaker for each tool of `circuit_broken_tools`; the number a refusal
+    /// of the tool quotes must be the one the breaker used, not whatever the
+    /// cap reads as later.
+    pub circuit_breaker_trip_caps: std::collections::BTreeMap<String, i64>,
+    /// `_refused_tool_call_ids`: the calls the wind-down refused, by call
+    /// id - the run's refused-call tally (`refused_tool_calls_count`). A set
+    /// of ids so a call re-driven after a pod change is counted once.
+    pub refused_tool_call_ids: std::collections::BTreeSet<String>,
+    /// `_refused_calls_unreported`: the refusals not yet handed to the host's
+    /// counter; handed over only after the snapshot that holds the ids is
+    /// written.
+    pub refused_calls_unreported: i64,
     /// `_last_request_manifest` (`note_request_manifest`, `:4634`): the
     /// reference to the last request this run manifested (`manifest_id`,
     /// the schema version, `attempt_id`), kept by a re-arm.
@@ -478,6 +491,9 @@ impl Default for EngineState {
             tool_call_ledger_seq: 0,
             tool_call_ledger_truncated: false,
             circuit_broken_tools: Default::default(),
+            circuit_breaker_trip_caps: Default::default(),
+            refused_tool_call_ids: Default::default(),
+            refused_calls_unreported: 0,
             last_request_manifest: None,
             compaction_attempted_for_current_turn: false,
             reactive_compaction_attempted_for_current_turn: false,

@@ -174,6 +174,10 @@ pub fn stamp_run_outcome(
         "has_final_answer".into(),
         Value::Bool(engine.has_final_answer()),
     );
+    payload.insert(
+        "refused_tool_calls_count".into(),
+        Value::from(engine.refused_tool_calls_count()),
+    );
     if let Some(windup) = windup_cause {
         payload.insert("soft_stop_cause".into(), Value::from(windup));
     }
