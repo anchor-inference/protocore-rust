@@ -508,6 +508,194 @@ def tier_cases(cases: list[dict]) -> None:
                       "observed": {str(cap): cp._clip_middle(text, cap, rc) for cap in (1, 10, 50, 200, 5000)}})
 
 
+# ---- seeds first: the seeded turns of earlier runs, the marks of the seed ------
+
+from protocore.runtime import wire_format as wf  # noqa: E402
+
+SEED = {"protocore.session_history_seed": True}
+SEEDED_RC = {**TIER_RC, "compaction_seed_min_keep_turns": 1, "compaction_fold_keep_operator_turns": 0,
+             "compaction_seeded_answers_protected_share": 0.02, "model_context_window": 6000}
+SEEDED_KEEP = (1, 2)
+SEEDED_BUDGETS = (None, 150)
+
+
+def seeded_transcript(seed: int):
+    """Earlier turns of a session, a seed's answer marks and masks, then this run's own work."""
+    rng = random.Random(5000 + seed)
+    index = 0
+    history = []
+
+    def add(role, blocks, **fields):
+        nonlocal index
+        history.append(msg(index, role, blocks, **fields))
+        index += 1
+
+    marked = seed % 4 != 3
+
+    def answer_mark(value):
+        return {"protocore.session_seed_answer": value} if marked else {}
+
+    if seed % 3 == 0:
+        previous = lg.Ledger()
+        previous.operator = [lg.OperatorQuote("RULE: keep to the plan of the first run")]
+        previous.files = {"/srv/app/old.py": "read"}
+        previous.identifiers = {"10.0.0.9:80": ["host_port", 0, "bind 10.0.0.9:80"]}
+        carried = lg.ledger_message(previous, rc_with({}))
+        add("user", [_Text(text=carried.text)], metadata={**carried.metadata, **SEED})
+    for turn in range(rng.randint(2, 5)):
+        add("user", [lg_text(f"earlier question {turn}: how do I deploy /srv/app/v{turn} on port 80{turn}?")],
+            metadata=dict(SEED))
+        for r in range(rng.randint(0, 3)):
+            call = f"s{seed}_{turn}_{r}"
+            if rng.random() < 0.4:
+                add("assistant", [lg_text(f"let me look at part {turn}.{r}")],
+                    metadata={**SEED, **answer_mark(False)})
+            add("assistant", [lg_use(call, rng.choice(["Read", "Grep"]), {"path": f"/srv/app/f{turn}{r}.py"})],
+                metadata=dict(SEED))
+            kind = rng.choice(["plain", "mask", "mask_error", "error", "reply"])
+            if kind == "plain":
+                result = lg_result(call, "\n".join(f"line {i} v={i % 5}" for i in range(rng.choice([4, 40, 160]))))
+            elif kind.startswith("mask"):
+                kept = ["Traceback: boom at /srv/app/x.py:3"] if kind == "mask_error" else ["the kept line 10.1.1.1:99"]
+                head = wf.render_seed_mask_head("Read", 4000 + turn, error=kind == "mask_error")
+                body = "\n".join([head, wf.SEED_MASK_KEPT_HEADING, *kept, wf.render_seed_mask_more(2),
+                                  wf.render_seed_mask_preview_heading(20), "head of it" + "…"])
+                result = lg_result(call, body, is_error=kind == "mask_error",
+                                   metadata={"protocore.session_seed_mask": True} if rng.random() < 0.7 else {})
+            elif kind == "error":
+                result = lg_result(call, "Error: nope /srv/app/z.py\nmore", is_error=True)
+            else:
+                result = lg_result(call, "use 9090 please", metadata={"protocore.operator_words": True})
+            add("tool", [result], metadata=dict(SEED))
+        add("assistant", [lg_text(f"ANSWER {turn}: " + "words " * rng.randint(3, 120))],
+            metadata={**SEED, **answer_mark(True)})
+    add("user", [lg_text("Now refactor /srv/app/main.py and keep port 8080.")])
+    for turn in range(rng.randint(2, 6)):
+        call = f"o{seed}_{turn}"
+        add("assistant", [lg_text(f"Step {turn}"), lg_use(call, "Read", {"path": f"/srv/app/m{turn}.py"})])
+        add("tool", [lg_result(call, "\n".join(f"own line {i} v={i % 7}" for i in range(rng.choice([4, 60, 200]))))])
+    add("assistant", [lg_text("Checking the tests now.")])
+    return f"seeded{seed}", history
+
+
+async def _seeds_first(name, history, keep, budget, cases, first):
+    rc = rc_with(SEEDED_RC)
+    roles_spec = {"Read": ["reads_path"], "Grep": ["searches_workspace"]}
+    roles = role_map(roles_spec, {})
+    store = ScriptedStore()
+    llm = ScriptedLLM()
+    work = list(history)
+    observed = {}
+    observed["starts"] = [i for i, m in enumerate(work) if cp._is_seeded_turn_start(m)]
+    observed["operator_words"] = [i for i, m in enumerate(work) if cp._is_operator_words(m)]
+    observed["text_only"] = [i for i, m in enumerate(work) if cp.is_text_only_assistant(m)]
+    observed["eligible"] = [[a, b, cp._seeds_eligible(a, b)] for a in (False, True) for b in (None, 0, 1)]
+    observed["protected"] = {f"{k}/{r}": sorted(cp._seed_protected_indices(
+        work, compact_seeded_history=r, seeds_first_keep_turns=k))
+        for k in (None, 0, 1, 2, 9) for r in (False, True)}
+    observed["answers"] = {f"{k}/{b}": sorted(cp._seeded_answer_indices(work, rc, budget_tokens=b, keep_turns=k))
+                           for k in (None, 1, 3) for b in (None, 0, 40, 400)}
+    observed["fold_spans"] = {str(k): [list(sp) for sp in cp._fold_spans(work, len(work), rc, seeds_first_keep_turns=k)]
+                              for k in (None, 0, 1, 2)}
+    observed["foldable"] = {str(k): sorted(cp._foldable_indices(work, len(work), rc, seeds_first_keep_turns=k))
+                            for k in (None, 1)}
+    observed["floor_units"] = {f"{k}/{b}": [list(u) for u in cp._floor_units(
+        work, rc, keep_recent_turns=2, protect_tail_from_index=None, compact_seeded_history=False,
+        seeds_first_keep_turns=k, seeded_answers_budget_tokens=b)] for k in (None, 1, 2) for b in (None, 0, 200)}
+    observed["removable"] = {f"{k}/{b}": sorted(cp.removable_indices(
+        work, rc, seeds_first_keep_turns=k, seeded_answers_budget_tokens=b)) for k in (None, 1) for b in (None, 100)}
+    observed["has_work"] = {str(k): {
+        "tier2": cp.tier2_has_work(work, cp.CompactionState(), rc, seeds_first_keep_turns=k),
+        "tier3": cp.tier3_has_work(work, rc, seeds_first_keep_turns=k),
+        "floor": cp.floor_has_work(work, rc, seeds_first_keep_turns=k)} for k in (None, 0, 1, 2)}
+    plan = cp._plan_tier2(list(work), cp.CompactionState(), rc, keep_recent_turns=None, protect_tail_from_index=None,
+                          compact_seeded_history=False, seeds_first_keep_turns=keep,
+                          seeded_answers_budget_tokens=budget, retry_failed_units=False)
+    observed["plan"] = None if plan is None else {
+        "synthetic": [plan.synthetic_removed, plan.synthetic_tokens_freed],
+        "jobs": [[j[0].anchor_idx, list(j[0].indices), j[1], j[3], j[4]] for j in plan.jobs]}
+    observed["expected"] = [cp._expected_summary_tokens("anchor", b, rc) for b in (0, 100, 1000, 100000)]
+    ledger = lg.Ledger()
+    state = cp.CompactionState()
+    t1 = await cp.run_tier1_truncation(work, store, TENANT, rc, 200, mask_by_age=True, ledger=ledger)
+    observed["tier1"] = {"result": _result_of(t1), "history": _dump(work)}
+    free = max(1, cp.estimate_history_tokens(work, rc) // 3)
+    t2 = await cp.run_tier2_summarisation(work, llm, state, rc, model_name="summariser", blob_store=store,
+                                          tenant_id=TENANT, ledger=ledger, roles=roles, free_target_tokens=free,
+                                          seeds_first_keep_turns=keep, seeded_answers_budget_tokens=budget)
+    observed["tier2"] = {"free": free, "result": _result_of(t2), "history": _dump(work),
+                         "state": {"summarised": sorted(state.summarised_turn_ids), "failed": state.failed_anchor_keys}}
+    t3 = await cp.run_tier3_fold(work, llm, state, rc, model_name="summariser", blob_store=store,
+                                 tenant_id=TENANT, ledger=ledger, roles=roles, seeds_first_keep_turns=keep)
+    observed["tier3"] = {"result": _result_of(t3), "history": _dump(work)}
+    target = cp.estimate_history_tokens(work, rc) // 2
+    floor = await cp.run_floor(work, rc, free_target_tokens=target, ledger=ledger, roles=roles, blob_store=store,
+                               tenant_id=TENANT, seeds_first_keep_turns=keep, seeded_answers_budget_tokens=budget)
+    observed["floor"] = {"target": target, "result": _result_of(floor), "history": _dump(work)}
+    tokens = cp.place_ledger(work, ledger, rc)
+    placed = next((m for m in work if lg.is_ledger(m)), None)
+    observed["ledger"] = {"tokens": tokens, "state": ledger.to_dict(),
+                          "seeded": None if placed is None else bool(lg.is_seeded_message(placed)),
+                          "text": None if placed is None else placed.text}
+    observed["from_history"] = lg.ledger_from_history(work).to_dict()
+    observed["calls"] = llm.calls
+    observed["puts"] = store.puts
+    cases.append({"case": f"seeds_first/{name}/{keep}/{budget}", "kind": "seeds_first",
+                  "input": {"history": dump_history(history) if first else None, "rc": SEEDED_RC,
+                            "roles": role_map_json(roles_spec, {}), "keep": keep, "budget": budget},
+                  "observed": observed})
+
+
+def seeded_ledger_cases(cases: list[dict]) -> None:
+    """The ledger reading seeded messages: quotes, masks, plans, errors, files, merges, renders."""
+    roles_spec = {"Read": ["reads_path"], "Plan": ["records_plan"], "Ask": ["asks_user"]}
+    roles = role_map(roles_spec, {})
+    for seed in range(8):
+        name, history = seeded_transcript(seed)
+        extra = [
+            msg(200, "assistant", [lg_use("p0", "Plan", {"goal": "ship v1.0.0 from the earlier run"}),
+                                   lg_use("q0", "Ask", {"question": "Which port, 8080 or 9090?"})],
+                metadata=dict(SEED)),
+            msg(300, "user", [lg_text("This run: deploy to 10.1.2.3:443 and keep /srv/app untouched.")]),
+            msg(301, "assistant", [lg_use("p1", "Plan", {"goal": "ship v2.1.0"})]),
+            msg(302, "assistant", [lg_use("p2", "Plan", {"goal": "ship v2.0.0 earlier by the clock"})],
+                metadata=dict(SEED)),
+        ]
+        full = history + extra
+        ledger = lg.Ledger()
+        ledger.absorb(full, roles=roles, is_operator=cp._is_operator_words, skip=cp._is_compaction_artefact,
+                      source="blob x")
+        reversed_ = lg.Ledger()
+        reversed_.absorb(list(reversed(full)), roles=roles, is_operator=cp._is_operator_words,
+                         skip=cp._is_compaction_artefact, source="blob x")
+        earlier = lg.Ledger.from_dict(ledger.to_dict())
+        earlier.as_earlier_run()
+        merged = lg.Ledger.from_dict(reversed_.to_dict())
+        merged.merge(earlier)
+        renders = {str(b): ledger.render(rc_with({}), budget_tokens=b) for b in (40, 200, 2000)}
+        small = rc_with({"compaction_ledger_seeded_quote_min_tokens": 0, "compaction_ledger_seeded_quote_share": 0.5})
+        message = lg.ledger_message(ledger, rc_with({}))
+        cases.append({"case": f"seeded_ledger/{name}", "kind": "seeded_ledger",
+                      "input": {"history": dump_history(full), "roles": role_map_json(roles_spec, {})},
+                      "observed": {"state": ledger.to_dict(), "reversed": reversed_.to_dict(),
+                                   "earlier": earlier.to_dict(), "merged": merged.to_dict(), "renders": renders,
+                                   "small_render": ledger.render(small, budget_tokens=300),
+                                   "message": None if message is None else {
+                                       "text": message.text, "metadata": message.metadata},
+                                   "from_history": lg.ledger_from_history(full).to_dict()}})
+
+
+def seeds_first_cases(cases: list[dict]) -> None:
+    for seed in range(8):
+        name, history = seeded_transcript(seed)
+        first = True
+        for keep in SEEDED_KEEP:
+            for budget in SEEDED_BUDGETS:
+                asyncio.run(_seeds_first(name, history, keep, budget, cases, first))
+                first = False
+    seeded_ledger_cases(cases)
+
+
 def main() -> int:
     out = OUT
     if "--out" in sys.argv:
@@ -518,6 +706,7 @@ def main() -> int:
     ledger_cases(cases)
     line_cap_cases(cases)
     tier_cases(cases)
+    seeds_first_cases(cases)
     write_cases(out, cases)
     return 0
 

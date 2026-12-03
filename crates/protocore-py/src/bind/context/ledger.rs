@@ -15,7 +15,7 @@ use std::sync::Arc;
 
 use pyo3::prelude::*;
 use pyo3::pyclass::CompareOp;
-use pyo3::types::{PyBool, PyDict, PyList, PyTuple, PyType};
+use pyo3::types::{PyBool, PyDict, PyList, PyString, PyTuple, PyType};
 use serde_json::Value;
 
 use protocore::contracts::types::{Message, ToolResultBlock};
@@ -32,15 +32,22 @@ use crate::types::tool_roles::PyToolRoleMap;
 const LEDGER: &str = "protocore.runtime.context.ledger";
 const COMPACTION: &str = "protocore.runtime.context.compaction";
 
-const QUOTE_FIELDS: &[&str] = &["text", "source", "label"];
+const QUOTE_FIELDS: &[&str] = &["text", "source", "label", "seeded"];
 const LEDGER_FIELDS: &[&str] = &[
     "operator",
     "operator_dropped",
+    "seeded_dropped",
     "files",
     "identifiers",
+    "files_seeded",
     "errors",
+    "errors_seeded",
     "open_items",
+    "plan_at",
+    "earlier_open",
+    "earlier_plan_at",
     "compacted_messages",
+    "own_content",
 ];
 
 fn frozen_error(py: Python<'_>, class: &str, name: &str, fields: &[&str], delete: bool) -> PyErr {
@@ -72,20 +79,25 @@ pub(crate) struct PyOperatorQuote {
 
 impl PyOperatorQuote {
     fn fields<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyTuple>> {
-        PyTuple::new(
+        Ok(PyTuple::new(
             py,
-            [&self.inner.text, &self.inner.source, &self.inner.label],
-        )
+            [
+                PyString::new(py, &self.inner.text).into_any(),
+                PyString::new(py, &self.inner.source).into_any(),
+                PyString::new(py, &self.inner.label).into_any(),
+                PyBool::new(py, self.inner.seeded).to_owned().into_any(),
+            ],
+        )?)
     }
 }
 
 #[pymethods]
 impl PyOperatorQuote {
     #[new]
-    #[pyo3(signature = (text, source=String::new(), label=String::new()))]
-    fn new(text: String, source: String, label: String) -> Self {
+    #[pyo3(signature = (text, source=String::new(), label=String::new(), seeded=false))]
+    fn new(text: String, source: String, label: String, seeded: bool) -> Self {
         Self {
-            inner: core::OperatorQuote::new(text, source, label),
+            inner: core::OperatorQuote::seeded(text, source, label, seeded),
         }
     }
 
@@ -107,6 +119,11 @@ impl PyOperatorQuote {
     #[getter]
     fn label(&self) -> &str {
         &self.inner.label
+    }
+
+    #[getter]
+    fn seeded(&self) -> bool {
+        self.inner.seeded
     }
 
     fn to_dict(&self, py: Python<'_>) -> PyResult<Py<PyAny>> {
@@ -167,10 +184,11 @@ impl PyOperatorQuote {
     fn __repr__(&self) -> String {
         use protocore::prompts::str_repr;
         format!(
-            "OperatorQuote(text={}, source={}, label={})",
+            "OperatorQuote(text={}, source={}, label={}, seeded={})",
             str_repr(&self.inner.text),
             str_repr(&self.inner.source),
-            str_repr(&self.inner.label)
+            str_repr(&self.inner.label),
+            if self.inner.seeded { "True" } else { "False" }
         )
     }
 }
@@ -230,34 +248,48 @@ pub(crate) fn objects_of<'py>(
 #[pymethods]
 impl PyLedger {
     #[new]
-    #[pyo3(signature = (operator=None, operator_dropped=0, files=None, identifiers=None, errors=None, open_items=None, compacted_messages=0))]
+    #[pyo3(signature = (operator=None, operator_dropped=0, seeded_dropped=0, files=None, identifiers=None, files_seeded=0, errors=None, errors_seeded=0, open_items=None, plan_at=0.0, earlier_open=None, earlier_plan_at=0.0, compacted_messages=0, own_content=false))]
     #[allow(clippy::too_many_arguments)]
     fn new(
         py: Python<'_>,
         operator: Option<&Bound<'_, PyAny>>,
         operator_dropped: i64,
+        seeded_dropped: i64,
         files: Option<&Bound<'_, PyAny>>,
         identifiers: Option<&Bound<'_, PyAny>>,
+        files_seeded: i64,
         errors: Option<&Bound<'_, PyAny>>,
+        errors_seeded: i64,
         open_items: Option<&Bound<'_, PyAny>>,
+        plan_at: f64,
+        earlier_open: Option<&Bound<'_, PyAny>>,
+        earlier_plan_at: f64,
         compacted_messages: i64,
+        own_content: bool,
     ) -> PyResult<Self> {
         let mut this = Self {
             inner: core::Ledger::default(),
         };
-        this.inner.operator_dropped = operator_dropped;
-        this.inner.compacted_messages = compacted_messages;
         for (name, value) in [
             ("operator", operator),
             ("files", files),
             ("identifiers", identifiers),
             ("errors", errors),
             ("open_items", open_items),
+            ("earlier_open", earlier_open),
         ] {
             if let Some(value) = value {
                 this.assign(py, name, value)?;
             }
         }
+        this.inner.operator_dropped = operator_dropped;
+        this.inner.seeded_dropped = seeded_dropped;
+        this.inner.files_seeded = files_seeded.max(0) as usize;
+        this.inner.errors_seeded = errors_seeded.max(0) as usize;
+        this.inner.plan_at = plan_at;
+        this.inner.earlier_plan_at = earlier_plan_at;
+        this.inner.compacted_messages = compacted_messages;
+        this.inner.own_content = own_content;
         Ok(this)
     }
 
@@ -267,14 +299,16 @@ impl PyLedger {
     }
 
     #[getter]
-    fn operator(&self, py: Python<'_>) -> PyResult<Py<PyList>> {
-        let quotes = self
+    fn operator(slf: &Bound<'_, Self>) -> PyResult<Py<PyAny>> {
+        let py = slf.py();
+        let quotes = slf
+            .borrow()
             .inner
             .operator
             .iter()
             .map(|q| Py::new(py, PyOperatorQuote { inner: q.clone() }))
             .collect::<PyResult<Vec<_>>>()?;
-        Ok(PyList::new(py, quotes)?.unbind())
+        watched(slf, "operator", PyList::new(py, quotes)?.into_any())
     }
 
     #[getter]
@@ -288,23 +322,63 @@ impl PyLedger {
     }
 
     #[getter]
-    fn files(&self, py: Python<'_>) -> PyResult<Py<PyAny>> {
-        self.part(py, "files")
+    fn seeded_dropped(&self) -> i64 {
+        self.inner.seeded_dropped
     }
 
     #[getter]
-    fn identifiers(&self, py: Python<'_>) -> PyResult<Py<PyAny>> {
-        self.part(py, "identifiers")
+    fn own_content(&self) -> bool {
+        self.inner.own_content
     }
 
     #[getter]
-    fn errors(&self, py: Python<'_>) -> PyResult<Py<PyAny>> {
-        self.part(py, "errors")
+    fn plan_at(&self) -> f64 {
+        self.inner.plan_at
     }
 
     #[getter]
-    fn open_items(&self, py: Python<'_>) -> PyResult<Py<PyAny>> {
-        self.part(py, "open_items")
+    fn earlier_plan_at(&self) -> f64 {
+        self.inner.earlier_plan_at
+    }
+
+    #[getter]
+    fn files_seeded(&self) -> usize {
+        self.inner.files_seeded
+    }
+
+    #[getter]
+    fn errors_seeded(&self) -> usize {
+        self.inner.errors_seeded
+    }
+
+    #[getter]
+    fn earlier_open(slf: &Bound<'_, Self>) -> PyResult<Py<PyAny>> {
+        let held = slf.borrow().part(slf.py(), "earlier_open")?;
+        watched(slf, "earlier_open", held.into_bound(slf.py()))
+    }
+
+    #[getter]
+    fn files(slf: &Bound<'_, Self>) -> PyResult<Py<PyAny>> {
+        let held = slf.borrow().part(slf.py(), "files")?;
+        watched(slf, "files", held.into_bound(slf.py()))
+    }
+
+    #[getter]
+    fn identifiers(slf: &Bound<'_, Self>) -> PyResult<Py<PyAny>> {
+        let held = slf.borrow().part(slf.py(), "identifiers")?;
+        watched(slf, "identifiers", held.into_bound(slf.py()))
+    }
+
+    #[getter]
+    fn errors(slf: &Bound<'_, Self>) -> PyResult<Py<PyAny>> {
+        let held = slf.borrow().part(slf.py(), "errors")?;
+        watched(slf, "errors", held.into_bound(slf.py()))
+    }
+
+    #[getter]
+    fn open_items(slf: &Bound<'_, Self>) -> PyResult<Py<PyAny>> {
+        let held = slf.borrow().part(slf.py(), "open_items")?;
+        watched(slf, "open_items", held.into_bound(slf.py()))
     }
 
     fn __setattr__(&mut self, py: Python<'_>, name: &str, value: Bound<'_, PyAny>) -> PyResult<()> {
@@ -336,8 +410,9 @@ impl PyLedger {
         self.inner.merge(&other);
     }
 
-    fn _touch(&mut self, path: &str, action: &str) {
-        self.inner.touch(path, action);
+    #[pyo3(signature = (path, action, *, seeded=false))]
+    fn _touch(&mut self, path: &str, action: &str, seeded: bool) {
+        self.inner.touch(path, action, seeded);
     }
 
     #[pyo3(signature = (kind, value, rank, context=""))]
@@ -345,8 +420,13 @@ impl PyLedger {
         self.inner.identifier(kind, value, rank, context);
     }
 
-    fn _error(&mut self, line: &str) {
-        self.inner.error(line);
+    #[pyo3(signature = (line, *, seeded=false))]
+    fn _error(&mut self, line: &str, seeded: bool) {
+        self.inner.error(line, seeded);
+    }
+
+    fn as_earlier_run(&mut self) {
+        self.inner.as_earlier_run();
     }
 
     #[pyo3(signature = (messages, *, roles=None, is_operator, skip, tool_names=None, source=""))]
@@ -388,15 +468,16 @@ impl PyLedger {
         skipping.check()
     }
 
-    #[pyo3(signature = (block, *, tool_name, source=""))]
+    #[pyo3(signature = (block, *, tool_name, source="", seeded=false))]
     fn absorb_result(
         &mut self,
         block: &Bound<'_, PyAny>,
         tool_name: &str,
         source: &str,
+        seeded: bool,
     ) -> PyResult<()> {
         let block: ToolResultBlock = core_of(block, "ToolResultBlock")?;
-        self.inner.absorb_result(&block, tool_name, source);
+        self.inner.absorb_result(&block, tool_name, source, seeded);
         Ok(())
     }
 
@@ -443,6 +524,120 @@ impl PyLedger {
     }
 }
 
+/// The views of a ledger's containers: a `dict` or `list` of what the field
+/// holds now, whose changes are written back to the ledger. The pin's field
+/// is the container itself, so `ledger.files[path] = action` changes the
+/// ledger; the view's content is a copy taken when the field is read.
+const LEDGER_VIEWS: &std::ffi::CStr = cr#"
+class _Dict(dict):
+    __slots__ = ("_owner", "_name")
+
+    def __reduce__(self):
+        return (dict, (dict(self),))
+
+    def __copy__(self):
+        return dict(self)
+
+    def copy(self):
+        return dict(self)
+
+
+class _List(list):
+    __slots__ = ("_owner", "_name")
+
+    def __reduce__(self):
+        return (list, (list(self),))
+
+    def __copy__(self):
+        return list(self)
+
+    def copy(self):
+        return list(self)
+
+
+def _push_dict(view):
+    setattr(view._owner, view._name, dict(view))
+
+
+def _push_list(view):
+    setattr(view._owner, view._name, list(view))
+
+
+for _name in ("__setitem__", "__delitem__", "pop", "popitem", "clear", "update", "setdefault", "__ior__"):
+    def _make(name):
+        method = getattr(dict, name)
+
+        def changed(self, *args, **kwargs):
+            answer = method(self, *args, **kwargs)
+            _push_dict(self)
+            return answer
+
+        changed.__name__ = name
+        return changed
+
+    setattr(_Dict, _name, _make(_name))
+
+for _name in (
+    "__setitem__", "__delitem__", "append", "extend", "insert", "pop", "remove", "clear", "sort", "reverse",
+    "__iadd__", "__imul__",
+):
+    def _make(name):
+        method = getattr(list, name)
+
+        def changed(self, *args, **kwargs):
+            answer = method(self, *args, **kwargs)
+            _push_list(self)
+            return answer
+
+        changed.__name__ = name
+        return changed
+
+    setattr(_List, _name, _make(_name))
+
+
+def watch(owner, name, content):
+    view = _Dict(content) if isinstance(content, dict) else _List(content)
+    view._owner = owner
+    view._name = name
+    return view
+"#;
+
+fn ledger_views(py: Python<'_>) -> PyResult<&Bound<'_, PyModule>> {
+    static CELL: pyo3::sync::PyOnceLock<Py<PyModule>> = pyo3::sync::PyOnceLock::new();
+    let module = CELL.get_or_try_init(py, || -> PyResult<Py<PyModule>> {
+        let file: String = py.import("protocore._rs")?.getattr("__file__")?.extract()?;
+        let file = std::ffi::CString::new(file)
+            .map_err(|e| pyo3::exceptions::PyValueError::new_err(e.to_string()))?;
+        Ok(PyModule::from_code(py, LEDGER_VIEWS, &file, c"protocore._rs._ledger_views")?.unbind())
+    })?;
+    Ok(module.bind(py))
+}
+
+/// `content` as the view that writes its changes back to `field` of `owner`.
+fn watched(
+    owner: &Bound<'_, PyLedger>,
+    field: &str,
+    content: Bound<'_, PyAny>,
+) -> PyResult<Py<PyAny>> {
+    Ok(ledger_views(owner.py())?
+        .getattr("watch")?
+        .call1((owner, field, content))?
+        .unbind())
+}
+
+/// A count read off a JSON value, as the dataclass holds it.
+fn json_count(value: &Value) -> usize {
+    match value {
+        Value::Number(number) => number
+            .as_i64()
+            .or_else(|| number.as_f64().map(|f| f.trunc() as i64))
+            .unwrap_or(0)
+            .max(0) as usize,
+        Value::Bool(flag) => usize::from(*flag),
+        _ => 0,
+    }
+}
+
 impl PyLedger {
     fn part(&self, py: Python<'_>, name: &str) -> PyResult<Py<PyAny>> {
         json_to_py(py, &self.inner.to_dict()[name])
@@ -468,8 +663,20 @@ impl PyLedger {
         } else {
             py_to_value(value)?
         };
-        state[name] = json;
+        state[name] = json.clone();
+        // The counts of what an earlier run recorded are attributes of their
+        // own: assigning a container leaves them as they were.
+        let (files_seeded, errors_seeded) = (self.inner.files_seeded, self.inner.errors_seeded);
         self.inner = core::Ledger::from_dict(&state);
+        self.inner.files_seeded = files_seeded;
+        self.inner.errors_seeded = errors_seeded;
+        // The counts of what an earlier run recorded are the dataclass's own
+        // attributes: the state's reader clamps them to what is held.
+        match name {
+            "files_seeded" => self.inner.files_seeded = json_count(&json),
+            "errors_seeded" => self.inner.errors_seeded = json_count(&json),
+            _ => {}
+        }
         let _ = py;
         Ok(())
     }
@@ -492,17 +699,23 @@ fn ledger_from_history(history: &Bound<'_, PyAny>) -> PyResult<PyLedger> {
     })
 }
 
-/// `ledger_message(ledger, rc, *, seeded_key=None)`.
+/// `is_seeded_message(message)`.
 #[pyfunction]
-#[pyo3(signature = (ledger, rc, *, seeded_key=None))]
+fn is_seeded_message(message: &Bound<'_, PyAny>) -> PyResult<bool> {
+    Ok(core::is_seeded_message(&core_of::<Message>(
+        message, "Message",
+    )?))
+}
+
+/// `ledger_message(ledger, rc)`.
+#[pyfunction]
 fn ledger_message(
     py: Python<'_>,
     ledger: PyRef<'_, PyLedger>,
     rc: &Bound<'_, PyAny>,
-    seeded_key: Option<&str>,
 ) -> PyResult<Option<Py<PyAny>>> {
     let rc = snapshot_of(rc)?;
-    core::ledger_message(&ledger.inner, &rc, seeded_key)
+    core::ledger_message(&ledger.inner, &rc)
         .map(|m| py_of(py, "Message", &m))
         .transpose()
 }
@@ -551,6 +764,7 @@ pub(crate) fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
     ns.add_class::<PyLedger>()?;
     for f in [
         wrap_pyfunction!(is_ledger, &ns)?,
+        wrap_pyfunction!(is_seeded_message, &ns)?,
         wrap_pyfunction!(ledger_from_history, &ns)?,
         wrap_pyfunction!(ledger_message, &ns)?,
         wrap_pyfunction!(operator_words, &ns)?,

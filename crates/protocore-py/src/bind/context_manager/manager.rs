@@ -460,7 +460,7 @@ impl PyContextManager {
     // ---- passes -------------------------------------------------------------
 
     /// A routine pass: the cascade under the routine profile.
-    #[pyo3(signature = (*, history, compaction_state, tenant_id, model_name, observability=None, protect_tail_from_index=None, record_request=None, llm_tiers=true, overhead_tokens=0))]
+    #[pyo3(signature = (*, history, compaction_state, tenant_id, model_name, observability=None, protect_tail_from_index=None, record_request=None, llm_tiers=true, overhead_tokens=0, measured_prompt_tokens=None))]
     // The pin's keyword-only method, one parameter per keyword: pyo3 takes
     // a Python signature as the function's own parameters.
     #[allow(
@@ -479,6 +479,7 @@ impl PyContextManager {
         record_request: Option<Py<PyAny>>,
         llm_tiers: bool,
         overhead_tokens: i64,
+        measured_prompt_tokens: Option<i64>,
     ) -> PyResult<Py<PyAny>> {
         self.pass(
             py,
@@ -494,6 +495,7 @@ impl PyContextManager {
                     llm_tiers,
                     overhead_tokens,
                     reactive: false,
+                    measured_prompt_tokens,
                 },
                 forced: false,
             },
@@ -502,7 +504,7 @@ impl PyContextManager {
 
     /// An emergency pass: the same cascade, with units the census wrote off
     /// retried.
-    #[pyo3(signature = (*, history, compaction_state, tenant_id, model_name, observability=None, protect_tail_from_index=None, record_request=None, reactive=false, llm_tiers=true, overhead_tokens=0))]
+    #[pyo3(signature = (*, history, compaction_state, tenant_id, model_name, observability=None, protect_tail_from_index=None, record_request=None, reactive=false, llm_tiers=true, overhead_tokens=0, measured_prompt_tokens=None))]
     // The pin's keyword-only method, one parameter per keyword: pyo3 takes
     // a Python signature as the function's own parameters.
     #[allow(
@@ -522,6 +524,7 @@ impl PyContextManager {
         reactive: bool,
         llm_tiers: bool,
         overhead_tokens: i64,
+        measured_prompt_tokens: Option<i64>,
     ) -> PyResult<Py<PyAny>> {
         self.pass(
             py,
@@ -537,6 +540,7 @@ impl PyContextManager {
                     llm_tiers,
                     overhead_tokens,
                     reactive,
+                    measured_prompt_tokens,
                 },
                 forced: true,
             },

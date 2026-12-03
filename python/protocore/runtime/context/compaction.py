@@ -45,7 +45,7 @@ import json
 import re
 import weakref
 from collections import OrderedDict
-from collections.abc import Awaitable, Callable, Sequence
+from collections.abc import Awaitable, Callable, Iterator, Sequence
 from dataclasses import dataclass, field
 from typing import Any, Final
 from protocore.constants import MAX_TOKEN_ESTIMATE_CACHE_ENTRIES
@@ -64,6 +64,7 @@ from protocore.contracts.types import (
     COMPACTION_SUMMARY_METADATA_KEY,
     OPERATOR_WORDS_METADATA_KEY,
     SESSION_HISTORY_SEED_METADATA_KEY,
+    SESSION_SEED_ANSWER_METADATA_KEY,
     SESSION_SEED_MASKED_FORM_METADATA_KEY,
     SYNTHETIC_RECOVERY_METADATA_KEY,
     CompactionSourceRef,
@@ -86,7 +87,14 @@ from protocore.runtime.context.carrier import (
     request_max_tokens,
     summary_output_budget,
 )
-from protocore.runtime.context.ledger import Ledger, distinct_lines, is_ledger, ledger_message
+from protocore.runtime.context.ledger import (
+    LEDGER_METADATA_KEY,
+    Ledger,
+    distinct_lines,
+    is_ledger,
+    is_seeded_message,
+    ledger_message,
+)
 from protocore.runtime.result_eviction import tool_names_by_call_id
 from protocore.runtime.token_counting import estimate_tokens
 from protocore.runtime.tool_image_retention import evicted_image_tokens
@@ -184,9 +192,12 @@ class CompactionAttempt:
     target leaves ``compaction_target_ratio`` of the room above it."""
     ledger_tokens: int = 0
     outcome: str = ""
-    """``below_target``, ``below_trigger``, ``floor`` (the floor removed spans
-    and reached the target), ``at_floor`` (nothing left to remove, still above
-    the trigger) or ``unchanged`` (no tier had anything to do)."""
+    """``below_target`` (at or under the target, and under the trigger),
+    ``below_trigger`` (under the trigger, above the target), ``at_floor`` (the
+    floor removed all it could, still above the trigger), ``above_trigger``
+    (freed something, still above the trigger: the target itself lay at or
+    above it, or nothing more could be taken) or ``unchanged`` (nothing was
+    freed)."""
 
 
 from protocore._rs.runtime.context.compaction import CompactionState as CompactionState
@@ -243,13 +254,20 @@ from protocore._rs.runtime.context.compaction import _tool_result_ids as _tool_r
 from protocore._rs.runtime.context.compaction import _SummarisationUnit as _SummarisationUnit
 from protocore._rs.runtime.context.compaction import _first_user_turn_index as _first_user_turn_index
 from protocore._rs.runtime.context.compaction import _session_history_seed_indices as _session_history_seed_indices
+from protocore._rs.runtime.context.compaction import _is_seeded_turn_start as _is_seeded_turn_start
+from protocore._rs.runtime.context.compaction import _seeds_eligible as _seeds_eligible
+from protocore._rs.runtime.context.compaction import _seed_protected_indices as _seed_protected_indices
+from protocore._rs.runtime.context.compaction import is_text_only_assistant as is_text_only_assistant
+from protocore._rs.runtime.context.compaction import _seeded_answer_indices as _seeded_answer_indices
 from protocore._rs.runtime.context.compaction import _compaction_reference_indices as _compaction_reference_indices
 from protocore._rs.runtime.context.compaction import _build_summarisation_units as _build_summarisation_units
 from protocore._rs.runtime.context.compaction import _wrap_compaction_summary as _wrap_compaction_summary
+from protocore._rs.runtime.context.compaction import _expected_summary_tokens as _expected_summary_tokens
 from protocore._rs.runtime.context.compaction import _compaction_wrapper_floor_tokens as _compaction_wrapper_floor_tokens
 RequestRecorder = Callable[[LLMRequest], Awaitable[Any]]
 from protocore._rs.runtime.context.compaction import _SummaryOutcome as _SummaryOutcome
 from protocore._rs.runtime.context.compaction import _is_plain_operator_turn as _is_plain_operator_turn
+from protocore._rs.runtime.context.compaction import _is_operator_words as _is_operator_words
 from protocore._rs.runtime.context.compaction import _operator_turn_indices as _operator_turn_indices
 from protocore._rs.runtime.context.compaction import _is_compaction_artefact as _is_compaction_artefact
 from protocore._rs.runtime.context.compaction import summariser_input_cap as summariser_input_cap

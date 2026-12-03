@@ -1401,6 +1401,8 @@ pub struct HostPassCall {
     pub llm_tiers: bool,
     /// Tokens of the prompt outside the history.
     pub overhead_tokens: i64,
+    /// The whole prompt as the turn measured it; `None` on the reactive pass.
+    pub measured_prompt_tokens: Option<i64>,
 }
 
 /// What a host's manager pass ended with: the attempt, or the

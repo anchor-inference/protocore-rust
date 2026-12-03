@@ -204,6 +204,7 @@ pub(crate) fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
     ns.add("RANK_OPERATOR", lg::RANK_OPERATOR)?;
     ns.add("RANK_STATED", lg::RANK_STATED)?;
     ns.add("RANK_CALL", lg::RANK_CALL)?;
+    ns.add("RANK_EARLIER", lg::RANK_EARLIER)?;
     add_function(&ns, LEDGER, wrap_pyfunction!(extract_identifiers, &ns)?)?;
     add_function(&ns, LEDGER, wrap_pyfunction!(distinct_lines, &ns)?)?;
 

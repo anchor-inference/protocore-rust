@@ -1113,6 +1113,8 @@ struct Args {
     protect_tail_from_index: Option<i64>,
     free_target_tokens: Option<i64>,
     compact_seeded_history: bool,
+    seeds_first_keep_turns: Option<i64>,
+    seeded_answers_budget_tokens: Option<i64>,
     retry_failed_units: bool,
     truncation_threshold_tokens: i64,
     mask_by_age: bool,
@@ -1303,6 +1305,8 @@ impl TurnBody for TierCall {
                             protect_tail_from_index: args.protect_tail_from_index,
                             free_target_tokens: args.free_target_tokens,
                             compact_seeded_history: args.compact_seeded_history,
+                            seeds_first_keep_turns: args.seeds_first_keep_turns,
+                            seeded_answers_budget_tokens: args.seeded_answers_budget_tokens,
                             retry_failed_units: args.retry_failed_units,
                         },
                         &store,
@@ -1325,6 +1329,7 @@ impl TurnBody for TierCall {
                             keep_recent_turns: args.keep_recent_turns,
                             protect_tail_from_index: args.protect_tail_from_index,
                             compact_seeded_history: args.compact_seeded_history,
+                            seeds_first_keep_turns: args.seeds_first_keep_turns,
                         },
                         &store,
                         ledger.as_mut(),
@@ -1350,6 +1355,8 @@ impl TurnBody for TierCall {
                             keep_recent_turns: args.keep_recent_turns,
                             protect_tail_from_index: args.protect_tail_from_index,
                             compact_seeded_history: args.compact_seeded_history,
+                            seeds_first_keep_turns: args.seeds_first_keep_turns,
+                            seeded_answers_budget_tokens: args.seeded_answers_budget_tokens,
                         },
                         ledger.as_mut(),
                         &args.roles,
@@ -1413,6 +1420,8 @@ fn defaults(history: Py<PyAny>, rc: Py<PyAny>) -> Args {
         protect_tail_from_index: None,
         free_target_tokens: None,
         compact_seeded_history: false,
+        seeds_first_keep_turns: None,
+        seeded_answers_budget_tokens: None,
         retry_failed_units: false,
         truncation_threshold_tokens: 0,
         mask_by_age: false,
@@ -1450,7 +1459,7 @@ fn run_tier1_truncation(
 
 /// `await run_tier2_summarisation(history, compaction_llm, state, rc, *, model_name, ...)`.
 #[pyfunction]
-#[pyo3(signature = (history, compaction_llm, state, rc, *, model_name, observability=None, protect_tail_from_index=None, free_target_tokens=None, record_request=None, prompts=None, keep_recent_turns=None, compact_seeded_history=false, retry_failed_units=false, blob_store=None, tenant_id=String::new(), ledger=None, roles=None))]
+#[pyo3(signature = (history, compaction_llm, state, rc, *, model_name, observability=None, protect_tail_from_index=None, free_target_tokens=None, record_request=None, prompts=None, keep_recent_turns=None, compact_seeded_history=false, seeds_first_keep_turns=None, seeded_answers_budget_tokens=None, retry_failed_units=false, blob_store=None, tenant_id=String::new(), ledger=None, roles=None))]
 #[allow(clippy::too_many_arguments)]
 fn run_tier2_summarisation(
     py: Python<'_>,
@@ -1466,6 +1475,8 @@ fn run_tier2_summarisation(
     prompts: Option<Py<PyAny>>,
     keep_recent_turns: Option<i64>,
     compact_seeded_history: bool,
+    seeds_first_keep_turns: Option<i64>,
+    seeded_answers_budget_tokens: Option<i64>,
     retry_failed_units: bool,
     blob_store: Option<Py<PyAny>>,
     tenant_id: String,
@@ -1483,6 +1494,8 @@ fn run_tier2_summarisation(
     args.prompts = prompts;
     args.keep_recent_turns = keep_recent_turns;
     args.compact_seeded_history = compact_seeded_history;
+    args.seeds_first_keep_turns = seeds_first_keep_turns;
+    args.seeded_answers_budget_tokens = seeded_answers_budget_tokens;
     args.retry_failed_units = retry_failed_units;
     args.blob_store = blob_store;
     args.tenant_id = tenant_id;
@@ -1493,7 +1506,7 @@ fn run_tier2_summarisation(
 
 /// `await run_tier3_fold(history, compaction_llm, state, rc, *, model_name, ...)`.
 #[pyfunction]
-#[pyo3(signature = (history, compaction_llm, state, rc, *, model_name, observability=None, protect_tail_from_index=None, record_request=None, prompts=None, keep_recent_turns=None, compact_seeded_history=false, blob_store=None, tenant_id=String::new(), ledger=None, roles=None))]
+#[pyo3(signature = (history, compaction_llm, state, rc, *, model_name, observability=None, protect_tail_from_index=None, record_request=None, prompts=None, keep_recent_turns=None, compact_seeded_history=false, seeds_first_keep_turns=None, blob_store=None, tenant_id=String::new(), ledger=None, roles=None))]
 #[allow(clippy::too_many_arguments)]
 fn run_tier3_fold(
     py: Python<'_>,
@@ -1508,6 +1521,7 @@ fn run_tier3_fold(
     prompts: Option<Py<PyAny>>,
     keep_recent_turns: Option<i64>,
     compact_seeded_history: bool,
+    seeds_first_keep_turns: Option<i64>,
     blob_store: Option<Py<PyAny>>,
     tenant_id: String,
     ledger: Option<Py<PyLedger>>,
@@ -1523,6 +1537,7 @@ fn run_tier3_fold(
     args.prompts = prompts;
     args.keep_recent_turns = keep_recent_turns;
     args.compact_seeded_history = compact_seeded_history;
+    args.seeds_first_keep_turns = seeds_first_keep_turns;
     args.blob_store = blob_store;
     args.tenant_id = tenant_id;
     args.ledger = ledger;
@@ -1532,7 +1547,7 @@ fn run_tier3_fold(
 
 /// `await run_floor(history, rc, *, free_target_tokens, ...)`.
 #[pyfunction]
-#[pyo3(signature = (history, rc, *, free_target_tokens, keep_recent_turns=None, protect_tail_from_index=None, compact_seeded_history=false, ledger=None, roles=None, blob_store=None, tenant_id=String::new()))]
+#[pyo3(signature = (history, rc, *, free_target_tokens, keep_recent_turns=None, protect_tail_from_index=None, compact_seeded_history=false, seeds_first_keep_turns=None, seeded_answers_budget_tokens=None, ledger=None, roles=None, blob_store=None, tenant_id=String::new()))]
 #[allow(clippy::too_many_arguments)]
 fn run_floor(
     py: Python<'_>,
@@ -1542,6 +1557,8 @@ fn run_floor(
     keep_recent_turns: Option<i64>,
     protect_tail_from_index: Option<i64>,
     compact_seeded_history: bool,
+    seeds_first_keep_turns: Option<i64>,
+    seeded_answers_budget_tokens: Option<i64>,
     ledger: Option<Py<PyLedger>>,
     roles: Option<PyRef<'_, PyToolRoleMap>>,
     blob_store: Option<Py<PyAny>>,
@@ -1552,6 +1569,8 @@ fn run_floor(
     args.keep_recent_turns = keep_recent_turns;
     args.protect_tail_from_index = protect_tail_from_index;
     args.compact_seeded_history = compact_seeded_history;
+    args.seeds_first_keep_turns = seeds_first_keep_turns;
+    args.seeded_answers_budget_tokens = seeded_answers_budget_tokens;
     args.ledger = ledger;
     args.roles = self::roles(roles);
     args.blob_store = blob_store;
@@ -1595,7 +1614,7 @@ fn tier1_has_work(
 
 /// `tier2_has_work(history, state, rc, *, ...)`.
 #[pyfunction]
-#[pyo3(signature = (history, state, rc, *, keep_recent_turns=None, protect_tail_from_index=None, compact_seeded_history=false, retry_failed_units=false))]
+#[pyo3(signature = (history, state, rc, *, keep_recent_turns=None, protect_tail_from_index=None, compact_seeded_history=false, seeds_first_keep_turns=None, seeded_answers_budget_tokens=None, retry_failed_units=false))]
 #[allow(clippy::too_many_arguments)]
 fn tier2_has_work(
     py: Python<'_>,
@@ -1605,6 +1624,8 @@ fn tier2_has_work(
     keep_recent_turns: Option<i64>,
     protect_tail_from_index: Option<i64>,
     compact_seeded_history: bool,
+    seeds_first_keep_turns: Option<i64>,
+    seeded_answers_budget_tokens: Option<i64>,
     retry_failed_units: bool,
 ) -> PyResult<bool> {
     let rc = snapshot_of(rc)?;
@@ -1617,6 +1638,8 @@ fn tier2_has_work(
             protect_tail_from_index,
             free_target_tokens: None,
             compact_seeded_history,
+            seeds_first_keep_turns,
+            seeded_answers_budget_tokens,
             retry_failed_units,
         },
     ))
@@ -1624,13 +1647,14 @@ fn tier2_has_work(
 
 /// `tier3_has_work(history, rc, *, ...)`.
 #[pyfunction]
-#[pyo3(signature = (history, rc, *, protect_tail_from_index=None, keep_recent_turns=None, compact_seeded_history=false))]
+#[pyo3(signature = (history, rc, *, protect_tail_from_index=None, keep_recent_turns=None, compact_seeded_history=false, seeds_first_keep_turns=None))]
 fn tier3_has_work(
     history: &Bound<'_, PyAny>,
     rc: &Bound<'_, PyAny>,
     protect_tail_from_index: Option<i64>,
     keep_recent_turns: Option<i64>,
     compact_seeded_history: bool,
+    seeds_first_keep_turns: Option<i64>,
 ) -> PyResult<bool> {
     let rc = snapshot_of(rc)?;
     Ok(cp::tier3_has_work(
@@ -1640,6 +1664,7 @@ fn tier3_has_work(
             keep_recent_turns,
             protect_tail_from_index,
             compact_seeded_history,
+            seeds_first_keep_turns,
         },
     ))
 }
@@ -1648,23 +1673,29 @@ fn floor_options(
     keep_recent_turns: Option<i64>,
     protect_tail_from_index: Option<i64>,
     compact_seeded_history: bool,
+    seeds_first_keep_turns: Option<i64>,
+    seeded_answers_budget_tokens: Option<i64>,
 ) -> FloorOptions {
     FloorOptions {
         keep_recent_turns,
         protect_tail_from_index,
         compact_seeded_history,
+        seeds_first_keep_turns,
+        seeded_answers_budget_tokens,
     }
 }
 
 /// `floor_has_work(history, rc, *, ...)`.
 #[pyfunction]
-#[pyo3(signature = (history, rc, *, keep_recent_turns=None, protect_tail_from_index=None, compact_seeded_history=false))]
+#[pyo3(signature = (history, rc, *, keep_recent_turns=None, protect_tail_from_index=None, compact_seeded_history=false, seeds_first_keep_turns=None, seeded_answers_budget_tokens=None))]
 fn floor_has_work(
     history: &Bound<'_, PyAny>,
     rc: &Bound<'_, PyAny>,
     keep_recent_turns: Option<i64>,
     protect_tail_from_index: Option<i64>,
     compact_seeded_history: bool,
+    seeds_first_keep_turns: Option<i64>,
+    seeded_answers_budget_tokens: Option<i64>,
 ) -> PyResult<bool> {
     let rc = snapshot_of(rc)?;
     Ok(cp::floor_has_work(
@@ -1674,13 +1705,15 @@ fn floor_has_work(
             keep_recent_turns,
             protect_tail_from_index,
             compact_seeded_history,
+            seeds_first_keep_turns,
+            seeded_answers_budget_tokens,
         ),
     ))
 }
 
 /// `removable_indices(history, rc, *, ...)`.
 #[pyfunction]
-#[pyo3(signature = (history, rc, *, keep_recent_turns=None, protect_tail_from_index=None, compact_seeded_history=false))]
+#[pyo3(signature = (history, rc, *, keep_recent_turns=None, protect_tail_from_index=None, compact_seeded_history=false, seeds_first_keep_turns=None, seeded_answers_budget_tokens=None))]
 fn removable_indices<'py>(
     py: Python<'py>,
     history: &Bound<'py, PyAny>,
@@ -1688,6 +1721,8 @@ fn removable_indices<'py>(
     keep_recent_turns: Option<i64>,
     protect_tail_from_index: Option<i64>,
     compact_seeded_history: bool,
+    seeds_first_keep_turns: Option<i64>,
+    seeded_answers_budget_tokens: Option<i64>,
 ) -> PyResult<Bound<'py, PyFrozenSet>> {
     let rc = snapshot_of(rc)?;
     PyFrozenSet::new(
@@ -1699,6 +1734,8 @@ fn removable_indices<'py>(
                 keep_recent_turns,
                 protect_tail_from_index,
                 compact_seeded_history,
+                seeds_first_keep_turns,
+                seeded_answers_budget_tokens,
             ),
         ),
     )
@@ -1963,22 +2000,29 @@ fn session_history_seed_indices<'py>(
     PyFrozenSet::new(py, cp::session_history_seed_indices(&messages(history)?))
 }
 
-/// `_foldable_indices(history, eligible_upper, rc, *, compact_seeded_history=False)`:
+/// `_foldable_indices(history, eligible_upper, rc, *, compact_seeded_history=False, seeds_first_keep_turns=None)`:
 /// a negative `eligible_upper` selects nothing, as `range()` of it does.
 #[pyfunction]
-#[pyo3(name = "_foldable_indices", signature = (history, eligible_upper, rc, *, compact_seeded_history=false))]
+#[pyo3(name = "_foldable_indices", signature = (history, eligible_upper, rc, *, compact_seeded_history=false, seeds_first_keep_turns=None))]
 fn foldable_indices<'py>(
     py: Python<'py>,
     history: &Bound<'py, PyAny>,
     eligible_upper: i64,
     rc: &Bound<'py, PyAny>,
     compact_seeded_history: bool,
+    seeds_first_keep_turns: Option<i64>,
 ) -> PyResult<Bound<'py, PyFrozenSet>> {
     let rc = snapshot_of(rc)?;
     let upper = usize::try_from(eligible_upper.max(0)).unwrap_or(usize::MAX);
     PyFrozenSet::new(
         py,
-        cp::foldable_indices(&messages(history)?, upper, &rc, compact_seeded_history),
+        cp::foldable_indices(
+            &messages(history)?,
+            upper,
+            &rc,
+            compact_seeded_history,
+            seeds_first_keep_turns,
+        ),
     )
 }
 

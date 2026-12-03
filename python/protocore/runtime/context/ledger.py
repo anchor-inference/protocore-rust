@@ -40,12 +40,26 @@ version tags). Past its budget the oldest and lowest-ranked entries go first,
 and the operator's words last of all: every other section gives up its room
 before a quote is touched, and a quote that still cannot fit is cut with a
 marker that says how much is missing and where the whole text is kept.
+
+What an earlier run said is not what this run's operator says. Quotes (and the
+identifiers, files and errors) that come from messages a session seed carried
+in from earlier runs are recorded as such: the quotes get a section of their
+own with a bounded share of the budget, the rest rank behind this run's
+values, and a ledger built from nothing but seeded messages is itself tagged
+as seeded, so the run's persistence leaves it out like the messages it was
+read from. This run's own values always have first claim on the room, except
+for the heading of the earlier quotes' section and the one line that says how
+many of them are not shown and where they are: those are set aside first, so an
+earlier run's words are quoted or named however full the ledger is. Earlier
+runs' failures, questions and files keep their time order and are shown after
+this run's; of two plans the later one stands, whichever a pass met first, and
+an earlier run's never replaces this run's.
 """
 from __future__ import annotations
 import json
 import re
 from collections.abc import Callable, Iterable, Sequence
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from typing import Any, Final
 from protocore.contracts.runtime_constants import LoopConstants
 from protocore.contracts.tool_roles import (
@@ -57,6 +71,8 @@ from protocore.contracts.tool_roles import (
 from protocore.contracts.types import (
     COMPACTION_LEDGER_METADATA_KEY,
     OPERATOR_WORDS_METADATA_KEY,
+    SESSION_HISTORY_SEED_METADATA_KEY,
+    SESSION_SEED_MASK_METADATA_KEY,
     Message,
     MessageRole,
     TextBlock,
@@ -65,11 +81,13 @@ from protocore.contracts.types import (
 )
 from protocore.runtime.token_counting import estimate_tokens
 from protocore.runtime.tool_arguments import string_argument
-from protocore.runtime.wire_format import is_compacted_placeholder
+from protocore.runtime.wire_format import SeedMask, is_compacted_placeholder, parse_seed_mask
 LEDGER_METADATA_KEY: Final[str] = COMPACTION_LEDGER_METADATA_KEY
 from protocore._rs.runtime.context.ledger import _OPEN_TAG as _OPEN_TAG
 from protocore._rs.runtime.context.ledger import _CLOSE_TAG as _CLOSE_TAG
 from protocore._rs.runtime.context.ledger import _MAX_OPERATOR as _MAX_OPERATOR
+from protocore._rs.runtime.context.ledger import _MAX_SEEDED_OPERATOR as _MAX_SEEDED_OPERATOR
+from protocore._rs.runtime.context.ledger import _MAX_SEEDED_OPERATOR_CHARS as _MAX_SEEDED_OPERATOR_CHARS
 from protocore._rs.runtime.context.ledger import _MAX_FILES as _MAX_FILES
 from protocore._rs.runtime.context.ledger import _MAX_IDENTIFIERS as _MAX_IDENTIFIERS
 from protocore._rs.runtime.context.ledger import _MAX_ERRORS as _MAX_ERRORS
@@ -78,16 +96,21 @@ from protocore._rs.runtime.context.ledger import _OPERATOR_CUT_MIN_TOKENS as _OP
 from protocore._rs.runtime.context.ledger import _TRANSCRIPT_SOURCE as _TRANSCRIPT_SOURCE
 from protocore._rs.runtime.context.ledger import _ERROR_LINE_MAX_CHARS as _ERROR_LINE_MAX_CHARS
 from protocore._rs.runtime.context.ledger import _OPEN_ITEM_MAX_CHARS as _OPEN_ITEM_MAX_CHARS
+from protocore._rs.runtime.context.ledger import _PLAN_PREFIX as _PLAN_PREFIX
+from protocore._rs.runtime.context.ledger import _EARLIER_ITEM_LABEL as _EARLIER_ITEM_LABEL
 from protocore._rs.runtime.context.ledger import _IDENTIFIER_MAX_CHARS as _IDENTIFIER_MAX_CHARS
 from protocore._rs.runtime.context.ledger import _DISTINCT_LINES_READ as _DISTINCT_LINES_READ
 from protocore._rs.runtime.context.ledger import _CONTEXT_MAX_CHARS as _CONTEXT_MAX_CHARS
 from protocore._rs.runtime.context.ledger import RANK_OPERATOR as RANK_OPERATOR
 from protocore._rs.runtime.context.ledger import RANK_STATED as RANK_STATED
 from protocore._rs.runtime.context.ledger import RANK_CALL as RANK_CALL
+from protocore._rs.runtime.context.ledger import RANK_EARLIER as RANK_EARLIER
 from protocore._rs.runtime.context.ledger import _SHAPES as _SHAPES
 from protocore._rs.runtime.context.ledger import _FILE_SUFFIXES as _FILE_SUFFIXES
 from protocore._rs.runtime.context.ledger import _PATH_KEYS as _PATH_KEYS
 from protocore._rs.runtime.context.ledger import _ROLE_ACTIONS as _ROLE_ACTIONS
+from protocore._rs.runtime.context.ledger import _holds_plan as _holds_plan
+from protocore._rs.runtime.context.ledger import _merge_items as _merge_items
 from protocore._rs.runtime.context.ledger import _clip as _clip
 from protocore._rs.runtime.context.ledger import _is_noise as _is_noise
 from protocore._rs.runtime.context.ledger import extract_identifiers as extract_identifiers
@@ -98,19 +121,27 @@ from protocore._rs.runtime.context.ledger import _tool_action as _tool_action
 from protocore._rs.runtime.context.ledger import _arguments as _arguments
 from protocore._rs.runtime.context.ledger import _path_argument as _path_argument
 from protocore._rs.runtime.context.ledger import _first_line as _first_line
+from protocore._rs.runtime.context.ledger import _masked_reply_cut_note as _masked_reply_cut_note
 from protocore._rs.runtime.context.ledger import OperatorQuote as OperatorQuote
 from protocore._rs.runtime.context.ledger import operator_words as operator_words
 from protocore._rs.runtime.context.ledger import _cut_to_tokens as _cut_to_tokens
 from protocore._rs.runtime.context.ledger import Ledger as Ledger
+from protocore._rs.runtime.context.ledger import _fit_quotes as _fit_quotes
+from protocore._rs.runtime.context.ledger import _omission_line as _omission_line
+from protocore._rs.runtime.context.ledger import _own_quote_lines as _own_quote_lines
+from protocore._rs.runtime.context.ledger import _EARLIER_WHAT as _EARLIER_WHAT
+from protocore._rs.runtime.context.ledger import _earlier_quote_lines as _earlier_quote_lines
 from protocore._rs.runtime.context.ledger import _quote_line as _quote_line
 from protocore._rs.runtime.context.ledger import _cut_marker as _cut_marker
 from protocore._rs.runtime.context.ledger import _identifier_lines as _identifier_lines
+from protocore._rs.runtime.context.ledger import is_seeded_message as is_seeded_message
 from protocore._rs.runtime.context.ledger import is_ledger as is_ledger
 from protocore._rs.runtime.context.ledger import ledger_from_history as ledger_from_history
 from protocore._rs.runtime.context.ledger import ledger_message as ledger_message
 __all__ = [
     "LEDGER_METADATA_KEY",
     "RANK_CALL",
+    "RANK_EARLIER",
     "RANK_OPERATOR",
     "RANK_STATED",
     "Ledger",
@@ -118,6 +149,7 @@ __all__ = [
     "distinct_lines",
     "extract_identifiers",
     "is_ledger",
+    "is_seeded_message",
     "ledger_from_history",
     "ledger_message",
     "operator_words",

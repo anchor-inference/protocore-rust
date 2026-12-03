@@ -31,7 +31,9 @@ use protocore::runtime::context::compaction::{
     self as cp, CompactionAttempt, CompactionModel, CompactionState, CompactionStore, FloorOptions,
     FoldOptions, Tier1Options, Tier2Options,
 };
-use protocore::runtime::context::ledger::{Ledger, is_ledger};
+use protocore::runtime::context::ledger::{
+    Ledger, is_ledger, is_seeded_message, ledger_from_history, ledger_message,
+};
 use protocore::runtime::result_eviction::tool_names_by_call_id;
 use serde_json::{Map, Value, json};
 use sha2::{Digest, Sha256};
@@ -373,7 +375,7 @@ async fn tiers_case(case: &str, history: &[Arc<Message>], input: &Value, observe
         .map(|u| json!([u.anchor_idx, u.indices]))
         .collect();
     check(case, "units", &json!(units), &observed["units"]);
-    let spans: Vec<Value> = cp::fold_spans(&work, work.len(), &rc, false)
+    let spans: Vec<Value> = cp::fold_spans(&work, work.len(), &rc, false, None)
         .into_iter()
         .map(|(a, b)| json!([a, b]))
         .collect();
@@ -658,6 +660,420 @@ async fn floor_case(case: &str, history: &[Arc<Message>], input: &Value, observe
     );
 }
 
+fn idx_set(items: &Value) -> HashSet<usize> {
+    items
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|v| v.as_u64().unwrap() as usize)
+        .collect()
+}
+
+fn opt_i64(v: &Value) -> Option<i64> {
+    v.as_i64()
+}
+
+/// The `seeds_first` cases: the seeded-turn selectors, the plan and the four
+/// tiers with a routine pass's seeds-first options.
+async fn seeds_first_case(case: &str, history: &[Arc<Message>], input: &Value, observed: &Value) {
+    let rc = rc_with(&input["rc"]);
+    let roles = role_map(&input["roles"]);
+    let keep = Some(input["keep"].as_i64().unwrap());
+    let budget = opt_i64(&input["budget"]);
+    let store = Arc::new(ScriptedStore::default());
+    let llm = Arc::new(ScriptedLlm::default());
+    let (cx, _drive) = ctx::harness::cx_with(llm.clone(), store.clone());
+    let mut work: Vec<Arc<Message>> = history.to_vec();
+
+    let positions = |pred: &dyn Fn(&Message) -> bool| -> Value {
+        json!(
+            work.iter()
+                .enumerate()
+                .filter(|(_, m)| pred(m))
+                .map(|(i, _)| i)
+                .collect::<Vec<_>>()
+        )
+    };
+    check(
+        case,
+        "starts",
+        &positions(&cp::is_seeded_turn_start),
+        &observed["starts"],
+    );
+    check(
+        case,
+        "operator words",
+        &positions(&cp::is_operator_words),
+        &observed["operator_words"],
+    );
+    check(
+        case,
+        "text only",
+        &positions(&cp::is_text_only_assistant),
+        &observed["text_only"],
+    );
+    let eligible: Vec<Value> = [false, true]
+        .iter()
+        .flat_map(|a| {
+            [None, Some(0), Some(1)]
+                .into_iter()
+                .map(move |b| json!([a, b, cp::seeds_eligible(*a, b)]))
+        })
+        .collect();
+    check(case, "eligible", &json!(eligible), &observed["eligible"]);
+    let mut protected = Map::new();
+    for k in [None, Some(0), Some(1), Some(2), Some(9)] {
+        for r in [false, true] {
+            let key = format!(
+                "{}/{}",
+                k.map_or("None".to_string(), |k| k.to_string()),
+                if r { "True" } else { "False" }
+            );
+            protected.insert(key, json!(sorted(cp::seed_protected_indices(&work, r, k))));
+        }
+    }
+    check(
+        case,
+        "protected",
+        &Value::Object(protected),
+        &observed["protected"],
+    );
+    let mut answers = Map::new();
+    for k in [None, Some(1), Some(3)] {
+        for b in [None, Some(0), Some(40), Some(400)] {
+            let key = format!(
+                "{}/{}",
+                k.map_or("None".to_string(), |k| k.to_string()),
+                b.map_or("None".to_string(), |b| b.to_string())
+            );
+            answers.insert(
+                key,
+                json!(sorted(cp::seeded_answer_indices(&work, &rc, b, k))),
+            );
+        }
+    }
+    check(
+        case,
+        "answers",
+        &Value::Object(answers),
+        &observed["answers"],
+    );
+    let mut spans = Map::new();
+    let mut foldable = Map::new();
+    for k in [None, Some(0), Some(1), Some(2)] {
+        let key = k.map_or("None".to_string(), |k| k.to_string());
+        let found: Vec<Value> = cp::fold_spans(&work, work.len(), &rc, false, k)
+            .into_iter()
+            .map(|(a, b)| json!([a, b]))
+            .collect();
+        spans.insert(key.clone(), json!(found));
+        if matches!(k, None | Some(1)) {
+            foldable.insert(
+                key,
+                json!(sorted(cp::foldable_indices(
+                    &work,
+                    work.len(),
+                    &rc,
+                    false,
+                    k
+                ))),
+            );
+        }
+    }
+    check(
+        case,
+        "fold spans",
+        &Value::Object(spans),
+        &observed["fold_spans"],
+    );
+    check(
+        case,
+        "foldable",
+        &Value::Object(foldable),
+        &observed["foldable"],
+    );
+    let mut units = Map::new();
+    for k in [None, Some(1), Some(2)] {
+        for b in [None, Some(0), Some(200)] {
+            let key = format!(
+                "{}/{}",
+                k.map_or("None".to_string(), |k| k.to_string()),
+                b.map_or("None".to_string(), |b| b.to_string())
+            );
+            let options = FloorOptions {
+                keep_recent_turns: Some(2),
+                protect_tail_from_index: None,
+                compact_seeded_history: false,
+                seeds_first_keep_turns: k,
+                seeded_answers_budget_tokens: b,
+            };
+            units.insert(key, json!(cp::floor::floor_units(&work, &rc, &options)));
+        }
+    }
+    check(
+        case,
+        "floor units",
+        &Value::Object(units),
+        &observed["floor_units"],
+    );
+    let mut removable = Map::new();
+    for k in [None, Some(1)] {
+        for b in [None, Some(100)] {
+            let key = format!(
+                "{}/{}",
+                k.map_or("None".to_string(), |k| k.to_string()),
+                b.map_or("None".to_string(), |b| b.to_string())
+            );
+            let options = FloorOptions {
+                seeds_first_keep_turns: k,
+                seeded_answers_budget_tokens: b,
+                ..FloorOptions::default()
+            };
+            removable.insert(
+                key,
+                json!(sorted(cp::removable_indices(&work, &rc, &options))),
+            );
+        }
+    }
+    check(
+        case,
+        "removable",
+        &Value::Object(removable),
+        &observed["removable"],
+    );
+    let mut has_work = Map::new();
+    for k in [None, Some(0), Some(1), Some(2)] {
+        let key = k.map_or("None".to_string(), |k| k.to_string());
+        has_work.insert(
+            key,
+            json!({
+                "tier2": cp::tier2_has_work(&work, &CompactionState::default(), &rc,
+                    &Tier2Options { seeds_first_keep_turns: k, ..Tier2Options::default() }),
+                "tier3": cp::tier3_has_work(&work, &rc,
+                    &FoldOptions { seeds_first_keep_turns: k, ..FoldOptions::default() }),
+                "floor": cp::floor_has_work(&work, &rc,
+                    &FloorOptions { seeds_first_keep_turns: k, ..FloorOptions::default() }),
+            }),
+        );
+    }
+    check(
+        case,
+        "has work",
+        &Value::Object(has_work),
+        &observed["has_work"],
+    );
+    let mut planning = work.clone();
+    let plan = cp::tier2::plan_tier2(
+        &mut planning,
+        &CompactionState::default(),
+        &rc,
+        &Tier2Options {
+            seeds_first_keep_turns: keep,
+            seeded_answers_budget_tokens: budget,
+            ..Tier2Options::default()
+        },
+    );
+    let plan_json = plan.map_or(Value::Null, |plan| {
+        json!({
+            "synthetic": [plan.synthetic_removed, plan.synthetic_tokens_freed],
+            "jobs": plan.jobs.iter().map(|j| json!([
+                j.unit.anchor_idx, j.unit.indices, j.anchor_key, j.before_tokens, j.seed_only
+            ])).collect::<Vec<_>>(),
+        })
+    });
+    check(case, "plan", &plan_json, &observed["plan"]);
+    let expected: Vec<i64> = [0, 100, 1000, 100_000]
+        .iter()
+        .map(|b| cp::expected_summary_tokens("anchor", *b, &rc))
+        .collect();
+    check(case, "expected", &json!(expected), &observed["expected"]);
+
+    let mut ledger = Ledger::default();
+    let mut state = CompactionState::default();
+    let t1 = cp::run_tier1_truncation(
+        &cx,
+        &mut work,
+        store.as_ref(),
+        TENANT,
+        &rc,
+        200,
+        &Tier1Options {
+            mask_by_age: true,
+            ..Tier1Options::default()
+        },
+        Some(&mut ledger),
+    )
+    .await
+    .unwrap();
+    check(
+        case,
+        "tier1",
+        &json!({"result": tier1_json(&t1), "history": dump(&work)}),
+        &observed["tier1"],
+    );
+    let model = CompactionModel {
+        llm: llm.clone(),
+        deadline_for: None,
+        model_name: "summariser".into(),
+        observability: None,
+        record_request: None,
+        prompts: None,
+        timer: Arc::new(TokioTimer::new()),
+        detach: Arc::new(Spawn),
+    };
+    let blobs = CompactionStore {
+        blob_store: Some(store.clone()),
+        tenant_id: TENANT.into(),
+    };
+    let free = 1.max(cp::estimate_history_tokens(work.iter(), &rc).div_euclid(3));
+    let t2 = cp::run_tier2_summarisation(
+        &cx,
+        &mut work,
+        &model,
+        &mut state,
+        &rc,
+        &Tier2Options {
+            free_target_tokens: Some(free),
+            seeds_first_keep_turns: keep,
+            seeded_answers_budget_tokens: budget,
+            ..Tier2Options::default()
+        },
+        &blobs,
+        Some(&mut ledger),
+        &roles,
+    )
+    .await
+    .unwrap();
+    let mut summarised: Vec<&String> = state.summarised_turn_ids.iter().collect();
+    summarised.sort();
+    check(
+        case,
+        "tier2",
+        &json!({"free": free, "result": tier2_json(&t2), "history": dump(&work),
+                "state": {"summarised": summarised, "failed": counts(&state.failed_anchor_keys)}}),
+        &observed["tier2"],
+    );
+    let t3 = cp::run_tier3_fold(
+        &cx,
+        &mut work,
+        &model,
+        &mut state,
+        &rc,
+        &FoldOptions {
+            seeds_first_keep_turns: keep,
+            ..FoldOptions::default()
+        },
+        &blobs,
+        Some(&mut ledger),
+        &roles,
+    )
+    .await
+    .unwrap();
+    check(
+        case,
+        "tier3",
+        &json!({"result": tier3_json(&t3), "history": dump(&work)}),
+        &observed["tier3"],
+    );
+    let target = cp::estimate_history_tokens(work.iter(), &rc).div_euclid(2);
+    let floor = cp::run_floor(
+        &cx,
+        &mut work,
+        &rc,
+        target,
+        &FloorOptions {
+            seeds_first_keep_turns: keep,
+            seeded_answers_budget_tokens: budget,
+            ..FloorOptions::default()
+        },
+        Some(&mut ledger),
+        &roles,
+        &blobs,
+    )
+    .await
+    .unwrap();
+    check(
+        case,
+        "floor",
+        &json!({"target": target, "result": floor_json(&floor), "history": dump(&work)}),
+        &observed["floor"],
+    );
+    let tokens = cp::place_ledger(&mut work, &ledger, &rc, None);
+    let placed = work.iter().find(|m| is_ledger(m));
+    check(
+        case,
+        "ledger",
+        &json!({"tokens": tokens, "state": ledger.to_dict(),
+                "seeded": placed.map(|m| is_seeded_message(m)),
+                "text": placed.map(|m| m.text())}),
+        &observed["ledger"],
+    );
+    check(
+        case,
+        "from history",
+        &ledger_from_history(work.iter().map(|m| m.as_ref())).to_dict(),
+        &observed["from_history"],
+    );
+    check(
+        case,
+        "calls",
+        &llm.calls.with(|c| json!(c)),
+        &observed["calls"],
+    );
+    check(
+        case,
+        "puts",
+        &store.puts.with(|p| json!(p)),
+        &observed["puts"],
+    );
+}
+
+/// The `seeded_ledger` cases: the ledger absorbing seeded and own messages, in
+/// either order, read back as an earlier run's, merged and rendered.
+fn seeded_ledger_case(case: &str, history: &[Arc<Message>], input: &Value, observed: &Value) {
+    let roles = role_map(&input["roles"]);
+    let absorb = |ledger: &mut Ledger, messages: &[Arc<Message>]| {
+        ledger.absorb(
+            messages.iter().map(|m| m.as_ref()),
+            &roles,
+            &cp::is_operator_words,
+            &cp::is_compaction_artefact,
+            None,
+            "blob x",
+        );
+    };
+    let mut ledger = Ledger::default();
+    absorb(&mut ledger, history);
+    let mut backwards = Ledger::default();
+    let reversed: Vec<Arc<Message>> = history.iter().rev().cloned().collect();
+    absorb(&mut backwards, &reversed);
+    let mut earlier = Ledger::from_dict(&ledger.to_dict());
+    earlier.as_earlier_run();
+    let mut merged = Ledger::from_dict(&backwards.to_dict());
+    merged.merge(&earlier);
+    let rc = LoopConstants::default();
+    let mut renders = Map::new();
+    for budget in [40, 200, 2000] {
+        renders.insert(budget.to_string(), json!(ledger.render(&rc, Some(budget))));
+    }
+    let small = rc_with(&json!({
+        "compaction_ledger_seeded_quote_min_tokens": 0,
+        "compaction_ledger_seeded_quote_share": 0.5,
+    }));
+    let message = ledger_message(&ledger, &rc);
+    let got = json!({
+        "state": ledger.to_dict(),
+        "reversed": backwards.to_dict(),
+        "earlier": earlier.to_dict(),
+        "merged": merged.to_dict(),
+        "renders": renders,
+        "small_render": ledger.render(&small, Some(300)),
+        "message": message.map(|m| json!({"text": m.text(), "metadata": m.metadata})),
+        "from_history": ledger_from_history(history.iter().map(|m| m.as_ref())).to_dict(),
+    });
+    check(case, "seeded ledger", &got, observed);
+}
+
 #[tokio::test]
 async fn every_tier_case_answers_as_the_pin() {
     let mut last: Vec<Arc<Message>> = Vec::new();
@@ -679,6 +1095,16 @@ async fn every_tier_case_answers_as_the_pin() {
                     floor_case(name, &last, input, observed).await;
                 }
             }
+            "seeds_first" | "seeded_ledger" => {
+                if !input["history"].is_null() {
+                    last = history_of(&input["history"]);
+                }
+                if kind == "seeds_first" {
+                    seeds_first_case(name, &last, input, observed).await;
+                } else {
+                    seeded_ledger_case(name, &last, input, observed);
+                }
+            }
             "clip_middle" => {
                 let rc = LoopConstants::default();
                 let text = input["text"].as_str().unwrap();
@@ -698,4 +1124,12 @@ async fn every_tier_case_answers_as_the_pin() {
     }
     assert!(seen.get("tiers").copied().unwrap_or(0) >= 30, "{seen:?}");
     assert!(seen.get("floor").copied().unwrap_or(0) >= 24, "{seen:?}");
+    assert!(
+        seen.get("seeds_first").copied().unwrap_or(0) >= 32,
+        "{seen:?}"
+    );
+    assert!(
+        seen.get("seeded_ledger").copied().unwrap_or(0) >= 8,
+        "{seen:?}"
+    );
 }

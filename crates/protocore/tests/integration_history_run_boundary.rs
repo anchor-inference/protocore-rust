@@ -1007,6 +1007,10 @@ const SEED_KEY_DERIVED_ELSEWHERE: &[(&str, &str)] = &[
         "the summary of seeded turns is itself tagged as seeded, and so writes the key",
     ),
     (
+        "runtime/context/ledger.rs::<module>",
+        "the ledger tells a message a session seed carried in from this run's own, one message at a time, so what an earlier run recorded stays apart from this run's values",
+    ),
+    (
         "runtime/soft_stop.rs::<module>",
         "the kept notice count tells a seeded notice from this run's while the history grows, a fact a filtered copy is not kept as",
     ),
