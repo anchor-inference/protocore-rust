@@ -17,7 +17,7 @@ use protocore::contracts::types::{ContentBlock, ToolResultBlock, ToolUseBlock};
 use protocore::ports::drive::{CallCx, DriveId, NativeDrive};
 use protocore::ports::{DriveScope, PortError};
 use protocore::runtime::query::terminal as core;
-use protocore::runtime::query_engine::QueryEngine;
+use protocore::runtime::query_engine::{QueryEngine, TurnError};
 use pyo3::prelude::*;
 use pyo3::types::PyModule;
 
@@ -233,7 +233,34 @@ fn terminal_only_blocks(engine: &Bound<'_, PyAny>, call: &Bound<'_, PyAny>) -> P
     ))
 }
 
-/// `_terminal_only_error_message(engine, blocked_tool_name)` (`query.py:10457`).
+/// `_count_refused_tool_call(engine, tool_call)` (`query.py:10587`).
+#[pyfunction]
+#[pyo3(name = "_count_refused_tool_call")]
+fn count_refused_tool_call(engine: &Bound<'_, PyAny>, call: &Bound<'_, PyAny>) -> PyResult<()> {
+    core::count_refused_tool_call(&native_engine(engine)?, &tool_call(call)?);
+    Ok(())
+}
+
+/// `await _report_refused_tool_calls(engine)` (`query.py:10602`).
+#[pyfunction]
+#[pyo3(name = "_report_refused_tool_calls")]
+fn report_refused_tool_calls(engine: &Bound<'_, PyAny>) -> PyResult<Py<PyAny>> {
+    let native = native_engine(engine)?;
+    super::engine_gens::awaitable(
+        engine,
+        native,
+        Box::new(|engine, cx| {
+            Box::pin(async move {
+                core::report_refused_tool_calls(&engine, &cx)
+                    .await
+                    .map(|()| None)
+                    .map_err(TurnError::from)
+            })
+        }),
+    )
+}
+
+/// `_terminal_only_error_message(engine, blocked_tool_name)` (`query.py:10606`).
 #[pyfunction]
 #[pyo3(name = "_terminal_only_error_message")]
 fn terminal_only_error_message(
@@ -614,6 +641,8 @@ pub(super) fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
     ns.add_function(wrap_pyfunction!(terminal_only_enforced, &ns)?)?;
     ns.add_function(wrap_pyfunction!(terminal_only_blocks, &ns)?)?;
     ns.add_function(wrap_pyfunction!(terminal_only_error_message, &ns)?)?;
+    ns.add_function(wrap_pyfunction!(count_refused_tool_call, &ns)?)?;
+    ns.add_function(wrap_pyfunction!(report_refused_tool_calls, &ns)?)?;
     ns.add_function(wrap_pyfunction!(finalize_prose_gate_applies, &ns)?)?;
     ns.add_function(wrap_pyfunction!(terminal_candidate_message, &ns)?)?;
     ns.add_function(wrap_pyfunction!(terminal_candidate_snapshot_args, &ns)?)?;

@@ -36,6 +36,8 @@ names = [
     "protocore.runtime.query._terminal_only_enforced",
     "protocore.runtime.query._terminal_only_blocks",
     "protocore.runtime.query._terminal_only_error_message",
+    "protocore.runtime.query._count_refused_tool_call",
+    "protocore.runtime.query._report_refused_tool_calls",
     # Built by the dispatch area (bind/dispatch/delegation.rs).
     "protocore.runtime.query._is_parallel_safe_tool",
     "protocore.runtime.query._is_delegation_parallel_safe",

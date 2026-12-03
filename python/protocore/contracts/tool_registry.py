@@ -17,8 +17,8 @@ fits, and name in the system prompt instead (see
 """
 from __future__ import annotations
 from collections.abc import Sequence
-from typing import Final, Literal, Protocol, cast, runtime_checkable
-from pydantic import BaseModel, ConfigDict, Field
+from typing import Final, Literal, Protocol, Self, cast, runtime_checkable
+from pydantic import BaseModel, ConfigDict, Field, model_validator
 from protocore.contracts.tool_retrieval import RetrievalSettings
 from protocore.contracts.tools import Tool
 from protocore.contracts.types import ToolDefinition

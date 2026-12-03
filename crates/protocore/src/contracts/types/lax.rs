@@ -412,6 +412,22 @@ pub fn int_map<'de, D: Deserializer<'de>>(
         .map_err(D::Error::custom)
 }
 
+/// Read a `dict[str, int | None]` field.
+pub fn opt_int_map<'de, D: Deserializer<'de>>(
+    deserializer: D,
+) -> Result<std::collections::BTreeMap<String, Option<i64>>, D::Error> {
+    let raw = indexmap::IndexMap::<String, Value>::deserialize(deserializer)?;
+    raw.into_iter()
+        .map(|(key, value)| {
+            if value.is_null() {
+                return Ok((key, None));
+            }
+            int_from_value(&value).map(|int| (key, Some(int)))
+        })
+        .collect::<Result<_, _>>()
+        .map_err(D::Error::custom)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

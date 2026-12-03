@@ -93,6 +93,7 @@ fn answer(function: &str, input: &Value) -> Value {
             let policy = ToolVisibilityPolicy {
                 visible: strings(&policy["visible"]),
                 blocked: strings(&policy["blocked"]),
+                run_disabled: Default::default(),
                 pinned: strings(&policy["pinned"]),
                 forced_pinned: strings(&policy["forced_pinned"]),
             };
@@ -100,6 +101,7 @@ fn answer(function: &str, input: &Value) -> Value {
             json!({
                 "visible": narrowed.visible,
                 "blocked": narrowed.blocked,
+                "run_disabled": narrowed.run_disabled.keys().collect::<Vec<_>>(),
                 "pinned": narrowed.pinned,
                 "forced_pinned": narrowed.forced_pinned,
             })

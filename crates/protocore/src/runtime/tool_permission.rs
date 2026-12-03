@@ -22,6 +22,7 @@ use std::sync::{Arc, OnceLock};
 use serde_json::{Map, Value};
 
 use crate::contracts::hooks::{HookAction, HookResult};
+use crate::contracts::runtime_constants::{LoopConstants, override_text};
 use crate::contracts::tool_registry::ToolVisibilityPolicy;
 use crate::contracts::tool_roles::{
     ToolArgumentSlot, ToolRole, ToolRoleMap, WORKSPACE_MUTATION_ROLES,
@@ -858,6 +859,8 @@ pub struct CheckArgs<'a> {
     pub skip_pre_tool_approval: bool,
     /// `getattr(tool, "side_effect_class", None)` when it is a `str`.
     pub declared_side_effect_class: Option<&'a str>,
+    /// Where the refusal of a tool the run disabled reads its wording.
+    pub disabled_wording: DisabledWording<'a>,
 }
 
 /// `ToolPermissionGate` (`tool_permission.py:402`).
@@ -948,6 +951,7 @@ impl ToolPermissionGate {
         visibility: &ToolVisibilityPolicy,
         subagent_whitelist: Option<&[String]>,
         child_run: bool,
+        wording: &DisabledWording<'_>,
     ) -> Option<ToolPermissionDecision> {
         whitelist_stage(
             &self.roles,
@@ -955,6 +959,7 @@ impl ToolPermissionGate {
             visibility,
             subagent_whitelist,
             child_run,
+            wording,
         )
     }
 
@@ -972,9 +977,13 @@ impl ToolPermissionGate {
         let name = tool.name(cx)?;
         let default_policy = ToolVisibilityPolicy::default();
         let visibility = args.visibility_policy.unwrap_or(&default_policy);
-        if let Some(decision) =
-            self.whitelist(&name, visibility, args.subagent_whitelist, args.child_run)
-        {
+        if let Some(decision) = self.whitelist(
+            &name,
+            visibility,
+            args.subagent_whitelist,
+            args.child_run,
+            &args.disabled_wording,
+        ) {
             return Ok(decision);
         }
         let side_effect = self.classify(args.declared_side_effect_class, &name);
@@ -1076,6 +1085,88 @@ pub fn classify_with(
         .to_owned()
 }
 
+/// The wording of the refusal of a tool the repeated-error breaker disabled
+/// (`tool_disabled_refusal_text` and `tool_disabled_refusal_text_no_count`).
+#[derive(Clone, Debug, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct DisabledRefusalTexts {
+    /// For a tool whose tripping streak length was recorded; `{tool}` and
+    /// `{count}` are filled.
+    pub with_count: String,
+    /// For one whose length was not recorded; `{tool}` is filled.
+    pub no_count: String,
+}
+
+impl DisabledRefusalTexts {
+    /// The wording as it was read off a run's constants.
+    pub fn new(with_count: String, no_count: String) -> Self {
+        Self {
+            with_count,
+            no_count,
+        }
+    }
+
+    /// The wording a run's constants give: each text its own, its default
+    /// when blank.
+    pub fn of(rc: &LoopConstants) -> Self {
+        Self {
+            with_count: override_text(rc, "tool_disabled_refusal_text"),
+            no_count: override_text(rc, "tool_disabled_refusal_text_no_count"),
+        }
+    }
+
+    /// The defaults: a run wired without constants.
+    pub fn defaults() -> Self {
+        Self::of(&LoopConstants::default())
+    }
+}
+
+/// Where the refusal of a disabled tool reads its wording
+/// (`ctx.run_state.rc`, read only once a call is refused).
+#[derive(Clone, Copy, Debug, Default)]
+#[non_exhaustive]
+pub enum DisabledWording<'a> {
+    /// A run that carries no constants.
+    #[default]
+    Defaults,
+    /// The constants of the run.
+    Of(&'a LoopConstants),
+    /// The wording as the caller read it off the constants it holds.
+    Given(&'a DisabledRefusalTexts),
+}
+
+impl DisabledWording<'_> {
+    fn texts(&self) -> DisabledRefusalTexts {
+        match self {
+            Self::Defaults => DisabledRefusalTexts::defaults(),
+            Self::Of(rc) => DisabledRefusalTexts::of(rc),
+            Self::Given(texts) => (*texts).clone(),
+        }
+    }
+}
+
+/// `_run_disabled_reason(tool_name, streak, ctx)` (`:99`): why a tool the
+/// repeated-error breaker stopped is refused. The streak is the length that
+/// tripped the breaker for the tool, recorded when it did; a tool whose
+/// streak was not recorded is described without a number.
+pub fn run_disabled_reason(
+    tool_name: &str,
+    streak: Option<i64>,
+    wording: &DisabledWording<'_>,
+) -> String {
+    let texts = wording.texts();
+    match streak {
+        None => texts
+            .no_count
+            .replace("{tool}", tool_name)
+            .replace("{count}", "None"),
+        Some(streak) => texts
+            .with_count
+            .replace("{tool}", tool_name)
+            .replace("{count}", &streak.to_string()),
+    }
+}
+
 /// The whitelist stage as a function of its inputs.
 pub fn whitelist_stage(
     roles: &ToolRoleMap,
@@ -1083,8 +1174,9 @@ pub fn whitelist_stage(
     visibility: &ToolVisibilityPolicy,
     subagent_whitelist: Option<&[String]>,
     child_run: bool,
+    wording: &DisabledWording<'_>,
 ) -> Option<ToolPermissionDecision> {
-    let refused = whitelist_with(tool_name, visibility, subagent_whitelist, || {
+    let refused = whitelist_with(tool_name, visibility, subagent_whitelist, wording, || {
         Ok::<_, std::convert::Infallible>(
             child_run && roles.has_role(Some(tool_name), ToolRole::NeverDelegated),
         )
@@ -1102,10 +1194,18 @@ pub fn whitelist_with<E>(
     tool_name: &str,
     visibility: &ToolVisibilityPolicy,
     subagent_whitelist: Option<&[String]>,
+    wording: &DisabledWording<'_>,
     refuse_delegated: impl FnOnce() -> Result<bool, E>,
 ) -> Result<Option<ToolPermissionDecision>, E> {
     let name = str_repr(tool_name);
     if visibility.blocked.contains(tool_name) {
+        if let Some(streak) = visibility.run_disabled.get(tool_name) {
+            return Ok(Some(ToolPermissionDecision::new(
+                ToolPermissionOutcome::Deny,
+                run_disabled_reason(tool_name, *streak, wording),
+                PermissionStage::Whitelist,
+            )));
+        }
         return Ok(Some(ToolPermissionDecision::new(
             ToolPermissionOutcome::Deny,
             format!("tool {name} is on the tenant blocked list"),
@@ -1210,6 +1310,71 @@ mod tests {
         assert_eq!(settled.unwrap().reason, "session_grant_covers");
     }
 
+    const D: DisabledWording<'static> = DisabledWording::Defaults;
+
+    #[test]
+    fn a_tool_the_run_disabled_says_so_and_quotes_the_streak_that_tripped_it() {
+        let roles = ToolRoleMap::declare(
+            Vec::<(String, Vec<ToolRole>)>::new(),
+            Vec::<(ToolArgumentSlot, Vec<String>)>::new(),
+        );
+        let mut policy = ToolVisibilityPolicy::default();
+        policy.blocked.insert("PageReader".into());
+        policy.run_disabled.insert("PageReader".into(), Some(5));
+        let reason = |policy: &ToolVisibilityPolicy, wording: &DisabledWording<'_>| {
+            whitelist_stage(&roles, "PageReader", policy, None, false, wording)
+                .unwrap()
+                .reason
+        };
+        // The run's own cap is not the number quoted: the breaker's is.
+        let rc = LoopConstants {
+            max_consecutive_tool_errors: 9,
+            ..LoopConstants::default()
+        };
+        assert_eq!(
+            reason(&policy, &DisabledWording::Of(&rc)),
+            "tool 'PageReader' is disabled for the rest of this run after 5 consecutive failures"
+        );
+        policy.run_disabled.insert("PageReader".into(), None);
+        assert_eq!(
+            reason(&policy, &D),
+            "tool 'PageReader' is disabled for the rest of this run after repeated failures"
+        );
+        let own = LoopConstants {
+            tool_disabled_refusal_text: "{tool} is off ({count} failures in a row)".into(),
+            tool_disabled_refusal_text_no_count: "  ".into(),
+            ..LoopConstants::default()
+        };
+        policy.run_disabled.insert("PageReader".into(), Some(4));
+        assert_eq!(
+            reason(&policy, &DisabledWording::Of(&own)),
+            "PageReader is off (4 failures in a row)"
+        );
+        // A blank text is the default, not silence.
+        policy.run_disabled.insert("PageReader".into(), None);
+        assert_eq!(
+            reason(&policy, &DisabledWording::Of(&own)),
+            "tool 'PageReader' is disabled for the rest of this run after repeated failures"
+        );
+        // A tool the host blocked keeps the host's wording.
+        policy.run_disabled.clear();
+        assert_eq!(
+            reason(&policy, &D),
+            "tool 'PageReader' is on the tenant blocked list"
+        );
+    }
+
+    #[test]
+    fn a_run_disabled_tool_that_is_not_blocked_is_refused() {
+        use crate::contracts::types::ContractModel;
+        let mut policy = ToolVisibilityPolicy::default();
+        policy.run_disabled.insert("Sense".into(), Some(3));
+        let refused = policy.validate().unwrap_err();
+        assert!(refused.ends_with("run_disabled names tools that are not blocked: Sense"));
+        policy.blocked.insert("Sense".into());
+        assert!(policy.validate().is_ok());
+    }
+
     #[test]
     fn whitelist_order() {
         let roles = ToolRoleMap::declare(
@@ -1217,14 +1382,14 @@ mod tests {
             Vec::<(ToolArgumentSlot, Vec<String>)>::new(),
         );
         let mut policy = ToolVisibilityPolicy::default();
-        assert!(whitelist_stage(&roles, "Agent", &policy, None, false).is_none());
-        let d = whitelist_stage(&roles, "Agent", &policy, None, true).unwrap();
+        assert!(whitelist_stage(&roles, "Agent", &policy, None, false, &D).is_none());
+        let d = whitelist_stage(&roles, "Agent", &policy, None, true, &D).unwrap();
         assert_eq!(d.reason, "tool 'Agent' is never offered to a delegated run");
         policy.visible.insert("X".into());
         policy.forced_pinned.insert("Agent".into());
-        assert!(whitelist_stage(&roles, "Agent", &policy, Some(&[]), false).is_none());
+        assert!(whitelist_stage(&roles, "Agent", &policy, Some(&[]), false, &D).is_none());
         let only = ["Y".to_string()];
-        assert!(whitelist_stage(&roles, "Agent", &policy, Some(&only), false).is_some());
+        assert!(whitelist_stage(&roles, "Agent", &policy, Some(&only), false, &D).is_some());
     }
 
     #[test]

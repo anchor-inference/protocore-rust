@@ -82,6 +82,51 @@ fn restricted_policy(policy: &Bound<'_, PyAny>, allowed: &Bound<'_, PyAny>) -> P
     core::restricted_policy(&native, &allowed).to_host(policy.py())
 }
 
+/// `refusal_reason(engine)`.
+#[pyfunction]
+fn refusal_reason(engine: &Bound<'_, PyAny>) -> PyResult<String> {
+    Ok(core::refusal_reason(&native_engine(engine)?))
+}
+
+/// `refusal_message(engine, tool_name, terminal_tool)`.
+#[pyfunction]
+fn refusal_message(
+    engine: &Bound<'_, PyAny>,
+    tool_name: &str,
+    terminal_tool: Option<&str>,
+) -> PyResult<String> {
+    Ok(core::refusal_message(
+        &native_engine(engine)?,
+        tool_name,
+        terminal_tool,
+    ))
+}
+
+/// `record_refusal(engine, tool_call_id)`.
+#[pyfunction]
+fn record_refusal(engine: &Bound<'_, PyAny>, tool_call_id: &str) -> PyResult<()> {
+    core::record_refusal(&native_engine(engine)?, tool_call_id);
+    Ok(())
+}
+
+/// `await report_refusals(engine)`.
+#[pyfunction]
+fn report_refusals(engine: &Bound<'_, PyAny>) -> PyResult<Py<PyAny>> {
+    let native = native_engine(engine)?;
+    super::engine_gens::awaitable(
+        engine,
+        native,
+        Box::new(|engine, cx| {
+            Box::pin(async move {
+                core::report_refusals(&engine, &cx)
+                    .await
+                    .map(|()| None)
+                    .map_err(protocore::runtime::query_engine::TurnError::from)
+            })
+        }),
+    )
+}
+
 /// `notification_text(engine, *, cause_name)`.
 #[pyfunction]
 #[pyo3(signature = (engine, *, cause_name))]
@@ -209,11 +254,24 @@ pub(super) fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
         ("REASON_FINALIZED", core::REASON_FINALIZED),
         ("STOP_REASON", core::STOP_REASON),
         ("NO_TOOL_SENTINEL", core::NO_TOOL_SENTINEL),
+        ("_REFUSAL_REASON_FIELD", core::REFUSAL_REASON_FIELD),
     ] {
         ns.add(name, value)?;
     }
     ns.add("CAUSES", frozenset(py, core::CAUSES)?)?;
     ns.add("FAILING_CAUSES", frozenset(py, core::FAILING_CAUSES)?)?;
+    // A read-only mapping, as `MappingProxyType` of the pin.
+    let reasons = PyDict::new(py);
+    for (cause, reason) in core::cause_refusal_reasons() {
+        reasons.set_item(cause, reason)?;
+    }
+    ns.add(
+        "CAUSE_REFUSAL_REASONS",
+        py.import("types")?
+            .getattr("MappingProxyType")?
+            .call1((reasons,))?,
+    )?;
+    ns.add("REFUSAL_REASON_UNKNOWN", core::refusal_reason_unknown())?;
     for function in [
         wrap_pyfunction!(outcome_of, &ns)?,
         wrap_pyfunction!(is_enabled, &ns)?,
@@ -224,6 +282,10 @@ pub(super) fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
         wrap_pyfunction!(terminal_surface, &ns)?,
         wrap_pyfunction!(restricted_policy, &ns)?,
         wrap_pyfunction!(notification_text, &ns)?,
+        wrap_pyfunction!(refusal_reason, &ns)?,
+        wrap_pyfunction!(refusal_message, &ns)?,
+        wrap_pyfunction!(record_refusal, &ns)?,
+        wrap_pyfunction!(report_refusals, &ns)?,
         wrap_pyfunction!(enter, &ns)?,
         wrap_pyfunction!(_has_notice, &ns)?,
         wrap_pyfunction!(_append_notice, &ns)?,

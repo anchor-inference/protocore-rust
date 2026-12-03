@@ -53,7 +53,8 @@ use crate::runtime::events::envelope::TurnEvent;
 use crate::runtime::events::types::EventType;
 use crate::runtime::query_engine::TurnError;
 use crate::runtime::tool_permission::{
-    CheckArgs, PermissionStage, ToolPermissionDecision, ToolPermissionGate,
+    CheckArgs, DisabledRefusalTexts, DisabledWording, PermissionStage, ToolPermissionDecision,
+    ToolPermissionGate,
 };
 use crate::runtime::tool_preconditions::{check_preconditions, record_satisfaction};
 use crate::runtime::tool_retrieval::tool_line;
@@ -758,6 +759,10 @@ pub struct DispatchArgs<'a> {
     /// The run's constants as `ctx.run_state.rc` states them, when the
     /// caller read them there; `None` is the dispatcher's own.
     pub constants: Option<DispatchConstants>,
+    /// The wording of the refusal of a tool the run disabled, as
+    /// `ctx.run_state.rc` states it, when the caller read it there; `None`
+    /// is the dispatcher's own constants'.
+    pub disabled_texts: Option<DisabledRefusalTexts>,
     /// Arguments the caller could not hand over as JSON: step 2 refuses
     /// the call with them.
     pub argument_refusal: Option<ArgumentRefusal>,
@@ -1369,6 +1374,10 @@ impl ToolDispatcher {
                     skip_pre_tool_approval: args.preapproved_tool_call_id
                         == Some(tool_call.id.as_str()),
                     declared_side_effect_class: declared_side_effect_class.as_deref(),
+                    disabled_wording: match args.disabled_texts.as_ref() {
+                        Some(texts) => DisabledWording::Given(texts),
+                        None => DisabledWording::Of(&self.rc),
+                    },
                 },
             )
             .await?;

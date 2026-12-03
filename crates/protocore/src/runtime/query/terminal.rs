@@ -488,13 +488,17 @@ pub async fn report_refused_tool_calls(engine: &QueryEngine, cx: &CallCx) -> Res
     soft_stop::report_refusals(engine, cx).await
 }
 
-/// `_terminal_only_error_message(engine, blocked_tool_name)` (`query.py:10457`).
+/// `_terminal_only_error_message(engine, blocked_tool_name)`
+/// (`query.py:10606`): the refusal the model reads. With a terminal tool it
+/// names the blocked tool and that tool; without one it says the run is
+/// finishing and the answer is to be written now. The reason is the bound the
+/// run actually reached, read off the wind-down's own cause, and every text
+/// is a run constant.
 pub fn terminal_only_error_message(engine: &QueryEngine, blocked_tool_name: &str) -> String {
-    let terminal = resolved_terminal_tool_name(engine)
-        .unwrap_or_else(|| "the configured terminal tool".to_owned());
-    format!(
-        "tool '{blocked_tool_name}' execution blocked: [terminal-only mode: deadline reached — \
-         call {terminal} now with your best-evidence answer]"
+    soft_stop::refusal_message(
+        engine,
+        blocked_tool_name,
+        resolved_terminal_tool_name(engine).as_deref(),
     )
 }
 

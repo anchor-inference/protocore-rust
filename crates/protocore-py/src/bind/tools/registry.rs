@@ -161,6 +161,7 @@ fn policy_of(policy: &Bound<'_, PyAny>) -> PyResult<ToolVisibilityPolicy> {
     Ok(ToolVisibilityPolicy {
         visible: set("visible")?,
         blocked: set("blocked")?,
+        run_disabled: Default::default(),
         pinned: set("pinned")?,
         forced_pinned: set("forced_pinned")?,
     })

@@ -34,8 +34,8 @@ absent = [
     "False",
 ]
 reads = [
-    "protocore/runtime/query.py:9059",
-    "protocore/runtime/query.py:9166",
+    "protocore/runtime/query.py:9062",
+    "protocore/runtime/query.py:9169",
 ]
 writes = []
 calls = []
@@ -114,7 +114,7 @@ absent = [
 ]
 reads = [
     "protocore/runtime/loop_strategies.py:330",
-    "protocore/runtime/query.py:5129",
+    "protocore/runtime/query.py:5131",
 ]
 writes = []
 calls = []
@@ -127,7 +127,7 @@ absent = [
     "[]",
 ]
 reads = [
-    "protocore/runtime/query.py:12615",
+    "protocore/runtime/query.py:12640",
 ]
 writes = []
 calls = []
@@ -140,7 +140,7 @@ absent = [
     "False",
 ]
 reads = [
-    "protocore/runtime/query.py:9639",
+    "protocore/runtime/query.py:9642",
 ]
 writes = []
 calls = []
@@ -153,7 +153,7 @@ absent = [
     "False",
 ]
 reads = [
-    "protocore/runtime/query.py:8198",
+    "protocore/runtime/query.py:8201",
 ]
 writes = []
 calls = []
@@ -179,8 +179,8 @@ absent = [
     "0.0",
 ]
 reads = [
-    "protocore/runtime/query.py:8158",
-    "protocore/runtime/query.py:8710",
+    "protocore/runtime/query.py:8161",
+    "protocore/runtime/query.py:8713",
 ]
 writes = []
 calls = []
@@ -193,10 +193,10 @@ absent = [
     "0",
 ]
 reads = [
-    "protocore/runtime/query.py:8201",
-    "protocore/runtime/query.py:8221",
-    "protocore/runtime/query.py:9642",
-    "protocore/runtime/query.py:12136",
+    "protocore/runtime/query.py:8204",
+    "protocore/runtime/query.py:8224",
+    "protocore/runtime/query.py:9645",
+    "protocore/runtime/query.py:12161",
 ]
 writes = []
 calls = []
@@ -209,8 +209,8 @@ absent = [
     "None",
 ]
 reads = [
-    "protocore/runtime/soft_stop.py:133",
-    "protocore/runtime/soft_stop.py:137",
+    "protocore/runtime/soft_stop.py:249",
+    "protocore/runtime/soft_stop.py:253",
 ]
 writes = []
 calls = []
@@ -223,7 +223,7 @@ absent = [
     "STAGE_NONE",
 ]
 reads = [
-    "protocore/runtime/soft_stop.py:141",
+    "protocore/runtime/soft_stop.py:257",
 ]
 writes = []
 calls = []
@@ -288,9 +288,8 @@ absent = [
     "False",
 ]
 reads = [
-    "protocore/runtime/query.py:7995",
-    "protocore/runtime/query.py:10579",
-    "protocore/runtime/query.py:8045",
+    "protocore/runtime/query.py:7998",
+    "protocore/runtime/query.py:8048",
 ]
 writes = []
 calls = []
@@ -304,7 +303,7 @@ absent = [
     "None",
 ]
 reads = [
-    "protocore/runtime/query.py:13813",
+    "protocore/runtime/query.py:13838",
 ]
 writes = []
 calls = []
@@ -330,7 +329,7 @@ absent = [
     "None",
 ]
 reads = [
-    "protocore/runtime/query.py:6866",
+    "protocore/runtime/query.py:6868",
 ]
 writes = []
 calls = []
@@ -480,9 +479,9 @@ absent = [
     "None",
 ]
 reads = [
-    "protocore/runtime/query.py:8970",
-    "protocore/runtime/query.py:9718",
-    "protocore/runtime/query.py:9843",
+    "protocore/runtime/query.py:8973",
+    "protocore/runtime/query.py:9721",
+    "protocore/runtime/query.py:9846",
 ]
 writes = []
 calls = []
@@ -501,6 +500,7 @@ replaced_in = [
     "tests/unit/runtime/test_durable_tool_intent.py:579",
     "tests/unit/runtime/test_durable_tool_intent.py:598",
     "tests/unit/runtime/test_query_hardening.py:3928",
+    "tests/unit/runtime/test_refusal_texts.py:716",
 ]
 
 [[attr]]

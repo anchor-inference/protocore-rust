@@ -2481,23 +2481,23 @@ pub mod policies {
     pub const PIN_CORE_SET: [(&str, u32, &[TurnCoordinate]); 13] = [
         (
             "longfile_convergence",
-            13947,
+            13972,
             &[
                 TurnCoordinate::TurnEnd,
                 TurnCoordinate::VoluntaryFinish,
                 TurnCoordinate::TerminalToolFinish,
             ],
         ),
-        ("answer_floor", 13951, &[TurnCoordinate::AnswerFloor]),
+        ("answer_floor", 13976, &[TurnCoordinate::AnswerFloor]),
         (
             "run_ceilings",
-            13961,
+            13986,
             &[TurnCoordinate::TurnStart, TurnCoordinate::TurnBudget],
         ),
-        ("empty_model_turn", 13978, &[TurnCoordinate::EmptyModelTurn]),
+        ("empty_model_turn", 14003, &[TurnCoordinate::EmptyModelTurn]),
         (
             "empty_completion_guard",
-            14007,
+            14032,
             &[
                 TurnCoordinate::VoluntaryFinish,
                 TurnCoordinate::TerminalToolFinish,
@@ -2505,29 +2505,29 @@ pub mod policies {
         ),
         (
             "per_iteration_compaction",
-            14017,
+            14042,
             &[TurnCoordinate::IterationEnd],
         ),
         (
             "terminal_nudge",
-            14022,
+            14047,
             &[TurnCoordinate::TurnStart, TurnCoordinate::FinishNudge],
         ),
-        ("cancellation", 14043, &[TurnCoordinate::CancelCheckpoint]),
+        ("cancellation", 14068, &[TurnCoordinate::CancelCheckpoint]),
         (
             "output_cap_recovery",
-            14044,
+            14069,
             &[TurnCoordinate::OutputTruncated],
         ),
         (
             "terminal_tool_finish",
-            14073,
+            14098,
             &[TurnCoordinate::TerminalToolFinish],
         ),
-        ("stream_loop_guard", 14074, &[TurnCoordinate::StreamSettled]),
+        ("stream_loop_guard", 14099, &[TurnCoordinate::StreamSettled]),
         (
             "provider_failure",
-            14083,
+            14108,
             &[
                 TurnCoordinate::StreamFailed,
                 TurnCoordinate::StreamSettled,
@@ -2536,7 +2536,7 @@ pub mod policies {
         ),
         (
             "truncated_tool_call_recovery",
-            14111,
+            14136,
             &[TurnCoordinate::ToolCallsReady],
         ),
     ];
