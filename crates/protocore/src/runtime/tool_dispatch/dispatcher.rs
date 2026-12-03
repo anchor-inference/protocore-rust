@@ -166,9 +166,14 @@ pub const QUOTED_PATTERN: ModulePattern =
 /// A file path.
 pub const FILE_PATH_PATTERN: ModulePattern =
     ModulePattern::new("_FILE_PATH_REGEX", r"(?:/[a-zA-Z0-9_.-]+)+", false);
-/// A URL.
-pub const ERROR_URL_PATTERN: ModulePattern =
-    ModulePattern::new("_ERROR_URL_PATTERN", r"\b[a-z][a-z0-9+.-]*://\S+", true);
+/// A URL. The match stops at a quote character: a URL inside a quoted value
+/// must leave the closing quote in place, or the quote pairing of the text
+/// after it shifts and a later value is no longer recognised as quoted.
+pub const ERROR_URL_PATTERN: ModulePattern = ModulePattern::new(
+    "_ERROR_URL_PATTERN",
+    r#"\b[a-z][a-z0-9+.-]*://[^\s'"`]+"#,
+    true,
+);
 /// A made-up `*_contract` name.
 pub const CONTRACT_HALLUCINATION_PATTERN: ModulePattern =
     ModulePattern::new("_CONTRACT_HALLUCINATION", r"^[a-z_]+_contract$", false);
@@ -2258,6 +2263,30 @@ mod tests {
             normalize_error_text("tool 'Read' timed out after 90s"),
             "tool <quoted> timed out after <n>s"
         );
+    }
+
+    #[test]
+    fn a_quoted_url_leaves_its_closing_quote_to_the_quoted_span() {
+        // The URL ends at the quote, so the pairing of the quotes after it
+        // holds and the later value is still read as quoted.
+        for (text, normal) in [
+            (
+                "failed to fetch 'https://a.example/x' and 'b'",
+                "failed to fetch <quoted> and <quoted>",
+            ),
+            (
+                "cannot read \"http://h/p?q=1\" nor `ftp://x/y`",
+                "cannot read <quoted> nor <quoted>",
+            ),
+            ("see https://x.example/y.", "see <url>"),
+            (
+                "file 'a' at https://x/y' then 'c'",
+                "file <quoted> at <url><quoted>c'",
+            ),
+            ("GET https://h/a?b=\"c\" failed", "GET <url><quoted> failed"),
+        ] {
+            assert_eq!(normalize_error_text(text), normal, "{text}");
+        }
     }
 
     #[test]
