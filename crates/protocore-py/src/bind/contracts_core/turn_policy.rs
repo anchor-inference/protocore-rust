@@ -100,6 +100,10 @@ pub(crate) fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
     ns.add_class::<PyTurnFlags>()?;
     ns.add_class::<PyTurnPolicyOutcome>()?;
     ns.add_class::<PyTurnContext>()?;
+    ns.add(
+        "STREAM_CUT_REASONING_ONLY",
+        protocore::contracts::turn_policy::STREAM_CUT_REASONING_ONLY,
+    )?;
     add_function(&ns, MODULE, wrap_pyfunction!(_do_nothing, &ns)?)?;
     add_function(&ns, MODULE, wrap_pyfunction!(_nothing_repeated, &ns)?)?;
     add_function(&ns, MODULE, wrap_pyfunction!(_no_events, &ns)?)?;

@@ -138,6 +138,7 @@ names = [
     "protocore.contracts.tool_retrieval.RetrievalSettings",
     "protocore.contracts.tool_retrieval.reciprocal_rank_fusion",
     "protocore.contracts.turn_context.TurnContextRequest",
+    "protocore.contracts.turn_policy.STREAM_CUT_REASONING_ONLY",
     "protocore.contracts.turn_policy.TurnFlags",
     "protocore.contracts.turn_policy.TurnPolicyOutcome",
     "protocore.contracts.turn_policy._do_nothing",

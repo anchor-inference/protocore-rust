@@ -41,12 +41,11 @@ A policy never yields a terminal event and then returns ``proceed``: the
 directive is the whole statement about control flow, and the loop trusts it.
 """
 from __future__ import annotations
-from protocore._rs import _Unbuilt
 from collections.abc import AsyncIterator, Callable, Sequence
 from dataclasses import dataclass, field
 from enum import StrEnum
 from typing import TYPE_CHECKING, Any, Protocol, runtime_checkable
-STREAM_CUT_REASONING_ONLY = _Unbuilt("protocore.contracts.turn_policy.STREAM_CUT_REASONING_ONLY")
+from protocore._rs.contracts.turn_policy import STREAM_CUT_REASONING_ONLY as STREAM_CUT_REASONING_ONLY
 
 
 class TurnCoordinate(StrEnum):
