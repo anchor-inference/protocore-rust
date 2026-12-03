@@ -4,7 +4,7 @@
 на Rust, поставляемая как Python-пакет, который его заменяет. Имя импорта
 остаётся `import protocore`, имя дистрибутива — `protocore-rust`.
 
-Пакет следует за upstream `2.0.0b2` (коммит `d17adf3`, записан в
+Пакет следует за upstream `2.0.0b9` (коммит `ea08fcd`, записан в
 [`export/UPSTREAM`](export/UPSTREAM)): тот же агентный цикл, те же контракты,
 тот же формат снапшота. Сам ход выполняется на Rust, в рантайме tokio,
 которым владеет расширение, а не в интерпретаторе. Код на Python, написанный
@@ -17,7 +17,7 @@
 
 ## Статус
 
-Альфа (`Development Status :: 3 - Alpha`), версия `2.0.0b2`, лицензия MPL-2.0.
+Альфа (`Development Status :: 3 - Alpha`), версия `2.0.0b9`, лицензия MPL-2.0.
 
 Совместимость измеряется, а не заявляется: гейт запускает **неизменённый набор
 тестов upstream** закреплённого коммита против установленного колеса. Результат
@@ -67,11 +67,11 @@ protocore-rust` ничего не найдёт или поставит чужо�
 и `SHA256SUMS`. Нужен доступ на чтение к репозиторию.
 
 ```bash
-gh run download <run-id> --repo <owner>/protocore-rust -n release-v2.0.0b2 -D release   # или zip со страницы запуска
+gh run download <run-id> --repo <owner>/protocore-rust -n release-v2.0.0b9 -D release   # или zip со страницы запуска
 cd release
 sha256sum --ignore-missing -c SHA256SUMS     # у каждого оставленного файла должно быть OK; на любом другом ответе стоп
 cd .. && pip uninstall protocore
-pip install release/protocore_rust-2.0.0b2-cp312-abi3-manylinux_2_28_x86_64.whl
+pip install release/protocore_rust-2.0.0b9-cp312-abi3-manylinux_2_28_x86_64.whl
 ```
 
 Суммы проверяйте до первого `pip install` и на той машине, где ставите: колесо,
@@ -87,7 +87,7 @@ pip install release/protocore_rust-2.0.0b2-cp312-abi3-manylinux_2_28_x86_64.whl
 ```bash
 scripts/gate_manylinux.sh
 pip uninstall protocore
-pip install target/manylinux/wheels/x86_64/release/protocore_rust-2.0.0b2-*.whl
+pip install target/manylinux/wheels/x86_64/release/protocore_rust-2.0.0b9-*.whl
 ```
 
 Проверка:

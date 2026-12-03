@@ -15,7 +15,7 @@
 #             dictionary.
 
 # Names a total of the exceptions by name below covers.
-expect = 186
+expect = 193
 
 [[rule]]
 id = "abc"
@@ -135,6 +135,12 @@ loud = "refused"
 reason = "validators and hooks of the pin's pydantic model: the native model validates in the crate, so the private methods the pin's class body declares do not exist on it"
 
 [[class]]
+name = "protocore.contracts.tool_registry.ToolVisibilityPolicy"
+names = ["_run_disabled_is_blocked"]
+loud = "refused"
+reason = "validators and hooks of the pin's pydantic model: the native model validates in the crate, so the private methods the pin's class body declares do not exist on it"
+
+[[class]]
 name = "protocore.contracts.types.AgentEnvelope"
 names = ["_cap_payload"]
 loud = "refused"
@@ -232,13 +238,13 @@ reason = "private steps and state of the pin's class: the native class runs them
 
 [[class]]
 name = "protocore.runtime.context.ledger.Ledger"
-names = ["_absorb_call", "_add_operator", "_identifiers_from", "_operator_lines"]
+names = ["_absorb_call", "_add_operator", "_identifiers_from", "_record_plan", "_record_question", "_trim_files"]
 loud = "sealed"
 reason = "private steps and state of the pin's class: the native class runs them in the crate"
 
 [[class]]
 name = "protocore.runtime.context.manager.ContextManager"
-names = ["_fold", "_run_pass", "_settle_pass"]
+names = ["_fold", "_run_pass", "_seeds_first_keep_turns", "_settle_pass"]
 loud = "refused"
 reason = "private steps and state of the pin's class: the native class runs them in the crate and never looks the name up"
 
@@ -310,7 +316,7 @@ reason = "private steps of the pin's turn policy: the native policy runs them in
 
 [[class]]
 name = "protocore.runtime.turn_policies.output_cap.OutputCapRecoveryPolicy"
-names = ["_cut_mid_call", "_cut_mid_prose", "_dispatch_the_siblings", "_exhausted", "_land_the_partials", "_salvageable"]
+names = ["_close_fan_out", "_cut_mid_call", "_cut_mid_prose", "_dispatch_the_siblings", "_exhausted", "_is_fan_out", "_land_the_partials", "_salvageable"]
 loud = "refused"
 reason = "private steps of the pin's turn policy: the native policy runs them in the crate"
 
@@ -371,7 +377,7 @@ reason = "validators and hooks of the pin's pydantic model: the native model val
 [[object]]
 name = "ContextManager"
 class = "protocore.runtime.context.manager.ContextManager"
-names = ["_called_tools", "_discovered_tools", "_discovery_clock", "_fold", "_run_pass", "_settle_pass", "_token_estimator", "_tool_groups"]
+names = ["_called_tools", "_discovered_tools", "_discovery_clock", "_fold", "_run_pass", "_seeds_first_keep_turns", "_settle_pass", "_token_estimator", "_tool_groups"]
 loud = "refused"
 reason = "the private steps and state of the pin's object: the native object keeps them in the crate"
 

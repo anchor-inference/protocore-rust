@@ -2,7 +2,7 @@
 // License, v. 2.0. If a copy of the MPL was not distributed with this
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
-//! Translation of protocore/runtime/tool_permission.py @ 0e80b0c.
+//! Translation of protocore/runtime/tool_permission.py @ ea08fcd.
 //!
 //! The four-stage permission pipeline: the tenant whitelist (and a delegated
 //! run's narrowing), the per-side-effect-class safety policies, the rate

@@ -2,7 +2,7 @@
 // License, v. 2.0. If a copy of the MPL was not distributed with this
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
-//! Translation of protocore/runtime/query.py @ 5e0f073: the fanned-out
+//! Translation of protocore/runtime/query.py @ ea08fcd: the fanned-out
 //! batches of the tool round - two or more adjacent concurrent-safe reads
 //! (`query.py:4343-4507`) and two or more adjacent delegation calls under a
 //! bounded group width and the tree budget (`:4509-4660`) - and what they

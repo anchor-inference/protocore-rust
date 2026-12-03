@@ -4,7 +4,7 @@
 
 //! `EventType` — the taxonomy of per-turn streaming events.
 //!
-//! Translation of protocore/runtime/events/types.py @ 0e80b0c. Wire
+//! Translation of protocore/runtime/events/types.py @ ea08fcd. Wire
 //! compatible with Anthropic Messages streaming events plus the core's own
 //! extensions; each value is the string an SSE client reads on the `event:`
 //! line. `EventName` (`crate::events`) stays the in-process bus vocabulary.

@@ -2,7 +2,7 @@
 // License, v. 2.0. If a copy of the MPL was not distributed with this
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
-//! Translation of protocore/contracts/run_state.py @ 0e80b0c: the per-run
+//! Translation of protocore/contracts/run_state.py @ ea08fcd: the per-run
 //! state a tool call can reach, one typed object shared by reference.
 //!
 //! [`RunScopedState`] is a handle: clones share one state, and equality is

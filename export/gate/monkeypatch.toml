@@ -8,12 +8,49 @@
 # the native turn calls the target directly, every node needs a native exception;
 # other (c) - nothing of the turn.
 
-total_nodes = 5165
-native_nodes = 0
+total_nodes = 5561
+native_nodes = 1
 host_nodes = 0
 refused_nodes = 0
-exception_ceiling = 51
-sites = { port = 44, host = 0, refused = 0, native = 0, other = 5 }
+exception_ceiling = 55
+sites = { port = 46, host = 0, refused = 0, native = 1, other = 5 }
+
+[[site]]
+class = "native"
+at = "tests/scenarios/test_reasoning_only_stream_cut.py:768"
+how = "monkeypatch.setattr"
+target = "protocore.runtime.query._estimate_tokens"
+why = "protocore.runtime.query (native, area engine-surface) calls protocore.runtime.token_counting.estimate_tokens directly; native code does not look _estimate_tokens up in the module"
+scope = "test:test_a_long_stream_is_estimated_a_handful_of_times"
+nodes = [
+    "tests/scenarios/test_reasoning_only_stream_cut.py::test_a_long_stream_is_estimated_a_handful_of_times",
+]
+
+[[site]]
+class = "port"
+at = "tests/scenarios/test_tool_call_cap.py:1352"
+how = "monkeypatch.setattr"
+target = "budget_type.settle"
+why = "an attribute of an object the test holds: a port, a seam or a host attribute the turn reaches through Python"
+scope = "test:test_a_closed_fan_out_settles_the_recovery_budget_before_the_next_message"
+nodes = [
+    "tests/scenarios/test_tool_call_cap.py::test_a_closed_fan_out_settles_the_recovery_budget_before_the_next_message[cut-off]",
+    "tests/scenarios/test_tool_call_cap.py::test_a_closed_fan_out_settles_the_recovery_budget_before_the_next_message[cut-on]",
+]
+
+[[site]]
+class = "port"
+at = "tests/scenarios/test_tool_call_cap.py:1873"
+how = "monkeypatch.setattr"
+target = "policy._salvage"
+why = "an attribute of an object the test holds: a port, a seam or a host attribute the turn reaches through Python"
+scope = "helper:_landing_replaced_by"
+nodes = [
+    "tests/scenarios/test_tool_call_cap.py::test_a_cancel_while_partials_are_landed_leaves_no_mark[cut-off]",
+    "tests/scenarios/test_tool_call_cap.py::test_a_cancel_while_partials_are_landed_leaves_no_mark[cut-on]",
+    "tests/scenarios/test_tool_call_cap.py::test_a_salvaged_partial_that_parks_leaves_no_mark[cut-off]",
+    "tests/scenarios/test_tool_call_cap.py::test_a_salvaged_partial_that_parks_leaves_no_mark[cut-on]",
+]
 
 [[site]]
 class = "port"
@@ -194,7 +231,7 @@ nodes = [
 
 [[site]]
 class = "port"
-at = "tests/unit/runtime/test_query_hardening.py:369"
+at = "tests/unit/runtime/test_query_hardening.py:371"
 how = "monkeypatch.setattr"
 target = "protocore.runtime.request_budget.estimate_request_prompt_tokens"
 why = "protocore.runtime.request_budget (native, area context): the turn asks the module's estimate_request_prompt_tokens when the host replaced it (settled when the turn opens) and sizes the request on its answer; the module's own fit reads it at every call"
@@ -205,7 +242,7 @@ nodes = [
 
 [[site]]
 class = "port"
-at = "tests/unit/runtime/test_query_hardening.py:807"
+at = "tests/unit/runtime/test_query_hardening.py:809"
 how = "monkeypatch.setattr"
 target = "engine.needs_emergency_compaction"
 why = "an attribute of an object the test holds: a port, a seam or a host attribute the turn reaches through Python"
@@ -216,7 +253,7 @@ nodes = [
 
 [[site]]
 class = "port"
-at = "tests/unit/runtime/test_query_hardening.py:856"
+at = "tests/unit/runtime/test_query_hardening.py:858"
 how = "monkeypatch.setattr"
 target = "protocore.runtime.context.manager.run_floor"
 why = "protocore.runtime.context.manager (native, area context-manager): the manager's pass reads the tier off its module at every call (Replaced::read) and calls what it finds; a turn's pass goes through the engine's manager while a tier is replaced"
@@ -229,7 +266,7 @@ nodes = [
 
 [[site]]
 class = "port"
-at = "tests/unit/runtime/test_query_hardening.py:3920"
+at = "tests/unit/runtime/test_query_hardening.py:3988"
 how = "monkeypatch.setattr"
 target = "engine.needs_emergency_compaction"
 why = "an attribute of an object the test holds: a port, a seam or a host attribute the turn reaches through Python"
@@ -240,7 +277,7 @@ nodes = [
 
 [[site]]
 class = "port"
-at = "tests/unit/runtime/test_query_hardening.py:3928"
+at = "tests/unit/runtime/test_query_hardening.py:3996"
 how = "monkeypatch.setattr"
 target = "engine._persist_snapshot"
 why = "an attribute of an object the test holds: a port, a seam or a host attribute the turn reaches through Python"
@@ -251,7 +288,7 @@ nodes = [
 
 [[site]]
 class = "port"
-at = "tests/unit/runtime/test_query_hardening.py:3939"
+at = "tests/unit/runtime/test_query_hardening.py:4007"
 how = "monkeypatch.setattr"
 target = "protocore.runtime.correctness_bind.fire_lifecycle"
 why = "protocore.runtime.correctness_bind (native, area policies): the turn fires its lifecycle coordinates through the module's fire_lifecycle when the host replaced it (settled when the turn opens)"
@@ -262,7 +299,7 @@ nodes = [
 
 [[site]]
 class = "port"
-at = "tests/unit/runtime/test_query_hardening.py:3973"
+at = "tests/unit/runtime/test_query_hardening.py:4041"
 how = "monkeypatch.setattr"
 target = "engine.context_manager.has_proactive_work"
 why = "an attribute of an object the test holds: a port, a seam or a host attribute the turn reaches through Python"
@@ -273,7 +310,7 @@ nodes = [
 
 [[site]]
 class = "port"
-at = "tests/unit/runtime/test_query_hardening.py:4018"
+at = "tests/unit/runtime/test_query_hardening.py:4086"
 how = "monkeypatch.setattr"
 target = "engine.needs_emergency_compaction"
 why = "an attribute of an object the test holds: a port, a seam or a host attribute the turn reaches through Python"
@@ -284,7 +321,7 @@ nodes = [
 
 [[site]]
 class = "port"
-at = "tests/unit/runtime/test_query_hardening.py:4224"
+at = "tests/unit/runtime/test_query_hardening.py:4292"
 how = "monkeypatch.setattr"
 target = "engine.needs_compaction"
 why = "an attribute of an object the test holds: a port, a seam or a host attribute the turn reaches through Python"
@@ -295,7 +332,7 @@ nodes = [
 
 [[site]]
 class = "port"
-at = "tests/unit/runtime/test_query_hardening.py:4225"
+at = "tests/unit/runtime/test_query_hardening.py:4293"
 how = "monkeypatch.setattr"
 target = "engine.needs_emergency_compaction"
 why = "an attribute of an object the test holds: a port, a seam or a host attribute the turn reaches through Python"
@@ -306,7 +343,7 @@ nodes = [
 
 [[site]]
 class = "port"
-at = "tests/unit/runtime/test_query_hardening.py:4275"
+at = "tests/unit/runtime/test_query_hardening.py:4343"
 how = "monkeypatch.setattr"
 target = "protocore.runtime.correctness_bind.fire_lifecycle"
 why = "protocore.runtime.correctness_bind (native, area policies): the turn fires its lifecycle coordinates through the module's fire_lifecycle when the host replaced it (settled when the turn opens)"
@@ -317,7 +354,7 @@ nodes = [
 
 [[site]]
 class = "port"
-at = "tests/unit/runtime/test_rearm_state_inventory.py:317"
+at = "tests/unit/runtime/test_rearm_state_inventory.py:321"
 how = "builtins.setattr"
 target = "engine.<name>"
 why = "an attribute of an object the test holds: a port, a seam or a host attribute the turn reaches through Python"
@@ -565,7 +602,7 @@ nodes = [
 
 [[site]]
 class = "other"
-at = "tests/unit/runtime/test_session_seed.py:784"
+at = "tests/unit/runtime/test_session_seed.py:786"
 how = "monkeypatch.setattr"
 target = "protocore.runtime.context.session_seed.estimate_message_tokens"
 why = "protocore.runtime.context.session_seed is a shim module: it stays Python and sees the patch"

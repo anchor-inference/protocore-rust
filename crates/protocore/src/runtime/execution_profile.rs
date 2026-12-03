@@ -2,7 +2,7 @@
 // License, v. 2.0. If a copy of the MPL was not distributed with this
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
-//! Translation of protocore/runtime/execution_profile.py @ 0e80b0c.
+//! Translation of protocore/runtime/execution_profile.py @ ea08fcd.
 //!
 //! Published execution profiles as a tool-visibility mask, not a second loop.
 

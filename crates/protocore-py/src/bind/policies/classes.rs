@@ -172,9 +172,7 @@ macro_rules! policy_class {
                 value: &Bound<'_, PyAny>,
             ) -> PyResult<()> {
                 let py = slf.py();
-                py.import("builtins")?
-                    .getattr("object")?
-                    .call_method1("__setattr__", (slf, name, value))?;
+                crate::rt::pyobj::generic_setattr(slf.as_any(), name.as_any(), Some(value))?;
                 crate::bind::query_a::core_policies::note_changed(py)
             }
 
@@ -184,9 +182,7 @@ macro_rules! policy_class {
                 name: &Bound<'_, pyo3::types::PyString>,
             ) -> PyResult<()> {
                 let py = slf.py();
-                py.import("builtins")?
-                    .getattr("object")?
-                    .call_method1("__delattr__", (slf, name))?;
+                crate::rt::pyobj::generic_setattr(slf.as_any(), name.as_any(), None)?;
                 crate::bind::query_a::core_policies::note_changed(py)
             }
 

@@ -93,6 +93,7 @@ steps! {
     "protocore.contracts.evidence" "VerificationLifecycle" ["_validate_semantic_invariants"] VALIDATOR, false;
     "protocore.contracts.memory" "MemoryWriteVerdict" ["_refusal_says_why"] VALIDATOR, false;
     "protocore.contracts.runtime_constants" "LoopConstants" ["_validate_relationships"] VALIDATOR, false;
+    "protocore.contracts.tool_registry" "ToolVisibilityPolicy" ["_run_disabled_is_blocked"] VALIDATOR, false;
     "protocore.contracts.types" "AgentEnvelope" ["_cap_payload"] VALIDATOR, false;
     "protocore.contracts.types" "Event" ["_reject_non_finite_payload"] VALIDATOR, false;
     "protocore.contracts.types" "ExecutionReport" ["_enforce_caps"] VALIDATOR, false;
@@ -127,7 +128,7 @@ steps! {
     "protocore.providers.context_window" "ContextWindowResolver" [
         "_clock", "_locks", "_miss_ttl", "_probe", "_probed", "_refused", "_resolved", "_ttl",
     ] STATE, true;
-    "protocore.runtime.context.manager" "ContextManager" ["_fold", "_run_pass", "_settle_pass"]
+    "protocore.runtime.context.manager" "ContextManager" ["_fold", "_run_pass", "_seeds_first_keep_turns", "_settle_pass"]
         "the native manager folds and runs its passes in the crate and never calls this step", true;
     "protocore.runtime.context.manager" "ContextManager" [
         "_called_tools", "_discovered_tools", "_discovery_clock", "_token_estimator", "_tool_groups",
@@ -151,8 +152,8 @@ steps! {
         ["_length_cut", "_nothing_consumable", "_thinking_trap"] POLICY, false;
     "protocore.runtime.turn_policies.longfile" "LongFileConvergencePolicy" ["_converge"] POLICY, false;
     "protocore.runtime.turn_policies.output_cap" "OutputCapRecoveryPolicy" [
-        "_cut_mid_call", "_cut_mid_prose", "_dispatch_the_siblings", "_exhausted", "_land_the_partials",
-        "_salvageable",
+        "_close_fan_out", "_cut_mid_call", "_cut_mid_prose", "_dispatch_the_siblings", "_exhausted",
+        "_is_fan_out", "_land_the_partials", "_salvageable",
     ] POLICY, false;
     "protocore.runtime.turn_policies.provider_failure" "ProviderFailurePolicy" [
         "_crash", "_recover", "_retry_in_place", "_shrink_the_request", "_stored_failure_is_the_outcome",

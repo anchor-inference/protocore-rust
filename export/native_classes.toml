@@ -20,7 +20,7 @@
 # is_dataclass, the field names in order, frozen, and replace() of a
 # default instance.
 #
-# 108 classes, 81 frozen, 58 field-only.
+# 110 classes, 82 frozen, 60 field-only.
 
 [[class]]
 name = "protocore.contracts.background.AgentRef"
@@ -68,6 +68,12 @@ field_only = false
 name = "protocore.contracts.llm.CacheBreakpoint"
 frozen = true
 fields = ["message_index", "cache_control_type", "rationale"]
+field_only = true
+
+[[class]]
+name = "protocore.contracts.llm.StreamCutNotice"
+frozen = false
+fields = ["usage", "estimated", "finish_reason", "_closer"]
 field_only = true
 
 [[class]]
@@ -152,7 +158,7 @@ field_only = true
 [[class]]
 name = "protocore.contracts.turn_policy.TurnFlags"
 frozen = false
-fields = ["assistant_message_idx", "terminal_yielded", "backstop_armed", "approval_pending", "terminal_tool_completed", "terminal_nudge_used"]
+fields = ["assistant_message_idx", "terminal_yielded", "backstop_armed", "message_closed", "approval_pending", "terminal_tool_completed", "terminal_nudge_used"]
 field_only = true
 
 [[class]]
@@ -164,7 +170,7 @@ field_only = true
 [[class]]
 name = "protocore.contracts.turn_policy.TurnContext"
 frozen = false
-fields = ["engine", "flags", "coordinate", "outcome", "text_emitted", "reasoning_emitted", "terminal_tool_finished", "turn_budget", "stored_stream_error", "tool_calls_pending", "pending_tool_calls", "finish_reason", "stream_error", "reasoning_chars", "tool_results_ready", "record_partial_attempt", "cancel_checkpoint", "stream_repeat_guard", "dispatched_tools"]
+fields = ["engine", "flags", "coordinate", "outcome", "text_emitted", "reasoning_emitted", "terminal_tool_finished", "turn_budget", "stored_stream_error", "tool_calls_pending", "pending_tool_calls", "finish_reason", "stream_cut_reason", "stream_error", "reasoning_chars", "tool_results_ready", "record_partial_attempt", "cancel_checkpoint", "stream_repeat_guard", "dispatched_tools"]
 field_only = true
 
 [[class]]
@@ -194,7 +200,7 @@ field_only = true
 [[class]]
 name = "protocore.providers.openai_compat.provider.UsageObservation"
 frozen = true
-fields = ["endpoint", "model", "purpose", "raw", "normalized", "duration_seconds", "observability"]
+fields = ["endpoint", "model", "purpose", "raw", "normalized", "duration_seconds", "observability", "estimated"]
 field_only = true
 
 [[class]]
@@ -224,7 +230,7 @@ field_only = false
 [[class]]
 name = "protocore.providers.openai_compat.stream.StreamAssembler"
 frozen = false
-fields = ["repair_partial_arguments", "keep_reasoning_details", "text_tool_calls", "usage", "finish_reason", "reasoning_details", "_calls", "_slot_by_index", "_stream_tag", "_guard"]
+fields = ["repair_partial_arguments", "keep_reasoning_details", "text_tool_calls", "close_finished_calls_after", "usage", "finish_reason", "reasoning_details", "_calls", "_slot_by_index", "_stream_tag", "_guard", "_generated"]
 field_only = false
 
 [[class]]
@@ -248,7 +254,7 @@ field_only = true
 [[class]]
 name = "protocore.providers.spend.SpendSettlement"
 frozen = true
-fields = ["usage", "raw", "cost_usd", "complete"]
+fields = ["usage", "raw", "cost_usd", "complete", "estimated", "finish_reason"]
 field_only = true
 
 [[class]]
@@ -350,13 +356,13 @@ field_only = true
 [[class]]
 name = "protocore.runtime.context.ledger.OperatorQuote"
 frozen = true
-fields = ["text", "source", "label"]
+fields = ["text", "source", "label", "seeded"]
 field_only = false
 
 [[class]]
 name = "protocore.runtime.context.ledger.Ledger"
 frozen = false
-fields = ["operator", "operator_dropped", "files", "identifiers", "errors", "open_items", "compacted_messages"]
+fields = ["operator", "operator_dropped", "seeded_dropped", "files", "identifiers", "files_seeded", "errors", "errors_seeded", "open_items", "plan_at", "earlier_open", "earlier_plan_at", "compacted_messages", "own_content"]
 field_only = false
 
 [[class]]
@@ -659,6 +665,12 @@ name = "protocore.runtime.usage_ledger.UsageRow"
 frozen = false
 fields = ["seq", "kind", "run_id", "operation_id", "input_tokens", "output_tokens", "success"]
 field_only = false
+
+[[class]]
+name = "protocore.runtime.wire_format.SeedMask"
+frozen = true
+fields = ["lines", "reported_error", "characters"]
+field_only = true
 
 [[class]]
 name = "protocore.safety.shell.ShellPolicyDecision"

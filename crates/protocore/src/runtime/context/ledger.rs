@@ -2,7 +2,7 @@
 // License, v. 2.0. If a copy of the MPL was not distributed with this
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
-//! Translation of protocore/runtime/context/ledger.py @ 0e80b0c.
+//! Translation of protocore/runtime/context/ledger.py @ ea08fcd.
 //!
 //! The compaction ledger: facts that leave the window are carried by code.
 //! Whenever compaction takes something out of the window, the same pass

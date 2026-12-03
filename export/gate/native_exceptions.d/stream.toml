@@ -9,7 +9,20 @@
 # One entry per node id:
 #
 #   [[exceptions]]
+#   tests = ["tests/unit/...::test_name[param]"]
+#   reason = "what the test patches and why the native turn does not see it"
+#   native_substitute = "the crate or binding test that asserts the same property"
+
+area = "stream"
+
+[[exceptions]]
 tests = ["tests/scenarios/test_stream_tool_call_cut.py::test_a_cut_made_after_the_server_reported_its_usage_charges_that_usage"]
 reason = "its first assertion after the run is that the response body the provider read was closed: the turn closes the provider's generator itself at the cut, and what is left to close - the response's chain of async generators, one finalizer task of the loop for each link - waits for as many loop iterations as the pin's turn makes (32 in this run) and the native turn makes fewer (22); the body is closed by the end of the loop, as in silent difference 15 of docs/native.md. The line stops the node there, so the substitute runs the whole scenario through the pin's own OpenAI-compatible adapter over httpx.MockTransport and asserts the rest of it: the calls that ran, the ledger settled with the server's 1000/8192 and not an estimate, nothing released, the run charged 1010/8193, the order of the events - and that the body is closed once the loop has run on"
 native_substitute = "crates/protocore-py/tests/test_stream_cut_provider.py::test_a_cut_made_after_the_servers_usage_is_charged_that_usage_through_the_pins_adapter"
 expect = "tests.scenarios.test_stream_tool_call_cut._Body object"
+
+[[exceptions]]
+tests = ["tests/scenarios/test_reasoning_only_stream_cut.py::test_a_long_stream_is_estimated_a_handful_of_times"]
+reason = "it counts the calls of the module's _estimate_tokens through a monkeypatch; the native watch calls the estimator directly and never looks the name up in the module, so the counting wrapper is not called and the list it fills stays empty - the node passes without having counted anything"
+native_substitute = "crates/protocore/tests/stream_reasoning_watch_estimates.rs::a_long_stream_is_estimated_a_handful_of_times"
+expect = "len(estimated) <= 32"

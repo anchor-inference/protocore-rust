@@ -2,7 +2,7 @@
 // License, v. 2.0. If a copy of the MPL was not distributed with this
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
-//! Translation of protocore/runtime/turn_policies/truncated_tool_call.py @ 0e80b0c.
+//! Translation of protocore/runtime/turn_policies/truncated_tool_call.py @ ea08fcd.
 //!
 //! A tool call the model started writing and never finished.
 //!

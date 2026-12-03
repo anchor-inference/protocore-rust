@@ -2,7 +2,7 @@
 // License, v. 2.0. If a copy of the MPL was not distributed with this
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
-//! Translation of protocore/runtime/query.py @ 5e0f073: the frame of a turn.
+//! Translation of protocore/runtime/query.py @ ea08fcd: the frame of a turn.
 //!
 //! [`drive_run`] is what `QueryEngine.run` does after its admission
 //! (`query_engine.py:2092-2109`): the turn-start snapshot, `driving_turn`
@@ -2640,23 +2640,23 @@ pub mod policies {
     pub const PIN_CORE_SET: [(&str, u32, &[TurnCoordinate]); 13] = [
         (
             "longfile_convergence",
-            14206,
+            14859,
             &[
                 TurnCoordinate::TurnEnd,
                 TurnCoordinate::VoluntaryFinish,
                 TurnCoordinate::TerminalToolFinish,
             ],
         ),
-        ("answer_floor", 14210, &[TurnCoordinate::AnswerFloor]),
+        ("answer_floor", 14863, &[TurnCoordinate::AnswerFloor]),
         (
             "run_ceilings",
-            14220,
+            14873,
             &[TurnCoordinate::TurnStart, TurnCoordinate::TurnBudget],
         ),
-        ("empty_model_turn", 14237, &[TurnCoordinate::EmptyModelTurn]),
+        ("empty_model_turn", 14890, &[TurnCoordinate::EmptyModelTurn]),
         (
             "empty_completion_guard",
-            14266,
+            14919,
             &[
                 TurnCoordinate::VoluntaryFinish,
                 TurnCoordinate::TerminalToolFinish,
@@ -2664,29 +2664,29 @@ pub mod policies {
         ),
         (
             "per_iteration_compaction",
-            14276,
+            14929,
             &[TurnCoordinate::IterationEnd],
         ),
         (
             "terminal_nudge",
-            14281,
+            14934,
             &[TurnCoordinate::TurnStart, TurnCoordinate::FinishNudge],
         ),
-        ("cancellation", 14302, &[TurnCoordinate::CancelCheckpoint]),
+        ("cancellation", 14955, &[TurnCoordinate::CancelCheckpoint]),
         (
             "output_cap_recovery",
-            14303,
+            14956,
             &[TurnCoordinate::OutputTruncated],
         ),
         (
             "terminal_tool_finish",
-            14337,
+            14990,
             &[TurnCoordinate::TerminalToolFinish],
         ),
-        ("stream_loop_guard", 14338, &[TurnCoordinate::StreamSettled]),
+        ("stream_loop_guard", 14991, &[TurnCoordinate::StreamSettled]),
         (
             "provider_failure",
-            14347,
+            15000,
             &[
                 TurnCoordinate::StreamFailed,
                 TurnCoordinate::StreamSettled,
@@ -2695,7 +2695,7 @@ pub mod policies {
         ),
         (
             "truncated_tool_call_recovery",
-            14375,
+            15028,
             &[TurnCoordinate::ToolCallsReady],
         ),
     ];

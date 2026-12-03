@@ -2,7 +2,7 @@
 // License, v. 2.0. If a copy of the MPL was not distributed with this
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
-//! Translation of protocore/runtime/query.py @ 5e0f073: the tool round.
+//! Translation of protocore/runtime/query.py @ ea08fcd: the tool round.
 //!
 //! The turn's loop (`super::stream_one_assistant_message`) hands the calls
 //! of an assistant message to [`dispatch_tool_calls`] - the inline block of

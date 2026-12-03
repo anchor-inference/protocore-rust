@@ -2,7 +2,7 @@
 // License, v. 2.0. If a copy of the MPL was not distributed with this
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
-//! Translation of protocore/runtime/query.py @ 5e0f073: how a turn ends.
+//! Translation of protocore/runtime/query.py @ ea08fcd: how a turn ends.
 //!
 //! The turn's loop (`super::stream_one_assistant_message`) asks here
 //! whether the request is a forced terminal one (`_forced_terminal.

@@ -6,10 +6,10 @@
 # (see the docstring of gen_source_map.py); area: the part of the port a
 # module belongs to, by which the gate groups its results.
 #
-upstream_commit = "d17adf3ad0ed1ab29dbf60acdd10ca4377073c34"
+upstream_commit = "ea08fcdc21debf2aaaa66b977d170dc4fafcafaf"
 upstream_path = "../protocore"
 file_count = 195
-# kinds: asset=24, barrel=9, generated=1, hybrid=52, native=79, shim=30
+# kinds: asset=24, barrel=9, generated=1, hybrid=53, native=78, shim=30
 
 [[files]]
 src = "protocore/__init__.py"

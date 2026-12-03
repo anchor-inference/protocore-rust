@@ -2,7 +2,7 @@
 // License, v. 2.0. If a copy of the MPL was not distributed with this
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
-//! Translation of protocore/runtime/query_engine.py @ 5e0f073.
+//! Translation of protocore/runtime/query_engine.py @ ea08fcd.
 
 /// `_session_state_dirty` (`query_engine.py:1219`, `:4700-4715`): the
 /// session changed in a way the message sequence does not carry (a

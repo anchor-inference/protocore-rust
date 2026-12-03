@@ -2,7 +2,7 @@
 // License, v. 2.0. If a copy of the MPL was not distributed with this
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
-//! Translation of protocore/runtime/query.py @ 5e0f073: what the turn does
+//! Translation of protocore/runtime/query.py @ ea08fcd: what the turn does
 //! after a stream attempt that failed or came back unusable.
 //!
 //! The turn's loop (`super::stream_one_assistant_message`) calls these at

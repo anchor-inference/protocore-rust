@@ -2,7 +2,7 @@
 // License, v. 2.0. If a copy of the MPL was not distributed with this
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
-//! Translation of protocore/runtime/query.py @ 5e0f073: the transcript's
+//! Translation of protocore/runtime/query.py @ ea08fcd: the transcript's
 //! pairing of tool calls and results.
 //!
 //! `_synthesize_missing_tool_results` (`query.py:13199`) is called by the

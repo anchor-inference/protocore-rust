@@ -2,7 +2,7 @@
 // License, v. 2.0. If a copy of the MPL was not distributed with this
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
-//! Translation of protocore/runtime/query.py @ 5e0f073: building a request.
+//! Translation of protocore/runtime/query.py @ ea08fcd: building a request.
 //!
 //! [`build_llm_request`] (`query.py:1693`) is the one place every provider
 //! call is assembled. [`OutboundPipeline`] is the history view a request is

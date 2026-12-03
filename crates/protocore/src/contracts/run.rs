@@ -2,7 +2,7 @@
 // License, v. 2.0. If a copy of the MPL was not distributed with this
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
-//! Translation of protocore/contracts/run.py @ 0e80b0c: the run store's
+//! Translation of protocore/contracts/run.py @ ea08fcd: the run store's
 //! errors. `IRunStore` and `IRunToolErrorCounter` are port traits.
 
 /// A run-store domain error.

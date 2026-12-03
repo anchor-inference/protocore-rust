@@ -2,7 +2,7 @@
 // License, v. 2.0. If a copy of the MPL was not distributed with this
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
-//! Translation of protocore/runtime/query_engine.py @ 5e0f073: what the
+//! Translation of protocore/runtime/query_engine.py @ ea08fcd: what the
 //! engine reads off its history — the admission of `run()` (`:2018-2041`),
 //! `_history_can_be_continued` (`:1972`), `latest_user_message` (`:4320`).
 //!

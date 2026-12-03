@@ -61,3 +61,5 @@ b13a4741987544cc71105e212c70177baa1227db
 a1546ec355a84916d35bd036ed18476fd69ee245
 # builds again at the next commit (series: the host asks for the policies' snapshot write; E0515 on a borrowed host in query_engine/mod.rs)
 0abee45ebbe17182231c7bdc1e839645fed0ccc0
+# builds again at 92d30887 (series: a test of the refused-call tally formats ResumeError with Display, which it does not implement)
+1bb6dff79f0a4190d47e1815a7eb4f3551c6975b
