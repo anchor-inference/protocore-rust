@@ -2,7 +2,7 @@
 // License, v. 2.0. If a copy of the MPL was not distributed with this
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
-//! Translation of protocore/runtime/query.py @ 5e0f073: what a turn puts in
+//! Translation of protocore/runtime/query.py @ ea08fcd: what a turn puts in
 //! its prompt from skills and rules.
 //!
 //! The turn's start discovers the rules once (`_populate_discovered_rules`,

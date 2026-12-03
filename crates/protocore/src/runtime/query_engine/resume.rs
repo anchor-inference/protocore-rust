@@ -2,7 +2,7 @@
 // License, v. 2.0. If a copy of the MPL was not distributed with this
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
-//! Translation of protocore/runtime/query_engine.py @ 5e0f073:
+//! Translation of protocore/runtime/query_engine.py @ ea08fcd:
 //! `resume_from_snapshot` (`:3622-4263`) and
 //! `_restore_provider_chain_position` (`:3543-3620`).
 //!

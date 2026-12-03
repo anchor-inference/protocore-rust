@@ -2,7 +2,7 @@
 // License, v. 2.0. If a copy of the MPL was not distributed with this
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
-//! Translation of protocore/runtime/soft_stop.py @ 0e80b0c.
+//! Translation of protocore/runtime/soft_stop.py @ ea08fcd.
 //!
 //! The one wind-down: how a run that must stop early still delivers an
 //! answer. Say so (a localised notice in the transcript), take the tools away

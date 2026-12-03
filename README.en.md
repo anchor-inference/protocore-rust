@@ -4,7 +4,7 @@ A native Rust implementation of the [`protocore`](https://github.com/anchor-infe
 agent core, shipped as a Python package that replaces it. The import name
 stays `import protocore`; the distribution name is `protocore-rust`.
 
-It follows upstream `2.0.0b2` (commit `d17adf3`, recorded in
+It follows upstream `2.0.0b9` (commit `ea08fcd`, recorded in
 [`export/UPSTREAM`](export/UPSTREAM)): the same agent loop, the same contracts,
 the same snapshot format. The turn itself runs in Rust, on a tokio runtime
 owned by the extension, not in the interpreter. Python code that works against

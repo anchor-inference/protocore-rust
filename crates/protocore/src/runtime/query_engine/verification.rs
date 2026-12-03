@@ -2,7 +2,7 @@
 // License, v. 2.0. If a copy of the MPL was not distributed with this
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
-//! Translation of protocore/runtime/query_engine.py @ 5e0f073: the engine's
+//! Translation of protocore/runtime/query_engine.py @ ea08fcd: the engine's
 //! optional verification lifecycle (`:2935-3120`) — the evidence ledger of
 //! one execution attempt, the sealed candidate, and the restore seam that
 //! validates a lifecycle against the engine's run tree.

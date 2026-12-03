@@ -2,7 +2,7 @@
 // License, v. 2.0. If a copy of the MPL was not distributed with this
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
-//! Translation of protocore/contracts/turn_policy.py @ bd26cea: where a
+//! Translation of protocore/contracts/turn_policy.py @ ea08fcd: where a
 //! product decision about a turn may live. `ITurnState` and `ITurnPolicy`
 //! are port traits (`crate::ports::policy`); this module holds the values a
 //! consultation carries.

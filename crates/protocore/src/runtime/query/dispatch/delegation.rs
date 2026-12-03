@@ -2,7 +2,7 @@
 // License, v. 2.0. If a copy of the MPL was not distributed with this
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
-//! Translation of protocore/runtime/query.py @ 5e0f073: what a delegation
+//! Translation of protocore/runtime/query.py @ ea08fcd: what a delegation
 //! call costs the run tree - the delegation contract of the registered tool
 //! (`_delegation_tool`, `_delegation_child_run_count`,
 //! `_delegation_is_background`, `:6557-6640`), the tree's cumulative work

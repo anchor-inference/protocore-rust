@@ -2,7 +2,7 @@
 // License, v. 2.0. If a copy of the MPL was not distributed with this
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
-//! Translation of protocore/runtime/query.py @ 5e0f073: one stream attempt
+//! Translation of protocore/runtime/query.py @ ea08fcd: one stream attempt
 //! of an assistant message.
 //!
 //! [`drive_one_stream`] is `_drive_one_stream` (`query.py:4952`), called by

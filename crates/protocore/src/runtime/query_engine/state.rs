@@ -2,7 +2,7 @@
 // License, v. 2.0. If a copy of the MPL was not distributed with this
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
-//! Translation of protocore/runtime/query_engine.py @ 5e0f073: the engine's
+//! Translation of protocore/runtime/query_engine.py @ ea08fcd: the engine's
 //! mutable state (the attributes `QueryEngine.__init__` sets, `:1130-1903`)
 //! and the one lock it lives under.
 //!

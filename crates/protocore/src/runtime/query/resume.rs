@@ -2,7 +2,7 @@
 // License, v. 2.0. If a copy of the MPL was not distributed with this
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
-//! Translation of protocore/runtime/query.py @ 5e0f073: the turn's entries
+//! Translation of protocore/runtime/query.py @ ea08fcd: the turn's entries
 //! after a pause, and the live control it reads between messages.
 //!
 //! The entries a host resumes a run through - `resume` (`query.py:2067`),

@@ -2,7 +2,7 @@
 // License, v. 2.0. If a copy of the MPL was not distributed with this
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
-//! Translation of protocore/runtime/query.py @ 5e0f073: one call of the
+//! Translation of protocore/runtime/query.py @ ea08fcd: one call of the
 //! tool round, `_dispatch_tool` (`:11618`), and what it leans on - the calls
 //! answered without running (over the cap, held for a group's rules, blocked
 //! by the wind-down), the durable intent, the dispatcher, the admission of

@@ -45,7 +45,7 @@ pub mod tools;
 pub const VERSION: &str = "2.0.0b2";
 
 /// Pinned upstream core commit (`anchor-inference/protocore`) this crate is translating.
-pub const UPSTREAM_COMMIT: &str = "d17adf3ad0ed1ab29dbf60acdd10ca4377073c34";
+pub const UPSTREAM_COMMIT: &str = "ea08fcdc21debf2aaaa66b977d170dc4fafcafaf";
 
 #[cfg(test)]
 mod tests {

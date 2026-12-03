@@ -2,7 +2,7 @@
 // License, v. 2.0. If a copy of the MPL was not distributed with this
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
-//! Translation of protocore/runtime/query.py @ 5e0f073: the background
+//! Translation of protocore/runtime/query.py @ ea08fcd: the background
 //! work a run left running, woken between assistant messages.
 //!
 //! `_background_wake_events` (`query.py:1548`) runs the wake check

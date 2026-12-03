@@ -3,7 +3,7 @@
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
 //! What the pin's `QueryEngine` and `QueryEngineConfig` declare, read off
-//! the pin (d17adf3) by export/scripts/scan_host_attrs.py; do not edit.
+//! the pin (ea08fcd) by export/scripts/scan_host_attrs.py; do not edit.
 
 /// Names of the engine's host-attribute mask, with their bit
 /// (export/surface/host_attrs.toml: kinds host, lazy and seam).

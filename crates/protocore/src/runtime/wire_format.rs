@@ -2,7 +2,7 @@
 // License, v. 2.0. If a copy of the MPL was not distributed with this
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
-//! Translation of protocore/runtime/wire_format.py @ 0e80b0c.
+//! Translation of protocore/runtime/wire_format.py @ ea08fcd.
 //!
 //! Compaction wire-format placeholders, byte-deterministic:
 //! `PROTOCOL_COMPACTED_TOOL_RESULT_V1:SNAPSHOT|{blob_ref}|{sha256}|{tokens}|{label}|{tool_name_b64}|{preview_b64}`.

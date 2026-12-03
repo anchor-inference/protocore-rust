@@ -8,8 +8,10 @@ area = "context-manager"
 files = [
     "tests/unit/contracts/test_message_origin.py",  # free
     "tests/unit/runtime/test_compaction_contract.py",  # free
+    "tests/unit/runtime/test_compaction_ledger_earlier_runs.py",  # free
     "tests/unit/runtime/test_compaction_overhead_target.py",  # free
     "tests/unit/runtime/test_compaction_retry_budget.py",  # free
+    "tests/unit/runtime/test_compaction_seeds_first.py",  # free
     "tests/unit/runtime/test_compaction_small_units.py",  # free
     "tests/unit/runtime/test_compaction_trigger_honoured.py",  # free
     "tests/unit/runtime/test_context_manager.py",  # free

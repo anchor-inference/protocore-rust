@@ -2,7 +2,7 @@
 // License, v. 2.0. If a copy of the MPL was not distributed with this
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
-//! Translation of protocore/providers/spend.py @ bd26cea.
+//! Translation of protocore/providers/spend.py @ ea08fcd.
 //!
 //! Prices per model ([`ModelPricing`]) and the values a host's spend
 //! admission is asked with ([`SpendEstimate`], [`SpendSettlement`],

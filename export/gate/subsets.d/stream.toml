@@ -15,8 +15,10 @@ files = [
     "tests/scenarios/test_openai_compat_run.py",  # engine
     "tests/scenarios/test_partial_reply_resume.py",  # engine
     "tests/scenarios/test_provider_failure.py",  # engine
+    "tests/scenarios/test_reasoning_only_stream_cut.py",  # engine
     "tests/scenarios/test_repeated_tool_call_ids.py",  # engine
     "tests/scenarios/test_stream_liveness.py",  # engine
+    "tests/scenarios/test_stream_tool_call_cut.py",  # engine
     "tests/unit/runtime/test_cache_observer_protocol.py",  # engine
     "tests/unit/runtime/test_cache_routing_key.py",  # engine
     "tests/unit/runtime/test_compaction_gate_overhead.py",  # engine
