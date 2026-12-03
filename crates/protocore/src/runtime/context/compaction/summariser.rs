@@ -319,9 +319,31 @@ impl Rendezvous {
         }
     }
 
-    fn settle(&self) {
-        self.pending.fetch_sub(1, Ordering::AcqRel);
+    /// One unit less to wait for; whether it was the last.
+    fn settle(&self) -> bool {
+        let before = self.pending.fetch_sub(1, Ordering::AcqRel);
         self.changed.notify_waiters();
+        before == 1
+    }
+}
+
+/// A future that is pending once and wakes itself: the task resumes on the
+/// next turn of its executor, behind whatever was woken before it.
+struct Turn(bool);
+
+impl std::future::Future for Turn {
+    type Output = ();
+
+    fn poll(
+        mut self: std::pin::Pin<&mut Self>,
+        cx: &mut std::task::Context<'_>,
+    ) -> std::task::Poll<()> {
+        if self.0 {
+            return std::task::Poll::Ready(());
+        }
+        self.0 = true;
+        cx.waker().wake_by_ref();
+        std::task::Poll::Pending
     }
 }
 
@@ -337,7 +359,11 @@ impl Member {
     pub(crate) async fn ready(&mut self) {
         if !self.arrived {
             self.arrived = true;
-            self.meeting.settle();
+            if self.meeting.settle() {
+                // The others were woken for the next turn: this one goes
+                // behind them, so the whole batch starts in the same turn.
+                Turn(false).await;
+            }
         }
         loop {
             let changed = self.meeting.changed.notified();
