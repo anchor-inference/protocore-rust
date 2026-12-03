@@ -1005,6 +1005,13 @@ impl QueryEngine {
         loop_state::is_terminal(self.state())
     }
 
+    /// `engine.refused_tool_calls_count` (`:2468`): how many calls the
+    /// wind-down turned away in this run, kept apart from the tool-error
+    /// count - a withdrawn tool did not fail.
+    pub fn refused_tool_calls_count(&self) -> usize {
+        self.with_state_host(|s| s.refused_tool_call_ids.len())
+    }
+
     /// `engine.has_final_answer` (`:2441`).
     pub fn has_final_answer(&self) -> bool {
         history::run_has_final_answer(&self.history())

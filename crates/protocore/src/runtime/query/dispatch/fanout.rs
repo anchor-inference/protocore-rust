@@ -131,6 +131,7 @@ async fn mark_in_flight(
 /// (`_drain_dispatch_tool_deferred`, `:6837-6862`).
 fn terminal_only_answer(engine: &QueryEngine, tool_call: &ToolCall) -> Drained {
     let message = serial::terminal_only_error_message(engine, &tool_call.name);
+    crate::runtime::query::terminal::count_refused_tool_call(engine, tool_call);
     let event = serial::error_result_event(engine, &tool_call.id, "terminal_only", &message);
     let mut outcome = DispatchOutcome::new(tool_call.clone(), false, message, true);
     outcome.error_kind = Some(DispatchErrorKind::Execution);
@@ -652,6 +653,7 @@ async fn place_results(
         }
     }
     persist_snapshot(engine, cx).await?;
+    super::super::terminal::report_refused_tool_calls(engine, cx).await?;
     Ok(end)
 }
 

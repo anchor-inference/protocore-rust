@@ -29,7 +29,8 @@ use protocore::ports::policy::{
 use protocore::ports::prompts::PromptTemplateProvider;
 use protocore::ports::stores::{
     AgentDispatch, BlobStore, ConstantsProvider, Memory, MemoryContentScanner, MemoryWritePolicy,
-    RunStore, RunToolErrorCounter, SearchIndex, SessionStore, SkillStore, TodoStorage, Workspace,
+    RunRefusedCallCounter, RunStore, RunToolErrorCounter, SearchIndex, SessionStore, SkillStore,
+    TodoStorage, Workspace,
 };
 use protocore::ports::tools::{
     DelegationTool, Tool, ToolOutcomeStore, ToolRegistry, ToolRetriever, ToolSafetyPolicy,
@@ -76,6 +77,7 @@ dyn_compatible!(
     BlobStore,
     RunStore,
     RunToolErrorCounter,
+    RunRefusedCallCounter,
     SessionStore,
     TodoStorage,
     SearchIndex,

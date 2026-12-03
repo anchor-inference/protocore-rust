@@ -1256,6 +1256,10 @@ pub fn circuit_breaker_track_and_maybe_trip(
         return None;
     }
     engine.with_state_host(|s| s.circuit_broken_tools.insert(tool_name.clone()));
+    // The refusal the model reads later quotes this number, so it is recorded
+    // here, from the value that decided the trip, rather than read again from
+    // constants that may have changed by then.
+    engine.with_state_host(|s| s.circuit_breaker_trip_caps.insert(tool_name.clone(), cap));
     let config = engine.config();
     tracing::warn!(
         target: LOGGER,
@@ -1375,6 +1379,7 @@ async fn dispatch_tool_in_step(
     pin_keep_flag(engine, tool_call);
     if crate::runtime::query::terminal::terminal_only_blocks(engine, tool_call) {
         let message = terminal_only_error_message(engine, &tool_call.name);
+        crate::runtime::query::terminal::count_refused_tool_call(engine, tool_call);
         sink.emit(
             engine,
             cx,
@@ -1385,7 +1390,9 @@ async fn dispatch_tool_in_step(
         block.is_error = true;
         push_history(engine, tool_message(block));
         forget_tool_name(engine, &tool_call.id);
-        return persist_snapshot(engine, cx).await;
+        persist_snapshot(engine, cx).await?;
+        crate::runtime::query::terminal::report_refused_tool_calls(engine, cx).await?;
+        return Ok(());
     }
     // The cumulative total-work guard, the serial twin of the deferred
     // path's: a delegation the tree cannot afford is refused before anything
