@@ -20,11 +20,11 @@ use regex::Regex;
 use serde_json::{Map, Value, json};
 
 use crate::contracts::evidence::{RunTreeOrigin, ToolEvidenceContext};
-use crate::contracts::runtime_constants::override_text;
 use crate::contracts::interrupt::{
     InterruptKind, PendingInterrupt, find_interrupt_for_call, new_interrupt_id, park_interrupt,
 };
 use crate::contracts::middleware::LifecycleVerdict;
+use crate::contracts::runtime_constants::override_text;
 use crate::contracts::tool_outcome::{ToolInvocationRecord, ToolInvocationState};
 use crate::contracts::tool_registry::{
     TOOL_GROUP_RULES_GIVEN_METADATA_KEY, TOOL_GROUP_RULES_MARK_METADATA_KEY,
@@ -608,8 +608,10 @@ pub async fn refuse_call_over_cap(
     tool_call: &ToolCall,
     sink: &mut RoundSink<'_>,
 ) -> Result<(), TurnError> {
-    let reason = with_round(engine, |r| r.unadmitted_tool_calls.shift_remove(&tool_call.id))
-        .unwrap_or_else(|| NOT_ADMITTED_PER_MESSAGE.to_owned());
+    let reason = with_round(engine, |r| {
+        r.unadmitted_tool_calls.shift_remove(&tool_call.id)
+    })
+    .unwrap_or_else(|| NOT_ADMITTED_PER_MESSAGE.to_owned());
     let rc = engine.rc();
     let message = if reason == NOT_ADMITTED_BUDGET {
         override_text(&rc, "tool_call_budget_refusal_text")
@@ -1534,7 +1536,9 @@ async fn dispatch_tool_in_step(
     options: &DispatchToolOptions,
 ) -> Result<(), TurnError> {
     sink.begin(&tool_call.id);
-    if with_round(engine, |r| r.unadmitted_tool_calls.contains_key(&tool_call.id)) {
+    if with_round(engine, |r| {
+        r.unadmitted_tool_calls.contains_key(&tool_call.id)
+    }) {
         return refuse_call_over_cap(engine, cx, tool_call, sink).await;
     }
     if let Some(group) = with_round(engine, |r| {

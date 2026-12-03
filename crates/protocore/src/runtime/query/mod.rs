@@ -1441,18 +1441,20 @@ pub async fn stream_one_assistant_message(
         });
         // What the last message admitted does not carry over: the limit is per
         // message, and call ids repeat from one message to the next.
-        engine.slots().with_unwitnessed(|r: &mut dispatch::RoundState| {
-            r.unadmitted_tool_calls.clear();
-            if r.message_calls_carried {
-                // The message the last one asked for again after a call it cut -
-                // or the one a run re-driven in the middle of a resume enters
-                // again: the same fan-out, so it spends what is left of that
-                // limit. Only one message inherits it.
-                r.message_calls_carried = false;
-            } else {
-                r.message_calls_admitted = 0;
-            }
-        });
+        engine
+            .slots()
+            .with_unwitnessed(|r: &mut dispatch::RoundState| {
+                r.unadmitted_tool_calls.clear();
+                if r.message_calls_carried {
+                    // The message the last one asked for again after a call it cut -
+                    // or the one a run re-driven in the middle of a resume enters
+                    // again: the same fan-out, so it spends what is left of that
+                    // limit. Only one message inherits it.
+                    r.message_calls_carried = false;
+                } else {
+                    r.message_calls_admitted = 0;
+                }
+            });
         let mut pending_tool_calls: Vec<ToolCall> = Vec::new();
         let mut history_tool_calls: Vec<ToolCall> = Vec::new();
         let mut tool_results_ready_at: Option<f64>;
@@ -2085,14 +2087,9 @@ pub async fn end_message_with_results(
         Some(Next::NextMessage) => return Ok(()),
         None => {}
     }
-    let outcome = policies::consult(
-        engine,
-        cx,
-        policies,
-        flags,
-        TurnCoordinate::TurnEnd,
-        |t| t.dispatched_tools = true,
-    )
+    let outcome = policies::consult(engine, cx, policies, flags, TurnCoordinate::TurnEnd, |t| {
+        t.dispatched_tools = true
+    })
     .await?;
     end.max_messages = turn_budget_after(&outcome, end.max_messages, flags);
     match after_seam(engine, cx, &outcome, &mut end.current_context).await? {
