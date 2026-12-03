@@ -19,7 +19,6 @@ mod ctx;
 
 use std::collections::HashMap;
 use std::sync::Arc;
-use std::sync::Mutex;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 use protocore::contracts::runtime_constants::LoopConstants;
@@ -30,6 +29,7 @@ use protocore::contracts::types::{
 };
 use protocore::exec::cancel::Detach;
 use protocore::exec::clock::TokioTimer;
+use protocore::exec::lock::{Level, LevelLock};
 use protocore::ports::contract::{LLMRequest, LLMResponse};
 use protocore::ports::drive::PortStream;
 use protocore::ports::llm::{LlmProvider, ProviderStream};
@@ -43,9 +43,16 @@ use serde_json::{Map, Value};
 
 /// A blob store whose every call takes one turn of the loop, as a read
 /// through the bridge does.
-#[derive(Default)]
 struct YieldingStore {
-    blobs: Mutex<HashMap<String, Vec<u8>>>,
+    blobs: LevelLock<HashMap<String, Vec<u8>>>,
+}
+
+impl Default for YieldingStore {
+    fn default() -> Self {
+        Self {
+            blobs: LevelLock::with_default(Level::Cell),
+        }
+    }
 }
 
 impl BlobStore for YieldingStore {
@@ -57,15 +64,12 @@ impl BlobStore for YieldingStore {
         content_type: &str,
         metadata: Option<Map<String, Value>>,
     ) -> PortFuture<'a, BlobMetadata> {
-        let reference = format!("{tenant_id}/{}", self.blobs.lock().unwrap().len());
+        let reference = format!("{tenant_id}/{}", self.blobs.with(|b| b.len()));
         let (tenant_id, content_type) = (tenant_id.to_string(), content_type.to_string());
         native(async move {
             tokio::task::yield_now().await;
             let size = content.len() as i64;
-            self.blobs
-                .lock()
-                .unwrap()
-                .insert(reference.clone(), content);
+            self.blobs.with(|b| b.insert(reference.clone(), content));
             Ok(BlobMetadata {
                 reference,
                 tenant_id,
@@ -87,11 +91,7 @@ impl BlobStore for YieldingStore {
             }
             Ok(self
                 .blobs
-                .lock()
-                .unwrap()
-                .get(&reference)
-                .cloned()
-                .unwrap_or_default())
+                .with(|b| b.get(&reference).cloned().unwrap_or_default()))
         })
     }
 
@@ -213,9 +213,7 @@ fn history(store: &YieldingStore, rounds: usize) -> Vec<Arc<Message>> {
             let reference = format!("t/orig{n}");
             store
                 .blobs
-                .lock()
-                .unwrap()
-                .insert(reference.clone(), original.into_bytes());
+                .with(|b| b.insert(reference.clone(), original.into_bytes()));
             let source = CompactionSourceRef::from_json(serde_json::json!({
                 "blob_ref": reference,
                 "original_tokens": 900,
