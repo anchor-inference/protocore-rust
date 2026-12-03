@@ -116,6 +116,32 @@ The native turn does what the upstream core's refusal changes do:
 - A URL in an error text stops at a quote character, so the quote pairing of the text after it holds
   (`_ERROR_URL_PATTERN`).
 
+### Stop reading a message's stream (upstream c5c40ff, bd26cea)
+
+The native turn does what the upstream core's two stream cuts do:
+
+- `stream_tool_call_cut_enabled` (default on): the turn stops reading a message's stream once the calls the
+  admission runs and the first one past them are complete, and closes the provider request. The kept calls are
+  answered as before, the first refused one tells the model why; a call whose arguments were cut short is not
+  counted; a message that comes while a wind-down is in force, and one that inherits another's count, are read to
+  their end. `LLMRequest.close_finished_tool_calls_after` (not part of any digest or manifest of a request) asks the
+  adapter to send a call's `tool_use_stop` once the next call begins, when that call and every call before it are
+  whole; the native OpenAI-compatible adapter does, and drops the arguments that arrive for a call it closed.
+  For an adapter that streams every start first, the frames of calls past the room are held back. The cut is the
+  `tool_call_stream_cut` event; `response_received`, `turn_end` and the message's `message_stop` carry
+  `stream_cut: true`; the message keeps the provider's finish reason, or `tool_use` when the stream was stopped
+  mid-write.
+- `reasoning_only_stream_cut_ratio` (default 0, off): a message that has streamed `floor(ratio x max_tokens)`
+  reasoning tokens with no answer and no tool call is stopped at the next reasoning delta and goes to the
+  reasoning-only recovery, without the note that says the output limit was reached
+  (`TurnContext.stream_cut_reason`, `STREAM_CUT_REASONING_ONLY`; the retry's event carries it).
+  `ProviderDelta.answer_follows` marks the thinking half of a chunk that also begins the answer or ends the
+  message; the native adapter sets it.
+- A cut stream is closed under `StreamCutNotice` (`stream_cut_notice()`, `closing_as_stream_cut()`): the adapter
+  settles the call with the server's usage or, when it had none, its own estimate (`SpendSettlement.estimated`,
+  `UsageObservation.estimated`, `SpendSettlement.finish_reason`), and the run is charged what the adapter settled or
+  its own estimate. A host's provider reads the notice in the `finally` of its generator.
+
 ### Upstream 2.0.0b1
 
 The native engine does what the upstream core's 2.0.0b1 changed:
