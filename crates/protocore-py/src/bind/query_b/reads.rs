@@ -14,7 +14,8 @@ use protocore::contracts::types::Message;
 use protocore::runtime::llm::delta_bridge::delta_to_turn_events;
 use protocore::runtime::query as core;
 use protocore::runtime::query::policies::{
-    preserve_completed_answer_on_stream_error, tool_call_budget_reached,
+    preserve_completed_answer_on_stream_error, tool_call_budget_reached, tool_call_soft_cap,
+    tool_calls_left_in_budget,
 };
 use protocore::runtime::query::stream::{settled_narration_split, tool_call_continues_run};
 use protocore::runtime::query::terminal as term;
@@ -69,6 +70,23 @@ fn tool_call_budget_reached_py(engine: &Bound<'_, PyAny>) -> PyResult<bool> {
     Ok(tool_call_budget_reached(&native(
         engine,
         "_tool_call_budget_reached",
+    )?))
+}
+
+/// `_tool_call_soft_cap(engine)`.
+#[pyfunction]
+#[pyo3(name = "_tool_call_soft_cap")]
+fn tool_call_soft_cap_py(engine: &Bound<'_, PyAny>) -> PyResult<i64> {
+    Ok(tool_call_soft_cap(&native(engine, "_tool_call_soft_cap")?))
+}
+
+/// `_tool_calls_left_in_budget(engine)`.
+#[pyfunction]
+#[pyo3(name = "_tool_calls_left_in_budget")]
+fn tool_calls_left_in_budget_py(engine: &Bound<'_, PyAny>) -> PyResult<Option<i64>> {
+    Ok(tool_calls_left_in_budget(&native(
+        engine,
+        "_tool_calls_left_in_budget",
     )?))
 }
 
@@ -427,6 +445,8 @@ pub(super) fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
     ns.add_function(wrap_pyfunction!(provider_call_category, &ns)?)?;
     ns.add_function(wrap_pyfunction!(observability_context, &ns)?)?;
     ns.add_function(wrap_pyfunction!(tool_call_budget_reached_py, &ns)?)?;
+    ns.add_function(wrap_pyfunction!(tool_call_soft_cap_py, &ns)?)?;
+    ns.add_function(wrap_pyfunction!(tool_calls_left_in_budget_py, &ns)?)?;
     ns.add_function(wrap_pyfunction!(tool_call_continues_run_py, &ns)?)?;
     ns.add_function(wrap_pyfunction!(terminal_answer_delivered, &ns)?)?;
     ns.add_function(wrap_pyfunction!(terminal_tool_registered, &ns)?)?;

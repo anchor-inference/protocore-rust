@@ -259,6 +259,10 @@ const SET: &[(&str, &[(&str, Arg)])] = &[
                 ),
             ),
             ("dispatch", Name("_dispatch_tool")),
+            ("admit", Name("_admit_tool_calls")),
+            ("wound_down", Name("_wind_down_refuses_every_call")),
+            ("hold_message_calls", Name("_hold_message_calls")),
+            ("release_message_calls", Name("_release_message_calls")),
             ("park", Name("_park_pause_interrupt")),
             ("parked_event", Name("_interrupt_parked_event")),
             (
@@ -266,6 +270,10 @@ const SET: &[(&str, &[(&str, Arg)])] = &[
                 Name("_history_tool_result_is_terminal"),
             ),
             ("pair_orphans", Name("_policy_pair_orphan_tool_calls")),
+            (
+                "recovery_result_event",
+                Name("_policy_truncation_result_event"),
+            ),
             ("wind_down", Name("_enter_soft_stop")),
             ("wind_down_budget", Name("_soft_stop_turn_budget")),
             ("pin_backstop", Name("_pin_terminal_backstop")),
@@ -348,6 +356,9 @@ const SET: &[(&str, &[(&str, Arg)])] = &[
             ),
             ("llm_terminal", Name("_emit_llm_terminal")),
             ("dispatch", Name("_dispatch_tool")),
+            ("admit", Name("_admit_tool_calls")),
+            ("carry_message_calls", Name("_carry_message_calls")),
+            ("release_message_calls", Name("_release_message_calls")),
             ("park", Name("_park_pause_interrupt")),
             ("parked_event", Name("_interrupt_parked_event")),
             (
@@ -355,7 +366,6 @@ const SET: &[(&str, &[(&str, Arg)])] = &[
                 Name("_history_tool_result_is_terminal"),
             ),
             ("pair_orphans", Name("_policy_pair_orphan_tool_calls")),
-            ("tool_use_stop", Name("_policy_tool_use_message_stop")),
             (
                 "recovery_result_event",
                 Name("_policy_truncation_result_event"),
@@ -464,6 +474,47 @@ fn core_set(py: Python<'_>) -> PyResult<&CoreSet> {
 /// `_CORE_TURN_POLICIES`, built when first read.
 pub(super) fn core_registry(py: Python<'_>) -> PyResult<Py<PyAny>> {
     Ok(core_set(py)?.registry.clone_ref(py))
+}
+
+/// Whether an object of the core set is changed now: set when a policy
+/// object is written to ([`note_changed`]), so a turn asks without taking
+/// the GIL while the set is as it was built.
+static MODIFIED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// Whether a core policy object may be changed (see [`MODIFIED`]).
+pub(crate) fn any_modified() -> bool {
+    MODIFIED.load(std::sync::atomic::Ordering::Acquire)
+}
+
+/// A policy object was written to: when it is one of the core set's, the
+/// flag follows whether any of the set is changed now.
+pub(crate) fn note_changed(py: Python<'_>) -> PyResult<()> {
+    let Some(set) = CORE.get(py) else {
+        return Ok(());
+    };
+    let mut changed = false;
+    for member in &set.members {
+        if pristine(member.policy.bind(py))?.is_none() {
+            changed = true;
+            break;
+        }
+    }
+    MODIFIED.store(changed, std::sync::atomic::Ordering::Release);
+    Ok(())
+}
+
+/// The objects of the core set the host changed since they were built.
+pub(crate) fn modified(py: Python<'_>) -> PyResult<Vec<Py<PyAny>>> {
+    let Some(set) = CORE.get(py) else {
+        return Ok(Vec::new());
+    };
+    let mut out = Vec::new();
+    for member in &set.members {
+        if pristine(member.policy.bind(py))?.is_none() {
+            out.push(member.policy.clone_ref(py));
+        }
+    }
+    Ok(out)
 }
 
 /// The crate's name for `policy` when it is one of the core set's objects

@@ -27,6 +27,23 @@
 //! Either way the siblings the model DID finish in the same message are
 //! dispatched: the truncation is one call's problem.
 //!
+//! **Cut while fanning out.** A message that is nothing but tool calls - no
+//! prose, no write that could be resumed in chunks - and that reaches the
+//! per-message limit before the cap cuts it is not resumed. Resuming it asks for
+//! the same fan-out again, with a whole new recovery count each time. It closes
+//! as an ordinary message instead, after the calls the run's admission lets
+//! through have run, so the tool-call budget and the wind-down are read before
+//! the next message opens. A message with prose closes the same way when none of
+//! its calls can run - the run's budget refused some, every sibling was refused,
+//! or the wind-down has withdrawn every tool it names, a message holding only the
+//! cut call included - since a resume would ask for them again. A write that could
+//! be resumed in chunks, or whose surviving body can be landed, is resumed whatever
+//! else the message held.
+//!
+//! Every sibling dispatched here is held to the same admission as the driver's
+//! own dispatch: a message may not run more calls through a recovery than it
+//! could have run without one.
+//!
 //! Both shapes debit the same per-message count, because they are the same
 //! budget being spent twice. Past it the run winds down - a model that packed an
 //! oversized call on every round is asked for a compact answer on a surface with
@@ -44,7 +61,11 @@ use super::sibling_walk::{
     CallParker, ToolDispatcher, dispatch_parking_holds, prose_gate_just_injected,
 };
 use super::soft_stop_causes as soft_stop;
-use super::truncated_tool_call::{ParkedAnnouncer, ResultIsTerminal};
+use crate::contracts::runtime_constants::override_text;
+use indexmap::IndexMap;
+use super::truncated_tool_call::{
+    CallAdmission, NOT_ADMITTED_BUDGET, ParkedAnnouncer, RecoveryResultEvent, ResultIsTerminal,
+};
 use super::{
     CallFn, CallsFn, EventSink, HistoryAppender, MaybeStrFn, NativeTurnPolicy, PolicyResult,
     PolicyStop, RunCounter, RunFn, RunPredicate, await_port, cancel_checkpoint, llm_port_error,
@@ -55,6 +76,7 @@ use crate::contracts::turn_policy::{TurnContext, TurnCoordinate, TurnDirective};
 use crate::contracts::types::{
     ContentBlock, Message, MessageRole, SYNTHETIC_RECOVERY_MAX_OUTPUT_CONTINUE,
     SYNTHETIC_RECOVERY_METADATA_KEY, SYNTHETIC_RECOVERY_TRUNCATION_CONTINUE, TextBlock, ToolCall,
+    ToolResultBlock,
 };
 use crate::exec::emitter::Closed;
 use crate::ports::PortError;
@@ -137,9 +159,18 @@ pub type StatePayloadEvent = Arc<
         + Sync,
 >;
 
+/// Whether the wind-down in force turns away every call of a message
+/// (`CallsRefused`).
+pub type CallsRefused = CallsFn<bool>;
+
 /// Pin the recovery count as spent, so a wind-down cannot re-enter recovery
 /// (`BackstopPin`).
 pub type BackstopPin = HistoryAppender;
+
+/// Mark or unmark the message in flight as one a recovery is re-asking for, so
+/// that a run re-driven in the middle of it keeps what the message has spent
+/// (`MessageCallsMark`).
+pub type MessageCallsMark = HistoryAppender;
 
 /// The callables [`OutputCapRecoveryPolicy`] is built from, by their names in
 /// the reference's constructor.
@@ -150,6 +181,14 @@ pub struct OutputCapArgs {
     pub salvage: TruncationSalvage,
     /// Dispatches one tool call.
     pub dispatch: ToolDispatcher,
+    /// Decides which calls of the message may run.
+    pub admit: CallAdmission,
+    /// Whether the wind-down in force turns away every call of a message.
+    pub wound_down: CallsRefused,
+    /// Marks the message in flight as one a recovery is re-asking for.
+    pub hold_message_calls: MessageCallsMark,
+    /// Takes the mark off: nothing asks for the message again.
+    pub release_message_calls: MessageCallsMark,
     /// Parks a call that waits for a person.
     pub park: CallParker,
     /// Announces a parked call.
@@ -158,6 +197,8 @@ pub struct OutputCapArgs {
     pub result_is_terminal: ResultIsTerminal,
     /// Pairs orphan calls with results.
     pub pair_orphans: HistoryAppender,
+    /// Emits the result of a call the policy answered itself.
+    pub recovery_result_event: RecoveryResultEvent,
     /// Starts the wind-down.
     pub wind_down: WindDownEntry,
     /// The wind-down's budget.
@@ -304,6 +345,17 @@ impl OutputCapRecoveryPolicy {
         let engine: &dyn TurnState = &*turn.engine;
         let args = &self.args;
         turn.record_partial_attempt()?;
+        let cut_ids: BTreeSet<&str> = cut_calls.iter().map(|call| call.id.as_str()).collect();
+        let siblings: Vec<ToolCall> = turn
+            .pending_tool_calls
+            .iter()
+            .filter(|call| !cut_ids.contains(call.id.as_str()))
+            .cloned()
+            .collect();
+        let refused = (args.admit)(cx, engine, &siblings)?;
+        if self.is_fan_out(cx, turn, cut_calls, &siblings, &refused)? {
+            return self.close_fan_out(cx, turn, cut_calls, &siblings, out).await;
+        }
         if (args.recoveries.read)(cx, engine)? >= engine.rc(cx)?.max_output_recovery_rounds {
             // The model packed an oversized call - a large list argument, say -
             // and ran out of budget on every round of trying again.
@@ -317,6 +369,9 @@ impl OutputCapRecoveryPolicy {
                 .await;
         }
         let round_index = (args.recoveries.charge)(cx, engine)?;
+        // The resume that follows is this same message asked for again, so what
+        // it has spent is part of the run's state until the resume settles.
+        (args.hold_message_calls)(cx, engine)?;
 
         let salvage_jobs = self.salvageable(cx, engine, cut_calls)?;
         let salvaged_ids: BTreeSet<&str> = salvage_jobs
@@ -415,6 +470,158 @@ impl OutputCapRecoveryPolicy {
         Ok(())
     }
 
+    /// Whether the cut message is a fan-out of calls and nothing more.
+    ///
+    /// A message the cap cut while it was still adding calls has nothing to
+    /// resume: no prose, no write whose bytes could be sent in smaller pieces,
+    /// and either as many complete calls as one message may make or calls the
+    /// admission already turned away. Asking such a model to carry on from
+    /// where it stopped asks for more of the same. Three things close a message
+    /// whatever prose it had, because a resume would ask for calls that are
+    /// refused again: the wind-down in force has withdrawn every tool the
+    /// message names, the run's budget is spent (it refused calls of this
+    /// message), or every sibling was refused. A cut write is the exception to
+    /// the last two, since its surviving bytes are worth landing; the wind-down
+    /// is none, because a write it withdrew lands nothing.
+    fn is_fan_out(
+        &self,
+        cx: &CallCx,
+        turn: &TurnContext,
+        cut_calls: &[ToolCall],
+        siblings: &[ToolCall],
+        refused: &IndexMap<String, String>,
+    ) -> Result<bool, PortError> {
+        let engine: &dyn TurnState = &*turn.engine;
+        let args = &self.args;
+        let everything: Vec<ToolCall> = siblings.iter().chain(cut_calls).cloned().collect();
+        if (args.wound_down)(cx, engine, &everything)? {
+            // Nothing in the message can run: the wind-down has withdrawn every
+            // tool it named, a message holding only the cut call included. This
+            // is asked before a cut write is spared below: a write the wind-down
+            // has withdrawn cannot be resumed in chunks or landed from its
+            // partial body, so sparing it would only burn the recovery rounds on
+            // a call that is refused again.
+            return Ok(true);
+        }
+        if !self.salvageable(cx, engine, cut_calls)?.is_empty() {
+            return Ok(false);
+        }
+        for call in cut_calls {
+            if (args.salvage.is_content_mutation)(cx, engine, call)? {
+                // A write cut for its size is resumed in chunks whatever else the
+                // message held, and one whose body survived has bytes to land;
+                // closing would drop the part of it that survived.
+                return Ok(false);
+            }
+        }
+        if refused.values().any(|reason| reason == NOT_ADMITTED_BUDGET) {
+            // The budget is spent: nothing in this message can be resumed
+            // usefully, whatever prose came before the calls - every sibling a
+            // resume asked for would be refused again. The prose is already
+            // persisted by `record_partial_attempt`.
+            return Ok(true);
+        }
+        if !siblings.is_empty() && refused.len() >= siblings.len() {
+            // Nothing else in the message can run: every sibling was refused. A
+            // resume would ask for the same calls and have them refused again.
+            return Ok(true);
+        }
+        if turn.text_emitted || siblings.is_empty() {
+            return Ok(false);
+        }
+        let per_message = engine.rc(cx)?.max_tool_calls_per_turn;
+        let at_limit = usize::try_from(per_message)
+            .is_ok_and(|limit| per_message > 0 && siblings.len() >= limit);
+        Ok(!refused.is_empty() || at_limit)
+    }
+
+    /// Close a cut fan-out as an ordinary message instead of resuming it.
+    ///
+    /// The calls the admission lets through run and the others are answered as
+    /// not run; each cut call is answered with what happened. The message then
+    /// ends like any message that made tool calls, so the next one opens at the
+    /// top of the loop: the run's tool-call budget is read before it and the
+    /// wind-down starts if that is spent. The recovery count is not charged -
+    /// nothing here is a recovery - and no resume prompt is added.
+    async fn close_fan_out(
+        &self,
+        cx: &CallCx,
+        turn: &TurnContext,
+        cut_calls: &[ToolCall],
+        siblings: &[ToolCall],
+        out: &mut dyn EventSink,
+    ) -> PolicyResult {
+        let engine: &dyn TurnState = &*turn.engine;
+        let args = &self.args;
+        // Asked before the siblings run: why the message closes is a fact about
+        // the message as the model sent it.
+        let everything: Vec<ToolCall> = siblings.iter().chain(cut_calls).cloned().collect();
+        let wound_down = (args.wound_down)(cx, engine, &everything)?;
+        self.dispatch_the_siblings(cx, turn, cut_calls, out).await?;
+        if turn.outcome.snapshot().directive != TurnDirective::Proceed {
+            return Ok(());
+        }
+        // A message the wind-down turned away has nothing to make fewer of,
+        // whether or not it held complete calls: the tools are gone, and the
+        // text says so. Only a fan-out the limit or the budget cut says how many
+        // calls it made.
+        let name = if wound_down || siblings.is_empty() {
+            "tool_call_cut_alone_text"
+        } else {
+            "tool_call_fan_out_cut_text"
+        };
+        let rc = engine.rc(cx)?;
+        let text = override_text(&rc, name).replace("{count}", &siblings.len().to_string());
+        // A batch the prose gate stopped already carries its correction at the
+        // tail of the transcript; answers filed behind it would read as a
+        // batch interrupted by a question, so the wire repair pairs the rest.
+        let answered: &[ToolCall] = if prose_gate_just_injected(cx, engine)? {
+            &[]
+        } else {
+            cut_calls
+        };
+        for call in answered {
+            let message = text.replace("{tool}", &call.name);
+            let mut result = ToolResultBlock::new(call.id.clone(), message.clone());
+            result.is_error = true;
+            let mut history = engine.history(cx)?;
+            history.push(Message::new(
+                MessageRole::Tool,
+                vec![ContentBlock::ToolResult(result)],
+            ));
+            engine.set_history(cx, history)?;
+            engine.forget_tool_name(cx, &call.id)?;
+            out.emit((args.recovery_result_event)(cx, engine, &call.id, &message)?)
+                .await?;
+        }
+        await_port(cx, engine.persist_snapshot(cx)).await?;
+        let state = engine.state(cx)?.as_str();
+        let mut payload = Map::new();
+        payload.insert("from".to_owned(), Value::from(state));
+        payload.insert("to".to_owned(), Value::from(state));
+        payload.insert("reason".to_owned(), Value::from("tool_call_fan_out_closed"));
+        payload.insert(
+            "tools".to_owned(),
+            Value::Array(
+                cut_calls
+                    .iter()
+                    .map(|call| Value::from(call.name.clone()))
+                    .collect(),
+            ),
+        );
+        payload.insert("calls".to_owned(), Value::from(siblings.len()));
+        out.emit((args.state_event)(cx, engine, payload)?).await?;
+        // The message ends here, so the next one is not a re-ask of it: an
+        // earlier resume of this message no longer lends it its count.
+        (args.release_message_calls)(cx, engine)?;
+        turn.flags.with(|flags| flags.message_closed = true);
+        turn.outcome.with(|outcome| {
+            outcome.directive = TurnDirective::EndTurn;
+            outcome.reason = "tool_call_fan_out_closed".to_owned();
+        });
+        Ok(())
+    }
+
     /// The cut calls whose partial body is worth landing, and that body.
     ///
     /// Four conditions, all of them: the convergence driver is on, the tool is a
@@ -456,7 +663,8 @@ impl OutputCapRecoveryPolicy {
     /// tail one and dispatching them here preserves the order the model asked
     /// for. Skipping them would leave their calls unanswered, and the wire
     /// repair would then show the model synthetic errors for work it had
-    /// actually finished.
+    /// actually finished. Calls the admission refused are answered as not run
+    /// by the dispatcher, in this same walk.
     async fn dispatch_the_siblings(
         &self,
         cx: &CallCx,
@@ -486,6 +694,7 @@ impl OutputCapRecoveryPolicy {
             }
             cancel_checkpoint(cx, turn, out).await?;
             if turn.flags.with(|flags| flags.terminal_yielded) {
+                (args.release_message_calls)(cx, engine)?;
                 turn.outcome.with(|outcome| {
                     outcome.directive = TurnDirective::EndTurn;
                     outcome.reason = "stop_requested".to_owned();
@@ -517,6 +726,7 @@ impl OutputCapRecoveryPolicy {
                 return Ok(());
             }
             if (args.result_is_terminal)(cx, engine, &call.id)? {
+                (args.release_message_calls)(cx, engine)?;
                 turn.flags
                     .with(|flags| flags.terminal_tool_completed = true);
                 turn.outcome.with(|outcome| {
@@ -527,6 +737,10 @@ impl OutputCapRecoveryPolicy {
             }
         }
         if let Some(first) = parked.first() {
+            // The message waits for a decision and is not resumed: it ends
+            // here, so what it spent is not lent to whatever the run opens
+            // after the decision. The snapshot below is taken without it.
+            (args.release_message_calls)(cx, engine)?;
             turn.flags.with(|flags| flags.approval_pending = true);
             engine.transition_to(cx, LoopState::Awaiting)?;
             await_port(cx, engine.persist_snapshot(cx)).await?;
@@ -558,6 +772,7 @@ impl OutputCapRecoveryPolicy {
         for (call, partial) in salvage_jobs {
             cancel_checkpoint(cx, turn, out).await?;
             if turn.flags.with(|flags| flags.terminal_yielded) {
+                (args.release_message_calls)(cx, engine)?;
                 turn.outcome.with(|outcome| {
                     outcome.directive = TurnDirective::EndTurn;
                     outcome.reason = "stop_requested".to_owned();
@@ -579,6 +794,7 @@ impl OutputCapRecoveryPolicy {
             }
             landed?;
             if let Some(held) = held {
+                (args.release_message_calls)(cx, engine)?;
                 engine.transition_to(cx, LoopState::Awaiting)?;
                 await_port(cx, engine.persist_snapshot(cx)).await?;
                 out.emit((args.parked_event)(cx, engine, &held)?).await?;
@@ -604,6 +820,10 @@ impl OutputCapRecoveryPolicy {
     ) -> PolicyResult {
         let engine: &dyn TurnState = &*turn.engine;
         let args = &self.args;
+        // No resume follows, so no stream is left to settle the hold an earlier
+        // round of this message set: the wind-down's message, or the run's end,
+        // is not a re-ask of it.
+        (args.release_message_calls)(cx, engine)?;
         let wound = (args.wind_down)(cx, engine, soft_stop::CAUSE_OUTPUT_TOKEN_BUDGET, None, None)?;
         if !wound.is_empty() {
             let idx = turn.flags.with(|flags| flags.assistant_message_idx);

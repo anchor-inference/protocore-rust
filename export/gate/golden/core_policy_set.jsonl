@@ -1,13 +1,13 @@
-{"coordinates": ["terminal_tool_finish", "turn_end", "voluntary_finish"], "line": 13972, "name": "longfile_convergence"}
-{"coordinates": ["turn_budget", "turn_start"], "line": 13986, "name": "run_ceilings"}
-{"coordinates": ["empty_model_turn"], "line": 14003, "name": "empty_model_turn"}
-{"coordinates": ["tool_calls_ready"], "line": 14136, "name": "truncated_tool_call_recovery"}
-{"coordinates": ["output_truncated"], "line": 14069, "name": "output_cap_recovery"}
-{"coordinates": ["finish_nudge", "turn_start"], "line": 14047, "name": "terminal_nudge"}
-{"coordinates": ["answer_floor"], "line": 13976, "name": "answer_floor"}
-{"coordinates": ["terminal_tool_finish", "voluntary_finish"], "line": 14032, "name": "empty_completion_guard"}
-{"coordinates": ["terminal_tool_finish"], "line": 14098, "name": "terminal_tool_finish"}
-{"coordinates": ["iteration_end"], "line": 14042, "name": "per_iteration_compaction"}
-{"coordinates": ["stream_settled"], "line": 14099, "name": "stream_loop_guard"}
-{"coordinates": ["finish_nudge", "stream_failed", "stream_settled"], "line": 14108, "name": "provider_failure"}
-{"coordinates": ["cancel_checkpoint"], "line": 14068, "name": "cancellation"}
+{"coordinates": ["terminal_tool_finish", "turn_end", "voluntary_finish"], "line": 14206, "name": "longfile_convergence"}
+{"coordinates": ["turn_budget", "turn_start"], "line": 14220, "name": "run_ceilings"}
+{"coordinates": ["empty_model_turn"], "line": 14237, "name": "empty_model_turn"}
+{"coordinates": ["tool_calls_ready"], "line": 14375, "name": "truncated_tool_call_recovery"}
+{"coordinates": ["output_truncated"], "line": 14303, "name": "output_cap_recovery"}
+{"coordinates": ["finish_nudge", "turn_start"], "line": 14281, "name": "terminal_nudge"}
+{"coordinates": ["answer_floor"], "line": 14210, "name": "answer_floor"}
+{"coordinates": ["terminal_tool_finish", "voluntary_finish"], "line": 14266, "name": "empty_completion_guard"}
+{"coordinates": ["terminal_tool_finish"], "line": 14337, "name": "terminal_tool_finish"}
+{"coordinates": ["iteration_end"], "line": 14276, "name": "per_iteration_compaction"}
+{"coordinates": ["stream_settled"], "line": 14338, "name": "stream_loop_guard"}
+{"coordinates": ["finish_nudge", "stream_failed", "stream_settled"], "line": 14347, "name": "provider_failure"}
+{"coordinates": ["cancel_checkpoint"], "line": 14302, "name": "cancellation"}

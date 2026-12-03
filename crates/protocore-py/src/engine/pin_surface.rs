@@ -25,6 +25,7 @@ pub(crate) const MASKED: &[(&str, u32)] = &[
     ("_persist_snapshot", 14),
     ("needs_compaction", 15),
     ("needs_emergency_compaction", 16),
+    ("persist_snapshot", 17),
 ];
 
 /// Names that exist on the engine only when the host put them there.
@@ -105,8 +106,9 @@ pub(crate) const PIN_MEMBERS: &[&str] = &[
     "_longfile_voluntary_seal_used",
     "_loop_guard_nudge_count",
     "_max_output_recovery_count",
+    "_message_calls_admitted",
+    "_message_calls_carried",
     "_mid_chunked_write_paths",
-    "_over_cap_tool_call_ids",
     "_pending_interrupts",
     "_pending_public_message_start",
     "_pending_public_reader_turn_events",
@@ -192,6 +194,7 @@ pub(crate) const PIN_MEMBERS: &[&str] = &[
     "_trimmed_tool_result_ids",
     "_truncation_recovery_prompt_counts",
     "_turns_since_last_byte_adding_mutation",
+    "_unadmitted_tool_calls",
     "_verification_lifecycle",
     "_wire_round_seq",
     "active_rule_paths",

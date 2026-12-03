@@ -27,9 +27,10 @@ mutable_dataclass!(
     (0, assistant_message_idx, set_assistant_message_idx),
     (1, terminal_yielded, set_terminal_yielded),
     (2, backstop_armed, set_backstop_armed),
-    (3, approval_pending, set_approval_pending),
-    (4, terminal_tool_completed, set_terminal_tool_completed),
-    (5, terminal_nudge_used, set_terminal_nudge_used),
+    (3, message_closed, set_message_closed),
+    (4, approval_pending, set_approval_pending),
+    (5, terminal_tool_completed, set_terminal_tool_completed),
+    (6, terminal_nudge_used, set_terminal_nudge_used),
 );
 
 mutable_dataclass!(

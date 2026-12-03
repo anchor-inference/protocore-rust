@@ -1437,6 +1437,21 @@ pub async fn stream_one_assistant_message(
         flags.with(|f| {
             f.terminal_yielded = false;
             f.backstop_armed = false;
+            f.message_closed = false;
+        });
+        // What the last message admitted does not carry over: the limit is per
+        // message, and call ids repeat from one message to the next.
+        engine.slots().with_unwitnessed(|r: &mut dispatch::RoundState| {
+            r.unadmitted_tool_calls.clear();
+            if r.message_calls_carried {
+                // The message the last one asked for again after a call it cut -
+                // or the one a run re-driven in the middle of a resume enters
+                // again: the same fan-out, so it spends what is left of that
+                // limit. Only one message inherits it.
+                r.message_calls_carried = false;
+            } else {
+                r.message_calls_admitted = 0;
+            }
         });
         let mut pending_tool_calls: Vec<ToolCall> = Vec::new();
         let mut history_tool_calls: Vec<ToolCall> = Vec::new();
@@ -1587,6 +1602,10 @@ pub async fn stream_one_assistant_message(
                         continue;
                     }
                     TurnDirective::EndTurn => {
+                        // The message a held resume was re-streaming ends here,
+                        // so the wind-down's message (or the end of the run) does
+                        // not inherit its count.
+                        dispatch::release_message_calls(engine);
                         let f = flags.snapshot();
                         if f.terminal_yielded || f.backstop_armed {
                             if outcome.rebuild_context {
@@ -1613,8 +1632,10 @@ pub async fn stream_one_assistant_message(
             // (`:3851-3884`).
             let partial = recovery::partial_recorder(engine, &result);
             let (calls, finish) = (result.tool_calls.clone(), result.finish_reason.clone());
+            // Whitespace ahead of the calls is not prose a resume could carry on
+            // from.
             let (text_emitted, reasoning_emitted) = (
-                !result.text_buffer.is_empty(),
+                !crate::runtime::query_engine::history::py_blank(&result.text_buffer),
                 !result.reasoning_buffer.is_empty(),
             );
             let checkpoint = offered_cancel_checkpoint(engine, &flags, &policies);
@@ -1651,7 +1672,7 @@ pub async fn stream_one_assistant_message(
                     if f.terminal_tool_completed {
                         return complete_via_terminal_tool(engine, cx, &flags, &policies).await;
                     }
-                    if f.terminal_yielded || f.backstop_armed {
+                    if f.terminal_yielded || f.backstop_armed || f.message_closed {
                         if outcome.rebuild_context {
                             current_context =
                                 recovery::rebuild_context_for_recovery(engine, cx).await?;
@@ -1706,6 +1727,9 @@ pub async fn stream_one_assistant_message(
                 // Something to act on ends the recovery stretch.
                 engine.settle_recovery_budget(Some(cx))?;
             }
+            // The message settled, so a resume of it is over: what it spent is
+            // no longer lent to whatever opens next.
+            dispatch::release_message_calls(engine);
             break result;
         };
 
@@ -1718,7 +1742,11 @@ pub async fn stream_one_assistant_message(
             obj(json!({
                 "assistant_message_idx": f.assistant_message_idx,
                 "finish_reason": stream_result.finish_reason,
-                "tool_call_count": pending_tool_calls.len(),
+                "tool_call_count": if f.message_closed {
+                    stream_result.tool_calls.len()
+                } else {
+                    pending_tool_calls.len()
+                },
                 "terminal": f.terminal_yielded,
             })),
         )
@@ -1730,6 +1758,31 @@ pub async fn stream_one_assistant_message(
             return Ok(());
         }
         if f.backstop_armed {
+            continue;
+        }
+
+        // A message the output cap cut and a policy closed as an ordinary one:
+        // its calls are answered, so the next message opens at the top of the
+        // loop, where the run's bounds are read before it does.
+        if f.message_closed {
+            // The provider answered with something the run acted on, which ends
+            // the recovery stretch the same way a normal completion does.
+            engine.settle_recovery_budget(Some(cx))?;
+            previous_tool_results_ready_at = Some(ready_now(engine));
+            engine
+                .slots()
+                .with_unwitnessed(|r: &mut dispatch::RoundState| r.unadmitted_tool_calls.clear());
+            let mut end = MessageEnd {
+                max_messages,
+                current_context,
+                leave: false,
+            };
+            end_message_with_results(engine, cx, &flags, &policies, &mut end).await?;
+            max_messages = end.max_messages;
+            current_context = end.current_context;
+            if end.leave {
+                return Ok(());
+            }
             continue;
         }
 
@@ -1831,8 +1884,32 @@ pub async fn stream_one_assistant_message(
             TurnDirective::EndTurn => {
                 if flags.snapshot().terminal_tool_completed {
                     complete_via_terminal_tool(engine, cx, &flags, &policies).await?;
+                    return Ok(());
                 }
-                return Ok(());
+                if !flags.snapshot().message_closed {
+                    return Ok(());
+                }
+                // A call the model cut under an ordinary finish: the siblings ran
+                // and the cut calls are answered, so the message ends where every
+                // message that made tool calls ends.
+                previous_tool_results_ready_at = Some(ready_now(engine));
+                engine
+                    .slots()
+                    .with_unwitnessed(|r: &mut dispatch::RoundState| {
+                        r.unadmitted_tool_calls.clear();
+                    });
+                let mut end = MessageEnd {
+                    max_messages,
+                    current_context,
+                    leave: false,
+                };
+                end_message_with_results(engine, cx, &flags, &policies, &mut end).await?;
+                max_messages = end.max_messages;
+                current_context = end.current_context;
+                if end.leave {
+                    return Ok(());
+                }
+                continue;
             }
             TurnDirective::RestartTurn => {
                 previous_tool_results_ready_at = Some(ready_now(engine));
@@ -1926,65 +2003,118 @@ pub async fn stream_one_assistant_message(
 
         // ── message_stop (tool_use) between messages (`:4818-4828`).
         previous_tool_results_ready_at = Some(ready_now(engine));
-        let usage = engine.total_usage();
-        let stop = turn_event(
-            engine,
-            EventType::MessageStop,
-            obj(json!({
-                "turn_id": engine.turn_id(),
-                "stop_reason": StopReason::ToolUse.as_str(),
-                "tokens_used": tokens_used_payload(&usage),
-                "cache_hit_rate": usage.this_turn_cache_hit_rate(),
-            })),
-        );
-        yield_event(engine, cx, stop).await?;
-
-        // The compaction gate after the results landed (`:4833-4855`).
-        if engine.rc().compaction_per_iteration_enabled {
-            let snapshot = engine.history();
-            let estimate = engine.estimate_history(&snapshot);
-            compaction_round::calibrate_near_compaction_trigger(engine, cx, &estimate).await?;
+        let mut end = MessageEnd {
+            max_messages,
+            current_context,
+            leave: false,
+        };
+        end_message_with_results(engine, cx, &flags, &policies, &mut end).await?;
+        max_messages = end.max_messages;
+        current_context = end.current_context;
+        if end.leave {
+            return Ok(());
         }
-        let outcome = policies::consult(
-            engine,
-            cx,
-            &policies,
-            &flags,
-            TurnCoordinate::IterationEnd,
-            |_| {},
-        )
-        .await?;
-        max_messages = turn_budget_after(&outcome, max_messages, &flags);
-        match after_seam(engine, cx, &outcome, &mut current_context).await? {
-            Some(Next::Return) => return Ok(()),
-            Some(Next::NextMessage) => continue,
-            None => {}
-        }
-        let outcome = policies::consult(
-            engine,
-            cx,
-            &policies,
-            &flags,
-            TurnCoordinate::TurnEnd,
-            |t| t.dispatched_tools = true,
-        )
-        .await?;
-        max_messages = turn_budget_after(&outcome, max_messages, &flags);
-        match after_seam(engine, cx, &outcome, &mut current_context).await? {
-            Some(Next::Return) => return Ok(()),
-            Some(Next::NextMessage) => continue,
-            None => {}
-        }
-
-        // ── The next message's context (`:4858-4875`).
-        resume::reload_live_control(engine, cx).await?;
-        background::background_wake_events(engine, cx).await?;
-        if let Some(evt) = resume::inject_steer_into_history(engine)? {
-            yield_event(engine, cx, evt).await?;
-            resume::persist_live_control(engine, cx).await?;
-        }
-        current_context = RoundContext::next(engine, cx).await?;
     }
+}
+
+/// `_MessageEnd` (`query.py:5031`): what the end of an assistant message that
+/// made tool calls leaves behind.
+///
+/// The driver owns the turn budget and the context the next stream is built
+/// from; [`end_message_with_results`] moves them on, and says whether the
+/// driver is to return instead of opening another message.
+pub struct MessageEnd {
+    /// The turn budget.
+    pub max_messages: i64,
+    /// The context the next stream is built from.
+    pub current_context: RoundContext,
+    /// Whether the driver returns instead of opening another message.
+    pub leave: bool,
+}
+
+/// `_end_message_with_results(engine, flags, policies, end)` (`query.py:5042`):
+/// the end every assistant message that made tool calls goes through.
+///
+/// Its results are in history and the next stream is about to be built from
+/// all of it: the seam where the transcript grows, so the one the
+/// per-iteration compaction gate, the turn-end policies and the steer
+/// injection sit at. A message the output cap cut and a policy closed as an
+/// ordinary one ends here too - it is the message that appended the most.
+pub async fn end_message_with_results(
+    engine: &QueryEngine,
+    cx: &mut CallCx,
+    flags: &TurnFlagsCell,
+    policies: &TurnPolicyRegistry,
+    end: &mut MessageEnd,
+) -> Result<(), TurnError> {
+    let usage = engine.total_usage();
+    let stop = turn_event(
+        engine,
+        EventType::MessageStop,
+        obj(json!({
+            "turn_id": engine.turn_id(),
+            "stop_reason": StopReason::ToolUse.as_str(),
+            "tokens_used": tokens_used_payload(&usage),
+            "cache_hit_rate": usage.this_turn_cache_hit_rate(),
+        })),
+    );
+    yield_event(engine, cx, stop).await?;
+
+    // The compaction gate after the results landed (`:4833-4855`).
+    if engine.rc().compaction_per_iteration_enabled {
+        let snapshot = engine.history();
+        let estimate = engine.estimate_history(&snapshot);
+        compaction_round::calibrate_near_compaction_trigger(engine, cx, &estimate).await?;
+    }
+    let outcome = policies::consult(
+        engine,
+        cx,
+        policies,
+        flags,
+        TurnCoordinate::IterationEnd,
+        |_| {},
+    )
+    .await?;
+    end.max_messages = turn_budget_after(&outcome, end.max_messages, flags);
+    match after_seam(engine, cx, &outcome, &mut end.current_context).await? {
+        Some(Next::Return) => {
+            end.leave = true;
+            return Ok(());
+        }
+        Some(Next::NextMessage) => return Ok(()),
+        None => {}
+    }
+    let outcome = policies::consult(
+        engine,
+        cx,
+        policies,
+        flags,
+        TurnCoordinate::TurnEnd,
+        |t| t.dispatched_tools = true,
+    )
+    .await?;
+    end.max_messages = turn_budget_after(&outcome, end.max_messages, flags);
+    match after_seam(engine, cx, &outcome, &mut end.current_context).await? {
+        Some(Next::Return) => {
+            end.leave = true;
+            return Ok(());
+        }
+        Some(Next::NextMessage) => return Ok(()),
+        None => {}
+    }
+
+    // ── The next message's context (`:4858-4875`).
+    resume::reload_live_control(engine, cx).await?;
+    background::background_wake_events(engine, cx).await?;
+    if let Some(evt) = resume::inject_steer_into_history(engine)? {
+        yield_event(engine, cx, evt).await?;
+        // The next message answers the user's steer, not the call this one cut:
+        // it opens with a limit of its own.
+        dispatch::release_message_calls(engine);
+        resume::persist_live_control(engine, cx).await?;
+    }
+    end.current_context = RoundContext::next(engine, cx).await?;
+    Ok(())
 }
 
 /// `_emit_llm_terminal(engine, exc, kind=...)` (`query.py:6300`).
@@ -2280,23 +2410,6 @@ pub fn policy_message_stop(engine: &QueryEngine, stop_reason: &str) -> TurnEvent
         engine,
         EventType::MessageStop,
         obj(json!({"turn_id": engine.turn_id(), "stop_reason": stop_reason})),
-    )
-}
-
-/// `_policy_tool_use_message_stop(engine)` (`query.py:789`): the
-/// assistant-message window a policy dispatched tools inside, closed with
-/// the usage figures the loop's own frame carries.
-pub fn policy_tool_use_message_stop(engine: &QueryEngine) -> TurnEvent {
-    let usage = engine.total_usage();
-    turn_event(
-        engine,
-        EventType::MessageStop,
-        obj(json!({
-            "turn_id": engine.turn_id(),
-            "stop_reason": "tool_use",
-            "tokens_used": tokens_used_payload(&usage),
-            "cache_hit_rate": usage.this_turn_cache_hit_rate(),
-        })),
     )
 }
 
@@ -3167,20 +3280,45 @@ pub mod policies {
         })
     }
 
-    /// `_tool_call_budget_reached(engine)` (`query.py:1139`): the run has
-    /// dispatched its whole cumulative tool-call budget, counted off the
-    /// ledger's ordinal; a subagent's engine reads its own cap.
-    pub fn tool_call_budget_reached(engine: &QueryEngine) -> bool {
+    /// `_tool_call_soft_cap(engine)` (`query.py:1132`): the run's cumulative
+    /// tool-call budget, the leader's or a subagent's own.
+    pub fn tool_call_soft_cap(engine: &QueryEngine) -> i64 {
         let rc = engine.rc();
-        let cap = if engine.config().parent_run_id.is_some() {
+        if engine.config().parent_run_id.is_some() {
             rc.subagent_tool_call_soft_cap
         } else {
             rc.leader_tool_call_soft_cap
-        };
+        }
+    }
+
+    /// `_tool_call_budget_reached(engine)` (`query.py:1141`): the run has
+    /// dispatched its whole cumulative tool-call budget, counted off the
+    /// ledger's ordinal; a subagent's engine reads its own cap.
+    pub fn tool_call_budget_reached(engine: &QueryEngine) -> bool {
+        let cap = tool_call_soft_cap(engine);
         if cap <= 0 {
             return false;
         }
         engine.with_state_host(|s| s.tool_call_ledger_seq) >= cap
+    }
+
+    /// `_tool_calls_left_in_budget(engine)` (`query.py:1156`): how many more
+    /// calls the run's budget admits, or `None` for no bound.
+    ///
+    /// Unbounded when the budget is off, when the wind-down is switched off
+    /// (the cap then withdraws nothing), and while a wind-down is already in
+    /// force: its surface holds the terminal tool alone, and that call has to
+    /// be admitted however many were made before it.
+    pub fn tool_calls_left_in_budget(engine: &QueryEngine) -> Option<i64> {
+        let cap = tool_call_soft_cap(engine);
+        if cap <= 0
+            || !crate::runtime::soft_stop::is_enabled(&engine.rc())
+            || crate::runtime::soft_stop::is_armed(engine)
+        {
+            return None;
+        }
+        let spent = engine.with_state_host(|s| s.tool_call_ledger_seq);
+        Some(cap.saturating_sub(spent).max(0))
     }
 
     /// `_emit_tool_precondition_terminal(engine)` (`query.py:8759`): the
@@ -3595,7 +3733,18 @@ pub mod policies {
             Some(core) => (*core).clone(),
             None => skeleton_core_policies(engine),
         };
-        let installed = cx.ports().turn_policies.clone();
+        let mut installed: Vec<Arc<dyn crate::ports::policy::TurnPolicy>> = Vec::new();
+        if let Some(host) = engine.host() {
+            installed.extend(host.modified_core_policies());
+        }
+        let own = cx.ports().turn_policies.clone();
+        for policy in own.iter() {
+            // What the engine installs outranks the core's own object of the
+            // same name that the host changed.
+            let name = policy.name(cx)?;
+            installed.retain(|kept| kept.name(cx).is_ok_and(|kept| kept != name));
+            installed.push(policy.clone());
+        }
         if installed.is_empty() {
             return Ok(core);
         }

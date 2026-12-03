@@ -91,6 +91,9 @@ pub struct TurnFlags {
     pub terminal_yielded: bool,
     /// Whether the forced best-effort turn after a stream failure is armed.
     pub backstop_armed: bool,
+    /// Whether a policy closed the message as an ordinary one: its calls are answered, and the
+    /// next message opens at the top of the loop.
+    pub message_closed: bool,
     /// Whether a dispatched call is parked at an approval gate.
     pub approval_pending: bool,
     /// Whether a terminal tool ended the turn.

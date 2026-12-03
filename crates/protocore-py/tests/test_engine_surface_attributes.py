@@ -181,14 +181,18 @@ def test_the_turns_private_records_are_the_engines_state() -> None:
     engine = _engine()
     engine._loop_guard_nudge_count = 2
     engine._last_dispatched_prompt = ("m", 120)
-    engine._over_cap_tool_call_ids = {"c1"}
+    engine._unadmitted_tool_calls = {"c1": "per_message"}
+    engine._message_calls_admitted = 4
+    engine._message_calls_carried = True
     engine._rules_first_tool_call_ids = {"c2": "g"}
     engine._truncation_recovery_prompt_counts = {"Write": 1}
     engine._pending_tool_call_names = {"c3": "Read"}
     engine._tool_call_ledger = [{"tool": "Read", "ok": True}]
     assert engine._loop_guard_nudge_count == 2
     assert engine._last_dispatched_prompt == ("m", 120)
-    assert engine._over_cap_tool_call_ids == {"c1"}
+    assert engine._unadmitted_tool_calls == {"c1": "per_message"}
+    assert engine._message_calls_admitted == 4
+    assert engine._message_calls_carried is True
     assert engine._rules_first_tool_call_ids == {"c2": "g"}
     assert engine._truncation_recovery_prompt_counts == {"Write": 1}
     assert engine.tool_name_for("c3") == "Read"

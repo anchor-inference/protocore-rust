@@ -33,10 +33,11 @@ use protocore::runtime::turn_policies::terminal_nudge::{
     ForcedTerminalCall, TerminalNudgePolicy, complete_with_reason,
 };
 use protocore::runtime::turn_policies::truncated_tool_call::{
-    TruncatedToolCallArgs, TruncatedToolCallRecoveryPolicy,
+    CallAdmission, TruncatedToolCallArgs, TruncatedToolCallRecoveryPolicy,
 };
 use protocore::runtime::turn_policies::{PolicyStop, VecSink};
 use rig::*;
+use indexmap::IndexMap;
 use serde_json::{Map, json};
 
 // ---- terminal_nudge ---------------------------------------------------
@@ -611,14 +612,10 @@ fn trunc(rc: LoopConstants) -> Trunc {
                 Ok(terminal.with(|t| *t) && id == "term")
             })
         },
+        admit: admit_all(&log),
+        carry_message_calls: effect(&log, "carry_message_calls"),
+        release_message_calls: effect(&log, "release_message_calls"),
         pair_orphans: effect(&log, "pair_orphans"),
-        tool_use_stop: {
-            let log = log.clone();
-            Arc::new(move |_, _| {
-                note(&log, "tool_use_stop");
-                Ok(tag_event("tool_use_stop"))
-            })
-        },
         recovery_result_event: {
             let log = log.clone();
             Arc::new(move |_, _, id, message| {
@@ -633,6 +630,15 @@ fn trunc(rc: LoopConstants) -> Trunc {
         terminal,
         policy,
     }
+}
+
+/// An admission that lets every call run and logs `admit:<n>`.
+fn admit_all(log: &Log) -> CallAdmission {
+    let log = log.clone();
+    Arc::new(move |_, _, calls| {
+        note(&log, format!("admit:{}", calls.len()));
+        Ok(IndexMap::new())
+    })
 }
 
 fn cut(id: &str) -> ToolCall {
@@ -677,11 +683,11 @@ fn a_call_cut_by_the_output_cap_is_not_this_policys() {
 }
 
 #[test]
-fn a_cut_call_is_answered_with_a_two_language_instruction_and_the_turn_restarts() {
+fn a_cut_call_is_answered_with_a_two_language_instruction_and_the_message_closes() {
     let t = trunc(LoopConstants::default());
     let turn = round(&t, vec![cut("c1")]);
     let events = t.rig.apply(&t.policy, &turn);
-    assert_eq!(tags(&events), ["recovery_result:c1", "tool_use_stop"]);
+    assert_eq!(tags(&events), ["recovery_result:c1"]);
     // Render context: the partial length is the dumped arguments in code points.
     let (name, ctx) = t.rig.run.with(|run| run.prompts[0].clone());
     assert_eq!(name, "tool_call_truncation_recovery_en");
@@ -719,12 +725,26 @@ fn a_cut_call_is_answered_with_a_two_language_instruction_and_the_turn_restarts(
             .calls()
             .contains(&"forget_tool_name:c1".to_owned())
     );
-    assert_eq!(t.rig.run.with(|run| run.snapshots_persisted), 1);
+    // The answers, then the message's own snapshot: it ends as an ordinary
+    // message that made tool calls.
+    assert_eq!(t.rig.run.with(|run| run.snapshots_persisted), 2);
     let got = outcome(&turn);
-    assert_eq!(got.directive, TurnDirective::RestartTurn);
-    assert!(got.rebuild_context);
+    assert_eq!(got.directive, TurnDirective::EndTurn);
+    assert!(!got.rebuild_context);
     assert_eq!(got.reason, "tool_call_truncated");
+    assert!(turn.flags.with(|f| f.message_closed));
     assert_eq!(t.recoveries.with(|n| *n), 1);
+    // No siblings, and the cut call's slot is carried to its re-ask.
+    assert_eq!(
+        t.rig.calls(),
+        [
+            "recoveries.read",
+            "recoveries.charge",
+            "recovery_result:c1:18",
+            "admit:0",
+            "carry_message_calls"
+        ]
+    );
 }
 
 #[test]
@@ -753,11 +773,16 @@ fn the_siblings_the_model_finished_are_dispatched_in_order_around_the_cut_one() 
             "progress:a",
             "result:a",
             "progress:b",
-            "result:b",
-            "tool_use_stop"
+            "result:b"
         ]
     );
-    assert_eq!(directive(&turn), TurnDirective::RestartTurn);
+    assert_eq!(directive(&turn), TurnDirective::EndTurn);
+    assert!(turn.flags.with(|f| f.message_closed));
+    // Admission is asked of the finished siblings only, before any of them runs.
+    let calls = t.rig.calls();
+    let admitted = calls.iter().position(|c| c == "admit:2").unwrap();
+    let first = calls.iter().position(|c| c == "dispatch:a").unwrap();
+    assert!(admitted < first);
 }
 
 #[test]
@@ -895,8 +920,10 @@ fn a_cancelled_run_releases_what_this_message_parked() {
                 }),
                 parked_event: Arc::new(|_, _, _| Ok(tag_event("parked_event"))),
                 result_is_terminal: Arc::new(|_, _, _| Ok(false)),
+                admit: admit_all(&log),
+                carry_message_calls: effect(&log, "carry_message_calls"),
+                release_message_calls: effect(&log, "release_message_calls"),
                 pair_orphans: effect(&log, "pair_orphans"),
-                tool_use_stop: Arc::new(|_, _| Ok(tag_event("tool_use_stop"))),
                 recovery_result_event: Arc::new(|_, _, id, _| {
                     Ok(tag_event(&format!("recovery_result:{id}")))
                 }),
@@ -942,11 +969,16 @@ fn a_terminal_sibling_result_pairs_the_orphans_and_ends_the_turn() {
     let got = outcome(&turn);
     assert_eq!(got.directive, TurnDirective::EndTurn);
     assert_eq!(got.reason, "terminal_tool_completed");
-    assert!(!t.rig.calls().contains(&"tool_use_stop".to_owned()));
+    // The run ends on the terminal call, so nothing asks for the cut call again.
+    assert!(!turn.flags.with(|f| f.message_closed));
+    let calls = t.rig.calls();
+    let carried = calls.iter().position(|c| c == "carry_message_calls").unwrap();
+    let released = calls.iter().position(|c| c == "release_message_calls").unwrap();
+    assert!(carried < released);
 }
 
 #[test]
-fn a_prose_gate_repair_in_the_tail_stops_the_batch_and_lets_the_round_restart() {
+fn a_prose_gate_repair_in_the_tail_stops_the_batch_and_closes_the_message() {
     let t = trunc(LoopConstants::default());
     // The dispatcher of this test leaves the prose gate's repair turn behind.
     let log = t.rig.log.clone();
@@ -977,8 +1009,10 @@ fn a_prose_gate_repair_in_the_tail_stops_the_batch_and_lets_the_round_restart() 
             park: parker(&log),
             parked_event: Arc::new(|_, _, _| Ok(tag_event("parked_event"))),
             result_is_terminal: Arc::new(|_, _, _| Ok(false)),
+            admit: admit_all(&log),
+            carry_message_calls: effect(&log, "carry_message_calls"),
+            release_message_calls: effect(&log, "release_message_calls"),
             pair_orphans: effect(&log, "pair_orphans"),
-            tool_use_stop: Arc::new(|_, _| Ok(tag_event("tool_use_stop"))),
             recovery_result_event: Arc::new(|_, _, id, _| {
                 Ok(tag_event(&format!("recovery_result:{id}")))
             }),
@@ -989,6 +1023,7 @@ fn a_prose_gate_repair_in_the_tail_stops_the_batch_and_lets_the_round_restart() 
     let events = t.rig.apply(&t.policy, &turn);
     assert!(t.rig.calls().contains(&"dispatch:a".to_owned()));
     assert!(!t.rig.calls().contains(&"dispatch:b".to_owned()));
-    assert_eq!(tags(&events).last().unwrap(), "tool_use_stop");
-    assert_eq!(directive(&turn), TurnDirective::RestartTurn);
+    assert_eq!(tags(&events).last().unwrap(), "result:a");
+    assert_eq!(directive(&turn), TurnDirective::EndTurn);
+    assert!(turn.flags.with(|f| f.message_closed));
 }

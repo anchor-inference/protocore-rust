@@ -174,6 +174,18 @@ impl<T: FromHost> FromHost for Vec<T> {
     }
 }
 
+/// A `dict[str, str]` the host returns, in its order.
+impl FromHost for indexmap::IndexMap<String, String> {
+    fn from_host(value: &Bound<'_, PyAny>) -> PyResult<Self> {
+        let dict = value.cast::<PyDict>().map_err(|_| {
+            PyTypeError::new_err("a host method returned something else where the contract says a dict")
+        })?;
+        dict.iter()
+            .map(|(key, entry)| Ok((key.extract::<String>()?, entry.extract::<String>()?)))
+            .collect()
+    }
+}
+
 impl FromHost for (String, String) {
     fn from_host(value: &Bound<'_, PyAny>) -> PyResult<Self> {
         value.extract()

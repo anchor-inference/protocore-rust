@@ -198,6 +198,14 @@ class Fakes:
             return event(name) if self.answer else None
         return f
 
+    def admit(self, name: str) -> Any:
+        def f(engine: Any, calls: Any) -> dict[str, str]:
+            self.rec(name, engine, list(calls))
+            if self.answer:
+                return {call.id: "per_message" for call in list(calls)[1:]}
+            return {}
+        return f
+
     def evs(self, name: str) -> Any:
         def f(*args: Any, **kwargs: Any) -> list[Any]:
             self.rec(name, *args, **kwargs)
@@ -320,7 +328,8 @@ class Fakes:
             "salvage": lambda: f.salvage(),
             "state_change": lambda: f.ev(param),
             "state_event": lambda: f.ev(param),
-            "tool_use_stop": lambda: f.ev(param),
+            "admit": lambda: f.admit(param),
+            "wound_down": lambda: f.pred(param),
             "transition_event": lambda: f.ev(param),
             "wind_down_budget": lambda: f.number(param, 3),
             "wind_down_finalize": lambda: f.maybe_ev(param),
@@ -358,9 +367,10 @@ SIGNATURES = {
                              "reasoning_cut_event", "enter_wind_down", "wind_down_budget", "llm_terminal",
                              "state_change", "forcing_terminal_call"],
     "LongFileConvergencePolicy": ["seal", "drive"],
-    "OutputCapRecoveryPolicy": ["recoveries", "salvage", "dispatch", "park", "parked_event",
-                                "result_is_terminal", "pair_orphans", "wind_down", "wind_down_budget",
-                                "pin_backstop", "llm_terminal", "state_event"],
+    "OutputCapRecoveryPolicy": ["recoveries", "salvage", "dispatch", "admit", "wound_down",
+                                "hold_message_calls", "release_message_calls", "park", "parked_event",
+                                "result_is_terminal", "pair_orphans", "recovery_result_event", "wind_down",
+                                "wind_down_budget", "pin_backstop", "llm_terminal", "state_event"],
     "ProviderFailurePolicy": ["advance_chain", "context_overflow", "has_preserved_answer",
                               "has_terminal_tool_result", "has_final_answer", "produced_output",
                               "preserved_finish", "wind_down", "wind_down_budget", "llm_terminal",
@@ -374,8 +384,9 @@ SIGNATURES = {
                           "wind_down_finalize", "pair_orphans", "transition_event", "message_stop",
                           "log_output_budget_exhausted"],
     "TerminalToolFinishPolicy": ["pair_orphans"],
-    "TruncatedToolCallRecoveryPolicy": ["recoveries", "llm_terminal", "dispatch", "park", "parked_event",
-                                        "result_is_terminal", "pair_orphans", "tool_use_stop",
+    "TruncatedToolCallRecoveryPolicy": ["recoveries", "llm_terminal", "dispatch", "admit",
+                                        "carry_message_calls", "release_message_calls", "park",
+                                        "parked_event", "result_is_terminal", "pair_orphans",
                                         "recovery_result_event"],
 }
 

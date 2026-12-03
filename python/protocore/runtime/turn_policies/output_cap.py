@@ -27,6 +27,23 @@ the cap, lands bytes, and the convergence driver can take over from there.
 Either way the siblings the model DID finish in the same message are
 dispatched: the truncation is one call's problem.
 
+**Cut while fanning out.** A message that is nothing but tool calls — no
+prose, no write that could be resumed in chunks — and that reaches the
+per-message limit before the cap cuts it is not resumed. Resuming it asks for
+the same fan-out again, with a whole new recovery count each time. It closes
+as an ordinary message instead, after the calls the run's admission lets
+through have run, so the tool-call budget and the wind-down are read before
+the next message opens. A message with prose closes the same way when none of
+its calls can run — the run's budget refused some, every sibling was refused,
+or the wind-down has withdrawn every tool it names, a message holding only the
+cut call included — since a resume would ask for them again. A write that could
+be resumed in chunks, or whose surviving body can be landed, is resumed whatever
+else the message held.
+
+Every sibling dispatched here is held to the same admission as the driver's
+own dispatch: a message may not run more calls through a recovery than it
+could have run without one.
+
 Both shapes debit the same per-message count, because they are the same
 budget being spent twice. Past it the run winds down — a model that packed an
 oversized call on every round is asked for a compact answer on a surface with
@@ -38,6 +55,7 @@ from collections.abc import AsyncIterator, Callable, Sequence
 from dataclasses import dataclass
 from typing import Any
 from protocore.contracts.llm import MaxOutputTokensExhausted
+from protocore.contracts.runtime_constants import override_text
 from protocore.contracts.turn_policy import (
     TurnContext,
     TurnCoordinate,
@@ -51,6 +69,7 @@ from protocore.contracts.types import (
     MessageRole,
     TextBlock,
     ToolCall,
+    ToolResultBlock,
 )
 from protocore.runtime import forced_terminal as _forced_terminal
 from protocore.runtime import soft_stop as _soft_stop
@@ -69,12 +88,17 @@ from protocore.runtime.turn_policies.sibling_walk import (
     prose_gate_just_injected,
 )
 from protocore.runtime.turn_policies.truncated_tool_call import (
+    NOT_ADMITTED_BUDGET,
+    CallAdmission,
     ParkedAnnouncer,
+    RecoveryResultEvent,
     ResultIsTerminal,
 )
 from protocore._rs.runtime.turn_policies.output_cap import RESUME_PROMPT as RESUME_PROMPT
 from protocore._rs.runtime.turn_policies.output_cap import TruncationSalvage as TruncationSalvage
 StatePayloadEvent = Callable[[Any, dict[str, Any]], TurnEvent]
+CallsRefused = Callable[[Any, Sequence[ToolCall]], bool]
 BackstopPin = Callable[[Any], None]
+MessageCallsMark = Callable[[Any], None]
 from protocore._rs.runtime.turn_policies.output_cap import OutputCapRecoveryPolicy as OutputCapRecoveryPolicy
 __all__ = ["RESUME_PROMPT", "OutputCapRecoveryPolicy", "TruncationSalvage"]

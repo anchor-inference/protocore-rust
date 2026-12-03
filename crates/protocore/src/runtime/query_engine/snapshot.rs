@@ -975,6 +975,14 @@ fn assemble(
         "tool_call_ledger_truncated",
         Value::Bool(state_fields.tool_call_ledger_truncated),
     );
+    // `self._message_calls_admitted`, `self._message_calls_carried`
+    // (`query_engine.py:3442-3445`): the message in flight's admitted calls
+    // and whether the next message inherits them.
+    put(
+        "message_calls_admitted",
+        slot_field("message_calls_admitted"),
+    );
+    put("message_calls_carried", slot_field("message_calls_carried"));
     // `self._soft_stop_cause`, `self._soft_stop_stage` (`:3368-3369`).
     put("soft_stop_cause", slot_field("soft_stop_cause"));
     put("soft_stop_stage", slot_field("soft_stop_stage"));

@@ -9,7 +9,8 @@
 //!   `_last_dispatched_prompt`, `_idle_compaction_probe`, `_tool_call_ledger`,
 //!   `_verification_lifecycle`;
 //! * over the round slot (`query::dispatch::RoundState`):
-//!   `_over_cap_tool_call_ids`, `_rules_first_tool_call_ids`,
+//!   `_unadmitted_tool_calls`, `_message_calls_admitted`,
+//!   `_message_calls_carried`, `_rules_first_tool_call_ids`,
 //!   `_truncation_recovery_prompt_counts`;
 //! * over their own slots: `_pending_tool_call_names`
 //!   (`query::stream::PendingToolCallNames`), `_skill_loaded_bundles`
@@ -32,12 +33,12 @@
 //! engine object as a value the state cannot hold (`core::HELD`), so the
 //! engine refuses to be used until `del` or a re-arm lets go of it.
 
-use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::collections::{BTreeMap, HashMap};
 
 use pyo3::IntoPyObjectExt;
 use pyo3::exceptions::{PyTypeError, PyValueError};
 use pyo3::prelude::*;
-use pyo3::types::{PyBool, PyDict, PyList, PySet, PyString, PyTuple};
+use pyo3::types::{PyBool, PyDict, PyList, PyString, PyTuple};
 use serde_json::{Map, Value};
 
 use protocore::runtime::query::dispatch::RoundState;
@@ -76,13 +77,6 @@ fn str_int_pairs(value: &Bound<'_, PyAny>) -> PyResult<Vec<(String, i64)>> {
     dict.iter()
         .map(|(k, v)| Ok((text(&k)?, int(&v)?)))
         .collect()
-}
-
-fn str_set(value: &Bound<'_, PyAny>) -> PyResult<BTreeSet<String>> {
-    if !value.is_instance_of::<PySet>() {
-        return Err(PyTypeError::new_err("not a set"));
-    }
-    value.try_iter()?.map(|item| text(&item?)).collect()
 }
 
 // --- over EngineState ----------------------------------------------------------
@@ -200,14 +194,48 @@ fn set_lifecycle(engine: &QueryEngine, value: &Bound<'_, PyAny>) -> PyResult<()>
 
 // --- over the round slot ------------------------------------------------------
 
-fn get_over_cap(engine: &QueryEngine, py: Python<'_>) -> PyResult<Py<PyAny>> {
-    let ids = round(engine, |r| r.over_cap_tool_call_ids.clone());
-    Ok(PySet::new(py, ids)?.into_any().unbind())
+fn get_unadmitted(engine: &QueryEngine, py: Python<'_>) -> PyResult<Py<PyAny>> {
+    let calls = round(engine, |r| r.unadmitted_tool_calls.clone());
+    let dict = PyDict::new(py);
+    for (id, reason) in calls {
+        dict.set_item(id, reason)?;
+    }
+    Ok(dict.into_any().unbind())
 }
 
-fn set_over_cap(engine: &QueryEngine, value: &Bound<'_, PyAny>) -> PyResult<()> {
-    let ids = str_set(value)?;
-    round(engine, |r| r.over_cap_tool_call_ids = ids);
+fn set_unadmitted(engine: &QueryEngine, value: &Bound<'_, PyAny>) -> PyResult<()> {
+    let calls = value
+        .cast::<PyDict>()?
+        .iter()
+        .map(|(k, v)| Ok((text(&k)?, text(&v)?)))
+        .collect::<PyResult<indexmap::IndexMap<_, _>>>()?;
+    round(engine, |r| r.unadmitted_tool_calls = calls);
+    Ok(())
+}
+
+fn get_message_calls_admitted(engine: &QueryEngine, py: Python<'_>) -> PyResult<Py<PyAny>> {
+    round(engine, |r| r.message_calls_admitted).into_py_any(py)
+}
+
+fn set_message_calls_admitted(engine: &QueryEngine, value: &Bound<'_, PyAny>) -> PyResult<()> {
+    let count = int(value)?;
+    round(engine, |r| r.message_calls_admitted = count);
+    Ok(())
+}
+
+fn get_message_calls_carried(engine: &QueryEngine, py: Python<'_>) -> PyResult<Py<PyAny>> {
+    Ok(PyBool::new(py, round(engine, |r| r.message_calls_carried))
+        .to_owned()
+        .into_any()
+        .unbind())
+}
+
+fn set_message_calls_carried(engine: &QueryEngine, value: &Bound<'_, PyAny>) -> PyResult<()> {
+    let flag = value
+        .cast::<PyBool>()
+        .map_err(|_| PyTypeError::new_err("not a bool"))?
+        .is_true();
+    round(engine, |r| r.message_calls_carried = flag);
     Ok(())
 }
 
@@ -590,7 +618,7 @@ history_reference_slot!(
 );
 
 pub(crate) fn register_all(py: Python<'_>) -> PyResult<()> {
-    let slots: [(&'static str, SlotGet, SlotSet); 25] = [
+    let slots: [(&'static str, SlotGet, SlotSet); 27] = [
         ("_exact_token_counts", get_exact_counts, set_exact_counts),
         ("last_heartbeat_ms", get_heartbeat, set_heartbeat),
         ("_live_model_name", get_live_model, set_live_model),
@@ -614,7 +642,17 @@ pub(crate) fn register_all(py: Python<'_>) -> PyResult<()> {
         ("_last_dispatched_prompt", get_dispatched, set_dispatched),
         ("_tool_call_ledger", get_ledger, set_ledger),
         ("_verification_lifecycle", get_lifecycle, set_lifecycle),
-        ("_over_cap_tool_call_ids", get_over_cap, set_over_cap),
+        ("_unadmitted_tool_calls", get_unadmitted, set_unadmitted),
+        (
+            "_message_calls_admitted",
+            get_message_calls_admitted,
+            set_message_calls_admitted,
+        ),
+        (
+            "_message_calls_carried",
+            get_message_calls_carried,
+            set_message_calls_carried,
+        ),
         (
             "_rules_first_tool_call_ids",
             get_rules_first,
