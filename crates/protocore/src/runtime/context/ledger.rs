@@ -474,6 +474,7 @@ pub(crate) fn py_str_json(value: &Value) -> String {
 /// What Python raises where the pin reads a persisted ledger and a value is
 /// not one `int()` / `float()` takes.
 #[derive(Clone, Debug, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum LedgerValueError {
     /// A `ValueError`: the text of a string that is no number.
     Value(String),

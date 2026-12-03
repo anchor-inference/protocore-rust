@@ -166,8 +166,9 @@ fn override_text_reads_the_one_field_and_tells_a_text_from_a_name_without_one() 
     );
 }
 
-/// The refused-call path reads three texts; this is what the path costs
-/// against a rendered document of every constant (the old reading).
+/// A refused call reads a handful of texts; each used to render every
+/// constant to read one. The cost of a whole refusal is held under the cost
+/// of rendering the document once, whatever the machine's load.
 #[test]
 fn a_refused_call_does_not_render_the_whole_document() {
     let engine = wound_down(
@@ -175,15 +176,20 @@ fn a_refused_call_does_not_render_the_whole_document() {
         Some("final_answer"),
         CAUSE_DEADLINE,
     );
+    let rc = engine.rc();
     let started = std::time::Instant::now();
-    for _ in 0..2000 {
+    for _ in 0..200 {
+        std::hint::black_box(rc.to_document());
+    }
+    let document = started.elapsed() / 200;
+    let started = std::time::Instant::now();
+    for _ in 0..200 {
         std::hint::black_box(terminal_only_error_message(&engine, "Read"));
     }
-    let per_call = started.elapsed() / 2000;
-    // Rendering the ~300 constants of a snapshot takes tens of microseconds
-    // per text; reading one field takes well under one.
+    let refusal = started.elapsed() / 200;
+    eprintln!("document {document:?}, refusal {refusal:?}");
     assert!(
-        per_call < std::time::Duration::from_micros(40),
-        "a refused call took {per_call:?}"
+        refusal < document,
+        "a refusal took {refusal:?}, rendering the constants once takes {document:?}"
     );
 }

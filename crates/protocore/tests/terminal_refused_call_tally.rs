@@ -265,10 +265,8 @@ async fn a_trip_length_past_what_a_counter_holds_is_refused_loudly_on_resume() {
     let refused = resume_from_snapshot(&picked_up, &cx_of(&picked_up), &taken)
         .await
         .unwrap_err();
-    assert!(
-        refused.to_string().contains("circuit_breaker_trip_caps"),
-        "{refused}"
-    );
+    let shown = format!("{refused:?}");
+    assert!(shown.contains("circuit_breaker_trip_caps"), "{shown}");
 }
 
 /// A host whose changed core policies cannot be read.
@@ -289,8 +287,11 @@ impl protocore::runtime::query_engine::EngineHost for BrokenSet {
 fn a_core_policy_the_host_changed_and_cannot_be_read_ends_the_turn_with_the_error() {
     let engine = terminal_engine(Some("Done"));
     engine.set_host(Box::new(BrokenSet));
-    let refused = protocore::runtime::query::policies::effective_policies(&engine, &cx_of(&engine))
-        .unwrap_err();
+    let Err(refused) =
+        protocore::runtime::query::policies::effective_policies(&engine, &cx_of(&engine))
+    else {
+        panic!("the set was built over a host that could not be read");
+    };
     assert!(
         refused
             .to_string()

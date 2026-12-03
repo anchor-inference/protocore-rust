@@ -339,7 +339,12 @@ async fn a_fan_out_past_the_limit_is_cut_where_the_admission_refuses_the_first_c
     });
     r.llm
         .queue_scripted_stream(fan_out("n", 30, None, "tool_use"));
-    r.llm.queue_response("done", protocore::contracts::types::StopReason::EndTurn, 1, 1);
+    r.llm.queue_response(
+        "done",
+        protocore::contracts::types::StopReason::EndTurn,
+        1,
+        1,
+    );
     let events = run(&r).await;
 
     // The calls the admission runs, and the first one past them, which tells

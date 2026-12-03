@@ -629,8 +629,8 @@ fn watched(
 /// The error `int()` / `float()` raise on a value of a persisted ledger.
 fn ledger_error(error: core::LedgerValueError) -> PyErr {
     match error {
-        core::LedgerValueError::Value(text) => pyo3::exceptions::PyValueError::new_err(text),
         core::LedgerValueError::Type(text) => pyo3::exceptions::PyTypeError::new_err(text),
+        other => pyo3::exceptions::PyValueError::new_err(other.message().to_owned()),
     }
 }
 
