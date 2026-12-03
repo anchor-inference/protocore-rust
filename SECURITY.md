@@ -2,7 +2,7 @@
 
 ## Supported versions
 
-The project is pre-release. Only the latest version (`2.0.0b2`) receives
+The project is pre-release. Only the latest version (`2.0.0b9`) receives
 security fixes; there are no maintained back-branches.
 
 ## Reporting a vulnerability

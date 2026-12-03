@@ -1,6 +1,6 @@
 Metadata-Version: 2.1
 Name: protocore
-Version: 2.0.0b2
+Version: 2.0.0b9
 Summary: Rust translation of the protocore core (github.com/anchor-inference/protocore) with a PyO3 drop-in for import protocore
 Requires-Python: >=3.12
 Requires-Dist: pydantic>=2.7
