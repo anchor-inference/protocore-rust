@@ -15,7 +15,7 @@ pub mod harness;
 use std::sync::Arc;
 
 use harness::rig;
-use protocore::contracts::run_state::{RunScopedData, RunScopedState};
+use protocore::contracts::run_state::{RunScopedData, RunScopedState, RunStateHostSync};
 use protocore::contracts::types::ToolCall;
 use protocore::exec::lock::{Level, LevelLock};
 use protocore::ports::drive::{DriveId, NativeDrive};
@@ -213,4 +213,89 @@ async fn the_tally_rides_in_the_snapshot_and_comes_back_without_what_is_owed() {
         let expected = usize::from(matches!(stored, Some(Value::Array(_))));
         assert_eq!(again.refused_tool_calls_count(), expected);
     }
+}
+
+/// A host object of the state that cannot be read.
+struct Unreadable;
+
+impl RunStateHostSync for Unreadable {
+    fn pull(&self, _cx: &CallCx) -> Result<(), PortError> {
+        Err(PortError::exception(
+            ["builtins.RuntimeError", "builtins.Exception"],
+            "the host's state cannot be read",
+        ))
+    }
+
+    fn push(&self, _cx: &CallCx) -> Result<(), PortError> {
+        Ok(())
+    }
+}
+
+#[tokio::test]
+async fn a_host_state_that_cannot_be_read_neither_raises_nor_spends_what_is_owed() {
+    let engine = terminal_engine(Some("Done"));
+    let tally = Tally::new(false);
+    engine.set_run_state(RunScopedState::new(RunScopedData {
+        refused_call_counter: Some(tally.clone()),
+        host_sync: Some(Arc::new(Unreadable)),
+        ..RunScopedData::default()
+    }));
+    soft_stop::record_refusal(&engine, "c1");
+    soft_stop::record_refusal(&engine, "c2");
+    soft_stop::report_refusals(&engine, &cx_of(&engine))
+        .await
+        .unwrap();
+    assert!(tally.calls().is_empty());
+    assert_eq!(
+        engine.with_state_host(|s| s.refused_calls_unreported),
+        2,
+        "the refusals stay owed until a read of the state goes through"
+    );
+}
+
+#[tokio::test]
+async fn a_trip_length_past_what_a_counter_holds_is_refused_loudly_on_resume() {
+    let source = terminal_engine(Some("Done"));
+    let mut taken = snapshot_of(&source);
+    taken.insert(
+        "circuit_breaker_trip_caps".into(),
+        json!({"Read": 1u64 << 60}),
+    );
+    let picked_up = terminal_engine(Some("Done"));
+    let refused = resume_from_snapshot(&picked_up, &cx_of(&picked_up), &taken)
+        .await
+        .unwrap_err();
+    let shown = format!("{refused:?}");
+    assert!(shown.contains("circuit_breaker_trip_caps"), "{shown}");
+}
+
+/// A host whose changed core policies cannot be read.
+struct BrokenSet;
+
+impl protocore::runtime::query_engine::EngineHost for BrokenSet {
+    fn modified_core_policies(
+        &self,
+    ) -> Result<Vec<Arc<dyn protocore::ports::policy::TurnPolicy>>, PortError> {
+        Err(PortError::exception(
+            ["builtins.RuntimeError", "builtins.Exception"],
+            "a core policy's attribute raised",
+        ))
+    }
+}
+
+#[test]
+fn a_core_policy_the_host_changed_and_cannot_be_read_ends_the_turn_with_the_error() {
+    let engine = terminal_engine(Some("Done"));
+    engine.set_host(Box::new(BrokenSet));
+    let Err(refused) =
+        protocore::runtime::query::policies::effective_policies(&engine, &cx_of(&engine))
+    else {
+        panic!("the set was built over a host that could not be read");
+    };
+    assert!(
+        refused
+            .to_string()
+            .contains("a core policy's attribute raised"),
+        "{refused}"
+    );
 }

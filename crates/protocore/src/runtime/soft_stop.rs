@@ -458,10 +458,24 @@ pub async fn report_refusals(engine: &QueryEngine, cx: &CallCx) -> Result<(), Po
     if pending <= 0 {
         return Ok(());
     }
-    engine.with_state_host(|s| s.refused_calls_unreported = 0);
     let state = engine.run_state();
-    // The counter is the host's, read off its object of the state now.
-    state.pull_from_host(cx)?;
+    // The counter is the host's, read off its object of the state now. The
+    // pin reads it off the state directly and never raises here: a host that
+    // cannot be read leaves the counter as the handle last held it, and the
+    // refusals stay owed until the read goes through.
+    match state.pull_from_host(cx) {
+        Ok(()) => {}
+        Err(PortError::Exception(raised)) if !raised.is_instance("protocore._rs.UnbuiltError") => {
+            tracing::warn!(
+                target: LOGGER,
+                "refused_call_counter read of the run state failed run_id={}",
+                engine.config().run_id
+            );
+            return Ok(());
+        }
+        Err(other) => return Err(other),
+    }
+    engine.with_state_host(|s| s.refused_calls_unreported = 0);
     let Some(counter) = state.with(|d| d.refused_call_counter.clone()) else {
         return Ok(());
     };

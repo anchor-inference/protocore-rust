@@ -22,7 +22,7 @@
 mod document;
 mod fields;
 
-use std::sync::Arc;
+use std::sync::{Arc, LazyLock};
 
 use serde::{Deserialize, Deserializer};
 use serde_json::{Map, Value};
@@ -43,8 +43,12 @@ pub type SharedLoopConstants = Arc<LoopConstants>;
 /// means "the default", not "say nothing": a refusal the model reads must say
 /// something.
 pub fn override_text(rc: &LoopConstants, name: &str) -> String {
-    text_or_default(rc.to_document().get(name).and_then(Value::as_str), name)
+    text_or_default(rc.text_field(name), name)
 }
+
+/// The defaults of every field, built once: the text a blank override falls
+/// back to is read off this, one field, never off a rendered document.
+static DEFAULTS: LazyLock<LoopConstants> = LazyLock::new(LoopConstants::default);
 
 /// [`override_text`] over a value read from a duck-typed constants object:
 /// `value` when it is a string with something in it, else the default of
@@ -57,12 +61,7 @@ pub fn text_or_default(value: Option<&str>, name: &str) -> String {
     {
         return value.to_owned();
     }
-    LoopConstants::default()
-        .to_document()
-        .get(name)
-        .and_then(Value::as_str)
-        .unwrap_or_default()
-        .to_owned()
+    DEFAULTS.text_field(name).unwrap_or_default().to_owned()
 }
 
 /// The provider the host implements: the latest snapshot for a tenant.

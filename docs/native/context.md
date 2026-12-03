@@ -204,6 +204,15 @@ unit has done the same or has left without a call; tier 2 and the fold both use 
 `ctx_batch_rounds.rs` counts rounds with a store that yields on every call, and
 `test_ctx_seeds_first.py` runs the pin's own node with a summariser that waits for real.
 
+A ledger a host or a seed persisted with a value `int()` or `float()` refuses
+(`"operator_dropped": "many"`, a list where a count is) is refused with the
+error the pin raises (`ValueError` / `TypeError`, its text), from
+`Ledger.from_dict`, `ledger_from_history` and the pass that reads the
+history's ledgers; assigning such a value to a field of a `Ledger` of the
+wheel raises at the assignment, where the pin's dataclass stores it and
+raises at the next read. Counts a host put at the end of `i64` saturate where
+the pin's integers have no end (`ctx_ledger_values.rs`).
+
 ## The seeded-turn re-mask
 
 A session seed carries its newest earlier turns uncut and tags every message

@@ -1002,7 +1002,9 @@ async fn seeds_first_case(case: &str, history: &[Arc<Message>], input: &Value, o
     check(
         case,
         "from history",
-        &ledger_from_history(work.iter().map(|m| m.as_ref())).to_dict(),
+        &ledger_from_history(work.iter().map(|m| m.as_ref()))
+            .unwrap()
+            .to_dict(),
         &observed["from_history"],
     );
     check(
@@ -1038,9 +1040,9 @@ fn seeded_ledger_case(case: &str, history: &[Arc<Message>], input: &Value, obser
     let mut backwards = Ledger::default();
     let reversed: Vec<Arc<Message>> = history.iter().rev().cloned().collect();
     absorb(&mut backwards, &reversed);
-    let mut earlier = Ledger::from_dict(&ledger.to_dict());
+    let mut earlier = Ledger::from_dict(&ledger.to_dict()).unwrap();
     earlier.as_earlier_run();
-    let mut merged = Ledger::from_dict(&backwards.to_dict());
+    let mut merged = Ledger::from_dict(&backwards.to_dict()).unwrap();
     merged.merge(&earlier);
     let rc = LoopConstants::default();
     let mut renders = Map::new();
@@ -1060,7 +1062,7 @@ fn seeded_ledger_case(case: &str, history: &[Arc<Message>], input: &Value, obser
         "renders": renders,
         "small_render": ledger.render(&small, Some(300)),
         "message": message.map(|m| json!({"text": m.text(), "metadata": m.metadata})),
-        "from_history": ledger_from_history(history.iter().map(|m| m.as_ref())).to_dict(),
+        "from_history": ledger_from_history(history.iter().map(|m| m.as_ref())).unwrap().to_dict(),
     });
     check(case, "seeded ledger", &got, observed);
 }

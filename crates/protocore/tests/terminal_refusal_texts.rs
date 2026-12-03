@@ -149,3 +149,47 @@ fn a_cleared_cause_reason_is_that_causes_own_default() {
     let engine = wound_down(blank, Some("final_answer"), CAUSE_MAX_TURNS);
     assert_eq!(soft_stop::refusal_reason(&engine), "turn limit reached");
 }
+
+#[test]
+fn override_text_reads_the_one_field_and_tells_a_text_from_a_name_without_one() {
+    use protocore::contracts::runtime_constants::text_or_default;
+    let rc = LoopConstants {
+        soft_stop_refusal_text: "mine".into(),
+        ..LoopConstants::default()
+    };
+    assert_eq!(override_text(&rc, "soft_stop_refusal_text"), "mine");
+    assert_eq!(override_text(&rc, "max_data_nesting_depth"), "");
+    assert_eq!(override_text(&rc, "no_such_field"), "");
+    assert_eq!(
+        text_or_default(Some(" \n"), "soft_stop_refusal_text"),
+        LoopConstants::default().soft_stop_refusal_text
+    );
+}
+
+/// A refused call reads a handful of texts; each used to render every
+/// constant to read one. The cost of a whole refusal is held under the cost
+/// of rendering the document once, whatever the machine's load.
+#[test]
+fn a_refused_call_does_not_render_the_whole_document() {
+    let engine = wound_down(
+        LoopConstants::default(),
+        Some("final_answer"),
+        CAUSE_DEADLINE,
+    );
+    let rc = engine.rc();
+    let started = std::time::Instant::now();
+    for _ in 0..200 {
+        std::hint::black_box(rc.to_document());
+    }
+    let document = started.elapsed() / 200;
+    let started = std::time::Instant::now();
+    for _ in 0..200 {
+        std::hint::black_box(terminal_only_error_message(&engine, "Read"));
+    }
+    let refusal = started.elapsed() / 200;
+    eprintln!("document {document:?}, refusal {refusal:?}");
+    assert!(
+        refusal < document,
+        "a refusal took {refusal:?}, rendering the constants once takes {document:?}"
+    );
+}
