@@ -11,8 +11,8 @@ use std::sync::{Arc, OnceLock};
 use serde_json::{Value, json};
 
 use super::summariser::{
-    CompactionModel, CompactionStore, Exchange, FOLD_REQUEST_LINE, SummaryOutcome, budget_words,
-    prompt_context, run_summariser, store_originals,
+    CompactionModel, CompactionStore, Exchange, FOLD_REQUEST_LINE, Member, Rendezvous,
+    SummaryOutcome, budget_words, prompt_context, run_summariser_met, store_originals,
 };
 use super::tier2::{batch_starts, gather_outcomes};
 use super::units::{
@@ -247,6 +247,19 @@ pub async fn fold_span(
     members: &[Arc<Message>],
     seed_only: bool,
 ) -> Result<SummaryOutcome, PortError> {
+    fold_span_met(cx, model, store, rc, members, seed_only, None).await
+}
+
+/// [`fold_span`] as one span of a batch.
+pub(crate) async fn fold_span_met(
+    cx: &CallCx,
+    model: &CompactionModel,
+    store: &CompactionStore,
+    rc: &LoopConstants,
+    members: &[Arc<Message>],
+    seed_only: bool,
+    meeting: Option<Member>,
+) -> Result<SummaryOutcome, PortError> {
     let anchor_key = fold_anchor_key(members.iter().map(|m| m.as_ref()));
     let before_tokens: i64 = members.iter().map(|m| estimate_message_tokens(m, rc)).sum();
     let operator_count = members.iter().filter(|m| is_operator_words(m)).count();
@@ -267,7 +280,7 @@ pub async fn fold_span(
         ])),
     )?;
     let pointer = store_originals(cx, members, store, &format!("fold {anchor_key}")).await?;
-    let mut outcome = run_summariser(
+    let mut outcome = run_summariser_met(
         cx,
         model,
         rc,
@@ -283,6 +296,7 @@ pub async fn fold_span(
             messages_count: members.len(),
             pointer,
         },
+        meeting,
     )
     .await?;
     if let Some(replacement) = outcome.replacement.as_mut() {
@@ -306,8 +320,11 @@ fn fold_branch(
     rc: Arc<LoopConstants>,
     members: Vec<Arc<Message>>,
     seed_only: bool,
+    meeting: Member,
 ) -> futures::future::BoxFuture<'static, Result<SummaryOutcome, PortError>> {
-    Box::pin(async move { fold_span(&cx, &model, &store, &rc, &members, seed_only).await })
+    Box::pin(async move {
+        fold_span_met(&cx, &model, &store, &rc, &members, seed_only, Some(meeting)).await
+    })
 }
 
 /// Whether [`run_tier3_fold`] would find a span (`tier3_has_work`).
@@ -427,6 +444,7 @@ pub async fn run_tier3_fold(
         attempted += spans.len() as i64;
         for offset in batch_starts(spans.len(), batch_size)? {
             let batch = &spans[offset..(offset + batch_size as usize).min(spans.len())];
+            let meeting = Rendezvous::new(batch.len());
             let branches: Vec<_> = batch
                 .iter()
                 .map(|(start, end)| {
@@ -441,6 +459,7 @@ pub async fn run_tier3_fold(
                         shared_rc.clone(),
                         members,
                         seed_only,
+                        meeting.member(),
                     )
                 })
                 .collect();

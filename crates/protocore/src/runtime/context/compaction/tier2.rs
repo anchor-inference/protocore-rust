@@ -9,7 +9,9 @@ use std::sync::Arc;
 
 use serde_json::Value;
 
-use super::summariser::{CompactionModel, CompactionStore, SummaryOutcome, unit_branch};
+use super::summariser::{
+    CompactionModel, CompactionStore, Rendezvous, SummaryOutcome, unit_branch,
+};
 use super::units::{
     SummarisationUnit, build_summarisation_units, compaction_reference_indices,
     compaction_wrapper_floor_tokens, expected_summary_tokens, first_user_turn_index, flag_true,
@@ -443,6 +445,8 @@ pub async fn run_tier2_summarisation(
                 break 'batches;
             }
             attempted += batch.len() as i64;
+            // The calls of a batch go out together, whatever each unit's reads cost.
+            let meeting = Rendezvous::new(batch.len());
             let branches: Vec<_> = batch
                 .iter()
                 .map(|job| {
@@ -456,6 +460,7 @@ pub async fn run_tier2_summarisation(
                         job.anchor_key.clone(),
                         format!("tier2 unit anchor_idx={}", job.unit.anchor_idx),
                         job.before_tokens,
+                        meeting.member(),
                     )
                 })
                 .collect();
