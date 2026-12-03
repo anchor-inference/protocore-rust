@@ -1,7 +1,7 @@
 {
  "source": "protocore/contracts/runtime_constants.py",
  "class": "LoopConstants",
- "field_count": 281,
+ "field_count": 303,
  "long_run_loop_guard": {
   "loop_guard_enabled": true,
   "loop_guard_identical_tool_limit": 30,
@@ -612,7 +612,47 @@
     }
    },
    "json_schema_extra": null,
-   "description": "Most tool calls dispatched from one model message; 0 for no limit. Calls past it are answered with an error each, so every call still has its result, and none of them runs. A model can emit a runaway batch of identical calls — over a thousand in one message has been seen — and each would otherwise run. 24 leaves room for a genuine fan-out (reading a couple of dozen files at once) while one runaway message stays well short of the per-run tool-call soft caps."
+   "description": "Most tool calls dispatched from one model message, counted over every stream of it (a recovery that re-asks for the message, including the re-ask of a call cut under an ordinary finish, spends what is left, not a new limit); 0 for no limit. Calls past it are answered with an error each, so every call still has its result, and none of them runs. A model can emit a runaway batch of identical calls — over a thousand in one message has been seen — and each would otherwise run. 24 leaves room for a genuine fan-out (reading a couple of dozen files at once) while one runaway message stays well short of the per-run tool-call soft caps. The refusal the model reads is ``tool_call_per_message_refusal_text``."
+  },
+  {
+   "name": "tool_call_per_message_refusal_text",
+   "annotation": "str",
+   "default": "Not run: per-message tool call limit ({limit}) reached.",
+   "constraints": {},
+   "json_schema_extra": null,
+   "description": "What a call past ``max_tool_calls_per_turn`` in one model message is answered with. One short line, because a runaway message carries one per refused call. The call never ran, and it is not charged to the circuit breaker or the error streaks. ``{limit}`` is the per-message limit, ``{tool}`` the refused tool. Empty string restores the default. Per-tenant overridable."
+  },
+  {
+   "name": "tool_call_budget_refusal_text",
+   "annotation": "str",
+   "default": "Not run: tool-call budget for this run is spent.",
+   "constraints": {},
+   "json_schema_extra": null,
+   "description": "What a call past the run's tool-call budget (``leader_tool_call_soft_cap`` / ``subagent_tool_call_soft_cap``) is answered with, when the budget left in the run is smaller than the message's batch. One short line, because a runaway message carries one per refused call. The call never ran, and it is not charged to the circuit breaker or the error streaks. ``{limit}`` is the budget, ``{tool}`` the refused tool. Empty string restores the default. Per-tenant overridable."
+  },
+  {
+   "name": "tool_call_fan_out_cut_text",
+   "annotation": "str",
+   "default": "Not run: {tool} was cut off by the output limit after {count} complete tool calls in this message. Make fewer calls per message.",
+   "constraints": {},
+   "json_schema_extra": null,
+   "description": "What the call that the output limit cut is answered with, when the message held nothing but a fan-out of tool calls (no prose, no write that could be resumed in chunks). Such a message is not resumed: it closes as an ordinary message, so the tool-call budget and the wind-down are read before the next one opens. Emitted once per cut call. ``{count}`` is the number of complete calls the message made, ``{tool}`` the cut call's tool. Empty string restores the default. Per-tenant overridable."
+  },
+  {
+   "name": "tool_call_cut_alone_text",
+   "annotation": "str",
+   "default": "Not run: {tool} was cut off by the output limit, and this run no longer accepts calls to it. Answer with what you have.",
+   "constraints": {},
+   "json_schema_extra": null,
+   "description": "What the call that the output limit cut is answered with when the wind-down in force has withdrawn every tool its message names, whether or not the message held other calls: there is nothing to make fewer of, and a resume would ask for calls that are refused again, so the message closes and the wind-down carries on. ``{tool}`` is the cut call's tool. Empty string restores the default. Per-tenant overridable."
+  },
+  {
+   "name": "stream_tool_call_cut_enabled",
+   "annotation": "bool",
+   "default": true,
+   "constraints": {},
+   "json_schema_extra": null,
+   "description": "Stop reading a model message's stream once it has completed more tool calls than the admission would run in it: more than ``max_tool_calls_per_turn`` leaves room for, or than the run's tool-call budget has left. The provider request is closed, so the model stops generating calls that would only be refused (a message of over a hundred calls took a minute and the whole output cap to write). The calls kept are every call the admission would have run and the first one past them, which is answered with the usual refusal; nothing the admission would run is dropped or reordered, the message goes on as one that made tool calls, and the next message has a limit of its own. A message within the limits streams exactly as with this off; one that inherits another's count (the re-ask of a call the output cap cut, or the resume of the same message), or that comes while a wind-down is in force, is read to its end. False reads every stream to its end; the admission still refuses the calls past the limit."
   },
   {
    "name": "tool_retrieval_name_weight",
@@ -777,6 +817,61 @@
    },
    "json_schema_extra": null,
    "description": "Last-N messages kept verbatim when compaction answers a provider context-window rejection. Smaller than the routine keep window because the provider has already proven the request does not fit; the trailing message is the request being recovered."
+  },
+  {
+   "name": "compaction_seeded_turns_first_enabled",
+   "annotation": "bool",
+   "default": true,
+   "constraints": {},
+   "json_schema_extra": null,
+   "description": "When true (default), a routine compaction pass (not the recovery after a provider rejection) takes the turns the session seed carried in from earlier runs before it touches anything this run produced: Tier-2 summarising, the fold and the floor each work through seeded spans first, oldest first, and reach the run's own spans only when no seeded span is left to take. A seeded span is never joined with this run's messages, and its replacement keeps the seed tag, so it is still left out when the run is persisted. The task, the ledger, reference blocks, the kept tail and the batch of results the model has not read yet stay protected either way, and so do the newest seeded turns' final answers (an assistant message with text and no tool call that closes its turn, as the seed marks it or, in a turn without a mark, by its neighbour), up to compaction_seeded_answers_protected_share of the window: a routine pass neither summarises them nor replaces them with a floor digest. This decides the order, not the depth: the pass aims where it would with every seeded turn counted as part of what it cannot change, and stops once the prompt is there, so a pass that one seeded turn satisfies leaves the later ones. A seeded operator question is the operator's wording like any other: summarising leaves it whole, and whatever takes it first — the fold, the floor, or the recovery after a provider rejection, whatever this setting says — copies it into the ledger verbatim, in the ledger's earlier-runs section (see compaction_ledger_seeded_quote_share), before it condenses or removes it. Without it a routine pass never touches seeded turns past masking, so a seed that fills most of the window leaves the run's own tool results to be summarised or removed while the earlier turns stay whole. Set false to keep every seeded turn out of the routine tiers (kill-switch). It decides only that order: how the ledger treats what an earlier run said (a section of its own, a lower rank, a seed tag on a ledger read only from seeded messages) follows from the seed tag on a message and applies whatever this is set to."
+  },
+  {
+   "name": "compaction_seed_min_keep_turns",
+   "annotation": "int",
+   "default": 1,
+   "constraints": {
+    "ge": {
+     "value": 0,
+     "text": "0"
+    }
+   },
+   "json_schema_extra": null,
+   "description": "How many of the newest seeded turns a routine pass leaves whole when compaction_seeded_turns_first_enabled is on. A turn is a seeded operator message with the answer and tool exchanges that follow it. The default keeps the previous question and its answer, which is what a follow-up most often refers to. 0 lets the pass take every seeded turn; masking and the seed's own re-masking of its newest turn are not limited by this. Has no effect on the recovery after a provider rejection, which may compact any seeded turn."
+  },
+  {
+   "name": "compaction_seeded_answers_protected_share",
+   "annotation": "float",
+   "default": 0.25,
+   "constraints": {
+    "ge": {
+     "value": 0.0,
+     "text": "0.0"
+    },
+    "le": {
+     "value": 1.0,
+     "text": "1.0"
+    }
+   },
+   "json_schema_extra": null,
+   "description": "How much of the model context window the final answers of seeded turns may hold, newest first, while a routine pass leaves them as they were said (compaction_seeded_turns_first_enabled). An answer is what a follow-up refers to, and already the short form of its turn; but answers kept without a bound can hold the prompt over the trigger by themselves, and then the pass cannot reach its target without taking this run's own work. The share is a ceiling: a pass also keeps them only as far as the room under the trigger (less compaction_seeded_target_margin_ratio of it) that the overhead, the kept tail and the rest it cannot change leave, so a large overhead protects fewer answers, or none. The newest answers are tried first; one that does not fit in the room left is open to summarising and the floor like any other seeded span, and the older ones are still tried, so a small older answer is kept behind a large one. 0 protects none (apart from the newest compaction_seed_min_keep_turns turns, which are kept whole anyway); 1 protects every answer."
+  },
+  {
+   "name": "compaction_seeded_target_margin_ratio",
+   "annotation": "float",
+   "default": 0.05,
+   "constraints": {
+    "ge": {
+     "value": 0.0,
+     "text": "0.0"
+    },
+    "lt": {
+     "value": 1.0,
+     "text": "1.0"
+    }
+   },
+   "json_schema_extra": null,
+   "description": "When a routine pass is held at the trigger by seeded turns it may take (the part of the prompt it counts as fixed reaches the trigger only with them), it aims this fraction of the trigger below the trigger, not at it: a pass that ends exactly at the trigger is followed by another on the next iteration. 0 aims at the trigger."
   },
   {
    "name": "compaction_tracked_tool_names",
@@ -1036,6 +1131,36 @@
    },
    "json_schema_extra": null,
    "description": "Ceiling on the compaction ledger's budget, in tokens."
+  },
+  {
+   "name": "compaction_ledger_seeded_quote_share",
+   "annotation": "float",
+   "default": 0.25,
+   "constraints": {
+    "ge": {
+     "value": 0.0,
+     "text": "0.0"
+    },
+    "le": {
+     "value": 1.0,
+     "text": "1.0"
+    }
+   },
+   "json_schema_extra": null,
+   "description": "The most of the compaction ledger's budget that the operator's words from earlier runs of the session (messages the session seed carried in) may take, as a fraction of it. They are quoted verbatim in a section of their own, listed ahead of this run's words, and get only the room that this run's own quotes, identifiers, files, open tasks and failures leave unused, up to this share; the ones that do not fit are named in one omission line with where their text is kept, and that line and the section's heading are set aside before this run's values take their room, so they are never missing from a full ledger. This run's own values come first for everything else, so a long seeded session cannot push them out of the ledger. A share too small for the heading and the line, or 0, leaves earlier runs' questions out of the ledger (they stay in the transcript and the seed's summary)."
+  },
+  {
+   "name": "compaction_ledger_seeded_quote_min_tokens",
+   "annotation": "int",
+   "default": 1000,
+   "constraints": {
+    "ge": {
+     "value": 0,
+     "text": "0"
+    }
+   },
+   "json_schema_extra": null,
+   "description": "The least that the ceiling of the compaction ledger's section for the operator's words from earlier runs of the session may allow for the quotes themselves, in tokens, on top of the section's heading and its omission line. The ceiling is compaction_ledger_seeded_quote_share of the ledger's budget, and in a small ledger that is less than one ordinary question (a quarter of 1,000 tokens): the question is then named in the omission line and never shown, however much room is free. The ceiling becomes the larger of the two, so a question of up to about this size fits whole when the room is free. It reserves nothing: the quotes still get only what this run's own quotes, identifiers, files, tasks and failures leave unused, and a question longer than the room the ledger has left is cut, with the cut marked. 0 leaves the ceiling at the share; a share of 0 still leaves earlier runs' questions out of the ledger."
   },
   {
    "name": "compaction_placeholder_preview_chars",
@@ -1385,7 +1510,7 @@
     }
    },
    "json_schema_extra": null,
-   "description": "Advisory SOFT cap on the cumulative number of tool calls the LEADER agent makes in one run (NOT counting tool calls made inside subagents — those run in their own engine and are counted against ``subagent_tool_call_soft_cap`` instead). When the leader's running total reaches this, an advisory wrap-up notice is appended to the tool result nudging the agent to finalize rather than start new work, and the notice is repeated on every further call past the cap. NEVER blocks execution — the hard bounds are ``max_turns_per_run`` and ``run_max_output_tokens_budget``. 0 disables. Per-tenant overridable."
+   "description": "Cumulative number of tool calls the LEADER agent may dispatch in one run (NOT counting tool calls made inside subagents — those run in their own engine and are counted against ``subagent_tool_call_soft_cap`` instead). The count is persisted with the run, so it holds across recoveries, restarts and pods. It is enforced at admission: of one assistant message's calls only the first ``min(max_tool_calls_per_turn, calls left in the budget)`` run, and every call past that is answered as not run (``tool_call_budget_refusal_text``) without being charged to the circuit breaker, so the run never dispatches more than the cap and a parallel batch is trimmed to what is left. The wind-down starts at the next assistant message: once the running total has reached the cap (``soft_stop_enabled``) the model is told the budget is spent, every tool except the terminal one is REMOVED from its surface, and it must write its answer. Calls to the terminal tool, and to the tool that seals an open artifact, are admitted during the wind-down whatever was spent. A call refused after that is answered with a terminal-only error that names the tool-call budget as the cause. With ``soft_stop_enabled`` off the cap withdraws and trims nothing and the run continues past it; the hard bounds are then ``max_turns_per_run`` and ``run_max_output_tokens_budget``. 0 disables the cap. Per-tenant overridable."
   },
   {
    "name": "subagent_tool_call_soft_cap",
@@ -1398,7 +1523,7 @@
     }
    },
    "json_schema_extra": null,
-   "description": "Advisory SOFT cap on the cumulative number of tool calls a SUBAGENT makes within its delegated run. On reaching it the subagent gets an advisory wrap-up notice nudging it to call SubmitAnswer, and the notice is repeated on every further call past the cap. Separate from ``leader_tool_call_soft_cap`` so subagent budgets are tuned independently. NEVER blocks. 0 disables. Per-tenant overridable."
+   "description": "Cumulative number of tool calls a SUBAGENT may dispatch within its delegated run. Same mechanism as ``leader_tool_call_soft_cap``: checked at the start of each assistant turn, and once reached the subagent enters the wind-down — every tool is removed except the terminal one the host configured for it (``expected_terminal_tool``; a subagent with none keeps no tools) and it must answer from what it has. Enforced at admission, like the leader's: only as many of a message's calls run as the budget has left, and the rest are answered as not run. Separate from ``leader_tool_call_soft_cap`` so subagent budgets are tuned independently. 0 disables. Per-tenant overridable."
   },
   {
    "name": "soft_stop_enabled",
@@ -1452,6 +1577,78 @@
    "constraints": {},
    "json_schema_extra": null,
    "description": "The wind-down notice used when the cause is ``model_no_progress`` — the model kept returning reasoning with neither an answer nor a tool call. The endpoint answered every request, so the provider text (which tells the model the endpoint failed) would have it report an outage that did not happen. Empty string falls back to ``soft_stop_notice_text``. Per-tenant overridable."
+  },
+  {
+   "name": "soft_stop_refusal_text",
+   "annotation": "str",
+   "default": "tool '{tool}' execution blocked: [terminal-only mode: {reason} — call {terminal_tool} now with your best-evidence answer]",
+   "constraints": {},
+   "json_schema_extra": null,
+   "description": "What a call the wind-down refuses is answered with, when the run has a terminal tool. The call is refused because the surface was withdrawn when a bound was reached — the model reaches it from a stale schema in its own context — and a bare \"not permitted\" would leave it guessing. ``{tool}`` is the refused tool, ``{reason}`` the bound that ended the run (``soft_stop_refusal_reason_<cause>``), ``{terminal_tool}`` the one tool still callable. Empty string restores the default. Per-tenant overridable."
+  },
+  {
+   "name": "soft_stop_refusal_text_no_terminal",
+   "annotation": "str",
+   "default": "tool '{tool}' execution blocked: [the run is finishing ({reason}) and no tools remain — answer now, in plain text, with what you have already gathered]",
+   "constraints": {},
+   "json_schema_extra": null,
+   "description": "What a call the wind-down refuses is answered with, when the run has NO terminal tool: such a run ends by writing its answer, so there is nothing left to call and the model has to be told to answer instead. Placeholders as in ``soft_stop_refusal_text`` except ``{terminal_tool}``, which does not apply. Empty string restores the default. Per-tenant overridable."
+  },
+  {
+   "name": "soft_stop_refusal_reason",
+   "annotation": "str",
+   "default": "the run is winding down",
+   "constraints": {},
+   "json_schema_extra": null,
+   "description": "The ``{reason}`` given to a refused call when the wind-down names no known cause (a snapshot written by a build that kept none). A per-cause reason has its own default and does not fall back to this one. Empty string restores the default. Per-tenant overridable."
+  },
+  {
+   "name": "soft_stop_refusal_reason_tool_call_budget",
+   "annotation": "str",
+   "default": "tool-call budget spent",
+   "constraints": {},
+   "json_schema_extra": null,
+   "description": "The ``{reason}`` of a refused call when the wind-down began because the tool-call budget was spent. Empty string restores this default. Per-tenant overridable."
+  },
+  {
+   "name": "soft_stop_refusal_reason_max_turns",
+   "annotation": "str",
+   "default": "turn limit reached",
+   "constraints": {},
+   "json_schema_extra": null,
+   "description": "The ``{reason}`` of a refused call when the wind-down began because the turn limit was reached. Empty string restores this default. Per-tenant overridable."
+  },
+  {
+   "name": "soft_stop_refusal_reason_output_token_budget",
+   "annotation": "str",
+   "default": "output-token budget spent",
+   "constraints": {},
+   "json_schema_extra": null,
+   "description": "The ``{reason}`` of a refused call when the wind-down began because the output-token budget was spent. Empty string restores this default. Per-tenant overridable."
+  },
+  {
+   "name": "soft_stop_refusal_reason_deadline",
+   "annotation": "str",
+   "default": "wall-clock deadline reached",
+   "constraints": {},
+   "json_schema_extra": null,
+   "description": "The ``{reason}`` of a refused call when the wind-down began because the wall-clock deadline was reached. Empty string restores this default. Per-tenant overridable."
+  },
+  {
+   "name": "soft_stop_refusal_reason_provider_error",
+   "annotation": "str",
+   "default": "the model provider stopped answering",
+   "constraints": {},
+   "json_schema_extra": null,
+   "description": "The ``{reason}`` of a refused call when the wind-down began because the model provider failed. Empty string restores this default. Per-tenant overridable."
+  },
+  {
+   "name": "soft_stop_refusal_reason_model_no_progress",
+   "annotation": "str",
+   "default": "the run stopped making progress",
+   "constraints": {},
+   "json_schema_extra": null,
+   "description": "The ``{reason}`` of a refused call when the wind-down began because the model kept returning reasoning with neither an answer nor a tool call. Empty string restores this default. Per-tenant overridable."
   },
   {
    "name": "run_tool_call_ledger_max_entries",
@@ -1813,6 +2010,22 @@
    },
    "json_schema_extra": null,
    "description": "How many failures in a row that say the way out to a tool is down — not that the call was wrong — before the run tells the model to reach its goal by another route. Which failures those are is the host's verdict, not a wording this runtime reads: it asks the bound classifier, and a run of such verdicts on one tool collapses to a single error signature however differently each attempt was worded. Without that collapse a run can spend its whole budget retrying a tool whose transport is gone, dozens of failed calls deep, because every failure looks new to a counter that tells errors apart by their text. Independent of ``tool_dispatch_consecutive_error_cap`` so operators can fire this nudge earlier than the generic cap. The streak resets on a successful tool call or on any other error, so a brief outage does not lock the model out of the tool for the rest of the run."
+  },
+  {
+   "name": "tool_disabled_refusal_text",
+   "annotation": "str",
+   "default": "tool '{tool}' is disabled for the rest of this run after {count} consecutive failures",
+   "constraints": {},
+   "json_schema_extra": null,
+   "description": "What a call to a tool the repeated-error breaker disabled is answered with (``max_consecutive_tool_errors``). The tool is out of the run for good, which is a different fact from a deny list the operator maintains, and the model has to read it as one. ``{tool}`` is the tool, ``{count}`` the streak length that tripped the breaker for it. Empty string restores the default. Per-tenant overridable."
+  },
+  {
+   "name": "tool_disabled_refusal_text_no_count",
+   "annotation": "str",
+   "default": "tool '{tool}' is disabled for the rest of this run after repeated failures",
+   "constraints": {},
+   "json_schema_extra": null,
+   "description": "The same refusal as ``tool_disabled_refusal_text`` for a tool whose tripping streak length was not recorded (a snapshot written by a build that kept none). Empty string restores the default. Per-tenant overridable."
   },
   {
    "name": "max_consecutive_tool_errors",

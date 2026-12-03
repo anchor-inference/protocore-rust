@@ -573,6 +573,7 @@ fn spend_settlement<'py>(py: Python<'py>, s: &SpendSettlement) -> PyResult<Bound
     kwargs.set_item("raw", map(py, &s.raw)?)?;
     kwargs.set_item("cost_usd", s.cost_usd)?;
     kwargs.set_item("complete", s.complete)?;
+    kwargs.set_item("estimated", s.estimated)?;
     py.import(SPEND_MODULE)?
         .getattr("SpendSettlement")?
         .call((), Some(&kwargs))
@@ -587,6 +588,7 @@ fn usage_observation<'py>(py: Python<'py>, o: &UsageObservation) -> PyResult<Bou
     kwargs.set_item("normalized", map(py, &o.normalized)?)?;
     kwargs.set_item("duration_seconds", o.duration_seconds)?;
     kwargs.set_item("observability", context(py, &o.observability)?)?;
+    kwargs.set_item("estimated", o.estimated)?;
     py.import(PROVIDER_MODULE)?
         .getattr("UsageObservation")?
         .call((), Some(&kwargs))

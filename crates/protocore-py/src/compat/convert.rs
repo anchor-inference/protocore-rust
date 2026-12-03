@@ -509,7 +509,7 @@ fn llm_request_from_dump(py: Python<'_>, request: &c::LLMRequest) -> PyResult<Py
 }
 
 /// The fields an `LLMRequest`'s dump writes: all of them.
-const REQUEST_DUMPED: [&str; 7] = [
+const REQUEST_DUMPED: [&str; 8] = [
     "model",
     "messages",
     "tools",
@@ -517,6 +517,7 @@ const REQUEST_DUMPED: [&str; 7] = [
     "temperature",
     "extra",
     "observability",
+    "close_finished_tool_calls_after",
 ];
 
 /// The fields a `Message`'s dump writes; `reasoning_items` only when it

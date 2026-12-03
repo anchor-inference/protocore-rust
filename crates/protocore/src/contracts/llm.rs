@@ -576,6 +576,16 @@ pub struct LLMRequest {
     /// Correlation metadata for the provider's logs.
     #[serde(default)]
     pub observability: Option<LLMObservabilityContext>,
+    /// How the loop will read the stream, not what is asked: set when it will stop reading the
+    /// message once it has seen more whole tool calls than this. Once the message has begun more
+    /// calls than that, an adapter that assembles calls from a stream may send a call's
+    /// `tool_use_stop` as soon as the next call begins, instead of with the finish, when that call
+    /// and every call before it are whole; the stops still leave in the order the calls began.
+    /// `None`, or fewer calls than that, changes nothing: the message streams exactly as it would
+    /// without it. Like `observability` it is not part of the request's content, so no digest or
+    /// manifest of the request reads it, and an adapter without the behaviour ignores it.
+    #[serde(default, deserialize_with = "lax::opt_int")]
+    pub close_finished_tool_calls_after: Option<i64>,
 }
 
 impl LLMRequest {
@@ -597,12 +607,22 @@ impl LLMRequest {
             temperature: None,
             extra: Map::new(),
             observability: None,
+            close_finished_tool_calls_after: None,
         }
     }
 }
 
 impl ContractModel for LLMRequest {
     fn validate(&self) -> Result<(), String> {
+        if self
+            .close_finished_tool_calls_after
+            .is_some_and(|count| count < 0)
+        {
+            return Err(
+                "close_finished_tool_calls_after: Input should be greater than or equal to 0"
+                    .into(),
+            );
+        }
         self.messages
             .iter()
             .try_for_each(|message| message.validate())?;
@@ -825,4 +845,28 @@ impl ContractModel for VisionSupport {
         }
         Ok(())
     }
+}
+
+/// What a provider is told when the loop closes its stream as a stream cut
+/// (`StreamCutNotice`).
+///
+/// The loop stops reading a message once its tool calls are past what the
+/// admission runs, and closes the stream while the model may still be
+/// writing. A provider that accounts for the cut call on that close records
+/// here the usage it accounted for: `usage` holds the normalised token counts
+/// (`input_tokens`, `output_tokens`, `cache_read_tokens`,
+/// `cache_creation_input_tokens`), and `estimated` is `true` when the server
+/// had not reported them and they are the provider's estimate.
+///
+/// The loop adopts usage the server reported, so the run and the provider's
+/// ledger hold the same numbers. An estimate it does not adopt: the loop
+/// charges the run its own estimate of the cut message, and the provider's
+/// ledger keeps the provider's, which may differ. A provider that records
+/// nothing leaves the loop to its own estimate.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct StreamCutNotice {
+    /// The usage the provider accounted for, when it did.
+    pub usage: Option<Map<String, Value>>,
+    /// Whether `usage` is the provider's estimate.
+    pub estimated: bool,
 }

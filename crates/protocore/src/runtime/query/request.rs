@@ -119,6 +119,7 @@ pub fn build_llm_request(args: RequestArgs) -> Result<LLMRequest, UnpairedThinki
         temperature: args.temperature,
         extra,
         observability: args.observability,
+        close_finished_tool_calls_after: None,
     })
 }
 

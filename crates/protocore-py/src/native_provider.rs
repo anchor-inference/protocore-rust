@@ -34,7 +34,7 @@ mod testing;
 use std::sync::Arc;
 
 use futures::future::BoxFuture;
-use protocore::contracts::llm::{LLMRequest, LlmError, LlmErrorKind};
+use protocore::contracts::llm::{LLMRequest, LlmError, LlmErrorKind, StreamCutNotice};
 use protocore::exec::cancel::{IsCancelled, cancellable_task};
 use protocore::exec::lock::{Level, LevelLock};
 use protocore::ports::PortError;
@@ -76,6 +76,26 @@ struct Plain(Value);
 impl IntoPy for Plain {
     fn into_py(self: Box<Self>, py: Python<'_>) -> PyResult<Py<PyAny>> {
         json_to_py(py, &self.0)
+    }
+}
+
+/// The answer of a close: `None`, after what the provider settled for a
+/// stream cut was written on the notice the host's loop made.
+struct Recorded {
+    notice: Option<Py<PyAny>>,
+    recorded: StreamCutNotice,
+}
+
+impl IntoPy for Recorded {
+    fn into_py(self: Box<Self>, py: Python<'_>) -> PyResult<Py<PyAny>> {
+        if let Some(notice) = &self.notice
+            && let Some(usage) = &self.recorded.usage
+        {
+            let notice = notice.bind(py);
+            notice.setattr("usage", json_to_py(py, &Value::Object(usage.clone()))?)?;
+            notice.setattr("estimated", self.recorded.estimated)?;
+        }
+        Ok(py.None())
     }
 }
 
@@ -432,16 +452,29 @@ impl PyOpenAiStream {
 
     /// `await aclose()`: close the response, release what was not settled;
     /// nothing follows.
+    ///
+    /// Under `closing_as_stream_cut(notice)` - the task that calls this is the
+    /// one the notice is bound to - the call the model had written to is
+    /// settled, and what was settled is recorded on `notice`.
     fn aclose(&self, py: Python<'_>) -> PyResult<Py<PyAny>> {
         let slot = self.slot.clone();
+        let notice =
+            crate::bind::contracts_core::stream_cut::current_notice(py)?.map(Bound::unbind);
         awaitable(
             py,
             Box::new(move |host| {
                 Box::pin(async move {
+                    let mut recorded = StreamCutNotice::default();
                     if let Some(mut stream) = slot.with(Option::take) {
-                        stream.close(&host).await?;
+                        if notice.is_some() {
+                            stream.close_cut(&host, &mut recorded).await?;
+                        } else {
+                            stream.close(&host).await?;
+                        }
                     }
-                    Ok(Some(Box::new(Plain(Value::Null)) as Box<dyn IntoPy>))
+                    Ok(Some(
+                        Box::new(Recorded { notice, recorded }) as Box<dyn IntoPy>
+                    ))
                 })
             }),
         )

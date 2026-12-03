@@ -880,3 +880,48 @@ async fn the_api_key_is_not_in_debug_output() {
     let shown = format!("{:?}", spec(&server));
     assert!(!shown.contains("sk-test"), "{shown}");
 }
+
+#[tokio::test]
+async fn the_count_to_close_calls_after_closes_them_and_never_reaches_the_wire() {
+    let calls: Vec<String> = (0..3)
+        .map(|i| {
+            chunk(
+                json!({"tool_calls": [{"index": i, "id": format!("c{i}"),
+                    "function": {"name": "A", "arguments": "{}"}}]}),
+                None,
+            )
+        })
+        .collect();
+    let finish = chunk(json!({}), Some("tool_calls"));
+    let events: Vec<&str> = calls
+        .iter()
+        .map(String::as_str)
+        .chain(std::iter::once(finish.as_str()))
+        .collect();
+    let server = FakeServer::start(vec![Reply::sse(&events)]).await;
+    let mut hinted = request();
+    hinted.close_finished_tool_calls_after = Some(1);
+    let (deltas, error) = drain(&provider(spec(&server)), hinted).await;
+    assert!(error.is_none());
+    let head: Vec<_> = deltas
+        .iter()
+        .filter(|d| d.tool_call_id.is_some())
+        .take(4)
+        .map(|d| (d.kind, d.tool_call_id.clone().unwrap_or_default()))
+        .collect();
+    assert_eq!(
+        head,
+        [
+            (ProviderDeltaKind::ToolUseStart, "c0".to_owned()),
+            (ProviderDeltaKind::ToolUseInput, "c0".to_owned()),
+            (ProviderDeltaKind::ToolUseStop, "c0".to_owned()),
+            (ProviderDeltaKind::ToolUseStart, "c1".to_owned()),
+        ]
+    );
+    assert!(
+        !server.requests()[0]
+            .json()
+            .to_string()
+            .contains("close_finished")
+    );
+}

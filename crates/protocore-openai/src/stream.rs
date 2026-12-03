@@ -2,7 +2,7 @@
 // License, v. 2.0. If a copy of the MPL was not distributed with this
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
-//! Translation of protocore/providers/openai_compat/stream.py @ 5e0f073:
+//! Translation of protocore/providers/openai_compat/stream.py @ c5c40ff:
 //! turning a chat-completions SSE stream into the core's [`ProviderDelta`]
 //! envelopes, plus the line splitting of `httpx` (`LineDecoder`,
 //! `aiter_lines`) the reference reads the body through.
@@ -448,6 +448,8 @@ struct OpenCall {
     name: String,
     arguments: String,
     started: bool,
+    /// Its `tool_use_stop` went out before the stream ended.
+    closed: bool,
 }
 
 /// What to build a [`StreamAssembler`] with.
@@ -459,6 +461,10 @@ pub struct AssemblerOptions {
     pub keep_reasoning_details: bool,
     /// The markups in which text may hold a tool call.
     pub text_tool_calls: Vec<TextGrammar>,
+    /// Close finished calls early once more than this many calls have begun
+    /// (the request's `close_finished_tool_calls_after`); `None` never closes
+    /// a call before the stream ends.
+    pub close_finished_calls_after: Option<i64>,
 }
 
 impl Default for AssemblerOptions {
@@ -467,6 +473,7 @@ impl Default for AssemblerOptions {
             repair_partial_arguments: true,
             keep_reasoning_details: false,
             text_tool_calls: Vec::new(),
+            close_finished_calls_after: None,
         }
     }
 }
@@ -477,6 +484,7 @@ impl Default for AssemblerOptions {
 pub struct StreamAssembler {
     repair_partial_arguments: bool,
     keep_reasoning_details: bool,
+    close_finished_calls_after: Option<i64>,
     /// The usage object, once a chunk carried one.
     pub usage: Option<Map<String, Value>>,
     /// The finish reason, once a chunk carried one.
@@ -487,6 +495,7 @@ pub struct StreamAssembler {
     slot_by_index: HashMap<i64, usize>,
     stream_tag: String,
     guard: Option<TextToolCallGuard<DsmlGrammar>>,
+    generated: String,
 }
 
 fn delta_of(kind: ProviderDeltaKind) -> ProviderDelta {
@@ -502,6 +511,7 @@ impl StreamAssembler {
         Self {
             repair_partial_arguments: options.repair_partial_arguments,
             keep_reasoning_details: options.keep_reasoning_details,
+            close_finished_calls_after: options.close_finished_calls_after,
             usage: None,
             finish_reason: None,
             reasoning_details: Vec::new(),
@@ -509,6 +519,7 @@ impl StreamAssembler {
             slot_by_index: HashMap::new(),
             stream_tag: Uuid::new_v4().simple().to_string()[..12].to_owned(),
             guard,
+            generated: String::new(),
         }
     }
 
@@ -547,6 +558,7 @@ impl StreamAssembler {
             if let Some(Value::String(text)) = reasoning
                 && !text.is_empty()
             {
+                self.generated.push_str(text);
                 let mut item = delta_of(ProviderDeltaKind::Thinking);
                 item.content = Some(text.clone());
                 out.push(item);
@@ -565,6 +577,7 @@ impl StreamAssembler {
             if let Some(Value::String(content)) = delta.get("content")
                 && !content.is_empty()
             {
+                self.generated.push_str(content);
                 let shown = match self.guard.as_mut() {
                     // A grammar that cannot read its held text lets it through.
                     Some(guard) => guard.feed(content).unwrap_or_else(|_| content.clone()),
@@ -624,6 +637,13 @@ impl StreamAssembler {
         let slot = match slot {
             Some(slot) => slot,
             None => {
+                if self.close_finished_calls_after.is_some_and(|after| {
+                    i64::try_from(self.calls.len()).unwrap_or(i64::MAX) >= after
+                }) {
+                    // The call beginning now is past that many: what is
+                    // finished before it is closed now.
+                    out.extend(self.close_finished_calls());
+                }
                 let fresh = self.calls.len();
                 self.slot_by_index.insert(index, fresh);
                 self.calls.insert(
@@ -636,23 +656,39 @@ impl StreamAssembler {
                         name: String::new(),
                         arguments: String::new(),
                         started: false,
+                        closed: false,
                     },
                 );
                 fresh
             }
         };
+        let function = match fragment.get("function") {
+            Some(Value::Object(function)) => Some(function),
+            _ => None,
+        };
         let Some(call) = self.calls.get_mut(&slot) else {
             return out;
         };
+        if call.closed {
+            // Its arguments were already a whole object, so nothing appended
+            // to them could still parse: dropped, the call stays as it closed.
+            if function
+                .and_then(|f| f.get("arguments"))
+                .is_some_and(truthy)
+            {
+                tracing::debug!(
+                    target: "protocore.providers.openai_compat.stream",
+                    "dropped arguments that arrived after call {} was complete",
+                    call.call_id
+                );
+            }
+            return out;
+        }
         if let Some(id) = server_id.filter(|id| !id.is_empty())
             && !call.started
         {
             call.call_id = id.to_owned();
         }
-        let function = match fragment.get("function") {
-            Some(Value::Object(function)) => Some(function),
-            _ => None,
-        };
         if let Some(Value::String(name)) = function.and_then(|f| f.get("name"))
             && !name.is_empty()
             && call.name.is_empty()
@@ -673,9 +709,13 @@ impl StreamAssembler {
                 out.push(early);
             }
         }
+        if let Some(Value::String(name)) = function.and_then(|f| f.get("name")) {
+            self.generated.push_str(name);
+        }
         if let Some(Value::String(piece)) = function.and_then(|f| f.get("arguments"))
             && !piece.is_empty()
         {
+            self.generated.push_str(piece);
             call.arguments.push_str(piece);
             if call.started {
                 let mut item = delta_of(ProviderDeltaKind::ToolUseInput);
@@ -687,9 +727,50 @@ impl StreamAssembler {
         out
     }
 
-    /// Whether a tool call has started and not yet been closed.
+    /// `_close_finished_calls`: a `tool_use_stop` for the open calls, oldest
+    /// first, whose arguments are a whole object.
+    ///
+    /// Asked when a new call begins. The walk stops at the first open call
+    /// that is not whole yet: one with no name, no arguments, or arguments
+    /// that do not parse as a bare JSON object (a server may still send the
+    /// rest, and a fenced or wrapped object is read only by
+    /// [`close`](Self::close)). That call and every call after it close with
+    /// the stream, as before, so the stops always leave in the order the
+    /// calls began: the loop runs a message's calls in the order of their
+    /// stops.
+    fn close_finished_calls(&mut self) -> Vec<ProviderDelta> {
+        let mut out = Vec::new();
+        for call in self.calls.values_mut() {
+            if call.closed {
+                continue;
+            }
+            if !call.started || py_strip(&call.arguments).is_empty() {
+                break;
+            }
+            let Some(Value::Object(value)) = json_loads(&call.arguments) else {
+                break;
+            };
+            call.closed = true;
+            let mut stop = delta_of(ProviderDeltaKind::ToolUseStop);
+            stop.tool_call_id = Some(call.call_id.clone());
+            stop.tool_name = Some(call.name.clone());
+            stop.tool_input_final = Some(value);
+            stop.is_block_end = true;
+            out.push(stop);
+        }
+        out
+    }
+
+    /// Whether the stream has begun any tool call, closed early or not.
     pub fn has_open_calls(&self) -> bool {
         !self.calls.is_empty()
+    }
+
+    /// `generated_text`: everything the model wrote so far - reasoning, text,
+    /// call names and arguments - which an output estimate is made from when
+    /// the stream ends before the server reported its usage.
+    pub fn generated_text(&self) -> &str {
+        &self.generated
     }
 
     /// `resolved_finish`: the server's finish reason, or the one its calls
@@ -706,8 +787,8 @@ impl StreamAssembler {
         }
     }
 
-    /// `close`: a `tool_use_stop` for every open call, in the order the calls
-    /// began, flagged when its arguments were cut short.
+    /// `close`: a `tool_use_stop` for every call still open, in the order the
+    /// calls began, flagged when its arguments were cut short.
     pub fn close(&mut self) -> Vec<ProviderDelta> {
         let mut out = self.release_held_text();
         let cut_by_cap = self.resolved_finish() == "length";
@@ -716,6 +797,9 @@ impl StreamAssembler {
             let Some(call) = self.calls.get(&slot) else {
                 continue;
             };
+            if call.closed {
+                continue;
+            }
             let name = if call.name.is_empty() {
                 "unknown".to_owned()
             } else {
@@ -772,6 +856,7 @@ impl StreamAssembler {
                     name: call.name.clone(),
                     arguments: call.arguments_json(),
                     started: false,
+                    closed: false,
                 },
             );
         }
@@ -1051,5 +1136,258 @@ mod tests {
         assert_eq!(map_finish(Some("function_call")), FinishReason::ToolUse);
         assert_eq!(map_finish(Some("weird")), FinishReason::Stop);
         assert_eq!(map_finish(None), FinishReason::Stop);
+    }
+
+    fn fragment(
+        index: i64,
+        id: Option<&str>,
+        name: Option<&str>,
+        arguments: &str,
+    ) -> Map<String, Value> {
+        let mut function = json!({"arguments": arguments});
+        if let Some(name) = name {
+            function["name"] = json!(name);
+        }
+        let mut call = json!({"index": index, "function": function});
+        if let Some(id) = id {
+            call["id"] = json!(id);
+        }
+        chunk(json!({"choices": [{"delta": {"tool_calls": [call]}}]}))
+    }
+
+    fn closing(after: Option<i64>) -> StreamAssembler {
+        StreamAssembler::new(AssemblerOptions {
+            close_finished_calls_after: after,
+            ..AssemblerOptions::default()
+        })
+    }
+
+    fn shape(deltas: &[ProviderDelta]) -> Vec<(ProviderDeltaKind, Option<String>)> {
+        deltas
+            .iter()
+            .map(|d| (d.kind, d.tool_call_id.clone()))
+            .collect()
+    }
+
+    fn stops(deltas: &[ProviderDelta]) -> Vec<Option<String>> {
+        deltas
+            .iter()
+            .filter(|d| d.kind == ProviderDeltaKind::ToolUseStop)
+            .map(|d| d.tool_call_id.clone())
+            .collect()
+    }
+
+    fn ids(list: &[&str]) -> Vec<Option<String>> {
+        list.iter().map(|id| Some((*id).to_owned())).collect()
+    }
+
+    #[test]
+    fn within_the_count_every_stop_comes_with_the_end() {
+        for after in [None, Some(3)] {
+            let mut assembler = closing(after);
+            let mut deltas = Vec::new();
+            for (index, id) in ["a", "b", "c"].into_iter().enumerate() {
+                deltas.extend(assembler.feed(&fragment(index as i64, Some(id), Some("A"), "{}")));
+            }
+            assert!(stops(&deltas).is_empty());
+            assert_eq!(stops(&assembler.close()), ids(&["a", "b", "c"]));
+        }
+    }
+
+    #[test]
+    fn finished_calls_close_once_more_than_the_count_have_begun() {
+        use ProviderDeltaKind as K;
+        let mut assembler = closing(Some(2));
+        let mut deltas = assembler.feed(&fragment(0, Some("a"), Some("A"), "{}"));
+        deltas.extend(assembler.feed(&fragment(1, Some("b"), Some("B"), "{}")));
+        assert!(stops(&deltas).is_empty());
+        let third = assembler.feed(&fragment(2, Some("c"), Some("C"), "{}"));
+        assert_eq!(
+            shape(&third),
+            [
+                (K::ToolUseStop, Some("a".into())),
+                (K::ToolUseStop, Some("b".into())),
+                (K::ToolUseStart, Some("c".into())),
+                (K::ToolUseInput, Some("c".into())),
+            ]
+        );
+        let fourth = assembler.feed(&fragment(3, Some("d"), Some("D"), "{}"));
+        assert_eq!(shape(&fourth)[0], (K::ToolUseStop, Some("c".into())));
+    }
+
+    #[test]
+    fn a_call_is_closed_as_soon_as_the_next_one_begins() {
+        use ProviderDeltaKind as K;
+        let mut assembler = closing(Some(0));
+        let mut first = assembler.feed(&fragment(0, Some("a"), Some("Read"), "{\"path\": "));
+        first.extend(assembler.feed(&fragment(0, None, None, "\"x.py\"}")));
+        assert_eq!(
+            first.iter().map(|d| d.kind).collect::<Vec<_>>(),
+            [K::ToolUseStart, K::ToolUseInput, K::ToolUseInput]
+        );
+        let second = assembler.feed(&fragment(1, Some("b"), Some("List"), "{}"));
+        assert_eq!(
+            shape(&second),
+            [
+                (K::ToolUseStop, Some("a".into())),
+                (K::ToolUseStart, Some("b".into())),
+                (K::ToolUseInput, Some("b".into())),
+            ]
+        );
+        assert_eq!(
+            second[0]
+                .tool_input_final
+                .as_ref()
+                .map(|m| Value::Object(m.clone())),
+            Some(json!({"path": "x.py"}))
+        );
+        assert!(!second[0].args_partial_truncated);
+        assert!(assembler.has_open_calls());
+        let rest = assembler.close();
+        assert_eq!(shape(&rest), [(K::ToolUseStop, Some("b".into()))]);
+        assert_eq!(assembler.resolved_finish(), "tool_calls");
+    }
+
+    #[test]
+    fn a_call_whose_arguments_are_not_whole_yet_stays_open_until_the_end() {
+        use ProviderDeltaKind as K;
+        let mut assembler = closing(Some(0));
+        assembler.feed(&fragment(0, Some("a"), Some("Read"), "{\"path\": \"x"));
+        let kinds: Vec<_> = assembler
+            .feed(&fragment(1, Some("b"), Some("List"), "{}"))
+            .iter()
+            .map(|d| d.kind)
+            .collect();
+        assert_eq!(kinds, [K::ToolUseStart, K::ToolUseInput]);
+        assembler.feed(&fragment(0, None, None, ".py\"}"));
+        let closed = assembler.close();
+        let got: Vec<_> = closed
+            .iter()
+            .map(|d| {
+                (
+                    d.tool_call_id.clone(),
+                    d.tool_input_final.clone().map(Value::Object),
+                )
+            })
+            .collect();
+        assert_eq!(
+            got,
+            [
+                (Some("a".into()), Some(json!({"path": "x.py"}))),
+                (Some("b".into()), Some(json!({}))),
+            ]
+        );
+    }
+
+    #[test]
+    fn a_value_that_is_not_an_object_and_a_call_with_no_arguments_wait_for_the_end() {
+        use ProviderDeltaKind as K;
+        let mut assembler = closing(Some(0));
+        assembler.feed(&fragment(0, Some("a"), Some("A"), "[1]"));
+        assembler.feed(&fragment(1, Some("b"), Some("B"), ""));
+        let kinds: Vec<_> = assembler
+            .feed(&fragment(2, Some("c"), Some("C"), "{}"))
+            .iter()
+            .map(|d| d.kind)
+            .collect();
+        assert_eq!(kinds, [K::ToolUseStart, K::ToolUseInput]);
+        assert_eq!(stops(&assembler.close()), ids(&["a", "b", "c"]));
+    }
+
+    #[test]
+    fn no_call_closes_before_an_earlier_one_that_is_not_whole() {
+        for (first, parsed) in [
+            ("", json!({})),
+            ("```json\n{\"v\": 0}\n```", json!({"v": 0})),
+            ("Arguments: {\"v\": 0}", json!({"v": 0})),
+        ] {
+            let mut assembler = closing(Some(0));
+            let mut deltas = assembler.feed(&fragment(0, Some("a"), Some("A"), first));
+            for (index, id) in ["b", "c", "d"].into_iter().enumerate() {
+                deltas.extend(assembler.feed(&fragment(
+                    index as i64 + 1,
+                    Some(id),
+                    Some("B"),
+                    "{}",
+                )));
+            }
+            assert!(stops(&deltas).is_empty(), "{first}");
+            let closed = assembler.close();
+            assert_eq!(stops(&closed), ids(&["a", "b", "c", "d"]));
+            let stop = closed
+                .iter()
+                .find(|d| d.kind == ProviderDeltaKind::ToolUseStop)
+                .expect("a stop");
+            assert_eq!(
+                stop.tool_input_final.clone().map(Value::Object),
+                Some(parsed)
+            );
+            assert!(!stop.args_partial_truncated);
+        }
+    }
+
+    #[test]
+    fn calls_close_in_order_once_the_earlier_one_is_whole() {
+        use ProviderDeltaKind as K;
+        let mut assembler = closing(Some(0));
+        let mut deltas = assembler.feed(&fragment(0, Some("a"), Some("A"), "{\"v\": "));
+        deltas.extend(assembler.feed(&fragment(1, Some("b"), Some("B"), "{}")));
+        assert!(stops(&deltas).is_empty());
+        assembler.feed(&fragment(0, None, None, "0}"));
+        let third = assembler.feed(&fragment(2, Some("c"), Some("C"), "{}"));
+        assert_eq!(
+            shape(&third),
+            [
+                (K::ToolUseStop, Some("a".into())),
+                (K::ToolUseStop, Some("b".into())),
+                (K::ToolUseStart, Some("c".into())),
+                (K::ToolUseInput, Some("c".into())),
+            ]
+        );
+        assert_eq!(
+            third[0].tool_input_final.clone().map(Value::Object),
+            Some(json!({"v": 0}))
+        );
+        assert_eq!(stops(&assembler.close()), ids(&["c"]));
+    }
+
+    #[test]
+    fn a_call_with_no_name_yet_blocks_the_later_ones() {
+        use ProviderDeltaKind as K;
+        let mut assembler = closing(Some(0));
+        assembler.feed(&chunk(
+            json!({"choices": [{"delta": {"tool_calls": [{"index": 0, "function": {"arguments": "{}"}}]}}]}),
+        ));
+        let mut deltas = assembler.feed(&fragment(1, Some("b"), Some("B"), "{}"));
+        deltas.extend(assembler.feed(&fragment(2, Some("c"), Some("C"), "{}")));
+        assert!(stops(&deltas).is_empty());
+        let closing = assembler.close();
+        assert_eq!(stops(&closing)[1..], ids(&["b", "c"])[..]);
+        assert_eq!(closing[0].kind, K::ToolUseStart);
+    }
+
+    #[test]
+    fn arguments_for_a_call_already_closed_are_dropped() {
+        let mut assembler = closing(Some(0));
+        assembler.feed(&fragment(
+            0,
+            Some("a"),
+            Some("Read"),
+            "{\"path\": \"x.py\"}",
+        ));
+        assembler.feed(&fragment(1, Some("b"), Some("List"), "{}"));
+        assert!(assembler.feed(&fragment(0, None, None, "}")).is_empty());
+        assert!(assembler.feed(&fragment(0, None, None, "")).is_empty());
+        assert_eq!(stops(&assembler.close()), ids(&["b"]));
+    }
+
+    #[test]
+    fn what_the_model_wrote_is_kept_for_an_estimate() {
+        let mut assembler = StreamAssembler::new(AssemblerOptions::default());
+        assembler.feed(&chunk(
+            json!({"choices": [{"delta": {"reasoning_content": "think ", "content": "say "}}]}),
+        ));
+        assembler.feed(&fragment(0, Some("a"), Some("Read"), "{\"p\": 1}"));
+        assert_eq!(assembler.generated_text(), "think say Read{\"p\": 1}");
     }
 }

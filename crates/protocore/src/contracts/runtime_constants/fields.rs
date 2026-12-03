@@ -240,8 +240,18 @@ pub struct LoopConstants {
     pub tool_search_autoload_count: i64,
     /// Above this many held-back tools, a group that declares a name prefix is listed in the system prompt's tool catalogue by that prefix and a count instead of by every name.
     pub tool_catalogue_max_listed_names: i64,
-    /// Most tool calls dispatched from one model message; 0 for no limit. Calls past it are answered with an error each, so every call still has its result, and none of them runs. A model can emit a runaway batch of identical calls — over a thousand in one message has been seen — and each would otherwise run. 24 leaves room for a genuine fan-out (reading a couple of dozen files at once) while one runaway message stays well short of the per-run tool-call soft caps.
+    /// Most tool calls dispatched from one model message, counted over every stream of it (a recovery that re-asks for the message, including the re-ask of a call cut under an ordinary finish, spends what is left, not a new limit); 0 for no limit. Calls past it are answered with an error each, so every call still has its result, and none of them runs. A model can emit a runaway batch of identical calls — over a thousand in one message has been seen — and each would otherwise run. 24 leaves room for a genuine fan-out (reading a couple of dozen files at once) while one runaway message stays well short of the per-run tool-call soft caps. The refusal the model reads is ``tool_call_per_message_refusal_text``.
     pub max_tool_calls_per_turn: i64,
+    /// What a call past ``max_tool_calls_per_turn`` in one model message is answered with. One short line, because a runaway message carries one per refused call. The call never ran, and it is not charged to the circuit breaker or the error streaks. ``{limit}`` is the per-message limit, ``{tool}`` the refused tool. Empty string restores the default. Per-tenant overridable.
+    pub tool_call_per_message_refusal_text: String,
+    /// What a call past the run's tool-call budget (``leader_tool_call_soft_cap`` / ``subagent_tool_call_soft_cap``) is answered with, when the budget left in the run is smaller than the message's batch. One short line, because a runaway message carries one per refused call. The call never ran, and it is not charged to the circuit breaker or the error streaks. ``{limit}`` is the budget, ``{tool}`` the refused tool. Empty string restores the default. Per-tenant overridable.
+    pub tool_call_budget_refusal_text: String,
+    /// What the call that the output limit cut is answered with, when the message held nothing but a fan-out of tool calls (no prose, no write that could be resumed in chunks). Such a message is not resumed: it closes as an ordinary message, so the tool-call budget and the wind-down are read before the next one opens. Emitted once per cut call. ``{count}`` is the number of complete calls the message made, ``{tool}`` the cut call's tool. Empty string restores the default. Per-tenant overridable.
+    pub tool_call_fan_out_cut_text: String,
+    /// What the call that the output limit cut is answered with when the wind-down in force has withdrawn every tool its message names, whether or not the message held other calls: there is nothing to make fewer of, and a resume would ask for calls that are refused again, so the message closes and the wind-down carries on. ``{tool}`` is the cut call's tool. Empty string restores the default. Per-tenant overridable.
+    pub tool_call_cut_alone_text: String,
+    /// Stop reading a model message's stream once it has completed more tool calls than the admission would run in it: more than ``max_tool_calls_per_turn`` leaves room for, or than the run's tool-call budget has left. The provider request is closed, so the model stops generating calls that would only be refused (a message of over a hundred calls took a minute and the whole output cap to write). The calls kept are every call the admission would have run and the first one past them, which is answered with the usual refusal; nothing the admission would run is dropped or reordered, the message goes on as one that made tool calls, and the next message has a limit of its own. A message within the limits streams exactly as with this off; one that inherits another's count (the re-ask of a call the output cap cut, or the resume of the same message), or that comes while a wind-down is in force, is read to its end. False reads every stream to its end; the admission still refuses the calls past the limit.
+    pub stream_tool_call_cut_enabled: bool,
     /// BM25F weight of a tool's name, split into its words, in tool retrieval. The field weights were chosen together by cross-validation over a labelled set of English and Russian queries against a catalogue of about 700 tools; move one and the others stop being the best fit.
     pub tool_retrieval_name_weight: f64,
     /// BM25F weight of a tool's search_hint in tool retrieval. 1.0 is the best value with the query-expansion lexicon on; with the lexicon off (tool_retrieval_lexicon_weight = 0) 2.0 does better, because the hint is then the only Russian text a tool has. A heavier hint with the lexicon on lets a host's hinted tools pull Russian queries away from unhinted third-party tools.
@@ -266,6 +276,14 @@ pub struct LoopConstants {
     pub compaction_keep_recent_max_ratio: f64,
     /// Last-N messages kept verbatim when compaction answers a provider context-window rejection. Smaller than the routine keep window because the provider has already proven the request does not fit; the trailing message is the request being recovered.
     pub compaction_force_keep_recent_turns: i64,
+    /// When true (default), a routine compaction pass (not the recovery after a provider rejection) takes the turns the session seed carried in from earlier runs before it touches anything this run produced: Tier-2 summarising, the fold and the floor each work through seeded spans first, oldest first, and reach the run's own spans only when no seeded span is left to take. A seeded span is never joined with this run's messages, and its replacement keeps the seed tag, so it is still left out when the run is persisted. The task, the ledger, reference blocks, the kept tail and the batch of results the model has not read yet stay protected either way, and so do the newest seeded turns' final answers (an assistant message with text and no tool call that closes its turn, as the seed marks it or, in a turn without a mark, by its neighbour), up to compaction_seeded_answers_protected_share of the window: a routine pass neither summarises them nor replaces them with a floor digest. This decides the order, not the depth: the pass aims where it would with every seeded turn counted as part of what it cannot change, and stops once the prompt is there, so a pass that one seeded turn satisfies leaves the later ones. A seeded operator question is the operator's wording like any other: summarising leaves it whole, and whatever takes it first — the fold, the floor, or the recovery after a provider rejection, whatever this setting says — copies it into the ledger verbatim, in the ledger's earlier-runs section (see compaction_ledger_seeded_quote_share), before it condenses or removes it. Without it a routine pass never touches seeded turns past masking, so a seed that fills most of the window leaves the run's own tool results to be summarised or removed while the earlier turns stay whole. Set false to keep every seeded turn out of the routine tiers (kill-switch). It decides only that order: how the ledger treats what an earlier run said (a section of its own, a lower rank, a seed tag on a ledger read only from seeded messages) follows from the seed tag on a message and applies whatever this is set to.
+    pub compaction_seeded_turns_first_enabled: bool,
+    /// How many of the newest seeded turns a routine pass leaves whole when compaction_seeded_turns_first_enabled is on. A turn is a seeded operator message with the answer and tool exchanges that follow it. The default keeps the previous question and its answer, which is what a follow-up most often refers to. 0 lets the pass take every seeded turn; masking and the seed's own re-masking of its newest turn are not limited by this. Has no effect on the recovery after a provider rejection, which may compact any seeded turn.
+    pub compaction_seed_min_keep_turns: i64,
+    /// How much of the model context window the final answers of seeded turns may hold, newest first, while a routine pass leaves them as they were said (compaction_seeded_turns_first_enabled). An answer is what a follow-up refers to, and already the short form of its turn; but answers kept without a bound can hold the prompt over the trigger by themselves, and then the pass cannot reach its target without taking this run's own work. The share is a ceiling: a pass also keeps them only as far as the room under the trigger (less compaction_seeded_target_margin_ratio of it) that the overhead, the kept tail and the rest it cannot change leave, so a large overhead protects fewer answers, or none. The newest answers are tried first; one that does not fit in the room left is open to summarising and the floor like any other seeded span, and the older ones are still tried, so a small older answer is kept behind a large one. 0 protects none (apart from the newest compaction_seed_min_keep_turns turns, which are kept whole anyway); 1 protects every answer.
+    pub compaction_seeded_answers_protected_share: f64,
+    /// When a routine pass is held at the trigger by seeded turns it may take (the part of the prompt it counts as fixed reaches the trigger only with them), it aims this fraction of the trigger below the trigger, not at it: a pass that ends exactly at the trigger is followed by another on the next iteration. 0 aims at the trigger.
+    pub compaction_seeded_target_margin_ratio: f64,
     /// Tool names whose calls a manual ``/compact`` checkpoint keeps as one-line facts after the messages around them are dropped. The default names a coding backend's file verbs; a backend in another domain names the calls whose bare fact must outlive compaction there (what a unit mined, built, or said in a simulation). Empty means the checkpoint keeps no per-call facts.
     pub compaction_tracked_tool_names: Vec<String>,
     /// Consecutive failed compaction passes allowed before compaction gives up, counted apart for proactive and reactive passes. A pass with nothing eligible is not a failure. Past the bound a proactive pass suspends proactive compaction until the provider rejects a request; a reactive pass hands the turn to the output-cap ladder, or fails the run when no smaller cap is left.
@@ -308,6 +326,10 @@ pub struct LoopConstants {
     pub compaction_ledger_min_tokens: i64,
     /// Ceiling on the compaction ledger's budget, in tokens.
     pub compaction_ledger_max_tokens: i64,
+    /// The most of the compaction ledger's budget that the operator's words from earlier runs of the session (messages the session seed carried in) may take, as a fraction of it. They are quoted verbatim in a section of their own, listed ahead of this run's words, and get only the room that this run's own quotes, identifiers, files, open tasks and failures leave unused, up to this share; the ones that do not fit are named in one omission line with where their text is kept, and that line and the section's heading are set aside before this run's values take their room, so they are never missing from a full ledger. This run's own values come first for everything else, so a long seeded session cannot push them out of the ledger. A share too small for the heading and the line, or 0, leaves earlier runs' questions out of the ledger (they stay in the transcript and the seed's summary).
+    pub compaction_ledger_seeded_quote_share: f64,
+    /// The least that the ceiling of the compaction ledger's section for the operator's words from earlier runs of the session may allow for the quotes themselves, in tokens, on top of the section's heading and its omission line. The ceiling is compaction_ledger_seeded_quote_share of the ledger's budget, and in a small ledger that is less than one ordinary question (a quarter of 1,000 tokens): the question is then named in the omission line and never shown, however much room is free. The ceiling becomes the larger of the two, so a question of up to about this size fits whole when the room is free. It reserves nothing: the quotes still get only what this run's own quotes, identifiers, files, tasks and failures leave unused, and a question longer than the room the ledger has left is cut, with the cut marked. 0 leaves the ceiling at the share; a share of 0 still leaves earlier runs' questions out of the ledger.
+    pub compaction_ledger_seeded_quote_min_tokens: i64,
     /// Max characters of a head/tail preview of the original content embedded in a compacted tool-result placeholder so the model knows what was shed and how to re-fetch it (the originating tool name is also embedded). 0 disables the preview (blob ref + sha + token count only). The full content remains in the blob store; v2 has no recall tool yet (deferred), so the preview + tool name are the recovery breadcrumb.
     pub compaction_placeholder_preview_chars: i64,
     /// Ceiling, in estimated tokens, on the running summary of a session (the record of the turns that have left the seed's raw window). A fold appends what the summariser found new; when the merged summary is over this cap, whole entries are shed oldest first, section by section in a fixed order (ARTIFACTS, then later REQUESTS, then KEY FACTS & IDENTIFIERS, then CONSTRAINTS & DECISIONS, PENDING / NEXT last), and each section says how many of its entries it no longer carries. Nothing is cut from the end by characters, so no section is lost whole. The seed's fold planner reserves this much of the seed budget for the summary. 0 disables the cap.
@@ -358,9 +380,9 @@ pub struct LoopConstants {
     pub run_max_output_tokens_budget: i64,
     /// Nesting-depth ceiling for data structures that arrive from the model — tool-call argument JSON and message / tool-result metadata. A walk that would go deeper raises a named, catchable error instead of running the interpreter out of stack: a RecursionError raised inside a Pydantic validator or a streaming JSON parser unwinds through the whole run and, at the point it is caught, carries no indication of where it came from. Applies wherever a LoopConstants snapshot is in scope; the pure contract validators and JSON utilities use the identical structural floor ``protocore.constants.MAX_DATA_NESTING_DEPTH``, which is this field's default. Raise it only for a workload with genuinely deep payloads, and keep it well under the interpreter's recursion limit. Per-tenant overridable.
     pub max_data_nesting_depth: i64,
-    /// Advisory SOFT cap on the cumulative number of tool calls the LEADER agent makes in one run (NOT counting tool calls made inside subagents — those run in their own engine and are counted against ``subagent_tool_call_soft_cap`` instead). When the leader's running total reaches this, an advisory wrap-up notice is appended to the tool result nudging the agent to finalize rather than start new work, and the notice is repeated on every further call past the cap. NEVER blocks execution — the hard bounds are ``max_turns_per_run`` and ``run_max_output_tokens_budget``. 0 disables. Per-tenant overridable.
+    /// Cumulative number of tool calls the LEADER agent may dispatch in one run (NOT counting tool calls made inside subagents — those run in their own engine and are counted against ``subagent_tool_call_soft_cap`` instead). The count is persisted with the run, so it holds across recoveries, restarts and pods. It is enforced at admission: of one assistant message's calls only the first ``min(max_tool_calls_per_turn, calls left in the budget)`` run, and every call past that is answered as not run (``tool_call_budget_refusal_text``) without being charged to the circuit breaker, so the run never dispatches more than the cap and a parallel batch is trimmed to what is left. The wind-down starts at the next assistant message: once the running total has reached the cap (``soft_stop_enabled``) the model is told the budget is spent, every tool except the terminal one is REMOVED from its surface, and it must write its answer. Calls to the terminal tool, and to the tool that seals an open artifact, are admitted during the wind-down whatever was spent. A call refused after that is answered with a terminal-only error that names the tool-call budget as the cause. With ``soft_stop_enabled`` off the cap withdraws and trims nothing and the run continues past it; the hard bounds are then ``max_turns_per_run`` and ``run_max_output_tokens_budget``. 0 disables the cap. Per-tenant overridable.
     pub leader_tool_call_soft_cap: i64,
-    /// Advisory SOFT cap on the cumulative number of tool calls a SUBAGENT makes within its delegated run. On reaching it the subagent gets an advisory wrap-up notice nudging it to call SubmitAnswer, and the notice is repeated on every further call past the cap. Separate from ``leader_tool_call_soft_cap`` so subagent budgets are tuned independently. NEVER blocks. 0 disables. Per-tenant overridable.
+    /// Cumulative number of tool calls a SUBAGENT may dispatch within its delegated run. Same mechanism as ``leader_tool_call_soft_cap``: checked at the start of each assistant turn, and once reached the subagent enters the wind-down — every tool is removed except the terminal one the host configured for it (``expected_terminal_tool``; a subagent with none keeps no tools) and it must answer from what it has. Enforced at admission, like the leader's: only as many of a message's calls run as the budget has left, and the rest are answered as not run. Separate from ``leader_tool_call_soft_cap`` so subagent budgets are tuned independently. 0 disables. Per-tenant overridable.
     pub subagent_tool_call_soft_cap: i64,
     /// Master switch for the run wind-down. When a run reaches a bound — the cumulative tool-call budget, the turn cap, the output-token budget, the wall-clock deadline, or an upstream that stopped answering — the runtime notifies the model, REMOVES every tool from its surface except the terminal one (plus the artifact sealer while an artifact is open), requires the final answer in prose via ``finalize_prose_gate_enabled``, and ends the run with ``stop_reason='soft_stop'``. All five bounds take the same path, so 'the run was cut short' means one thing and is observable as four ``state_changed`` reasons in order: soft_stop_notified, soft_stop_tools_withdrawn, soft_stop_finalized, then the terminal stop. The withdrawal is a change to the tool SURFACE, not advice in a prompt: the model is not shown a schema it must not call. Set False and every bound reverts to terminating the run where it is, with whatever the model had produced by then. Per-tenant overridable.
     pub soft_stop_enabled: bool,
@@ -374,6 +396,24 @@ pub struct LoopConstants {
     pub soft_stop_notice_text_deadline: String,
     /// The wind-down notice used when the cause is ``model_no_progress`` — the model kept returning reasoning with neither an answer nor a tool call. The endpoint answered every request, so the provider text (which tells the model the endpoint failed) would have it report an outage that did not happen. Empty string falls back to ``soft_stop_notice_text``. Per-tenant overridable.
     pub soft_stop_notice_text_model_no_progress: String,
+    /// What a call the wind-down refuses is answered with, when the run has a terminal tool. The call is refused because the surface was withdrawn when a bound was reached — the model reaches it from a stale schema in its own context — and a bare "not permitted" would leave it guessing. ``{tool}`` is the refused tool, ``{reason}`` the bound that ended the run (``soft_stop_refusal_reason_\<cause>``), ``{terminal_tool}`` the one tool still callable. Empty string restores the default. Per-tenant overridable.
+    pub soft_stop_refusal_text: String,
+    /// What a call the wind-down refuses is answered with, when the run has NO terminal tool: such a run ends by writing its answer, so there is nothing left to call and the model has to be told to answer instead. Placeholders as in ``soft_stop_refusal_text`` except ``{terminal_tool}``, which does not apply. Empty string restores the default. Per-tenant overridable.
+    pub soft_stop_refusal_text_no_terminal: String,
+    /// The ``{reason}`` given to a refused call when the wind-down names no known cause (a snapshot written by a build that kept none). A per-cause reason has its own default and does not fall back to this one. Empty string restores the default. Per-tenant overridable.
+    pub soft_stop_refusal_reason: String,
+    /// The ``{reason}`` of a refused call when the wind-down began because the tool-call budget was spent. Empty string restores this default. Per-tenant overridable.
+    pub soft_stop_refusal_reason_tool_call_budget: String,
+    /// The ``{reason}`` of a refused call when the wind-down began because the turn limit was reached. Empty string restores this default. Per-tenant overridable.
+    pub soft_stop_refusal_reason_max_turns: String,
+    /// The ``{reason}`` of a refused call when the wind-down began because the output-token budget was spent. Empty string restores this default. Per-tenant overridable.
+    pub soft_stop_refusal_reason_output_token_budget: String,
+    /// The ``{reason}`` of a refused call when the wind-down began because the wall-clock deadline was reached. Empty string restores this default. Per-tenant overridable.
+    pub soft_stop_refusal_reason_deadline: String,
+    /// The ``{reason}`` of a refused call when the wind-down began because the model provider failed. Empty string restores this default. Per-tenant overridable.
+    pub soft_stop_refusal_reason_provider_error: String,
+    /// The ``{reason}`` of a refused call when the wind-down began because the model kept returning reasoning with neither an answer nor a tool call. Empty string restores this default. Per-tenant overridable.
+    pub soft_stop_refusal_reason_model_no_progress: String,
     /// How many dispatched tool calls one run records in its ledger — the ordered ``{seq, name, ok}`` list the runtime writes AT the dispatch. It exists because history cannot answer the question: compaction replaces a turn with prose about it and keeps none of the tool names, so a run long enough to be compacted loses the record of its own work, and the user is shown whatever handful of calls happened to survive. Past this many entries the tail is dropped and a truncation flag is set, so the ledger stays bounded and a reader is never misled about it being complete. 500 covers any run that is not already pathological. 0 keeps no ledger at all. Per-tenant overridable.
     pub run_tool_call_ledger_max_entries: i64,
     /// Per-tool dispatch wall-time cap.
@@ -426,6 +466,10 @@ pub struct LoopConstants {
     pub tool_dispatch_string_type_terminal_cap: i64,
     /// How many failures in a row that say the way out to a tool is down — not that the call was wrong — before the run tells the model to reach its goal by another route. Which failures those are is the host's verdict, not a wording this runtime reads: it asks the bound classifier, and a run of such verdicts on one tool collapses to a single error signature however differently each attempt was worded. Without that collapse a run can spend its whole budget retrying a tool whose transport is gone, dozens of failed calls deep, because every failure looks new to a counter that tells errors apart by their text. Independent of ``tool_dispatch_consecutive_error_cap`` so operators can fire this nudge earlier than the generic cap. The streak resets on a successful tool call or on any other error, so a brief outage does not lock the model out of the tool for the rest of the run.
     pub sandbox_down_system_message_threshold: i64,
+    /// What a call to a tool the repeated-error breaker disabled is answered with (``max_consecutive_tool_errors``). The tool is out of the run for good, which is a different fact from a deny list the operator maintains, and the model has to read it as one. ``{tool}`` is the tool, ``{count}`` the streak length that tripped the breaker for it. Empty string restores the default. Per-tenant overridable.
+    pub tool_disabled_refusal_text: String,
+    /// The same refusal as ``tool_disabled_refusal_text`` for a tool whose tripping streak length was not recorded (a snapshot written by a build that kept none). Empty string restores the default. Per-tenant overridable.
+    pub tool_disabled_refusal_text_no_count: String,
     /// Repeated-tool-error circuit breaker — per-run cap on consecutive failures of the SAME tool with the SAME error CLASS (``DispatchErrorKind``) before the runtime HARD-STOPS offering AND allowing that tool for the rest of the run. Distinct from ``tool_dispatch_consecutive_error_cap`` (which only rewrites the surfaced error to ``consecutive_error_cap`` and tells the model to 'try a different tool/argument' — useless when the tool can NEVER succeed, e.g. the ``/project`` Read/Grep/Glob/List tools raising ``project knowledge is not attached`` on a non-project session). Once a tool crosses this cap the core loop adds it to a per-run circuit-broken set (unioned into ``ToolVisibilityPolicy.blocked`` so it vanishes from the advertised surface AND is denied at dispatch) and injects ONE bounded corrective user turn forcing convergence (answer from the conversation / finalize). Universal — also dampens any repeated hard-error storm, not just ``/project``. The streak resets when the (tool, error_class) changes or the tool succeeds. Default 3 trips on the 3rd identical failure (after 2 retries); floor ``ge=2`` prevents tripping on the very first error. NOT catalog/``_FIELD_MAP``-backed (mirrors ``tool_dispatch_consecutive_error_cap``): the Pydantic default governs at runtime, so changing it here takes effect without a catalog migration.
     pub max_consecutive_tool_errors: i64,
     /// Max consecutive ``finish_reason='length'`` recovery rounds before terminal FAILED. Each round synthesises a "Resume directly from where you left off, without preamble or repetition." continuation prompt and re-opens the LLM stream. Set to ``0`` to disable recovery entirely. Shared counter — text-only truncation AND mid-tool-call truncation each debit the same per-message budget.
@@ -769,6 +813,11 @@ impl Default for LoopConstants {
             tool_search_autoload_count: 3,
             tool_catalogue_max_listed_names: 12,
             max_tool_calls_per_turn: 24,
+            tool_call_per_message_refusal_text: "Not run: per-message tool call limit ({limit}) reached.".to_string(),
+            tool_call_budget_refusal_text: "Not run: tool-call budget for this run is spent.".to_string(),
+            tool_call_fan_out_cut_text: "Not run: {tool} was cut off by the output limit after {count} complete tool calls in this message. Make fewer calls per message.".to_string(),
+            tool_call_cut_alone_text: "Not run: {tool} was cut off by the output limit, and this run no longer accepts calls to it. Answer with what you have.".to_string(),
+            stream_tool_call_cut_enabled: true,
             tool_retrieval_name_weight: 1.0,
             tool_retrieval_search_hint_weight: 1.0,
             tool_retrieval_summary_weight: 1.0,
@@ -781,6 +830,10 @@ impl Default for LoopConstants {
             compaction_keep_recent_turns: 4,
             compaction_keep_recent_max_ratio: 0.25,
             compaction_force_keep_recent_turns: 1,
+            compaction_seeded_turns_first_enabled: true,
+            compaction_seed_min_keep_turns: 1,
+            compaction_seeded_answers_protected_share: 0.25,
+            compaction_seeded_target_margin_ratio: 0.05,
             compaction_tracked_tool_names: vec!["Write".to_string(), "Edit".to_string(), "Read".to_string(), "Glob".to_string(), "Grep".to_string()],
             compaction_failed_max_retries: 2,
             compaction_shed_reasoning_enabled: true,
@@ -802,6 +855,8 @@ impl Default for LoopConstants {
             compaction_ledger_ratio: 0.02,
             compaction_ledger_min_tokens: 1000,
             compaction_ledger_max_tokens: 6000,
+            compaction_ledger_seeded_quote_share: 0.25,
+            compaction_ledger_seeded_quote_min_tokens: 1000,
             compaction_placeholder_preview_chars: 240,
             session_memory_running_summary_token_cap: 1900,
             session_memory_fold_max_output_tokens: 1000,
@@ -835,6 +890,15 @@ impl Default for LoopConstants {
             soft_stop_notice_text_provider_error: "[internal control — not part of the reply] This run is closing because the model endpoint failed: the requests it was sent were refused or came back with nothing usable, and the retries are spent. This is not a budget limit; earlier requests may have consumed tokens and time. Do not claim otherwise, and do not present this as a limit you hit. The operator has already been shown the provider's own error, so your reply is not the only trace of it. Write one short final message, as an ordinary assistant message in plain prose, in the language of the conversation: say plainly that the model provider failed and the task could not be completed. Report only work that actually happened in this run; if none happened, say exactly that rather than summarising anything. Then call the terminal tool to end the run. [внутреннее управление — не часть ответа] Выполнение завершается из-за сбоя эндпоинта модели: запросы к нему были отклонены или вернули непригодный ответ, попытки повтора исчерпаны. Это не предел бюджета, но предыдущие запросы могли расходовать токены и время — не утверждайте обратное и не выдавайте это за достигнутое ограничение. Пользователю уже показана собственная ошибка провайдера, ваш ответ — не единственный её след. Напишите одно короткое финальное сообщение обычным текстом, на языке диалога: прямо скажите, что произошёл сбой провайдера и задачу завершить не удалось. Упоминайте только ту работу, которая действительно была сделана в этом выполнении; если её не было — так и напишите, а не пересказывайте несделанное. Затем вызовите терминальный инструмент, чтобы завершить выполнение.".to_string(),
             soft_stop_notice_text_deadline: "[internal control — not part of the reply] The run has reached its wall-clock time limit and is now closing. This is not a token or tool budget: the time allowed for this run is up. Every tool except the finalizing one has been removed from your surface, so no further work is possible. Write your final response to the user now, as an ordinary assistant message in plain prose, in the language of the conversation: your best answer from what you already have, and where results are. Say plainly what you could not establish or finish; do not describe your steps. Then call the terminal tool to end the run. [внутреннее управление — не часть ответа] Выполнение достигло предела по времени и сейчас завершается. Это не предел по токенам или вызовам инструментов: закончилось отведённое на выполнение время. Все инструменты, кроме завершающего, убраны из вашей поверхности, продолжать работу нельзя. Напишите финальный ответ пользователю сейчас — обычным сообщением ассистента, простым текстом, на языке диалога: лучший ответ из уже собранного и где лежат результаты. Прямо укажите, что выяснить или доделать не удалось; не описывайте шаги. Затем вызовите терминальный инструмент, чтобы завершить выполнение.".to_string(),
             soft_stop_notice_text_model_no_progress: "[internal control — not part of the reply] The model returned reasoning repeatedly without an answer or a tool call, and the recovery attempts are spent. This is a failure of the model's output, not of the endpoint and not a budget limit; the requests did consume tokens and time. Every tool except the finalizing one has been removed from your surface. Write one short final message, as an ordinary assistant message in plain prose, in the language of the conversation: the verified results of this run, if any, what remains unfinished, and that the model stopped making progress. Then call the terminal tool to end the run. [внутреннее управление — не часть ответа] Модель несколько раз вернула рассуждения без ответа и без вызова инструмента, попытки восстановления исчерпаны. Это сбой вывода модели, а не эндпоинта и не предел бюджета; запросы расходовали токены и время. Все инструменты, кроме завершающего, убраны из вашей поверхности. Напишите одно короткое финальное сообщение обычным текстом, на языке диалога: проверенные результаты этого выполнения, если они есть, что осталось незавершённым и что модель перестала продвигаться. Затем вызовите терминальный инструмент, чтобы завершить выполнение.".to_string(),
+            soft_stop_refusal_text: "tool '{tool}' execution blocked: [terminal-only mode: {reason} — call {terminal_tool} now with your best-evidence answer]".to_string(),
+            soft_stop_refusal_text_no_terminal: "tool '{tool}' execution blocked: [the run is finishing ({reason}) and no tools remain — answer now, in plain text, with what you have already gathered]".to_string(),
+            soft_stop_refusal_reason: "the run is winding down".to_string(),
+            soft_stop_refusal_reason_tool_call_budget: "tool-call budget spent".to_string(),
+            soft_stop_refusal_reason_max_turns: "turn limit reached".to_string(),
+            soft_stop_refusal_reason_output_token_budget: "output-token budget spent".to_string(),
+            soft_stop_refusal_reason_deadline: "wall-clock deadline reached".to_string(),
+            soft_stop_refusal_reason_provider_error: "the model provider stopped answering".to_string(),
+            soft_stop_refusal_reason_model_no_progress: "the run stopped making progress".to_string(),
             run_tool_call_ledger_max_entries: 500,
             tool_timeout_seconds: 90,
             tool_cancel_drain_seconds: 2.0,
@@ -861,6 +925,8 @@ impl Default for LoopConstants {
             tool_dispatch_consecutive_error_cap: 4,
             tool_dispatch_string_type_terminal_cap: 3,
             sandbox_down_system_message_threshold: 3,
+            tool_disabled_refusal_text: "tool '{tool}' is disabled for the rest of this run after {count} consecutive failures".to_string(),
+            tool_disabled_refusal_text_no_count: "tool '{tool}' is disabled for the rest of this run after repeated failures".to_string(),
             max_consecutive_tool_errors: 3,
             max_output_recovery_rounds: 3,
             tool_call_max_input_chunk_bytes: 1024,
@@ -1011,7 +1077,7 @@ impl Default for LoopConstants {
 }
 
 /// The name of every field, in declaration order.
-pub const FIELD_NAMES: [&str; 281] = [
+pub const FIELD_NAMES: [&str; 303] = [
     "model_context_window",
     "compaction_trigger_ratio",
     "provider_reserves_output_in_context_window",
@@ -1056,6 +1122,11 @@ pub const FIELD_NAMES: [&str; 281] = [
     "tool_search_autoload_count",
     "tool_catalogue_max_listed_names",
     "max_tool_calls_per_turn",
+    "tool_call_per_message_refusal_text",
+    "tool_call_budget_refusal_text",
+    "tool_call_fan_out_cut_text",
+    "tool_call_cut_alone_text",
+    "stream_tool_call_cut_enabled",
     "tool_retrieval_name_weight",
     "tool_retrieval_search_hint_weight",
     "tool_retrieval_summary_weight",
@@ -1068,6 +1139,10 @@ pub const FIELD_NAMES: [&str; 281] = [
     "compaction_keep_recent_turns",
     "compaction_keep_recent_max_ratio",
     "compaction_force_keep_recent_turns",
+    "compaction_seeded_turns_first_enabled",
+    "compaction_seed_min_keep_turns",
+    "compaction_seeded_answers_protected_share",
+    "compaction_seeded_target_margin_ratio",
     "compaction_tracked_tool_names",
     "compaction_failed_max_retries",
     "compaction_shed_reasoning_enabled",
@@ -1089,6 +1164,8 @@ pub const FIELD_NAMES: [&str; 281] = [
     "compaction_ledger_ratio",
     "compaction_ledger_min_tokens",
     "compaction_ledger_max_tokens",
+    "compaction_ledger_seeded_quote_share",
+    "compaction_ledger_seeded_quote_min_tokens",
     "compaction_placeholder_preview_chars",
     "session_memory_running_summary_token_cap",
     "session_memory_fold_max_output_tokens",
@@ -1122,6 +1199,15 @@ pub const FIELD_NAMES: [&str; 281] = [
     "soft_stop_notice_text_provider_error",
     "soft_stop_notice_text_deadline",
     "soft_stop_notice_text_model_no_progress",
+    "soft_stop_refusal_text",
+    "soft_stop_refusal_text_no_terminal",
+    "soft_stop_refusal_reason",
+    "soft_stop_refusal_reason_tool_call_budget",
+    "soft_stop_refusal_reason_max_turns",
+    "soft_stop_refusal_reason_output_token_budget",
+    "soft_stop_refusal_reason_deadline",
+    "soft_stop_refusal_reason_provider_error",
+    "soft_stop_refusal_reason_model_no_progress",
     "run_tool_call_ledger_max_entries",
     "tool_timeout_seconds",
     "tool_cancel_drain_seconds",
@@ -1148,6 +1234,8 @@ pub const FIELD_NAMES: [&str; 281] = [
     "tool_dispatch_consecutive_error_cap",
     "tool_dispatch_string_type_terminal_cap",
     "sandbox_down_system_message_threshold",
+    "tool_disabled_refusal_text",
+    "tool_disabled_refusal_text_no_count",
     "max_consecutive_tool_errors",
     "max_output_recovery_rounds",
     "tool_call_max_input_chunk_bytes",
@@ -1453,6 +1541,26 @@ impl LoopConstants {
             ),
             max_tool_calls_per_turn: reader
                 .int("max_tool_calls_per_turn", defaults.max_tool_calls_per_turn),
+            tool_call_per_message_refusal_text: reader.string(
+                "tool_call_per_message_refusal_text",
+                defaults.tool_call_per_message_refusal_text,
+            ),
+            tool_call_budget_refusal_text: reader.string(
+                "tool_call_budget_refusal_text",
+                defaults.tool_call_budget_refusal_text,
+            ),
+            tool_call_fan_out_cut_text: reader.string(
+                "tool_call_fan_out_cut_text",
+                defaults.tool_call_fan_out_cut_text,
+            ),
+            tool_call_cut_alone_text: reader.string(
+                "tool_call_cut_alone_text",
+                defaults.tool_call_cut_alone_text,
+            ),
+            stream_tool_call_cut_enabled: reader.boolean(
+                "stream_tool_call_cut_enabled",
+                defaults.stream_tool_call_cut_enabled,
+            ),
             tool_retrieval_name_weight: reader.float(
                 "tool_retrieval_name_weight",
                 defaults.tool_retrieval_name_weight,
@@ -1496,6 +1604,22 @@ impl LoopConstants {
             compaction_force_keep_recent_turns: reader.int(
                 "compaction_force_keep_recent_turns",
                 defaults.compaction_force_keep_recent_turns,
+            ),
+            compaction_seeded_turns_first_enabled: reader.boolean(
+                "compaction_seeded_turns_first_enabled",
+                defaults.compaction_seeded_turns_first_enabled,
+            ),
+            compaction_seed_min_keep_turns: reader.int(
+                "compaction_seed_min_keep_turns",
+                defaults.compaction_seed_min_keep_turns,
+            ),
+            compaction_seeded_answers_protected_share: reader.float(
+                "compaction_seeded_answers_protected_share",
+                defaults.compaction_seeded_answers_protected_share,
+            ),
+            compaction_seeded_target_margin_ratio: reader.float(
+                "compaction_seeded_target_margin_ratio",
+                defaults.compaction_seeded_target_margin_ratio,
             ),
             compaction_tracked_tool_names: reader.strings(
                 "compaction_tracked_tool_names",
@@ -1576,6 +1700,14 @@ impl LoopConstants {
             compaction_ledger_max_tokens: reader.int(
                 "compaction_ledger_max_tokens",
                 defaults.compaction_ledger_max_tokens,
+            ),
+            compaction_ledger_seeded_quote_share: reader.float(
+                "compaction_ledger_seeded_quote_share",
+                defaults.compaction_ledger_seeded_quote_share,
+            ),
+            compaction_ledger_seeded_quote_min_tokens: reader.int(
+                "compaction_ledger_seeded_quote_min_tokens",
+                defaults.compaction_ledger_seeded_quote_min_tokens,
             ),
             compaction_placeholder_preview_chars: reader.int(
                 "compaction_placeholder_preview_chars",
@@ -1694,6 +1826,40 @@ impl LoopConstants {
                 "soft_stop_notice_text_model_no_progress",
                 defaults.soft_stop_notice_text_model_no_progress,
             ),
+            soft_stop_refusal_text: reader
+                .string("soft_stop_refusal_text", defaults.soft_stop_refusal_text),
+            soft_stop_refusal_text_no_terminal: reader.string(
+                "soft_stop_refusal_text_no_terminal",
+                defaults.soft_stop_refusal_text_no_terminal,
+            ),
+            soft_stop_refusal_reason: reader.string(
+                "soft_stop_refusal_reason",
+                defaults.soft_stop_refusal_reason,
+            ),
+            soft_stop_refusal_reason_tool_call_budget: reader.string(
+                "soft_stop_refusal_reason_tool_call_budget",
+                defaults.soft_stop_refusal_reason_tool_call_budget,
+            ),
+            soft_stop_refusal_reason_max_turns: reader.string(
+                "soft_stop_refusal_reason_max_turns",
+                defaults.soft_stop_refusal_reason_max_turns,
+            ),
+            soft_stop_refusal_reason_output_token_budget: reader.string(
+                "soft_stop_refusal_reason_output_token_budget",
+                defaults.soft_stop_refusal_reason_output_token_budget,
+            ),
+            soft_stop_refusal_reason_deadline: reader.string(
+                "soft_stop_refusal_reason_deadline",
+                defaults.soft_stop_refusal_reason_deadline,
+            ),
+            soft_stop_refusal_reason_provider_error: reader.string(
+                "soft_stop_refusal_reason_provider_error",
+                defaults.soft_stop_refusal_reason_provider_error,
+            ),
+            soft_stop_refusal_reason_model_no_progress: reader.string(
+                "soft_stop_refusal_reason_model_no_progress",
+                defaults.soft_stop_refusal_reason_model_no_progress,
+            ),
             run_tool_call_ledger_max_entries: reader.int(
                 "run_tool_call_ledger_max_entries",
                 defaults.run_tool_call_ledger_max_entries,
@@ -1779,6 +1945,14 @@ impl LoopConstants {
             sandbox_down_system_message_threshold: reader.int(
                 "sandbox_down_system_message_threshold",
                 defaults.sandbox_down_system_message_threshold,
+            ),
+            tool_disabled_refusal_text: reader.string(
+                "tool_disabled_refusal_text",
+                defaults.tool_disabled_refusal_text,
+            ),
+            tool_disabled_refusal_text_no_count: reader.string(
+                "tool_disabled_refusal_text_no_count",
+                defaults.tool_disabled_refusal_text_no_count,
             ),
             max_consecutive_tool_errors: reader.int(
                 "max_consecutive_tool_errors",
@@ -2441,6 +2615,26 @@ impl LoopConstants {
             ),
             max_tool_calls_per_turn: reader
                 .int("max_tool_calls_per_turn", base.max_tool_calls_per_turn),
+            tool_call_per_message_refusal_text: reader.string(
+                "tool_call_per_message_refusal_text",
+                base.tool_call_per_message_refusal_text.clone(),
+            ),
+            tool_call_budget_refusal_text: reader.string(
+                "tool_call_budget_refusal_text",
+                base.tool_call_budget_refusal_text.clone(),
+            ),
+            tool_call_fan_out_cut_text: reader.string(
+                "tool_call_fan_out_cut_text",
+                base.tool_call_fan_out_cut_text.clone(),
+            ),
+            tool_call_cut_alone_text: reader.string(
+                "tool_call_cut_alone_text",
+                base.tool_call_cut_alone_text.clone(),
+            ),
+            stream_tool_call_cut_enabled: reader.boolean(
+                "stream_tool_call_cut_enabled",
+                base.stream_tool_call_cut_enabled,
+            ),
             tool_retrieval_name_weight: reader.float(
                 "tool_retrieval_name_weight",
                 base.tool_retrieval_name_weight,
@@ -2484,6 +2678,22 @@ impl LoopConstants {
             compaction_force_keep_recent_turns: reader.int(
                 "compaction_force_keep_recent_turns",
                 base.compaction_force_keep_recent_turns,
+            ),
+            compaction_seeded_turns_first_enabled: reader.boolean(
+                "compaction_seeded_turns_first_enabled",
+                base.compaction_seeded_turns_first_enabled,
+            ),
+            compaction_seed_min_keep_turns: reader.int(
+                "compaction_seed_min_keep_turns",
+                base.compaction_seed_min_keep_turns,
+            ),
+            compaction_seeded_answers_protected_share: reader.float(
+                "compaction_seeded_answers_protected_share",
+                base.compaction_seeded_answers_protected_share,
+            ),
+            compaction_seeded_target_margin_ratio: reader.float(
+                "compaction_seeded_target_margin_ratio",
+                base.compaction_seeded_target_margin_ratio,
             ),
             compaction_tracked_tool_names: reader.strings(
                 "compaction_tracked_tool_names",
@@ -2564,6 +2774,14 @@ impl LoopConstants {
             compaction_ledger_max_tokens: reader.int(
                 "compaction_ledger_max_tokens",
                 base.compaction_ledger_max_tokens,
+            ),
+            compaction_ledger_seeded_quote_share: reader.float(
+                "compaction_ledger_seeded_quote_share",
+                base.compaction_ledger_seeded_quote_share,
+            ),
+            compaction_ledger_seeded_quote_min_tokens: reader.int(
+                "compaction_ledger_seeded_quote_min_tokens",
+                base.compaction_ledger_seeded_quote_min_tokens,
             ),
             compaction_placeholder_preview_chars: reader.int(
                 "compaction_placeholder_preview_chars",
@@ -2678,6 +2896,42 @@ impl LoopConstants {
                 "soft_stop_notice_text_model_no_progress",
                 base.soft_stop_notice_text_model_no_progress.clone(),
             ),
+            soft_stop_refusal_text: reader.string(
+                "soft_stop_refusal_text",
+                base.soft_stop_refusal_text.clone(),
+            ),
+            soft_stop_refusal_text_no_terminal: reader.string(
+                "soft_stop_refusal_text_no_terminal",
+                base.soft_stop_refusal_text_no_terminal.clone(),
+            ),
+            soft_stop_refusal_reason: reader.string(
+                "soft_stop_refusal_reason",
+                base.soft_stop_refusal_reason.clone(),
+            ),
+            soft_stop_refusal_reason_tool_call_budget: reader.string(
+                "soft_stop_refusal_reason_tool_call_budget",
+                base.soft_stop_refusal_reason_tool_call_budget.clone(),
+            ),
+            soft_stop_refusal_reason_max_turns: reader.string(
+                "soft_stop_refusal_reason_max_turns",
+                base.soft_stop_refusal_reason_max_turns.clone(),
+            ),
+            soft_stop_refusal_reason_output_token_budget: reader.string(
+                "soft_stop_refusal_reason_output_token_budget",
+                base.soft_stop_refusal_reason_output_token_budget.clone(),
+            ),
+            soft_stop_refusal_reason_deadline: reader.string(
+                "soft_stop_refusal_reason_deadline",
+                base.soft_stop_refusal_reason_deadline.clone(),
+            ),
+            soft_stop_refusal_reason_provider_error: reader.string(
+                "soft_stop_refusal_reason_provider_error",
+                base.soft_stop_refusal_reason_provider_error.clone(),
+            ),
+            soft_stop_refusal_reason_model_no_progress: reader.string(
+                "soft_stop_refusal_reason_model_no_progress",
+                base.soft_stop_refusal_reason_model_no_progress.clone(),
+            ),
             run_tool_call_ledger_max_entries: reader.int(
                 "run_tool_call_ledger_max_entries",
                 base.run_tool_call_ledger_max_entries,
@@ -2757,6 +3011,14 @@ impl LoopConstants {
             sandbox_down_system_message_threshold: reader.int(
                 "sandbox_down_system_message_threshold",
                 base.sandbox_down_system_message_threshold,
+            ),
+            tool_disabled_refusal_text: reader.string(
+                "tool_disabled_refusal_text",
+                base.tool_disabled_refusal_text.clone(),
+            ),
+            tool_disabled_refusal_text_no_count: reader.string(
+                "tool_disabled_refusal_text_no_count",
+                base.tool_disabled_refusal_text_no_count.clone(),
             ),
             max_consecutive_tool_errors: reader.int(
                 "max_consecutive_tool_errors",
@@ -3381,6 +3643,21 @@ impl LoopConstants {
             "max_tool_calls_per_turn" => {
                 reader.int("max_tool_calls_per_turn", 0);
             }
+            "tool_call_per_message_refusal_text" => {
+                reader.string("tool_call_per_message_refusal_text", String::new());
+            }
+            "tool_call_budget_refusal_text" => {
+                reader.string("tool_call_budget_refusal_text", String::new());
+            }
+            "tool_call_fan_out_cut_text" => {
+                reader.string("tool_call_fan_out_cut_text", String::new());
+            }
+            "tool_call_cut_alone_text" => {
+                reader.string("tool_call_cut_alone_text", String::new());
+            }
+            "stream_tool_call_cut_enabled" => {
+                reader.boolean("stream_tool_call_cut_enabled", false);
+            }
             "tool_retrieval_name_weight" => {
                 reader.float("tool_retrieval_name_weight", 0.0);
             }
@@ -3416,6 +3693,18 @@ impl LoopConstants {
             }
             "compaction_force_keep_recent_turns" => {
                 reader.int("compaction_force_keep_recent_turns", 0);
+            }
+            "compaction_seeded_turns_first_enabled" => {
+                reader.boolean("compaction_seeded_turns_first_enabled", false);
+            }
+            "compaction_seed_min_keep_turns" => {
+                reader.int("compaction_seed_min_keep_turns", 0);
+            }
+            "compaction_seeded_answers_protected_share" => {
+                reader.float("compaction_seeded_answers_protected_share", 0.0);
+            }
+            "compaction_seeded_target_margin_ratio" => {
+                reader.float("compaction_seeded_target_margin_ratio", 0.0);
             }
             "compaction_tracked_tool_names" => {
                 reader.strings("compaction_tracked_tool_names", Vec::new());
@@ -3479,6 +3768,12 @@ impl LoopConstants {
             }
             "compaction_ledger_max_tokens" => {
                 reader.int("compaction_ledger_max_tokens", 0);
+            }
+            "compaction_ledger_seeded_quote_share" => {
+                reader.float("compaction_ledger_seeded_quote_share", 0.0);
+            }
+            "compaction_ledger_seeded_quote_min_tokens" => {
+                reader.int("compaction_ledger_seeded_quote_min_tokens", 0);
             }
             "compaction_placeholder_preview_chars" => {
                 reader.int("compaction_placeholder_preview_chars", 0);
@@ -3579,6 +3874,36 @@ impl LoopConstants {
             "soft_stop_notice_text_model_no_progress" => {
                 reader.string("soft_stop_notice_text_model_no_progress", String::new());
             }
+            "soft_stop_refusal_text" => {
+                reader.string("soft_stop_refusal_text", String::new());
+            }
+            "soft_stop_refusal_text_no_terminal" => {
+                reader.string("soft_stop_refusal_text_no_terminal", String::new());
+            }
+            "soft_stop_refusal_reason" => {
+                reader.string("soft_stop_refusal_reason", String::new());
+            }
+            "soft_stop_refusal_reason_tool_call_budget" => {
+                reader.string("soft_stop_refusal_reason_tool_call_budget", String::new());
+            }
+            "soft_stop_refusal_reason_max_turns" => {
+                reader.string("soft_stop_refusal_reason_max_turns", String::new());
+            }
+            "soft_stop_refusal_reason_output_token_budget" => {
+                reader.string(
+                    "soft_stop_refusal_reason_output_token_budget",
+                    String::new(),
+                );
+            }
+            "soft_stop_refusal_reason_deadline" => {
+                reader.string("soft_stop_refusal_reason_deadline", String::new());
+            }
+            "soft_stop_refusal_reason_provider_error" => {
+                reader.string("soft_stop_refusal_reason_provider_error", String::new());
+            }
+            "soft_stop_refusal_reason_model_no_progress" => {
+                reader.string("soft_stop_refusal_reason_model_no_progress", String::new());
+            }
             "run_tool_call_ledger_max_entries" => {
                 reader.int("run_tool_call_ledger_max_entries", 0);
             }
@@ -3656,6 +3981,12 @@ impl LoopConstants {
             }
             "sandbox_down_system_message_threshold" => {
                 reader.int("sandbox_down_system_message_threshold", 0);
+            }
+            "tool_disabled_refusal_text" => {
+                reader.string("tool_disabled_refusal_text", String::new());
+            }
+            "tool_disabled_refusal_text_no_count" => {
+                reader.string("tool_disabled_refusal_text_no_count", String::new());
             }
             "max_consecutive_tool_errors" => {
                 reader.int("max_consecutive_tool_errors", 0);
@@ -4405,6 +4736,24 @@ impl LoopConstants {
         );
         check_bounds(
             errors,
+            "compaction_seed_min_keep_turns",
+            self.compaction_seed_min_keep_turns,
+            &[Bound::Ge(0, "0")],
+        );
+        check_bounds(
+            errors,
+            "compaction_seeded_answers_protected_share",
+            self.compaction_seeded_answers_protected_share,
+            &[Bound::Ge(0.0, "0"), Bound::Le(1.0, "1")],
+        );
+        check_bounds(
+            errors,
+            "compaction_seeded_target_margin_ratio",
+            self.compaction_seeded_target_margin_ratio,
+            &[Bound::Ge(0.0, "0"), Bound::Lt(1.0, "1")],
+        );
+        check_bounds(
+            errors,
             "compaction_failed_max_retries",
             self.compaction_failed_max_retries,
             &[Bound::Ge(0, "0")],
@@ -4492,6 +4841,18 @@ impl LoopConstants {
             "compaction_ledger_max_tokens",
             self.compaction_ledger_max_tokens,
             &[Bound::Gt(0, "0")],
+        );
+        check_bounds(
+            errors,
+            "compaction_ledger_seeded_quote_share",
+            self.compaction_ledger_seeded_quote_share,
+            &[Bound::Ge(0.0, "0"), Bound::Le(1.0, "1")],
+        );
+        check_bounds(
+            errors,
+            "compaction_ledger_seeded_quote_min_tokens",
+            self.compaction_ledger_seeded_quote_min_tokens,
+            &[Bound::Ge(0, "0")],
         );
         check_bounds(
             errors,
@@ -5286,7 +5647,7 @@ pub const DECLARED_EXTRAS: [(&str, &str); 3] = [
 
 /// Every constraint a field declares (`Field(gt=...)` and the like), as
 /// the field, the keyword and the value as the declaration writes it.
-pub const DECLARED_CONSTRAINTS: [(&str, &str, &str); 232] = [
+pub const DECLARED_CONSTRAINTS: [(&str, &str, &str); 240] = [
     ("model_context_window", "gt", "0"),
     ("compaction_trigger_ratio", "gt", "0.0"),
     ("compaction_trigger_ratio", "le", "1.0"),
@@ -5359,6 +5720,11 @@ pub const DECLARED_CONSTRAINTS: [(&str, &str, &str); 232] = [
     ("compaction_keep_recent_max_ratio", "gt", "0.0"),
     ("compaction_keep_recent_max_ratio", "le", "1.0"),
     ("compaction_force_keep_recent_turns", "gt", "0"),
+    ("compaction_seed_min_keep_turns", "ge", "0"),
+    ("compaction_seeded_answers_protected_share", "ge", "0.0"),
+    ("compaction_seeded_answers_protected_share", "le", "1.0"),
+    ("compaction_seeded_target_margin_ratio", "ge", "0.0"),
+    ("compaction_seeded_target_margin_ratio", "lt", "1.0"),
     ("compaction_failed_max_retries", "ge", "0"),
     ("compaction_summariser_parallelism", "ge", "1"),
     ("compaction_summariser_parallelism", "le", "16"),
@@ -5376,6 +5742,9 @@ pub const DECLARED_CONSTRAINTS: [(&str, &str, &str); 232] = [
     ("compaction_ledger_ratio", "le", "0.2"),
     ("compaction_ledger_min_tokens", "gt", "0"),
     ("compaction_ledger_max_tokens", "gt", "0"),
+    ("compaction_ledger_seeded_quote_share", "ge", "0.0"),
+    ("compaction_ledger_seeded_quote_share", "le", "1.0"),
+    ("compaction_ledger_seeded_quote_min_tokens", "ge", "0"),
     ("compaction_placeholder_preview_chars", "ge", "0"),
     ("session_memory_running_summary_token_cap", "ge", "0"),
     ("session_memory_fold_max_output_tokens", "gt", "0"),

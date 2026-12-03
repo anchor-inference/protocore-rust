@@ -785,7 +785,15 @@ pub(super) fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
     )?;
     ns.add(
         "_SIZE_INDEPENDENT_FIELDS",
-        PyFrozenSet::new(py, ["max_tokens", "temperature", "observability"])?,
+        PyFrozenSet::new(
+            py,
+            [
+                "max_tokens",
+                "temperature",
+                "observability",
+                "close_finished_tool_calls_after",
+            ],
+        )?,
     )?;
     ns.add(
         "_RENDER_NEUTRAL_EXTRA_KEYS",
