@@ -207,6 +207,14 @@ pub(super) fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
     let truncated = namespace::module(m, TRUNCATED)?;
     truncated.add("_CHARS_PER_LINE", tp::truncated_tool_call::CHARS_PER_LINE)?;
     truncated.add(
+        "NOT_ADMITTED_PER_MESSAGE",
+        tp::truncated_tool_call::NOT_ADMITTED_PER_MESSAGE,
+    )?;
+    truncated.add(
+        "NOT_ADMITTED_BUDGET",
+        tp::truncated_tool_call::NOT_ADMITTED_BUDGET,
+    )?;
+    truncated.add(
         "_ESTIMATE_TARGET_BYTES",
         tp::truncated_tool_call::ESTIMATE_TARGET_BYTES,
     )?;

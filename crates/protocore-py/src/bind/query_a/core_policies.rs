@@ -259,6 +259,10 @@ const SET: &[(&str, &[(&str, Arg)])] = &[
                 ),
             ),
             ("dispatch", Name("_dispatch_tool")),
+            ("admit", Name("_admit_tool_calls")),
+            ("wound_down", Name("_wind_down_refuses_every_call")),
+            ("hold_message_calls", Name("_hold_message_calls")),
+            ("release_message_calls", Name("_release_message_calls")),
             ("park", Name("_park_pause_interrupt")),
             ("parked_event", Name("_interrupt_parked_event")),
             (
@@ -266,6 +270,10 @@ const SET: &[(&str, &[(&str, Arg)])] = &[
                 Name("_history_tool_result_is_terminal"),
             ),
             ("pair_orphans", Name("_policy_pair_orphan_tool_calls")),
+            (
+                "recovery_result_event",
+                Name("_policy_truncation_result_event"),
+            ),
             ("wind_down", Name("_enter_soft_stop")),
             ("wind_down_budget", Name("_soft_stop_turn_budget")),
             ("pin_backstop", Name("_pin_terminal_backstop")),
@@ -348,6 +356,9 @@ const SET: &[(&str, &[(&str, Arg)])] = &[
             ),
             ("llm_terminal", Name("_emit_llm_terminal")),
             ("dispatch", Name("_dispatch_tool")),
+            ("admit", Name("_admit_tool_calls")),
+            ("carry_message_calls", Name("_carry_message_calls")),
+            ("release_message_calls", Name("_release_message_calls")),
             ("park", Name("_park_pause_interrupt")),
             ("parked_event", Name("_interrupt_parked_event")),
             (
@@ -355,7 +366,6 @@ const SET: &[(&str, &[(&str, Arg)])] = &[
                 Name("_history_tool_result_is_terminal"),
             ),
             ("pair_orphans", Name("_policy_pair_orphan_tool_calls")),
-            ("tool_use_stop", Name("_policy_tool_use_message_stop")),
             (
                 "recovery_result_event",
                 Name("_policy_truncation_result_event"),

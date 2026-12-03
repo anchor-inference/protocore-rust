@@ -44,9 +44,13 @@ loop's job (:func:`protocore.runtime.query._soft_stop_cause`); deciding what
 entering MEANS is this module's.
 """
 from __future__ import annotations
+from protocore._rs import _Unbuilt
+from collections.abc import Mapping
+from types import MappingProxyType
 from typing import TYPE_CHECKING, Final
 from protocore.contracts.llm import ProviderFailure
 from protocore.contracts.outcome import RunCause, RunOutcome
+from protocore.contracts.runtime_constants import LoopConstants, override_text
 from protocore.contracts.tool_registry import ToolVisibilityPolicy
 from protocore.contracts.types import (
     SYNTHETIC_RECOVERY_METADATA_KEY,
@@ -66,6 +70,13 @@ from protocore._rs.runtime.soft_stop import CAUSE_PROVIDER_ERROR as CAUSE_PROVID
 from protocore._rs.runtime.soft_stop import CAUSE_MODEL_NO_PROGRESS as CAUSE_MODEL_NO_PROGRESS
 from protocore._rs.runtime.soft_stop import CAUSES as CAUSES
 from protocore._rs.runtime.soft_stop import FAILING_CAUSES as FAILING_CAUSES
+_REFUSAL_REASON_FIELD = _Unbuilt("protocore.runtime.soft_stop._REFUSAL_REASON_FIELD")
+CAUSE_REFUSAL_REASONS = _Unbuilt("protocore.runtime.soft_stop.CAUSE_REFUSAL_REASONS")
+REFUSAL_REASON_UNKNOWN = _Unbuilt("protocore.runtime.soft_stop.REFUSAL_REASON_UNKNOWN")
+refusal_reason = _Unbuilt("protocore.runtime.soft_stop.refusal_reason")
+refusal_message = _Unbuilt("protocore.runtime.soft_stop.refusal_message")
+record_refusal = _Unbuilt("protocore.runtime.soft_stop.record_refusal")
+report_refusals = _Unbuilt("protocore.runtime.soft_stop.report_refusals")
 from protocore._rs.runtime.soft_stop import outcome_of as outcome_of
 from protocore._rs.runtime.soft_stop import STAGE_NONE as STAGE_NONE
 from protocore._rs.runtime.soft_stop import STAGE_NOTIFIED as STAGE_NOTIFIED
@@ -98,12 +109,14 @@ __all__ = [
     "CAUSE_MODEL_NO_PROGRESS",
     "CAUSE_OUTPUT_TOKEN_BUDGET",
     "CAUSE_PROVIDER_ERROR",
+    "CAUSE_REFUSAL_REASONS",
     "CAUSE_TOOL_CALL_BUDGET",
     "FAILING_CAUSES",
     "NO_TOOL_SENTINEL",
     "REASON_FINALIZED",
     "REASON_NOTIFIED",
     "REASON_WITHDRAWN",
+    "REFUSAL_REASON_UNKNOWN",
     "STAGE_FINALIZED",
     "STAGE_NONE",
     "STAGE_NOTIFIED",

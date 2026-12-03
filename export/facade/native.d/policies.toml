@@ -83,6 +83,8 @@ names = [
     "protocore.runtime.turn_policies.terminal_tool_finish.TerminalToolFinishPolicy",
     "protocore.runtime.turn_policies.truncated_tool_call.TruncatedToolCallRecoveryPolicy",
     "protocore.runtime.turn_policies.truncated_tool_call._CHARS_PER_LINE",
+    "protocore.runtime.turn_policies.truncated_tool_call.NOT_ADMITTED_BUDGET",
+    "protocore.runtime.turn_policies.truncated_tool_call.NOT_ADMITTED_PER_MESSAGE",
     "protocore.runtime.turn_policies.truncated_tool_call._ESTIMATE_TARGET_BYTES",
 ]
 # Field-only dataclasses the native code only builds: the facade copies the pin's.

@@ -89,7 +89,40 @@ class IRunToolErrorCounter(Protocol):
         ...
 
 
+@runtime_checkable
+class IRunRefusedCallCounter(Protocol):
+    """Adapter Protocol for atomic increments of a run's refused-call tally.
+
+    A call the run turned away never reached a tool: nothing failed. Two things
+    turn a call away — the wind-down, which withdrew the tool, and the
+    admission of a message's calls, which refuses the calls past the
+    per-message limit or past what the run's tool-call budget has left. It is
+    therefore NOT a tool error and is not counted in ``tool_errors_count`` — a
+    host that reports a run as partial when a tool failed keeps reading that
+    count as it always did. The refusals are tallied here instead, so a run
+    whose model kept asking for withdrawn tools, or fanned out far past the
+    limits, can be told apart from one that simply finished. The tally is of
+    refused calls, whatever refused them: one runaway message of a hundred and
+    thirty calls adds over a hundred.
+
+    Implementations MUST be atomic and non-raising, like
+    :class:`IRunToolErrorCounter`; the loop swallows a failure of this
+    telemetry rather than let it reach the run.
+    """
+
+    async def increment_refused_tool_calls_count(
+        self, run_id: str, by: int = 1
+    ) -> None:
+        """Add ``by`` (a positive integer) to the refused-call tally of ``run_id``.
+
+        A subagent's refusals are attributed to the root run, the id the host
+        keeps a row for. A missing ``run_id`` is a no-op.
+        """
+        ...
+
+
 __all__ = [
+    "IRunRefusedCallCounter",
     "IRunStore",
     "IRunToolErrorCounter",
     "RunNotFoundError",

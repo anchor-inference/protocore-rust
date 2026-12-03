@@ -20,6 +20,7 @@ from pydantic import BaseModel, ConfigDict, Field, model_validator
 from protocore.constants import MAX_DATA_NESTING_DEPTH
 from protocore._rs.contracts.runtime_constants import LONG_RUN_LOOP_GUARD as LONG_RUN_LOOP_GUARD
 from protocore._rs.contracts.runtime_constants import LoopConstants as LoopConstants
+from protocore._rs.contracts.runtime_constants import override_text as override_text
 
 
 @runtime_checkable
@@ -35,4 +36,9 @@ class RuntimeConstantsProvider(Protocol):
         ...
 
 
-__all__ = ["LONG_RUN_LOOP_GUARD", "LoopConstants", "RuntimeConstantsProvider"]
+__all__ = [
+    "LONG_RUN_LOOP_GUARD",
+    "LoopConstants",
+    "RuntimeConstantsProvider",
+    "override_text",
+]

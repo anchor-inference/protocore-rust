@@ -357,7 +357,12 @@ def ask() -> dict[str, Any]:
     for cap in (0, 1, 2, 5):
         e = engine(max_tool_calls_per_turn=cap)
         calls = [ToolCall(id=str(i), name="Read", arguments={}) for i in range(3)]
-        out[f"round.over_cap.{cap}"] = call(lambda e=e, c=calls: q._calls_over_cap(e, c))
+        out[f"round.not_admitted.{cap}"] = call(
+            lambda e=e, c=calls: q._calls_not_admitted(e, c, whole_message=False))
+        out[f"round.not_admitted.whole.{cap}"] = call(
+            lambda e=e, c=calls: q._calls_not_admitted(e, c, whole_message=True))
+        out[f"round.admit.{cap}"] = call(lambda e=e, c=calls: (
+            q._admit_tool_calls(e, c), dict(e._unadmitted_tool_calls), e._message_calls_admitted))
     e = engine()
     out["round.delegation_tool"] = call(lambda: q._delegation_tool(e, ToolCall(id="1", name="Read", arguments={})))
     out["round.child_run_start"] = call(

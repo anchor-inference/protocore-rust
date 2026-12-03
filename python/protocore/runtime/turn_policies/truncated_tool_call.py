@@ -16,8 +16,10 @@ which is the one thing it needed to learn.
 
 So the call is not dispatched. Each truncated call gets a synthetic error
 result that says, in both languages, how much it managed to emit and what
-size to chunk to, the transcript keeps that instruction, and the turn is run
-again from a rebuilt context. The count is bounded per message, because a
+size to chunk to, the transcript keeps that instruction, and the message ends
+as an ordinary one that made tool calls, so the turn is run again from a
+rebuilt context after the compaction and turn-end seams every such message
+passes. The count is bounded per message, because a
 model stuck in a "``{``, stop" loop would otherwise spend the whole run on it,
 and a clean round gives the whole count back.
 
@@ -31,7 +33,7 @@ first.
 from __future__ import annotations
 import json
 from collections.abc import AsyncIterator, Callable, Sequence
-from typing import Any
+from typing import Any, Final
 from protocore.contracts.llm import LLMProviderError
 from protocore.contracts.turn_policy import (
     TurnContext,
@@ -51,7 +53,10 @@ from protocore.runtime.turn_policies.sibling_walk import (
 )
 ParkedAnnouncer = Callable[[Any, Any], TurnEvent]
 ResultIsTerminal = Callable[[Any, str], bool]
-ToolUseStop = Callable[[Any], TurnEvent]
+CallAdmission = Callable[[Any, Sequence[ToolCall]], dict[str, str]]
+CarryMessageCalls = Callable[[Any], None]
+from protocore._rs.runtime.turn_policies.truncated_tool_call import NOT_ADMITTED_PER_MESSAGE as NOT_ADMITTED_PER_MESSAGE
+from protocore._rs.runtime.turn_policies.truncated_tool_call import NOT_ADMITTED_BUDGET as NOT_ADMITTED_BUDGET
 RecoveryResultEvent = Callable[[Any, str, str], TurnEvent]
 from protocore._rs.runtime.turn_policies.truncated_tool_call import _CHARS_PER_LINE as _CHARS_PER_LINE
 from protocore._rs.runtime.turn_policies.truncated_tool_call import _ESTIMATE_TARGET_BYTES as _ESTIMATE_TARGET_BYTES
