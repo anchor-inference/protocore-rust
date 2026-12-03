@@ -46,7 +46,7 @@ from protocore.runtime.context.compaction import (
     tier2_has_work,
     tier3_has_work,
 )
-from protocore.runtime.context.ledger import Ledger, is_ledger, ledger_from_history
+from protocore.runtime.context.ledger import Ledger, is_ledger, is_seeded_message, ledger_from_history
 from protocore.runtime.token_counting import LanguageProfile, detect_profile, estimate_tokens
 from protocore._rs.runtime.context.manager import _logger as _logger
 from protocore._rs.runtime.context.manager import ContextBundle as ContextBundle

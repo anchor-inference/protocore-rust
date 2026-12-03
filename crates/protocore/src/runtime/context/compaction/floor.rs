@@ -14,8 +14,8 @@ use super::fold::{FOLD_KEY_HEX_CHARS, fold_anchor_key};
 use super::summariser::{CompactionStore, LOGGER, store_originals};
 use super::units::{
     build_summarisation_units, clip_middle, compaction_reference_indices, first_user_turn_index,
-    flag_true, is_compaction_artefact, is_plain_operator_turn, session_history_seed_indices,
-    wrap_compaction_summary,
+    flag_true, is_compaction_artefact, is_operator_words, seed_protected_indices,
+    seeded_answer_indices, seeds_eligible, wrap_compaction_summary,
 };
 use super::{
     CompactionAttempt, CompactionError, CompactionHistory, FloorResult,
@@ -30,7 +30,9 @@ use crate::contracts::types::{
 };
 use crate::ports::drive::CallCx;
 use crate::runtime::context::carrier::carrier_header;
-use crate::runtime::context::ledger::{Ledger, is_ledger, ledger_message};
+use crate::runtime::context::ledger::{
+    LEDGER_METADATA_KEY, Ledger, is_ledger, is_seeded_message, ledger_message,
+};
 use crate::runtime::result_eviction::tool_names_by_call_id;
 use crate::runtime::wire_format::py_strip;
 
@@ -51,6 +53,12 @@ pub struct FloorOptions {
     pub protect_tail_from_index: Option<i64>,
     /// Whether turns seeded from earlier runs may be dropped too.
     pub compact_seeded_history: bool,
+    /// How many of the newest seeded turns a routine pass leaves whole while
+    /// it takes the rest first; `None` takes none.
+    pub seeds_first_keep_turns: Option<i64>,
+    /// The most tokens of the newest seeded answers a routine pass may leave
+    /// as they were said; `None` is the share of the window alone.
+    pub seeded_answers_budget_tokens: Option<i64>,
 }
 
 /// The spans the floor may remove, in removal order (`_floor_units`).
@@ -79,8 +87,24 @@ pub fn floor_units(
     if let Some(first) = first_user_turn_index(history) {
         protected.insert(first);
     }
-    if !options.compact_seeded_history {
-        protected.extend(session_history_seed_indices(history));
+    protected.extend(seed_protected_indices(
+        history,
+        options.compact_seeded_history,
+        options.seeds_first_keep_turns,
+    ));
+    let seeds_eligible = seeds_eligible(
+        options.compact_seeded_history,
+        options.seeds_first_keep_turns,
+    );
+    if options.seeds_first_keep_turns.is_some() && !options.compact_seeded_history {
+        // A routine pass leaves what the newest earlier turns answered as it
+        // was said.
+        protected.extend(seeded_answer_indices(
+            history,
+            rc,
+            options.seeded_answers_budget_tokens,
+            options.seeds_first_keep_turns,
+        ));
     }
     let mut units: Vec<Vec<usize>> = build_summarisation_units(history, eligible_upper, &protected)
         .into_iter()
@@ -91,7 +115,7 @@ pub fn floor_units(
             units.push(vec![idx]);
         }
     }
-    if options.compact_seeded_history {
+    if seeds_eligible {
         units.retain(|unit| {
             let seeded = unit
                 .iter()
@@ -100,7 +124,14 @@ pub fn floor_units(
             seeded == 0 || seeded == unit.len()
         });
     }
-    units.sort_by_key(|unit| (is_compaction_summary(&history[unit[0]]), unit[0]));
+    let seeds_first = options.seeds_first_keep_turns.is_some() && !options.compact_seeded_history;
+    units.sort_by_key(|unit| {
+        (
+            seeds_first && !flag_true(&history[unit[0]], SESSION_HISTORY_SEED_METADATA_KEY),
+            is_compaction_summary(&history[unit[0]]),
+            unit[0],
+        )
+    });
     units
 }
 
@@ -231,7 +262,7 @@ pub async fn run_floor(
             ledger.absorb(
                 members.iter().map(|m| m.as_ref()),
                 roles,
-                &is_plain_operator_turn,
+                &is_operator_words,
                 &is_compaction_artefact,
                 Some(&names),
                 &pointer,
@@ -331,7 +362,7 @@ pub fn place_ledger(
         .filter(|(_, m)| is_ledger(m))
         .map(|(i, _)| i)
         .collect();
-    let Some(fresh) = ledger_message(ledger, rc, None) else {
+    let Some(fresh) = ledger_message(ledger, rc) else {
         if !existing.is_empty() {
             history.retain(|m| !is_ledger(m));
         }
@@ -343,7 +374,11 @@ pub fn place_ledger(
         let mut without = history.clone();
         without.remove(at);
         let position = ledger_position(&without, protect_tail_from_index);
-        if position == at && current.text() == fresh.text() {
+        if position == at
+            && current.text() == fresh.text()
+            && is_seeded_message(&current) == is_seeded_message(&fresh)
+            && current.metadata.get(LEDGER_METADATA_KEY) == fresh.metadata.get(LEDGER_METADATA_KEY)
+        {
             return estimate_message_tokens(&current, rc);
         }
     }

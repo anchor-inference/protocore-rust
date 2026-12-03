@@ -12,8 +12,9 @@ use serde_json::Value;
 use super::summariser::{CompactionModel, CompactionStore, SummaryOutcome, unit_branch};
 use super::units::{
     SummarisationUnit, build_summarisation_units, compaction_reference_indices,
-    compaction_wrapper_floor_tokens, first_user_turn_index, flag_true, is_compaction_artefact,
-    is_plain_operator_turn, operator_turn_indices, rebuild, session_history_seed_indices, truthy,
+    compaction_wrapper_floor_tokens, expected_summary_tokens, first_user_turn_index, flag_true,
+    is_compaction_artefact, is_operator_words, is_seeded_turn_start, operator_turn_indices,
+    rebuild, seed_protected_indices, seeded_answer_indices, session_history_seed_indices, truthy,
 };
 use super::{
     CompactionError, CompactionHistory, CompactionState, Tier2Result, effective_eligible_upper,
@@ -84,6 +85,12 @@ pub struct Tier2Options {
     pub free_target_tokens: Option<i64>,
     /// Whether turns seeded from earlier runs may be summarised too.
     pub compact_seeded_history: bool,
+    /// How many of the newest seeded turns a routine pass leaves whole while
+    /// it takes the rest first; `None` takes none.
+    pub seeds_first_keep_turns: Option<i64>,
+    /// The most tokens of the newest seeded answers a routine pass may leave
+    /// as they were said; `None` is the share of the window alone.
+    pub seeded_answers_budget_tokens: Option<i64>,
     /// Whether units whose summary failed before are tried again.
     pub retry_failed_units: bool,
 }
@@ -131,9 +138,28 @@ pub fn plan_tier2(
         protected.insert(first);
     }
     protected.extend(operator_turn_indices(history));
-    let seeds = session_history_seed_indices(history);
-    if !seeds.is_empty() && !options.compact_seeded_history {
-        protected.extend(seeds);
+    protected.extend(seed_protected_indices(
+        history,
+        options.compact_seeded_history,
+        options.seeds_first_keep_turns,
+    ));
+    let seeds_first = options.seeds_first_keep_turns.is_some() && !options.compact_seeded_history;
+    if seeds_first {
+        // An earlier turn's question is the operator's wording like any
+        // other, and stays whole here, and so do the newest turns' answers.
+        protected.extend(
+            history
+                .iter()
+                .enumerate()
+                .filter(|(_, m)| is_seeded_turn_start(m))
+                .map(|(i, _)| i),
+        );
+        protected.extend(seeded_answer_indices(
+            history,
+            rc,
+            options.seeded_answers_budget_tokens,
+            options.seeds_first_keep_turns,
+        ));
     }
     protected.extend(compaction_reference_indices(history));
     protected.extend(
@@ -187,7 +213,12 @@ pub fn plan_tier2(
             seed_only,
         });
     }
-    let jobs = group_small_units(history, candidates, rc);
+    let mut jobs = group_small_units(history, candidates, rc);
+    if seeds_first {
+        let (seeded, own): (Vec<Tier2Job>, Vec<Tier2Job>) =
+            jobs.into_iter().partition(|job| job.seed_only);
+        jobs = seeded.into_iter().chain(own).collect();
+    }
     Some(Tier2Plan {
         synthetic_removed: nudges.len(),
         synthetic_tokens_freed,
@@ -361,76 +392,120 @@ pub async fn run_tier2_summarisation(
     let shared_rc = rc.clone();
     let mut attempted = 0i64;
     let batch_size = rc.compaction_summariser_parallelism;
-    for offset in batch_starts(jobs.len(), batch_size)? {
-        if let Some(target) = options.free_target_tokens
-            && freed >= target
-        {
-            break;
-        }
-        let batch = &jobs[offset..(offset + batch_size as usize).min(jobs.len())];
-        attempted += batch.len() as i64;
-        let branches: Vec<_> = batch
-            .iter()
-            .map(|job| {
-                unit_branch(
-                    cx.fork(),
-                    shared_model.clone(),
-                    shared_store.clone(),
-                    shared_rc.clone(),
-                    tool_names.clone(),
-                    job.messages.clone(),
-                    job.anchor_key.clone(),
-                    format!("tier2 unit anchor_idx={}", job.unit.anchor_idx),
-                    job.before_tokens,
-                )
-            })
-            .collect();
-        let outcomes = gather_outcomes(cx, model, branches).await?;
-        for (job, outcome) in batch.iter().zip(outcomes) {
-            if !outcome.failure.is_empty() {
-                count(&mut result.failures, &outcome.failure);
-            }
-            if !outcome.recovered.is_empty() {
-                count(&mut result.recovered, &outcome.recovered);
-            }
-            let Some(mut replacement) = outcome.replacement else {
-                if outcome.repeatable_failure {
-                    *failed_anchor_keys
-                        .entry(outcome.anchor_key.clone())
-                        .or_insert(0) += 1;
+    // In a routine pass that works through seeded spans first, no batch holds
+    // both a seed-only job and one of the run's own, and a batch holds no
+    // more jobs than what is still owed needs, each counted at what its
+    // summary is expected to free.
+    let seeds_first = options.seeds_first_keep_turns.is_some() && !options.compact_seeded_history;
+    let sized_for = if seeds_first && !session_history_seed_indices(&working).is_empty() {
+        options.free_target_tokens
+    } else {
+        None
+    };
+    let job_groups: Vec<Vec<&Tier2Job>> = if seeds_first {
+        vec![
+            jobs.iter().filter(|job| job.seed_only).collect(),
+            jobs.iter().filter(|job| !job.seed_only).collect(),
+        ]
+    } else {
+        vec![jobs.iter().collect()]
+    };
+    if job_groups.iter().any(|group| !group.is_empty()) {
+        // `range(0, n, 0)` of the pin's loop; the constants never allow it.
+        batch_starts(1, batch_size)?;
+    }
+    // A negative size sends nothing, as the pin's `range` of it did.
+    let batch_size = usize::try_from(batch_size).unwrap_or(0);
+    let mut cursors: Vec<usize> = vec![0; job_groups.len()];
+    'batches: for (group_at, group) in job_groups.iter().enumerate() {
+        while batch_size > 0 && cursors[group_at] < group.len() {
+            let offset = cursors[group_at];
+            let mut size = batch_size;
+            if let Some(target) = sized_for {
+                let owed = target - freed;
+                size = 0;
+                let mut covered = 0i64;
+                for job in &group[offset..(offset + batch_size).min(group.len())] {
+                    size += 1;
+                    covered += (job.before_tokens
+                        - expected_summary_tokens(&job.anchor_key, job.before_tokens, rc))
+                    .max(0);
+                    if covered >= owed {
+                        break;
+                    }
                 }
-                continue;
-            };
-            if job.seed_only {
-                replacement
-                    .metadata
-                    .insert(SESSION_HISTORY_SEED_METADATA_KEY.into(), Value::Bool(true));
             }
-            replacements.insert(job.unit.anchor_idx, Arc::new(replacement));
-            if let Some(ledger) = ledger.as_deref_mut() {
-                let names: HashMap<&str, &str> = tool_names
-                    .iter()
-                    .map(|(k, v)| (k.as_str(), v.as_str()))
-                    .collect();
-                ledger.absorb(
-                    job.messages.iter().map(|m| m.as_ref()),
-                    roles,
-                    &is_plain_operator_turn,
-                    &is_compaction_artefact,
-                    Some(&names),
-                    &outcome.pointer,
+            cursors[group_at] += size;
+            let batch = &group[offset..(offset + size).min(group.len())];
+            if let Some(target) = options.free_target_tokens
+                && freed >= target
+            {
+                break 'batches;
+            }
+            attempted += batch.len() as i64;
+            let branches: Vec<_> = batch
+                .iter()
+                .map(|job| {
+                    unit_branch(
+                        cx.fork(),
+                        shared_model.clone(),
+                        shared_store.clone(),
+                        shared_rc.clone(),
+                        tool_names.clone(),
+                        job.messages.clone(),
+                        job.anchor_key.clone(),
+                        format!("tier2 unit anchor_idx={}", job.unit.anchor_idx),
+                        job.before_tokens,
+                    )
+                })
+                .collect();
+            let outcomes = gather_outcomes(cx, model, branches).await?;
+            for (job, outcome) in batch.iter().zip(outcomes) {
+                if !outcome.failure.is_empty() {
+                    count(&mut result.failures, &outcome.failure);
+                }
+                if !outcome.recovered.is_empty() {
+                    count(&mut result.recovered, &outcome.recovered);
+                }
+                let Some(mut replacement) = outcome.replacement else {
+                    if outcome.repeatable_failure {
+                        *failed_anchor_keys
+                            .entry(outcome.anchor_key.clone())
+                            .or_insert(0) += 1;
+                    }
+                    continue;
+                };
+                if job.seed_only {
+                    replacement
+                        .metadata
+                        .insert(SESSION_HISTORY_SEED_METADATA_KEY.into(), Value::Bool(true));
+                }
+                replacements.insert(job.unit.anchor_idx, Arc::new(replacement));
+                if let Some(ledger) = ledger.as_deref_mut() {
+                    let names: HashMap<&str, &str> = tool_names
+                        .iter()
+                        .map(|(k, v)| (k.as_str(), v.as_str()))
+                        .collect();
+                    ledger.absorb(
+                        job.messages.iter().map(|m| m.as_ref()),
+                        roles,
+                        &is_operator_words,
+                        &is_compaction_artefact,
+                        Some(&names),
+                        &outcome.pointer,
+                    );
+                }
+                drop.extend(
+                    job.unit
+                        .indices
+                        .iter()
+                        .copied()
+                        .filter(|i| *i != job.unit.anchor_idx),
                 );
+                summarised_turn_ids.insert(outcome.anchor_key.clone());
+                summarised += 1;
+                freed += outcome.tokens_freed;
             }
-            drop.extend(
-                job.unit
-                    .indices
-                    .iter()
-                    .copied()
-                    .filter(|i| *i != job.unit.anchor_idx),
-            );
-            summarised_turn_ids.insert(outcome.anchor_key.clone());
-            summarised += 1;
-            freed += outcome.tokens_freed;
         }
     }
     if !replacements.is_empty() || !drop.is_empty() {

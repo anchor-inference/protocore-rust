@@ -1333,7 +1333,7 @@ area = "policies"
 
 [[files]]
 src = "protocore/runtime/wire_format.py"
-kind = "native"
+kind = "hybrid"
 rust = "crates/protocore/src/runtime/wire_format.rs"
 py = "python/protocore/runtime/wire_format.py"
 bind = "crates/protocore-py/src/bind/context.rs"

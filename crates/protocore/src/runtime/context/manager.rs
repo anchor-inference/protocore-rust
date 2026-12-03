@@ -42,7 +42,7 @@ use crate::runtime::context::compaction::{
     CompactionState, CompactionStore, FloorOptions, FloorResult, FoldOptions, Tier1Options,
     Tier1Result, Tier2Options, Tier2Result, Tier3Result, TokenEstimator,
 };
-use crate::runtime::context::ledger::{Ledger, is_ledger, ledger_from_history};
+use crate::runtime::context::ledger::{Ledger, is_ledger, is_seeded_message, ledger_from_history};
 use crate::runtime::token_counting::{LanguageProfile, detect_profile, estimate_tokens};
 
 const LOGGER: &str = "protocore.runtime.context.manager";
@@ -178,6 +178,9 @@ pub struct PassRequest {
     pub overhead_tokens: i64,
     /// Whether the pass answers a context-window refusal rather than the trigger.
     pub reactive: bool,
+    /// The whole prompt as the caller measured it (the engine anchors it on
+    /// the provider's count); `None` when the caller measured none.
+    pub measured_prompt_tokens: Option<i64>,
 }
 
 impl PassRequest {
@@ -783,10 +786,13 @@ impl ContextManager {
         )? {
             return Ok(true);
         }
+        let seeds_first = self.seeds_first_keep_turns(&rc, false);
         let floor = FloorOptions {
             keep_recent_turns: None,
             protect_tail_from_index,
             compact_seeded_history: false,
+            seeds_first_keep_turns: seeds_first,
+            seeded_answers_budget_tokens: None,
         };
         if cp::floor_has_work(history, &rc, &floor) {
             return Ok(true);
@@ -796,6 +802,7 @@ impl ContextManager {
         }
         let tier2 = Tier2Options {
             protect_tail_from_index,
+            seeds_first_keep_turns: seeds_first,
             retry_failed_units: force,
             ..Tier2Options::default()
         };
@@ -806,8 +813,20 @@ impl ContextManager {
             keep_recent_turns: None,
             protect_tail_from_index,
             compact_seeded_history: false,
+            seeds_first_keep_turns: seeds_first,
         };
         Ok(cp::tier3_has_work(history, &rc, &fold))
+    }
+
+    /// How many newest seeded turns a pass leaves whole, or `None` when it
+    /// takes none first (`_seeds_first_keep_turns`). Only a routine pass
+    /// works through seeded turns first, and only while
+    /// `compaction_seeded_turns_first_enabled` is on.
+    fn seeds_first_keep_turns(&self, rc: &LoopConstants, reactive: bool) -> Option<i64> {
+        if reactive || !rc.compaction_seeded_turns_first_enabled {
+            return None;
+        }
+        Some(rc.compaction_seed_min_keep_turns)
     }
 
     // ---- passes -------------------------------------------------------------
@@ -965,37 +984,92 @@ impl ContextManager {
             None
         };
         let compact_seeded_history = reactive;
+        let seeds_first_keep_turns = self.seeds_first_keep_turns(&rc, reactive);
+        // The prompt the gate measured, where the estimate reads lower and
+        // the history holds seeded turns: the difference is part of what the
+        // pass cannot change.
+        let mut overhead = overhead;
+        if seeds_first_keep_turns.is_some()
+            && let Some(measured) = request.measured_prompt_tokens
+            && history.iter().any(|m| is_seeded_message(m))
+        {
+            overhead += 0i64.max(measured - (tokens_before + overhead));
+        }
         let protect = request.protect_tail_from_index;
-        let removable = cp::removable_indices(
+        // Working through seeded turns first decides the ORDER in which the
+        // tiers take spans, not how much they take: the target is measured
+        // with every seeded turn counted as fixed.
+        let fixed_tokens = |open: &HashSet<usize>| -> Result<i64, PassError> {
+            // The seed's unmasked newest turn is protected seeded history, but
+            // it gives its full-minus-masked size back first
+            // (remask_seeded_turns): that part is not fixed.
+            let mut fixed = overhead;
+            for (idx, message) in history.iter().enumerate() {
+                if open.contains(&idx) {
+                    continue;
+                }
+                fixed += estimator.estimate_message(message, &rc);
+                if cp::is_seeded_full(message) {
+                    fixed -=
+                        cp::remask_surplus_tokens([message], &rc).map_err(masked_form_error)?;
+                }
+            }
+            Ok(fixed)
+        };
+        let fixed = fixed_tokens(&cp::removable_indices(
             history,
             &rc,
             &FloorOptions {
                 keep_recent_turns: keep,
                 protect_tail_from_index: protect,
                 compact_seeded_history,
+                ..FloorOptions::default()
             },
-        );
-        // The seed's unmasked newest turn is protected seeded history, but it
-        // gives its full-minus-masked size back first (remask_seeded_turns):
-        // that part is not fixed.
-        let mut fixed = overhead;
-        for (idx, message) in history.iter().enumerate() {
-            if removable.contains(&idx) {
-                continue;
-            }
-            fixed += estimator.estimate_message(message, &rc);
-            if cp::is_seeded_full(message) {
-                fixed -= cp::remask_surplus_tokens([message], &rc).map_err(masked_form_error)?;
-            }
+        ))?;
+        // Seeded spans a routine pass may take are removable history for the
+        // model-tier test below and for the aim when the fixed part reaches
+        // the trigger. The answers it leaves as said are part of what it
+        // cannot change, but only as many as the room under the trigger
+        // allows, less the margin it aims below it.
+        let mut fixed_reach = fixed;
+        let mut answers_budget: Option<i64> = None;
+        if seeds_first_keep_turns.is_some() {
+            let reach = |answers: Option<i64>| -> Result<i64, PassError> {
+                fixed_tokens(&cp::removable_indices(
+                    history,
+                    &rc,
+                    &FloorOptions {
+                        keep_recent_turns: keep,
+                        protect_tail_from_index: protect,
+                        seeds_first_keep_turns,
+                        seeded_answers_budget_tokens: answers,
+                        ..FloorOptions::default()
+                    },
+                ))
+            };
+            let budget = 0i64.max(
+                trigger
+                    - (trigger as f64 * rc.compaction_seeded_target_margin_ratio) as i64
+                    - reach(Some(0))?,
+            );
+            answers_budget = Some(budget);
+            fixed_reach = reach(answers_budget)?;
         }
         let ceiling = trigger.min(tokens_before + overhead);
-        let target = 1i64
+        let mut target = 1i64
             .max(fixed + ((0i64.max(ceiling - fixed)) as f64 * rc.compaction_target_ratio) as i64);
-        let model_tiers = request.llm_tiers && (forced || reactive || fixed < trigger);
+        if fixed_reach < fixed && fixed >= trigger {
+            // The seeded turns are what keeps the fixed part at the trigger,
+            // and they are taken first: the pass aims a margin under the
+            // trigger.
+            let margin = (trigger as f64 * rc.compaction_seeded_target_margin_ratio) as i64;
+            target = 1i64.max(fixed_reach).max(trigger - margin);
+        }
+        let model_tiers = request.llm_tiers && (forced || reactive || fixed_reach < trigger);
         if request.llm_tiers && !model_tiers {
             tracing::warn!(
                 target: LOGGER,
-                "DIAG compaction.summariser_skipped fixed={fixed} trigger={trigger} — the part of the prompt a pass cannot change is at or over the trigger"
+                "DIAG compaction.summariser_skipped fixed={fixed_reach} trigger={trigger} — the part of the prompt a pass cannot change is at or over the trigger"
             );
         }
         let mut attempt = CompactionAttempt {
@@ -1087,6 +1161,8 @@ impl ContextManager {
                     protect_tail_from_index: protect,
                     free_target_tokens: Some(free),
                     compact_seeded_history,
+                    seeds_first_keep_turns,
+                    seeded_answers_budget_tokens: answers_budget,
                     retry_failed_units: forced,
                 };
                 match tiers
@@ -1122,6 +1198,7 @@ impl ContextManager {
                         keep_recent_turns: keep,
                         protect_tail_from_index: protect,
                         compact_seeded_history,
+                        seeds_first_keep_turns,
                     },
                     &mut ledger,
                 )
@@ -1137,6 +1214,8 @@ impl ContextManager {
                 keep_recent_turns: keep,
                 protect_tail_from_index: protect,
                 compact_seeded_history,
+                seeds_first_keep_turns,
+                seeded_answers_budget_tokens: answers_budget,
             };
             match tiers
                 .floor(&args, history, free, &options, Some(&mut ledger))
@@ -1158,18 +1237,25 @@ impl ContextManager {
         attempt.ledger_tokens = cp::place_ledger(history, &ledger, &rc, protect);
         attempt.tokens_after = estimator.estimate_history(history.iter(), &rc);
         attempt.prompt_after = attempt.tokens_after + overhead;
-        attempt.outcome = if attempt.prompt_after <= target {
-            "below_target"
-        } else if attempt.prompt_after <= trigger {
-            "below_trigger"
-        } else if attempt.floor.as_ref().is_some_and(|f| f.reached) {
-            "at_floor"
-        } else if attempt.tokens_after < attempt.tokens_before {
-            "above_trigger"
-        } else {
-            "unchanged"
-        }
-        .to_string();
+        // A target at or above the trigger (the fixed part holds the prompt
+        // there) is not a result to be glad of: the pass is judged against
+        // the trigger first.
+        attempt.outcome =
+            if attempt.prompt_after <= trigger && attempt.tokens_after >= attempt.tokens_before {
+                // Nothing was freed: not a result to be glad of either.
+                "unchanged"
+            } else if attempt.prompt_after <= target.min(trigger) {
+                "below_target"
+            } else if attempt.prompt_after <= trigger {
+                "below_trigger"
+            } else if attempt.floor.as_ref().is_some_and(|f| f.reached) {
+                "at_floor"
+            } else if attempt.tokens_after < attempt.tokens_before {
+                "above_trigger"
+            } else {
+                "unchanged"
+            }
+            .to_string();
         log_pass(label, &attempt, trigger, target);
         self.settle_pass(&rc, state, &attempt, reactive, tier_error, label)?;
         Ok(attempt)

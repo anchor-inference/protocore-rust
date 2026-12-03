@@ -10,6 +10,9 @@ Writes ``export/gate/golden/wire_format.jsonl`` (one case per line), which
     python export/gate/golden_cases/wire_format.py --out <file>
     python export/gate/golden_cases/wire_format.py --check
 
+``{"case", "kind": "mask_render", "name", "args", "observed": text}`` (the seed mask's lines),
+``{"case", "kind": "mask_parse", "text", "observed": null | {"lines", "reported_error",
+"characters"}}`` (``parse_seed_mask``; ``characters`` is the number's text, which may exceed 64 bits), and
 ``{"case", "kind": "render", "ref", "variant", "observed": text}`` and
 ``{"case", "kind": "parse", "text", "observed": {"is": bool, "parsed": null |
 {"ref", "variant"} | {"error": class}}}``. The texts are rendered
@@ -73,6 +76,59 @@ STATIC = [
 ]
 
 
+MASK_NAMES = ["Read", "a tool", "Bash(ls)", "Привет мир", "x\ty"]
+MASK_STATIC = [
+    "", "   ", "[Output of Read from an earlier turn, 12 characters, not in this context.]",
+    "  \n[Output of Read from an earlier turn, 12 characters, not in this context; it reported an error.]\nLines kept from it:\nboom\n(+3 more such lines not kept)",
+    "[Output of Read from an earlier turn, 12 characters, not in this context.]\nIt began with 5 characters:\nhello…",
+    "[Output of Read from an earlier turn, 12 characters, not in this context.] trailing",
+    "[Output of  from an earlier turn, 12 characters, not in this context.]",
+    "[Output of a\nb from an earlier turn, 12 characters, not in this context.]",
+    "[Output of Read from an earlier turn, ٤٢ characters, not in this context.]",
+    "[Output of Read from an earlier turn, 0007 characters, not in this context.]",
+    "[Output of Read from an earlier turn, 123456789012345678901234567890 characters, not in this context.]",
+    "[Output of Read from an earlier turn, 12 characters, not in this context.]  \r\nLines kept from it:  \r\nkept\x85next\u2028and",
+    "[Output of Read from an earlier turn, 12 characters, not in this context.]\n  Lines kept from it:\n  (+99 more such lines not kept)  \nIt began with 7 characters:\nkeep (+1 more such lines not kept) this",
+    "[Output of Read from an earlier turn, 12 characters, not in this context; it reported an error.]\n\n\nlast",
+    "Output of Read from an earlier turn, 12 characters, not in this context.",
+    "\u00a0\t[Output of Read from an earlier turn, 12 characters, not in this context.]",
+]
+
+
+def mask_answer(text: str) -> dict | None:
+    mask = wf.parse_seed_mask(text)
+    if mask is None:
+        return None
+    return {"lines": list(mask.lines), "reported_error": mask.reported_error, "characters": str(mask.characters)}
+
+
+def mask_cases(rng: random.Random) -> list[dict]:
+    cases: list[dict] = []
+    texts = list(MASK_STATIC)
+    for index, name in enumerate(MASK_NAMES):
+        for error in (False, True):
+            head = wf.render_seed_mask_head(name, 10**index * 7, error=error)
+            cases.append({"case": f"mask_render/head/{index}/{error}", "kind": "mask_render", "what": "head",
+                          "args": [name, 10**index * 7, error], "observed": head})
+            more = wf.render_seed_mask_more(index * 3)
+            preview = wf.render_seed_mask_preview_heading(index * 50)
+            cases.append({"case": f"mask_render/more/{index}", "kind": "mask_render", "what": "more",
+                          "args": [index * 3], "observed": more})
+            cases.append({"case": f"mask_render/preview/{index}", "kind": "mask_render", "what": "preview",
+                          "args": [index * 50], "observed": preview})
+            body = "\n".join([head, wf.SEED_MASK_KEPT_HEADING, "first kept line", "second kept line", more,
+                              preview, "head of the output" + "…"])
+            texts.append(body)
+            texts.append(head)
+    base = list(texts)
+    for _ in range(300):
+        texts.append(mutate(rng, rng.choice(base)))
+    for index, text in enumerate(texts):
+        cases.append({"case": f"mask_parse/{index}", "kind": "mask_parse", "text": text,
+                      "observed": mask_answer(text)})
+    return cases
+
+
 def parse_answer(text: str) -> dict:
     try:
         parsed = wf.parse_compacted_placeholder(text)
@@ -118,6 +174,7 @@ def main() -> int:
         texts.append(mutate(rng, rng.choice(base)))
     for index, text in enumerate(texts):
         cases.append({"case": f"parse/{index}", "kind": "parse", "text": text, "observed": parse_answer(text)})
+    cases.extend(mask_cases(random.Random(11)))
     write_cases(out, cases)
     return 0
 

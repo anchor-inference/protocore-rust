@@ -9,7 +9,8 @@
 use protocore::contracts::types::{CompactionSourceRef, ContractModel};
 use protocore::runtime::wire_format::{
     CompactionVariant, WireFormatError, is_compacted_placeholder, parse_compacted_placeholder,
-    render_compacted_placeholder,
+    parse_seed_mask, render_compacted_placeholder, render_seed_mask_head, render_seed_mask_more,
+    render_seed_mask_preview_heading,
 };
 use serde_json::{Value, json};
 
@@ -58,6 +59,31 @@ fn every_case_answers_as_the_pin() {
                     Err(error) => json!({"error": error_class(&error)}),
                 };
                 let got = json!({"is": is_compacted_placeholder(text), "parsed": parsed});
+                assert_eq!(got, case["observed"], "{name}: {text:?}");
+            }
+            "mask_render" => {
+                let args = case["args"].as_array().unwrap();
+                let text = match case["what"].as_str().unwrap() {
+                    "head" => render_seed_mask_head(
+                        args[0].as_str().unwrap(),
+                        args[1].as_u64().unwrap() as usize,
+                        args[2].as_bool().unwrap(),
+                    ),
+                    "more" => render_seed_mask_more(args[0].as_u64().unwrap() as usize),
+                    _ => render_seed_mask_preview_heading(args[0].as_u64().unwrap() as usize),
+                };
+                assert_eq!(text, case["observed"].as_str().unwrap(), "{name}");
+            }
+            "mask_parse" => {
+                let text = case["text"].as_str().unwrap();
+                let got = match parse_seed_mask(text) {
+                    None => Value::Null,
+                    Some(mask) => json!({
+                        "lines": mask.lines,
+                        "reported_error": mask.reported_error,
+                        "characters": mask.characters,
+                    }),
+                };
                 assert_eq!(got, case["observed"], "{name}: {text:?}");
             }
             other => panic!("unknown kind {other}"),

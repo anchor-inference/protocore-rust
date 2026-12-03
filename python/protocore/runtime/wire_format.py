@@ -25,6 +25,7 @@ Pure renderer = byte-deterministic across pods.
 from __future__ import annotations
 import base64
 import re
+from dataclasses import dataclass
 from typing import Final, Literal
 from protocore.constants import PROTOCOL_COMPACTED_TOOL_RESULT_V1
 from protocore.contracts.types import CompactionSourceRef
@@ -36,9 +37,37 @@ from protocore._rs.runtime.wire_format import render_compacted_placeholder as re
 from protocore._rs.runtime.wire_format import _PARSE_RE as _PARSE_RE
 from protocore._rs.runtime.wire_format import parse_compacted_placeholder as parse_compacted_placeholder
 from protocore._rs.runtime.wire_format import is_compacted_placeholder as is_compacted_placeholder
+from protocore._rs.runtime.wire_format import SEED_MASK_KEPT_HEADING as SEED_MASK_KEPT_HEADING
+from protocore._rs.runtime.wire_format import _SEED_MASK_HEAD_RE as _SEED_MASK_HEAD_RE
+from protocore._rs.runtime.wire_format import _SEED_MASK_MORE_RE as _SEED_MASK_MORE_RE
+from protocore._rs.runtime.wire_format import _SEED_MASK_PREVIEW_RE as _SEED_MASK_PREVIEW_RE
+from protocore._rs.runtime.wire_format import render_seed_mask_head as render_seed_mask_head
+from protocore._rs.runtime.wire_format import render_seed_mask_more as render_seed_mask_more
+from protocore._rs.runtime.wire_format import render_seed_mask_preview_heading as render_seed_mask_preview_heading
+
+
+@dataclass(frozen=True, slots=True)
+class SeedMask:
+    """What a seed's mask of a tool output carries besides its own wording."""
+
+    lines: tuple[str, ...]
+    """The lines of the original output the mask kept, and the head it began with."""
+    reported_error: bool
+    """Whether the mask says the output was an error."""
+    characters: int
+    """How long the whole output was."""
+
+
+from protocore._rs.runtime.wire_format import parse_seed_mask as parse_seed_mask
 __all__ = [
+    "SEED_MASK_KEPT_HEADING",
     "CompactionVariant",
+    "SeedMask",
     "is_compacted_placeholder",
     "parse_compacted_placeholder",
+    "parse_seed_mask",
     "render_compacted_placeholder",
+    "render_seed_mask_head",
+    "render_seed_mask_more",
+    "render_seed_mask_preview_heading",
 ]

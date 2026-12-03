@@ -245,6 +245,110 @@ pub fn parse_compacted_placeholder(
     Ok(Some((reference, variant)))
 }
 
+/// Heading above the lines of a masked output that were kept verbatim
+/// (`SEED_MASK_KEPT_HEADING`).
+pub const SEED_MASK_KEPT_HEADING: &str = "Lines kept from it:";
+
+/// `_SEED_MASK_HEAD_RE`'s pattern in Python's dialect.
+pub const SEED_MASK_HEAD_PATTERN: &str = r"\[Output of [^\n]+? from an earlier turn, (?P<characters>\d+) characters, not in this context(?P<error>; it reported an error)?\.\]";
+/// `_SEED_MASK_MORE_RE`'s pattern in Python's dialect.
+pub const SEED_MASK_MORE_PATTERN: &str = r"\(\+\d+ more such lines not kept\)";
+/// `_SEED_MASK_PREVIEW_RE`'s pattern in Python's dialect.
+pub const SEED_MASK_PREVIEW_PATTERN: &str = r"It began with \d+ characters:";
+
+fn full_re(pattern: &'static str) -> Regex {
+    Regex::new(&format!(r"\A(?:{pattern})\z")).expect("the seed mask pattern compiles")
+}
+
+fn seed_mask_head_re() -> &'static Regex {
+    static RE: OnceLock<Regex> = OnceLock::new();
+    RE.get_or_init(|| full_re(SEED_MASK_HEAD_PATTERN))
+}
+
+fn seed_mask_more_re() -> &'static Regex {
+    static RE: OnceLock<Regex> = OnceLock::new();
+    RE.get_or_init(|| full_re(SEED_MASK_MORE_PATTERN))
+}
+
+fn seed_mask_preview_re() -> &'static Regex {
+    static RE: OnceLock<Regex> = OnceLock::new();
+    RE.get_or_init(|| full_re(SEED_MASK_PREVIEW_PATTERN))
+}
+
+/// The first line of a tool output a session seed carried masked
+/// (`render_seed_mask_head`).
+pub fn render_seed_mask_head(tool_name: &str, characters: usize, error: bool) -> String {
+    let reported = if error { "; it reported an error" } else { "" };
+    format!(
+        "[Output of {tool_name} from an earlier turn, {characters} characters, not in this context{reported}.]"
+    )
+}
+
+/// The line that says how many kept lines did not fit the mask
+/// (`render_seed_mask_more`).
+pub fn render_seed_mask_more(count: usize) -> String {
+    format!("(+{count} more such lines not kept)")
+}
+
+/// The line above the head of the output a mask carries
+/// (`render_seed_mask_preview_heading`).
+pub fn render_seed_mask_preview_heading(characters: usize) -> String {
+    format!("It began with {characters} characters:")
+}
+
+/// What a seed's mask of a tool output carries besides its own wording
+/// (`SeedMask`).
+#[derive(Clone, Debug, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct SeedMask {
+    /// The lines of the original output the mask kept, and the head it began with.
+    pub lines: Vec<String>,
+    /// Whether the mask says the output was an error.
+    pub reported_error: bool,
+    /// How long the whole output was, as the decimal text of the number.
+    pub characters: String,
+}
+
+/// `int(digits)` for a run of Unicode decimal digits, as the text of the
+/// number (a number the reference holds whatever its size).
+fn decimal_text(digits: &str) -> String {
+    let ascii: String = digits
+        .chars()
+        .filter_map(|c| c.to_digit(10).or_else(|| unicode_digit(c)))
+        .filter_map(|d| char::from_digit(d, 10))
+        .collect();
+    let trimmed = ascii.trim_start_matches('0');
+    if trimmed.is_empty() {
+        "0".to_string()
+    } else {
+        trimmed.to_string()
+    }
+}
+
+/// `parse_seed_mask(text)`: the content of a seed mask in `text`, or `None`
+/// when `text` is no mask.
+pub fn parse_seed_mask(text: &str) -> Option<SeedMask> {
+    let stripped = text.trim_start_matches(py_isspace);
+    let lines = crate::runtime::result_eviction::py_splitlines(stripped);
+    let first = lines.first()?;
+    let head = seed_mask_head_re().captures(py_rstrip(first))?;
+    let kept = lines[1..]
+        .iter()
+        .filter(|line| {
+            let line = py_strip(line);
+            line != SEED_MASK_KEPT_HEADING
+                && !seed_mask_more_re().is_match(line)
+                && !seed_mask_preview_re().is_match(line)
+        })
+        .map(|line| (*line).to_string())
+        .collect();
+    Some(SeedMask {
+        lines: kept,
+        reported_error: head.name("error").is_some(),
+        characters: decimal_text(&head["characters"]),
+    })
+}
+
 /// `is_compacted_placeholder(text)`: the stripped text begins with the marker.
 pub fn is_compacted_placeholder(text: &str) -> bool {
     let stripped = py_strip(text);

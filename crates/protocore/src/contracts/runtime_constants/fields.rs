@@ -274,6 +274,14 @@ pub struct LoopConstants {
     pub compaction_keep_recent_max_ratio: f64,
     /// Last-N messages kept verbatim when compaction answers a provider context-window rejection. Smaller than the routine keep window because the provider has already proven the request does not fit; the trailing message is the request being recovered.
     pub compaction_force_keep_recent_turns: i64,
+    /// When true (default), a routine compaction pass (not the recovery after a provider rejection) takes the turns the session seed carried in from earlier runs before it touches anything this run produced: Tier-2 summarising, the fold and the floor each work through seeded spans first, oldest first, and reach the run's own spans only when no seeded span is left to take. A seeded span is never joined with this run's messages, and its replacement keeps the seed tag, so it is still left out when the run is persisted. The task, the ledger, reference blocks, the kept tail and the batch of results the model has not read yet stay protected either way, and so do the newest seeded turns' final answers (an assistant message with text and no tool call that closes its turn, as the seed marks it or, in a turn without a mark, by its neighbour), up to compaction_seeded_answers_protected_share of the window: a routine pass neither summarises them nor replaces them with a floor digest. This decides the order, not the depth: the pass aims where it would with every seeded turn counted as part of what it cannot change, and stops once the prompt is there, so a pass that one seeded turn satisfies leaves the later ones. A seeded operator question is the operator's wording like any other: summarising leaves it whole, and whatever takes it first — the fold, the floor, or the recovery after a provider rejection, whatever this setting says — copies it into the ledger verbatim, in the ledger's earlier-runs section (see compaction_ledger_seeded_quote_share), before it condenses or removes it. Without it a routine pass never touches seeded turns past masking, so a seed that fills most of the window leaves the run's own tool results to be summarised or removed while the earlier turns stay whole. Set false to keep every seeded turn out of the routine tiers (kill-switch). It decides only that order: how the ledger treats what an earlier run said (a section of its own, a lower rank, a seed tag on a ledger read only from seeded messages) follows from the seed tag on a message and applies whatever this is set to.
+    pub compaction_seeded_turns_first_enabled: bool,
+    /// How many of the newest seeded turns a routine pass leaves whole when compaction_seeded_turns_first_enabled is on. A turn is a seeded operator message with the answer and tool exchanges that follow it. The default keeps the previous question and its answer, which is what a follow-up most often refers to. 0 lets the pass take every seeded turn; masking and the seed's own re-masking of its newest turn are not limited by this. Has no effect on the recovery after a provider rejection, which may compact any seeded turn.
+    pub compaction_seed_min_keep_turns: i64,
+    /// How much of the model context window the final answers of seeded turns may hold, newest first, while a routine pass leaves them as they were said (compaction_seeded_turns_first_enabled). An answer is what a follow-up refers to, and already the short form of its turn; but answers kept without a bound can hold the prompt over the trigger by themselves, and then the pass cannot reach its target without taking this run's own work. The share is a ceiling: a pass also keeps them only as far as the room under the trigger (less compaction_seeded_target_margin_ratio of it) that the overhead, the kept tail and the rest it cannot change leave, so a large overhead protects fewer answers, or none. The newest answers are tried first; one that does not fit in the room left is open to summarising and the floor like any other seeded span, and the older ones are still tried, so a small older answer is kept behind a large one. 0 protects none (apart from the newest compaction_seed_min_keep_turns turns, which are kept whole anyway); 1 protects every answer.
+    pub compaction_seeded_answers_protected_share: f64,
+    /// When a routine pass is held at the trigger by seeded turns it may take (the part of the prompt it counts as fixed reaches the trigger only with them), it aims this fraction of the trigger below the trigger, not at it: a pass that ends exactly at the trigger is followed by another on the next iteration. 0 aims at the trigger.
+    pub compaction_seeded_target_margin_ratio: f64,
     /// Tool names whose calls a manual ``/compact`` checkpoint keeps as one-line facts after the messages around them are dropped. The default names a coding backend's file verbs; a backend in another domain names the calls whose bare fact must outlive compaction there (what a unit mined, built, or said in a simulation). Empty means the checkpoint keeps no per-call facts.
     pub compaction_tracked_tool_names: Vec<String>,
     /// Consecutive failed compaction passes allowed before compaction gives up, counted apart for proactive and reactive passes. A pass with nothing eligible is not a failure. Past the bound a proactive pass suspends proactive compaction until the provider rejects a request; a reactive pass hands the turn to the output-cap ladder, or fails the run when no smaller cap is left.
@@ -316,6 +324,10 @@ pub struct LoopConstants {
     pub compaction_ledger_min_tokens: i64,
     /// Ceiling on the compaction ledger's budget, in tokens.
     pub compaction_ledger_max_tokens: i64,
+    /// The most of the compaction ledger's budget that the operator's words from earlier runs of the session (messages the session seed carried in) may take, as a fraction of it. They are quoted verbatim in a section of their own, listed ahead of this run's words, and get only the room that this run's own quotes, identifiers, files, open tasks and failures leave unused, up to this share; the ones that do not fit are named in one omission line with where their text is kept, and that line and the section's heading are set aside before this run's values take their room, so they are never missing from a full ledger. This run's own values come first for everything else, so a long seeded session cannot push them out of the ledger. A share too small for the heading and the line, or 0, leaves earlier runs' questions out of the ledger (they stay in the transcript and the seed's summary).
+    pub compaction_ledger_seeded_quote_share: f64,
+    /// The least that the ceiling of the compaction ledger's section for the operator's words from earlier runs of the session may allow for the quotes themselves, in tokens, on top of the section's heading and its omission line. The ceiling is compaction_ledger_seeded_quote_share of the ledger's budget, and in a small ledger that is less than one ordinary question (a quarter of 1,000 tokens): the question is then named in the omission line and never shown, however much room is free. The ceiling becomes the larger of the two, so a question of up to about this size fits whole when the room is free. It reserves nothing: the quotes still get only what this run's own quotes, identifiers, files, tasks and failures leave unused, and a question longer than the room the ledger has left is cut, with the cut marked. 0 leaves the ceiling at the share; a share of 0 still leaves earlier runs' questions out of the ledger.
+    pub compaction_ledger_seeded_quote_min_tokens: i64,
     /// Max characters of a head/tail preview of the original content embedded in a compacted tool-result placeholder so the model knows what was shed and how to re-fetch it (the originating tool name is also embedded). 0 disables the preview (blob ref + sha + token count only). The full content remains in the blob store; v2 has no recall tool yet (deferred), so the preview + tool name are the recovery breadcrumb.
     pub compaction_placeholder_preview_chars: i64,
     /// Ceiling, in estimated tokens, on the running summary of a session (the record of the turns that have left the seed's raw window). A fold appends what the summariser found new; when the merged summary is over this cap, whole entries are shed oldest first, section by section in a fixed order (ARTIFACTS, then later REQUESTS, then KEY FACTS & IDENTIFIERS, then CONSTRAINTS & DECISIONS, PENDING / NEXT last), and each section says how many of its entries it no longer carries. Nothing is cut from the end by characters, so no section is lost whole. The seed's fold planner reserves this much of the seed budget for the summary. 0 disables the cap.
@@ -815,6 +827,10 @@ impl Default for LoopConstants {
             compaction_keep_recent_turns: 4,
             compaction_keep_recent_max_ratio: 0.25,
             compaction_force_keep_recent_turns: 1,
+            compaction_seeded_turns_first_enabled: true,
+            compaction_seed_min_keep_turns: 1,
+            compaction_seeded_answers_protected_share: 0.25,
+            compaction_seeded_target_margin_ratio: 0.05,
             compaction_tracked_tool_names: vec!["Write".to_string(), "Edit".to_string(), "Read".to_string(), "Glob".to_string(), "Grep".to_string()],
             compaction_failed_max_retries: 2,
             compaction_shed_reasoning_enabled: true,
@@ -836,6 +852,8 @@ impl Default for LoopConstants {
             compaction_ledger_ratio: 0.02,
             compaction_ledger_min_tokens: 1000,
             compaction_ledger_max_tokens: 6000,
+            compaction_ledger_seeded_quote_share: 0.25,
+            compaction_ledger_seeded_quote_min_tokens: 1000,
             compaction_placeholder_preview_chars: 240,
             session_memory_running_summary_token_cap: 1900,
             session_memory_fold_max_output_tokens: 1000,
@@ -1056,7 +1074,7 @@ impl Default for LoopConstants {
 }
 
 /// The name of every field, in declaration order.
-pub const FIELD_NAMES: [&str; 296] = [
+pub const FIELD_NAMES: [&str; 302] = [
     "model_context_window",
     "compaction_trigger_ratio",
     "provider_reserves_output_in_context_window",
@@ -1117,6 +1135,10 @@ pub const FIELD_NAMES: [&str; 296] = [
     "compaction_keep_recent_turns",
     "compaction_keep_recent_max_ratio",
     "compaction_force_keep_recent_turns",
+    "compaction_seeded_turns_first_enabled",
+    "compaction_seed_min_keep_turns",
+    "compaction_seeded_answers_protected_share",
+    "compaction_seeded_target_margin_ratio",
     "compaction_tracked_tool_names",
     "compaction_failed_max_retries",
     "compaction_shed_reasoning_enabled",
@@ -1138,6 +1160,8 @@ pub const FIELD_NAMES: [&str; 296] = [
     "compaction_ledger_ratio",
     "compaction_ledger_min_tokens",
     "compaction_ledger_max_tokens",
+    "compaction_ledger_seeded_quote_share",
+    "compaction_ledger_seeded_quote_min_tokens",
     "compaction_placeholder_preview_chars",
     "session_memory_running_summary_token_cap",
     "session_memory_fold_max_output_tokens",
@@ -1573,6 +1597,22 @@ impl LoopConstants {
                 "compaction_force_keep_recent_turns",
                 defaults.compaction_force_keep_recent_turns,
             ),
+            compaction_seeded_turns_first_enabled: reader.boolean(
+                "compaction_seeded_turns_first_enabled",
+                defaults.compaction_seeded_turns_first_enabled,
+            ),
+            compaction_seed_min_keep_turns: reader.int(
+                "compaction_seed_min_keep_turns",
+                defaults.compaction_seed_min_keep_turns,
+            ),
+            compaction_seeded_answers_protected_share: reader.float(
+                "compaction_seeded_answers_protected_share",
+                defaults.compaction_seeded_answers_protected_share,
+            ),
+            compaction_seeded_target_margin_ratio: reader.float(
+                "compaction_seeded_target_margin_ratio",
+                defaults.compaction_seeded_target_margin_ratio,
+            ),
             compaction_tracked_tool_names: reader.strings(
                 "compaction_tracked_tool_names",
                 defaults.compaction_tracked_tool_names,
@@ -1652,6 +1692,14 @@ impl LoopConstants {
             compaction_ledger_max_tokens: reader.int(
                 "compaction_ledger_max_tokens",
                 defaults.compaction_ledger_max_tokens,
+            ),
+            compaction_ledger_seeded_quote_share: reader.float(
+                "compaction_ledger_seeded_quote_share",
+                defaults.compaction_ledger_seeded_quote_share,
+            ),
+            compaction_ledger_seeded_quote_min_tokens: reader.int(
+                "compaction_ledger_seeded_quote_min_tokens",
+                defaults.compaction_ledger_seeded_quote_min_tokens,
             ),
             compaction_placeholder_preview_chars: reader.int(
                 "compaction_placeholder_preview_chars",
@@ -2619,6 +2667,22 @@ impl LoopConstants {
                 "compaction_force_keep_recent_turns",
                 base.compaction_force_keep_recent_turns,
             ),
+            compaction_seeded_turns_first_enabled: reader.boolean(
+                "compaction_seeded_turns_first_enabled",
+                base.compaction_seeded_turns_first_enabled,
+            ),
+            compaction_seed_min_keep_turns: reader.int(
+                "compaction_seed_min_keep_turns",
+                base.compaction_seed_min_keep_turns,
+            ),
+            compaction_seeded_answers_protected_share: reader.float(
+                "compaction_seeded_answers_protected_share",
+                base.compaction_seeded_answers_protected_share,
+            ),
+            compaction_seeded_target_margin_ratio: reader.float(
+                "compaction_seeded_target_margin_ratio",
+                base.compaction_seeded_target_margin_ratio,
+            ),
             compaction_tracked_tool_names: reader.strings(
                 "compaction_tracked_tool_names",
                 base.compaction_tracked_tool_names.clone(),
@@ -2698,6 +2762,14 @@ impl LoopConstants {
             compaction_ledger_max_tokens: reader.int(
                 "compaction_ledger_max_tokens",
                 base.compaction_ledger_max_tokens,
+            ),
+            compaction_ledger_seeded_quote_share: reader.float(
+                "compaction_ledger_seeded_quote_share",
+                base.compaction_ledger_seeded_quote_share,
+            ),
+            compaction_ledger_seeded_quote_min_tokens: reader.int(
+                "compaction_ledger_seeded_quote_min_tokens",
+                base.compaction_ledger_seeded_quote_min_tokens,
             ),
             compaction_placeholder_preview_chars: reader.int(
                 "compaction_placeholder_preview_chars",
@@ -3607,6 +3679,18 @@ impl LoopConstants {
             "compaction_force_keep_recent_turns" => {
                 reader.int("compaction_force_keep_recent_turns", 0);
             }
+            "compaction_seeded_turns_first_enabled" => {
+                reader.boolean("compaction_seeded_turns_first_enabled", false);
+            }
+            "compaction_seed_min_keep_turns" => {
+                reader.int("compaction_seed_min_keep_turns", 0);
+            }
+            "compaction_seeded_answers_protected_share" => {
+                reader.float("compaction_seeded_answers_protected_share", 0.0);
+            }
+            "compaction_seeded_target_margin_ratio" => {
+                reader.float("compaction_seeded_target_margin_ratio", 0.0);
+            }
             "compaction_tracked_tool_names" => {
                 reader.strings("compaction_tracked_tool_names", Vec::new());
             }
@@ -3669,6 +3753,12 @@ impl LoopConstants {
             }
             "compaction_ledger_max_tokens" => {
                 reader.int("compaction_ledger_max_tokens", 0);
+            }
+            "compaction_ledger_seeded_quote_share" => {
+                reader.float("compaction_ledger_seeded_quote_share", 0.0);
+            }
+            "compaction_ledger_seeded_quote_min_tokens" => {
+                reader.int("compaction_ledger_seeded_quote_min_tokens", 0);
             }
             "compaction_placeholder_preview_chars" => {
                 reader.int("compaction_placeholder_preview_chars", 0);
@@ -4631,6 +4721,24 @@ impl LoopConstants {
         );
         check_bounds(
             errors,
+            "compaction_seed_min_keep_turns",
+            self.compaction_seed_min_keep_turns,
+            &[Bound::Ge(0, "0")],
+        );
+        check_bounds(
+            errors,
+            "compaction_seeded_answers_protected_share",
+            self.compaction_seeded_answers_protected_share,
+            &[Bound::Ge(0.0, "0"), Bound::Le(1.0, "1")],
+        );
+        check_bounds(
+            errors,
+            "compaction_seeded_target_margin_ratio",
+            self.compaction_seeded_target_margin_ratio,
+            &[Bound::Ge(0.0, "0"), Bound::Lt(1.0, "1")],
+        );
+        check_bounds(
+            errors,
             "compaction_failed_max_retries",
             self.compaction_failed_max_retries,
             &[Bound::Ge(0, "0")],
@@ -4718,6 +4826,18 @@ impl LoopConstants {
             "compaction_ledger_max_tokens",
             self.compaction_ledger_max_tokens,
             &[Bound::Gt(0, "0")],
+        );
+        check_bounds(
+            errors,
+            "compaction_ledger_seeded_quote_share",
+            self.compaction_ledger_seeded_quote_share,
+            &[Bound::Ge(0.0, "0"), Bound::Le(1.0, "1")],
+        );
+        check_bounds(
+            errors,
+            "compaction_ledger_seeded_quote_min_tokens",
+            self.compaction_ledger_seeded_quote_min_tokens,
+            &[Bound::Ge(0, "0")],
         );
         check_bounds(
             errors,
@@ -5512,7 +5632,7 @@ pub const DECLARED_EXTRAS: [(&str, &str); 3] = [
 
 /// Every constraint a field declares (`Field(gt=...)` and the like), as
 /// the field, the keyword and the value as the declaration writes it.
-pub const DECLARED_CONSTRAINTS: [(&str, &str, &str); 232] = [
+pub const DECLARED_CONSTRAINTS: [(&str, &str, &str); 240] = [
     ("model_context_window", "gt", "0"),
     ("compaction_trigger_ratio", "gt", "0.0"),
     ("compaction_trigger_ratio", "le", "1.0"),
@@ -5585,6 +5705,11 @@ pub const DECLARED_CONSTRAINTS: [(&str, &str, &str); 232] = [
     ("compaction_keep_recent_max_ratio", "gt", "0.0"),
     ("compaction_keep_recent_max_ratio", "le", "1.0"),
     ("compaction_force_keep_recent_turns", "gt", "0"),
+    ("compaction_seed_min_keep_turns", "ge", "0"),
+    ("compaction_seeded_answers_protected_share", "ge", "0.0"),
+    ("compaction_seeded_answers_protected_share", "le", "1.0"),
+    ("compaction_seeded_target_margin_ratio", "ge", "0.0"),
+    ("compaction_seeded_target_margin_ratio", "lt", "1.0"),
     ("compaction_failed_max_retries", "ge", "0"),
     ("compaction_summariser_parallelism", "ge", "1"),
     ("compaction_summariser_parallelism", "le", "16"),
@@ -5602,6 +5727,9 @@ pub const DECLARED_CONSTRAINTS: [(&str, &str, &str); 232] = [
     ("compaction_ledger_ratio", "le", "0.2"),
     ("compaction_ledger_min_tokens", "gt", "0"),
     ("compaction_ledger_max_tokens", "gt", "0"),
+    ("compaction_ledger_seeded_quote_share", "ge", "0.0"),
+    ("compaction_ledger_seeded_quote_share", "le", "1.0"),
+    ("compaction_ledger_seeded_quote_min_tokens", "ge", "0"),
     ("compaction_placeholder_preview_chars", "ge", "0"),
     ("session_memory_running_summary_token_cap", "ge", "0"),
     ("session_memory_fold_max_output_tokens", "gt", "0"),

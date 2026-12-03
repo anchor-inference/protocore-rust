@@ -224,6 +224,8 @@ from protocore.contracts.runtime_constants import LoopConstants
 from protocore.contracts.types import (
     COMPACTION_REFERENCE_METADATA_KEY,
     SESSION_HISTORY_SEED_METADATA_KEY,
+    SESSION_SEED_ANSWER_METADATA_KEY,
+    SESSION_SEED_MASK_METADATA_KEY,
     SESSION_SEED_MASKED_FORM_METADATA_KEY,
     Message,
     MessageOrigin,
@@ -234,7 +236,7 @@ from protocore.contracts.types import (
     ToolUseBlock,
 )
 from protocore.runtime.context.budgets import derive_budgets
-from protocore.runtime.context.compaction import estimate_message_tokens
+from protocore.runtime.context.compaction import estimate_message_tokens, is_text_only_assistant
 from protocore.runtime.context.ledger import extract_identifiers
 from protocore.runtime.context.session_memory import (
     END_OF_SUMMARY_MARKER,
@@ -247,7 +249,13 @@ from protocore.runtime.context.session_memory import (
     render_ledger,
     render_ledger_count,
 )
-from protocore.runtime.wire_format import is_compacted_placeholder
+from protocore.runtime.wire_format import (
+    SEED_MASK_KEPT_HEADING,
+    is_compacted_placeholder,
+    render_seed_mask_head,
+    render_seed_mask_more,
+    render_seed_mask_preview_heading,
+)
 
 # Render-shape caps of the placeholder: they bound a string, not a behaviour.
 _KEPT_LINE_MAX_CHARS: Final[int] = 400
@@ -440,16 +448,15 @@ def _placeholder(
 ) -> str:
     content = result.content
     name = call.name if call is not None else "a tool"
-    error = "; it reported an error" if result.is_error else ""
-    lines = [f"[Output of {name} from an earlier turn, {len(content)} characters, not in this context{error}.]"]
+    lines = [render_seed_mask_head(name, len(content), error=result.is_error)]
     if kept:
-        lines.append("Lines kept from it:")
+        lines.append(SEED_MASK_KEPT_HEADING)
         lines.extend(_clip(line, _KEPT_LINE_MAX_CHARS) for line in kept[:_KEPT_LINES_MAX])
         if len(kept) > _KEPT_LINES_MAX:
-            lines.append(f"(+{len(kept) - _KEPT_LINES_MAX} more such lines not kept)")
+            lines.append(render_seed_mask_more(len(kept) - _KEPT_LINES_MAX))
     if preview_chars > 0 and content.strip():
         head = content[:preview_chars]
-        lines.append(f"It began with {len(head)} characters:")
+        lines.append(render_seed_mask_preview_heading(len(head)))
         lines.append(head + (_ELLIPSIS if len(head) < len(content) else ""))
     return "\n".join(lines)
 
@@ -632,6 +639,7 @@ def _mask(
                 blocks.append(block)
                 continue
             content = block.content
+            metadata = dict(block.metadata)
             if len(content) > preview and len(content) >= rc.session_seed_mask_min_chars:
                 kept = kept_memo.get((mi, bi))
                 if kept is None:
@@ -639,6 +647,7 @@ def _mask(
                 candidate = _placeholder(call, block, kept, preview)
                 if len(candidate) < len(content):
                     content = candidate
+                    metadata[SESSION_SEED_MASK_METADATA_KEY] = True
             images = block.images
             if whole_turn and images:
                 content = f"{content}\n{_images_note(block)}"
@@ -651,7 +660,7 @@ def _mask(
                     tool_call_id=block.tool_call_id,
                     content=content,
                     is_error=block.is_error,
-                    metadata=dict(block.metadata),
+                    metadata=metadata,
                     canonical_ref=block.canonical_ref,
                     path=block.path,
                     images=images,
@@ -854,7 +863,8 @@ class _Preparer:
             safe.append(fixed)
             digest.update(b"\x00")
             digest.update(dumped.encode("utf-8"))
-        full, removed = repair_turn(safe)
+        repaired, removed = repair_turn(safe)
+        full = _flag_answers(repaired)
         key = digest.hexdigest()
         prepared = self.cache._get(key) if self.cache is not None else None
         if prepared is None:
@@ -925,6 +935,46 @@ def _tag_seeded(message: Message) -> Message:
     return message.model_copy(
         update={"metadata": {**message.metadata, SESSION_HISTORY_SEED_METADATA_KEY: True}}
     )
+
+
+def _continues_turn(message: Message) -> bool:
+    """Whether ``message`` is a tool call or a tool result, which carry a turn on."""
+    return message.role is MessageRole.tool or any(
+        isinstance(block, ToolUseBlock | ToolResultBlock) for block in message.content_blocks
+    )
+
+
+def _flag_answers(turn: Sequence[Message]) -> list[Message]:
+    """Mark each text-only assistant message of a whole turn as an answer or not.
+
+    An answer is an assistant message with text and no tool call that no tool
+    call or tool result of the turn follows, as far as the next operator-side
+    message: ``True`` there, ``False`` on the text before a tool round and on
+    the text of a turn that ended in one, so a reader sees that the seed decided
+    and need not guess from what stands next to the message. It need not be the
+    last message of the turn: a compaction record or a nudge that the host
+    stored where an operator message was joins two answers into one turn, and
+    each stays an answer. Two text-only messages in a row before a tool round
+    are both narration. Messages with reasoning and nothing else are looked
+    through. A message that arrives carrying the key without being text-only
+    loses it, and a text-only one gets the value computed here, whatever it
+    carried. The turn is read as it stands, before masking or trimming reduce
+    it, and the flag travels with the message into every form of the turn.
+    """
+    out = list(turn)
+    followed_by_round = False
+    for index in range(len(out) - 1, -1, -1):
+        message = out[index]
+        metadata = {k: v for k, v in message.metadata.items() if k != SESSION_SEED_ANSWER_METADATA_KEY}
+        if is_text_only_assistant(message):
+            metadata[SESSION_SEED_ANSWER_METADATA_KEY] = not followed_by_round
+        elif _continues_turn(message):
+            followed_by_round = True
+        elif message.role is not MessageRole.assistant:
+            followed_by_round = False
+        if metadata != message.metadata:
+            out[index] = message.model_copy(update={"metadata": metadata})
+    return out
 
 
 def _tag_masked_form(turn: _Turn, carried: Sequence[Message]) -> list[Message]:

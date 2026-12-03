@@ -161,6 +161,48 @@ every message it evicted (least recently used first: a walk from the oldest mess
 at 5k messages costs ~17 ms and at 8k ~33 ms, against ~2.6 ms at 3k; the
 tiers' planning (`tier2_has_work`) pays the same.
 
+## Seeds first, and the ledger of earlier runs
+
+A routine pass takes the turns a session seed carried in before the run's own
+results (`compaction_seeded_turns_first_enabled`, `compaction_seed_min_keep_turns`).
+The selectors are `compaction/units.rs` (`seed_protected_indices`,
+`seeded_answer_indices`, `is_seeded_turn_start`, `is_operator_words`,
+`seeds_eligible`, `expected_summary_tokens`); tier 2 (`tier2.rs`) orders its jobs
+seeded first, never batches a seeded and an own span together and sizes a batch by
+what a summary is expected to free; the fold (`fold.rs`) tries seeded spans first
+and the run's own only when every seeded one failed, and leaves the ledger alone
+whatever its seed tag; the floor (`floor.rs`) removes seeded units first and keeps
+the newest answers as they were said. The manager's pass (`manager.rs::run_pass`)
+measures the target with the seeded turns counted as fixed, aims a margin under the
+trigger where they alone hold the fixed part at it, and takes the prompt the turn
+measured (`PassRequest::measured_prompt_tokens`, the engine's `prompt_tokens_now()`)
+into the fixed part; a reactive pass takes none of this.
+
+The ledger (`ledger.rs`) keeps an earlier run's words, identifiers, files,
+failures and plan apart from this run's (`OperatorQuote::seeded`, `seeded_dropped`,
+`files_seeded`, `errors_seeded`, `plan_at`, `earlier_open`, `own_content`), reads the
+seed's own masks through `wire_format.rs::parse_seed_mask` (only in a seeded output
+the seed marked, `SESSION_SEED_MASK_METADATA_KEY`), and a ledger read only from
+seeded messages is tagged as seeded when it is put back. The state's JSON is the
+pin's, key for key. The containers of `Ledger` (`operator`, `files`, `identifiers`,
+`errors`, `open_items`, `earlier_open`) read off a binding object are views whose
+changes are written back, as the pin's fields are the containers themselves.
+`session_seed.py` and `session_memory.py` stay the pin's Python.
+
+Goldens: `context_core.jsonl` (`seeds_first`, `seeded_ledger`) and
+`wire_format.jsonl` (`mask_render`, `mask_parse`), replayed by
+`ctx_golden_tiers.rs` and `golden_wire_format.rs`;
+`test_ctx_seeds_first.py` compares whole passes with the pin.
+
+One upstream node reads the loop's scheduling of the host's tasks and not the
+batches: `test_a_pass_owed_several_small_seeded_units_does_not_send_them_in_extra_rounds`
+counts a round whenever no call is in flight when one starts, with a summariser that
+only yields once (`sleep(0)`); the native pass starts the calls of a batch in the same
+order but a unit whose originals are read back from the blob store reaches the
+summariser an event-loop turn later than one that is not masked, so the same
+batches are counted as more rounds. The substitute runs the same pass with a
+summariser that waits for real.
+
 ## The seeded-turn re-mask
 
 A session seed carries its newest earlier turns uncut and tags every message

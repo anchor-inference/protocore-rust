@@ -1,7 +1,7 @@
 {
  "source": "protocore/contracts/runtime_constants.py",
  "class": "LoopConstants",
- "field_count": 296,
+ "field_count": 302,
  "long_run_loop_guard": {
   "loop_guard_enabled": true,
   "loop_guard_identical_tool_limit": 30,
@@ -811,6 +811,61 @@
    "description": "Last-N messages kept verbatim when compaction answers a provider context-window rejection. Smaller than the routine keep window because the provider has already proven the request does not fit; the trailing message is the request being recovered."
   },
   {
+   "name": "compaction_seeded_turns_first_enabled",
+   "annotation": "bool",
+   "default": true,
+   "constraints": {},
+   "json_schema_extra": null,
+   "description": "When true (default), a routine compaction pass (not the recovery after a provider rejection) takes the turns the session seed carried in from earlier runs before it touches anything this run produced: Tier-2 summarising, the fold and the floor each work through seeded spans first, oldest first, and reach the run's own spans only when no seeded span is left to take. A seeded span is never joined with this run's messages, and its replacement keeps the seed tag, so it is still left out when the run is persisted. The task, the ledger, reference blocks, the kept tail and the batch of results the model has not read yet stay protected either way, and so do the newest seeded turns' final answers (an assistant message with text and no tool call that closes its turn, as the seed marks it or, in a turn without a mark, by its neighbour), up to compaction_seeded_answers_protected_share of the window: a routine pass neither summarises them nor replaces them with a floor digest. This decides the order, not the depth: the pass aims where it would with every seeded turn counted as part of what it cannot change, and stops once the prompt is there, so a pass that one seeded turn satisfies leaves the later ones. A seeded operator question is the operator's wording like any other: summarising leaves it whole, and whatever takes it first — the fold, the floor, or the recovery after a provider rejection, whatever this setting says — copies it into the ledger verbatim, in the ledger's earlier-runs section (see compaction_ledger_seeded_quote_share), before it condenses or removes it. Without it a routine pass never touches seeded turns past masking, so a seed that fills most of the window leaves the run's own tool results to be summarised or removed while the earlier turns stay whole. Set false to keep every seeded turn out of the routine tiers (kill-switch). It decides only that order: how the ledger treats what an earlier run said (a section of its own, a lower rank, a seed tag on a ledger read only from seeded messages) follows from the seed tag on a message and applies whatever this is set to."
+  },
+  {
+   "name": "compaction_seed_min_keep_turns",
+   "annotation": "int",
+   "default": 1,
+   "constraints": {
+    "ge": {
+     "value": 0,
+     "text": "0"
+    }
+   },
+   "json_schema_extra": null,
+   "description": "How many of the newest seeded turns a routine pass leaves whole when compaction_seeded_turns_first_enabled is on. A turn is a seeded operator message with the answer and tool exchanges that follow it. The default keeps the previous question and its answer, which is what a follow-up most often refers to. 0 lets the pass take every seeded turn; masking and the seed's own re-masking of its newest turn are not limited by this. Has no effect on the recovery after a provider rejection, which may compact any seeded turn."
+  },
+  {
+   "name": "compaction_seeded_answers_protected_share",
+   "annotation": "float",
+   "default": 0.25,
+   "constraints": {
+    "ge": {
+     "value": 0.0,
+     "text": "0.0"
+    },
+    "le": {
+     "value": 1.0,
+     "text": "1.0"
+    }
+   },
+   "json_schema_extra": null,
+   "description": "How much of the model context window the final answers of seeded turns may hold, newest first, while a routine pass leaves them as they were said (compaction_seeded_turns_first_enabled). An answer is what a follow-up refers to, and already the short form of its turn; but answers kept without a bound can hold the prompt over the trigger by themselves, and then the pass cannot reach its target without taking this run's own work. The share is a ceiling: a pass also keeps them only as far as the room under the trigger (less compaction_seeded_target_margin_ratio of it) that the overhead, the kept tail and the rest it cannot change leave, so a large overhead protects fewer answers, or none. The newest answers are tried first; one that does not fit in the room left is open to summarising and the floor like any other seeded span, and the older ones are still tried, so a small older answer is kept behind a large one. 0 protects none (apart from the newest compaction_seed_min_keep_turns turns, which are kept whole anyway); 1 protects every answer."
+  },
+  {
+   "name": "compaction_seeded_target_margin_ratio",
+   "annotation": "float",
+   "default": 0.05,
+   "constraints": {
+    "ge": {
+     "value": 0.0,
+     "text": "0.0"
+    },
+    "lt": {
+     "value": 1.0,
+     "text": "1.0"
+    }
+   },
+   "json_schema_extra": null,
+   "description": "When a routine pass is held at the trigger by seeded turns it may take (the part of the prompt it counts as fixed reaches the trigger only with them), it aims this fraction of the trigger below the trigger, not at it: a pass that ends exactly at the trigger is followed by another on the next iteration. 0 aims at the trigger."
+  },
+  {
    "name": "compaction_tracked_tool_names",
    "annotation": "tuple[str, ...]",
    "default": {
@@ -1068,6 +1123,36 @@
    },
    "json_schema_extra": null,
    "description": "Ceiling on the compaction ledger's budget, in tokens."
+  },
+  {
+   "name": "compaction_ledger_seeded_quote_share",
+   "annotation": "float",
+   "default": 0.25,
+   "constraints": {
+    "ge": {
+     "value": 0.0,
+     "text": "0.0"
+    },
+    "le": {
+     "value": 1.0,
+     "text": "1.0"
+    }
+   },
+   "json_schema_extra": null,
+   "description": "The most of the compaction ledger's budget that the operator's words from earlier runs of the session (messages the session seed carried in) may take, as a fraction of it. They are quoted verbatim in a section of their own, listed ahead of this run's words, and get only the room that this run's own quotes, identifiers, files, open tasks and failures leave unused, up to this share; the ones that do not fit are named in one omission line with where their text is kept, and that line and the section's heading are set aside before this run's values take their room, so they are never missing from a full ledger. This run's own values come first for everything else, so a long seeded session cannot push them out of the ledger. A share too small for the heading and the line, or 0, leaves earlier runs' questions out of the ledger (they stay in the transcript and the seed's summary)."
+  },
+  {
+   "name": "compaction_ledger_seeded_quote_min_tokens",
+   "annotation": "int",
+   "default": 1000,
+   "constraints": {
+    "ge": {
+     "value": 0,
+     "text": "0"
+    }
+   },
+   "json_schema_extra": null,
+   "description": "The least that the ceiling of the compaction ledger's section for the operator's words from earlier runs of the session may allow for the quotes themselves, in tokens, on top of the section's heading and its omission line. The ceiling is compaction_ledger_seeded_quote_share of the ledger's budget, and in a small ledger that is less than one ordinary question (a quarter of 1,000 tokens): the question is then named in the omission line and never shown, however much room is free. The ceiling becomes the larger of the two, so a question of up to about this size fits whole when the room is free. It reserves nothing: the quotes still get only what this run's own quotes, identifiers, files, tasks and failures leave unused, and a question longer than the room the ledger has left is cut, with the cut marked. 0 leaves the ceiling at the share; a share of 0 still leaves earlier runs' questions out of the ledger."
   },
   {
    "name": "compaction_placeholder_preview_chars",
