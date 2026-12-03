@@ -251,6 +251,11 @@ pub fn rearm_state(state: &mut EngineState) {
         identical_tool_counts: _,
         loop_guard_nudge_count: _,
         circuit_broken_tools: _,
+        circuit_breaker_trip_caps: _,
+        // Reset: the refused-call tally of the wind-down, which starts over
+        // with the turn.
+        refused_tool_call_ids: _,
+        refused_calls_unreported: _,
         // Reset: large-file convergence of the current turn.
         turns_since_last_byte_adding_mutation: _,
         longfile_turn_added_bytes: _,

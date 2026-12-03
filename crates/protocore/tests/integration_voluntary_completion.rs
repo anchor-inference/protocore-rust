@@ -93,7 +93,8 @@ async fn a_voluntary_finish_during_a_wind_down_closes_as_the_pins_soft_stop() {
         json!({
             "turn_id": "turn-r-1-1", "stop_reason": "soft_stop",
             "tokens_used": {"input": 0, "output": 0, "total": 0, "cache_read": 0, "cache_creation": 0},
-            "cache_hit_rate": 0.0, "has_final_answer": true, "soft_stop_cause": "deadline",
+            "cache_hit_rate": 0.0, "has_final_answer": true, "refused_tool_calls_count": 0,
+            "soft_stop_cause": "deadline",
             "outcome": "wound_down", "cause": {"kind": "deadline", "detail": "", "failure": null},
             "leftover_queued": [], "recoverable_after": null,
         })
