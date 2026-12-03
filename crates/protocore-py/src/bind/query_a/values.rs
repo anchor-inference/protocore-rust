@@ -31,6 +31,16 @@ native_dataclass!(
     "protocore.runtime.query"
 );
 
+// `_MessageEnd`: a plain, mutable dataclass; the driver reads back what the
+// end of a message wrote on it.
+crate::bind::contracts_core::dataclass::mutable_dataclass!(
+    PyMessageEnd, "_MessageEnd", "protocore.runtime.query", (dict);
+    (0, max_messages, set_max_messages),
+    (1, current_context, set_current_context),
+    (2, leave, set_leave),
+    (3, stream_cut, set_stream_cut),
+);
+
 /// `re.compile(source, flags)`.
 fn pattern(py: Python<'_>, source: &str, ignore_case: bool) -> PyResult<Py<PyAny>> {
     let re = py.import("re")?;
@@ -378,6 +388,7 @@ pub(super) fn register(ns: &Bound<'_, PyModule>) -> PyResult<()> {
             .setattr("__slots__", PyTuple::new(py, names)?)?;
     }
     ns.add_class::<PyToolSurfaceAdvert>()?;
+    ns.add_class::<PyMessageEnd>()?;
     for function in [
         wrap_pyfunction!(_answer_names_file, ns)?,
         wrap_pyfunction!(_is_runtime_internal_metadata_key, ns)?,

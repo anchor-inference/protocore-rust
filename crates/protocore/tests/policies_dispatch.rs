@@ -14,6 +14,7 @@ pub mod support;
 
 use std::sync::Arc;
 
+use indexmap::IndexMap;
 use protocore::contracts::interrupt::PendingInterrupt;
 use protocore::contracts::runtime_constants::LoopConstants;
 use protocore::contracts::turn_policy::{TurnContext, TurnCoordinate, TurnDirective};
@@ -37,7 +38,6 @@ use protocore::runtime::turn_policies::truncated_tool_call::{
 };
 use protocore::runtime::turn_policies::{PolicyStop, VecSink};
 use rig::*;
-use indexmap::IndexMap;
 use serde_json::{Map, json};
 
 // ---- terminal_nudge ---------------------------------------------------
@@ -972,8 +972,14 @@ fn a_terminal_sibling_result_pairs_the_orphans_and_ends_the_turn() {
     // The run ends on the terminal call, so nothing asks for the cut call again.
     assert!(!turn.flags.with(|f| f.message_closed));
     let calls = t.rig.calls();
-    let carried = calls.iter().position(|c| c == "carry_message_calls").unwrap();
-    let released = calls.iter().position(|c| c == "release_message_calls").unwrap();
+    let carried = calls
+        .iter()
+        .position(|c| c == "carry_message_calls")
+        .unwrap();
+    let released = calls
+        .iter()
+        .position(|c| c == "release_message_calls")
+        .unwrap();
     assert!(carried < released);
 }
 

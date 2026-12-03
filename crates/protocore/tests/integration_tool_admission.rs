@@ -18,9 +18,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use harness::{collect, start};
 use protocore::contracts::llm::LLMStreamEvent;
 use protocore::contracts::runtime_constants::LoopConstants;
-use protocore::contracts::types::{
-    ContentBlock, Message, MessageRole, ToolDefinition, ToolResult,
-};
+use protocore::contracts::types::{ContentBlock, Message, MessageRole, ToolDefinition, ToolResult};
 use protocore::ports::contract::ToolContext;
 use protocore::ports::drive::{DriveId, NativeDrive};
 use protocore::ports::tools::{Tool, ToolRegistry as ToolRegistryPort};
@@ -200,7 +198,12 @@ async fn a_length_cut_fan_out_obeys_the_per_message_limit_and_closes_as_a_messag
     let r = run_with(limit(4));
     r.llm
         .queue_scripted_stream(fan_out("n", 30, Some("n-cut"), "length"));
-    r.llm.queue_response("done", protocore::contracts::types::StopReason::EndTurn, 1, 1);
+    r.llm.queue_response(
+        "done",
+        protocore::contracts::types::StopReason::EndTurn,
+        1,
+        1,
+    );
     let events = run(&r).await;
 
     assert_eq!(r.note.0.load(Ordering::SeqCst), 4, "only the limit ran");
@@ -236,9 +239,20 @@ async fn a_batch_is_trimmed_to_what_the_run_budget_has_left() {
         leader_tool_call_soft_cap: 2,
         ..limit(24)
     });
-    r.llm.queue_scripted_stream(fan_out("b", 6, None, "tool_use"));
-    r.llm.queue_response("done", protocore::contracts::types::StopReason::EndTurn, 1, 1);
-    r.llm.queue_response("done", protocore::contracts::types::StopReason::EndTurn, 1, 1);
+    r.llm
+        .queue_scripted_stream(fan_out("b", 6, None, "tool_use"));
+    r.llm.queue_response(
+        "done",
+        protocore::contracts::types::StopReason::EndTurn,
+        1,
+        1,
+    );
+    r.llm.queue_response(
+        "done",
+        protocore::contracts::types::StopReason::EndTurn,
+        1,
+        1,
+    );
     let events = run(&r).await;
 
     assert_eq!(r.note.0.load(Ordering::SeqCst), 2, "the budget left ran");
@@ -269,12 +283,10 @@ fn snapshot_of(engine: &QueryEngine) -> Map<String, Value> {
 #[tokio::test]
 async fn the_message_count_travels_in_the_snapshot_and_is_restored() {
     let r = run_with(limit(3));
-    r.engine
-        .slots()
-        .with_unwitnessed(|round: &mut RoundState| {
-            round.message_calls_admitted = 3;
-            round.message_calls_carried = true;
-        });
+    r.engine.slots().with_unwitnessed(|round: &mut RoundState| {
+        round.message_calls_admitted = 3;
+        round.message_calls_carried = true;
+    });
     let snapshot = snapshot_of(&r.engine);
     assert_eq!(snapshot["message_calls_admitted"], json!(3));
     assert_eq!(snapshot["message_calls_carried"], json!(true));
@@ -304,7 +316,12 @@ async fn a_message_that_asks_for_a_cut_call_again_spends_what_is_left_of_its_lim
         .queue_scripted_stream(fan_out("a", 3, Some("a-cut"), "end_turn"));
     r.llm
         .queue_scripted_stream(fan_out("b", 3, None, "tool_use"));
-    r.llm.queue_response("done", protocore::contracts::types::StopReason::EndTurn, 1, 1);
+    r.llm.queue_response(
+        "done",
+        protocore::contracts::types::StopReason::EndTurn,
+        1,
+        1,
+    );
     run(&r).await;
     assert_eq!(r.note.0.load(Ordering::SeqCst), 3 + 1);
     let refused = results(&r.engine)

@@ -2069,6 +2069,7 @@ pub async fn stream_one_assistant_message(
 /// The driver owns the turn budget and the context the next stream is built
 /// from; [`end_message_with_results`] moves them on, and says whether the
 /// driver is to return instead of opening another message.
+#[non_exhaustive]
 pub struct MessageEnd {
     /// The turn budget.
     pub max_messages: i64,
@@ -2633,29 +2634,29 @@ pub mod policies {
         TurnCoordinate::VoluntaryFinish,
     ];
 
-    /// The pin's core set (`_CORE_TURN_POLICIES`, `query.py:13945-14126` at 0e80b0c):
+    /// The pin's core set (`_CORE_TURN_POLICIES`, `query.py:14204-14393` at 032b960):
     /// every policy by name, the line its constructor stands on and the
     /// coordinates it answers at (`turn_policies/*.py`, `coordinates`).
     pub const PIN_CORE_SET: [(&str, u32, &[TurnCoordinate]); 13] = [
         (
             "longfile_convergence",
-            13972,
+            14206,
             &[
                 TurnCoordinate::TurnEnd,
                 TurnCoordinate::VoluntaryFinish,
                 TurnCoordinate::TerminalToolFinish,
             ],
         ),
-        ("answer_floor", 13976, &[TurnCoordinate::AnswerFloor]),
+        ("answer_floor", 14210, &[TurnCoordinate::AnswerFloor]),
         (
             "run_ceilings",
-            13986,
+            14220,
             &[TurnCoordinate::TurnStart, TurnCoordinate::TurnBudget],
         ),
-        ("empty_model_turn", 14003, &[TurnCoordinate::EmptyModelTurn]),
+        ("empty_model_turn", 14237, &[TurnCoordinate::EmptyModelTurn]),
         (
             "empty_completion_guard",
-            14032,
+            14266,
             &[
                 TurnCoordinate::VoluntaryFinish,
                 TurnCoordinate::TerminalToolFinish,
@@ -2663,29 +2664,29 @@ pub mod policies {
         ),
         (
             "per_iteration_compaction",
-            14042,
+            14276,
             &[TurnCoordinate::IterationEnd],
         ),
         (
             "terminal_nudge",
-            14047,
+            14281,
             &[TurnCoordinate::TurnStart, TurnCoordinate::FinishNudge],
         ),
-        ("cancellation", 14068, &[TurnCoordinate::CancelCheckpoint]),
+        ("cancellation", 14302, &[TurnCoordinate::CancelCheckpoint]),
         (
             "output_cap_recovery",
-            14069,
+            14303,
             &[TurnCoordinate::OutputTruncated],
         ),
         (
             "terminal_tool_finish",
-            14098,
+            14337,
             &[TurnCoordinate::TerminalToolFinish],
         ),
-        ("stream_loop_guard", 14099, &[TurnCoordinate::StreamSettled]),
+        ("stream_loop_guard", 14338, &[TurnCoordinate::StreamSettled]),
         (
             "provider_failure",
-            14108,
+            14347,
             &[
                 TurnCoordinate::StreamFailed,
                 TurnCoordinate::StreamSettled,
@@ -2694,7 +2695,7 @@ pub mod policies {
         ),
         (
             "truncated_tool_call_recovery",
-            14136,
+            14375,
             &[TurnCoordinate::ToolCallsReady],
         ),
     ];

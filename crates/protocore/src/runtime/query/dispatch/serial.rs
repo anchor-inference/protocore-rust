@@ -20,11 +20,11 @@ use regex::Regex;
 use serde_json::{Map, Value, json};
 
 use crate::contracts::evidence::{RunTreeOrigin, ToolEvidenceContext};
-use crate::contracts::runtime_constants::override_text;
 use crate::contracts::interrupt::{
     InterruptKind, PendingInterrupt, find_interrupt_for_call, new_interrupt_id, park_interrupt,
 };
 use crate::contracts::middleware::LifecycleVerdict;
+use crate::contracts::runtime_constants::override_text;
 use crate::contracts::tool_outcome::{ToolInvocationRecord, ToolInvocationState};
 use crate::contracts::tool_registry::{
     TOOL_GROUP_RULES_GIVEN_METADATA_KEY, TOOL_GROUP_RULES_MARK_METADATA_KEY,
@@ -469,11 +469,11 @@ pub fn calls_not_admitted(
             admitted = left_in_message;
         }
     }
-    if let Some(budget_left) = budget_left {
-        if budget_left < admitted {
-            admitted = budget_left;
-            reason = NOT_ADMITTED_BUDGET;
-        }
+    if let Some(budget_left) = budget_left
+        && budget_left < admitted
+    {
+        admitted = budget_left;
+        reason = NOT_ADMITTED_BUDGET;
     }
     with_round(engine, |r| {
         r.message_calls_admitted = r.message_calls_admitted.saturating_add(admitted);
@@ -554,9 +554,9 @@ pub fn wind_down_refuses_every_call(engine: &QueryEngine, calls: &[ToolCall]) ->
 /// decision for dispatch.
 ///
 /// The refused calls are recorded on the engine, where [`dispatch_tool_with`]
-/// finds them and answers each with its refusal, in the order the model asked
-/// - so the main path and both recovery paths refuse through one door. The
-/// caller gets a copy: the engine's record shrinks as the refusals are
+/// finds them and answers each with its refusal, in the order the model
+/// asked, so the main path and both recovery paths refuse through one door.
+/// The caller gets a copy: the engine's record shrinks as the refusals are
 /// answered.
 pub fn admit_tool_calls(
     engine: &QueryEngine,
@@ -608,8 +608,10 @@ pub async fn refuse_call_over_cap(
     tool_call: &ToolCall,
     sink: &mut RoundSink<'_>,
 ) -> Result<(), TurnError> {
-    let reason = with_round(engine, |r| r.unadmitted_tool_calls.shift_remove(&tool_call.id))
-        .unwrap_or_else(|| NOT_ADMITTED_PER_MESSAGE.to_owned());
+    let reason = with_round(engine, |r| {
+        r.unadmitted_tool_calls.shift_remove(&tool_call.id)
+    })
+    .unwrap_or_else(|| NOT_ADMITTED_PER_MESSAGE.to_owned());
     let rc = engine.rc();
     let message = if reason == NOT_ADMITTED_BUDGET {
         override_text(&rc, "tool_call_budget_refusal_text")
@@ -1534,7 +1536,9 @@ async fn dispatch_tool_in_step(
     options: &DispatchToolOptions,
 ) -> Result<(), TurnError> {
     sink.begin(&tool_call.id);
-    if with_round(engine, |r| r.unadmitted_tool_calls.contains_key(&tool_call.id)) {
+    if with_round(engine, |r| {
+        r.unadmitted_tool_calls.contains_key(&tool_call.id)
+    }) {
         return refuse_call_over_cap(engine, cx, tool_call, sink).await;
     }
     if let Some(group) = with_round(engine, |r| {

@@ -59,3 +59,5 @@ b13a4741987544cc71105e212c70177baa1227db
 29d4b6fe0e7eac8dfe9b803d9076493f3cb9cc3d
 5b9d5567947431a24d1c2a4a76a7d7e61cef118d
 a1546ec355a84916d35bd036ed18476fd69ee245
+# builds again at the next commit (series: the host asks for the policies' snapshot write; E0515 on a borrowed host in query_engine/mod.rs)
+0abee45ebbe17182231c7bdc1e839645fed0ccc0
