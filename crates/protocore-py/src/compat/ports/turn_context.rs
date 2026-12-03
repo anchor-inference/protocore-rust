@@ -133,6 +133,7 @@ impl ArgValue for TurnArg {
             .call((), Some(&outcome_kw))?;
 
         let kw = PyDict::new(py);
+        let engine_kept = engine.clone().unbind();
         kw.set_item("engine", engine)?;
         kw.set_item("flags", &flags_py)?;
         kw.set_item("coordinate", turn.coordinate.to_host(py)?)?;
@@ -163,11 +164,22 @@ impl ArgValue for TurnArg {
             kw.set_item("record_partial_attempt", call)?;
         }
         if turn.cancel_checkpoint.is_some() {
-            let call = PyCFunction::new_closure(py, None, None, |_args, _kw| {
-                Err::<(), PyErr>(UnbuiltError::new_err(
-                    "the cancel checkpoint a host policy calls is not built yet: the loop's \
-                     event source is not handed to the host as an async iterator",
-                ))
+            // `partial(_cancel_checkpoint, engine, flags, policies)`: the
+            // checkpoint of the pin over the very flags the policy was
+            // handed, so what it sets (`terminal_yielded`) is read back with
+            // the rest, and over the set the turn consults.
+            let (engine, flags) = (engine_kept, flags_py.clone().unbind());
+            let call = PyCFunction::new_closure(py, None, None, move |args, _kw| {
+                let py = args.py();
+                let query = py.import("protocore.runtime.query")?;
+                let engine = engine.bind(py);
+                let policies = query.getattr("_effective_policies")?.call1((engine,))?;
+                Ok::<Py<PyAny>, PyErr>(
+                    query
+                        .getattr("_cancel_checkpoint")?
+                        .call1((engine, flags.bind(py), policies))?
+                        .unbind(),
+                )
             })?;
             kw.set_item("cancel_checkpoint", call)?;
         }
