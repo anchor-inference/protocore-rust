@@ -916,7 +916,30 @@ depends on the pin's behaviour here gets the wheel's without a word.
     after the run (`test_a_cut_made_after_the_server_reported_its_usage_charges_that_usage`)
     is answered by `test_stream_cut_provider.py`, which runs the scenario through the pin's adapter over HTTP and asserts the rest of it
     (`test_stream_provider_close_moment.py`: read to its end first, closed
-    once, by the end of the loop). Why not removed: closing the stream at a
+    once, by the end of the loop). What is measured of that node, and why
+    its result is the loop's and not the code's: the turn does close the
+    provider's iterator, awaited (`aclose()` under the notice), as the pin
+    does; what stays open is the chain of httpx generators inside the pin's
+    own adapter (`sse_events`, `_prepend`, `Response.aiter_lines`, `aiter_text`,
+    `aiter_bytes`, `aiter_raw`, `BoundAsyncStream.__aiter__`,
+    `AsyncIteratorByteStream.__aiter__`, the test's `_Body`), which no code of
+    the turn holds and the loop's finalizers close, one link in two loop
+    iterations. On a release wheel the cut is made on iteration 5, the chain
+    is let go one link at a time and the test's `_Body` is closed on
+    iteration 23, while `run()` returns on iteration 17 (30 of 30 runs of a
+    probe: not closed at the return). The pin, run through the same
+    scenario, returns on iteration 27 with the chain done by iteration 17: it
+    passes on the iterations its own turn makes after the cut, not on a
+    close. How many the native turn makes depends on when the bridge's
+    threads wake the loop (12 to 18 on release, 50 to 58 on debug), so the
+    node passes 0 to 4 % of the runs on a release wheel (8 of 180 for the
+    whole file, 0 of 20 alone) and 120 of 120 on a debug one. The gate
+    keeps it as an exception of `outcome = "either"`
+    (`export/gate/native_exceptions.d/stream.toml`, `docs/native/gate.md`): a
+    pass is not stale and is listed as kept, a failure must carry the
+    exception's `expect` or the node is open; no run is repeated. Waiting for
+    the chain to end in the turn would count loop iterations or look at the
+    loop's private queue, and is not done. Why not removed: closing the stream at a
     fixed point of the turn would be one more call into the host on every
     attempt (`inline_host_calls` 15 for a text turn instead of 14), and what
     the stream holds (an HTTP response, a connection of the pool, a file) is

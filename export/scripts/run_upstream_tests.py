@@ -941,7 +941,8 @@ def _scan_requires() -> set[str]:
 
 
 def _exception_classes(result: dict[str, str], exceptions: dict,
-                       required: set[str] | frozenset = frozenset()) -> tuple[list[str], list[str], list[str]]:
+                       required: set[str] | frozenset = frozenset(),
+                       either: dict[str, int] | frozenset = frozenset()) -> tuple[list[str], list[str], list[str]]:
     """The native exceptions that need no keeping, the ones on a stand-in, and the ones the scan keeps.
 
     An exception excuses a failure (``_judge_failures``); one on a node that
@@ -951,13 +952,25 @@ def _exception_classes(result: dict[str, str], exceptions: dict,
     which is that check's ledger and is listed as ``kept by the scan``. One on
     a node that is a ``stub`` waits for the port that makes the node run; it
     is listed (``on_stub``) and kept. A node the run did not run (another
-    area's) is not judged.
+    area's) is not judged. One that carries ``outcome = "either"`` (``either``)
+    is not stale when it passes either: its result depends on the loop's
+    timing, a pass and a failure are both its outcomes (``_either_kept``).
     """
     passed = [n for n in exceptions if result.get(n) == "passed"]
-    stale = sorted(n for n in passed if n not in required)
+    stale = sorted(n for n in passed if n not in required and n not in either)
     kept = sorted(n for n in passed if n in required)
     on_stub = sorted(n for n in exceptions if result.get(n) == "stub")
     return stale, on_stub, kept
+
+
+def _either_kept(result: dict[str, str], either: dict[str, int] | frozenset = frozenset()) -> list[str]:
+    """The nodes of ``outcome = "either"`` exceptions that passed in this run: kept, never stale.
+
+    A failure of such a node is judged as any other (``_judge_failures``): its
+    ``expect`` must be in it, or it is open. A node another area's run
+    did not run is not listed.
+    """
+    return sorted(n for n in either if result.get(n) == "passed")
 
 
 def _native_path(reference: dict, wheel: dict, result: dict[str, str]) -> dict:
@@ -1726,7 +1739,8 @@ def main() -> int:
     result, extra = _classify(reference, wheel)
     native_path = _native_path(reference, wheel, result)
     stale_exceptions, exceptions_on_stub, exceptions_kept = _exception_classes(result, subsets.exceptions,
-                                                                               _scan_requires())
+                                                                               _scan_requires(), subsets.either)
+    exceptions_either = _either_kept(result, subsets.either)
     shard_report = wheel.get("shard_report") or {"shards": 1, "alone": False, "files": 0, "partition": [],
                                                  "duplicates": []}
     counts = _counts(result)
@@ -1818,6 +1832,7 @@ def main() -> int:
               "collection_errors": collection_errors, "stubs": facts["stubs"],
               "identity": identity, "native_path": native_path, "stale_exceptions": stale_exceptions,
               "exceptions_on_stub": exceptions_on_stub, "exceptions_kept_by_scan": exceptions_kept,
+              "exceptions_kept_either": exceptions_either,
               "shard_report": shard_report}
     (GATE_DIR / "comparison.json").write_text(json.dumps(report, indent=0), encoding="utf-8")
 
@@ -1863,12 +1878,15 @@ def main() -> int:
     in_run = sum(1 for n in subsets.exceptions if n in result)
     log(f"exceptions  native={in_run} on nodes of this run: excepted={len(failed_excepted)} "
         f"stale={len(stale_exceptions)} passing but kept by the monkeypatch scan={len(exceptions_kept)} "
-        f"on stub nodes={len(exceptions_on_stub)}"
+        f"kept (outcome either)={len(exceptions_either)} on stub nodes={len(exceptions_on_stub)}"
         f" : {'OK' if not stale_exceptions else 'FAIL'}")
     for nodeid in stale_exceptions:
         log(f"stale       {nodeid}: its native exception sits on a node that passes")
     for nodeid in exceptions_kept:
         log(f"required by monkeypatch scan (the node passes, its exception stays): {nodeid}")
+    for nodeid in exceptions_either:
+        log(f"kept (outcome either: the node passes or fails with its expect, silent difference "
+            f"{subsets.either[nodeid]} of docs/native.md): {nodeid}")
     for nodeid in exceptions_on_stub[:20]:
         log(f"exception on a stub node (kept): {nodeid}")
     log(f"sets        reference_ids={len(reference['collected'])} accounted={len(result) - counts['missing']} "

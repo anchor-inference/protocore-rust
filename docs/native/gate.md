@@ -819,6 +819,20 @@ port that makes the node run (`exceptions_on_stub`); and one on a node
 pass all the same) is that check's ledger (`exceptions_kept_by_scan`) - taking it
 away FAILs the `monkeypatch` check, so it goes when the scan stops requiring it.
 
+
+An entry may carry `outcome = "either"` (the only value) and `silent_difference = N`
+(the number of the entry of `docs/native.md`; `_subsets.py --check` refuses the
+one without the other, and any other value of `outcome`). It is for a node whose
+result the loop's timing decides and not the code, so that no run of it can say
+that the exception is no longer needed: `test_a_cut_made_after_the_server_reported_its_usage_charges_that_usage`
+(silent difference 15) fails on a release wheel in all but a few runs and passes
+on a debug one. The rule: a pass is **not stale** - the node is counted in
+`kept (outcome either)=N` of the `exceptions` line, listed by its id with its
+silent difference, and put in `exceptions_kept_either` of `comparison.json`; a
+failure is judged as any other (`_judge_failures`): the `expect` text must be in
+it, otherwise the node is `open`. Nothing else changes: an exception without the
+key on a node that passes is still `stale`, and nothing is run twice.
+
 ## Who owns which file
 
 `export/owners.d/<area>.toml`, one fragment per area: `files` (paths and globs:

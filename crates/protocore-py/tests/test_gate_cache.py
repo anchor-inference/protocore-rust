@@ -495,6 +495,39 @@ def test_a_native_exception_on_a_node_that_passes_is_stale_and_one_on_a_stub_is_
     assert runner._exception_classes({**result, "tests/a.py::passes": "failed"}, EXCEPTIONS)[0] == []
 
 
+EITHER = {"tests/a.py::passes": 15, "tests/a.py::fails": 15}
+
+
+def test_an_exception_of_outcome_either_on_a_node_that_passes_is_kept_not_stale(runner):
+    result = {"tests/a.py::passes": "passed", "tests/a.py::fails": "failed", "tests/a.py::waits": "stub"}
+    stale, on_stub, kept = runner._exception_classes(result, EXCEPTIONS, either=EITHER)
+    assert stale == [] and kept == [] and on_stub == ["tests/a.py::waits"]
+    assert runner._either_kept(result, EITHER) == ["tests/a.py::passes"]
+    # The node that is not in the run is not listed, and the failing one is not "kept".
+    assert runner._either_kept({"tests/a.py::fails": "failed"}, EITHER) == []
+    assert runner._either_kept({}, EITHER) == []
+
+
+def test_an_exception_without_the_key_on_a_node_that_passes_is_still_stale_beside_an_either_one(runner):
+    result = {"tests/a.py::passes": "passed", "tests/a.py::fails": "passed"}
+    stale, _on_stub, kept = runner._exception_classes(result, EXCEPTIONS, either={"tests/a.py::passes": 15})
+    assert stale == ["tests/a.py::fails"] and kept == []
+    assert runner._either_kept(result, {"tests/a.py::passes": 15}) == ["tests/a.py::passes"]
+
+
+def test_a_failure_of_an_either_exception_is_judged_by_its_expect(runner):
+    node = "tests/a.py::fails"
+    entry = {node: ("stream", "r", "s", "assert 1 == 2")}
+    wheel = {"outcomes": {node: "failed"}, "touched_stub": [], "stub_reasons": {},
+             "failure_text": {node: "assert 3 == 4"}}
+    # A failure that does not hold the expect is open, the key does not excuse it.
+    assert runner._judge_failures(wheel, entry) == {"stub": [], "excepted": [], "open": [node]}
+    assert "not with the exception's expect" in wheel["failure_reasons"][node]
+    # One that holds it is excepted, as for any exception.
+    wheel["failure_text"][node] = "E assert 1 == 2"
+    assert runner._judge_failures(wheel, entry)["excepted"] == [node]
+
+
 def test_an_exception_the_monkeypatch_scan_requires_is_not_stale_though_its_node_passes(runner):
     result = {"tests/a.py::passes": "passed", "tests/a.py::fails": "passed"}
     stale, on_stub, kept = runner._exception_classes(result, EXCEPTIONS, {"tests/a.py::passes"})
