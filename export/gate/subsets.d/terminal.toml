@@ -19,6 +19,7 @@ files = [
     "tests/unit/runtime/test_metaleak_suppression.py",  # engine
     "tests/unit/runtime/test_pending_reads.py",  # engine
     "tests/unit/runtime/test_pending_reads_forced_read_gate.py",  # engine
+    "tests/unit/runtime/test_refusal_texts.py",  # engine
     "tests/unit/runtime/test_soft_stop.py",  # engine
     "tests/unit/runtime/test_terminal_candidate_preserve.py",  # engine
     "tests/unit/runtime/test_terminal_finalize.py",  # engine

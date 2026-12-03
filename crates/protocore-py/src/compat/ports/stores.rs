@@ -15,8 +15,9 @@ use protocore::ports::contract::{
 use protocore::ports::drive::{CallCx, PortStream};
 use protocore::ports::stores::{
     AgentDispatch, BlobStore, ConstantsProvider, Memory, MemoryContentScanner, MemoryListing,
-    MemoryQuery, MemoryWrite, MemoryWritePolicy, RunStore, RunToolErrorCounter, SearchIndex,
-    SessionStore, SkillStore, TodoStorage, Workspace, WorkspaceQuery, WorkspaceWrite,
+    MemoryQuery, MemoryWrite, MemoryWritePolicy, RunRefusedCallCounter, RunStore,
+    RunToolErrorCounter, SearchIndex, SessionStore, SkillStore, TodoStorage, Workspace,
+    WorkspaceQuery, WorkspaceWrite,
 };
 use protocore::ports::{PortError, PortFuture};
 use pyo3::prelude::*;
@@ -455,6 +456,14 @@ const RN_INCREMENT: Shape = shape!(
     []
 );
 
+const RN_INCREMENT_REFUSED: Shape = shape!(
+    "protocore.contracts.run.IRunRefusedCallCounter",
+    "increment_refused_tool_calls_count",
+    Async,
+    ["run_id", "by"],
+    []
+);
+
 /// `IRunStore` of the host.
 pub(crate) struct PyRunStore(pub(crate) HostObj);
 
@@ -525,6 +534,24 @@ impl RunToolErrorCounter for PyRunToolErrorCounter {
     ) -> PortFuture<'a, ()> {
         self.0
             .call_async(cx, &RN_INCREMENT, Args::new().pos(s(run_id)).pos(by))
+    }
+}
+
+/// `IRunRefusedCallCounter` of the host.
+pub(crate) struct PyRunRefusedCallCounter(pub(crate) HostObj);
+
+impl RunRefusedCallCounter for PyRunRefusedCallCounter {
+    fn increment_refused_tool_calls_count<'a>(
+        &'a self,
+        cx: &CallCx,
+        run_id: &str,
+        by: i64,
+    ) -> PortFuture<'a, ()> {
+        self.0.call_async(
+            cx,
+            &RN_INCREMENT_REFUSED,
+            Args::new().pos(s(run_id)).pos(by),
+        )
     }
 }
 
@@ -1250,6 +1277,7 @@ pub(crate) const SHAPES: &[Shape] = &[
     RN_LIST,
     RN_FLUSH_TERMINAL,
     RN_INCREMENT,
+    RN_INCREMENT_REFUSED,
     SE_CREATE,
     SE_GET,
     SE_APPEND,

@@ -729,6 +729,13 @@ pub fn output_cap_policy(
     use crate::runtime::turn_policies::output_cap::{OutputCapArgs, OutputCapRecoveryPolicy};
     let siblings = super::dispatch::sibling_primitives(engine);
     let (e4, e5, e6) = (engine.clone(), engine.clone(), engine.clone());
+    let (ad, wd, hm, rm, re) = (
+        engine.clone(),
+        engine.clone(),
+        engine.clone(),
+        engine.clone(),
+        engine.clone(),
+    );
     OutputCapRecoveryPolicy::new(OutputCapArgs {
         // `_output_recoveries_spent` / `_charge_output_recovery` /
         // `_reset_output_recoveries` (`query.py:706-716`).
@@ -737,10 +744,30 @@ pub fn output_cap_policy(
         // The round's own primitives (`query.py:13813-13831`): the
         // finished siblings of a cut message run through `_dispatch_tool`.
         dispatch: siblings.dispatch,
+        // The admission of a message's calls, which every sibling a recovery
+        // dispatches is held to (`_CORE_TURN_POLICIES`).
+        admit: Arc::new(move |_, _, calls| {
+            Ok(super::dispatch::admit_tool_calls(&ad, calls, false))
+        }),
+        wound_down: Arc::new(move |_, _, calls| {
+            Ok(super::dispatch::wind_down_refuses_every_call(&wd, calls))
+        }),
+        hold_message_calls: Arc::new(move |_, _| {
+            super::dispatch::hold_message_calls(&hm);
+            Ok(())
+        }),
+        release_message_calls: Arc::new(move |_, _| {
+            super::dispatch::release_message_calls(&rm);
+            Ok(())
+        }),
         park: siblings.park,
         parked_event: siblings.parked_event,
         result_is_terminal: siblings.result_is_terminal,
         pair_orphans: siblings.pair_orphans,
+        // `_policy_truncation_result_event` (`query.py:766`).
+        recovery_result_event: Arc::new(move |_, _, call_id, message| {
+            Ok(super::policy_truncation_result_event(&re, call_id, message))
+        }),
         wind_down: super::terminal::enter_soft_stop(engine),
         wind_down_budget: super::terminal::soft_stop_turn_budget(engine),
         // `_pin_terminal_backstop` (`query.py:719`).

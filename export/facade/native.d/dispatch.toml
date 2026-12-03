@@ -17,6 +17,7 @@ names = [
     "protocore.runtime.permission_widen.has_metachar_or_env",
     "protocore.runtime.permission_widen.preview_widen",
     "protocore.runtime.tool_permission.HttpDnsAllowlistPolicy",
+    "protocore.runtime.tool_permission._run_disabled_reason",
     "protocore.runtime.tool_permission.SIDE_EFFECT_HTTP",
     "protocore.runtime.tool_permission.SIDE_EFFECT_SANDBOX",
     "protocore.runtime.tool_permission.SIDE_EFFECT_STATE_ONLY",

@@ -69,6 +69,7 @@ fn flags_from_host(flags: &Bound<'_, PyAny>) -> PyResult<TurnFlags> {
         assistant_message_idx: flags.getattr("assistant_message_idx")?.extract()?,
         terminal_yielded: flags.getattr("terminal_yielded")?.is_truthy()?,
         backstop_armed: flags.getattr("backstop_armed")?.is_truthy()?,
+        message_closed: flags.getattr("message_closed")?.is_truthy()?,
         approval_pending: flags.getattr("approval_pending")?.is_truthy()?,
         terminal_tool_completed: flags.getattr("terminal_tool_completed")?.is_truthy()?,
         terminal_nudge_used: flags.getattr("terminal_nudge_used")?.is_truthy()?,
@@ -79,6 +80,7 @@ fn flags_into_host(flags: &TurnFlags, target: &Bound<'_, PyAny>) -> PyResult<()>
     target.setattr("assistant_message_idx", flags.assistant_message_idx)?;
     target.setattr("terminal_yielded", flags.terminal_yielded)?;
     target.setattr("backstop_armed", flags.backstop_armed)?;
+    target.setattr("message_closed", flags.message_closed)?;
     target.setattr("approval_pending", flags.approval_pending)?;
     target.setattr("terminal_tool_completed", flags.terminal_tool_completed)?;
     target.setattr("terminal_nudge_used", flags.terminal_nudge_used)?;

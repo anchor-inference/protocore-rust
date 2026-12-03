@@ -28,6 +28,7 @@ use protocore::runtime::turn_policies::provider_failure::{
 };
 use protocore::runtime::turn_policies::{NativeTurnPolicy, PolicyStop, llm_port_error};
 use rig::*;
+use indexmap::IndexMap;
 use serde_json::{Map, Value, json};
 
 fn failure(reason: ProviderFailureReason, retryable: bool) -> ProviderFailure {
@@ -701,6 +702,10 @@ struct Cap {
     paths: Cell<Vec<(String, Option<String>, String)>>,
     terminal: Cell<bool>,
     forcing: Cell<bool>,
+    /// The calls the admission refuses, each with its reason.
+    refused: Cell<IndexMap<String, String>>,
+    /// Whether the wind-down in force turns away every call of the message.
+    wound_down: Cell<bool>,
     policy: OutputCapRecoveryPolicy,
 }
 
@@ -714,6 +719,8 @@ fn cap(rc: LoopConstants) -> Cap {
     let paths: Cell<Vec<(String, Option<String>, String)>> = cell(Vec::new());
     let terminal = cell(false);
     let forcing = cell(false);
+    let refused: Cell<IndexMap<String, String>> = cell(IndexMap::new());
+    let wound_down = cell(false);
     let lookup = |paths: &Cell<Vec<(String, Option<String>, String)>>, id: String| {
         paths.with(|p| {
             p.iter()
@@ -767,6 +774,22 @@ fn cap(rc: LoopConstants) -> Cap {
             register_turn: effect(&log, "register_turn"),
         },
         dispatch: dispatcher(&log),
+        admit: {
+            let (log, refused) = (log.clone(), refused.clone());
+            Arc::new(move |_, _, calls| {
+                note(&log, format!("admit:{}", calls.len()));
+                Ok(refused.with(|r| r.clone()))
+            })
+        },
+        wound_down: {
+            let (log, wound_down) = (log.clone(), wound_down.clone());
+            Arc::new(move |_, _, calls| {
+                note(&log, format!("wound_down:{}", calls.len()));
+                Ok(wound_down.with(|w| *w))
+            })
+        },
+        hold_message_calls: effect(&log, "hold_message_calls"),
+        release_message_calls: effect(&log, "release_message_calls"),
         park: parker(&log),
         parked_event: {
             let log = log.clone();
@@ -783,6 +806,13 @@ fn cap(rc: LoopConstants) -> Cap {
             })
         },
         pair_orphans: effect(&log, "pair_orphans"),
+        recovery_result_event: {
+            let log = log.clone();
+            Arc::new(move |_, _, id, message| {
+                note(&log, format!("recovery_result:{id}:{message}"));
+                Ok(tag_event(&format!("recovery_result:{id}")))
+            })
+        },
         wind_down: wind_down(&log, &wind),
         wind_down_budget: wind_down_budget(&log, 5),
         pin_backstop: effect(&log, "pin_backstop"),
@@ -807,6 +837,8 @@ fn cap(rc: LoopConstants) -> Cap {
         paths,
         terminal,
         forcing,
+        refused,
+        wound_down,
         policy,
     }
 }
@@ -1138,4 +1170,210 @@ fn a_held_sibling_parks_and_the_turn_ends_awaiting() {
     assert_eq!(got.directive, TurnDirective::EndTurn);
     assert_eq!(got.reason, "approval_pending");
     assert!(turn.flags.with(|x| x.approval_pending));
+}
+
+// ---- output_cap: the cut that closes a message --------------------------
+
+fn named_call(id: &str, name: &str) -> ToolCall {
+    let mut call = ToolCall::new(name, Map::new());
+    call.id = id.to_owned();
+    call
+}
+
+fn limit(per_message: i64) -> LoopConstants {
+    LoopConstants {
+        max_tool_calls_per_turn: per_message,
+        ..LoopConstants::default()
+    }
+}
+
+#[test]
+fn a_cut_fan_out_at_the_per_message_limit_closes_instead_of_resuming() {
+    let c = cap(limit(2));
+    let turn = cap_round(
+        &c,
+        "length",
+        vec![
+            named_call("a", "Read"),
+            named_call("b", "Read"),
+            truncated("c", "Read"),
+        ],
+    );
+    let events = c.rig.apply(&c.policy, &turn);
+    assert_eq!(
+        tags(&events),
+        [
+            "progress:a",
+            "result:a",
+            "progress:b",
+            "result:b",
+            "recovery_result:c",
+            "state_event"
+        ]
+    );
+    let calls = c.rig.calls();
+    // Nothing here is a recovery: the count is not charged, nothing is held,
+    // no resume prompt goes in, and the message lets go of what it spent.
+    assert!(!calls.contains(&"recoveries.charge".to_owned()));
+    assert!(!calls.contains(&"hold_message_calls".to_owned()));
+    assert!(calls.contains(&"release_message_calls".to_owned()));
+    assert!(calls.contains(&"admit:2".to_owned()));
+    assert!(calls.iter().any(|c| c.starts_with("recovery_result:c:Not run: Read was cut off by the output limit after 2 complete tool calls")));
+    let payload = calls.iter().find(|c| c.starts_with("state_event:")).unwrap();
+    let payload: Value = serde_json::from_str(&payload["state_event:".len()..]).unwrap();
+    assert_eq!(payload["reason"], json!("tool_call_fan_out_closed"));
+    assert_eq!(payload["tools"], json!(["Read"]));
+    assert_eq!(payload["calls"], json!(2));
+    let got = outcome(&turn);
+    assert_eq!(got.directive, TurnDirective::EndTurn);
+    assert_eq!(got.reason, "tool_call_fan_out_closed");
+    assert!(!got.rebuild_context);
+    assert!(turn.flags.with(|f| f.message_closed));
+    // The answer of the cut call is in history, tool-role and an error.
+    let history = c.rig.run.with(|run| run.history.clone());
+    assert_eq!(history.len(), 1);
+    assert_eq!(history.get(0).unwrap().role, MessageRole::Tool);
+}
+
+#[test]
+fn a_cut_message_below_the_limit_with_no_prose_is_still_resumed() {
+    let c = cap(limit(24));
+    let turn = cap_round(
+        &c,
+        "length",
+        vec![named_call("a", "Read"), truncated("c", "Read")],
+    );
+    c.rig.apply(&c.policy, &turn);
+    let calls = c.rig.calls();
+    assert!(calls.contains(&"recoveries.charge".to_owned()));
+    assert!(calls.contains(&"hold_message_calls".to_owned()));
+    assert!(!turn.flags.with(|f| f.message_closed));
+    assert_eq!(directive(&turn), TurnDirective::RestartTurn);
+}
+
+#[test]
+fn a_budget_refusal_closes_a_message_even_with_prose_before_the_calls() {
+    let c = cap(limit(24));
+    c.refused
+        .with(|r| r.insert("b".to_owned(), "budget".to_owned()));
+    let mut turn = cap_round(
+        &c,
+        "length",
+        vec![
+            named_call("a", "Read"),
+            named_call("b", "Read"),
+            truncated("c", "Read"),
+        ],
+    );
+    turn.text_emitted = true;
+    c.rig.apply(&c.policy, &turn);
+    assert!(turn.flags.with(|f| f.message_closed));
+    assert_eq!(directive(&turn), TurnDirective::EndTurn);
+}
+
+#[test]
+fn prose_with_a_per_message_refusal_that_leaves_a_sibling_running_is_resumed() {
+    let c = cap(limit(24));
+    c.refused
+        .with(|r| r.insert("b".to_owned(), "per_message".to_owned()));
+    let mut turn = cap_round(
+        &c,
+        "length",
+        vec![
+            named_call("a", "Read"),
+            named_call("b", "Read"),
+            truncated("c", "Read"),
+        ],
+    );
+    turn.text_emitted = true;
+    c.rig.apply(&c.policy, &turn);
+    assert!(!turn.flags.with(|f| f.message_closed));
+    assert_eq!(directive(&turn), TurnDirective::RestartTurn);
+}
+
+#[test]
+fn every_sibling_refused_closes_a_message() {
+    let c = cap(limit(24));
+    c.refused
+        .with(|r| r.insert("a".to_owned(), "per_message".to_owned()));
+    let mut turn = cap_round(
+        &c,
+        "length",
+        vec![named_call("a", "Read"), truncated("c", "Read")],
+    );
+    turn.text_emitted = true;
+    c.rig.apply(&c.policy, &turn);
+    assert!(turn.flags.with(|f| f.message_closed));
+}
+
+#[test]
+fn a_wind_down_that_withdrew_every_tool_closes_the_message_and_says_so() {
+    let c = cap(limit(24));
+    c.wound_down.with(|w| *w = true);
+    let mut turn = cap_round(&c, "length", vec![truncated("c", "Read")]);
+    turn.text_emitted = true;
+    let events = c.rig.apply(&c.policy, &turn);
+    assert_eq!(tags(&events), ["recovery_result:c", "state_event"]);
+    assert!(c.rig.calls().iter().any(|c| c.starts_with(
+        "recovery_result:c:Not run: Read was cut off by the output limit, and this run no longer accepts calls to it."
+    )));
+    assert!(turn.flags.with(|f| f.message_closed));
+}
+
+#[test]
+fn a_write_that_could_be_resumed_in_chunks_is_resumed_whatever_the_message_held() {
+    let c = cap(limit(24));
+    c.refused
+        .with(|r| r.insert("b".to_owned(), "budget".to_owned()));
+    c.paths
+        .with(|p| p.push(("w1".to_owned(), Some("big.md".to_owned()), "# part".to_owned())));
+    let turn = cap_round(
+        &c,
+        "length",
+        vec![named_call("b", "Read"), truncated("w1", "Write")],
+    );
+    c.rig.apply(&c.policy, &turn);
+    assert!(!turn.flags.with(|f| f.message_closed));
+    assert!(c.rig.calls().contains(&"hold_message_calls".to_owned()));
+    assert_eq!(directive(&turn), TurnDirective::RestartTurn);
+}
+
+#[test]
+fn a_wind_down_closes_a_cut_write_too() {
+    let c = cap(limit(24));
+    c.wound_down.with(|w| *w = true);
+    c.paths
+        .with(|p| p.push(("w1".to_owned(), Some("big.md".to_owned()), "# part".to_owned())));
+    let turn = cap_round(&c, "length", vec![truncated("w1", "Write")]);
+    c.rig.apply(&c.policy, &turn);
+    assert!(turn.flags.with(|f| f.message_closed));
+    assert!(!c.rig.calls().iter().any(|c| c.starts_with("land_partial")));
+}
+
+#[test]
+fn a_spent_recovery_count_releases_the_hold_before_the_wind_down() {
+    let c = cap(spent());
+    c.recoveries
+        .with(|n| *n = spent().max_output_recovery_rounds);
+    let turn = cap_round(&c, "length", vec![]);
+    c.rig.apply(&c.policy, &turn);
+    assert!(c
+        .rig
+        .calls()
+        .contains(&"release_message_calls".to_owned()));
+}
+
+#[test]
+fn a_whitespace_message_with_calls_is_a_fan_out() {
+    // `text_emitted` is what the loop reads off the stream with the whitespace
+    // stripped: a message of blanks and calls has no prose to resume.
+    let c = cap(limit(1));
+    let turn = cap_round(
+        &c,
+        "length",
+        vec![named_call("a", "Read"), truncated("c", "Read")],
+    );
+    assert!(!turn.text_emitted);
+    c.rig.apply(&c.policy, &turn);
+    assert!(turn.flags.with(|f| f.message_closed));
 }

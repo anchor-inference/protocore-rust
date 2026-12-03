@@ -267,7 +267,6 @@ for key in ("value", "rate", "provider", "empty"):
     )
 CASES["_model_changed_event.no_exc"] = lambda: q()._model_changed_event(engine(), "m", "m2", reason="operator")
 CASES["_policy_truncation_result_event"] = lambda: q()._policy_truncation_result_event(engine(), "c1", "cut short")
-CASES["_policy_tool_use_message_stop"] = lambda: q()._policy_tool_use_message_stop(engine())
 CASES["_policy_message_stop"] = lambda: q()._policy_message_stop(engine(), "end_turn")
 CASES["_policy_state_change"] = lambda: q()._policy_state_change(engine(), "why")
 CASES["_policy_state_payload_event"] = lambda: q()._policy_state_payload_event(
@@ -383,6 +382,19 @@ def budget_reached(cap, seq, parent):
 
 for args in ((0, 5, False), (3, 2, False), (3, 3, False), (2, 9, True)):
     CASES[f"_tool_call_budget_reached.{args}"] = budget_reached(*args)
+def budget_left(cap, seq, parent, **rc):
+    def case():
+        key = "subagent_tool_call_soft_cap" if parent else "leader_tool_call_soft_cap"
+        e = engine(rc={key: cap, **rc}, **(CHILD if parent else {}))
+        e._tool_call_ledger_seq = seq
+        return [q()._tool_call_soft_cap(e), q()._tool_calls_left_in_budget(e)]
+
+    return case
+
+
+for args in ((0, 5, False), (10, 4, False), (10, 10, False), (10, 15, False), (2, 1, True)):
+    CASES[f"_tool_calls_left_in_budget.{args}"] = budget_left(*args)
+CASES["_tool_calls_left_in_budget.wind_down_off"] = budget_left(10, 4, False, soft_stop_enabled=False)
 for expected, name in ((None, None), (None, "Read"), ("final_answer", None), ("final_answer", "final_answer"), ("final_answer", "Read")):
     CASES[f"_tool_call_continues_run.{expected}.{name}"] = (
         lambda expected=expected, name=name: q()._tool_call_continues_run(engine(expected_terminal_tool=expected), name)

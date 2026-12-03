@@ -38,6 +38,7 @@ names = [
     "protocore.contracts.config.spec_from_field",
     "protocore.contracts.runtime_constants.LONG_RUN_LOOP_GUARD",
     "protocore.contracts.runtime_constants.LoopConstants",
+    "protocore.contracts.runtime_constants.override_text",
     "protocore.json_utils.JsonOutputParser",
     "protocore.json_utils.PartialJSONParser",
     "protocore.json_utils.RobustStreamingJSONParser",

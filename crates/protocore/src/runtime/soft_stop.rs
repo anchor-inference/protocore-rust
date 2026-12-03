@@ -22,11 +22,13 @@ use serde_json::{Map, Value};
 
 use crate::contracts::llm::ProviderFailure;
 use crate::contracts::outcome::{RunCause, RunOutcome};
-use crate::contracts::runtime_constants::LoopConstants;
+use crate::contracts::runtime_constants::{LoopConstants, override_text, text_or_default};
 use crate::contracts::tool_registry::ToolVisibilityPolicy;
 use crate::contracts::types::{
     Message, MessageRole, SYNTHETIC_RECOVERY_METADATA_KEY, SYNTHETIC_RECOVERY_SOFT_STOP,
 };
+use crate::ports::PortError;
+use crate::ports::drive::CallCx;
 use crate::ports::history::HistorySnapshot;
 use crate::runtime::events::{EventType, TurnEvent};
 use crate::runtime::longfile_convergence::{self, LongfileState};
@@ -173,6 +175,7 @@ pub fn restricted_policy(
     ToolVisibilityPolicy {
         visible,
         blocked: policy.blocked.clone(),
+        run_disabled: Default::default(),
         pinned: policy.pinned.intersection(allowed).cloned().collect(),
         forced_pinned: policy
             .forced_pinned
@@ -342,6 +345,146 @@ pub fn terminal_surface(engine: &QueryEngine) -> BTreeSet<String> {
     )
 }
 
+/// The run-constant name of the general refusal reason; a cause's own is
+/// this with `_<cause>` appended.
+pub const REFUSAL_REASON_FIELD: &str = "soft_stop_refusal_reason";
+
+/// `CAUSE_REFUSAL_REASONS`: what each cause says about itself where a refused
+/// call is explained to the model, read off the run constants' own defaults
+/// (one per cause, by name). A run's own wording is [`refusal_reason`].
+pub fn cause_refusal_reasons() -> Vec<(&'static str, String)> {
+    let defaults = LoopConstants::default().to_document();
+    let mut names = CAUSES;
+    names.sort_unstable();
+    names
+        .into_iter()
+        .map(|name| {
+            let field = format!("{REFUSAL_REASON_FIELD}_{name}");
+            let reason = defaults
+                .get(&field)
+                .and_then(Value::as_str)
+                .unwrap_or_default()
+                .to_owned();
+            (name, reason)
+        })
+        .collect()
+}
+
+/// `REFUSAL_REASON_UNKNOWN`: the reason given when the wind-down is in force
+/// but names no known cause (a snapshot written by a build that kept none).
+pub fn refusal_reason_unknown() -> String {
+    text_or_default(None, REFUSAL_REASON_FIELD)
+}
+
+/// `refusal_reason(engine)`: the reason to give a model whose call the
+/// wind-down refuses - the run's constant for the bound that ended it. A
+/// cause whose own constant is blank takes that cause's default wording, so
+/// clearing an override never loses the cause; a wind-down that recorded no
+/// cause takes the general reason, which itself falls back to its default.
+pub fn refusal_reason(engine: &QueryEngine) -> String {
+    let rc = engine.rc();
+    let own = match cause(engine).as_deref() {
+        Some(CAUSE_TOOL_CALL_BUDGET) => &rc.soft_stop_refusal_reason_tool_call_budget,
+        Some(CAUSE_MAX_TURNS) => &rc.soft_stop_refusal_reason_max_turns,
+        Some(CAUSE_OUTPUT_TOKEN_BUDGET) => &rc.soft_stop_refusal_reason_output_token_budget,
+        Some(CAUSE_DEADLINE) => &rc.soft_stop_refusal_reason_deadline,
+        Some(CAUSE_PROVIDER_ERROR) => &rc.soft_stop_refusal_reason_provider_error,
+        Some(CAUSE_MODEL_NO_PROGRESS) => &rc.soft_stop_refusal_reason_model_no_progress,
+        _ => return override_text(&rc, REFUSAL_REASON_FIELD),
+    };
+    // A cleared field is its cause's own default, never the general reason:
+    // the cause is the fact the refusal exists to state.
+    if !own
+        .chars()
+        .all(crate::runtime::text_analysis::pystr::is_space)
+    {
+        return own.clone();
+    }
+    let name = cause(engine).unwrap_or_default();
+    cause_refusal_reasons()
+        .into_iter()
+        .find(|(cause_name, _)| *cause_name == name)
+        .map(|(_, reason)| reason)
+        .unwrap_or_default()
+}
+
+/// `refusal_message(engine, tool_name, terminal_tool)`: what a call the
+/// wind-down refuses is answered with. With a terminal tool the model is told
+/// to call it; without one there is nothing left to call, and it is told to
+/// write its answer instead.
+pub fn refusal_message(
+    engine: &QueryEngine,
+    tool_name: &str,
+    terminal_tool: Option<&str>,
+) -> String {
+    let rc = engine.rc();
+    let terminal_tool = terminal_tool.filter(|t| !t.is_empty());
+    let template = override_text(
+        &rc,
+        if terminal_tool.is_some() {
+            "soft_stop_refusal_text"
+        } else {
+            "soft_stop_refusal_text_no_terminal"
+        },
+    );
+    template
+        .replace("{tool}", tool_name)
+        .replace("{reason}", &refusal_reason(engine))
+        .replace("{terminal_tool}", terminal_tool.unwrap_or(""))
+}
+
+/// `record_refusal(engine, tool_call_id)`: note that the wind-down refused
+/// the call `tool_call_id`, to be reported once its snapshot is out.
+///
+/// Idempotent per call id: a call re-driven after a pod change, with the id
+/// it already had, is the same refusal and counts once.
+pub fn record_refusal(engine: &QueryEngine, tool_call_id: &str) {
+    engine.with_state_host(|s| {
+        if s.refused_tool_call_ids.insert(tool_call_id.to_owned()) {
+            s.refused_calls_unreported += 1;
+        }
+    });
+}
+
+/// `await report_refusals(engine)`: hand the refusals not yet reported to
+/// the host's refused-call counter.
+///
+/// Called after the snapshot holding the call ids was written, never before:
+/// reporting first and persisting second would, on a pod lost in between,
+/// report the call again when the run is re-driven. Attributed to the root
+/// run, like the tool-error count. Never raises - it is telemetry.
+pub async fn report_refusals(engine: &QueryEngine, cx: &CallCx) -> Result<(), PortError> {
+    let pending = engine.with_state_host(|s| s.refused_calls_unreported);
+    if pending <= 0 {
+        return Ok(());
+    }
+    engine.with_state_host(|s| s.refused_calls_unreported = 0);
+    let state = engine.run_state();
+    // The counter is the host's, read off its object of the state now.
+    state.pull_from_host(cx)?;
+    let Some(counter) = state.with(|d| d.refused_call_counter.clone()) else {
+        return Ok(());
+    };
+    let target = state
+        .with(|d| d.root_run_id.clone())
+        .filter(|r| !r.is_empty())
+        .unwrap_or_else(|| engine.config().run_id.clone());
+    match counter
+        .increment_refused_tool_calls_count(cx, &target, pending)
+        .await
+    {
+        Ok(()) => Ok(()),
+        Err(PortError::Exception(raised)) if !raised.is_instance("protocore._rs.UnbuiltError") => {
+            tracing::warn!(
+                target: LOGGER,
+                "refused_call_counter increment failed run_id={target}"
+            );
+            Ok(())
+        }
+        Err(other) => Err(other),
+    }
+}
+
 /// Put the wind-down notice of `cause_name` at the end of the engine's history.
 pub fn append_notice(engine: &QueryEngine, cause_name: &str) {
     if let Some(message) = notice_message(&engine.rc(), cause_name) {
@@ -476,6 +619,7 @@ mod tests {
         let policy = ToolVisibilityPolicy {
             visible: BTreeSet::new(),
             blocked: BTreeSet::from(["x".to_string()]),
+            run_disabled: Default::default(),
             pinned: BTreeSet::from(["Read".to_string(), "Done".to_string()]),
             forced_pinned: BTreeSet::from(["Done".to_string(), "Grep".to_string()]),
         };

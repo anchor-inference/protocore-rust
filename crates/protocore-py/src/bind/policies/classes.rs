@@ -163,6 +163,33 @@ macro_rules! policy_class {
                 Ok(())
             }
 
+            /// An attribute of the object is written: what the object is
+            /// built from is the host's to change (`monkeypatch.setattr`), and
+            /// a turn that asks the core's set runs the changed object.
+            fn __setattr__(
+                slf: &Bound<'_, Self>,
+                name: &Bound<'_, pyo3::types::PyString>,
+                value: &Bound<'_, PyAny>,
+            ) -> PyResult<()> {
+                let py = slf.py();
+                py.import("builtins")?
+                    .getattr("object")?
+                    .call_method1("__setattr__", (slf, name, value))?;
+                crate::bind::query_a::core_policies::note_changed(py)
+            }
+
+            /// `del policy.<name>`: as [`Self::__setattr__`].
+            fn __delattr__(
+                slf: &Bound<'_, Self>,
+                name: &Bound<'_, pyo3::types::PyString>,
+            ) -> PyResult<()> {
+                let py = slf.py();
+                py.import("builtins")?
+                    .getattr("object")?
+                    .call_method1("__delattr__", (slf, name))?;
+                crate::bind::query_a::core_policies::note_changed(py)
+            }
+
             /// Interned, as the pin's class constant is.
             #[classattr]
             fn name(py: Python<'_>) -> Py<pyo3::types::PyString> {
@@ -625,21 +652,21 @@ policy_class! {
     name: tp::truncated_tool_call::TruncatedToolCallRecoveryPolicy::NAME;
     coordinates: &tp::truncated_tool_call::TruncatedToolCallRecoveryPolicy::COORDINATES;
     steps: ["_teach_one", "_dispatch_the_rest"];
-    signature: "self, *, recoveries, llm_terminal, dispatch, park, parked_event, result_is_terminal, pair_orphans, tool_use_stop, recovery_result_event";
+    signature: "self, *, recoveries, llm_terminal, dispatch, admit, carry_message_calls, release_message_calls, park, parked_event, result_is_terminal, pair_orphans, recovery_result_event";
     fields: [
         recoveries => "_recoveries" / "recoveries",
         llm_terminal => "_llm_terminal" / "llm_terminal",
         dispatch => "_dispatch" / "dispatch",
+        admit => "_admit" / "admit",
+        carry_message_calls => "_carry_message_calls" / "carry_message_calls",
+        release_message_calls => "_release_message_calls" / "release_message_calls",
         park => "_park" / "park",
         parked_event => "_parked_event" / "parked_event",
         result_is_terminal => "_result_is_terminal" / "result_is_terminal",
         pair_orphans => "_pair_orphans" / "pair_orphans",
-        tool_use_stop => "_tool_use_stop" / "tool_use_stop",
         recovery_result_event => "_recovery_result_event" / "recovery_result_event",
     ];
     build: |p, ctx, _turn, _stored| {
-        let stop = get(p, "_tool_use_stop")?;
-        let c1 = ctx.clone();
         let result = get(p, "_recovery_result_event")?;
         let c2 = ctx.clone();
         Ok(Arc::new(tp::truncated_tool_call::TruncatedToolCallRecoveryPolicy::new(
@@ -647,13 +674,13 @@ policy_class! {
                 recoveries: hf::counter(ctx, &obj(p, "_recoveries")?)?,
                 llm_terminal: hf::llm_terminal(ctx, get(p, "_llm_terminal")?),
                 dispatch: hf::dispatcher(ctx, get(p, "_dispatch")?),
+                admit: hf::calls_fn(ctx, get(p, "_admit")?),
+                carry_message_calls: hf::appender(ctx, get(p, "_carry_message_calls")?),
+                release_message_calls: hf::appender(ctx, get(p, "_release_message_calls")?),
                 park: hf::parker(ctx, get(p, "_park")?),
                 parked_event: hf::parked_event(ctx, get(p, "_parked_event")?),
                 result_is_terminal: hf::result_is_terminal(ctx, get(p, "_result_is_terminal")?),
                 pair_orphans: hf::appender(ctx, get(p, "_pair_orphans")?),
-                tool_use_stop: Arc::new(move |cx: &CallCx, _: &dyn TurnState| {
-                    event_call(&c1, cx, &stop, |a| a)
-                }),
                 recovery_result_event: Arc::new(
                     move |cx: &CallCx, _: &dyn TurnState, call_id: &str, message: &str| {
                         event_call(&c2, cx, &result, |a| a.pos(call_id.to_owned()).pos(message.to_owned()))
@@ -700,16 +727,21 @@ policy_class! {
     PyOutputCapRecoveryPolicy = "OutputCapRecoveryPolicy" in "protocore.runtime.turn_policies.output_cap";
     name: tp::output_cap::OutputCapRecoveryPolicy::NAME;
     coordinates: &tp::output_cap::OutputCapRecoveryPolicy::COORDINATES;
-    steps: ["_cut_mid_prose", "_cut_mid_call", "_salvageable", "_dispatch_the_siblings", "_land_the_partials", "_exhausted"];
-    signature: "self, *, recoveries, salvage, dispatch, park, parked_event, result_is_terminal, pair_orphans, wind_down, wind_down_budget, pin_backstop, llm_terminal, state_event";
+    steps: ["_cut_mid_prose", "_cut_mid_call", "_is_fan_out", "_close_fan_out", "_salvageable", "_dispatch_the_siblings", "_land_the_partials", "_exhausted"];
+    signature: "self, *, recoveries, salvage, dispatch, admit, wound_down, hold_message_calls, release_message_calls, park, parked_event, result_is_terminal, pair_orphans, recovery_result_event, wind_down, wind_down_budget, pin_backstop, llm_terminal, state_event";
     fields: [
         recoveries => "_recoveries" / "recoveries",
         salvage => "_salvage" / "salvage",
         dispatch => "_dispatch" / "dispatch",
+        admit => "_admit" / "admit",
+        wound_down => "_wound_down" / "wound_down",
+        hold_message_calls => "_hold_message_calls" / "hold_message_calls",
+        release_message_calls => "_release_message_calls" / "release_message_calls",
         park => "_park" / "park",
         parked_event => "_parked_event" / "parked_event",
         result_is_terminal => "_result_is_terminal" / "result_is_terminal",
         pair_orphans => "_pair_orphans" / "pair_orphans",
+        recovery_result_event => "_recovery_result_event" / "recovery_result_event",
         wind_down => "_wind_down" / "wind_down",
         wind_down_budget => "_wind_down_budget" / "wind_down_budget",
         pin_backstop => "_pin_backstop" / "pin_backstop",
@@ -718,8 +750,10 @@ policy_class! {
     ];
     build: |p, ctx, _turn, _stored| {
         let state = get(p, "_state_event")?;
+        let result = get(p, "_recovery_result_event")?;
         let c1 = ctx.clone();
         let c2 = ctx.clone();
+        let c3 = ctx.clone();
         let request_mode = HostFn::new(&crate::bind::leaves::facade_attr(
             p.py(),
             "protocore.runtime.forced_terminal",
@@ -729,10 +763,19 @@ policy_class! {
             recoveries: hf::counter(ctx, &obj(p, "_recoveries")?)?,
             salvage: salvage(ctx, &obj(p, "_salvage")?)?,
             dispatch: hf::dispatcher(ctx, get(p, "_dispatch")?),
+            admit: hf::calls_fn(ctx, get(p, "_admit")?),
+            wound_down: hf::calls_fn(ctx, get(p, "_wound_down")?),
+            hold_message_calls: hf::appender(ctx, get(p, "_hold_message_calls")?),
+            release_message_calls: hf::appender(ctx, get(p, "_release_message_calls")?),
             park: hf::parker(ctx, get(p, "_park")?),
             parked_event: hf::parked_event(ctx, get(p, "_parked_event")?),
             result_is_terminal: hf::result_is_terminal(ctx, get(p, "_result_is_terminal")?),
             pair_orphans: hf::appender(ctx, get(p, "_pair_orphans")?),
+            recovery_result_event: Arc::new(
+                move |cx: &CallCx, _: &dyn TurnState, call_id: &str, message: &str| {
+                    event_call(&c3, cx, &result, |a| a.pos(call_id.to_owned()).pos(message.to_owned()))
+                },
+            ),
             wind_down: hf::wind_down(ctx, get(p, "_wind_down")?, None),
             wind_down_budget: hf::wind_down_budget(ctx, get(p, "_wind_down_budget")?),
             pin_backstop: hf::appender(ctx, get(p, "_pin_backstop")?),

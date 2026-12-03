@@ -71,6 +71,8 @@ pub const HOST_SNAPSHOT_ATTRS: &[&str] = &[
     "_pointer_answer_repair_attempts",
     "_pointer_answer_repair_released",
     "_circuit_broken_tools",
+    "_circuit_breaker_trip_caps",
+    "_refused_tool_call_ids",
     "_circuit_breaker_notified_tools",
     "_circuit_breaker_streak",
     "_tool_precondition_index",
@@ -630,6 +632,8 @@ fn assemble(
                 tool_call_ledger_seq: s.tool_call_ledger_seq,
                 tool_call_ledger_truncated: s.tool_call_ledger_truncated,
                 circuit_broken_tools: s.circuit_broken_tools.iter().cloned().collect(),
+                circuit_breaker_trip_caps: s.circuit_breaker_trip_caps.clone(),
+                refused_tool_call_ids: s.refused_tool_call_ids.iter().cloned().collect(),
                 finalize_prose_gate_used: s.finalize_prose_gate_used,
                 pointer_answer_repair_attempts: s.pointer_answer_repair_attempts,
                 pointer_answer_repair_released: s.pointer_answer_repair_released,
@@ -766,6 +770,28 @@ fn assemble(
         Value::Array(
             state_fields
                 .circuit_broken_tools
+                .into_iter()
+                .map(Value::String)
+                .collect(),
+        ),
+    );
+    // `dict(sorted(self._circuit_breaker_trip_caps.items()))`.
+    put(
+        "circuit_breaker_trip_caps",
+        Value::Object(
+            state_fields
+                .circuit_breaker_trip_caps
+                .into_iter()
+                .map(|(name, cap)| (name, Value::from(cap)))
+                .collect(),
+        ),
+    );
+    // `sorted(self._refused_tool_call_ids)`.
+    put(
+        "refused_tool_call_ids",
+        Value::Array(
+            state_fields
+                .refused_tool_call_ids
                 .into_iter()
                 .map(Value::String)
                 .collect(),
@@ -949,6 +975,14 @@ fn assemble(
         "tool_call_ledger_truncated",
         Value::Bool(state_fields.tool_call_ledger_truncated),
     );
+    // `self._message_calls_admitted`, `self._message_calls_carried`
+    // (`query_engine.py:3442-3445`): the message in flight's admitted calls
+    // and whether the next message inherits them.
+    put(
+        "message_calls_admitted",
+        slot_field("message_calls_admitted"),
+    );
+    put("message_calls_carried", slot_field("message_calls_carried"));
     // `self._soft_stop_cause`, `self._soft_stop_stage` (`:3368-3369`).
     put("soft_stop_cause", slot_field("soft_stop_cause"));
     put("soft_stop_stage", slot_field("soft_stop_stage"));
@@ -1087,7 +1121,7 @@ fn assemble(
 }
 
 /// The number of top-level keys of the payload (without `verification`).
-pub const PAYLOAD_KEYS: usize = 103;
+pub const PAYLOAD_KEYS: usize = 105;
 
 struct StateFields {
     state: &'static str,
@@ -1130,6 +1164,8 @@ struct StateFields {
     tool_call_ledger_seq: i64,
     tool_call_ledger_truncated: bool,
     circuit_broken_tools: Vec<String>,
+    circuit_breaker_trip_caps: std::collections::BTreeMap<String, i64>,
+    refused_tool_call_ids: Vec<String>,
     finalize_prose_gate_used: bool,
     pointer_answer_repair_attempts: i64,
     pointer_answer_repair_released: bool,

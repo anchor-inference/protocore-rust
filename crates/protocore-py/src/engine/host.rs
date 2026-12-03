@@ -38,6 +38,10 @@ use pyo3::types::PyDict;
 /// `_persist_snapshot` as the host may replace it on the instance.
 const PERSIST_SNAPSHOT: &str = "_persist_snapshot";
 
+/// `persist_snapshot` as the host may replace it on the instance: what a
+/// turn policy calls (`engine.persist_snapshot()`).
+const POLICY_PERSIST_SNAPSHOT: &str = "persist_snapshot";
+
 const MESSAGE: &str = "protocore.contracts.types.Message";
 const TOOL_DEFINITION: &str = "protocore.contracts.types.ToolDefinition";
 
@@ -499,6 +503,40 @@ impl EngineHost for BindingHost {
             },
             |_py, _value| Ok(()),
         ))
+    }
+
+    fn modified_core_policies(&self) -> Vec<Arc<dyn protocore::ports::policy::TurnPolicy>> {
+        if !crate::bind::query_a::core_policies::any_modified() {
+            return Vec::new();
+        }
+        py_enter(|py| {
+            crate::bind::query_a::core_policies::modified(py)
+                .map(|changed| {
+                    changed
+                        .iter()
+                        .map(|policy| crate::compat::detect::turn_policy(policy.bind(py)))
+                        .collect()
+                })
+                .unwrap_or_default()
+        })
+    }
+
+    fn policy_persist_snapshot<'a>(&'a self, cx: &CallCx) -> Option<PortFuture<'a, ()>> {
+        if !self.cell.host_has(POLICY_PERSIST_SNAPSHOT) {
+            return None;
+        }
+        let Some(drive) = drive_of(cx) else {
+            return Some(protocore::ports::ready(Err(no_drive(POLICY_PERSIST_SNAPSHOT))));
+        };
+        let weak = self.engine.clone();
+        Some(Box::pin(drive.inline(
+            move |py| {
+                Ok(engine_object(py, &weak)?
+                    .call_method0(POLICY_PERSIST_SNAPSHOT)?
+                    .unbind())
+            },
+            |_py, _value| Ok(()),
+        )))
     }
 
     fn persist_snapshot<'a>(&'a self, cx: &CallCx) -> Option<PortFuture<'a, ()>> {

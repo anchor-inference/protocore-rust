@@ -382,6 +382,9 @@ pub struct RunScopedData {
     /// `tool_error_counter`: the host's `IRunToolErrorCounter`, as the
     /// dispatcher calls it.
     pub tool_error_counter: Option<Arc<dyn crate::ports::stores::RunToolErrorCounter>>,
+    /// `refused_call_counter`: the host's `IRunRefusedCallCounter`, as the
+    /// wind-down's refusals report to it.
+    pub refused_call_counter: Option<Arc<dyn crate::ports::stores::RunRefusedCallCounter>>,
     /// The calibrated drift margin the host wired onto the run; `None`
     /// for a run without one.
     pub adaptive_safety_band: Option<Arc<dyn AdaptiveSafetyBandState>>,

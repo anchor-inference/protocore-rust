@@ -37,7 +37,13 @@ names = [
     "protocore.runtime.query._build_replay_metadata",
     "protocore.runtime.query._build_truncation_chunk_recovery_text",
     "protocore.runtime.query._calibrate_from_context_rejection",
-    "protocore.runtime.query._calls_over_cap",
+    "protocore.runtime.query._calls_not_admitted",
+    "protocore.runtime.query._admit_tool_calls",
+    "protocore.runtime.query._end_message_with_results",
+    "protocore.runtime.query._carry_message_calls",
+    "protocore.runtime.query._hold_message_calls",
+    "protocore.runtime.query._release_message_calls",
+    "protocore.runtime.query._wind_down_refuses_every_call",
     "protocore.runtime.query._cancel_checkpoint",
     "protocore.runtime.query._charge_child_run_start",
     "protocore.runtime.query._charge_empty_completion_redrive",
@@ -109,4 +115,8 @@ names = [
     "protocore.runtime.query._logger",
     "protocore.runtime.query._loop_guard_nudges_spent",
     "protocore.runtime.query._lowered_header_budget",
+]
+# Field-only dataclass the native code never builds: the facade copies the pin's.
+dataclass_python = [
+    "protocore.runtime.query._MessageEnd",
 ]

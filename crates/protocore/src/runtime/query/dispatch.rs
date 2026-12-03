@@ -55,7 +55,7 @@ pub use serial::{
     DispatchToolOptions, FINALIZATION_REASON_MAX_LEN, FINALIZATION_REASON_TOKEN,
     RUNTIME_INTERNAL_METADATA_PREFIX, RoundSink, RoundState, TOOL_CALL_ID_METADATA_KEY,
     admit_fresh_result_changed, answer_with_group_rules_held, assert_pause_envelope_matches_intent,
-    calls_over_cap, circuit_breaker_corrective_text, circuit_breaker_track_and_maybe_trip,
+    circuit_breaker_corrective_text, circuit_breaker_track_and_maybe_trip,
     dispatch_tool_preapproved, dispatch_tool_with, durable_dispatch_start_with,
     history_tool_result_is_terminal, interrupt_expiry_ms, invocation_record,
     is_runtime_internal_metadata_key, mark_awaiting_external_call, mark_pending_approval,
@@ -65,7 +65,11 @@ pub use serial::{
     tool_result_content_with_finalization_hint,
 };
 
-pub use serial::{AdvertisedStamp, advertised_stamp, refuse_call_over_cap};
+pub use serial::{
+    AdvertisedStamp, NOT_ADMITTED_BUDGET, NOT_ADMITTED_PER_MESSAGE, admit_tool_calls,
+    advertised_stamp, calls_not_admitted, carry_message_calls, hold_message_calls,
+    refuse_call_over_cap, release_message_calls, wind_down_refuses_every_call,
+};
 
 const AREA: &str = "dispatch";
 
@@ -119,15 +123,17 @@ pub async fn dispatch_tool_calls(
         f.approval_pending = false;
         f.terminal_tool_completed = false;
     });
-    let over_cap = serial::calls_over_cap(engine, pending_tool_calls);
-    let not_over: Vec<ToolCall> = pending_tool_calls
+    // Calls past the per-message limit or the run's remaining tool-call
+    // budget are not run. Each is still answered through the ordinary serial
+    // path so it lands in the order the model asked.
+    let unadmitted = serial::admit_tool_calls(engine, pending_tool_calls, true);
+    let admitted: Vec<ToolCall> = pending_tool_calls
         .iter()
-        .filter(|tc| !over_cap.contains(&tc.id))
+        .filter(|tc| !unadmitted.contains_key(&tc.id))
         .cloned()
         .collect();
-    let held = crate::runtime::tool_deferral::calls_held_for_rules(engine, cx, &not_over)?;
+    let held = crate::runtime::tool_deferral::calls_held_for_rules(engine, cx, &admitted)?;
     serial::with_round(engine, |r| {
-        r.over_cap_tool_call_ids = over_cap.clone();
         r.rules_first_tool_call_ids = held.clone();
     });
     let mut round = DispatchRound::default();
@@ -147,7 +153,7 @@ pub async fn dispatch_tool_calls(
             // Asked of every call, then masked for those answered without
             // being run (`not_run`), as the reference does.
             parallel_eligible[i] = is_parallel_safe_tool(cx, tc, hook_predicate.as_ref())?
-                && !over_cap.contains(&tc.id)
+                && !unadmitted.contains_key(&tc.id)
                 && !held.contains_key(&tc.id);
         }
     }
@@ -160,7 +166,7 @@ pub async fn dispatch_tool_calls(
         for (i, tc) in pending_tool_calls.iter().enumerate() {
             delegation_eligible[i] =
                 is_delegation_parallel_safe(engine, cx, tc, hook_predicate.as_ref())?
-                    && !over_cap.contains(&tc.id)
+                    && !unadmitted.contains_key(&tc.id)
                     && !held.contains_key(&tc.id);
         }
     }
@@ -856,7 +862,8 @@ pub fn truncated_tool_call_policy(
         TruncatedToolCallArgs, TruncatedToolCallRecoveryPolicy,
     };
     let e = || engine.clone();
-    let (t, us, re) = (e(), e(), e());
+    let (t, re) = (e(), e());
+    let (ad, cm, rm) = (e(), e(), e());
     let siblings = sibling_primitives(engine);
     TruncatedToolCallRecoveryPolicy::new(TruncatedToolCallArgs {
         // `_truncation_recoveries_spent` / `_charge_truncation_recovery` /
@@ -870,9 +877,18 @@ pub fn truncated_tool_call_policy(
         park: siblings.park,
         parked_event: siblings.parked_event,
         result_is_terminal: siblings.result_is_terminal,
+        // `_admit_tool_calls` (`query.py:11903`), `_carry_message_calls`
+        // (`:11857`) and `_release_message_calls` (`:11880`).
+        admit: Arc::new(move |_, _, calls| Ok(serial::admit_tool_calls(&ad, calls, false))),
+        carry_message_calls: Arc::new(move |_, _| {
+            serial::carry_message_calls(&cm);
+            Ok(())
+        }),
+        release_message_calls: Arc::new(move |_, _| {
+            serial::release_message_calls(&rm);
+            Ok(())
+        }),
         pair_orphans: siblings.pair_orphans,
-        // `_policy_tool_use_message_stop` (`query.py:790`).
-        tool_use_stop: Arc::new(move |_, _| Ok(super::policy_tool_use_message_stop(&us))),
         // `_policy_truncation_result_event` (`query.py:766`).
         recovery_result_event: Arc::new(move |_, _, call_id, message| {
             Ok(super::policy_truncation_result_event(&re, call_id, message))

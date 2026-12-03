@@ -66,9 +66,10 @@ const STRING_TYPE: usize = 13;
 const SATISFIED_PRECONDITIONS: usize = 14;
 const SESSION_GRANTS: usize = 15;
 const TOOL_ERROR_COUNTER: usize = 16;
-const ADAPTIVE_SAFETY_BAND: usize = 17;
-const RUN_METADATA: usize = 18;
-const HOST: usize = 19;
+const REFUSED_CALL_COUNTER: usize = 17;
+const ADAPTIVE_SAFETY_BAND: usize = 18;
+const RUN_METADATA: usize = 19;
+const HOST: usize = 20;
 
 mutable_dataclass!(
     PyRunScopedState, "RunScopedState", "protocore.contracts.run_state", (dict, native);
@@ -88,6 +89,7 @@ mutable_dataclass!(
     (SATISFIED_PRECONDITIONS, satisfied_preconditions, set_satisfied_preconditions),
     (SESSION_GRANTS, session_grants, set_session_grants),
     (TOOL_ERROR_COUNTER, tool_error_counter, set_tool_error_counter),
+    (REFUSED_CALL_COUNTER, refused_call_counter, set_refused_call_counter),
     (ADAPTIVE_SAFETY_BAND, adaptive_safety_band, set_adaptive_safety_band),
     (RUN_METADATA, run_metadata, set_run_metadata),
     (HOST, host, set_host),
@@ -241,6 +243,9 @@ pub(crate) fn native_handle(state: &Bound<'_, PyRunScopedState>) -> PyResult<Run
     let counter = get(TOOL_ERROR_COUNTER);
     let counter =
         (!counter.is_none()).then(|| crate::compat::detect::run_tool_error_counter(&counter));
+    let refused = get(REFUSED_CALL_COUNTER);
+    let refused =
+        (!refused.is_none()).then(|| crate::compat::detect::run_refused_call_counter(&refused));
     let band = get(ADAPTIVE_SAFETY_BAND);
     let band = (!band.is_none()).then(|| {
         Arc::new(HostSafetyBand {
@@ -337,6 +342,7 @@ pub(crate) fn native_handle(state: &Bound<'_, PyRunScopedState>) -> PyResult<Run
         data.subagent_tree_permit = permit;
         data.subagent_tree_permit_native = permit_native;
         data.tool_error_counter = counter;
+        data.refused_call_counter = refused;
         data.adaptive_safety_band = band;
         data.transport_down_injection_pending = pending;
         data.tool_call_soft_caps = caps;
@@ -1123,6 +1129,7 @@ pub(crate) fn push_native_writes(
             tool_call_soft_caps: _,
             session_grants: _,
             tool_error_counter: _,
+            refused_call_counter: _,
             adaptive_safety_band: _,
             run_metadata: _,
             host: _,

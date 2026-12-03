@@ -83,6 +83,7 @@ enum SetField {
     MidChunked,
     CircuitBroken,
     BreakerNotified,
+    RefusedCallIds,
 }
 
 impl SetField {
@@ -96,6 +97,7 @@ impl SetField {
             SetField::BreakerNotified => {
                 round(engine, |s| s.circuit_breaker_notified_tools.clone())
             }
+            SetField::RefusedCallIds => engine.with_state_host(|s| s.refused_tool_call_ids.clone()),
         }
     }
 
@@ -109,6 +111,7 @@ impl SetField {
             SetField::BreakerNotified => {
                 round(engine, |s| f(&mut s.circuit_breaker_notified_tools))
             }
+            SetField::RefusedCallIds => engine.with_state_host(|s| f(&mut s.refused_tool_call_ids)),
         }
     }
 }
@@ -928,6 +931,241 @@ fn circuit_broken(py: Python<'_>) -> PyResult<()> {
     Ok(())
 }
 
+/// `_circuit_breaker_trip_caps` (`query_engine.py:1666`): the streak length
+/// that tripped the breaker for each tool, a live `dict[str, int]` over the
+/// engine state's field (it iterates in the order of the names).
+#[pyclass(frozen, module = "protocore._rs", name = "_EngineStateCaps")]
+pub(crate) struct PyStateCaps {
+    engine: QueryEngine,
+}
+
+impl PyStateCaps {
+    fn read(&self) -> std::collections::BTreeMap<String, i64> {
+        self.engine
+            .with_state_host(|s| s.circuit_breaker_trip_caps.clone())
+    }
+
+    fn as_dict<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyDict>> {
+        let dict = PyDict::new(py);
+        for (name, cap) in self.read() {
+            dict.set_item(name, cap)?;
+        }
+        Ok(dict)
+    }
+
+    fn cap(value: &Bound<'_, PyAny>) -> PyResult<i64> {
+        if value.is_instance_of::<pyo3::types::PyBool>() {
+            return Err(pyo3::exceptions::PyTypeError::new_err("a bool, not an int"));
+        }
+        value.extract()
+    }
+}
+
+#[pymethods]
+impl PyStateCaps {
+    fn __getitem__(&self, name: &str) -> PyResult<i64> {
+        self.read()
+            .get(name)
+            .copied()
+            .ok_or_else(|| PyKeyError::new_err(name.to_owned()))
+    }
+
+    fn __setitem__(&self, name: String, value: &Bound<'_, PyAny>) -> PyResult<()> {
+        let cap = Self::cap(value)?;
+        self.engine
+            .with_state_host(|s| s.circuit_breaker_trip_caps.insert(name, cap));
+        Ok(())
+    }
+
+    fn __delitem__(&self, name: &str) -> PyResult<()> {
+        match self
+            .engine
+            .with_state_host(|s| s.circuit_breaker_trip_caps.remove(name))
+        {
+            Some(_) => Ok(()),
+            None => Err(PyKeyError::new_err(name.to_owned())),
+        }
+    }
+
+    fn __contains__(&self, name: &Bound<'_, PyAny>) -> bool {
+        name.extract::<String>()
+            .is_ok_and(|name| self.read().contains_key(&name))
+    }
+
+    fn __len__(&self) -> usize {
+        self.read().len()
+    }
+
+    fn __iter__<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyAny>> {
+        Ok(PyList::new(py, self.read().into_keys())?
+            .as_any()
+            .try_iter()?
+            .into_any())
+    }
+
+    fn __eq__(&self, other: &Bound<'_, PyAny>) -> PyResult<bool> {
+        let mine = self.as_dict(other.py())?;
+        match other.cast::<PyStateCaps>() {
+            Ok(live) => mine.eq(live.get().as_dict(other.py())?),
+            Err(_) => mine.eq(other),
+        }
+    }
+
+    fn __repr__(&self, py: Python<'_>) -> PyResult<String> {
+        Ok(self.as_dict(py)?.repr()?.to_string())
+    }
+
+    /// `isinstance(x, dict)` is true of the pin's attribute; `type(x)` stays
+    /// the extension's class, as the writes must reach the state.
+    #[getter]
+    fn __class__<'py>(&self, py: Python<'py>) -> Bound<'py, pyo3::types::PyType> {
+        py.get_type::<PyDict>()
+    }
+
+    fn __reduce__<'py>(
+        &self,
+        py: Python<'py>,
+    ) -> PyResult<(Bound<'py, PyAny>, (Bound<'py, PyDict>,))> {
+        Ok((py.get_type::<PyDict>().into_any(), (self.as_dict(py)?,)))
+    }
+
+    fn copy<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyDict>> {
+        self.as_dict(py)
+    }
+
+    fn keys<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyAny>> {
+        self.as_dict(py)?.call_method0("keys")
+    }
+
+    fn values<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyAny>> {
+        self.as_dict(py)?.call_method0("values")
+    }
+
+    fn items<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyAny>> {
+        self.as_dict(py)?.call_method0("items")
+    }
+
+    #[pyo3(signature = (name, default=None))]
+    fn get(&self, py: Python<'_>, name: &str, default: Option<Py<PyAny>>) -> PyResult<Py<PyAny>> {
+        match self.read().get(name) {
+            Some(cap) => cap.into_py_any(py),
+            None => Ok(default.unwrap_or_else(|| py.None())),
+        }
+    }
+
+    #[pyo3(signature = (name, *default))]
+    fn pop(
+        &self,
+        py: Python<'_>,
+        name: &str,
+        default: &Bound<'_, pyo3::types::PyTuple>,
+    ) -> PyResult<Py<PyAny>> {
+        match self
+            .engine
+            .with_state_host(|s| s.circuit_breaker_trip_caps.remove(name))
+        {
+            Some(cap) => cap.into_py_any(py),
+            None => match default.get_item(0) {
+                Ok(default) => Ok(default.unbind()),
+                Err(_) => Err(PyKeyError::new_err(name.to_owned())),
+            },
+        }
+    }
+
+    #[pyo3(signature = (name, default=None))]
+    fn setdefault(
+        &self,
+        py: Python<'_>,
+        name: String,
+        default: Option<&Bound<'_, PyAny>>,
+    ) -> PyResult<Py<PyAny>> {
+        if let Some(cap) = self.read().get(&name) {
+            return cap.into_py_any(py);
+        }
+        let Some(default) = default.filter(|d| !d.is_none()) else {
+            return Err(pyo3::exceptions::PyTypeError::new_err("not an int"));
+        };
+        self.__setitem__(name, default)?;
+        Ok(default.clone().unbind())
+    }
+
+    #[pyo3(signature = (other=None, **kwargs))]
+    fn update(
+        &self,
+        py: Python<'_>,
+        other: Option<&Bound<'_, PyAny>>,
+        kwargs: Option<&Bound<'_, PyDict>>,
+    ) -> PyResult<()> {
+        let made = PyDict::new(py);
+        if let Some(other) = other {
+            let other = other
+                .cast::<PyDict>()
+                .map_err(|_| pyo3::exceptions::PyTypeError::new_err("not a dict"))?;
+            made.update(other.as_mapping())?;
+        }
+        if let Some(kwargs) = kwargs {
+            made.update(kwargs.as_mapping())?;
+        }
+        let mut pairs = Vec::new();
+        for (name, value) in made.iter() {
+            pairs.push((name.extract::<String>()?, Self::cap(&value)?));
+        }
+        self.engine
+            .with_state_host(|s| s.circuit_breaker_trip_caps.extend(pairs));
+        Ok(())
+    }
+
+    fn clear(&self) {
+        self.engine
+            .with_state_host(|s| s.circuit_breaker_trip_caps.clear());
+    }
+}
+
+/// `_circuit_breaker_trip_caps` and the refused-call tally of the wind-down
+/// (`query_engine.py:1666-1679`): `_refused_tool_call_ids`, a live set;
+/// `_refused_calls_unreported`, the count not yet handed to the host.
+fn refusal_tally(py: Python<'_>) -> PyResult<()> {
+    slot!(
+        py,
+        "_circuit_breaker_trip_caps",
+        |e: &QueryEngine, py| Ok(Py::new(py, PyStateCaps { engine: e.clone() })?.into_any()),
+        |e: &QueryEngine, v: &Bound<'_, PyAny>| {
+            let dict = v
+                .cast::<PyDict>()
+                .map_err(|_| pyo3::exceptions::PyTypeError::new_err("not a dict"))?;
+            let mut caps = std::collections::BTreeMap::new();
+            for (name, cap) in dict.iter() {
+                caps.insert(name.extract::<String>()?, PyStateCaps::cap(&cap)?);
+            }
+            e.with_state_host(|s| s.circuit_breaker_trip_caps = caps);
+            Ok(())
+        }
+    );
+    slot!(
+        py,
+        "_refused_tool_call_ids",
+        |e: &QueryEngine, py| live_set(e, py, SetField::RefusedCallIds),
+        |e: &QueryEngine, v: &Bound<'_, PyAny>| {
+            let v = strings(v)?.into_iter().collect();
+            e.with_state_host(|s| s.refused_tool_call_ids = v);
+            Ok(())
+        }
+    );
+    slot!(
+        py,
+        "_refused_calls_unreported",
+        |e: &QueryEngine, py: Python<'_>| e
+            .with_state_host(|s| s.refused_calls_unreported)
+            .into_py_any(py),
+        |e: &QueryEngine, v: &Bound<'_, PyAny>| {
+            let v = crate::engine::slot_attrs::engine_count("_refused_calls_unreported", v)?;
+            e.with_state_host(|s| s.refused_calls_unreported = v);
+            Ok(())
+        }
+    );
+    Ok(())
+}
+
 /// The repeated-error breaker's per-run state (`query_engine.py:1652-1653`),
 /// the round slot's fields: `_circuit_breaker_notified_tools`, the
 /// at-most-once latch, a live set; `_circuit_breaker_streak`, the in-flight
@@ -972,6 +1210,7 @@ pub(super) fn register_all(py: Python<'_>) -> PyResult<()> {
     chunked_writes(py)?;
     circuit_broken(py)?;
     circuit_breaker(py)?;
+    refusal_tally(py)?;
     live_thinking(py)?;
     self_verify_slots(py)?;
     forced_terminal(py)?;

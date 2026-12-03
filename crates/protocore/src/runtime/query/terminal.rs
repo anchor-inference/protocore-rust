@@ -453,14 +453,15 @@ pub fn terminal_only_enforced(engine: &QueryEngine) -> bool {
     soft_stop::tools_withdrawn(engine)
 }
 
-/// `_terminal_only_blocks(engine, tool_call)` (`query.py:10421`): a
-/// non-terminal call is refused while the wind-down has withdrawn the tools,
-/// the latch is on and the run has not answered through its terminal tool.
+/// `_terminal_only_blocks(engine, tool_call)` (`query.py:10556`): a call is
+/// refused while the wind-down has withdrawn the tool surface, the run has
+/// not answered through its terminal tool and the tool is not on the surface
+/// the wind-down kept (`soft_stop.terminal_surface`). It reads the wind-down
+/// itself and not the per-turn latch, which every `run()` entry clears: a run
+/// continued after its wind-down began is refused the same way. A run with no
+/// terminal tool keeps no tool at all, so every call is refused.
 pub fn terminal_only_blocks(engine: &QueryEngine, tool_call: &ToolCall) -> bool {
     if !terminal_only_enforced(engine) {
-        return false;
-    }
-    if !engine.with_state_host(|s| s.terminal_only_active) {
         return false;
     }
     let config = engine.config();
@@ -468,19 +469,36 @@ pub fn terminal_only_blocks(engine: &QueryEngine, tool_call: &ToolCall) -> bool 
     {
         return false;
     }
-    match resolved_terminal_tool_name(engine) {
-        None => false,
-        Some(name) => tool_call.name != name,
-    }
+    !soft_stop::terminal_surface(engine).contains(&tool_call.name)
 }
 
-/// `_terminal_only_error_message(engine, blocked_tool_name)` (`query.py:10457`).
+/// `_count_refused_tool_call(engine, tool_call)` (`query.py:10587`): note a
+/// call the wind-down refused, to be reported once its snapshot is out. The
+/// refusal runs without the dispatcher, which is where a failed call is
+/// counted as a tool error - and this is not one: the tool was withdrawn, it
+/// did not fail. So the call goes into its own tally, never into the tool
+/// error count, the repeated-error breaker or the error streak.
+pub fn count_refused_tool_call(engine: &QueryEngine, tool_call: &ToolCall) {
+    soft_stop::record_refusal(engine, &tool_call.id);
+}
+
+/// `await _report_refused_tool_calls(engine)` (`query.py:10602`): hand the
+/// calls refused since the last report to the host's counter.
+pub async fn report_refused_tool_calls(engine: &QueryEngine, cx: &CallCx) -> Result<(), PortError> {
+    soft_stop::report_refusals(engine, cx).await
+}
+
+/// `_terminal_only_error_message(engine, blocked_tool_name)`
+/// (`query.py:10606`): the refusal the model reads. With a terminal tool it
+/// names the blocked tool and that tool; without one it says the run is
+/// finishing and the answer is to be written now. The reason is the bound the
+/// run actually reached, read off the wind-down's own cause, and every text
+/// is a run constant.
 pub fn terminal_only_error_message(engine: &QueryEngine, blocked_tool_name: &str) -> String {
-    let terminal = resolved_terminal_tool_name(engine)
-        .unwrap_or_else(|| "the configured terminal tool".to_owned());
-    format!(
-        "tool '{blocked_tool_name}' execution blocked: [terminal-only mode: deadline reached — \
-         call {terminal} now with your best-evidence answer]"
+    soft_stop::refusal_message(
+        engine,
+        blocked_tool_name,
+        resolved_terminal_tool_name(engine).as_deref(),
     )
 }
 

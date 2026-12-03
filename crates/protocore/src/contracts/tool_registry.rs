@@ -5,7 +5,7 @@
 //! Translation of protocore/contracts/tool_registry.py @ 0e80b0c: the tool
 //! visibility policy and tool groups. `IToolRegistry` is a port trait.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 use serde::{Deserialize, Serialize};
 
@@ -92,6 +92,15 @@ pub struct ToolVisibilityPolicy {
     /// Explicit deny list; overrides `visible`.
     #[serde(default)]
     pub blocked: BTreeSet<String>,
+    /// Tools the run itself stopped offering after repeated failures: each
+    /// maps to the length of the failure streak that tripped the
+    /// repeated-error breaker for it, or `None` when that length was not
+    /// recorded. Every key is also in `blocked` (a key outside it is refused
+    /// when the policy is built; the check runs at construction only). It
+    /// only says why, so the refusal the model reads names the real cause; a
+    /// tool the operator blocked as well stays out of it.
+    #[serde(default, deserialize_with = "lax::opt_int_map")]
+    pub run_disabled: BTreeMap<String, Option<i64>>,
     /// Always in the surface, even with clipping.
     #[serde(default)]
     pub pinned: BTreeSet<String>,
@@ -100,7 +109,25 @@ pub struct ToolVisibilityPolicy {
     pub forced_pinned: BTreeSet<String>,
 }
 
-impl ContractModel for ToolVisibilityPolicy {}
+impl ContractModel for ToolVisibilityPolicy {
+    /// `_run_disabled_is_blocked`: a tool the run disabled is one the policy
+    /// blocks.
+    fn validate(&self) -> Result<(), String> {
+        let stray: Vec<&str> = self
+            .run_disabled
+            .keys()
+            .filter(|name| !self.blocked.contains(*name))
+            .map(String::as_str)
+            .collect();
+        if stray.is_empty() {
+            return Ok(());
+        }
+        Err(format!(
+            "Value error, run_disabled names tools that are not blocked: {}",
+            stray.join(", ")
+        ))
+    }
+}
 
 /// Whether `name` may be dispatched under `policy` (`policy_admits`).
 pub fn policy_admits(policy: Option<&ToolVisibilityPolicy>, name: &str) -> bool {

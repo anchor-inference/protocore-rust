@@ -13,7 +13,7 @@ use protocore::runtime::query::dispatch::delegation;
 use protocore::runtime::query::{compaction_round, dispatch, recovery, stream, terminal};
 use protocore::runtime::query_engine::QueryEngine;
 use pyo3::prelude::*;
-use pyo3::types::{PyList, PySet};
+use pyo3::types::{PyDict, PyList};
 
 use super::common::{MODULE, host_cx, model, native, port_err, turn_err};
 
@@ -369,14 +369,75 @@ fn _build_truncation_chunk_recovery_text(
 
 // ---- the tool round ------------------------------------------------------------
 
-/// `_calls_over_cap(engine, calls)`: the ids past `max_tool_calls_per_turn`.
+/// `_calls_not_admitted(engine, calls, *, whole_message)`: the calls of one
+/// message that may not run, each with the reason.
 #[pyfunction]
-fn _calls_over_cap<'py>(
+#[pyo3(signature = (engine, calls, *, whole_message))]
+fn _calls_not_admitted<'py>(
     engine: &Bound<'py, PyAny>,
     calls: &Bound<'py, PyAny>,
-) -> PyResult<Bound<'py, PySet>> {
-    let over = dispatch::calls_over_cap(&native(engine)?, &tool_calls(calls)?);
-    PySet::new(engine.py(), over)
+    whole_message: bool,
+) -> PyResult<Bound<'py, PyDict>> {
+    let refused =
+        dispatch::calls_not_admitted(&native(engine)?, &tool_calls(calls)?, whole_message);
+    refused_dict(engine.py(), refused)
+}
+
+/// `_admit_tool_calls(engine, calls, *, whole_message=False)`: decide which
+/// calls run and hold the decision for dispatch; a copy of the refusals.
+#[pyfunction]
+#[pyo3(signature = (engine, calls, *, whole_message = false))]
+fn _admit_tool_calls<'py>(
+    engine: &Bound<'py, PyAny>,
+    calls: &Bound<'py, PyAny>,
+    whole_message: bool,
+) -> PyResult<Bound<'py, PyDict>> {
+    let refused = dispatch::admit_tool_calls(&native(engine)?, &tool_calls(calls)?, whole_message);
+    refused_dict(engine.py(), refused)
+}
+
+fn refused_dict(
+    py: Python<'_>,
+    refused: indexmap::IndexMap<String, String>,
+) -> PyResult<Bound<'_, PyDict>> {
+    let out = PyDict::new(py);
+    for (id, reason) in refused {
+        out.set_item(id, reason)?;
+    }
+    Ok(out)
+}
+
+/// `_carry_message_calls(engine)`.
+#[pyfunction]
+fn _carry_message_calls(engine: &Bound<'_, PyAny>) -> PyResult<()> {
+    dispatch::carry_message_calls(&native(engine)?);
+    Ok(())
+}
+
+/// `_hold_message_calls(engine)`.
+#[pyfunction]
+fn _hold_message_calls(engine: &Bound<'_, PyAny>) -> PyResult<()> {
+    dispatch::hold_message_calls(&native(engine)?);
+    Ok(())
+}
+
+/// `_release_message_calls(engine)`.
+#[pyfunction]
+fn _release_message_calls(engine: &Bound<'_, PyAny>) -> PyResult<()> {
+    dispatch::release_message_calls(&native(engine)?);
+    Ok(())
+}
+
+/// `_wind_down_refuses_every_call(engine, calls)`.
+#[pyfunction]
+fn _wind_down_refuses_every_call(
+    engine: &Bound<'_, PyAny>,
+    calls: &Bound<'_, PyAny>,
+) -> PyResult<bool> {
+    Ok(dispatch::wind_down_refuses_every_call(
+        &native(engine)?,
+        &tool_calls(calls)?,
+    ))
 }
 
 /// `_delegation_tool(engine, tool_call)`: the registered tool when it
@@ -604,7 +665,12 @@ pub(super) fn register(ns: &Bound<'_, PyModule>) -> PyResult<()> {
         wrap_pyfunction!(_calibrate_from_context_rejection, ns)?,
         wrap_pyfunction!(_is_content_mutation_truncation, ns)?,
         wrap_pyfunction!(_build_truncation_chunk_recovery_text, ns)?,
-        wrap_pyfunction!(_calls_over_cap, ns)?,
+        wrap_pyfunction!(_calls_not_admitted, ns)?,
+        wrap_pyfunction!(_admit_tool_calls, ns)?,
+        wrap_pyfunction!(_carry_message_calls, ns)?,
+        wrap_pyfunction!(_hold_message_calls, ns)?,
+        wrap_pyfunction!(_release_message_calls, ns)?,
+        wrap_pyfunction!(_wind_down_refuses_every_call, ns)?,
         wrap_pyfunction!(_delegation_tool, ns)?,
         wrap_pyfunction!(_charge_child_run_start, ns)?,
         wrap_pyfunction!(_dispatch_outcome_is_terminal, ns)?,

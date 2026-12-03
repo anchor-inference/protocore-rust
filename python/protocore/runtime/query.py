@@ -95,6 +95,7 @@ from protocore.contracts.outcome import RunCause
 from protocore.contracts.reasoning_effort import EffortRequest
 from protocore.contracts.recovery import RecoveryKind
 from protocore.contracts.run_state import RunScopedState
+from protocore.contracts.runtime_constants import override_text
 from protocore.contracts.skills import (
     ISkillStore,
     SkillBundle,
@@ -332,6 +333,8 @@ from protocore.runtime.turn_policies.terminal_tool_finish import (
     TerminalToolFinishPolicy,
 )
 from protocore.runtime.turn_policies.truncated_tool_call import (
+    NOT_ADMITTED_BUDGET,
+    NOT_ADMITTED_PER_MESSAGE,
     TruncatedToolCallRecoveryPolicy,
 )
 from protocore.runtime.untrusted_output import (
@@ -380,7 +383,6 @@ from protocore._rs.runtime.query import _truncation_recoveries_spent as _truncat
 from protocore._rs.runtime.query import _charge_truncation_recovery as _charge_truncation_recovery
 from protocore._rs.runtime.query import _reset_truncation_recoveries as _reset_truncation_recoveries
 from protocore._rs.runtime.query import _policy_truncation_result_event as _policy_truncation_result_event
-from protocore._rs.runtime.query import _policy_tool_use_message_stop as _policy_tool_use_message_stop
 from protocore._rs.runtime.query import _post_tool_nudges_spent as _post_tool_nudges_spent
 from protocore._rs.runtime.query import _charge_post_tool_nudge as _charge_post_tool_nudge
 from protocore._rs.runtime.query import _reset_post_tool_nudges as _reset_post_tool_nudges
@@ -402,7 +404,9 @@ from protocore._rs.runtime.query import _FINISH_SEAMS as _FINISH_SEAMS
 from protocore._rs.runtime.query import _finalise_or_verify_first as _finalise_or_verify_first
 from protocore._rs.runtime.query import _cancel_checkpoint as _cancel_checkpoint
 from protocore._rs.runtime.query import _complete_via_terminal_tool as _complete_via_terminal_tool
+from protocore._rs.runtime.query import _tool_call_soft_cap as _tool_call_soft_cap
 from protocore._rs.runtime.query import _tool_call_budget_reached as _tool_call_budget_reached
+from protocore._rs.runtime.query import _tool_calls_left_in_budget as _tool_calls_left_in_budget
 from protocore._rs.runtime.query import _llm_history as _llm_history
 from protocore._rs.runtime.query import _maybe_run_settled_event as _maybe_run_settled_event
 from protocore._rs.runtime.query import _strip_stream_repeat as _strip_stream_repeat
@@ -470,6 +474,23 @@ from protocore._rs.runtime.query import _text_delta_events as _text_delta_events
 from protocore._rs.runtime.query import _split_answer_text_blocks as _split_answer_text_blocks
 from protocore._rs.runtime.query import _tool_call_continues_run as _tool_call_continues_run
 from protocore._rs.runtime.query import _stream_one_assistant_message as _stream_one_assistant_message
+
+
+@dataclass
+class _MessageEnd:
+    """What the end of an assistant message that made tool calls leaves behind.
+
+    The driver owns the turn budget and the context the next stream is built
+    from; :func:`_end_message_with_results` moves them on, and says whether the
+    driver is to return instead of opening another message.
+    """
+
+    max_messages: int
+    current_context: ContextBundle
+    leave: bool = False
+
+
+from protocore._rs.runtime.query import _end_message_with_results as _end_message_with_results
 from protocore._rs.runtime.query import _StreamAttemptResult as _StreamAttemptResult
 from protocore._rs.runtime.query import _drive_one_stream as _drive_one_stream
 from protocore._rs.runtime.query import _tool_call_ids_in_use as _tool_call_ids_in_use
@@ -595,6 +616,8 @@ from protocore._rs.runtime.query import _maybe_seal_longfile_at_voluntary_finish
 from protocore._rs.runtime.query import _maybe_drive_longfile_convergence as _maybe_drive_longfile_convergence
 from protocore._rs.runtime.query import _terminal_only_enforced as _terminal_only_enforced
 from protocore._rs.runtime.query import _terminal_only_blocks as _terminal_only_blocks
+from protocore._rs.runtime.query import _count_refused_tool_call as _count_refused_tool_call
+from protocore._rs.runtime.query import _report_refused_tool_calls as _report_refused_tool_calls
 from protocore._rs.runtime.query import _terminal_only_error_message as _terminal_only_error_message
 from protocore._rs.runtime.query import _history_tool_result_is_terminal as _history_tool_result_is_terminal
 from protocore._rs.runtime.query import _rewrite_deferred_tool_result_events as _rewrite_deferred_tool_result_events
@@ -626,7 +649,12 @@ from protocore._rs.runtime.query import _replay_recorded_tool_outcomes as _repla
 from protocore._rs.runtime.query import _discard_answered_tool_outcomes as _discard_answered_tool_outcomes
 from protocore._rs.runtime.query import _insert_tool_result_after_use as _insert_tool_result_after_use
 from protocore._rs.runtime.query import _unload_tools_over_cap as _unload_tools_over_cap
-from protocore._rs.runtime.query import _calls_over_cap as _calls_over_cap
+from protocore._rs.runtime.query import _calls_not_admitted as _calls_not_admitted
+from protocore._rs.runtime.query import _carry_message_calls as _carry_message_calls
+from protocore._rs.runtime.query import _hold_message_calls as _hold_message_calls
+from protocore._rs.runtime.query import _release_message_calls as _release_message_calls
+from protocore._rs.runtime.query import _wind_down_refuses_every_call as _wind_down_refuses_every_call
+from protocore._rs.runtime.query import _admit_tool_calls as _admit_tool_calls
 from protocore._rs.runtime.query import _refuse_call_over_cap as _refuse_call_over_cap
 from protocore._rs.runtime.query import _answer_with_group_rules as _answer_with_group_rules
 from protocore._rs.runtime.query import _dispatch_tool as _dispatch_tool

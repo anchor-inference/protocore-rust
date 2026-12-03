@@ -110,7 +110,11 @@ pub const RESTORED_FIELDS: &[&str] = &[
     "tool_call_ledger",
     "tool_call_ledger_seq",
     "tool_call_ledger_truncated",
+    "message_calls_admitted",
+    "message_calls_carried",
     "circuit_broken_tools",
+    "circuit_breaker_trip_caps",
+    "refused_tool_call_ids",
     "circuit_breaker_notified_tools",
     "circuit_breaker_streak",
     "pre_terminal_self_verify_used",
@@ -218,6 +222,7 @@ pub const COUNTER_FIELDS: &[&str] = &[
     "longfile_salvage_seq",
     "longfile_mutation_deltas",
     "longfile_appends_per_path",
+    "message_calls_admitted",
     "loop_guard_nudge_count",
     "reasoning_length_cut_count",
     "identical_tool_counts",
@@ -1415,6 +1420,10 @@ async fn resume_pulled(
     };
     // `int(snapshot.get("loop_guard_nudge_count", 0))` (`:4084`).
     let restored_nudges = int_or(snapshot, "loop_guard_nudge_count", 0)?;
+    // `int(snapshot.get("message_calls_admitted", 0))` and the carry flag
+    // (`query_engine.py:4270-4271`).
+    let restored_message_calls = int_or(snapshot, "message_calls_admitted", 0)?;
+    let restored_message_carried = truthy(snapshot, "message_calls_carried");
     let restored_forced_attempts = match snapshot.get("terminal_call_forced_attempts") {
         None => 0,
         Some(v) if crate::runtime::live_control::py_falsy(v) => 0,
@@ -1556,6 +1565,27 @@ async fn resume_pulled(
                 .collect(),
             _ => Default::default(),
         };
+        // Only the entries of a dict whose key is a string and whose value
+        // is an int that is not a bool and is at least 2.
+        s.circuit_breaker_trip_caps = match snapshot.get("circuit_breaker_trip_caps") {
+            Some(Value::Object(caps)) => caps
+                .iter()
+                .filter_map(|(name, cap)| match cap {
+                    Value::Number(n) if !n.is_f64() => {
+                        n.as_i64().filter(|c| *c >= 2).map(|c| (name.clone(), c))
+                    }
+                    _ => None,
+                })
+                .collect(),
+            _ => Default::default(),
+        };
+        // `{cid for cid in restored_refused if isinstance(cid, str)}` when
+        // the value is a list, else empty; nothing is unreported after a
+        // resume.
+        s.refused_tool_call_ids = string_entries(snapshot, "refused_tool_call_ids")
+            .into_iter()
+            .collect();
+        s.refused_calls_unreported = 0;
         s.run_cause = restored_run_cause;
         // `{str(x) for x in restored if isinstance(x, str)}` when the value
         // is a list, else empty (`:4062-4073`).
@@ -1646,6 +1676,8 @@ async fn resume_pulled(
     slots.with_unwitnessed(|s: &mut crate::runtime::query::dispatch::RoundState| {
         s.circuit_breaker_notified_tools = breaker_notified;
         s.circuit_breaker_streak = breaker_streak;
+        s.message_calls_admitted = restored_message_calls;
+        s.message_calls_carried = restored_message_carried;
     });
     slots.with_unwitnessed(
         |s: &mut crate::runtime::run_tool_preconditions::RunPreconditionState| *s = preconditions,

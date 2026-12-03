@@ -42,7 +42,8 @@ use protocore::ports::policy::{
 use protocore::ports::prompts::PromptTemplateProvider;
 use protocore::ports::stores::{
     AgentDispatch, BlobStore, ConstantsProvider, Memory, MemoryContentScanner, MemoryWritePolicy,
-    RunStore, RunToolErrorCounter, SearchIndex, SessionStore, SkillStore, TodoStorage, Workspace,
+    RunRefusedCallCounter, RunStore, RunToolErrorCounter, SearchIndex, SessionStore, SkillStore,
+    TodoStorage, Workspace,
 };
 use protocore::ports::tools::{
     DelegationTool, Tool, ToolOutcomeStore, ToolRegistry, ToolRetriever, ToolSafetyPolicy,
@@ -311,6 +312,7 @@ compat_only! {
     blob_store -> BlobStore = |o| Arc::new(st::PyBlobStore(HostObj::new(o)));
     run_store -> RunStore = |o| Arc::new(st::PyRunStore(HostObj::new(o)));
     run_tool_error_counter -> RunToolErrorCounter = |o| Arc::new(st::PyRunToolErrorCounter(HostObj::new(o)));
+    run_refused_call_counter -> RunRefusedCallCounter = |o| Arc::new(st::PyRunRefusedCallCounter(HostObj::new(o)));
     session_store -> SessionStore = |o| Arc::new(st::PySessionStore(HostObj::new(o)));
     todo_storage -> TodoStorage = |o| Arc::new(st::PyTodoStorage(HostObj::new(o)));
     search_index -> SearchIndex = |o| Arc::new(st::PySearchIndex(HostObj::new(o)));
@@ -376,6 +378,7 @@ table! {
     "protocore.contracts.blob.IBlobStore" => BlobStore: |o| (blob_store(o), Lane::Compat);
     "protocore.contracts.run.IRunStore" => RunStore: |o| (run_store(o), Lane::Compat);
     "protocore.contracts.run.IRunToolErrorCounter" => RunToolErrorCounter: |o| (run_tool_error_counter(o), Lane::Compat);
+    "protocore.contracts.run.IRunRefusedCallCounter" => RunRefusedCallCounter: |o| (run_refused_call_counter(o), Lane::Compat);
     "protocore.contracts.session.ISessionStore" => SessionStore: |o| (session_store(o), Lane::Compat);
     "protocore.contracts.todo.ITodoStorage" => TodoStorage: |o| (todo_storage(o), Lane::Compat);
     "protocore.contracts.search.ISearchIndex" => SearchIndex: |o| (search_index(o), Lane::Compat);

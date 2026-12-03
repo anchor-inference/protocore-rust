@@ -132,14 +132,6 @@ fn policy_truncation_result_event(
     )
 }
 
-/// `_policy_tool_use_message_stop(engine)`.
-#[pyfunction]
-#[pyo3(name = "_policy_tool_use_message_stop")]
-fn policy_tool_use_message_stop(engine: &Bound<'_, PyAny>) -> PyResult<Py<PyAny>> {
-    let native = native(engine, "_policy_tool_use_message_stop")?;
-    event(engine.py(), core::policy_tool_use_message_stop(&native))
-}
-
 /// `_policy_message_stop(engine, stop_reason)`.
 #[pyfunction]
 #[pyo3(name = "_policy_message_stop")]
@@ -258,7 +250,6 @@ pub(super) fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
     ns.add_function(wrap_pyfunction!(model_changed_event, &ns)?)?;
     ns.add_function(wrap_pyfunction!(policy_transient_retry_event, &ns)?)?;
     ns.add_function(wrap_pyfunction!(policy_truncation_result_event, &ns)?)?;
-    ns.add_function(wrap_pyfunction!(policy_tool_use_message_stop, &ns)?)?;
     ns.add_function(wrap_pyfunction!(policy_message_stop, &ns)?)?;
     ns.add_function(wrap_pyfunction!(policy_state_change, &ns)?)?;
     ns.add_function(wrap_pyfunction!(policy_state_payload_event, &ns)?)?;
