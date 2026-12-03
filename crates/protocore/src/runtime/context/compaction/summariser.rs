@@ -9,7 +9,7 @@
 
 use std::collections::HashMap;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::time::Duration;
 
 use serde_json::{Map, Value};
@@ -24,6 +24,7 @@ use crate::contracts::types::{
 };
 use crate::exec::cancel::Detach;
 use crate::exec::clock::Timer;
+use crate::exec::join::at_round_end;
 use crate::exec::timeout::{Timed, timeout_task};
 use crate::ports::drive::CallCx;
 use crate::ports::llm::LlmProvider;
@@ -289,16 +290,20 @@ fn deadline(seconds: f64) -> Option<Duration> {
 
 /// Where the calls of one batch meet before the first goes out.
 ///
-/// The pin starts a batch's calls from tasks that never suspend before the
+/// The pin starts a batch's calls from tasks that do not suspend before the
 /// call, so they go out together whatever the host's stores cost. Through the
 /// bridge a read of an original (or the write of the originals) takes turns of
 /// the host's loop, and a call whose unit needs none would go out, and be
 /// answered, before the others have read theirs: one batch becomes several
 /// rounds of calls, each a request a real host pays for. Every call of a batch
 /// therefore waits here until each of its units has built its request, or has
-/// left without one (a unit that fails before the call, or is cancelled).
+/// left without one (a unit that fails before the call, or is cancelled), and
+/// the meeting opens at the end of the round of the gather in which the last
+/// unit settled: every unit then goes on in the next round, so the calls (which
+/// a host starts at the end of a round) start together.
 pub(crate) struct Rendezvous {
     pending: AtomicUsize,
+    open: AtomicBool,
     changed: Notify,
 }
 
@@ -307,6 +312,7 @@ impl Rendezvous {
     pub(crate) fn new(members: usize) -> Arc<Self> {
         Arc::new(Self {
             pending: AtomicUsize::new(members),
+            open: AtomicBool::new(members == 0),
             changed: Notify::new(),
         })
     }
@@ -319,31 +325,16 @@ impl Rendezvous {
         }
     }
 
-    /// One unit less to wait for; whether it was the last.
-    fn settle(&self) -> bool {
-        let before = self.pending.fetch_sub(1, Ordering::AcqRel);
-        self.changed.notify_waiters();
-        before == 1
-    }
-}
-
-/// A future that is pending once and wakes itself: the task resumes on the
-/// next turn of its executor, behind whatever was woken before it.
-struct Turn(bool);
-
-impl std::future::Future for Turn {
-    type Output = ();
-
-    fn poll(
-        mut self: std::pin::Pin<&mut Self>,
-        cx: &mut std::task::Context<'_>,
-    ) -> std::task::Poll<()> {
-        if self.0 {
-            return std::task::Poll::Ready(());
+    /// One unit less to wait for; the last one opens the meeting when the
+    /// round it was polled in ends.
+    fn settle(self: &Arc<Self>) {
+        if self.pending.fetch_sub(1, Ordering::AcqRel) == 1 {
+            let meeting = self.clone();
+            at_round_end(move || {
+                meeting.open.store(true, Ordering::Release);
+                meeting.changed.notify_waiters();
+            });
         }
-        self.0 = true;
-        cx.waker().wake_by_ref();
-        std::task::Poll::Pending
     }
 }
 
@@ -359,17 +350,13 @@ impl Member {
     pub(crate) async fn ready(&mut self) {
         if !self.arrived {
             self.arrived = true;
-            if self.meeting.settle() {
-                // The others were woken for the next turn: this one goes
-                // behind them, so the whole batch starts in the same turn.
-                Turn(false).await;
-            }
+            self.meeting.settle();
         }
         loop {
             let changed = self.meeting.changed.notified();
             tokio::pin!(changed);
             changed.as_mut().enable();
-            if self.meeting.pending.load(Ordering::Acquire) == 0 {
+            if self.meeting.open.load(Ordering::Acquire) {
                 return;
             }
             changed.await;
