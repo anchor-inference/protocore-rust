@@ -248,7 +248,10 @@ def errors():
 
 
 CASES["_policy_continue_prompt_event"] = lambda: q()._policy_continue_prompt_event(engine(), 2, 1234)
-CASES["_policy_reasoning_cut_event"] = lambda: q()._policy_reasoning_cut_event(engine(), 1, "thinking=off", 0)
+CASES["_policy_reasoning_cut_event"] = lambda: q()._policy_reasoning_cut_event(engine(), 1, "thinking=off", 0, None)
+CASES["_policy_reasoning_cut_event.stream_cut"] = lambda: q()._policy_reasoning_cut_event(
+    engine(), 2, "reasoning_effort=low", 77, "reasoning_only"
+)
 for key in ("value", "rate", "provider", "empty"):
     CASES[f"_policy_fallback_event.{key}"] = (
         lambda key=key: q()._policy_fallback_event(engine(), "m2", errors()[key], "rate_limit" if key == "rate" else None)

@@ -29,7 +29,7 @@ from contextlib import contextmanager
 from contextvars import ContextVar
 from typing import Any
 
-_STREAM_CUT: ContextVar[Any] = ContextVar("protocore_stream_cut", default=None)
+_STREAM_CUT: ContextVar[StreamCutNotice | None] = ContextVar("protocore_stream_cut", default=None)
 _CLOSED: Any = object()
 
 
@@ -40,7 +40,7 @@ def _running_task() -> Any:
         return None
 
 
-def stream_cut_notice() -> Any:
+def stream_cut_notice() -> StreamCutNotice | None:
     """The notice of the stream cut being closed now, or ``None`` for any other close.
 
     Only the task that is closing the stream gets it: a task started while the
@@ -54,7 +54,7 @@ def stream_cut_notice() -> Any:
 
 
 @contextmanager
-def closing_as_stream_cut(notice: Any) -> Iterator[Any]:
+def closing_as_stream_cut(notice: StreamCutNotice) -> Iterator[StreamCutNotice]:
     """Make ``notice`` the one :func:`stream_cut_notice` returns while the block runs.
 
     The block closes the stream: a generator's ``finally`` and ``except

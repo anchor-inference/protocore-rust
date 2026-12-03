@@ -806,11 +806,14 @@ impl Inner {
         host: &Host,
         reservation: Option<&str>,
         ended: &SpendState,
-        raw: &Map<String, Value>,
-        normalized: &Map<String, Value>,
-        estimated: bool,
+        counted: Counted<'_>,
         finish_reason: Option<&str>,
     ) -> Result<(), PortError> {
+        let Counted {
+            raw,
+            normalized,
+            estimated,
+        } = counted;
         let (Some(reservation), Some(admission)) = (reservation, &self.options.admission) else {
             return Ok(());
         };
@@ -879,11 +882,14 @@ impl Inner {
         host: &Host,
         request: &LLMRequest,
         purpose: CallPurpose,
-        raw: &Map<String, Value>,
-        normalized: &Map<String, Value>,
+        counted: Counted<'_>,
         started: Instant,
-        estimated: bool,
     ) -> Result<(), PortError> {
+        let Counted {
+            raw,
+            normalized,
+            estimated,
+        } = counted;
         let Some(observer) = &self.options.on_usage else {
             return Ok(());
         };
@@ -1145,19 +1151,15 @@ impl Inner {
             host,
             request,
             purpose,
-            &raw_usage,
-            &normalized,
+            Counted::reported(&raw_usage, &normalized),
             started,
-            false,
         )
         .await?;
         self.settle(
             host,
             reservation,
             ended,
-            &raw_usage,
-            &normalized,
-            false,
+            Counted::reported(&raw_usage, &normalized),
             None,
         )
         .await?;
@@ -1183,6 +1185,28 @@ impl Inner {
                 response_cost_usd: normalized.get("cost_usd").and_then(Value::as_f64),
             },
         })
+    }
+}
+
+/// A call's usage as it is observed and settled: as the server reported it
+/// (`raw`) and as the core reads it (`normalized`), and whether `normalized`
+/// is the adapter's estimate, made for a stream the loop cut before the
+/// server reported any.
+#[derive(Clone, Copy)]
+struct Counted<'a> {
+    raw: &'a Map<String, Value>,
+    normalized: &'a Map<String, Value>,
+    estimated: bool,
+}
+
+impl<'a> Counted<'a> {
+    /// What the server reported.
+    fn reported(raw: &'a Map<String, Value>, normalized: &'a Map<String, Value>) -> Self {
+        Self {
+            raw,
+            normalized,
+            estimated: false,
+        }
     }
 }
 
@@ -1797,10 +1821,8 @@ impl OpenAiStream {
                         host,
                         &self.request,
                         CallPurpose::Stream,
-                        &raw,
-                        &normalized,
+                        Counted::reported(&raw, &normalized),
                         self.started,
-                        false,
                     )
                     .await?;
                 // Settled before the usage is yielded: the loop may stop
@@ -1812,9 +1834,7 @@ impl OpenAiStream {
                         host,
                         reservation.as_deref(),
                         &self.ended,
-                        &raw,
-                        &normalized,
-                        false,
+                        Counted::reported(&raw, &normalized),
                         None,
                     )
                     .await?;
@@ -2285,15 +2305,18 @@ impl OpenAiStream {
         self.ended.reported.store(true, Ordering::SeqCst);
         notice.usage = Some(normalized.clone());
         notice.estimated = estimated;
+        let counted = Counted {
+            raw: &raw,
+            normalized: &normalized,
+            estimated,
+        };
         self.inner
             .observe_usage(
                 host,
                 &self.request,
                 CallPurpose::Stream,
-                &raw,
-                &normalized,
+                counted,
                 self.started,
-                estimated,
             )
             .await?;
         let reservation = self.reservation.clone();
@@ -2302,9 +2325,7 @@ impl OpenAiStream {
                 host,
                 reservation.as_deref(),
                 &self.ended,
-                &raw,
-                &normalized,
-                estimated,
+                counted,
                 // When the server sent no finish, the settlement carries the
                 // loop's.
                 if self.assembler.finish_reason.is_some() {
