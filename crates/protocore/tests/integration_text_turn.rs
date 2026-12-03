@@ -91,7 +91,7 @@ async fn a_text_turn_yields_the_events_of_the_reference_in_order() {
         json!({
             "turn_id": "turn-r-1-1", "stop_reason": "end_turn",
             "tokens_used": {"input": 0, "output": 0, "total": 0, "cache_read": 0, "cache_creation": 0},
-            "cache_hit_rate": 0.0, "has_final_answer": true, "outcome": "completed", "cause": null,
+            "cache_hit_rate": 0.0, "has_final_answer": true, "refused_tool_calls_count": 0, "outcome": "completed", "cause": null,
             "leftover_queued": [], "recoverable_after": null,
         })
     );
@@ -676,7 +676,7 @@ async fn a_provider_crash_ends_the_run_failed_with_an_internal_error() {
     );
     assert_eq!(
         Value::Object(events[6].payload.clone()),
-        json!({"turn_id": "turn-r-1-1", "stop_reason": "error", "has_final_answer": false, "outcome": "failed",
+        json!({"turn_id": "turn-r-1-1", "stop_reason": "error", "has_final_answer": false, "refused_tool_calls_count": 0, "outcome": "failed",
                "cause": {"kind": "internal_error", "detail": "boom", "failure": null},
                "leftover_queued": [], "recoverable_after": null})
     );
@@ -764,7 +764,7 @@ async fn an_empty_finish_without_redrives_fails_with_no_answer() {
     );
     assert_eq!(
         Value::Object(events[6].payload.clone()),
-        json!({"turn_id": "turn-r-1-1", "stop_reason": "error", "has_final_answer": false, "outcome": "failed",
+        json!({"turn_id": "turn-r-1-1", "stop_reason": "error", "has_final_answer": false, "refused_tool_calls_count": 0, "outcome": "failed",
                "cause": {"kind": "error", "detail": "", "failure": null}, "leftover_queued": [], "recoverable_after": null})
     );
     assert_eq!(rig.engine.state(), LoopState::Failed);

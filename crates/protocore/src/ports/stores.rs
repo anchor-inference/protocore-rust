@@ -164,6 +164,10 @@ pub const RUN_LIST_DEFAULT_LIMIT: i64 = 100;
 /// The default `by` of `IRunToolErrorCounter.increment_tool_errors_count`
 /// (`contracts/run.py:78`).
 pub const TOOL_ERRORS_DEFAULT_STEP: i64 = 1;
+/// The default `by` of
+/// `IRunRefusedCallCounter.increment_refused_tool_calls_count`
+/// (`contracts/run.py:105`).
+pub const REFUSED_TOOL_CALLS_DEFAULT_STEP: i64 = 1;
 /// The default `limit` of `ISessionStore.list_messages`
 /// (`contracts/session.py:41`).
 pub const SESSION_MESSAGES_DEFAULT_LIMIT: i64 = 200;
@@ -207,6 +211,18 @@ pub trait RunStore: Send + Sync {
 pub trait RunToolErrorCounter: Send + Sync {
     /// `async def increment_tool_errors_count(run_id, by=1)` (`:78`).
     fn increment_tool_errors_count<'a>(
+        &'a self,
+        cx: &CallCx,
+        run_id: &str,
+        by: i64,
+    ) -> PortFuture<'a, ()>;
+}
+
+/// `IRunRefusedCallCounter` (`contracts/run.py:89`).
+pub trait RunRefusedCallCounter: Send + Sync {
+    /// `async def increment_refused_tool_calls_count(run_id, by=1)`
+    /// (`:104`).
+    fn increment_refused_tool_calls_count<'a>(
         &'a self,
         cx: &CallCx,
         run_id: &str,
