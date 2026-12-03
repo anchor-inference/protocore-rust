@@ -1291,6 +1291,7 @@ pub fn tool_surface_advertised_payload(
 /// only what the stream had already finished
 /// ([`finishing`](Self::finishing)): the stops of calls it already shows, the
 /// usage, the finish.
+#[non_exhaustive]
 pub struct StreamCallWatch {
     engine: QueryEngine,
     room: i64,
@@ -1650,6 +1651,7 @@ pub fn reasoning_cut_retries(engine: &QueryEngine) -> bool {
 /// The reasoning text is estimated whole, and only once enough characters have
 /// arrived to reach the limit at the densest characters-per-token ratio, so a
 /// long stream is estimated a few times rather than per delta.
+#[non_exhaustive]
 pub struct ReasoningOnlyWatch {
     engine: QueryEngine,
     rc: crate::contracts::runtime_constants::SharedLoopConstants,

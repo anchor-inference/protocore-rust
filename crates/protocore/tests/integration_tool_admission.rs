@@ -184,9 +184,13 @@ fn error_kinds(events: &[TurnEvent]) -> Vec<(String, String)> {
         .collect()
 }
 
+/// The stream is read to its end: what the admission does with a whole
+/// message is what these tests ask (the cut that stops the read is
+/// `a_fan_out_past_the_limit_is_cut_where_the_admission_refuses_the_first_call`).
 fn limit(per_message: i64) -> LoopConstants {
     LoopConstants {
         max_tool_calls_per_turn: per_message,
+        stream_tool_call_cut_enabled: false,
         ..LoopConstants::default()
     }
 }
@@ -308,4 +312,50 @@ async fn a_message_that_asks_for_a_cut_call_again_spends_what_is_left_of_its_lim
         .filter(|(id, error, _)| id.starts_with("b-") && *error)
         .count();
     assert_eq!(refused, 2);
+}
+
+#[tokio::test]
+async fn a_fan_out_past_the_limit_is_cut_where_the_admission_refuses_the_first_call() {
+    let r = run_with(LoopConstants {
+        stream_tool_call_cut_enabled: true,
+        ..limit(4)
+    });
+    r.llm
+        .queue_scripted_stream(fan_out("n", 30, None, "tool_use"));
+    r.llm.queue_response("done", protocore::contracts::types::StopReason::EndTurn, 1, 1);
+    let events = run(&r).await;
+
+    // The calls the admission runs, and the first one past them, which tells
+    // the model why; the calls after it were never read.
+    assert_eq!(r.note.0.load(Ordering::SeqCst), 4);
+    let results = results(&r.engine);
+    assert_eq!(results.len(), 5, "{results:?}");
+    assert_eq!(
+        results[4].2,
+        "Not run: per-message tool call limit (4) reached."
+    );
+    let cuts: Vec<_> = events
+        .iter()
+        .filter(|e| e.kind == EventType::ToolCallStreamCut)
+        .map(|e| e.payload.clone())
+        .collect();
+    assert_eq!(cuts.len(), 1);
+    assert_eq!(
+        (
+            cuts[0]["kept"].as_i64(),
+            cuts[0]["room"].as_i64(),
+            cuts[0]["refused"].as_i64()
+        ),
+        (Some(5), Some(4), Some(1))
+    );
+    assert_eq!(r.llm.call_count(), 2);
+    let stops: Vec<_> = events
+        .iter()
+        .filter(|e| e.kind == EventType::MessageStop)
+        .map(|e| e.payload.clone())
+        .collect();
+    assert_eq!(stops[0]["stop_reason"], "tool_use");
+    assert_eq!(stops[0]["stream_cut"], true);
+    assert_eq!(stops[1]["stop_reason"], "end_turn");
+    assert!(stops[1].get("stream_cut").is_none());
 }
