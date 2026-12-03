@@ -29,7 +29,6 @@ files = [
     "crates/protocore/src/runtime/llm/**",
     "python/protocore/runtime/llm/**",
     "crates/protocore/tests/stream_*.rs",
-    "crates/protocore/tests/llm_stream_hint.rs",
     "crates/protocore/tests/stream/**",
     "crates/protocore-py/tests/test_stream_*.py",
     "crates/protocore-py/src/bind/stream.rs",

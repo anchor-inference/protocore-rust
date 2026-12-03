@@ -17,7 +17,7 @@ use protocore::contracts::llm::{
     LLMRequest, LlmErrorKind, ProviderDeltaKind, ProviderFailureReason, StreamCutNotice,
 };
 use protocore::contracts::types::{ImageRefBlock, Message, MessageRole};
-use protocore::exec::cancel::{CancelSignal, cancellable_task};
+use protocore::exec::cancel::{CancelSignal, IsCancelled, cancellable_task};
 use protocore::exec::lock::{Level, LevelLock};
 use protocore::ports::drive::CallCx;
 use protocore::ports::llm::{LlmProvider, StreamItem};
@@ -1278,9 +1278,7 @@ async fn a_cut_whose_settlement_fails_still_releases_the_reservation() {
     let mut notice = StreamCutNotice::new(Some("length".into()));
     let closed = stream.aclose_cut(&cx, &mut notice).await;
     assert!(
-        closed
-            .as_ref()
-            .is_err_and(|error| protocore::exec::cancel::IsCancelled::is_cancelled(error)),
+        closed.as_ref().is_err_and(IsCancelled::is_cancelled),
         "the cancellation is told"
     );
     assert!(admission.seen.with(|all| all.is_empty()), "nothing settled");
