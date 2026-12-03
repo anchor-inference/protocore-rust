@@ -96,6 +96,13 @@ pub enum EventType {
     RunSettled,
     /// The loop guard caught a repetition.
     LoopGuardFired,
+    /// A model message's stream was stopped once its tool calls were past what the admission
+    /// runs (`stream_tool_call_cut_enabled`). Payload `{turn_id, kept, room,
+    /// max_tool_calls_per_turn, budget_left, refused}`: the calls the message keeps, how many of
+    /// them the admission runs, the two limits that room came from (`None` for one that does not
+    /// bound it), and how many kept calls are answered as not run. The calls after the cut were
+    /// never read and are not counted.
+    ToolCallStreamCut,
     /// A tool result was replaced by a reference in the request.
     ToolResultEvicted,
     /// A steer message was queued.
@@ -153,7 +160,7 @@ pub enum EventType {
 
 impl EventType {
     /// Every member, in declaration order.
-    pub const ALL: [Self; 55] = [
+    pub const ALL: [Self; 56] = [
         Self::MessageStart,
         Self::MessageStop,
         Self::ContentBlockStart,
@@ -185,6 +192,7 @@ impl EventType {
         Self::HistoryReplaced,
         Self::RunSettled,
         Self::LoopGuardFired,
+        Self::ToolCallStreamCut,
         Self::ToolResultEvicted,
         Self::SteerQueued,
         Self::FollowUpQueued,
@@ -244,6 +252,7 @@ impl EventType {
             Self::HistoryReplaced => ("HISTORY_REPLACED", "history_replaced"),
             Self::RunSettled => ("RUN_SETTLED", "run_settled"),
             Self::LoopGuardFired => ("LOOP_GUARD_FIRED", "loop_guard_fired"),
+            Self::ToolCallStreamCut => ("TOOL_CALL_STREAM_CUT", "tool_call_stream_cut"),
             Self::ToolResultEvicted => ("TOOL_RESULT_EVICTED", "tool_result_evicted"),
             Self::SteerQueued => ("STEER_QUEUED", "steer_queued"),
             Self::FollowUpQueued => ("FOLLOW_UP_QUEUED", "follow_up_queued"),
@@ -299,7 +308,7 @@ mod tests {
 
     #[test]
     fn every_member_round_trips_and_serde_agrees() {
-        assert_eq!(EventType::ALL.len(), 55);
+        assert_eq!(EventType::ALL.len(), 56);
         for kind in EventType::ALL {
             assert_eq!(EventType::parse(kind.as_str()), Some(kind));
             assert_eq!(

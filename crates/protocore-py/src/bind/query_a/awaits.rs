@@ -6,7 +6,7 @@
 //! crate's function runs as a drive of the engine and its value becomes the
 //! host's object when the host takes it (`engine_gens::Value`). Beside
 //! them the two adapters a host awaits or iterates itself:
-//! `_durable_dispatch_start`'s step and `_as_provider_deltas`.
+//! `_durable_dispatch_start`'s step.
 
 use protocore::contracts::types::ToolCall;
 use protocore::ports::PortError;
@@ -259,14 +259,6 @@ fn _durable_dispatch_start(
     .into_any())
 }
 
-/// `async for delta in _as_provider_deltas(upstream)`: a stream of
-/// `ProviderDelta` or of `LLMStreamEvent` as `ProviderDelta`s.
-#[pyfunction]
-fn _as_provider_deltas(upstream: &Bound<'_, PyAny>) -> PyResult<Py<PyAny>> {
-    use crate::bind::policies::plan_stream::{Flavour, adapted_deltas};
-    Ok(adapted_deltas(upstream, Flavour::Query)?.into_any())
-}
-
 pub(super) fn register(ns: &Bound<'_, PyModule>) -> PyResult<()> {
     for function in [
         wrap_pyfunction!(_admit_fresh_result, ns)?,
@@ -274,7 +266,6 @@ pub(super) fn register(ns: &Bound<'_, PyModule>) -> PyResult<()> {
         wrap_pyfunction!(_load_triggered_skill_bodies, ns)?,
         wrap_pyfunction!(_advance_provider_chain, ns)?,
         wrap_pyfunction!(_durable_dispatch_start, ns)?,
-        wrap_pyfunction!(_as_provider_deltas, ns)?,
     ] {
         crate::bind::leaves::add_function(ns, MODULE, function)?;
     }

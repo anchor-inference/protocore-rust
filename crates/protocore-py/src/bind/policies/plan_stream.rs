@@ -54,39 +54,12 @@ enum Mode {
     Over,
 }
 
-/// Whose copy of the adapter a stream is: the two differ only in the
-/// warning an item of neither kind gets and the logger it goes to.
-#[derive(Clone, Copy, PartialEq, Eq)]
-pub(crate) enum Flavour {
-    /// `loop_strategies._normalised_deltas`.
-    Plan,
-    /// `query._as_provider_deltas` (`query.py:13627`).
-    Query,
-}
-
-impl Flavour {
-    fn logger_module(self) -> &'static str {
-        match self {
-            Flavour::Plan => MODULE,
-            Flavour::Query => "protocore.runtime.query",
-        }
-    }
-
-    fn unknown_item(self) -> &'static str {
-        match self {
-            Flavour::Plan => "deep_strategy: unknown plan-stream item type: %s",
-            Flavour::Query => "unknown LLM stream item type: %s",
-        }
-    }
-}
-
 /// The async iterator `_normalised_deltas(upstream)` returns.
 #[pyclass(
     name = "_normalised_deltas",
     module = "protocore.runtime.loop_strategies"
 )]
 pub(crate) struct PyNormalisedDeltas {
-    flavour: Flavour,
     upstream: Option<Py<PyAny>>,
     /// The resolved upstream's iterator.
     iterator: Option<Py<PyAny>>,
@@ -318,9 +291,10 @@ impl Machine for DeltaNext {
                     return self.pull(py);
                 }
                 let kind = item.get_type().name()?.to_string();
-                let flavour = self.stream.bind(py).borrow().flavour;
-                facade_attr(py, flavour.logger_module(), "_logger")?
-                    .call_method1("warning", (flavour.unknown_item(), kind))?;
+                facade_attr(py, MODULE, "_logger")?.call_method1(
+                    "warning",
+                    ("deep_strategy: unknown plan-stream item type: %s", kind),
+                )?;
                 Err(self.over(py))
             }
             Mode::Deltas => {
@@ -361,18 +335,9 @@ impl PyNormalisedDeltas {
 #[pyfunction]
 #[pyo3(name = "_normalised_deltas")]
 fn normalised_deltas(upstream: &Bound<'_, PyAny>) -> PyResult<Py<PyNormalisedDeltas>> {
-    adapted_deltas(upstream, Flavour::Plan)
-}
-
-/// The adapter of `flavour` over `upstream`, before its first step.
-pub(crate) fn adapted_deltas(
-    upstream: &Bound<'_, PyAny>,
-    flavour: Flavour,
-) -> PyResult<Py<PyNormalisedDeltas>> {
     Py::new(
         upstream.py(),
         PyNormalisedDeltas {
-            flavour,
             upstream: Some(upstream.clone().unbind()),
             iterator: None,
             bridged: None,

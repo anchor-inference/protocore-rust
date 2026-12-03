@@ -2,7 +2,7 @@
 // License, v. 2.0. If a copy of the MPL was not distributed with this
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
-//! Translation of protocore/providers/openai_compat/provider.py @ 0e80b0c:
+//! Translation of protocore/providers/openai_compat/provider.py @ bd26cea:
 //! the reference provider for chat-completions servers, over `reqwest`.
 //!
 //! **No retries of its own** other than the first-byte resend, as in the
@@ -35,7 +35,7 @@ use std::time::{Duration, Instant};
 use bytes::Bytes;
 use protocore::contracts::llm::{
     LLMObservabilityContext, LLMRequest, LLMResponse, LLMResponseUsage, LlmError, LlmErrorKind,
-    ProviderDelta, ProviderDeltaKind, ProviderFailure, ProviderFailureReason as R,
+    ProviderDelta, ProviderDeltaKind, ProviderFailure, ProviderFailureReason as R, StreamCutNotice,
     classify_transport_exception,
 };
 use protocore::contracts::runtime_constants::LoopConstants;
@@ -109,6 +109,12 @@ impl CallPurpose {
 
 /// `UsageObservation`: one call's usage, as the server reported it and as
 /// the core reads it.
+///
+/// `normalized` holds numbers only. A stream the loop cut while the model was
+/// still writing is observed too, with `raw` empty, `normalized` the adapter's
+/// estimate and `estimated` set. The estimate counts the reasoning the model
+/// streamed in `output_tokens` and leaves `reasoning_tokens` at 0, so the
+/// output total is right and only its split is unknown.
 #[derive(Clone, Debug)]
 #[non_exhaustive]
 pub struct UsageObservation {
@@ -126,6 +132,8 @@ pub struct UsageObservation {
     pub duration_seconds: f64,
     /// The caller's observability context, when the request carried one.
     pub observability: Option<LLMObservabilityContext>,
+    /// `normalized` is the adapter's estimate, not what the server reported.
+    pub estimated: bool,
 }
 
 /// `FailureObservation`: one refused request.
@@ -798,9 +806,14 @@ impl Inner {
         host: &Host,
         reservation: Option<&str>,
         ended: &SpendState,
-        raw: &Map<String, Value>,
-        normalized: &Map<String, Value>,
+        counted: Counted<'_>,
+        finish_reason: Option<&str>,
     ) -> Result<(), PortError> {
+        let Counted {
+            raw,
+            normalized,
+            estimated,
+        } = counted;
         let (Some(reservation), Some(admission)) = (reservation, &self.options.admission) else {
             return Ok(());
         };
@@ -809,7 +822,9 @@ impl Inner {
             usage: normalized.clone(),
             raw: raw.clone(),
             cost_usd: normalized.get("cost_usd").and_then(Value::as_f64),
-            complete: reported_counts(normalized),
+            complete: !estimated && reported_counts(normalized),
+            estimated,
+            finish_reason: finish_reason.map(str::to_owned),
         };
         let call = admission.settle(host.clone(), reservation.to_owned(), settlement);
         match host.call(call).await {
@@ -867,10 +882,14 @@ impl Inner {
         host: &Host,
         request: &LLMRequest,
         purpose: CallPurpose,
-        raw: &Map<String, Value>,
-        normalized: &Map<String, Value>,
+        counted: Counted<'_>,
         started: Instant,
     ) -> Result<(), PortError> {
+        let Counted {
+            raw,
+            normalized,
+            estimated,
+        } = counted;
         let Some(observer) = &self.options.on_usage else {
             return Ok(());
         };
@@ -882,6 +901,7 @@ impl Inner {
             normalized: normalized.clone(),
             duration_seconds: started.elapsed().as_secs_f64(),
             observability: request.observability.clone(),
+            estimated,
         };
         match host.call(observer(host.clone(), observation)).await {
             Err(error @ (PortError::Cancelled(_) | PortError::Base(_))) => Err(error),
@@ -1127,10 +1147,22 @@ impl Inner {
                     .map_err(|e| usage_out_of_range(&self.endpoint.name, &e))?,
             )
             .await?;
-        self.observe_usage(host, request, purpose, &raw_usage, &normalized, started)
-            .await?;
-        self.settle(host, reservation, ended, &raw_usage, &normalized)
-            .await?;
+        self.observe_usage(
+            host,
+            request,
+            purpose,
+            Counted::reported(&raw_usage, &normalized),
+            started,
+        )
+        .await?;
+        self.settle(
+            host,
+            reservation,
+            ended,
+            Counted::reported(&raw_usage, &normalized),
+            None,
+        )
+        .await?;
         let finish = choice.get("finish_reason");
         let count = |key: &str| normalized.get(key).and_then(Value::as_i64).unwrap_or(0);
         Ok(LLMResponse {
@@ -1156,6 +1188,28 @@ impl Inner {
     }
 }
 
+/// A call's usage as it is observed and settled: as the server reported it
+/// (`raw`) and as the core reads it (`normalized`), and whether `normalized`
+/// is the adapter's estimate, made for a stream the loop cut before the
+/// server reported any.
+#[derive(Clone, Copy)]
+struct Counted<'a> {
+    raw: &'a Map<String, Value>,
+    normalized: &'a Map<String, Value>,
+    estimated: bool,
+}
+
+impl<'a> Counted<'a> {
+    /// What the server reported.
+    fn reported(raw: &'a Map<String, Value>, normalized: &'a Map<String, Value>) -> Self {
+        Self {
+            raw,
+            normalized,
+            estimated: false,
+        }
+    }
+}
+
 /// How one admitted call is ending: settled, or which way it failed. Shared
 /// with the guard that releases from a task when a call is dropped.
 #[derive(Debug, Default)]
@@ -1164,6 +1218,10 @@ struct SpendState {
     refused: AtomicBool,
     /// The reservation was handed back (or is being); once.
     released: AtomicBool,
+    /// The call's usage went to the observer (and the settlement), as
+    /// reported or, for a stream the loop cut before the server reported it,
+    /// as estimated.
+    reported: AtomicBool,
 }
 
 impl SpendState {
@@ -1643,6 +1701,7 @@ impl OpenAiStream {
             repair_partial_arguments: caps.repair_partial_arguments,
             keep_reasoning_details: caps.replay_reasoning_details,
             text_tool_calls: caps.text_tool_calls.clone(),
+            close_finished_calls_after: request.close_finished_tool_calls_after,
         });
         Self {
             inner,
@@ -1756,13 +1815,13 @@ impl OpenAiStream {
                             .map_err(|e| usage_out_of_range(&self.inner.endpoint.name, &e))?,
                     )
                     .await?;
+                self.ended.reported.store(true, Ordering::SeqCst);
                 self.inner
                     .observe_usage(
                         host,
                         &self.request,
                         CallPurpose::Stream,
-                        &raw,
-                        &normalized,
+                        Counted::reported(&raw, &normalized),
                         self.started,
                     )
                     .await?;
@@ -1771,7 +1830,13 @@ impl OpenAiStream {
                 // yield would then never run.
                 let reservation = self.reservation.clone();
                 self.inner
-                    .settle(host, reservation.as_deref(), &self.ended, &raw, &normalized)
+                    .settle(
+                        host,
+                        reservation.as_deref(),
+                        &self.ended,
+                        Counted::reported(&raw, &normalized),
+                        None,
+                    )
                     .await?;
                 let mut usage = ProviderDelta::new(ProviderDeltaKind::Usage);
                 usage.usage = Some(normalized.clone());
@@ -2162,6 +2227,115 @@ impl OpenAiStream {
         self.release(host).await?;
         closed
     }
+
+    /// `await stream.aclose()` while the loop's own task closes it as a
+    /// stream cut (`stream_cut_notice()` is the notice): the response is
+    /// closed, a call the model had written to is settled
+    /// ([`settle_cut`](Self::settle_cut)) and what is still not settled is
+    /// released. The notice records what was settled.
+    pub async fn close_cut(
+        &mut self,
+        host: &Host,
+        notice: &mut StreamCutNotice,
+    ) -> Result<(), PortError> {
+        self.attend(host);
+        let started = !matches!(self.phase, Phase::Fresh);
+        self.phase = Phase::Done;
+        self.queue.clear();
+        let closed = self.end_reading(host).await;
+        // `except GeneratorExit` of `_stream`: only a stream that had begun.
+        if started {
+            self.settle_cut(host, notice).await?;
+        }
+        self.release(host).await?;
+        closed
+    }
+
+    /// `_settle_cut`: account for a stream the loop cut once the model had
+    /// written something.
+    ///
+    /// The usage the server already reported is observed and settled as it
+    /// stands. A stream cut while the model was still writing has none, so it
+    /// is settled with the adapter's estimate: the prompt as `estimate_spend`
+    /// sizes it and the output written so far, observed and settled as
+    /// `estimated` and incomplete. A stream cut before any output is left to
+    /// the release: nothing is known about it. What was settled is recorded
+    /// on `notice`, so the loop charges the run the same numbers. When the
+    /// server sent no finish, the settlement carries the loop's
+    /// (`notice.finish_reason`).
+    async fn settle_cut(
+        &mut self,
+        host: &Host,
+        notice: &mut StreamCutNotice,
+    ) -> Result<(), PortError> {
+        if self.ended.reported.load(Ordering::SeqCst) {
+            return Ok(());
+        }
+        let raw = self.assembler.usage.clone().unwrap_or_default();
+        let estimated = raw.is_empty();
+        let normalized = if raw.is_empty() {
+            let written = self.assembler.generated_text();
+            if written.is_empty() {
+                return Ok(());
+            }
+            let estimate = self
+                .inner
+                .estimate_spend(host, &self.request, &self.body, CallPurpose::Stream)
+                .await?;
+            let output_tokens = 1.max(self.inner.estimate(written));
+            let mut usage = Map::new();
+            for (key, value) in [
+                ("input_tokens", estimate.prompt_tokens),
+                ("output_tokens", output_tokens),
+                ("cache_read_tokens", 0),
+                ("cache_read_input_tokens", 0),
+                ("cache_creation_input_tokens", 0),
+                ("reasoning_tokens", 0),
+                ("total_tokens", estimate.prompt_tokens + output_tokens),
+            ] {
+                usage.insert(key.into(), Value::from(value));
+            }
+            self.inner.priced(host, &self.request, usage).await?
+        } else {
+            let usage = normalize_usage(&raw)
+                .map_err(|e| usage_out_of_range(&self.inner.endpoint.name, &e))
+                .map_err(ProviderError::into_port)?;
+            self.inner.priced(host, &self.request, usage).await?
+        };
+        self.ended.reported.store(true, Ordering::SeqCst);
+        notice.usage = Some(normalized.clone());
+        notice.estimated = estimated;
+        let counted = Counted {
+            raw: &raw,
+            normalized: &normalized,
+            estimated,
+        };
+        self.inner
+            .observe_usage(
+                host,
+                &self.request,
+                CallPurpose::Stream,
+                counted,
+                self.started,
+            )
+            .await?;
+        let reservation = self.reservation.clone();
+        self.inner
+            .settle(
+                host,
+                reservation.as_deref(),
+                &self.ended,
+                counted,
+                // When the server sent no finish, the settlement carries the
+                // loop's.
+                if self.assembler.finish_reason.is_some() {
+                    None
+                } else {
+                    notice.finish_reason.as_deref()
+                },
+            )
+            .await
+    }
 }
 
 impl PortStream<StreamItem> for OpenAiStream {
@@ -2174,6 +2348,16 @@ impl PortStream<StreamItem> for OpenAiStream {
     fn aclose<'a>(&'a mut self, cx: &CallCx) -> PortFuture<'a, ()> {
         host::run(Some(Arc::clone(cx.scope())), move |host| async move {
             self.close(&host).await
+        })
+    }
+
+    fn aclose_cut<'a>(
+        &'a mut self,
+        cx: &CallCx,
+        notice: &'a mut StreamCutNotice,
+    ) -> PortFuture<'a, ()> {
+        host::run(Some(Arc::clone(cx.scope())), move |host| async move {
+            self.close_cut(&host, notice).await
         })
     }
 }

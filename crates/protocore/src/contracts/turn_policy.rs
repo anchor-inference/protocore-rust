@@ -2,7 +2,7 @@
 // License, v. 2.0. If a copy of the MPL was not distributed with this
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
-//! Translation of protocore/contracts/turn_policy.py @ 0e80b0c: where a
+//! Translation of protocore/contracts/turn_policy.py @ bd26cea: where a
 //! product decision about a turn may live. `ITurnState` and `ITurnPolicy`
 //! are port traits (`crate::ports::policy`); this module holds the values a
 //! consultation carries.
@@ -22,6 +22,11 @@ use crate::ports::PortError;
 use crate::ports::contract::TurnEvent;
 use crate::ports::drive::PortStream;
 use crate::ports::policy::TurnState;
+
+/// `TurnContext.stream_cut_reason` of a round the run stopped reading because
+/// it had only reasoned, up to `reasoning_only_stream_cut_ratio` of its output
+/// cap, without beginning an answer or a tool call.
+pub const STREAM_CUT_REASONING_ONLY: &str = "reasoning_only";
 
 str_enum!(
     /// The seams of one turn at which policies are consulted.
@@ -230,6 +235,13 @@ pub struct TurnContext {
     pub pending_tool_calls: Vec<ToolCall>,
     /// How the round ended, as the provider reported it.
     pub finish_reason: String,
+    /// Why the run stopped reading the round before the provider ended it.
+    /// [`STREAM_CUT_REASONING_ONLY`] is a round that had only reasoned; its
+    /// `finish_reason` reads `length` although the output cap was never
+    /// reached. `None` is either a round read to its end or one cut by the
+    /// tool-call watch (`stream_tool_call_cut_enabled`), which names no
+    /// reason; such a round finishes as `tool_use`.
+    pub stream_cut_reason: Option<String>,
     /// What the stream attempt raised, at the seam that answers for it.
     pub stream_error: Option<PortError>,
     /// How much reasoning it produced, in characters.
@@ -276,6 +288,7 @@ impl TurnContext {
             tool_calls_pending: false,
             pending_tool_calls: Vec::new(),
             finish_reason: String::new(),
+            stream_cut_reason: None,
             stream_error: None,
             reasoning_chars: 0,
             tool_results_ready: false,
@@ -313,6 +326,7 @@ impl fmt::Debug for TurnContext {
             .field("turn_budget", &self.turn_budget)
             .field("tool_calls_pending", &self.tool_calls_pending)
             .field("finish_reason", &self.finish_reason)
+            .field("stream_cut_reason", &self.stream_cut_reason)
             .field("reasoning_chars", &self.reasoning_chars)
             .field("tool_results_ready", &self.tool_results_ready)
             .field("dispatched_tools", &self.dispatched_tools)

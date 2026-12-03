@@ -144,7 +144,10 @@ def _results(engine: QueryEngine) -> list[Any]:
 async def test_a_length_cut_fan_out_runs_no_more_than_the_per_message_limit() -> None:
     note = _Note()
     llm = _Scripted(_fan_out(30, cut=True, stop="length"), _answer())
-    engine = _engine(llm, note, max_tool_calls_per_turn=4)
+    # The stream is read to its end: what the admission does with the whole
+    # message is what is asked here (the cut that stops the read is
+    # test_stream_cut_provider.py's).
+    engine = _engine(llm, note, max_tool_calls_per_turn=4, stream_tool_call_cut_enabled=False)
     await _run(engine)
     assert note.invocations == 4
     results = _results(engine)
@@ -158,7 +161,7 @@ async def test_a_length_cut_fan_out_runs_no_more_than_the_per_message_limit() ->
 async def test_a_batch_is_trimmed_to_what_the_run_budget_has_left() -> None:
     note = _Note()
     llm = _Scripted(_fan_out(6, cut=False, stop="tool_use"), _answer(), _answer())
-    engine = _engine(llm, note, leader_tool_call_soft_cap=2)
+    engine = _engine(llm, note, leader_tool_call_soft_cap=2, stream_tool_call_cut_enabled=False)
     await _run(engine)
     assert note.invocations == 2
     refused = [r.content for r in _results(engine) if r.is_error]

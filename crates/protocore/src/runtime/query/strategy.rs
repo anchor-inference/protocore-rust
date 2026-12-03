@@ -296,6 +296,14 @@ impl PortStream<ProviderDelta> for WatchedPlanStream {
     fn aclose<'a>(&'a mut self, cx: &CallCx) -> crate::ports::PortFuture<'a, ()> {
         self.stream.aclose(cx)
     }
+
+    fn aclose_cut<'a>(
+        &'a mut self,
+        cx: &CallCx,
+        notice: &'a mut crate::contracts::llm::StreamCutNotice,
+    ) -> crate::ports::PortFuture<'a, ()> {
+        self.stream.aclose_cut(cx, notice)
+    }
 }
 
 /// Where the strategy's events go: the drive, like every event of the turn.

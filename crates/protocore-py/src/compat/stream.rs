@@ -20,12 +20,15 @@ use std::pin::Pin;
 use std::sync::Arc;
 use std::task::{Context, Poll};
 
+use protocore::contracts::llm::StreamCutNotice;
 use protocore::exec::cancel::Interruptible;
 use protocore::ports::drive::{CallCx, DriveScope, PortStream};
 use protocore::ports::{PortError, PortFuture, ready};
 use pyo3::prelude::*;
 
+use super::convert::FromHost;
 use super::host::drive_of;
+use crate::bind::contracts_core::stream_cut::close_as_cut;
 use crate::rt::host_call::HostCall;
 use crate::rt::host_error::port_error_from_py;
 
@@ -192,6 +195,68 @@ impl<T: Send + 'static> PortStream<T> for HostStream<T> {
             },
             |_py, _value| Ok(()),
         ))
+    }
+
+    fn aclose_cut<'a>(
+        &'a mut self,
+        cx: &CallCx,
+        notice: &'a mut StreamCutNotice,
+    ) -> PortFuture<'a, ()> {
+        if self.done {
+            return ready(Ok(()));
+        }
+        self.done = true;
+        let Some(drive) = drive_of(cx) else {
+            return ready(Err(no_drive()));
+        };
+        let it = self.it.clone();
+        let finish_reason = notice.finish_reason.clone();
+        let call = drive.inline(
+            move |py| Ok(close_as_cut(py, it.bind(py), finish_reason.as_deref())?.unbind()),
+            |py, value| {
+                let (usage, estimated) = value
+                    .extract::<(Bound<'_, PyAny>, bool)>()
+                    .map_err(|err| port_error_from_py(py, err))?;
+                let usage = Option::<serde_json::Map<String, serde_json::Value>>::from_host(&usage)
+                    .map_err(|err| port_error_from_py(py, err))?;
+                Ok((usage, estimated))
+            },
+        );
+        Box::pin(CutClose { call, notice })
+    }
+}
+
+/// What a host's stream recorded on the notice of its close as a stream cut:
+/// the usage it accounted for and whether that was an estimate.
+type Recorded = (Option<serde_json::Map<String, serde_json::Value>>, bool);
+
+/// `aclose()` of a host's stream under `closing_as_stream_cut(notice)`: the
+/// notice is recorded on `notice` once the host's close ended.
+struct CutClose<'a> {
+    call: HostCall<Recorded>,
+    notice: &'a mut StreamCutNotice,
+}
+
+impl Future for CutClose<'_> {
+    type Output = Result<(), PortError>;
+
+    fn poll(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Self::Output> {
+        let this = &mut *self;
+        match Pin::new(&mut this.call).poll(cx) {
+            Poll::Pending => Poll::Pending,
+            Poll::Ready(Err(error)) => Poll::Ready(Err(error)),
+            Poll::Ready(Ok((usage, estimated))) => {
+                this.notice.usage = usage;
+                this.notice.estimated = estimated;
+                Poll::Ready(Ok(()))
+            }
+        }
+    }
+}
+
+impl Interruptible for CutClose<'_> {
+    fn interrupt(mut self: Pin<&mut Self>) {
+        Pin::new(&mut self.call).interrupt();
     }
 }
 

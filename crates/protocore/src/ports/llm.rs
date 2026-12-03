@@ -197,4 +197,14 @@ impl UniformStream {
     pub async fn aclose(&mut self, cx: &CallCx) -> Result<(), PortError> {
         self.inner.aclose(cx).await
     }
+
+    /// `aclose()` of the provider's stream as a stream cut
+    /// ([`PortStream::aclose_cut`]).
+    pub async fn aclose_cut(
+        &mut self,
+        cx: &CallCx,
+        notice: &mut crate::contracts::llm::StreamCutNotice,
+    ) -> Result<(), PortError> {
+        self.inner.aclose_cut(cx, notice).await
+    }
 }

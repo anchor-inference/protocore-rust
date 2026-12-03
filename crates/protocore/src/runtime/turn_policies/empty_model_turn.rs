@@ -2,13 +2,15 @@
 // License, v. 2.0. If a copy of the MPL was not distributed with this
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
-//! Translation of protocore/runtime/turn_policies/empty_model_turn.py @ 0e80b0c.
+//! Translation of protocore/runtime/turn_policies/empty_model_turn.py @ bd26cea.
 //!
 //! A round that came back with nothing usable in it.
 //!
 //! Reasoning-only rounds cut by the output cap are retried without retaining
 //! the incomplete reasoning: effort is lowered, then thinking is disabled when
-//! the run mode permits it. A reasoning-only round the model ended itself is
+//! the run mode permits it. A reasoning-only round the run itself stopped
+//! reading short of the cap is retried the same way, without the note that
+//! says the limit was reached. A reasoning-only round the model ended itself is
 //! given the reasoning back plus a short prompt to continue. A round with
 //! nothing at all, arriving straight after tool results, is a model treating
 //! the tool result as the last word: it is handed an API-valid pair - an empty
@@ -42,7 +44,9 @@ use super::{
     StateChangeEmitter, await_port, llm_port_error,
 };
 use crate::contracts::llm::{LlmError, LlmErrorKind};
-use crate::contracts::turn_policy::{TurnContext, TurnCoordinate, TurnDirective};
+use crate::contracts::turn_policy::{
+    STREAM_CUT_REASONING_ONLY, TurnContext, TurnCoordinate, TurnDirective,
+};
 use crate::ports::PortError;
 use crate::ports::drive::CallCx;
 use crate::ports::policy::TurnState;
@@ -63,10 +67,14 @@ pub type ReasoningCutStep =
 /// (`ReasoningCutRestore`).
 pub type ReasoningCutRestore = RunFn<()>;
 
-/// The event for a reasoning-cut retry (`ReasoningCutEvent(engine, round,
-/// control_change, reasoning_chars)`).
+/// The event that says a reasoning-only cut is retried (`ReasoningCutEvent(engine,
+/// round, control_change, reasoning_chars, stream_cut_reason)`): the round, the
+/// control change, the reasoning produced, and why the run cut the round short
+/// (`None` when the output cap did).
 pub type ReasoningCutEvent = Arc<
-    dyn Fn(&CallCx, &dyn TurnState, i64, &str, i64) -> Result<TurnEvent, PortError> + Send + Sync,
+    dyn Fn(&CallCx, &dyn TurnState, i64, &str, i64, Option<&str>) -> Result<TurnEvent, PortError>
+        + Send
+        + Sync,
 >;
 
 /// The callables [`EmptyModelTurnPolicy`] is built from, by their names in the
@@ -184,7 +192,12 @@ impl EmptyModelTurnPolicy {
         if round <= engine.rc(cx)?.reasoning_length_cut_retries {
             let control_change = (args.reasoning_cut_step)(cx, engine, round)?;
             if let Some(control_change) = control_change {
-                if round == 1 {
+                // The nudge tells the model it reached its output limit, which is
+                // only true at the cap. A round the run cut short of it is
+                // retried on the control change alone.
+                if round == 1
+                    && turn.stream_cut_reason.as_deref() != Some(STREAM_CUT_REASONING_ONLY)
+                {
                     (args.append_reasoning_cut_nudge)(cx, engine)?;
                 }
                 turn.outcome.with(|outcome| {
@@ -198,6 +211,7 @@ impl EmptyModelTurnPolicy {
                     round,
                     &control_change,
                     turn.reasoning_chars,
+                    turn.stream_cut_reason.as_deref(),
                 )?)
                 .await?;
                 return Ok(());

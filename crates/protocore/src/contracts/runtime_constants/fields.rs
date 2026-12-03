@@ -250,6 +250,8 @@ pub struct LoopConstants {
     pub tool_call_fan_out_cut_text: String,
     /// What the call that the output limit cut is answered with when the wind-down in force has withdrawn every tool its message names, whether or not the message held other calls: there is nothing to make fewer of, and a resume would ask for calls that are refused again, so the message closes and the wind-down carries on. ``{tool}`` is the cut call's tool. Empty string restores the default. Per-tenant overridable.
     pub tool_call_cut_alone_text: String,
+    /// Stop reading a model message's stream once it has completed more tool calls than the admission would run in it: more than ``max_tool_calls_per_turn`` leaves room for, or than the run's tool-call budget has left. The provider request is closed, so the model stops generating calls that would only be refused (a message of over a hundred calls took a minute and the whole output cap to write). The calls kept are every call the admission would have run and the first one past them, which is answered with the usual refusal; nothing the admission would run is dropped or reordered, the message goes on as one that made tool calls, and the next message has a limit of its own. A message within the limits streams exactly as with this off; one that inherits another's count (the re-ask of a call the output cap cut, or the resume of the same message), or that comes while a wind-down is in force, is read to its end. False reads every stream to its end; the admission still refuses the calls past the limit.
+    pub stream_tool_call_cut_enabled: bool,
     /// BM25F weight of a tool's name, split into its words, in tool retrieval. The field weights were chosen together by cross-validation over a labelled set of English and Russian queries against a catalogue of about 700 tools; move one and the others stop being the best fit.
     pub tool_retrieval_name_weight: f64,
     /// BM25F weight of a tool's search_hint in tool retrieval. 1.0 is the best value with the query-expansion lexicon on; with the lexicon off (tool_retrieval_lexicon_weight = 0) 2.0 does better, because the hint is then the only Russian text a tool has. A heavier hint with the lexicon on lets a host's hinted tools pull Russian queries away from unhinted third-party tools.
@@ -548,6 +550,8 @@ pub struct LoopConstants {
     pub reasoning_length_cut_nudge_text: String,
     /// Allow reasoning-only length-cut recovery to disable thinking after lowering reasoning effort. Deep mode remains unchanged.
     pub reasoning_length_cut_disable_thinking: bool,
+    /// Stop reading a model message once it has streamed floor(ratio x the request's max_tokens) reasoning tokens with no answer text and no tool call and goes on reasoning, and recover it as a reasoning-only length cut there instead of at the output cap. The reasoning that reaches the limit is read into the message; the stream stops at the next reasoning delta, so an answer or a tool call that follows it is read as usual, as is one that begins in the same provider chunk as a reasoning delta (ProviderDelta.answer_follows). The tokens are the run's own character-based estimate of the reasoning text, not the provider's count; it can differ from the provider's by 20-30 % either way depending on the language of the reasoning, so the same ratio cuts Russian or CJK reasoning at a different real length than English. The provider request is closed and the round is retried with the next control change of the reasoning-only recovery (``reasoning_length_cut_retries``, ``reasoning_length_cut_disable_thinking``): effort lowered, then thinking off. Unlike a cut at the output cap, no ``reasoning_length_cut_nudge_text`` is appended, because the message did not reach its limit, and a cut at the cap later in the same message gets none either: the nudge goes only with a first retry made at the cap. A message is only watched when that recovery would retry it: thinking is on for the request, the run is not in deep mode, it is not forcing its terminal call, a retry is left and it has a control to change. Once any answer text or tool call has started the message is read to its end, however long it reasoned. A ratio whose limit is a handful of tokens cuts nearly every reasoning message at its second reasoning delta; a limit below one token watches nothing. 0 (the default) reads every message to its end.
+    pub reasoning_only_stream_cut_ratio: f64,
     /// Death-spiral guard — when ``True`` (the default) the engine SKIPS Stop / SessionEnd hooks on terminal cause ``llm_provider_error`` (any of LLMProviderError, LLMStreamIdleError, post-retry LLMContextWindowExceeded, MaxOutputTokensExhausted). Prevents broken-provider runs from cascading through error-only hooks. Set to ``False`` for diagnostic deployments where Stop hooks SHOULD see the LLM error (e.g. error-classifier hooks).
     pub skip_terminal_hooks_on_llm_error: bool,
     /// Kill-switch for the finalization gate. When True, the executor invokes ``verify_declared_deliverables`` + ``decide_finalization`` during ``_finalise_run``, AND passes the model-facing ``\<finalization_contract>`` JSON TEMPLATE block (``build_finalization_contract_block``) into the leader system prompt. The gate's verdict (``completed`` / ``partial`` / ``failed`` / ``unknown``) SUPERSEDES the tool-errors-count downgrade when ``declared_deliverables`` is non-empty. Default is False: the prose ``\<finalization_contract>`` template made models declare deliverables then ``end_turn`` WITHOUT calling Write and leaked the raw XML into the chat as plain text. With the default off the contract block is no longer injected and the gate short-circuits to ``None`` so terminal completed/partial classification falls back to the tool-errors heuristic — which works normally WITHOUT any contract (``verify_declared_deliverables`` returns ``None``, ``apply_finalization_decision`` passes ``terminal_status`` through, ``build_finalization_contract_event_for_run`` emits no event). The typed ``Finalize`` tool (``agent_finalize_tool_as_terminal``) remains the opt-in replacement. Set True per-tenant via the Constants page to restore the gate + the prose template block.
@@ -815,6 +819,7 @@ impl Default for LoopConstants {
             tool_call_budget_refusal_text: "Not run: tool-call budget for this run is spent.".to_string(),
             tool_call_fan_out_cut_text: "Not run: {tool} was cut off by the output limit after {count} complete tool calls in this message. Make fewer calls per message.".to_string(),
             tool_call_cut_alone_text: "Not run: {tool} was cut off by the output limit, and this run no longer accepts calls to it. Answer with what you have.".to_string(),
+            stream_tool_call_cut_enabled: true,
             tool_retrieval_name_weight: 1.0,
             tool_retrieval_search_hint_weight: 1.0,
             tool_retrieval_summary_weight: 1.0,
@@ -964,6 +969,7 @@ impl Default for LoopConstants {
             reasoning_length_cut_retries: 2,
             reasoning_length_cut_nudge_text: "Your previous response reached the output token limit while still reasoning, before it produced an answer or a tool call, so it was discarded. Respond more concisely: think briefly, then give the answer or exactly one tool call.".to_string(),
             reasoning_length_cut_disable_thinking: true,
+            reasoning_only_stream_cut_ratio: 0.0,
             skip_terminal_hooks_on_llm_error: true,
             finalization_gate_enabled: false,
             tool_preconditions_enabled: false,
@@ -1074,7 +1080,7 @@ impl Default for LoopConstants {
 }
 
 /// The name of every field, in declaration order.
-pub const FIELD_NAMES: [&str; 302] = [
+pub const FIELD_NAMES: [&str; 304] = [
     "model_context_window",
     "compaction_trigger_ratio",
     "provider_reserves_output_in_context_window",
@@ -1123,6 +1129,7 @@ pub const FIELD_NAMES: [&str; 302] = [
     "tool_call_budget_refusal_text",
     "tool_call_fan_out_cut_text",
     "tool_call_cut_alone_text",
+    "stream_tool_call_cut_enabled",
     "tool_retrieval_name_weight",
     "tool_retrieval_search_hint_weight",
     "tool_retrieval_summary_weight",
@@ -1272,6 +1279,7 @@ pub const FIELD_NAMES: [&str; 302] = [
     "reasoning_length_cut_retries",
     "reasoning_length_cut_nudge_text",
     "reasoning_length_cut_disable_thinking",
+    "reasoning_only_stream_cut_ratio",
     "skip_terminal_hooks_on_llm_error",
     "finalization_gate_enabled",
     "tool_preconditions_enabled",
@@ -1552,6 +1560,10 @@ impl LoopConstants {
             tool_call_cut_alone_text: reader.string(
                 "tool_call_cut_alone_text",
                 defaults.tool_call_cut_alone_text,
+            ),
+            stream_tool_call_cut_enabled: reader.boolean(
+                "stream_tool_call_cut_enabled",
+                defaults.stream_tool_call_cut_enabled,
             ),
             tool_retrieval_name_weight: reader.float(
                 "tool_retrieval_name_weight",
@@ -2101,6 +2113,10 @@ impl LoopConstants {
                 "reasoning_length_cut_disable_thinking",
                 defaults.reasoning_length_cut_disable_thinking,
             ),
+            reasoning_only_stream_cut_ratio: reader.float(
+                "reasoning_only_stream_cut_ratio",
+                defaults.reasoning_only_stream_cut_ratio,
+            ),
             skip_terminal_hooks_on_llm_error: reader.boolean(
                 "skip_terminal_hooks_on_llm_error",
                 defaults.skip_terminal_hooks_on_llm_error,
@@ -2622,6 +2638,10 @@ impl LoopConstants {
             tool_call_cut_alone_text: reader.string(
                 "tool_call_cut_alone_text",
                 base.tool_call_cut_alone_text.clone(),
+            ),
+            stream_tool_call_cut_enabled: reader.boolean(
+                "stream_tool_call_cut_enabled",
+                base.stream_tool_call_cut_enabled,
             ),
             tool_retrieval_name_weight: reader.float(
                 "tool_retrieval_name_weight",
@@ -3161,6 +3181,10 @@ impl LoopConstants {
                 "reasoning_length_cut_disable_thinking",
                 base.reasoning_length_cut_disable_thinking,
             ),
+            reasoning_only_stream_cut_ratio: reader.float(
+                "reasoning_only_stream_cut_ratio",
+                base.reasoning_only_stream_cut_ratio,
+            ),
             skip_terminal_hooks_on_llm_error: reader.boolean(
                 "skip_terminal_hooks_on_llm_error",
                 base.skip_terminal_hooks_on_llm_error,
@@ -3643,6 +3667,9 @@ impl LoopConstants {
             "tool_call_cut_alone_text" => {
                 reader.string("tool_call_cut_alone_text", String::new());
             }
+            "stream_tool_call_cut_enabled" => {
+                reader.boolean("stream_tool_call_cut_enabled", false);
+            }
             "tool_retrieval_name_weight" => {
                 reader.float("tool_retrieval_name_weight", 0.0);
             }
@@ -4098,6 +4125,9 @@ impl LoopConstants {
             }
             "reasoning_length_cut_disable_thinking" => {
                 reader.boolean("reasoning_length_cut_disable_thinking", false);
+            }
+            "reasoning_only_stream_cut_ratio" => {
+                reader.float("reasoning_only_stream_cut_ratio", 0.0);
             }
             "skip_terminal_hooks_on_llm_error" => {
                 reader.boolean("skip_terminal_hooks_on_llm_error", false);
@@ -5331,6 +5361,12 @@ impl LoopConstants {
         );
         check_bounds(
             errors,
+            "reasoning_only_stream_cut_ratio",
+            self.reasoning_only_stream_cut_ratio,
+            &[Bound::Ge(0.0, "0"), Bound::Lt(1.0, "1")],
+        );
+        check_bounds(
+            errors,
             "empty_completion_guard_max_redrives",
             self.empty_completion_guard_max_redrives,
             &[Bound::Ge(0, "0")],
@@ -5632,7 +5668,7 @@ pub const DECLARED_EXTRAS: [(&str, &str); 3] = [
 
 /// Every constraint a field declares (`Field(gt=...)` and the like), as
 /// the field, the keyword and the value as the declaration writes it.
-pub const DECLARED_CONSTRAINTS: [(&str, &str, &str); 240] = [
+pub const DECLARED_CONSTRAINTS: [(&str, &str, &str); 242] = [
     ("model_context_window", "gt", "0"),
     ("compaction_trigger_ratio", "gt", "0.0"),
     ("compaction_trigger_ratio", "le", "1.0"),
@@ -5829,6 +5865,8 @@ pub const DECLARED_CONSTRAINTS: [(&str, &str, &str); 240] = [
     ("llm_stream_reasoning_idle_timeout_seconds", "gt", "0.0"),
     ("max_consecutive_empty_responses", "ge", "0"),
     ("reasoning_length_cut_retries", "ge", "0"),
+    ("reasoning_only_stream_cut_ratio", "ge", "0.0"),
+    ("reasoning_only_stream_cut_ratio", "lt", "1.0"),
     ("empty_completion_guard_max_redrives", "ge", "0"),
     ("terminal_tool_forced_max_attempts", "ge", "0"),
     ("finalize_prose_gate_min_chars", "ge", "0"),

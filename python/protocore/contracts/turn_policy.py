@@ -45,6 +45,7 @@ from collections.abc import AsyncIterator, Callable, Sequence
 from dataclasses import dataclass, field
 from enum import StrEnum
 from typing import TYPE_CHECKING, Any, Protocol, runtime_checkable
+from protocore._rs.contracts.turn_policy import STREAM_CUT_REASONING_ONLY as STREAM_CUT_REASONING_ONLY
 
 
 class TurnCoordinate(StrEnum):
@@ -210,6 +211,7 @@ class ITurnPolicy(Protocol):
 
 
 __all__ = [
+    "STREAM_CUT_REASONING_ONLY",
     "ITurnPolicy",
     "ITurnState",
     "TurnContext",

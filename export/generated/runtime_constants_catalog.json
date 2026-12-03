@@ -1,7 +1,7 @@
 {
  "source": "protocore/contracts/runtime_constants.py",
  "class": "LoopConstants",
- "field_count": 302,
+ "field_count": 304,
  "long_run_loop_guard": {
   "loop_guard_enabled": true,
   "loop_guard_identical_tool_limit": 30,
@@ -645,6 +645,14 @@
    "constraints": {},
    "json_schema_extra": null,
    "description": "What the call that the output limit cut is answered with when the wind-down in force has withdrawn every tool its message names, whether or not the message held other calls: there is nothing to make fewer of, and a resume would ask for calls that are refused again, so the message closes and the wind-down carries on. ``{tool}`` is the cut call's tool. Empty string restores the default. Per-tenant overridable."
+  },
+  {
+   "name": "stream_tool_call_cut_enabled",
+   "annotation": "bool",
+   "default": true,
+   "constraints": {},
+   "json_schema_extra": null,
+   "description": "Stop reading a model message's stream once it has completed more tool calls than the admission would run in it: more than ``max_tool_calls_per_turn`` leaves room for, or than the run's tool-call budget has left. The provider request is closed, so the model stops generating calls that would only be refused (a message of over a hundred calls took a minute and the whole output cap to write). The calls kept are every call the admission would have run and the first one past them, which is answered with the usual refusal; nothing the admission would run is dropped or reordered, the message goes on as one that made tool calls, and the next message has a limit of its own. A message within the limits streams exactly as with this off; one that inherits another's count (the re-ask of a call the output cap cut, or the resume of the same message), or that comes while a wind-down is in force, is read to its end. False reads every stream to its end; the admission still refuses the calls past the limit."
   },
   {
    "name": "tool_retrieval_name_weight",
@@ -2488,6 +2496,23 @@
    "constraints": {},
    "json_schema_extra": null,
    "description": "Allow reasoning-only length-cut recovery to disable thinking after lowering reasoning effort. Deep mode remains unchanged."
+  },
+  {
+   "name": "reasoning_only_stream_cut_ratio",
+   "annotation": "float",
+   "default": 0.0,
+   "constraints": {
+    "ge": {
+     "value": 0.0,
+     "text": "0.0"
+    },
+    "lt": {
+     "value": 1.0,
+     "text": "1.0"
+    }
+   },
+   "json_schema_extra": null,
+   "description": "Stop reading a model message once it has streamed floor(ratio x the request's max_tokens) reasoning tokens with no answer text and no tool call and goes on reasoning, and recover it as a reasoning-only length cut there instead of at the output cap. The reasoning that reaches the limit is read into the message; the stream stops at the next reasoning delta, so an answer or a tool call that follows it is read as usual, as is one that begins in the same provider chunk as a reasoning delta (ProviderDelta.answer_follows). The tokens are the run's own character-based estimate of the reasoning text, not the provider's count; it can differ from the provider's by 20-30 % either way depending on the language of the reasoning, so the same ratio cuts Russian or CJK reasoning at a different real length than English. The provider request is closed and the round is retried with the next control change of the reasoning-only recovery (``reasoning_length_cut_retries``, ``reasoning_length_cut_disable_thinking``): effort lowered, then thinking off. Unlike a cut at the output cap, no ``reasoning_length_cut_nudge_text`` is appended, because the message did not reach its limit, and a cut at the cap later in the same message gets none either: the nudge goes only with a first retry made at the cap. A message is only watched when that recovery would retry it: thinking is on for the request, the run is not in deep mode, it is not forcing its terminal call, a retry is left and it has a control to change. Once any answer text or tool call has started the message is read to its end, however long it reasoned. A ratio whose limit is a handful of tokens cuts nearly every reasoning message at its second reasoning delta; a limit below one token watches nothing. 0 (the default) reads every message to its end."
   },
   {
    "name": "skip_terminal_hooks_on_llm_error",
