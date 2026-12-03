@@ -44,7 +44,6 @@ loop's job (:func:`protocore.runtime.query._soft_stop_cause`); deciding what
 entering MEANS is this module's.
 """
 from __future__ import annotations
-from protocore._rs import _Unbuilt
 from collections.abc import Mapping
 from types import MappingProxyType
 from typing import TYPE_CHECKING, Final
@@ -70,13 +69,13 @@ from protocore._rs.runtime.soft_stop import CAUSE_PROVIDER_ERROR as CAUSE_PROVID
 from protocore._rs.runtime.soft_stop import CAUSE_MODEL_NO_PROGRESS as CAUSE_MODEL_NO_PROGRESS
 from protocore._rs.runtime.soft_stop import CAUSES as CAUSES
 from protocore._rs.runtime.soft_stop import FAILING_CAUSES as FAILING_CAUSES
-_REFUSAL_REASON_FIELD = _Unbuilt("protocore.runtime.soft_stop._REFUSAL_REASON_FIELD")
-CAUSE_REFUSAL_REASONS = _Unbuilt("protocore.runtime.soft_stop.CAUSE_REFUSAL_REASONS")
-REFUSAL_REASON_UNKNOWN = _Unbuilt("protocore.runtime.soft_stop.REFUSAL_REASON_UNKNOWN")
-refusal_reason = _Unbuilt("protocore.runtime.soft_stop.refusal_reason")
-refusal_message = _Unbuilt("protocore.runtime.soft_stop.refusal_message")
-record_refusal = _Unbuilt("protocore.runtime.soft_stop.record_refusal")
-report_refusals = _Unbuilt("protocore.runtime.soft_stop.report_refusals")
+from protocore._rs.runtime.soft_stop import _REFUSAL_REASON_FIELD as _REFUSAL_REASON_FIELD
+from protocore._rs.runtime.soft_stop import CAUSE_REFUSAL_REASONS as CAUSE_REFUSAL_REASONS
+from protocore._rs.runtime.soft_stop import REFUSAL_REASON_UNKNOWN as REFUSAL_REASON_UNKNOWN
+from protocore._rs.runtime.soft_stop import refusal_reason as refusal_reason
+from protocore._rs.runtime.soft_stop import refusal_message as refusal_message
+from protocore._rs.runtime.soft_stop import record_refusal as record_refusal
+from protocore._rs.runtime.soft_stop import report_refusals as report_refusals
 from protocore._rs.runtime.soft_stop import outcome_of as outcome_of
 from protocore._rs.runtime.soft_stop import STAGE_NONE as STAGE_NONE
 from protocore._rs.runtime.soft_stop import STAGE_NOTIFIED as STAGE_NOTIFIED

@@ -30,7 +30,6 @@ Lifecycle (one invocation = one turn):
  9. message_stop + state → COMPLETED (or AWAITING / CANCELLED / FAILED).
 """
 from __future__ import annotations
-from protocore._rs import _Unbuilt
 import asyncio
 import contextlib
 import hashlib
@@ -617,8 +616,8 @@ from protocore._rs.runtime.query import _maybe_seal_longfile_at_voluntary_finish
 from protocore._rs.runtime.query import _maybe_drive_longfile_convergence as _maybe_drive_longfile_convergence
 from protocore._rs.runtime.query import _terminal_only_enforced as _terminal_only_enforced
 from protocore._rs.runtime.query import _terminal_only_blocks as _terminal_only_blocks
-_count_refused_tool_call = _Unbuilt("protocore.runtime.query._count_refused_tool_call")
-_report_refused_tool_calls = _Unbuilt("protocore.runtime.query._report_refused_tool_calls")
+from protocore._rs.runtime.query import _count_refused_tool_call as _count_refused_tool_call
+from protocore._rs.runtime.query import _report_refused_tool_calls as _report_refused_tool_calls
 from protocore._rs.runtime.query import _terminal_only_error_message as _terminal_only_error_message
 from protocore._rs.runtime.query import _history_tool_result_is_terminal as _history_tool_result_is_terminal
 from protocore._rs.runtime.query import _rewrite_deferred_tool_result_events as _rewrite_deferred_tool_result_events

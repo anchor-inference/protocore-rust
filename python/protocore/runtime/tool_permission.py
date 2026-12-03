@@ -29,7 +29,6 @@ Result envelope: :class:`ToolPermissionDecision` carries an outcome
 stage for telemetry/audit.
 """
 from __future__ import annotations
-from protocore._rs import _Unbuilt
 from collections.abc import Iterable
 from dataclasses import dataclass, field
 from enum import StrEnum
@@ -65,7 +64,7 @@ from protocore._rs.runtime.tool_permission import SIDE_EFFECT_SANDBOX as SIDE_EF
 from protocore._rs.runtime.tool_permission import SIDE_EFFECT_HTTP as SIDE_EFFECT_HTTP
 from protocore._rs.runtime.tool_permission import SIDE_EFFECT_WORKSPACE as SIDE_EFFECT_WORKSPACE
 from protocore._rs.runtime.tool_permission import SIDE_EFFECT_STATE_ONLY as SIDE_EFFECT_STATE_ONLY
-_run_disabled_reason = _Unbuilt("protocore.runtime.tool_permission._run_disabled_reason")
+from protocore._rs.runtime.tool_permission import _run_disabled_reason as _run_disabled_reason
 from protocore._rs.runtime.tool_permission import side_effect_class_for_roles as side_effect_class_for_roles
 
 

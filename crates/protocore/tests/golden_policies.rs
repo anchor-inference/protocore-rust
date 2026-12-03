@@ -339,6 +339,7 @@ fn execution_profile_case(input: &Value) -> Value {
     let policy = ToolVisibilityPolicy {
         visible: vis.into_iter().collect(),
         blocked: blk.into_iter().collect(),
+        run_disabled: Default::default(),
         pinned: pin.into_iter().collect(),
         forced_pinned: forced.into_iter().collect(),
     };

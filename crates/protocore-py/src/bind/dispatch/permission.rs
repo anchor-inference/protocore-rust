@@ -21,16 +21,17 @@
 //! interpreter's own `urllib.parse.urlparse`, which also raises its own
 //! `ValueError`.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 use protocore::contracts::hooks::HookAction;
 use protocore::contracts::tool_registry::ToolVisibilityPolicy;
 use protocore::contracts::tool_roles::{ToolArgumentSlot, ToolRole};
 use protocore::runtime::tool_arguments::argument_names;
 use protocore::runtime::tool_permission::{
-    self as core, HookFacts, HttpDnsAllowlistPolicy, PermissionStage, SIDE_EFFECT_HTTP,
-    SIDE_EFFECT_SANDBOX, SIDE_EFFECT_STATE_ONLY, SIDE_EFFECT_WORKSPACE, ShellSafetyPolicyAdapter,
-    ToolPermissionDecision, ToolPermissionOutcome, UrlHost, WorkspacePathPolicy,
+    self as core, DisabledRefusalTexts, DisabledWording, HookFacts, HttpDnsAllowlistPolicy,
+    PermissionStage, SIDE_EFFECT_HTTP, SIDE_EFFECT_SANDBOX, SIDE_EFFECT_STATE_ONLY,
+    SIDE_EFFECT_WORKSPACE, ShellSafetyPolicyAdapter, ToolPermissionDecision, ToolPermissionOutcome,
+    UrlHost, WorkspacePathPolicy,
 };
 use protocore::safety::ShellPolicyVerdict;
 use protocore::safety::shell::DefaultShellSafetyPolicy;
@@ -42,6 +43,7 @@ use pyo3::types::{PyDict, PyFrozenSet, PyList, PySet, PyString, PyType};
 use super::post_init::post_init_dataclass;
 use super::widen;
 use crate::bind::adapters::then::{Next, coroutine};
+use crate::bind::contracts_core::support::getattr_opt;
 use crate::bind::leaves::{add_function, facade_attr, publish_lazy};
 use crate::native_dataclass;
 use crate::types::tool_roles::PyToolRoleMap;
@@ -537,14 +539,84 @@ fn never_delegated(roles: &Bound<'_, PyAny>, name: &str) -> PyResult<bool> {
     roles.call_method1("roles_of", (name,))?.contains(role)
 }
 
-/// The visibility policy's four sets, as the crate holds them.
+/// The visibility policy's sets and the run-disabled mapping, as the crate
+/// holds them. A name of the mapping is read when it is a string and its
+/// streak when it is an `int` that is not a `bool`; any other streak is a
+/// streak that was not recorded.
 fn visibility_of(policy: &Bound<'_, PyAny>) -> PyResult<ToolVisibilityPolicy> {
+    let mut run_disabled = BTreeMap::new();
+    if let Some(mapping) = getattr_opt(policy, "run_disabled")?
+        && !mapping.is_none()
+    {
+        for key in mapping.try_iter()? {
+            let key = key?;
+            let Ok(name) = key.cast::<PyString>() else {
+                continue;
+            };
+            let streak = mapping.get_item(&key)?;
+            let streak = if streak.is_instance_of::<pyo3::types::PyBool>() {
+                None
+            } else {
+                streak.extract::<i64>().ok()
+            };
+            run_disabled.insert(name.to_str()?.to_owned(), streak);
+        }
+    }
     Ok(ToolVisibilityPolicy {
         visible: string_set(&policy.getattr("visible")?)?,
         blocked: string_set(&policy.getattr("blocked")?)?,
+        run_disabled,
         pinned: string_set(&policy.getattr("pinned")?)?,
         forced_pinned: string_set(&policy.getattr("forced_pinned")?)?,
     })
+}
+
+/// `_run_disabled_reason(tool_name, streak, ctx)` (`tool_permission.py:99`).
+#[pyfunction]
+#[pyo3(name = "_run_disabled_reason")]
+fn run_disabled_reason_py(
+    tool_name: &str,
+    streak: Option<&Bound<'_, PyAny>>,
+    ctx: &Bound<'_, PyAny>,
+) -> PyResult<String> {
+    let streak = match streak {
+        Some(streak) if !streak.is_none() => Some(streak.str()?.to_string()),
+        _ => None,
+    };
+    let texts = disabled_texts_of(ctx)?;
+    // The count reads as `str(streak)`, whatever the streak is.
+    let (template, count) = match &streak {
+        None => (&texts.no_count, "None".to_owned()),
+        Some(count) => (&texts.with_count, count.clone()),
+    };
+    Ok(template
+        .replace("{tool}", tool_name)
+        .replace("{count}", &count))
+}
+
+/// `override_text(rc, name)` over `ctx.run_state.rc` of the host: a context
+/// without a run state or a state without constants gets the defaults.
+pub(super) fn disabled_texts_of(ctx: &Bound<'_, PyAny>) -> PyResult<DisabledRefusalTexts> {
+    let rc = match getattr_opt(ctx, "run_state")? {
+        Some(state) if !state.is_none() => state.getattr("rc")?,
+        _ => return Ok(DisabledRefusalTexts::defaults()),
+    };
+    let text = |name: &str| -> PyResult<String> {
+        let value = getattr_opt(&rc, name)?;
+        let value = value.as_ref().and_then(|v| v.cast::<PyString>().ok());
+        let value = match value {
+            Some(text) => Some(text.to_str()?.to_owned()),
+            None => None,
+        };
+        Ok(protocore::contracts::runtime_constants::text_or_default(
+            value.as_deref(),
+            name,
+        ))
+    };
+    Ok(DisabledRefusalTexts::new(
+        text("tool_disabled_refusal_text")?,
+        text("tool_disabled_refusal_text_no_count")?,
+    ))
 }
 
 /// What the hook stage reads off a `HookResult` of the host.
@@ -829,13 +901,22 @@ impl PyToolPermissionGate {
                 None => false,
             };
             let roles = gate.getattr("_roles")?;
-            let refused = core::whitelist_with(&name, &policy, allow_list.as_deref(), || {
-                if child {
-                    never_delegated(&roles, &name)
-                } else {
-                    Ok(false)
-                }
-            })?;
+            let texts = if policy.run_disabled.contains_key(&name) {
+                Some(disabled_texts_of(ctx)?)
+            } else {
+                None
+            };
+            let wording = texts
+                .as_ref()
+                .map_or(DisabledWording::Defaults, DisabledWording::Given);
+            let refused =
+                core::whitelist_with(&name, &policy, allow_list.as_deref(), &wording, || {
+                    if child {
+                        never_delegated(&roles, &name)
+                    } else {
+                        Ok(false)
+                    }
+                })?;
             if let Some(decision) = refused {
                 return Next::done(decision_object(py, &decision, None)?);
             }
@@ -954,6 +1035,7 @@ pub(super) fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
     ns.add_class::<PyWorkspacePathPolicy>()?;
     ns.add_class::<PyToolPermissionGate>()?;
     add_function(&ns, MODULE, wrap_pyfunction!(warn_once_py, &ns)?)?;
+    add_function(&ns, MODULE, wrap_pyfunction!(run_disabled_reason_py, &ns)?)?;
     add_function(&ns, MODULE, wrap_pyfunction!(session_grant_covers_py, &ns)?)?;
     add_function(
         &ns,

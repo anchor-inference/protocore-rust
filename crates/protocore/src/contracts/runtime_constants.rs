@@ -36,6 +36,35 @@ pub use fields::{
 /// A snapshot as the runtime passes it around.
 pub type SharedLoopConstants = Arc<LoopConstants>;
 
+/// `override_text(rc, name)`: the model-facing text constant `name` of `rc`,
+/// its default when blank.
+///
+/// A text the host overrides to the empty string, or to whitespace only,
+/// means "the default", not "say nothing": a refusal the model reads must say
+/// something.
+pub fn override_text(rc: &LoopConstants, name: &str) -> String {
+    text_or_default(rc.to_document().get(name).and_then(Value::as_str), name)
+}
+
+/// [`override_text`] over a value read from a duck-typed constants object:
+/// `value` when it is a string with something in it, else the default of
+/// `name` (an empty string for a name that has no text default).
+pub fn text_or_default(value: Option<&str>, name: &str) -> String {
+    if let Some(value) = value
+        && !value
+            .chars()
+            .all(crate::runtime::text_analysis::pystr::is_space)
+    {
+        return value.to_owned();
+    }
+    LoopConstants::default()
+        .to_document()
+        .get(name)
+        .and_then(Value::as_str)
+        .unwrap_or_default()
+        .to_owned()
+}
+
 /// The provider the host implements: the latest snapshot for a tenant.
 #[async_trait::async_trait]
 pub trait RuntimeConstantsProvider: Send + Sync {
@@ -231,32 +260,6 @@ impl LoopConstants {
             );
         }
         None
-    }
-}
-
-/// The model-facing text constant `name` of `rc`, its default when blank
-/// (`override_text`, `runtime_constants.py:4181`).
-///
-/// A text the host overrides to the empty string, or to whitespace only,
-/// means "the default", not "say nothing": a refusal the model reads must
-/// say something.
-pub fn override_text(rc: &LoopConstants, name: &str) -> String {
-    static DEFAULTS: std::sync::LazyLock<Map<String, Value>> =
-        std::sync::LazyLock::new(|| LoopConstants::default().to_document());
-    // `str.strip()` is empty: Python's whitespace, which also counts the
-    // four information separators.
-    let blank = |text: &str| {
-        text.chars()
-            .all(|c| c.is_whitespace() || ('\u{1c}'..='\u{1f}').contains(&c))
-    };
-    if let Some(Value::String(value)) = rc.to_document().get(name) {
-        if !blank(value) {
-            return value.clone();
-        }
-    }
-    match DEFAULTS.get(name) {
-        Some(Value::String(default)) => default.clone(),
-        _ => String::new(),
     }
 }
 

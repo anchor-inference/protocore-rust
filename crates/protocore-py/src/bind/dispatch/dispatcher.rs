@@ -577,6 +577,7 @@ struct Read {
     child_run: bool,
     preapproved: Option<String>,
     constants: DispatchConstants,
+    disabled_texts: Option<protocore::runtime::tool_permission::DisabledRefusalTexts>,
     roles: Arc<ToolRoleMap>,
     registry: Arc<dyn protocore::ports::tools::ToolRegistry>,
     hooks: Option<Arc<dyn protocore::ports::hooks::HookManager>>,
@@ -636,6 +637,11 @@ impl TurnBody for DispatchCall {
             &policy_obj,
             "protocore.contracts.tool_registry.ToolVisibilityPolicy",
         )?;
+        let disabled_texts = if policy.run_disabled.is_empty() {
+            None
+        } else {
+            Some(super::permission::disabled_texts_of(&ctx_obj)?)
+        };
         let timeout_seconds: i64 = args
             .get_item("timeout_seconds")?
             .ok_or_else(|| {
@@ -678,6 +684,7 @@ impl TurnBody for DispatchCall {
             child_run,
             preapproved,
             constants,
+            disabled_texts,
             roles: roles_of(me.roles.bind(py))?,
             registry: detect::tool_registry(me.registry.bind(py)),
             hooks: some(&me.hooks).map(|h| detect::hook_manager(&h)),
@@ -769,6 +776,7 @@ impl TurnBody for DispatchCall {
                 preapproved_tool_call_id: read.preapproved.as_deref(),
                 on_dispatch_start: on_start,
                 constants: Some(read.constants),
+                disabled_texts: read.disabled_texts.clone(),
                 argument_refusal: read.refusal.clone(),
                 visibility_policy_object: Some(read.policy_object.clone()),
                 admit_evidence: read.admit_given.then_some(

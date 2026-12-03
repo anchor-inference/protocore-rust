@@ -1791,7 +1791,20 @@ impl QueryEngine {
         policy
             .forced_pinned
             .extend(config.rc.tool_surface_forced_pins.iter().cloned());
-        let broken = self.with_state_host(|s| s.circuit_broken_tools.clone());
+        let (broken, trip_caps) = self.with_state_host(|s| {
+            (
+                s.circuit_broken_tools.clone(),
+                s.circuit_breaker_trip_caps.clone(),
+            )
+        });
+        // Derived from the breaker's own record and from nothing the host put
+        // on the base policy; a tool the host blocked as well keeps the
+        // host's wording.
+        policy.run_disabled = broken
+            .iter()
+            .filter(|name| !policy.blocked.contains(*name))
+            .map(|name| (name.clone(), trip_caps.get(name).copied()))
+            .collect();
         policy.blocked.extend(broken);
         let discovered = self.context_manager().discovered_tool_names();
         if !discovered.is_empty() {

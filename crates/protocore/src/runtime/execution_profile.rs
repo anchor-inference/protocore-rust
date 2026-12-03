@@ -85,6 +85,7 @@ pub fn apply_execution_profile(
     ToolVisibilityPolicy {
         visible,
         blocked,
+        run_disabled: policy.run_disabled.clone(),
         pinned,
         forced_pinned,
     }

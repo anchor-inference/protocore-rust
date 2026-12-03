@@ -115,7 +115,7 @@ field_only = true
 [[class]]
 name = "protocore.contracts.run_state.RunScopedState"
 frozen = false
-fields = ["rc", "root_run_id", "cancel_event", "tool_shared_state_lock", "run_work_ledger", "recovery_budget", "subagent_tree_budget", "subagent_tree_permit", "tool_call_soft_caps", "tool_call_soft_cap_state", "consecutive_error", "transport_down", "transport_down_injection_pending", "string_type", "satisfied_preconditions", "session_grants", "tool_error_counter", "adaptive_safety_band", "run_metadata", "host"]
+fields = ["rc", "root_run_id", "cancel_event", "tool_shared_state_lock", "run_work_ledger", "recovery_budget", "subagent_tree_budget", "subagent_tree_permit", "tool_call_soft_caps", "tool_call_soft_cap_state", "consecutive_error", "transport_down", "transport_down_injection_pending", "string_type", "satisfied_preconditions", "session_grants", "tool_error_counter", "refused_call_counter", "adaptive_safety_band", "run_metadata", "host"]
 field_only = false
 native_required = true
 

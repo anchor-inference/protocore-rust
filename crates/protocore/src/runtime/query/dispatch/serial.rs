@@ -45,7 +45,6 @@ use crate::runtime::events::envelope::TurnEvent;
 use crate::runtime::events::types::EventType;
 use crate::runtime::intent::{self, IntentRecord};
 use crate::runtime::query::stream::{forget_tool_name, tool_name_for};
-use crate::runtime::query::terminal::resolved_terminal_tool_name;
 use crate::runtime::query::{persist_snapshot, turn_event, yield_event};
 use crate::runtime::query_engine::history::this_run_messages;
 use crate::runtime::query_engine::{QueryEngine, TurnError};
@@ -709,12 +708,7 @@ pub async fn answer_with_group_rules_held(
 
 /// `_terminal_only_error_message(engine, tool_name)`.
 pub(super) fn terminal_only_error_message(engine: &QueryEngine, tool_name: &str) -> String {
-    let terminal = resolved_terminal_tool_name(engine)
-        .unwrap_or_else(|| "the configured terminal tool".to_owned());
-    format!(
-        "tool '{tool_name}' execution blocked: [terminal-only mode: deadline reached — call {terminal} \
-         now with your best-evidence answer]"
-    )
+    crate::runtime::query::terminal::terminal_only_error_message(engine, tool_name)
 }
 
 /// `_history_tool_result_is_terminal(engine, tool_call_id)` (`:10479`).
@@ -1800,6 +1794,7 @@ async fn dispatch_tool_in_step(
             preapproved_tool_call_id: preapproved.then_some(tool_call.id.as_str()),
             on_dispatch_start: on_start,
             constants: None,
+            disabled_texts: None,
             argument_refusal: None,
             visibility_policy_object: None,
             admit_evidence: Some(&admit),
