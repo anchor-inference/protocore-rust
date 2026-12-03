@@ -247,8 +247,20 @@ pub(crate) fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
     publish(
         m,
         "protocore.contracts.types",
+        "SESSION_SEED_ANSWER_METADATA_KEY",
+        protocore::contracts::types::SESSION_SEED_ANSWER_METADATA_KEY,
+    )?;
+    publish(
+        m,
+        "protocore.contracts.types",
         "SESSION_SEED_MASKED_FORM_METADATA_KEY",
         protocore::contracts::types::SESSION_SEED_MASKED_FORM_METADATA_KEY,
+    )?;
+    publish(
+        m,
+        "protocore.contracts.types",
+        "SESSION_SEED_MASK_METADATA_KEY",
+        protocore::contracts::types::SESSION_SEED_MASK_METADATA_KEY,
     )?;
     publish(
         m,

@@ -405,6 +405,12 @@ pub const COMPACTION_REFERENCE_METADATA_KEY: &str = "protocore.compaction_refere
 /// same session, BEFORE the new task's user turn.
 pub const SESSION_HISTORY_SEED_METADATA_KEY: &str = "protocore.session_history_seed";
 
+/// `Message.metadata` mark on each text-only assistant message a session seed carries: `true` on an
+/// answer, `false` on narration. An answer is an assistant message with text and no tool calls that
+/// no tool call or result follows before the next user message. A routine compaction pass reads
+/// the mark to choose which answers to leave as they were said.
+pub const SESSION_SEED_ANSWER_METADATA_KEY: &str = "protocore.session_seed_answer";
+
 /// `Message.metadata` entry on a message of a seed's newest, unmasked turns:
 /// the masked form the next seed would carry for that message, as
 /// `{"drop": bool, "message": <Message dumped in JSON mode, without metadata
@@ -417,6 +423,12 @@ pub const SESSION_HISTORY_SEED_METADATA_KEY: &str = "protocore.session_history_s
 /// work needs room, that turn gives way first, to exactly the bytes the next
 /// seed will carry it in.
 pub const SESSION_SEED_MASKED_FORM_METADATA_KEY: &str = "protocore.session_seed_masked_form";
+
+/// `ToolResultBlock.metadata` entry (`true`) on a tool output a session seed carried in masked: the
+/// block's content is the seed's own wording. The compaction ledger reads a mask in an operator's
+/// reply only where this flag is set, and in other seeded output wherever the flag is not `false`.
+/// A result of this run's own is never read for a mask.
+pub const SESSION_SEED_MASK_METADATA_KEY: &str = "protocore.session_seed_mask";
 
 /// The origin each known recovery kind stands for (`_ORIGIN_BY_RECOVERY_KIND`).
 pub const ORIGIN_BY_RECOVERY_KIND: &[(&str, MessageOrigin)] = &[
