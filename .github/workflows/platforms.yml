@@ -24,6 +24,8 @@ name: platforms
 on:
   workflow_call:
   workflow_dispatch:
+  push:
+    branches: [all-platforms]
 
 permissions:
   contents: read
