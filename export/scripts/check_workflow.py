@@ -7,8 +7,10 @@
     check_workflow.py            # exit 0: no problems; 1: the problems are listed
 
 ``.github/workflows/gate.yml`` (the gate, cut into jobs), ``wheels.yml`` (the
-manylinux wheels and their smoke, called by both), ``release.yml`` (a tag) and
-the composite action ``.github/actions/setup``. Static checks:
+manylinux wheels and their smoke, called by both), ``platforms.yml`` (the
+Windows and macOS wheels on hosted runners, called by the release and started
+by hand), ``release.yml`` (a tag) and the composite action
+``.github/actions/setup``. Static checks:
 
 * every file parses; the gate runs on pull requests and pushes to main, the
   release on tags ``v*``; every workflow's permissions are ``contents: read``;
@@ -55,11 +57,22 @@ the composite action ``.github/actions/setup``. Static checks:
   containers limits of their own, and smoke-tests every release wheel on
   cp312, cp313, cp314 and cp315 with ``scripts/gate_wheel_smoke.sh``, which verifies
   the manifest first;
-* the release verifies each build's manifest, runs the host recipes of
-  ``docs/migration.md`` on the x86_64 release wheel
-  (``scripts/gate_migration_recipe.sh``), builds and keeps artifacts and
-  publishes nothing (no package index upload, no ``maturin publish``, no
-  write permission).
+* platforms.yml builds, on a hosted runner of each platform, the release
+  wheel and the gate's wheel of win_amd64, macosx_11_0_arm64 and
+  macosx_10_12_x86_64 (``scripts/gate_platform.sh build``, which checks the
+  wheel's name, adds and verifies ``Provides-Dist``), writes their manifest,
+  smoke-tests every release wheel on reference_env.toml's interpreters
+  (``scripts/gate_platform.sh smoke``) and runs the binding's tests on the gate
+  wheel against the pinned upstream core (``scripts/gate_platform.sh
+  binding``); the uv it fetches is pinned by sha256 per platform;
+* the release verifies each build's manifest (manylinux and platforms), runs
+  the host recipes of ``docs/migration.md`` on the x86_64 release wheel
+  (``scripts/gate_migration_recipe.sh``), collects and keeps the artifact, and
+  only then publishes it as the GitHub Release of the tag: one job, ``publish``,
+  the only one with ``contents: write``, after ``collect``, verifies the
+  artifact again, writes SHA256SUMS over the flat files and runs ``gh release
+  create --verify-tag``. Nothing else publishes: no package index upload, no
+  ``maturin publish``, no release written by any other job or workflow.
 
 Without PyYAML the check says so; it passes on a developer's machine, but on
 the CI (``CI`` set) a check that cannot run is a failure.
@@ -77,8 +90,9 @@ WORKFLOWS = Path(".github") / "workflows"
 WORKFLOW = WORKFLOWS / "gate.yml"
 WHEELS = WORKFLOWS / "wheels.yml"
 RELEASE = WORKFLOWS / "release.yml"
+PLATFORMS = WORKFLOWS / "platforms.yml"
 SETUP = Path(".github") / "actions" / "setup" / "action.yml"
-FILES = (WORKFLOW, WHEELS, RELEASE, SETUP)
+FILES = (WORKFLOW, WHEELS, RELEASE, PLATFORMS, SETUP)
 
 #: The jobs of gate.yml and what each must run.
 GATE_JOBS = ("lint", "miri", "fuzz", "pr-review", "approve", "wheels", "gate", "matrix", "debug", "stack-depth")
@@ -153,7 +167,12 @@ def _pins(text: str) -> dict[str, str]:
     return dict(line.split("=", 1) for line in text.splitlines() if re.match(r"^[A-Z0-9_]+=", line))
 _PINNED = re.compile(r"^[A-Za-z0-9_.-]+/[A-Za-z0-9_./-]+@[0-9a-f]{40}$")
 _PUBLISH = re.compile(r"pypa/gh-action-pypi-publish|twine|maturin publish|maturin upload|command:\s*(publish|upload)"
-                      r"|PYPI_|action-gh-release|gh release (create|upload)", re.I)
+                      r"|PYPI_", re.I)
+#: A write to a GitHub Release: only the release's publish job does it.
+_RELEASE_WRITE = re.compile(r"action-gh-release|gh release (create|upload|edit|delete)|/releases\b", re.I)
+#: The platform tags of the hosted builds and the runner each is built and tested on.
+PLATFORM_RUNNERS = {"win_amd64": "windows-2025", "macosx_11_0_arm64": "macos-15",
+                    "macosx_10_12_x86_64": "macos-15-intel"}
 
 
 def _on(workflow: dict) -> dict:
@@ -194,7 +213,7 @@ def check(texts: dict[Path, str], root: Path = REPO_ROOT) -> list[str]:
     def read(relative: str) -> str:
         return (root / relative).read_text(encoding="utf-8")
 
-    gate, wheels, release, setup = (docs[p] for p in FILES)
+    gate, wheels, release, platforms, setup = (docs[p] for p in FILES)
 
     # --- triggers and permissions ---------------------------------------------
     triggers = _on(gate)
@@ -205,21 +224,26 @@ def check(texts: dict[Path, str], root: Path = REPO_ROOT) -> list[str]:
     if set(_on(release)) != {"push"} or (_on(release).get("push") or {}).get("tags") != ["v*"] \
             or "branches" in (_on(release).get("push") or {}):
         problems.append("release.yml: the trigger is not a push of a tag v*")
-    for path, doc in ((WORKFLOW, gate), (WHEELS, wheels), (RELEASE, release)):
+    if set(_on(platforms)) != {"workflow_call", "workflow_dispatch"}:
+        problems.append("platforms.yml: it is not called by the release and started by hand only "
+                        "(on: workflow_call and workflow_dispatch)")
+    for path, doc in ((WORKFLOW, gate), (WHEELS, wheels), (RELEASE, release), (PLATFORMS, platforms)):
         if doc.get("permissions") != {"contents": "read"}:
             problems.append(f"{path.name}: permissions are not contents: read")
 
     # --- nothing fails softly; actions are pinned ---------------------------------
     all_steps: list[tuple[str, dict]] = []
-    for path, doc in ((WORKFLOW, gate), (WHEELS, wheels), (RELEASE, release)):
+    for path, doc in ((WORKFLOW, gate), (WHEELS, wheels), (RELEASE, release), (PLATFORMS, platforms)):
         for name, job in (doc.get("jobs") or {}).items():
             where = f"{path.name}: job {name}"
             if "continue-on-error" in job:
                 problems.append(f"{where} may fail without failing the workflow")
-            allowed = {"contents": "read", "actions": "read"} if (path, name) == (WORKFLOW, "approve") else None
+            allowed = {(WORKFLOW, "approve"): {"contents": "read", "actions": "read"},
+                       (RELEASE, "publish"): {"contents": "write"}}.get((path, name))
             if "permissions" in job and job["permissions"] != allowed:
                 problems.append(f"{where} has permissions of its own {job['permissions']} (only gate.yml's approve "
-                                "job reads actions, to see the environment's rules)")
+                                "job reads actions, to see the environment's rules, and only release.yml's publish "
+                                "job writes, the Release of the tag)")
             strategy = job.get("strategy")
             if strategy is not None and strategy.get("fail-fast") is not False:
                 problems.append(f"{where}: strategy.fail-fast is not false: one leg would hide the others")
@@ -242,8 +266,20 @@ def check(texts: dict[Path, str], root: Path = REPO_ROOT) -> list[str]:
             problems.append(f"{where}: step {name!r} uses {uses}, not pinned to a commit")
     for path in FILES:
         if _PUBLISH.search(texts[path]):
-            problems.append(f"{path.name}: publishes ({_PUBLISH.search(texts[path]).group(0)!r}); the workflows "
-                            "build and keep artifacts only")
+            problems.append(f"{path.name}: publishes ({_PUBLISH.search(texts[path]).group(0)!r}); nothing goes to a "
+                            "package index")
+    for path, doc in ((WORKFLOW, gate), (WHEELS, wheels), (RELEASE, release), (PLATFORMS, platforms)):
+        for name, job in (doc.get("jobs") or {}).items():
+            if (path, name) == (RELEASE, "publish"):
+                continue
+            for step in _steps(job):
+                found = _RELEASE_WRITE.search(step.get("run", "") + str(step.get("uses", "")))
+                if found:
+                    problems.append(f"{path.name}: job {name} writes a GitHub Release ({found.group(0)!r}); only "
+                                    "release.yml's publish job does")
+    found = _RELEASE_WRITE.search(texts[SETUP])
+    if found:
+        problems.append(f"{SETUP}: writes a GitHub Release ({found.group(0)!r}); only release.yml's publish job does")
     if (setup.get("runs") or {}).get("using") != "composite":
         problems.append(f"{SETUP}: not a composite action")
 
@@ -525,8 +561,62 @@ def check(texts: dict[Path, str], root: Path = REPO_ROOT) -> list[str]:
             read("crates/protocore-py/Cargo.toml"):
         problems.append("the wheel is not an abi3 (cp312) extension module")
 
+    # --- the hosted platforms ---------------------------------------------------------
+    pjobs = platforms.get("jobs") or {}
+    platform_sh = read("scripts/gate_platform.sh")
+    for name in ("build", "smoke", "binding"):
+        job = pjobs.get(name) or {}
+        matrix = (job.get("strategy") or {}).get("matrix") or {}
+        runners = {entry.get("platform"): entry.get("runner") for entry in matrix.get("include") or []}
+        if runners != PLATFORM_RUNNERS or job.get("runs-on") != "${{ matrix.runner }}":
+            problems.append(f"platforms.yml: the {name} job does not run on {PLATFORM_RUNNERS} (platform: runner)")
+        if name != "build" and job.get("needs") != "build":
+            problems.append(f"platforms.yml: the {name} job does not take the wheels of the build job")
+        if name != "build" and not any(str(s_.get("uses", "")).startswith("actions/download-artifact")
+                                       and (s_.get("with") or {}).get("name") == "platform-${{ matrix.platform }}"
+                                       for s_ in _steps(job)):
+            problems.append(f"platforms.yml: the {name} job does not download its platform's build")
+        if not re.search(r'scripts/gate_platform\.sh tools "\$PLATFORM"', _commands(job)):
+            problems.append(f"platforms.yml: the {name} job does not install its tools with scripts/gate_platform.sh")
+    built = _commands(pjobs.get("build") or {})
+    if not re.search(r'^scripts/gate_platform\.sh build "\$PLATFORM" "\$RUNNER_TEMP/dist"$', built, re.M) \
+            or not re.search(r'^scripts/gate_platform\.sh build "\$PLATFORM" "\$RUNNER_TEMP/dist" gate$', built, re.M):
+        problems.append("platforms.yml: the build job does not build the release wheel and the gate's wheel "
+                        "(scripts/gate_platform.sh build)")
+    if 'export/scripts/gate_manifest.py write "$RUNNER_TEMP/dist"' not in built \
+            or platform_sh.count("export/scripts/gate_manifest.py verify") < 2:
+        problems.append("platforms.yml: the builds are not written into a manifest, or the smoke or the binding "
+                        "tests do not verify it before they install a file")
+    upload = next((s_ for s_ in _steps(pjobs.get("build") or {})
+                   if str(s_.get("uses", "")).startswith("actions/upload-artifact")), {})
+    if (upload.get("with") or {}).get("name") != "platform-${{ matrix.platform }}":
+        problems.append("platforms.yml: the build is not kept as the artifact platform-<platform>")
+    smoke_python = (((pjobs.get("smoke") or {}).get("strategy") or {}).get("matrix") or {}).get("python")
+    wanted_python = sorted([env.get("python"), *env.get("matrix", [])], key=lambda v: tuple(map(int, v.split("."))))
+    if smoke_python != wanted_python \
+            or 'scripts/gate_platform.sh smoke "$PLATFORM" "$RUNNER_TEMP/dist" "$PY"' not in _commands(pjobs.get("smoke") or {}):
+        problems.append(f"platforms.yml: the smoke job does not run scripts/gate_platform.sh smoke on every "
+                        f"interpreter of reference_env.toml ({wanted_python})")
+    binding = pjobs.get("binding") or {}
+    upstream = next((s_ for s_ in _steps(binding) if s_.get("name") == "Checkout the upstream core"), {})
+    if (upstream.get("with") or {}).get("repository") != "anchor-inference/protocore" \
+            or (upstream.get("with") or {}).get("path") != "protocore" \
+            or 'scripts/gate_platform.sh binding "$PLATFORM" "$RUNNER_TEMP/dist" ../protocore' not in _commands(binding):
+        problems.append("platforms.yml: the binding job does not run the binding's tests against the pinned "
+                        "upstream core (scripts/gate_platform.sh binding)")
+    for needed in ("gate_dist_stub.py finish", "gate_dist_stub.py verify", "--require-hashes", "--locked",
+                   "export/scripts/gate_wheel_smoke.py", "export/scripts/gate_platform_smoke.py",
+                   "cp312-abi3-$platform.whl"):
+        if needed not in platform_sh:
+            problems.append(f"scripts/gate_platform.sh does not build or check a wheel as the release needs ({needed})")
+    for key in ("GATE_UV_SHA256_WIN_AMD64", "GATE_UV_SHA256_MACOS_ARM64", "GATE_UV_SHA256_MACOS_X86_64"):
+        if not re.fullmatch(r"[0-9a-f]{64}", pins.get(key, "")) or f"${key}" not in platform_sh:
+            problems.append(f"scripts/gate_pins.sh: {key} is not a sha256 scripts/gate_platform.sh checks uv against")
+
     # --- the release ------------------------------------------------------------------
     rjobs = release.get("jobs") or {}
+    if (rjobs.get("platforms") or {}).get("uses") != "./.github/workflows/platforms.yml":
+        problems.append("release.yml: the release does not build the Windows and macOS wheels with platforms.yml")
     if (rjobs.get("wheels") or {}).get("uses") != "./.github/workflows/wheels.yml":
         problems.append("release.yml: the release does not build with wheels.yml")
     if 'v$version' not in _commands(rjobs.get("version") or {}):
@@ -546,6 +636,20 @@ def check(texts: dict[Path, str], root: Path = REPO_ROOT) -> list[str]:
     if "recipe" not in collect_needs or "wheels" not in collect_needs:
         problems.append("release.yml: the release artifacts are collected before the recipes of "
                         "docs/migration.md passed (collect needs wheels and recipe)")
+    collected = _commands(rjobs.get("collect") or {})
+    if "platforms" not in collect_needs or 'gate_manifest.py verify "built/platform-$platform"' not in collected \
+            or any(f"'*-cp312-abi3-{tag}.whl'" not in collected for tag in PLATFORM_RUNNERS):
+        problems.append("release.yml: the collect job does not take, verify and count the wheel of every platform "
+                        f"({', '.join(PLATFORM_RUNNERS)})")
+    publish = rjobs.get("publish") or {}
+    published = _commands(publish)
+    if publish.get("needs") != "collect" or publish.get("permissions") != {"contents": "write"} \
+            or "gate_manifest.py verify release" not in published or "sha256sum -c SHA256SUMS" not in published \
+            or not re.search(r"gh release create \"\$TAG\" [^\n]*--verify-tag", published) \
+            or "gh release upload" in published or "--clobber" in published:
+        problems.append("release.yml: the publish job does not create the Release of the tag once (gh release create "
+                        "--verify-tag, never upload --clobber), after collect, from the verified artifact, with "
+                        "contents: write")
     return problems
 
 
@@ -571,7 +675,8 @@ def main() -> int:
         return 1
     print(f"workflow: {', '.join(p.name for p in FILES)} parse; the jobs run every group of scripts/gate.sh, "
           "self-hosted code in containers only and after approval, pinned actions, images and tools, nothing soft, "
-          "wheels manylinux_2_28 x86_64+aarch64 with manifest and smoke, the release publishes nothing")
+          "wheels manylinux_2_28 x86_64+aarch64 and win_amd64, macOS arm64+x86_64 with manifest and smoke, the "
+          "release publishes the Release of its tag and nothing else")
     return 0
 
 

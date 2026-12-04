@@ -29,6 +29,11 @@ GATE_IMAGE_AARCH64_CROSS=ghcr.io/rust-cross/manylinux_2_28-cross@sha256:ca53fa07
 # uv: export/gate/reference_env.toml's `uv` (check_workflow.py holds them equal).
 GATE_UV_VERSION=0.13.9
 GATE_UV_SHA256_X86_64=a7fbaff2b9a271d85c1bdb540941090fd1ce011797b4abeb48e4dcd39c2471d5
+# The same uv for the wheels of the hosted Windows and macOS runners (scripts/gate_platform.sh): the
+# uv-<target> archives of the release, by the .sha256 files published beside them.
+GATE_UV_SHA256_WIN_AMD64=edd61f7f5728a56cc62455386661860bdfc7bab65872f39b0c25bdcc1d8e1beb
+GATE_UV_SHA256_MACOS_ARM64=5aeca67f2283f75235de40d0bd9c0a5bbc5fce23b6d48b3bf9fa1b2db08382ca
+GATE_UV_SHA256_MACOS_X86_64=617a3211261b0fc739562f0071aa34e9739797c510208ede8e2977c30903d041
 # rustup-init; the toolchain itself is rust-toolchain.toml's, checked by rustup against the channel's manifest.
 GATE_RUSTUP_VERSION=1.29.3
 GATE_RUSTUP_SHA256_X86_64=b1c8cb14e30889e7e2999e6b69e62d9e9b9ffc0f4df8180564d306d9680e6c55
