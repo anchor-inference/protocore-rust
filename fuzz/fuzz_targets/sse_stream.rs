@@ -30,6 +30,7 @@ fuzz_target!(|data: &[u8]| {
         repair_partial_arguments: control & 1 != 0,
         keep_reasoning_details: control & 2 != 0,
         text_tool_calls: if control & 4 != 0 { vec![TextGrammar::Dsml] } else { Vec::new() },
+        close_finished_calls_after: (control & 0x80 != 0).then_some(1),
     });
     let mut lines = BodyLines::default();
     let mut sse = SseDecoder::default();
