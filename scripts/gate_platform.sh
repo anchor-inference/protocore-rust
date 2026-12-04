@@ -185,6 +185,10 @@ EOF
     echo "wheel $wheel"
 }
 
+# A path as the programs of the platform read it: on Windows a requirement such as `<wheel>[extras]` is parsed by
+# uv as a URL, and the POSIX path of Git Bash (/d/a/...) then names D:/d/a/..., so it is given as D:/a/... there.
+native() { if [ -n "$windows" ]; then cygpath -m "$1"; else echo "$1"; fi; }
+
 # A fresh venv of <python> under the job's temporary directory.
 fresh_venv() {
     local where
@@ -200,6 +204,7 @@ smoke() {
     uv run -q --no-project --python "$reference" export/scripts/gate_manifest.py verify "$root" --commit "$commit"
     wheel=$(echo "$root"/release/*.whl)
     [ -f "$wheel" ] || { echo "gate_platform: $root/release holds no one wheel" >&2; exit 1; }
+    wheel=$(native "$wheel")
     venv=$(fresh_venv "$python")
     py="$(venv_bin "$venv")/$(exe python)"
     uv pip install -q --python "$py" "$wheel"
@@ -218,14 +223,23 @@ binding() {
     uv run -q --no-project --python "$reference" export/scripts/gate_manifest.py verify "$root" --commit "$commit"
     wheel=$(echo "$root"/gate/*.whl)
     [ -f "$wheel" ] || { echo "gate_platform: $root/gate holds no one wheel" >&2; exit 1; }
+    wheel=$(native "$wheel")
     [ -d "$pin/protocore" ] || { echo "gate_platform: no pinned checkout at $pin" >&2; exit 1; }
     venv=$(fresh_venv "$reference")
     py="$(venv_bin "$venv")/$(exe python)"
     uv pip sync -q --python "$py" --require-hashes --no-build export/gate/requirements.lock
     uv pip install -q --python "$py" --no-deps "$wheel"
+    local utf8=""
+    if [ -n "$windows" ]; then
+        echo "$GATE_TZDATA_WINDOWS" > "$venv/tzdata.txt"
+        uv pip install -q --python "$py" --require-hashes --no-deps --no-build -r "$(native "$venv/tzdata.txt")"
+        # The tests read the repository's files and their children's output as UTF-8, which the locale of Windows
+        # (cp1252) is not; the package itself names its encodings.
+        utf8=1
+    fi
     status=0
-    PYTHONDONTWRITEBYTECODE=1 PROTOCORE_PINNED_TREE=$pin "$py" -P -m pytest -q -p no:cacheprovider --no-cov \
-        -n "${GATE_BINDING_JOBS:-4}" -rfE crates/protocore-py/tests || status=$?
+    PYTHONUTF8=$utf8 PYTHONDONTWRITEBYTECODE=1 PROTOCORE_PINNED_TREE=$(native "$pin") "$py" -P -m pytest -q \
+        -p no:cacheprovider --no-cov -n "${GATE_BINDING_JOBS:-4}" -rfE crates/protocore-py/tests || status=$?
     return "$status"
 }
 
