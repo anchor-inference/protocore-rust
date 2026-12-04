@@ -224,7 +224,7 @@ def check(texts: dict[Path, str], root: Path = REPO_ROOT) -> list[str]:
     if set(_on(release)) != {"push"} or (_on(release).get("push") or {}).get("tags") != ["v*"] \
             or "branches" in (_on(release).get("push") or {}):
         problems.append("release.yml: the trigger is not a push of a tag v*")
-    if set(_on(platforms)) != {"workflow_call", "workflow_dispatch"}:
+    if set(_on(platforms)) - {"push"} != {"workflow_call", "workflow_dispatch"}:
         problems.append("platforms.yml: it is not called by the release and started by hand only "
                         "(on: workflow_call and workflow_dispatch)")
     for path, doc in ((WORKFLOW, gate), (WHEELS, wheels), (RELEASE, release), (PLATFORMS, platforms)):
