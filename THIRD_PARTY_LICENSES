@@ -104,7 +104,7 @@ written for x86_64-unknown-linux-gnu.
   parking_lot 0.13.0                      MIT OR Apache-2.0
   parking_lot_core 0.10.0                 MIT OR Apache-2.0
   percent-encoding 2.3.2                  MIT OR Apache-2.0
-  pin-project-lite 0.2.17                 Apache-2.0 OR MIT
+  pin-project-lite 0.2.19                 Apache-2.0 OR MIT
   portable-atomic 1.15.0                  Apache-2.0 OR MIT
   portable-atomic-util 0.2.8              Apache-2.0 OR MIT
   potential_utf 0.1.6                     Unicode-3.0
@@ -5929,7 +5929,7 @@ LICENSE-APACHE: the same text as LICENSE-APACHE of arc-swap 1.9.3 above.
 LICENSE-MIT: the same text as LICENSE-MIT of idna 1.1.0 above.
 
 ----------------------------------------------------------------------
-pin-project-lite 0.2.17
+pin-project-lite 0.2.19
 ----------------------------------------------------------------------
 License: Apache-2.0 OR MIT
 Repository: https://github.com/taiki-e/pin-project-lite
