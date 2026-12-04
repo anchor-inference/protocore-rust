@@ -11,6 +11,8 @@
 # macOS every linked library checked to be the system's; the gate's wheel
 # (feature `gate`, no LTO) for the binding's tests; a manifest and SHA256SUMS
 # of both (gate_manifest.py write), kept as the artifact platform-<tag>.
+# The cargo cache (Swatinem/rust-cache, per platform) keeps the dependencies'
+# objects between runs.
 # smoke: each release wheel on 3.12, 3.13, 3.14 and 3.15 in a fresh venv of
 # the platform: gate_wheel_smoke.py with only its dependencies, then
 # gate_platform_smoke.py with its extras - every module imports, no stand-in
@@ -62,6 +64,14 @@ jobs:
         env:
           PLATFORM: ${{ matrix.platform }}
         run: scripts/gate_platform.sh tools "$PLATFORM"
+      - name: Cache cargo
+        # The dependencies' objects of both profiles, per platform. It saves their few minutes only: most of a
+        # release build (26 of 29 minutes on macos-15) is protocore-py in one codegen unit with fat LTO, which the
+        # release profile asks for and no cache can keep. A tag reads the default branch's cache only.
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          workspaces: protocore-rust -> target/platform/${{ matrix.platform }}
+          key: ${{ matrix.platform }}
       - name: Release wheel
         env:
           PLATFORM: ${{ matrix.platform }}
