@@ -8,7 +8,8 @@
     python gate_wheel_smoke.py --site DIR # the wheel was installed into DIR (uv pip install --target)
 
 It needs nothing of this repository (the CI copies it into a manylinux
-container, glibc 2.28, beside the wheel). It checks that ``protocore`` and
+container, glibc 2.28, beside the wheel; on Windows and macOS it runs in a
+fresh venv of the hosted runner, .github/workflows/platforms.yml). It checks that ``protocore`` and
 ``protocore._rs`` come from site-packages (not a checkout), that the
 extension is the one shared object of the wheel, and that a text turn on
 ``InMemoryLLMProvider`` streams its deltas, ends with the assistant's text in
@@ -80,10 +81,13 @@ def main() -> int:
         print(f"module      {name} {where}")
         if site not in where.parents:
             problems.append(f"{name} is imported from {where}, not from site-packages {site}")
-    so = sorted((site / "protocore").glob("_rs*.so"))
+    # A stable-ABI extension is `_rs.abi3.so` on Linux and macOS; Windows names it `_rs.pyd`, without a tag (the
+    # interpreter looks for no other name there).
+    windows = sys.platform == "win32"
+    so = sorted((site / "protocore").glob("_rs*.pyd" if windows else "_rs*.so"))
     if len(so) != 1 or Path(_rs.__file__).resolve() != so[0].resolve():
         problems.append(f"protocore/ holds {[p.name for p in so]}, the extension is {_rs.__file__}")
-    elif ".abi3." not in so[0].name:
+    elif so[0].name != ("_rs.pyd" if windows else "_rs.abi3.so"):
         problems.append(f"the extension {so[0].name} is not an abi3 module")
     count, last, moved = _turn()
     print(f"turn        {count} events; last message {last[:40]!r}...; runtime_info moved {moved}")

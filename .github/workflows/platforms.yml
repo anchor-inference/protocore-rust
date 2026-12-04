@@ -1,0 +1,167 @@
+# The wheels of Windows and macOS, on GitHub's hosted runners of each
+# platform (scripts/gate_platform.sh): there is no container to build them in,
+# and a hosted runner is a fresh machine per job. Called by release.yml (a tag)
+# and started by hand for a branch (workflow_dispatch); a push or a pull request
+# does not run it, so the gate's cost stays where it was.
+#
+# build: the release wheel (fat LTO, abi3 cp312, `--locked`) of each platform -
+# win_amd64 on windows-2025, macosx_11_0_arm64 on macos-15 (Apple silicon),
+# macosx_10_12_x86_64 on macos-15-intel - its name checked against the
+# platform tag, `Provides-Dist` added and verified (gate_dist_stub.py), on
+# macOS every linked library checked to be the system's; the gate's wheel
+# (feature `gate`, no LTO) for the binding's tests; a manifest and SHA256SUMS
+# of both (gate_manifest.py write), kept as the artifact platform-<tag>.
+# smoke: each release wheel on 3.12, 3.13, 3.14 and 3.15 in a fresh venv of
+# the platform: gate_wheel_smoke.py with only its dependencies, then
+# gate_platform_smoke.py with its extras - every module imports, no stand-in
+# was made, a tool turn on a Python provider and one on the native provider
+# against a loopback server, the native clock on time.monotonic()'s base.
+# binding: the binding's own tests (crates/protocore-py/tests) on the gate
+# wheel, on reference_env.toml's `python`, against the pinned upstream core.
+
+name: platforms
+
+on:
+  workflow_call:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: never
+  PYTHONDONTWRITEBYTECODE: "1"
+
+jobs:
+  build:
+    name: wheel build (${{ matrix.platform }})
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 150
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - platform: win_amd64
+            runner: windows-2025
+          - platform: macosx_11_0_arm64
+            runner: macos-15
+          - platform: macosx_10_12_x86_64
+            runner: macos-15-intel
+    defaults:
+      run:
+        shell: bash
+        working-directory: protocore-rust
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          path: protocore-rust
+      - name: Tools
+        env:
+          PLATFORM: ${{ matrix.platform }}
+        run: scripts/gate_platform.sh tools "$PLATFORM"
+      - name: Release wheel
+        env:
+          PLATFORM: ${{ matrix.platform }}
+        run: scripts/gate_platform.sh build "$PLATFORM" "$RUNNER_TEMP/dist"
+      - name: Gate wheel
+        env:
+          PLATFORM: ${{ matrix.platform }}
+        run: scripts/gate_platform.sh build "$PLATFORM" "$RUNNER_TEMP/dist" gate
+      - name: Manifest
+        run: uv run -q --no-project --python 3.14 export/scripts/gate_manifest.py write "$RUNNER_TEMP/dist" --commit "$GITHUB_SHA"
+      - name: Upload
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: platform-${{ matrix.platform }}
+          path: ${{ runner.temp }}/dist/
+          if-no-files-found: error
+          retention-days: 14
+
+  smoke:
+    name: wheel smoke (${{ matrix.platform }}, ${{ matrix.python }})
+    needs: build
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        platform: [win_amd64, macosx_11_0_arm64, macosx_10_12_x86_64]
+        python: ["3.12.13", "3.13.12", "3.14.3", "3.15.2"]
+        include:
+          - platform: win_amd64
+            runner: windows-2025
+          - platform: macosx_11_0_arm64
+            runner: macos-15
+          - platform: macosx_10_12_x86_64
+            runner: macos-15-intel
+    defaults:
+      run:
+        shell: bash
+        working-directory: protocore-rust
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          path: protocore-rust
+      - name: Download
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: platform-${{ matrix.platform }}
+          path: ${{ runner.temp }}/dist
+      - name: Tools
+        env:
+          PLATFORM: ${{ matrix.platform }}
+        run: scripts/gate_platform.sh tools "$PLATFORM"
+      - name: Verify, install and drive the turns
+        env:
+          PLATFORM: ${{ matrix.platform }}
+          PY: ${{ matrix.python }}
+        run: scripts/gate_platform.sh smoke "$PLATFORM" "$RUNNER_TEMP/dist" "$PY"
+
+  binding:
+    name: binding tests (${{ matrix.platform }})
+    needs: build
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 90
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - platform: win_amd64
+            runner: windows-2025
+          - platform: macosx_11_0_arm64
+            runner: macos-15
+          - platform: macosx_10_12_x86_64
+            runner: macos-15-intel
+    defaults:
+      run:
+        shell: bash
+        working-directory: protocore-rust
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          path: protocore-rust
+      - name: The pinned commit of the upstream core
+        id: pin
+        run: echo "commit=$(sed -n 's/^commit=//p' export/UPSTREAM)" >> "$GITHUB_OUTPUT"
+      - name: Checkout the upstream core
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: anchor-inference/protocore
+          ref: ${{ steps.pin.outputs.commit }}
+          path: protocore
+      - name: Download
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: platform-${{ matrix.platform }}
+          path: ${{ runner.temp }}/dist
+      - name: Tools
+        env:
+          PLATFORM: ${{ matrix.platform }}
+        run: scripts/gate_platform.sh tools "$PLATFORM"
+      - name: Binding tests
+        env:
+          PLATFORM: ${{ matrix.platform }}
+        run: scripts/gate_platform.sh binding "$PLATFORM" "$RUNNER_TEMP/dist" ../protocore
