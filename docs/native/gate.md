@@ -687,16 +687,45 @@ features are the gate's and the tree is its commit; any other case is a
 refusal. So the suite, the binding's tests, the release checks and the
 benchmark run on the very wheel a release ships, on every interpreter.
 
+**Windows and macOS** (`platforms.yml`, called by `release.yml` and started by
+hand; a push or a pull request does not run it). There is no container to build
+them in, so each platform has a hosted runner of its own - `win_amd64` on
+`windows-2025` (MSVC), `macosx_11_0_arm64` on `macos-15`, `macosx_10_12_x86_64` on
+`macos-15-intel` - a fresh machine per job. `scripts/gate_platform.sh tools` takes
+uv from its release archive by the sha256 of `gate_pins.sh`
+(`GATE_UV_SHA256_WIN_AMD64`, `_MACOS_ARM64`, `_MACOS_X86_64`), the interpreters of
+`reference_env.toml` by uv, maturin from `build_tools.lock` by hash, and
+`rust-toolchain.toml`'s toolchain by the runner's rustup. `build` makes the release
+wheel as the manylinux ones are made (`--release --locked`, fat LTO, abi3,
+`gate_dist_stub.py finish` and `verify`), checks its name against the platform tag
+(`MACOSX_DEPLOYMENT_TARGET` 11.0 and 10.12) and, on macOS, that the extension links
+only the system's libraries; `build ... gate` makes the gate's wheel without LTO (it
+only feeds the tests). The manifest is written as for the manylinux builds and the
+artifact is `platform-<tag>`. `smoke` runs on every interpreter of
+`reference_env.toml`: `gate_wheel_smoke.py` with the wheel's dependencies only (the
+extension is `_rs.abi3.so`, or `_rs.pyd` on Windows), then
+`export/scripts/gate_platform_smoke.py` with its extras - every module imports,
+`unbuilt_names()` is empty, a tool turn on a Python provider and one on the native
+provider against a loopback server, and `_run_started_monotonic` on
+`time.monotonic()`'s base. `binding` runs `crates/protocore-py/tests` on the gate
+wheel with `requirements.lock`, against the upstream core checked out at the pin.
+
 **Release** (`release.yml`): a tag `v<version>` (it must be
-`pyproject.toml`'s version) runs `wheels.yml` and keeps `release-<tag>`: both
-wheels and the sdist under `<arch>/<kind>/` with their build-info, one
-`manifest.json` and `SHA256SUMS`, as the run's artifacts. It publishes
-nothing: no package index, no GitHub release, `contents: read`.
+`pyproject.toml`'s version) runs `wheels.yml` and `platforms.yml`, the recipes,
+and keeps `release-<tag>`: the five release wheels and the sdist under
+`<dir>/<kind>/` with their build-info, one `manifest.json` and `SHA256SUMS`, as the
+run's artifact. Then the `publish` job, the only job of any workflow with
+`contents: write`, verifies that artifact again, puts the six files side by side
+with a `SHA256SUMS` over exactly their names and `manifest.json`, and runs
+`gh release create <tag> --verify-tag` (a pre-release for a, b, rc and dev
+versions). A tag whose Release exists fails there instead of replacing a file a
+host has locked by its sum. Nothing goes to a package index.
 
 `export/scripts/check_workflow.py` (a `gate.d/gate.toml` check, `workflow`)
-reads the four files (the workflows and `.github/actions/setup`, which only
+reads the five files (the workflows and `.github/actions/setup`, which only
 the hosted jobs use) and checks: triggers and `contents: read` (only
-`approve` adds `actions: read`, to read its environment's rules); no
+`approve` adds `actions: read`, to read its environment's rules, and only the
+release's `publish` has `contents: write`); no
 `continue-on-error` on a job or a step, `fail-fast: false`, a timeout on every
 job; every outside action pinned to a commit; each job's `if:` (the fork
 guard, the pull-request jobs, the approval for every self-hosted job);
@@ -714,8 +743,11 @@ dated nightly) and no unpinned download or image by tag; the upstream checkout
 beside the repository with its history; the scripts and files the steps name
 exist; x86_64 + aarch64 + the gate's wheel through `gate_manylinux.sh`, the
 sdist, the manifest written and verified by the smoke and the release, the
-smoke on two architectures and three interpreters; and that nothing
-publishes. On the CI (`CI` set) a missing PyYAML is a failure, not a skip.
+smoke on two architectures and four interpreters; the three hosted platforms,
+each built, smoke-tested on every interpreter and run through the binding's tests,
+with uv pinned per platform; the release taking, verifying and counting every
+platform's wheel; and that nothing publishes but `publish`, which creates the
+Release once, after `collect`, from the verified artifact. On the CI (`CI` set) a missing PyYAML is a failure, not a skip.
 `crates/protocore-py/tests/test_gate_workflow.py` runs it against the real
 files and the ways of drifting (including a step that runs cargo or a gate
 script on the machine, a `container:` job, a self-hosted job that does not

@@ -47,8 +47,9 @@
 ## Требования
 
 - Python **3.12 и новее** (CPython; одно `abi3`-колесо подходит для 3.12, 3.13, 3.14, 3.15).
-- Linux, `manylinux_2_28`, **x86_64** и **aarch64**. Другие платформы — сборка
-  из исходников (ниже).
+- Колесо для каждой из платформ: Linux `manylinux_2_28` **x86_64** и **aarch64**;
+  **Windows x86_64**; **macOS arm64** (11 и новее) и **macOS x86_64** (10.12 и новее).
+  Другие платформы — сборка из исходников (ниже).
 - Зависимости времени выполнения: `pydantic>=2.7`, `typing-extensions>=4.12`,
   `jinja2>=3.1,<4`. Extras `openai` и `mcp` добавляют `httpx>=0.27` для Python-адаптера
   OpenAI-совместимых API и MCP-клиента, которые остаются на Python.
@@ -57,32 +58,59 @@
 
 `protocore-rust` **нет на PyPI**, и публиковать его там не планируется: `pip install
 protocore-rust` ничего не найдёт или поставит чужой пакет с таким именем. Ставится
-файл колеса: из артефактов релиза или собранный локально. В одном окружении может стоять
+файл колеса: из GitHub Release тега или собранный локально. В одном окружении может стоять
 только один из двух дистрибутивов: оба владеют пакетом верхнего уровня `protocore`.
 
-**Из релиза.** Тег `v<версия>` запускает workflow `release`; он сохраняет артефакт
-запуска `release-v<версия>` (90 дней): колёса
-`protocore_rust-<версия>-cp312-abi3-manylinux_2_28_x86_64.whl` и
-`...-manylinux_2_28_aarch64.whl`, архив исходников `protocore_rust-<версия>.tar.gz`
-и `SHA256SUMS`. Нужен доступ на чтение к репозиторию.
+**Из релиза.** Тег `v<версия>` запускает workflow `release`: он собирает все колёса,
+проверяет каждое на его платформе и прикладывает файлы к GitHub Release этого тега:
+
+| файл | платформа |
+|---|---|
+| `protocore_rust-<версия>-cp312-abi3-manylinux_2_28_x86_64.whl` | Linux x86_64 (glibc 2.28 и новее) |
+| `protocore_rust-<версия>-cp312-abi3-manylinux_2_28_aarch64.whl` | Linux aarch64 (glibc 2.28 и новее) |
+| `protocore_rust-<версия>-cp312-abi3-win_amd64.whl` | Windows x86_64 |
+| `protocore_rust-<версия>-cp312-abi3-macosx_11_0_arm64.whl` | macOS 11+ на Apple silicon |
+| `protocore_rust-<версия>-cp312-abi3-macosx_10_12_x86_64.whl` | macOS 10.12+ на Intel |
+| `protocore_rust-<версия>.tar.gz` | архив исходников |
+| `SHA256SUMS`, `manifest.json` | суммы шести файлов; сборка каждого |
+
+У каждого файла постоянный адрес
+`https://github.com/anchor-inference/protocore-rust/releases/download/v<версия>/<файл>`.
+Скачайте колесо своей платформы и `SHA256SUMS`, сверьте, поставьте:
 
 ```bash
-gh run download <run-id> --repo <owner>/protocore-rust -n release-v2.0.0b9 -D release   # или zip со страницы запуска
-cd release
-sha256sum --ignore-missing -c SHA256SUMS     # у каждого оставленного файла должно быть OK; на любом другом ответе стоп
-cd .. && pip uninstall protocore
-pip install release/protocore_rust-2.0.0b9-cp312-abi3-manylinux_2_28_x86_64.whl
+base=https://github.com/anchor-inference/protocore-rust/releases/download/v2.0.0b9
+wheel=protocore_rust-2.0.0b9-cp312-abi3-manylinux_2_28_x86_64.whl   # строка вашей платформы из таблицы
+curl -fL -O "$base/$wheel" -O "$base/SHA256SUMS"
+sha256sum --ignore-missing -c SHA256SUMS     # macOS: shasum -a 256 --ignore-missing -c SHA256SUMS
+pip uninstall protocore
+pip install "./$wheel"
 ```
 
-Суммы проверяйте до первого `pip install` и на той машине, где ставите: колесо,
-у которого в `SHA256SUMS` стоит `FAILED` или нет строки, не ставят.
+На Windows сравните `(Get-FileHash <колесо>).Hash` (PowerShell) со строкой колеса в
+`SHA256SUMS`. Колесо, у которого в `SHA256SUMS` стоит `FAILED` или нет строки, не ставят.
+Требование может назвать файл и его сумму сразу, и pip откажется от байтов, которые не
+совпали:
 
-**Сборка локально.** `scripts/gate_manylinux.sh` собирает то же колесо, что уходит в
-релиз (Docker; `--arch aarch64` — кросс-сборка), и кладёт его в
-`target/manylinux/wheels/<arch>/release/`. Без Docker `maturin build --release`
-(Rust 1.98 из `rust-toolchain.toml` и `maturin`) соберёт колесо для этой машины; его
-платформенный тег — glibc машины, а не `manylinux_2_28`. Колесо, которое вы переносите на
-другую машину, зафиксируйте через `sha256sum` и сверьте там.
+```text
+protocore-rust @ https://github.com/anchor-inference/protocore-rust/releases/download/v2.0.0b9/protocore_rust-2.0.0b9-cp312-abi3-win_amd64.whl#sha256=<его строка из SHA256SUMS>
+```
+
+Проект, который ставится на нескольких платформах, перечисляет по такому требованию на
+колесо с маркером окружения (`sys_platform == 'win32'`, `sys_platform == 'darwin' and
+platform_machine == 'arm64'`, ...); рецепт для lock-файла, где назван `protocore`, — в
+разделе 5 [`docs/migration.md`](docs/migration.md).
+
+**Сборка локально.** `scripts/gate_manylinux.sh` собирает то же Linux-колесо, что уходит
+в релиз (Docker; `--arch aarch64` — кросс-сборка), и кладёт его в
+`target/manylinux/wheels/<arch>/release/`. На Windows (MSVC) и macOS
+`scripts/gate_platform.sh tools <платформа>`, затем `scripts/gate_platform.sh build
+<платформа> <каталог>` (bash; `<платформа>` — `win_amd64`, `macosx_11_0_arm64` или
+`macosx_10_12_x86_64`) собирает колесо релиза в `<каталог>/release/`. Где угодно
+`maturin build --release` (Rust 1.98 из `rust-toolchain.toml` и `maturin`) соберёт
+колесо для этой машины; на Linux его платформенный тег — glibc машины, а не
+`manylinux_2_28`. Колесо, которое вы переносите на другую машину, зафиксируйте по
+sha256 и сверьте там.
 
 ```bash
 scripts/gate_manylinux.sh

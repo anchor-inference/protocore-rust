@@ -47,8 +47,9 @@ silent difference. `protocore._rs.unbuilt_names()` lists them,
 ## Requirements
 
 - Python **3.12 or newer** (CPython; one `abi3` wheel serves 3.12, 3.13, 3.14, 3.15).
-- Linux, `manylinux_2_28`, **x86_64** and **aarch64**. Other platforms: build
-  from source (below).
+- A wheel for each of: Linux `manylinux_2_28` **x86_64** and **aarch64**;
+  **Windows x86_64**; **macOS arm64** (11 or newer) and **macOS x86_64** (10.12 or
+  newer). Other platforms: build from source (below).
 - Runtime dependencies: `pydantic>=2.7`, `typing-extensions>=4.12`, `jinja2>=3.1,<4`.
   Extras `openai` and `mcp` add `httpx>=0.27` for the Python OpenAI-compatible
   adapter and the MCP client, which stay Python.
@@ -57,33 +58,61 @@ silent difference. `protocore._rs.unbuilt_names()` lists them,
 
 `protocore-rust` is **not on PyPI** and is not going to be: `pip install
 protocore-rust` finds nothing, or someone else's package of that name. You install
-a wheel file, either from the artifacts of a release or built locally. Only one of
+a wheel file, either from the GitHub Release of a tag or built locally. Only one of
 the two distributions may be installed in an environment: both own the top-level
 package `protocore`.
 
-**From a release.** A tag `v<version>` starts the `release` workflow, which keeps
-as the run's artifact `release-v<version>` (90 days): the wheels
-`protocore_rust-<version>-cp312-abi3-manylinux_2_28_x86_64.whl` and
-`...-manylinux_2_28_aarch64.whl`, the source archive `protocore_rust-<version>.tar.gz`
-and `SHA256SUMS`. You need read access to the repository.
+**From a release.** A tag `v<version>` starts the `release` workflow, which builds
+every wheel, smoke-tests each on its own platform, and attaches the files to the
+GitHub Release of the tag:
+
+| file | platform |
+|---|---|
+| `protocore_rust-<version>-cp312-abi3-manylinux_2_28_x86_64.whl` | Linux x86_64 (glibc 2.28 or newer) |
+| `protocore_rust-<version>-cp312-abi3-manylinux_2_28_aarch64.whl` | Linux aarch64 (glibc 2.28 or newer) |
+| `protocore_rust-<version>-cp312-abi3-win_amd64.whl` | Windows x86_64 |
+| `protocore_rust-<version>-cp312-abi3-macosx_11_0_arm64.whl` | macOS 11+ on Apple silicon |
+| `protocore_rust-<version>-cp312-abi3-macosx_10_12_x86_64.whl` | macOS 10.12+ on Intel |
+| `protocore_rust-<version>.tar.gz` | the source archive |
+| `SHA256SUMS`, `manifest.json` | the checksums of the six files; the build of each |
+
+Each file has a stable address,
+`https://github.com/anchor-inference/protocore-rust/releases/download/v<version>/<file>`.
+Download the wheel of your platform and `SHA256SUMS`, check, install:
 
 ```bash
-gh run download <run-id> --repo <owner>/protocore-rust -n release-v2.0.0b9 -D release   # or take the zip from the run's page
-cd release
-sha256sum --ignore-missing -c SHA256SUMS     # every file you kept must say OK; stop on anything else
-cd .. && pip uninstall protocore
-pip install release/protocore_rust-2.0.0b9-cp312-abi3-manylinux_2_28_x86_64.whl
+base=https://github.com/anchor-inference/protocore-rust/releases/download/v2.0.0b9
+wheel=protocore_rust-2.0.0b9-cp312-abi3-manylinux_2_28_x86_64.whl   # the line of your platform above
+curl -fL -O "$base/$wheel" -O "$base/SHA256SUMS"
+sha256sum --ignore-missing -c SHA256SUMS     # macOS: shasum -a 256 --ignore-missing -c SHA256SUMS
+pip uninstall protocore
+pip install "./$wheel"
 ```
 
-Check the sums before the first `pip install`, on the machine that installs: a wheel
-whose line in `SHA256SUMS` says `FAILED`, or that has no line, is not installed.
+On Windows, compare `(Get-FileHash <wheel>).Hash` (PowerShell) with the wheel's line
+of `SHA256SUMS`. A wheel whose line says `FAILED`, or that has no line, is not
+installed. A requirement can name the file and its sum at once, and pip refuses
+the download when the bytes differ:
 
-**Built locally.** `scripts/gate_manylinux.sh` builds the same wheel the release
-ships (Docker; `--arch aarch64` cross-compiles) and leaves it in
-`target/manylinux/wheels/<arch>/release/`. Without Docker, `maturin build --release`
-(Rust 1.98 from `rust-toolchain.toml`, and `maturin`) builds a wheel for this
-machine; its platform tag is the machine's glibc, not `manylinux_2_28`. Record
-`sha256sum` of a wheel you copy to another machine and check it there.
+```text
+protocore-rust @ https://github.com/anchor-inference/protocore-rust/releases/download/v2.0.0b9/protocore_rust-2.0.0b9-cp312-abi3-win_amd64.whl#sha256=<its line of SHA256SUMS>
+```
+
+A project that installs on several platforms lists one such requirement per wheel
+with an environment marker (`sys_platform == 'win32'`, `sys_platform == 'darwin' and
+platform_machine == 'arm64'`, ...); [`docs/migration.md`](docs/migration.md) section 5
+has the recipe for a lock that names `protocore`.
+
+**Built locally.** `scripts/gate_manylinux.sh` builds the same Linux wheel the
+release ships (Docker; `--arch aarch64` cross-compiles) and leaves it in
+`target/manylinux/wheels/<arch>/release/`. On Windows (MSVC) and macOS,
+`scripts/gate_platform.sh tools <platform>` then `scripts/gate_platform.sh build
+<platform> <dir>` (bash; `<platform>` is `win_amd64`, `macosx_11_0_arm64` or
+`macosx_10_12_x86_64`) builds the release's wheel into `<dir>/release/`. Anywhere,
+`maturin build --release` (Rust 1.98 from `rust-toolchain.toml`, and `maturin`)
+builds a wheel for this machine; on Linux its platform tag is the machine's glibc,
+not `manylinux_2_28`. Record the sha256 of a wheel you copy to another machine and
+check it there.
 
 ```bash
 scripts/gate_manylinux.sh
