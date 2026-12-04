@@ -15,7 +15,9 @@
 //! that follows them.
 //!
 //! A loop without `add_reader` (the proactor loop, a loop of another kind) is
-//! woken by `loop.call_soon_threadsafe(_pump)` instead: one GIL entry on the
+//! woken by `loop.call_soon_threadsafe(_pump)` instead, and so is every loop
+//! on Windows: its default loop is the proactor, and a selector loop there
+//! watches sockets only, which a Unix socket pair is not: one GIL entry on the
 //! worker per batch of jobs, not per job. In a build with the feature
 //! `rt-wakeup-fallback`, `PROTOCORE_RT_WAKEUP=threadsafe` takes that path on
 //! any loop, to debug the bridge without the descriptor.
@@ -26,6 +28,7 @@
 //! loop never runs `_pump`; the turn finds it by the watchdog of
 //! [`super::drive`].
 
+#[cfg(unix)]
 use std::io::{ErrorKind, Read, Write};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, OnceLock, Weak};
@@ -46,6 +49,7 @@ pub(crate) const WAKEUP_ENV: &str = "PROTOCORE_RT_WAKEUP";
 #[cfg(feature = "rt-wakeup-fallback")]
 pub(crate) const WAKEUP_THREADSAFE: &str = "threadsafe";
 /// Bytes read off the wake-up socket per `read(2)` while draining it.
+#[cfg(unix)]
 const DRAIN_CHUNK: usize = 256;
 
 /// One thing the loop's thread does for the native side.
@@ -62,6 +66,7 @@ enum Waker {
     /// An `eventfd(2)`: a write adds to its counter, a read takes it to zero.
     #[cfg(target_os = "linux")]
     EventFd(std::os::fd::OwnedFd),
+    #[cfg(unix)]
     Socket {
         tx: std::os::unix::net::UnixStream,
         rx: std::os::unix::net::UnixStream,
@@ -153,6 +158,7 @@ impl QueueCore {
                 // A counter at its ceiling means a wake-up is already pending.
                 eventfd::signal(fd);
             }
+            #[cfg(unix)]
             Some(Waker::Socket { tx, .. }) => {
                 STATS.socket_wakeups.fetch_add(1, Ordering::Relaxed);
                 // A full buffer means a wake-up is already pending.
@@ -209,6 +215,7 @@ impl QueueCore {
         match self.waker.get() {
             #[cfg(target_os = "linux")]
             Some(Waker::EventFd(fd)) => eventfd::drain(fd),
+            #[cfg(unix)]
             Some(Waker::Socket { rx, .. }) => {
                 let mut buf = [0u8; DRAIN_CHUNK];
                 loop {
@@ -241,6 +248,7 @@ impl QueueCore {
         match self.waker.get() {
             #[cfg(target_os = "linux")]
             Some(Waker::EventFd(_)) => "eventfd",
+            #[cfg(unix)]
             Some(Waker::Socket { .. }) => "socket",
             Some(Waker::Threadsafe { .. }) => "threadsafe",
             None => "none",
@@ -334,6 +342,7 @@ fn forced_threadsafe() -> bool {
 /// A descriptor waker `loop.add_reader` watches: an eventfd where there is
 /// one, else a socket pair; `None` when neither can be made or the loop does
 /// not watch descriptors.
+#[cfg(unix)]
 fn fd_waker(event_loop: &Bound<'_, PyAny>, pump: &Bound<'_, PyAny>) -> Option<Waker> {
     #[cfg(target_os = "linux")]
     if let Some(fd) = eventfd::open() {
@@ -352,11 +361,19 @@ fn fd_waker(event_loop: &Bound<'_, PyAny>, pump: &Bound<'_, PyAny>) -> Option<Wa
         .then_some(Waker::Socket { tx, rx })
 }
 
+/// No descriptor waker off unix: the loop is woken with
+/// `call_soon_threadsafe` (see the head of this file).
+#[cfg(not(unix))]
+fn fd_waker(_event_loop: &Bound<'_, PyAny>, _pump: &Bound<'_, PyAny>) -> Option<Waker> {
+    None
+}
+
 /// `loop.add_reader(fd, pump)` run in an empty context: the loop keeps the
 /// reader's handle, and a handle keeps the context it was made in, for the
 /// loop's life. Made in the caller's, it would keep the first consumer's
 /// context and what its context vars refer to (a request scope, the task)
 /// as long as the loop runs.
+#[cfg(unix)]
 fn add_reader<'py>(
     event_loop: &Bound<'py, PyAny>,
     fd: std::os::fd::RawFd,

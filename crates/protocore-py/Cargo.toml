@@ -60,5 +60,5 @@ parking_lot = { workspace = true }
 arc-swap = { workspace = true }
 crossbeam-queue = { workspace = true }
 
-[target.'cfg(target_os = "linux")'.dependencies]
+[target.'cfg(unix)'.dependencies]
 libc = { workspace = true }

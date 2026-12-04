@@ -90,7 +90,7 @@ pub(crate) fn is_callers_temporary(value: &Bound<'_, PyAny>) -> bool {
 /// referred to only by a strong reference on the stack of the frame being
 /// executed. Where it cannot be found the container is taken as kept, which
 /// warns rather than stays silent.
-#[cfg(target_os = "linux")]
+#[cfg(unix)]
 fn unique_temporary(value: &Bound<'_, PyAny>) -> bool {
     type Check = unsafe extern "C" fn(*mut pyo3::ffi::PyObject) -> std::ffi::c_int;
     static CHECK: PyOnceLock<Option<Check>> = PyOnceLock::new();
@@ -119,7 +119,7 @@ fn unique_temporary(value: &Bound<'_, PyAny>) -> bool {
     unsafe { check(value.as_ptr()) == 1 }
 }
 
-#[cfg(not(target_os = "linux"))]
+#[cfg(not(unix))]
 fn unique_temporary(_value: &Bound<'_, PyAny>) -> bool {
     false
 }

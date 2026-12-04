@@ -209,7 +209,7 @@ struct Watchers {
     dict_id: c_int,
 }
 
-#[cfg(target_os = "linux")]
+#[cfg(unix)]
 fn symbol(name: &std::ffi::CStr) -> Option<*mut c_void> {
     // SAFETY: `dlsym` is given the pseudo-handle of the global symbol scope
     // and a NUL-terminated name; it only looks the name up.
@@ -217,7 +217,7 @@ fn symbol(name: &std::ffi::CStr) -> Option<*mut c_void> {
     (!address.is_null()).then_some(address)
 }
 
-#[cfg(not(target_os = "linux"))]
+#[cfg(not(unix))]
 fn symbol(_name: &std::ffi::CStr) -> Option<*mut c_void> {
     None
 }
