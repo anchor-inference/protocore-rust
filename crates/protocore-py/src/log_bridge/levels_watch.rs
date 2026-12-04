@@ -41,6 +41,8 @@ use pyo3::ffi;
 use pyo3::prelude::*;
 use pyo3::sync::PyOnceLock;
 
+use crate::symbols::interpreter_symbol;
+
 /// `PyDict_EVENT_ADDED` (the first event of `PY_FOREACH_DICT_EVENT`, 3.12
 /// to 3.14): an answer added to the cache.
 const DICT_EVENT_ADDED: c_int = 0;
@@ -212,22 +214,9 @@ struct Watcher {
     id: c_int,
 }
 
-#[cfg(unix)]
-fn symbol(name: &std::ffi::CStr) -> Option<*mut c_void> {
-    // SAFETY: `dlsym` is given the pseudo-handle of the global symbol scope
-    // and a NUL-terminated name; it only looks the name up.
-    let address = unsafe { libc::dlsym(libc::RTLD_DEFAULT, name.as_ptr()) };
-    (!address.is_null()).then_some(address)
-}
-
-#[cfg(not(unix))]
-fn symbol(_name: &std::ffi::CStr) -> Option<*mut c_void> {
-    None
-}
-
 fn register() -> Option<Watcher> {
-    let add = symbol(c"PyDict_AddWatcher")?;
-    let watch_dict = symbol(c"PyDict_Watch")?;
+    let add = interpreter_symbol(c"PyDict_AddWatcher")?;
+    let watch_dict = interpreter_symbol(c"PyDict_Watch")?;
     // SAFETY: each address is the interpreter's exported function of that
     // name, with the C signature its type alias spells (`Include/cpython/
     // dictobject.h` of 3.12 and later).

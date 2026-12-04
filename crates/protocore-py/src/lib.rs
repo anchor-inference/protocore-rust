@@ -21,6 +21,7 @@ mod log_bridge;
 mod native_provider;
 mod rt;
 mod surface;
+mod symbols;
 mod types;
 
 /// The interpreter the crate's text analysis answers as (a test aid).

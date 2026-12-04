@@ -20,7 +20,7 @@ EVENTS = 10_000
 
 async def test_ten_thousand_events_arrive_in_order(scripted):
     assert await collect(scripted([("emit_range", EVENTS)])) == list(range(EVENTS))
-    # An eventfd on Linux, a socket pair elsewhere.
+    # An eventfd on Linux, a socket pair elsewhere (a loopback TCP pair on Windows).
     expected = "eventfd" if sys.platform.startswith("linux") else "socket"
     assert _loop_wakeup(asyncio.get_running_loop()) == expected
 
