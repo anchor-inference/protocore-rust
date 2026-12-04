@@ -193,6 +193,8 @@ def test_the_held_object_is_written_where_the_pins_serializer_writes_it(op: str,
     assert wheel.stdout == pin.stdout
 
 
+@pytest.mark.skipif(sys.platform == "win32", reason="pydantic-core guards the depth of a serialization with a "
+                    "lower limit on Windows, for the pin's models too")
 @pytest.mark.parametrize("op", HELD_WRITES)
 @pytest.mark.parametrize("kind", ["d", "l"])
 @pytest.mark.parametrize("depth", [150, 200, 255])

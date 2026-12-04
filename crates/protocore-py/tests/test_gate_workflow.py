@@ -271,6 +271,7 @@ def _gate_ci(tmp_path: Path, exit_status: int) -> subprocess.CompletedProcess:
                           env={"PATH": "/usr/bin:/bin", "GITHUB_STEP_SUMMARY": str(summary)})
 
 
+@pytest.mark.skipif(sys.platform == "win32", reason="runs the gate's shell script")
 @pytest.mark.parametrize(("status", "job", "line"), [
     (0, 0, "gate PASS"), (3, 0, "::warning::gate RED, honest (lint)"), (1, 1, "::error::gate FAIL (lint, exit 1)"),
     (2, 1, "::error::gate FAIL (lint, exit 2)"),

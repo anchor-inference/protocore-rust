@@ -44,7 +44,7 @@ def answer(call: Any) -> Any:
                 shown = {key: line[key] for key in ("type", "loc", "msg", "ctx") if key in line}
                 shown["input"] = "…" if len(json.dumps(line.get("input", ""), default=repr)) > 120 else line.get("input")
                 lines.append(shown)
-            text = re.sub(r"0x[0-9a-f]+", "0x", json.dumps(lines, default=repr))
+            text = re.sub(r"0x[0-9a-fA-F]+", "0x", json.dumps(lines, default=repr))
             return {"raised": type(error).__name__, "title": getattr(error, "title", None), "lines": json.loads(text)}
         return {"raised": type(error).__name__, "message": str(error).split("\n")[0][:120]}
     return {"made": type(made).__name__}

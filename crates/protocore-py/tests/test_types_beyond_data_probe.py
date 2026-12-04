@@ -49,7 +49,7 @@ def _plain(value: Any) -> Any:
         return [type(value).__name__, *[_plain(v) for v in value]]
     if isinstance(value, (set, frozenset)):
         return ["set", *sorted(repr(v) for v in value)]
-    return re.sub(r"0x[0-9a-f]+", "0x", repr(value))[:100]
+    return re.sub(r"0x[0-9a-fA-F]+", "0x", repr(value))[:100]
 
 
 class Opaque:

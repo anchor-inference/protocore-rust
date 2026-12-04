@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import itertools
 import os
+import sys
 from typing import Any
 
 import pytest
@@ -87,6 +88,10 @@ def shape(proxy: str | None) -> Any:
 
 @pytest.mark.parametrize("env", ENVIRONMENTS, ids=lambda e: ",".join(f"{k}={v}" for k, v in e.items()) or "empty")
 def test_the_native_resolver_decides_as_httpx_does(env: dict[str, str], monkeypatch: pytest.MonkeyPatch) -> None:
+    if sys.platform == "win32" and any(name.islower() for name in env) and (
+            "REQUEST_METHOD" in env or len({name.upper() for name in env}) < len(env)):
+        pytest.skip("Windows names variables without case: there a lowercase name is the uppercase one, which this "
+                    "environment tells apart from it")
     isolate(monkeypatch, env)
     for url in URLS:
         try:

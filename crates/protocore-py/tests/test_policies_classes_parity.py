@@ -54,7 +54,9 @@ def _answers(python: str, *args: str) -> dict:
 def answers() -> tuple[dict, dict]:
     tree = _pinned_tree()
     assert (tree / "protocore").is_dir(), f"no pinned checkout at {tree}; set PROTOCORE_PINNED_TREE"
-    return _answers(_reference_python(), str(tree)), _answers(sys.executable)
+    # Both sides take the pin's scenario harness from the tree named here: the probe's own default is the gate's
+    # checkout under export/pinned, which a run given PROTOCORE_PINNED_TREE (the platform builds) does not have.
+    return _answers(_reference_python(), str(tree)), _answers(sys.executable, str(tree))
 
 
 def test_the_matrix_is_asked(answers: tuple[dict, dict]) -> None:

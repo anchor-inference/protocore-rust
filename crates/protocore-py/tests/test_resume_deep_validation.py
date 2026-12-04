@@ -9,9 +9,16 @@ checkout, on the reference interpreter, and of the wheel.
 from __future__ import annotations
 
 import json
+import sys
 from pathlib import Path
 
+import pytest
+
 from pin_compare import differ, fixture_of
+
+# The pin's snapshot of a deep history fails there before anything is compared.
+pytestmark = pytest.mark.skipif(sys.platform == "win32", reason="pydantic-core guards the depth of a serialization with a lower "
+                                "limit on Windows, for the pin's models too")
 
 PROBE = Path(__file__).with_name("test_resume_deep_validation_probe.py")
 answers = fixture_of(PROBE)

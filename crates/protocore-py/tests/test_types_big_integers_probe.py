@@ -47,7 +47,7 @@ def _plain(value: Any) -> Any:
         return [_plain(v) for v in value]
     if isinstance(value, float):
         return f"float:{value!r}"
-    return value if isinstance(value, (str, bool, type(None))) else re.sub(r"0x[0-9a-f]+", "0x", repr(value))[:100]
+    return value if isinstance(value, (str, bool, type(None))) else re.sub(r"0x[0-9a-fA-F]+", "0x", repr(value))[:100]
 
 
 def _text(text: str) -> Any:

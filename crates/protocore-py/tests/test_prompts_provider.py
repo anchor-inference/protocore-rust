@@ -117,7 +117,9 @@ def test_golden_case_through_python(case, tmp_path):
     provider = JinjaPromptTemplateProvider(**kwargs)
     got = _outcome(lambda: provider.render(case["name"], _decode(case["context"])))
     if "message" in got and "template_dir" in kwargs:
-        got["message"] = got["message"].replace(str(kwargs["template_dir"]), "<template_dir>")
+        # The search path is quoted as its repr: a Windows path appears there with its backslashes doubled.
+        shown = str(kwargs["template_dir"])
+        got["message"] = got["message"].replace(repr(shown)[1:-1], "<template_dir>").replace(shown, "<template_dir>")
     if case["id"] in KNOWN_DIFFERENCES:
         assert got != case["expect"], "listed as a known difference but agrees now"
     else:

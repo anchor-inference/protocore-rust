@@ -34,14 +34,14 @@ TABLES = Path(__file__).resolve().parents[1] / "src" / "surface" / "facade_signa
 INDEX = json.loads((TABLES / "index.json").read_text(encoding="utf-8"))
 ROWS = json.loads((TABLES / "rows.json").read_text(encoding="utf-8"))
 #: An object's address in a repr, which the table does not keep.
-ADDRESS = re.compile(r" at 0x[0-9a-f]+")
+ADDRESS = re.compile(r" at 0x[0-9a-fA-F]+")
 
 #: Run on the pinned checkout: ``inspect.signature`` of each key, as text.
 _PIN_SIGNATURES = r"""
 import importlib, inspect, json, re, sys, warnings
 warnings.simplefilter("ignore")
 sys.path.insert(0, sys.argv[1])
-address = re.compile(r" at 0x[0-9a-f]+")
+address = re.compile(r" at 0x[0-9a-fA-F]+")
 out = {}
 for key in json.load(sys.stdin):
     module, _, path = key.partition(":")

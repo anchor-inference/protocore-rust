@@ -9,7 +9,6 @@ import asyncio
 import gc
 import mmap
 import os
-import resource
 import time
 import weakref
 
@@ -64,6 +63,9 @@ class _LoopHold:
 
     def __enter__(self) -> "_LoopHold":
         run, queued, holds, made_of = self._run, self._queued_ns, self.holds, self.made_of
+        # Imported here: the module is unix-only, and the tests that measure holds run on Linux alone.
+        import resource
+
         usage, thread = resource.getrusage, resource.RUSAGE_THREAD
 
         cpu = time.thread_time_ns

@@ -15,9 +15,16 @@ depth the wheel holds and refused above it (``HELD_TO``, ``docs/native.md``, dev
 from __future__ import annotations
 
 import json
+import sys
 from pathlib import Path
 
+import pytest
+
 from pin_compare import fixture_of
+
+# The pin's snapshot of a deep history fails there before anything is compared.
+pytestmark = pytest.mark.skipif(sys.platform == "win32", reason="pydantic-core guards the depth of a serialization with a lower "
+                                "limit on Windows, for the pin's models too")
 
 PROBE = Path(__file__).with_name("test_types_nesting_limits_probe.py")
 answers = fixture_of(PROBE)

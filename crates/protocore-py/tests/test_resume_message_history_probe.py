@@ -32,7 +32,7 @@ def answer(read: Callable[[], Any]) -> Any:
     try:
         value = read()
     except Exception as error:  # noqa: BLE001 - the answer is the error
-        return {"raised": type(error).__name__, "message": re.sub(r"0x[0-9a-f]+", "0x", str(error).split("\n")[0])[:200]}
+        return {"raised": type(error).__name__, "message": re.sub(r"0x[0-9a-fA-F]+", "0x", str(error).split("\n")[0])[:200]}
     return {"value": _plain(value)}
 
 
@@ -45,7 +45,7 @@ def _plain(value: Any) -> Any:
         return [_plain(v) for v in value]
     if isinstance(value, float):
         return f"float:{value!r}"
-    return value if isinstance(value, (str, bool, type(None))) else re.sub(r"0x[0-9a-f]+", "0x", repr(value))[:100]
+    return value if isinstance(value, (str, bool, type(None))) else re.sub(r"0x[0-9a-fA-F]+", "0x", repr(value))[:100]
 
 
 def _stripped(snapshot: dict) -> dict:
