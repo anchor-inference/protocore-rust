@@ -23,9 +23,10 @@ included) and runs beside the other checks.
 
 What a build on this machine cannot reach is the code under ``cfg`` of
 another operating system (``cfg(not(target_os = "linux"))``, ``cfg(windows)``):
-no wheel is built for such a target (``scripts/gate_manylinux.sh``: Linux
-only), a build for one needs its standard library installed and a C
-toolchain for ``aws-lc-sys``, and the check runs offline. The places of such
+the wheels of Windows and macOS are built on hosted runners of those platforms
+(``scripts/gate_platform.sh``), not here, a build for one needs its standard
+library installed and a C toolchain for ``aws-lc-sys``, and the check runs
+offline. The places of such
 code are counted instead (``NOT_LINUX``): a new one fails the check until
 it is looked at (no ``Value`` written through ``Display``) and counted.
 
@@ -59,10 +60,9 @@ PLACE = re.compile(r"^\s*--> (crates/\S+)$", re.M)
 BUILDS = (("no features", []), ("all features", ["--all-features"]))
 #: Code under a ``cfg`` that is false on Linux, which no build here compiles: the files and how many places.
 NOT_LINUX = {
-    "crates/protocore-py/src/bind/dispatch/host_dispatcher/watch.rs": 1,
-    "crates/protocore-py/src/log_bridge/levels_watch.rs": 1,
-    "crates/protocore-py/src/surface/unbuilt.rs": 1,
-    "crates/protocore/src/exec/clock.rs": 1,
+    "crates/protocore-py/src/rt/loop_queue.rs": 7,
+    "crates/protocore-py/src/symbols.rs": 2,
+    "crates/protocore/src/exec/clock.rs": 2,
 }
 CFG = re.compile(r"#!?\[cfg(?:_attr)?\((?P<cond>[^\]]*)\)\]")
 OTHER_OS = re.compile(r'not\(\s*target_os\s*=\s*"linux"\s*\)|not\(\s*unix\s*\)|\bwindows\b|'

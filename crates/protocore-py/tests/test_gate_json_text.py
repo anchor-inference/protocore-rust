@@ -91,7 +91,8 @@ def test_a_cfg_of_another_operating_system_is_told_from_one_that_is_built_here(
                         ('#[cfg(not(feature = "rt-profile"))]', False)):
         match = check.CFG.search(line)
         assert match is not None and bool(check.OTHER_OS.search(match["cond"])) is other, line
-    monkeypatch.setitem(check.NOT_LINUX, "crates/protocore/src/exec/clock.rs", 2)
+    clock = "crates/protocore/src/exec/clock.rs"
+    monkeypatch.setitem(check.NOT_LINUX, clock, check.NOT_LINUX[clock] + 1)
     assert any("clock.rs" in problem for problem in check.not_linux())
 
 

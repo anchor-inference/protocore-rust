@@ -14,13 +14,21 @@
 //! pushed, so the log records a turn writes reach `logging` before the event
 //! that follows them.
 //!
-//! A loop without `add_reader` (the proactor loop, a loop of another kind) is
-//! woken by `loop.call_soon_threadsafe(_pump)` instead, and so is every loop
-//! on Windows: its default loop is the proactor, and a selector loop there
-//! watches sockets only, which a Unix socket pair is not: one GIL entry on the
-//! worker per batch of jobs, not per job. In a build with the feature
-//! `rt-wakeup-fallback`, `PROTOCORE_RT_WAKEUP=threadsafe` takes that path on
-//! any loop, to debug the bridge without the descriptor.
+//! On Windows the pair is a loopback TCP pair (`socket.socketpair()`), the
+//! only kind its loops watch: a selector loop reads it with `add_reader`, and
+//! the default proactor loop, which has no `add_reader`, keeps one overlapped
+//! receive of its proactor pending on it and pumps when that completes. The
+//! worker's side is still one `send` and no GIL. Waking the proactor with
+//! `call_soon_threadsafe` instead, as this bridge first did, took the GIL on
+//! the worker, and so held back every log record a turn wrote until the
+//! turn's next wake-up (see [`QueueCore::push`]): records came after the
+//! events they precede.
+//!
+//! A loop that watches no socket (a loop of another kind) is woken by
+//! `loop.call_soon_threadsafe(_pump)`: one GIL entry on the worker per batch
+//! of jobs, not per job. In a build with the feature `rt-wakeup-fallback`,
+//! `PROTOCORE_RT_WAKEUP=threadsafe` takes that path on any loop, to debug the
+//! bridge without the descriptor.
 //!
 //! The queue knows its loop by a weak reference: a collected loop marks the
 //! queue gone (`weakref.finalize`), and a job pushed to a gone queue is
@@ -28,8 +36,10 @@
 //! loop never runs `_pump`; the turn finds it by the watchdog of
 //! [`super::drive`].
 
+#[cfg(any(unix, windows))]
+use std::io::Write;
 #[cfg(unix)]
-use std::io::{ErrorKind, Read, Write};
+use std::io::{ErrorKind, Read};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, OnceLock, Weak};
 
@@ -71,6 +81,10 @@ enum Waker {
         tx: std::os::unix::net::UnixStream,
         rx: std::os::unix::net::UnixStream,
     },
+    /// The writing end of a loopback pair; the reading end is the Python
+    /// socket the loop watches, which also drains it.
+    #[cfg(windows)]
+    Socket { tx: std::net::TcpStream },
     Threadsafe {
         call_soon_threadsafe: Py<PyAny>,
         pump: Py<PyAny>,
@@ -158,7 +172,7 @@ impl QueueCore {
                 // A counter at its ceiling means a wake-up is already pending.
                 eventfd::signal(fd);
             }
-            #[cfg(unix)]
+            #[cfg(any(unix, windows))]
             Some(Waker::Socket { tx, .. }) => {
                 STATS.socket_wakeups.fetch_add(1, Ordering::Relaxed);
                 // A full buffer means a wake-up is already pending.
@@ -248,7 +262,7 @@ impl QueueCore {
         match self.waker.get() {
             #[cfg(target_os = "linux")]
             Some(Waker::EventFd(_)) => "eventfd",
-            #[cfg(unix)]
+            #[cfg(any(unix, windows))]
             Some(Waker::Socket { .. }) => "socket",
             Some(Waker::Threadsafe { .. }) => "threadsafe",
             None => "none",
@@ -361,9 +375,104 @@ fn fd_waker(event_loop: &Bound<'_, PyAny>, pump: &Bound<'_, PyAny>) -> Option<Wa
         .then_some(Waker::Socket { tx, rx })
 }
 
-/// No descriptor waker off unix: the loop is woken with
+/// A loopback socket pair the loop watches (see the head of this file);
+/// `None` when it cannot be made or the loop watches no socket.
+#[cfg(windows)]
+fn fd_waker(event_loop: &Bound<'_, PyAny>, pump: &Bound<'_, PyAny>) -> Option<Waker> {
+    use std::os::windows::io::{FromRawSocket, RawSocket};
+    static WATCH: PyOnceLock<Py<PyAny>> = PyOnceLock::new();
+    let py = event_loop.py();
+    let watch = WATCH
+        .get_or_try_init(py, || {
+            Ok::<_, PyErr>(
+                pyo3::types::PyModule::from_code(
+                    py,
+                    WINDOWS_WATCH,
+                    c"<protocore wake-up>",
+                    c"_protocore_wake_up",
+                )?
+                .getattr("watch")?
+                .unbind(),
+            )
+        })
+        .ok()?
+        .bind(py);
+    let (tx, rx): (Bound<'_, PyAny>, Bound<'_, PyAny>) = py
+        .import("socket")
+        .ok()?
+        .call_method0("socketpair")
+        .ok()?
+        .extract()
+        .ok()?;
+    let handle: RawSocket = tx.call_method0("detach").ok()?.extract().ok()?;
+    // SAFETY: `detach` gave the socket up: the Python object no longer
+    // closes it, so the stream is its one owner.
+    let tx = unsafe { std::net::TcpStream::from_raw_socket(handle) };
+    if tx.set_nonblocking(true).is_err() || rx.call_method1("setblocking", (false,)).is_err() {
+        return None;
+    }
+    let watched = watch
+        .call1((event_loop, &rx, pump))
+        .and_then(|answer| answer.is_truthy())
+        .unwrap_or(false);
+    if !watched {
+        let _ = rx.call_method0("close");
+        return None;
+    }
+    Some(Waker::Socket { tx })
+}
+
+/// How a loop on Windows watches the reading end: `add_reader` where the
+/// loop has it, else a receive of its proactor kept pending. The callbacks
+/// run in an empty context, for the reason [`add_reader`] gives. A receive
+/// that ends without data (the queue and its socket went), cancelled (the
+/// loop closed) or failed is not made again.
+#[cfg(windows)]
+const WINDOWS_WATCH: &std::ffi::CStr = c"import contextvars
+
+
+def watch(loop, sock, pump):
+    empty = contextvars.Context()
+
+    def ready():
+        try:
+            sock.recv(4096)
+        except (BlockingIOError, InterruptedError):
+            pass
+        except OSError:
+            loop.remove_reader(sock)
+            return
+        pump()
+
+    try:
+        empty.run(loop.add_reader, sock, ready)
+        return True
+    except NotImplementedError:
+        pass
+    proactor = getattr(loop, '_proactor', None)
+    if proactor is None:
+        return False
+
+    def received(future):
+        if future.cancelled() or future.exception() is not None or not future.result():
+            return
+        pump()
+        arm()
+
+    def arm():
+        try:
+            future = proactor.recv(sock, 4096)
+        except OSError:
+            return
+        future.add_done_callback(received, context=empty)
+
+    arm()
+    return True
+";
+
+/// No descriptor waker elsewhere: the loop is woken with
 /// `call_soon_threadsafe` (see the head of this file).
-#[cfg(not(unix))]
+#[cfg(not(any(unix, windows)))]
 fn fd_waker(_event_loop: &Bound<'_, PyAny>, _pump: &Bound<'_, PyAny>) -> Option<Waker> {
     None
 }

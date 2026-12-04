@@ -202,8 +202,11 @@ The native engine does what the upstream core's 2.0.0b1 changed:
   wheel and checking it against `SHA256SUMS` first.
 - On macOS and Windows the native clock is the one `time.monotonic()` reads
   (`CLOCK_UPTIME_RAW`; `QueryPerformanceCounter`), so a deadline a host computes from
-  Python's clock and one the turn computes agree. On Windows the loop is woken with
-  `call_soon_threadsafe` (there is no Unix socket pair, and the default loop is the proactor).
+  Python's clock and one the turn computes agree. On Windows the loop is woken through a
+  loopback socket pair, as on the other platforms without the GIL on the worker: the proactor
+  loop keeps a receive pending on it, a selector loop reads it with `add_reader`. The
+  interpreter functions outside the stable ABI (dictionary and type watchers) are looked up in
+  the versioned `python3XY.dll`, so a logger's level is mirrored there too.
 
 - The wheel answers as the distribution `protocore` too: `Provides-Dist: protocore` in its
   metadata, a `protocore-<version>.dist-info` record next to its own (so

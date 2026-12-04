@@ -54,6 +54,8 @@ use pyo3::ffi;
 use pyo3::prelude::*;
 use pyo3::sync::PyOnceLock;
 
+use crate::symbols::interpreter_symbol;
+
 /// Mark the entries that list `address` in `field`.
 fn mark(address: usize, field: fn(&Entry) -> &AtomicUsize) {
     for entry in &READ_NOW {
@@ -209,19 +211,6 @@ struct Watchers {
     dict_id: c_int,
 }
 
-#[cfg(unix)]
-fn symbol(name: &std::ffi::CStr) -> Option<*mut c_void> {
-    // SAFETY: `dlsym` is given the pseudo-handle of the global symbol scope
-    // and a NUL-terminated name; it only looks the name up.
-    let address = unsafe { libc::dlsym(libc::RTLD_DEFAULT, name.as_ptr()) };
-    (!address.is_null()).then_some(address)
-}
-
-#[cfg(not(unix))]
-fn symbol(_name: &std::ffi::CStr) -> Option<*mut c_void> {
-    None
-}
-
 /// Where `tp_version_tag` sits in a `PyTypeObject` of CPython 3.12 to 3.14:
 /// after the object header (reference count, type, size) and the 45
 /// pointer-sized slots from `tp_name` to `tp_del`. The struct is not part
@@ -283,10 +272,10 @@ fn register() -> Option<Watchers> {
     if !layout_is_known() {
         return None;
     }
-    let add_type = symbol(c"PyType_AddWatcher")?;
-    let watch_type = symbol(c"PyType_Watch")?;
-    let add_dict = symbol(c"PyDict_AddWatcher")?;
-    let watch_dict = symbol(c"PyDict_Watch")?;
+    let add_type = interpreter_symbol(c"PyType_AddWatcher")?;
+    let watch_type = interpreter_symbol(c"PyType_Watch")?;
+    let add_dict = interpreter_symbol(c"PyDict_AddWatcher")?;
+    let watch_dict = interpreter_symbol(c"PyDict_Watch")?;
     // SAFETY: each address is the interpreter's exported function of that
     // name, with the C signature its type alias spells (`Include/cpython/
     // typeobject.h` and `dictobject.h` of 3.12 and later).
