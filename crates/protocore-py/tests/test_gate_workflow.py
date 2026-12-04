@@ -25,6 +25,7 @@ import check_workflow  # noqa: E402
 TEXTS = {path: (ROOT / path).read_text(encoding="utf-8") for path in check_workflow.FILES}
 GATE, WHEELS, RELEASE, SETUP = check_workflow.WORKFLOW, check_workflow.WHEELS, check_workflow.RELEASE, \
     check_workflow.SETUP
+PLATFORMS = check_workflow.PLATFORMS
 
 
 def _drift(path: Path, old: str, new: str) -> list[str]:
@@ -130,10 +131,42 @@ SELF = "    runs-on: [self-hosted, linux, x64, protocore-rust]\n"
      "run: true ../built/wheels-x86_64/release/*.whl", "recipes of docs/migration.md"),
     (RELEASE, "needs: wheels\n    runs-on: ubuntu-24.04\n    timeout-minutes: 20",
      "needs: version\n    runs-on: ubuntu-24.04\n    timeout-minutes: 20", "recipes of docs/migration.md"),
-    (RELEASE, "    needs: [wheels, recipe]", "    needs: wheels",
+    (RELEASE, "    needs: [wheels, platforms, recipe]", "    needs: [wheels, platforms]",
      "collected before the recipes of docs/migration.md"),
     (SETUP, "GATE_TOOLS=\"$tools\" scripts/gate_tools.sh",
      "GATE_TOOLS=\"$tools\" scripts/gate_tools.sh\n        uv tool install \"maturin==1.14.0\"", "installed by a workflow"),
+    # The hosted platforms and the Release of a tag.
+    (PLATFORMS, "            runner: macos-15-intel\n    defaults", "            runner: macos-15\n    defaults",
+     "does not run on"),
+    (PLATFORMS, "          - platform: win_amd64\n            runner: windows-2025\n          - platform: macosx_11_0_arm64\n"
+     "            runner: macos-15\n          - platform: macosx_10_12_x86_64\n            runner: macos-15-intel\n"
+     "    defaults:\n      run:\n        shell: bash\n        working-directory: protocore-rust\n    steps:\n"
+     "      - name: Checkout\n        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1\n"
+     "        with:\n          path: protocore-rust\n      - name: Tools",
+     "          - platform: win_amd64\n            runner: windows-2025\n          - platform: macosx_11_0_arm64\n"
+     "            runner: macos-15\n"
+     "    defaults:\n      run:\n        shell: bash\n        working-directory: protocore-rust\n    steps:\n"
+     "      - name: Checkout\n        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1\n"
+     "        with:\n          path: protocore-rust\n      - name: Tools", "does not run on"),
+    (PLATFORMS, '        run: scripts/gate_platform.sh build "$PLATFORM" "$RUNNER_TEMP/dist" gate\n',
+     "        run: \"true\"\n", "gate's wheel"),
+    (PLATFORMS, 'python: ["3.12.13", "3.13.12", "3.14.3", "3.15.2"]', 'python: ["3.14.3"]', "every interpreter"),
+    (PLATFORMS, "          repository: anchor-inference/protocore\n", "          repository: someone/protocore\n",
+     "pinned upstream core"),
+    (PLATFORMS, "  workflow_dispatch:\n", "  workflow_dispatch:\n  pull_request:\n", "started by hand only"),
+    (PLATFORMS, "permissions:\n  contents: read", "permissions:\n  contents: write", "permissions"),
+    (PLATFORMS, '        run: scripts/gate_platform.sh build "$PLATFORM" "$RUNNER_TEMP/dist" gate\n',
+     '        run: gh release upload v1 x.whl\n', "writes a GitHub Release"),
+    (RELEASE, "    needs: [wheels, platforms, recipe]", "    needs: [wheels, recipe]", "every platform"),
+    (RELEASE, "'*-cp312-abi3-win_amd64.whl' ", "", "every platform"),
+    (RELEASE, "    uses: ./.github/workflows/platforms.yml\n", "    uses: ./.github/workflows/wheels.yml\n",
+     "Windows and macOS"),
+    (RELEASE, "    needs: collect\n", "    needs: wheels\n", "create the Release of the tag once"),
+    (RELEASE, " --verify-tag", "", "create the Release of the tag once"),
+    (RELEASE, "    permissions:\n      contents: write\n", "", "create the Release of the tag once"),
+    (RELEASE, "      - name: Verify each build against its manifest\n",
+     "      - name: Early\n        run: gh release create \"$TAG\" x\n      - name: Verify each build against its manifest\n",
+     "writes a GitHub Release"),
     (SETUP, "GATE_TOOLS=\"$tools\" scripts/gate_tools.sh",
      "curl -sSf https://sh.rustup.rs | sh -s -- -y", "unpinned download"),
 ])
@@ -145,6 +178,7 @@ def test_the_check_finds_a_workflow_that_drifted(path: Path, old: str, new: str,
 def test_a_script_that_cannot_run_is_found(tmp_path: Path) -> None:
     for relative in ("scripts/gate.sh", "scripts/gate_ci.sh", "scripts/gate_matrix.sh", "scripts/gate_manylinux.sh",
                      "scripts/gate_wheel_smoke.sh", "export/scripts/gate_wheel_smoke.py", "bench/bench_gate.py",
+                     "scripts/gate_platform.sh", "export/scripts/gate_platform_smoke.py",
                      "scripts/gate_container.sh", "scripts/gate_tools.sh", "scripts/gate_pins.sh",
                      "scripts/gate_debug.sh", "export/scripts/gate_manifest.py", "scripts/gate_migration_recipe.sh",
                      "docs/migration.md",
