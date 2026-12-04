@@ -21,6 +21,7 @@ import gzip
 import importlib.util
 import os
 import random
+import re
 import subprocess
 import sys
 import types
@@ -128,7 +129,11 @@ async def _both(header: str, body: bytes) -> tuple[Any, Any]:
     """What the helper reads and what ``httpx`` reads of one response."""
 
     async def handle(reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> None:
-        await reader.readuntil(b"\r\n\r\n")
+        head = await reader.readuntil(b"\r\n\r\n")
+        # The body is read too: a socket closed with bytes it did not read is reset, and macOS delivers the reset
+        # before the response the client has not read yet (httpx.ReadError).
+        length = re.search(rb"(?im)^content-length:\s*(\d+)", head)
+        await reader.readexactly(int(length[1]) if length else 0)
         extra = f"content-encoding: {header}\r\n" if header else ""
         writer.write(
             f"HTTP/1.1 200 OK\r\ncontent-type: application/json\r\n{extra}"

@@ -36,7 +36,7 @@ def answer(call: Any) -> Any:
         if callable(errors):
             lines = [{key: line[key] for key in ("type", "loc", "msg", "input", "ctx") if key in line}
                      for line in errors(include_url=False)]
-            text = re.sub(r"0x[0-9a-f]+", "0x", json.dumps(lines, default=repr))
+            text = re.sub(r"0x[0-9a-fA-F]+", "0x", json.dumps(lines, default=repr))
             return {"raised": type(error).__name__, "title": getattr(error, "title", None), "lines": json.loads(text)}
         return {"raised": type(error).__name__, "message": str(error).split("\n")[0][:120]}
     try:

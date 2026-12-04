@@ -80,7 +80,7 @@ def plain(value: Any) -> Any:
     if isinstance(value, (list, tuple)):
         return [plain(v) for v in value]
     if isinstance(value, str):
-        return re.sub(r" at 0x[0-9a-f]+>", " at 0x...>", value)
+        return re.sub(r" at 0x[0-9a-fA-F]+>", " at 0x...>", value)
     if isinstance(value, (int, float, bool)) or value is None:
         return value
     if isinstance(value, BaseException):

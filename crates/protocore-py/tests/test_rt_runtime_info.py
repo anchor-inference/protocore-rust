@@ -4,6 +4,9 @@
 """protocore._rs.runtime_info(): the process counters the gate reads per node."""
 from __future__ import annotations
 
+import sys
+
+import pytest
 from protocore import _rs
 
 from conftest import collect
@@ -61,6 +64,7 @@ def _gate():
     return run_upstream_tests
 
 
+@pytest.mark.skipif(sys.platform == "win32", reason="the gate's runner locks with fcntl")
 async def test_the_gate_fails_a_turn_node_whose_turn_was_not_native(scripted, tmp_path, monkeypatch) -> None:
     gate = _gate()
     monkeypatch.setattr(gate, "GATE_DIR", tmp_path)

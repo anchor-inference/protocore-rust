@@ -39,7 +39,7 @@ SCRIPT = textwrap.dedent(
             if isinstance(r, dict):
                 r = sorted(r.items())
             shown = repr(r)
-            out[label] = ["ok", re.sub(r" at 0x[0-9a-f]+", "", shown)[:300]]
+            out[label] = ["ok", re.sub(r" at 0x[0-9a-fA-F]+", "", shown)[:300]]
         except BaseException as e:
             out[label] = ["raised", type(e).__name__, short(str(e).splitlines()[0][:140]) if str(e) else ""]
     def mk(): return B(tokens=1.0, max_tokens=10.0, token_ratio=0.1, suppress_below_ratio=0.5)

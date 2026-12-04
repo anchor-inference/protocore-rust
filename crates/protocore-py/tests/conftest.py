@@ -5,6 +5,7 @@
 from __future__ import annotations
 
 import asyncio
+import sys
 import time
 from collections.abc import Callable
 from typing import Any
@@ -20,6 +21,17 @@ _TestTurn = getattr(_native, "_TestTurn", None)
 _TestState = getattr(_native, "_TestState", None)
 if _TestTurn is None:
     collect_ignore_glob = ["test_rt_*.py"]
+
+#: The gate's own scripts take their locks with ``fcntl`` and start shell
+#: scripts, so these modules neither import nor run on Windows. They test the
+#: gate, which runs on Linux (and the platform builds' scripts on macOS too),
+#: not the wheel.
+if sys.platform == "win32":
+    collect_ignore = [
+        "test_facade_generator.py", "test_facade_source_map_untranslated.py", "test_facade_surface.py",
+        "test_gate_cache.py", "test_gate_ci_handoff.py", "test_gate_ci_split.py", "test_gate_pin_run.py",
+        "test_gate_scripts.py", "test_gate_verdict.py",
+    ]
 
 
 async def collect(turn: Any) -> list[Any]:

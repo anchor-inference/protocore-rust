@@ -327,6 +327,7 @@ def test_report_mode_still_fails_a_part_that_cannot_run(monkeypatch, capsys, tmp
 STATUS = "Name:\tpython\nVmRSS:\t  90000 kB\nRssAnon:\t   46000 kB\nRssFile:\t   34000 kB\nRssShmem:\t       0 kB\n"
 
 
+@pytest.mark.skipif(not Path("/proc/self/statm").exists(), reason="the bench reads Linux /proc")
 def test_the_memory_figure_is_rssanon_of_proc_status(tmp_path):
     bench = _turn_bench()
     status = tmp_path / "status"

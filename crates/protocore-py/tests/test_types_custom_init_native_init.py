@@ -18,10 +18,14 @@ import sys
 from pin_compare import pinned_tree, reference_python
 
 
+# Windows loads no socket provider without ``SYSTEMROOT``, so ``import asyncio`` fails in a child given none.
+_SYSTEM_ROOT = {"SYSTEMROOT": os.environ["SYSTEMROOT"]} if "SYSTEMROOT" in os.environ else {}
+
+
 def run(code: str) -> dict:
     """``code`` in a fresh interpreter of the wheel; it prints one JSON object."""
     out = subprocess.run([sys.executable, "-P", "-c", code], capture_output=True, text=True,
-                         env={"PYTHONDONTWRITEBYTECODE": "1", "PATH": ""})
+                         env={"PYTHONDONTWRITEBYTECODE": "1", "PATH": "", **_SYSTEM_ROOT})
     assert out.returncode == 0, out.stderr[-3000:]
     return json.loads(out.stdout)
 

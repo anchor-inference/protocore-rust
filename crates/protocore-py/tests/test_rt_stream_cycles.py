@@ -197,6 +197,7 @@ def _rss_anon_kib() -> int:
     raise AssertionError("no RssAnon in /proc/self/status")
 
 
+@pytest.mark.skipif(not Path("/proc/self/status").exists(), reason="reads RssAnon of Linux /proc")
 def test_a_thousand_turns_left_mid_way_leave_nothing_behind() -> None:
     """Turns left after their first event, each in a cycle through its task,
     on one running loop: once collected, none is held (every task is freed)
