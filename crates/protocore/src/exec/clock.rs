@@ -38,20 +38,31 @@ pub trait Clock: Send + Sync {
 pub struct SystemClock;
 
 impl Clock for SystemClock {
-    /// `clock_gettime(CLOCK_MONOTONIC)`, the clock CPython's
-    /// `time.monotonic()` reads on unix: a reading the host stamps on a run
-    /// (`_run_started_monotonic`) and one the turn takes are on one base.
+    /// The clock CPython's `time.monotonic()` reads, so that a reading the
+    /// host stamps on a run (`_run_started_monotonic`) and one the turn takes
+    /// are on one base: `clock_gettime(CLOCK_MONOTONIC)` on Linux and the
+    /// other unixes, `CLOCK_UPTIME_RAW` (`mach_absolute_time` in
+    /// nanoseconds) on macOS, `QueryPerformanceCounter` on Windows. A clock
+    /// of the process's own origin would put a deadline the host computed
+    /// from `time.monotonic()` hours or days away from the turn's.
     #[cfg(unix)]
     #[allow(unsafe_code, reason = "the one libc call of the crate")]
     fn monotonic(&self) -> f64 {
+        // CPython reads `mach_absolute_time()` on Apple platforms, which is
+        // what CLOCK_UPTIME_RAW gives; CLOCK_MONOTONIC there counts the time
+        // the machine slept too, so its base moves away from Python's.
+        #[cfg(target_vendor = "apple")]
+        const CLOCK: libc::clockid_t = libc::CLOCK_UPTIME_RAW;
+        #[cfg(not(target_vendor = "apple"))]
+        const CLOCK: libc::clockid_t = libc::CLOCK_MONOTONIC;
         let mut now = libc::timespec {
             tv_sec: 0,
             tv_nsec: 0,
         };
-        // SAFETY: `now` is a valid, writable `timespec`, and
-        // `CLOCK_MONOTONIC` is a clock every unix has; the call writes the
-        // reading and nothing else.
-        let status = unsafe { libc::clock_gettime(libc::CLOCK_MONOTONIC, &raw mut now) };
+        // SAFETY: `now` is a valid, writable `timespec`, and `CLOCK` is a
+        // clock the platform has; the call writes the reading and nothing
+        // else.
+        let status = unsafe { libc::clock_gettime(CLOCK, &raw mut now) };
         if status != 0 {
             return monotonic_origin().elapsed().as_secs_f64();
         }
@@ -63,8 +74,42 @@ impl Clock for SystemClock {
         seconds
     }
 
-    /// Seconds since this process first read the clock.
-    #[cfg(not(unix))]
+    /// `QueryPerformanceCounter` over its frequency: CPython 3.13 and later
+    /// read it for `time.monotonic()` on Windows. 3.12 reads
+    /// `GetTickCount64()`, the milliseconds since boot, which counts from the
+    /// same boot to within its tick (about 16 ms), so the two bases agree as
+    /// closely as that clock can tell.
+    #[cfg(windows)]
+    #[allow(unsafe_code, reason = "the one Windows call of the crate")]
+    fn monotonic(&self) -> f64 {
+        #[link(name = "kernel32")]
+        unsafe extern "system" {
+            fn QueryPerformanceCounter(count: *mut i64) -> i32;
+            fn QueryPerformanceFrequency(frequency: *mut i64) -> i32;
+        }
+        let mut count = 0_i64;
+        let mut frequency = 0_i64;
+        // SAFETY: both functions write one `LARGE_INTEGER` (an `i64`) through
+        // a valid pointer and touch nothing else; since Windows XP they do
+        // not fail, and a zero status is handled anyway.
+        let read = unsafe {
+            QueryPerformanceFrequency(&raw mut frequency) != 0
+                && QueryPerformanceCounter(&raw mut count) != 0
+        };
+        if !read || frequency <= 0 {
+            return monotonic_origin().elapsed().as_secs_f64();
+        }
+        #[allow(
+            clippy::cast_precision_loss,
+            reason = "time.monotonic() is a float of the same reading"
+        )]
+        let seconds = (count / frequency) as f64 + (count % frequency) as f64 / frequency as f64;
+        seconds
+    }
+
+    /// Seconds since this process first read the clock: a platform whose
+    /// `time.monotonic()` clock the crate does not know.
+    #[cfg(not(any(unix, windows)))]
     fn monotonic(&self) -> f64 {
         monotonic_origin().elapsed().as_secs_f64()
     }
