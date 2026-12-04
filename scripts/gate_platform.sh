@@ -159,7 +159,9 @@ build() {
         local so linked
         so=$(mktemp -d)
         unzip -q -o "$wheel" 'protocore/_rs*.so' -d "$so"
-        linked=$(otool -L "$so"/protocore/_rs*.so | tail -n +2 | awk '{print $1}')
+        # The first name otool lists for a dylib is its own install name (@rpath/protocore._rs.abi3.so), not a
+        # library it links.
+        linked=$(otool -L "$so"/protocore/_rs*.so | tail -n +2 | awk '{print $1}' | grep -v '/protocore\._rs[.a-z0-9]*\.so$')
         echo "gate_platform: the extension links:" $linked
         if grep -vqE '^(/usr/lib/|/System/Library/)' <<< "$linked"; then
             echo "gate_platform: the extension links a library outside the system's" >&2
