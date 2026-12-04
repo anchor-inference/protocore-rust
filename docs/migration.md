@@ -9,26 +9,31 @@ switch, and how to go back.
 
 `protocore-rust` is not on PyPI and will not be published there. A plain
 `pip install protocore-rust` finds nothing (or a package that is not this one), so the
-wheel comes as a file: from the artifacts of a release, or built locally. The
+wheel comes as a file: from the GitHub Release of a tag, or built locally. The
 commands are in the "Install" section of [`../README.en.md`](../README.en.md); the
 short form:
 
 ```bash
-# the artifact of the release workflow for the tag v2.0.0b9: two wheels,
-# the source archive and SHA256SUMS
-gh run download <run-id> --repo <owner>/protocore-rust -n release-v2.0.0b9 -D release
-(cd release && sha256sum --ignore-missing -c SHA256SUMS)   # OK for every file you keep
-pip install release/protocore_rust-2.0.0b9-cp312-abi3-manylinux_2_28_x86_64.whl
+# the Release of the tag v2.0.0b9: five wheels, the source archive, SHA256SUMS and manifest.json
+base=https://github.com/anchor-inference/protocore-rust/releases/download/v2.0.0b9
+curl -fL -O "$base/protocore_rust-2.0.0b9-cp312-abi3-manylinux_2_28_x86_64.whl" -O "$base/SHA256SUMS"
+sha256sum --ignore-missing -c SHA256SUMS   # OK for every file you keep
+pip install protocore_rust-2.0.0b9-cp312-abi3-manylinux_2_28_x86_64.whl
 
-# or build the release wheel yourself (Docker; --arch aarch64 cross-compiles)
+# or build the release wheel yourself (Linux: Docker; --arch aarch64 cross-compiles)
 scripts/gate_manylinux.sh   # -> target/manylinux/wheels/x86_64/release/
 ```
 
 Check the sums on the machine that installs, before `pip install`; a file whose line
-says `FAILED` or is missing from `SHA256SUMS` is not installed. The wheels are
-`abi3` (CPython 3.12, 3.13, 3.14 and 3.15), `manylinux_2_28`, for x86_64 and aarch64. The
-source archive needs Rust 1.98 and `maturin`. Install the wheel into the environment
-that has no `protocore`, or after `pip uninstall protocore`.
+says `FAILED` or is missing from `SHA256SUMS` is not installed (on macOS `shasum -a 256
+--ignore-missing -c SHA256SUMS`, on Windows `Get-FileHash` against the file's line). The
+wheels are `abi3` (CPython 3.12, 3.13, 3.14 and 3.15), one per platform:
+`manylinux_2_28_x86_64`, `manylinux_2_28_aarch64`, `win_amd64`, `macosx_11_0_arm64` and
+`macosx_10_12_x86_64`; each was smoke-tested on its own platform before the Release was
+made. A requirement may name a file by its address with its sum,
+`protocore-rust @ <address>#sha256=<sum>`, and pip refuses bytes that differ. The source
+archive needs Rust 1.98 and `maturin`. Install the wheel into the environment that has
+no `protocore`, or after `pip uninstall protocore`.
 
 The wheel is the distribution `protocore-rust`, and it also answers as the distribution
 `protocore`: it installs `protocore-<version>.dist-info/METADATA` (name, version,
@@ -208,9 +213,14 @@ override-dependencies = ["protocore ; sys_platform == 'never'"]
 
 [tool.uv.sources]
 protocore-rust = { path = "vendor/protocore_rust-2.0.0b9-cp312-abi3-manylinux_2_28_x86_64.whl" }
-# two architectures: a list of sources, each with a marker
-#   [{ path = "vendor/<x86_64 wheel>", marker = "platform_machine == 'x86_64'" },
-#    { path = "vendor/<aarch64 wheel>", marker = "platform_machine == 'aarch64'" }]
+# or the Release's file by its address (uv locks its sha256):
+#   { url = "https://github.com/anchor-inference/protocore-rust/releases/download/v2.0.0b9/<wheel>" }
+# several platforms: a list of sources, each with a marker
+#   [{ url = "<address>/<manylinux_2_28_x86_64 wheel>", marker = "sys_platform == 'linux' and platform_machine == 'x86_64'" },
+#    { url = "<address>/<manylinux_2_28_aarch64 wheel>", marker = "sys_platform == 'linux' and platform_machine == 'aarch64'" },
+#    { url = "<address>/<win_amd64 wheel>", marker = "sys_platform == 'win32'" },
+#    { url = "<address>/<macosx_11_0_arm64 wheel>", marker = "sys_platform == 'darwin' and platform_machine == 'arm64'" },
+#    { url = "<address>/<macosx_10_12_x86_64 wheel>", marker = "sys_platform == 'darwin' and platform_machine == 'x86_64'" }]
 ```
 
 `uv lock && uv sync --extra test` installs `protocore-rust` and its extras' requirements (`httpx`, and

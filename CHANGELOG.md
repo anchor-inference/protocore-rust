@@ -190,11 +190,20 @@ The native engine does what the upstream core's 2.0.0b1 changed:
 ### Install
 
 - `protocore-rust` is not published on PyPI. A release is a tag `v<version>`: the
-  `release` workflow builds the `manylinux_2_28` wheels for x86_64 and aarch64
-  (`abi3`, CPython 3.12 and later) and the source archive, and keeps them as the
-  run's artifact together with `SHA256SUMS`. The README and `docs/migration.md`
-  describe installing from that file or from a locally built wheel
-  (`scripts/gate_manylinux.sh`) and checking it against `SHA256SUMS` first.
+  `release` workflow builds the `manylinux_2_28` wheels for x86_64 and aarch64, the wheels
+  for Windows x86_64 (`win_amd64`) and macOS arm64 (`macosx_11_0_arm64`) and x86_64
+  (`macosx_10_12_x86_64`) - all `abi3`, CPython 3.12 and later, each smoke-tested on its
+  own platform on 3.12 to 3.15 - and the source archive, and attaches them, with
+  `SHA256SUMS` and `manifest.json`, to the GitHub Release of the tag, where each has a
+  stable address (`.../releases/download/v<version>/<file>`). The Windows and macOS wheels
+  are built on hosted runners of each platform (`platforms.yml`,
+  `scripts/gate_platform.sh`), where the binding's own tests run too. The README and
+  `docs/migration.md` describe installing from those files or from a locally built
+  wheel and checking it against `SHA256SUMS` first.
+- On macOS and Windows the native clock is the one `time.monotonic()` reads
+  (`CLOCK_UPTIME_RAW`; `QueryPerformanceCounter`), so a deadline a host computes from
+  Python's clock and one the turn computes agree. On Windows the loop is woken with
+  `call_soon_threadsafe` (there is no Unix socket pair, and the default loop is the proactor).
 
 - The wheel answers as the distribution `protocore` too: `Provides-Dist: protocore` in its
   metadata, a `protocore-<version>.dist-info` record next to its own (so
