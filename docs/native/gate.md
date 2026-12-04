@@ -708,7 +708,14 @@ extension is `_rs.abi3.so`, or `_rs.pyd` on Windows), then
 `unbuilt_names()` is empty, a tool turn on a Python provider and one on the native
 provider against a loopback server, and `_run_started_monotonic` on
 `time.monotonic()`'s base. `binding` runs `crates/protocore-py/tests` on the gate
-wheel with `requirements.lock`, against the upstream core checked out at the pin.
+wheel with `requirements.lock`, against the upstream core checked out at the pin. On
+Windows it adds `tzdata` (`GATE_TZDATA_WINDOWS`, by hash: the probes read zones,
+and Windows has no zone database) and runs in UTF-8 mode (the tests read the
+repository's files without naming an encoding); the tests of the gate's own
+scripts, which lock with `fcntl` and start shell scripts, are left out there
+(`conftest.py`), and a few cases skip where the platform cannot state them (a
+proxy variable told apart from its lowercase name, a nesting depth past
+pydantic-core's lower limit on Windows, `/proc`).
 
 **Release** (`release.yml`): a tag `v<version>` (it must be
 `pyproject.toml`'s version) runs `wheels.yml` and `platforms.yml`, the recipes,

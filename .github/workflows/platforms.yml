@@ -155,6 +155,8 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           path: protocore-rust
+          # test_integration_legacy_check.py reads the history since the commit the legacy files were frozen at.
+          fetch-depth: 0
       - name: The pinned commit of the upstream core
         id: pin
         run: echo "commit=$(sed -n 's/^commit=//p' export/UPSTREAM)" >> "$GITHUB_OUTPUT"
