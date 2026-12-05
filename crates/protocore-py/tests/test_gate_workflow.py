@@ -189,8 +189,9 @@ def test_a_script_that_cannot_run_is_found(tmp_path: Path) -> None:
         target.parent.mkdir(parents=True, exist_ok=True)
         shutil.copy2(ROOT / relative, target)
     assert check_workflow.check(TEXTS, tmp_path) == []
-    (tmp_path / "scripts" / "gate_ci.sh").chmod(0o644)
-    assert any("not executable" in p for p in check_workflow.check(TEXTS, tmp_path))
+    if sys.platform != "win32":  # a Windows file has no executable bit to take away
+        (tmp_path / "scripts" / "gate_ci.sh").chmod(0o644)
+        assert any("not executable" in p for p in check_workflow.check(TEXTS, tmp_path))
     (tmp_path / "deny.toml").unlink()
     assert any("cargo deny" in p for p in check_workflow.check(TEXTS, tmp_path))
 

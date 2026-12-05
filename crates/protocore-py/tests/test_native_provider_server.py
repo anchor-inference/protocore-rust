@@ -37,6 +37,8 @@ class Server:
         self.seen: list[dict[str, str]] = []
         self.open = 0
         self.closed = asyncio.Event()
+        #: When set, an ``sse-abort`` reply cuts the connection only once this event is set.
+        self.cut: asyncio.Event | None = None
 
     async def start(self) -> None:
         self.server = await asyncio.start_server(self.handle, "127.0.0.1", 0)
@@ -91,6 +93,8 @@ class Server:
                 raw = f"data: {event}\n\n".encode()
                 writer.write(f"{len(raw):x}\r\n".encode() + raw + b"\r\n")
             await writer.drain()
+            if self.cut is not None:
+                await self.cut.wait()
             writer.transport.abort()
             return False
         elif kind == "silent":
