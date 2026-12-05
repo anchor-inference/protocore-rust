@@ -249,6 +249,18 @@ pub(crate) fn _hold_wake_relay(held: bool) {
     }
 }
 
+/// The relay's flags and the jobs it has not run, for `_bridge_state()`.
+#[cfg(feature = "rt-testing")]
+pub(crate) fn describe() -> String {
+    format!(
+        "relay armed={} held={} jobs={} pid={}",
+        RELAY.armed.load(Ordering::SeqCst),
+        HELD.load(Ordering::SeqCst),
+        RELAY.queue.len(),
+        RELAY.pid.load(Ordering::SeqCst),
+    )
+}
+
 /// The pid the job queued by [`_arm_wake_relay`] ran in (0: not yet).
 #[cfg(feature = "rt-testing")]
 static ARMED_JOB_RAN_IN: AtomicU32 = AtomicU32::new(0);

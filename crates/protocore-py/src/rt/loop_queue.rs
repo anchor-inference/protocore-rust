@@ -111,6 +111,10 @@ pub(crate) static STATS: QueueStats = QueueStats {
     queues: AtomicU64::new(0),
 };
 
+/// Failed writes of a wake-up byte and the errno of the last one.
+pub(crate) static WAKE_ERRORS: AtomicU64 = AtomicU64::new(0);
+pub(crate) static LAST_WAKE_ERROR: std::sync::atomic::AtomicI32 = std::sync::atomic::AtomicI32::new(0);
+
 /// The native side of one loop's queue.
 pub(crate) struct QueueCore {
     jobs: SegQueue<LoopJob>,
@@ -176,7 +180,10 @@ impl QueueCore {
             Some(Waker::Socket { tx, .. }) => {
                 STATS.socket_wakeups.fetch_add(1, Ordering::Relaxed);
                 // A full buffer means a wake-up is already pending.
-                let _ = (&*tx).write(&[1u8]);
+                if let Err(err) = (&*tx).write(&[1u8]) {
+                    WAKE_ERRORS.fetch_add(1, Ordering::Relaxed);
+                    LAST_WAKE_ERROR.store(err.raw_os_error().unwrap_or(-1), Ordering::Relaxed);
+                }
             }
             Some(Waker::Threadsafe {
                 call_soon_threadsafe,
@@ -267,6 +274,33 @@ impl QueueCore {
             Some(Waker::Threadsafe { .. }) => "threadsafe",
             None => "none",
         }
+    }
+
+    /// The queue's flags and length, for `_bridge_state()`.
+    #[cfg(feature = "rt-testing")]
+    pub(crate) fn describe(&self) -> String {
+        #[allow(unused_mut)]
+        let mut fd: i64 = -1;
+        #[cfg(unix)]
+        match self.waker.get() {
+            #[cfg(target_os = "linux")]
+            Some(Waker::EventFd(eventfd)) => {
+                fd = i64::from(std::os::fd::AsRawFd::as_raw_fd(eventfd));
+            }
+            Some(Waker::Socket { rx, .. }) => fd = i64::from(std::os::fd::AsRawFd::as_raw_fd(rx)),
+            _ => {}
+        }
+        format!(
+            "queue@{:x} fd={fd} kind={} armed={} gone={} jobs={} wake_errors={} last_errno={} pumps={}",
+            std::ptr::from_ref(self) as usize,
+            self.wakeup_kind(),
+            self.armed.load(Ordering::SeqCst),
+            self.gone.load(Ordering::SeqCst),
+            self.jobs.len(),
+            WAKE_ERRORS.load(Ordering::Relaxed),
+            LAST_WAKE_ERROR.load(Ordering::Relaxed),
+            STATS.pumps.load(Ordering::Relaxed),
+        )
     }
 
     /// The weak reference to the queue's loop, for jobs that need the loop.
