@@ -125,6 +125,7 @@ SELF = "    runs-on: [self-hosted, linux, x64, protocore-rust]\n"
     (RELEASE, "tags: [\"v*\"]", "branches: [main]", "tag v*"),
     (RELEASE, "    steps:\n", "    steps:\n      - name: Publish\n        run: twine upload release/*\n", "publishes"),
     (RELEASE, "permissions:\n  contents: read", "permissions:\n  contents: write", "permissions"),
+    (RELEASE, 'pythons: "3.12.13"', 'pythons: "3.12"', "not in reference_env.toml"),
     (RELEASE, "python3 protocore-rust/export/scripts/gate_manifest.py verify \"built/wheels-$arch\"",
      "true \"built/wheels-$arch\"", "manifest"),
     (RELEASE, "run: scripts/gate_migration_recipe.sh ../built/wheels-x86_64/release/*.whl",

@@ -390,6 +390,18 @@ def check(texts: dict[Path, str], root: Path = REPO_ROOT) -> list[str]:
     if (jobs["wheels"].get("with") or {}).get("gate-wheel") is not True \
             or jobs["wheels"].get("uses") != "./.github/workflows/wheels.yml":
         problems.append("gate.yml: the wheels job is not wheels.yml with the gate's wheel")
+    # scripts/gate_tools.sh refuses an interpreter reference_env.toml does not
+    # name, and it only says so on the runner: the tag's release run once died
+    # on a bare "3.12" there, after the wheels were built.
+    for path, doc in ((WORKFLOW, gate), (WHEELS, wheels), (RELEASE, release), (PLATFORMS, platforms)):
+        for name, job in (doc.get("jobs") or {}).items():
+            for step in _steps(job):
+                if step.get("uses") != "./protocore-rust/.github/actions/setup":
+                    continue
+                for version in str((step.get("with") or {}).get("pythons", "")).split():
+                    if "${{" not in version and version not in [env["python"], *env["matrix"]]:
+                        problems.append(f"{path.name}: job {name} installs python {version}, which is not in "
+                                        f"reference_env.toml ({[env['python'], *env['matrix']]})")
     for name in HOSTED_JOBS:
         if not any(s.get("uses") == "./protocore-rust/.github/actions/setup" for s in _steps(jobs[name])):
             problems.append(f"gate.yml: the {name} job does not install the gate's tools (.github/actions/setup)")
