@@ -15,6 +15,7 @@ files = [
     "crates/protocore-py/src/rt/**",
     "crates/protocore-py/src/log_bridge.rs",
     "crates/protocore-py/src/gc.rs",
+    "crates/protocore-py/src/symbols.rs",
     "crates/protocore-py/tests/conftest.py",
     "crates/protocore-py/tests/test_rt_*.py",
     "export/facade/native.d/bridge.toml",
