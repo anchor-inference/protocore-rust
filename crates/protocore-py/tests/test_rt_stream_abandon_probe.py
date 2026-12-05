@@ -22,6 +22,7 @@ import asyncio
 import gc
 import json
 import sys
+import time
 import warnings
 import weakref
 from pathlib import Path
@@ -65,6 +66,13 @@ def abandoned(close_loop: bool) -> dict:
     del e
     gc.collect()
     out["engine_freed"] = engine_ref() is None
+    # A native turn that still waited for its consumer when the loop closed lets its provider go when the drive's
+    # watchdog finds the loop closed (rt/drive.rs, WATCHDOG, half a second), on a worker: freed then, not leaked.
+    # Whether the turn got that far before the close is the runner's timing (on a hosted Windows runner it did not).
+    deadline = time.monotonic() + 5
+    while provider_ref() is not None and time.monotonic() < deadline:
+        time.sleep(0.05)
+        gc.collect()
     out["provider_freed"] = provider_ref() is None
     if not close_loop:
         loop.close()

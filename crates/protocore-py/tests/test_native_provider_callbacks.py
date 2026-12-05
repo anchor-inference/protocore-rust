@@ -172,6 +172,9 @@ async def test_a_refusal_releases_as_refused_after_the_failure_observer() -> Non
 
 async def test_an_error_in_the_middle_of_a_stream_releases_as_interrupted_once() -> None:
     server = await make([CUT])
+    # The cut waits for the first delta: Windows throws away what a socket received and nobody read yet when the
+    # peer resets it, so a reset sent at once can reach the client before the event it follows.
+    server.cut = asyncio.Event()
     ledger = Ledger()
     provider = NativeOpenAICompatibleProvider(server.spec(), admission=ledger)
     stream = provider.stream_with_tools(REQUEST)
@@ -179,6 +182,7 @@ async def test_an_error_in_the_middle_of_a_stream_releases_as_interrupted_once()
     with pytest.raises(LLMProviderError) as failed:
         async for delta in stream:
             kinds.append(delta.kind)
+            server.cut.set()
     assert kinds == [ProviderDeltaKind.text]
     assert failed.value.classified.reason is ProviderFailureReason.connection
     await stream.aclose()
