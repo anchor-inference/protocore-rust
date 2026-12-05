@@ -81,6 +81,30 @@ pub(crate) static STATS: SpinStats = SpinStats {
     misses: AtomicU64::new(0),
 };
 
+/// Between two reads of the clock: the other side may be waiting for this
+/// very CPU (more threads than cores), so a spin lets it run. With a core
+/// to spare the yield returns at once.
+#[cfg(not(target_vendor = "apple"))]
+fn let_the_other_side_run() {
+    std::thread::yield_now();
+}
+
+/// On macOS a yield is not a yield but a sleep: `sched_yield` is
+/// `swtch_pri(0)`, which, whenever another thread wants the CPU, depresses
+/// the caller to the lowest priority for a whole scheduling quantum (10 ms).
+/// On a loaded machine every spin that yielded then cost the spinning side
+/// ten milliseconds - the loop's thread among them, which spins with the
+/// GIL held - instead of its 50 us budget: a turn of a few handshakes took
+/// tens of milliseconds, and the bridge's lock-order test ran past its 30 s
+/// deadline in most full-suite runs on the 3-CPU macOS arm64 runner while it
+/// never did on Linux, Windows or the 4-CPU Intel runner. So the spin only
+/// spins there: at worst it burns its budget and the side sleeps on its
+/// wake-up, as it would after any miss.
+#[cfg(target_vendor = "apple")]
+fn let_the_other_side_run() {
+    std::hint::spin_loop();
+}
+
 /// One side of one drive's handshake: whether it spins before it sleeps.
 pub(crate) struct Spinner {
     /// Waits left that sleep without a spin.
@@ -122,10 +146,7 @@ impl Spinner {
                     STATS.misses.fetch_add(1, Ordering::Relaxed);
                     return None;
                 }
-                // The other side may be waiting for this very CPU (more
-                // threads than cores): let it run. With a core to spare
-                // the call returns at once.
-                std::thread::yield_now();
+                let_the_other_side_run();
             } else {
                 std::hint::spin_loop();
             }
