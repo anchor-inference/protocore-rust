@@ -39,6 +39,24 @@ async def collect(turn: Any) -> list[Any]:
     return [event async for event in run_generator(None, turn)]
 
 
+async def free_loop_ticks(period: float, seconds: float) -> int:
+    """How often a ticker that sleeps ``period`` runs in ``seconds`` on a loop
+    nothing holds: what the loop of this machine can do, the yardstick a test
+    of "the loop stays free" measures against.
+
+    A fixed count does not travel: a timer of the loop fires on the clock's
+    tick, so on Windows (a tick of about 15.6 ms) a 10 ms ticker runs some 27
+    times in 0.5 s where Linux runs it 49 times, and a bound of 30 failed a
+    loop that was free. A held loop runs the ticker once or twice at most, so
+    half of this count still tells the two apart on every platform."""
+    loop = asyncio.get_running_loop()
+    ticks, start = 0, loop.time()
+    while loop.time() - start < seconds:
+        await asyncio.sleep(period)
+        ticks += 1
+    return ticks
+
+
 def wait_until(predicate: Callable[[], bool], timeout: float = 5.0) -> bool:
     """Poll ``predicate`` from a thread that is not the loop's."""
     deadline = time.monotonic() + timeout

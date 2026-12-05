@@ -25,12 +25,16 @@ from protocore.contracts.llm import (  # noqa: E402
 from protocore.native.openai import NativeOpenAICompatibleProvider  # noqa: E402
 from protocore.providers.openai_compat import EndpointSpec  # noqa: E402
 
+from conftest import free_loop_ticks  # noqa: E402
 from test_native_provider_server import REQUEST, Server, make  # noqa: E402
 
 
 async def test_complete_text_and_loop_stays_free() -> None:
     server = await make([("slow", 0.5, json.dumps({"choices": [{"message": {"content": "hi"}, "finish_reason": "stop"}], "usage": {"prompt_tokens": 3, "completion_tokens": 1}}))])
     provider = NativeOpenAICompatibleProvider(server.spec())
+    # The same ticker for the same 0.5 s on a loop nothing holds: the bound
+    # follows the clock of this machine, not Linux's (free_loop_ticks).
+    free = await free_loop_ticks(0.01, 0.5)
     turns = 0
 
     async def ticker() -> None:
@@ -44,7 +48,7 @@ async def test_complete_text_and_loop_stays_free() -> None:
     task.cancel()
     assert response.message.text == "hi"
     assert response.usage.input_tokens == 3
-    assert turns >= 30, f"the loop ran {turns} turns in 0.5 s of waiting"
+    assert turns >= max(5, free // 2), f"the loop ran {turns} turns in 0.5 s of waiting, {free} when free"
     assert server.seen[0]["messages"] == [{"role": "user", "content": "hi"}]
 
 

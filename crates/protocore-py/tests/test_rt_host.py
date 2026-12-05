@@ -9,7 +9,7 @@ import time
 
 import pytest
 
-from conftest import collect
+from conftest import collect, free_loop_ticks
 
 
 class ToolError(Exception):
@@ -257,17 +257,16 @@ async def test_the_loop_s_thread_makes_no_wake_of_the_runtime_itself(scripted):
     async def host():
         return "answered"
 
-    loop = asyncio.get_running_loop()
+    # What the same ticker does on this loop when nothing holds it: on Windows
+    # a 5 ms sleep lasts a clock tick of about 15.6 ms, about 12 ticks in
+    # 0.2 s, and a fixed bound of 10 left two ticks of room (free_loop_ticks).
+    free = await free_loop_ticks(0.005, 0.2)
     hold(True)
     try:
         task = asyncio.create_task(collect(scripted([("host", 0, (), True), ("emit_range", 3)], hosts=[host])))
-        ticks = 0
-        start = loop.time()
-        while loop.time() - start < 0.2:
-            await asyncio.sleep(0.005)
-            ticks += 1
+        ticks = await free_loop_ticks(0.005, 0.2)
         assert not task.done()
-        assert ticks >= 10, "the loop kept running"
+        assert ticks >= max(5, free // 2), f"the loop ran {ticks} ticks in 0.2 s, {free} when free"
     finally:
         hold(False)
     assert await asyncio.wait_for(task, 5) == ["answered", 0, 1, 2]
