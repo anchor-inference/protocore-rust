@@ -237,9 +237,22 @@ binding() {
         # (cp1252) is not; the package itself names its encodings.
         utf8=1
     fi
+    # As the gate runs them (run_upstream_tests.py, _binding_tests): the files of binding_quiet in
+    # export/gate/shards.toml run afterwards, alone, in one process: in a worker that ran a share of the suite, the
+    # thread that collects while their turns run held the GIL for most of each second.
+    local quiet ignore=() alone=() name
+    quiet=$("$py" -c 'import sys, tomllib; print(*tomllib.load(open(sys.argv[1], "rb"))["binding_quiet"])' \
+        export/gate/shards.toml)
+    for name in $quiet; do
+        ignore+=("--ignore=crates/protocore-py/tests/$name")
+        alone+=("crates/protocore-py/tests/$name")
+    done
     status=0
     PYTHONUTF8=$utf8 PYTHONDONTWRITEBYTECODE=1 PROTOCORE_PINNED_TREE=$(native "$pin") "$py" -P -m pytest -q \
-        -p no:cacheprovider --no-cov -n "${GATE_BINDING_JOBS:-4}" -rfE crates/protocore-py/tests || status=$?
+        -p no:cacheprovider --no-cov -n "${GATE_BINDING_JOBS:-4}" -rfE "${ignore[@]}" crates/protocore-py/tests \
+        || status=$?
+    PYTHONUTF8=$utf8 PYTHONDONTWRITEBYTECODE=1 PROTOCORE_PINNED_TREE=$(native "$pin") "$py" -P -m pytest -q \
+        -p no:cacheprovider --no-cov -rfE "${alone[@]}" || status=$?
     return "$status"
 }
 
