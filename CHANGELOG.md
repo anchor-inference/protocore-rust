@@ -206,7 +206,12 @@ The native engine does what the upstream core's 2.0.0b1 changed:
   loopback socket pair, as on the other platforms without the GIL on the worker: the proactor
   loop keeps a receive pending on it, a selector loop reads it with `add_reader`. The
   interpreter functions outside the stable ABI (dictionary and type watchers) are looked up in
-  the versioned `python3XY.dll`, so a logger's level is mirrored there too.
+  the versioned `python3XY.dll`, so a logger's level is mirrored there too. On macOS the
+  bridge's short spin across a handshake does not yield: a yield there (`swtch_pri`) puts the
+  thread to the lowest priority for a scheduling quantum (10 ms) whenever another thread wants
+  the CPU, so on a loaded machine a spin cost that much or more instead of its 50 us, the
+  loop's thread included. On the 3-CPU macOS arm64 runner that made the bridge's lock-order
+  test run past its 30 s deadline in 15 of 20 full binding runs; with the fix, in 0 of 19.
 
 - The wheel answers as the distribution `protocore` too: `Provides-Dist: protocore` in its
   metadata, a `protocore-<version>.dist-info` record next to its own (so
