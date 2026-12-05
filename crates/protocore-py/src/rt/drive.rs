@@ -492,8 +492,68 @@ type BranchStart = Box<dyn FnOnce(Python<'_>) + Send>;
 /// The turn's handle on its drive.
 pub(crate) type Drive = Arc<DriveShared>;
 
+/// Every drive alive, for `_bridge_state()`: a turn that hangs is read
+/// from here without the test knowing its drive.
+#[cfg(feature = "rt-testing")]
+static LIVE_DRIVES: LevelLock<Vec<Weak<DriveShared>>> = LevelLock::new(Level::Cell, Vec::new());
+
+/// `_bridge_state() -> str`: what each live drive, its turn, its loop's
+/// queue and the relay are waiting for - one line each - to read a turn
+/// that stopped moving (feature `rt-testing`).
+#[cfg(feature = "rt-testing")]
+#[pyfunction]
+pub(crate) fn _bridge_state(py: Python<'_>) -> String {
+    let drives: Vec<Drive> =
+        LIVE_DRIVES.with(|live| live.iter().filter_map(Weak::upgrade).collect());
+    let mut out = vec![handoff::describe()];
+    for drive in drives {
+        let waiting = drive
+            .slot
+            .try_with(|s| s.waiting.as_ref().map(|f| f.clone_ref(py)))
+            .map(|waiting| match waiting {
+                None => String::from("none"),
+                Some(fut) => match fut.bind(py).call_method0("done") {
+                    Ok(done) => format!("future done={}", done.is_truthy().unwrap_or(false)),
+                    Err(_) => String::from("future ?"),
+                },
+            })
+            .unwrap_or_else(|| String::from("slot locked"));
+        out.push(format!(
+            "drive {:?} attending={} released={} closed={} orphaned={} refuse={} keeping={} requests={} \
+             borrowed={} kept={} waiting={} | {} | {}",
+            drive.id,
+            drive.attending.load(Ordering::SeqCst),
+            drive.released.load(Ordering::SeqCst),
+            drive.closed.load(Ordering::SeqCst),
+            drive.orphaned.load(Ordering::SeqCst),
+            drive.refuse_events.load(Ordering::SeqCst),
+            drive.keeping.load(Ordering::SeqCst),
+            drive.requests.len(),
+            drive.borrowed.len(),
+            drive.kept.len(),
+            waiting,
+            drive
+                .task
+                .get()
+                .map_or_else(|| String::from("no task"), |t| t.describe()),
+            drive.queue.describe(),
+        ));
+    }
+    out.join("\n")
+}
+
 /// A new drive on `queue`, whose events become Python objects by `events`.
 pub(crate) fn new_drive(queue: Arc<QueueCore>, events: EventToPy) -> Drive {
+    let drive = make_drive(queue, events);
+    #[cfg(feature = "rt-testing")]
+    LIVE_DRIVES.with(|live| {
+        live.retain(|weak| weak.strong_count() > 0);
+        live.push(Arc::downgrade(&drive));
+    });
+    drive
+}
+
+fn make_drive(queue: Arc<QueueCore>, events: EventToPy) -> Drive {
     Arc::new_cyclic(|me| DriveShared {
         me: me.clone(),
         id: DriveId::next(),
