@@ -238,6 +238,21 @@ impl TurnTask {
         self.state.load(Ordering::SeqCst) & POLLING != 0
     }
 
+    /// Who owns and polls the turn, for `_bridge_state()`.
+    #[cfg(feature = "rt-testing")]
+    pub(crate) fn describe(&self) -> String {
+        let state = self.state.load(Ordering::SeqCst);
+        format!(
+            "polling={} notified={} finished={} remote={} remote_only={} runner_started={}",
+            state & POLLING != 0,
+            state & NOTIFIED != 0,
+            state & FINISHED != 0,
+            self.remote.load(Ordering::SeqCst),
+            self.remote_only,
+            self.runner_started.load(Ordering::SeqCst),
+        )
+    }
+
     /// The right to poll, taken when nobody polls and the turn has not
     /// ended; the wake mark is cleared with it.
     fn acquire(&self) -> bool {
