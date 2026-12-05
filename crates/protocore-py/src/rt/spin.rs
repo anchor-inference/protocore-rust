@@ -74,11 +74,17 @@ pub(crate) struct SpinStats {
     pub(crate) hits: AtomicU64,
     /// Spins that ran out of budget.
     pub(crate) misses: AtomicU64,
+    pub(crate) yields: AtomicU64,
+    pub(crate) slow_yields: AtomicU64,
+    pub(crate) max_yield_us: AtomicU64,
 }
 
 pub(crate) static STATS: SpinStats = SpinStats {
     hits: AtomicU64::new(0),
     misses: AtomicU64::new(0),
+    yields: AtomicU64::new(0),
+    slow_yields: AtomicU64::new(0),
+    max_yield_us: AtomicU64::new(0),
 };
 
 /// One side of one drive's handshake: whether it spins before it sleeps.
@@ -125,7 +131,14 @@ impl Spinner {
                 // The other side may be waiting for this very CPU (more
                 // threads than cores): let it run. With a core to spare
                 // the call returns at once.
+                let before = Instant::now();
                 std::thread::yield_now();
+                let took = u64::try_from(before.elapsed().as_micros()).unwrap_or(u64::MAX);
+                STATS.yields.fetch_add(1, Ordering::Relaxed);
+                if took >= 1000 {
+                    STATS.slow_yields.fetch_add(1, Ordering::Relaxed);
+                }
+                STATS.max_yield_us.fetch_max(took, Ordering::Relaxed);
             } else {
                 std::hint::spin_loop();
             }

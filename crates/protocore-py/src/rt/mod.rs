@@ -110,6 +110,9 @@ fn runtime_info(py: Python<'_>) -> PyResult<Bound<'_, PyDict>> {
     )?;
     info.set_item("spin_hits", spin::STATS.hits.load(Ordering::Relaxed))?;
     info.set_item("spin_misses", spin::STATS.misses.load(Ordering::Relaxed))?;
+    info.set_item("yields", spin::STATS.yields.load(Ordering::Relaxed))?;
+    info.set_item("slow_yields", spin::STATS.slow_yields.load(Ordering::Relaxed))?;
+    info.set_item("max_yield_us", spin::STATS.max_yield_us.load(Ordering::Relaxed))?;
     info.set_item("inline_max_history", turn_task::inline_max_history())?;
     info.set_item(
         "inline_turns",
